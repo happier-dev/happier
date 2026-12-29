@@ -734,7 +734,7 @@ function ProjectOpenFooter(
     );
   }
   return (
-    <View style={[styles.footer, { borderTopColor: theme.colors.border.subtle }]}>
+    <PagePinnedBar appearance="embedded" style={[styles.footer, { borderTopColor: theme.colors.border.subtle }]}>
       {note}
       <RoundButton
         testID="projects.open.cancel"
@@ -744,7 +744,7 @@ function ProjectOpenFooter(
         onPress={props.onCancel}
       />
       {submit}
-    </View>
+    </PagePinnedBar>
   );
 }
 

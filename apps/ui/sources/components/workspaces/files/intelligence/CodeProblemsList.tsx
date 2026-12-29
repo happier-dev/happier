@@ -7,7 +7,7 @@ import type { LanguageIntelligenceDiagnostic } from '@happier-dev/protocol/machi
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { VirtualizedList } from '@/components/ui/lists/virtualized';
-import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
+import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import { FileIcon } from '@/components/ui/media/FileIcon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
@@ -136,9 +136,6 @@ export const CodeProblemsList = React.memo(function CodeProblemsList(
   props: CodeProblemsListProps,
 ): React.ReactElement {
   const { theme } = useUnistyles();
-  // What floats over the pane's foot (a minimized Side Chat) covers neither the Ask nor the last problem.
-  const coveredBelow = useFloatingChromeClearance();
-  const footStyle = [styles.footer, coveredBelow > 0 ? { paddingBottom: theme.space.s12 + coveredBelow } : null];
   const handleOpen = useEventCallback(props.onOpen);
   const sectioned = props.groups.length > 1;
   const project = props.scope === 'project';
@@ -311,7 +308,7 @@ export const CodeProblemsList = React.memo(function CodeProblemsList(
   );
 
   return (
-    <View style={styles.container} testID="code-problems">
+    <FloatingChromeClearedFrame style={styles.container} testID="code-problems">
       <VirtualizedList
         data={rows}
         keyExtractor={keyExtractor}
@@ -319,10 +316,10 @@ export const CodeProblemsList = React.memo(function CodeProblemsList(
         extraData={props.selected}
         ListHeaderComponent={listHeader}
         style={styles.scroll}
-        contentContainerStyle={[styles.scrollContent, coveredBelow > 0 && !props.asked && !props.ask ? { paddingBottom: theme.space.s12 + coveredBelow } : null]}
+        contentContainerStyle={styles.scrollContent}
       />
       {props.asked ? (
-        <View style={footStyle} testID="code-problems-asked">
+        <View style={styles.footer} testID="code-problems-asked">
           <Icon
             name="check-circle"
             size={14}
@@ -333,7 +330,7 @@ export const CodeProblemsList = React.memo(function CodeProblemsList(
           </Text>
         </View>
       ) : props.ask ? (
-        <View style={footStyle} testID="code-problems-foot">
+        <View style={styles.footer} testID="code-problems-foot">
           <RoundButton
             size="normal"
             display="secondary"
@@ -352,7 +349,7 @@ export const CodeProblemsList = React.memo(function CodeProblemsList(
           />
         </View>
       ) : null}
-    </View>
+    </FloatingChromeClearedFrame>
   );
 });
 

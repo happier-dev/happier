@@ -5,6 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
+import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -470,11 +471,14 @@ export const CommitGroupCard = React.memo(function CommitGroupCard(props: Readon
 });
 
 function FooterBar(props: Readonly<{ phone: boolean; bottomInset: number; children: React.ReactNode }>) {
-    return (
-        <View testID="commit-proposal-footer" style={[styles.footer, props.phone ? { paddingHorizontal: 14, paddingBottom: Math.max(props.bottomInset, 12) } : null]}>
-            <View style={[styles.footerInner, props.phone ? styles.footerInnerPhone : null]}>{props.children}</View>
-        </View>
-    );
+    if (props.phone) {
+        return <View testID="commit-proposal-footer" style={[styles.footer, { paddingHorizontal: 14, paddingBottom: Math.max(props.bottomInset, 12) }]}>
+            <View style={[styles.footerInner, styles.footerInnerPhone]}>{props.children}</View>
+        </View>;
+    }
+    return <PagePinnedBar appearance="embedded" testID="commit-proposal-footer" style={styles.footer}>
+        <View style={styles.footerInner}>{props.children}</View>
+    </PagePinnedBar>;
 }
 
 const styles = StyleSheet.create((theme) => ({

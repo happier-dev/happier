@@ -14,6 +14,7 @@ import type { ManagedMachineIncludedHoursV1 } from '@/sync/ops/machines/managedM
 import { presentWorkflowRunMachineWait } from '@/components/work/status/workflowWorkStatusFacts';
 import { HappierPressable, projectWorkflowWaitV1 } from '@happier-dev/plugin-ui/presentation';
 import {
+    Platform,
     ScrollView,
     View,
     type NativeScrollEvent,
@@ -86,6 +87,7 @@ import { WorkflowRunOutcomeEmphasis } from './WorkflowRunOutcomeEmphasis';
 import type { VirtualizedListRef } from '@/components/ui/lists/virtualized';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
+import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import { readPressFocusReturnTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
 import type { CustomModalInjectedProps } from '@/modal';
 import { useKeyboardCommand } from '@/keyboard/KeyboardShortcutProvider';
@@ -553,7 +555,9 @@ function WorkflowSelectedDetail(props: Readonly<{
         {reviewShown ? retainedCard.body : null}
     </>;
     if (props.phone && props.sessionId === null && card !== null) return withRetainedCard(reopenReview);
-    return withRetainedCard(<View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+    return withRetainedCard(<FloatingChromeClearedFrame
+        style={{ flex: 1, minHeight: 0, minWidth: 0 }}
+        enabled={Platform.OS === 'web' && !props.phone && (reviewShown || props.sessionId !== null)}>
         {props.phone ? <PaneHeader testID={`${props.detail.testIDPrefix}-selected-header`}
             // The step's name wraps whole: it is what tells this step from its siblings.
             title={props.title} subtitle={props.subtitle} size="large" titleNumberOfLines={null} onClose={props.onClose}
@@ -581,7 +585,7 @@ function WorkflowSelectedDetail(props: Readonly<{
         }><SessionInPane sessionId={props.sessionId}
             serverId={props.serverId} active={active && !reviewOpen} composer
             composerPlaceholder={t('workflows.run.stepComposerPlaceholder')} /></VisibleSessionStartFailureContext.Provider>}
-    </View>);
+    </FloatingChromeClearedFrame>);
 }
 
 /**

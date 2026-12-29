@@ -12,6 +12,7 @@ import { buildFilePageMenuActions, FilePageHeader, FilePageToolbar, useRetainedM
 import { FilePagePluginViewerHeader } from '@/components/workspaces/files/file/FilePagePluginViewerHeader';
 import { resolveFilePageEditControl } from '@/components/workspaces/files/file/filePageModel';
 import { FileCodeSkeleton, FilePartialFooter, FileReadingLine, FileTooLargeState, formatFilePageBytes } from '@/components/workspaces/files/file/FilePageStates';
+import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import { resolveFilePageMediaFacts, type FilePageMediaInfo } from '@/components/workspaces/files/file/filePageMediaFacts';
 import type { FileDisplayMode } from '@/components/workspaces/files/file/filePageModel';
 import type { FileMenuContext } from '@/components/workspaces/files/file/fileMenus';
@@ -1913,7 +1914,11 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         </View>
     );
     return (
-        <View ref={findFocusRoot} style={styles.container}>
+        <FloatingChromeClearedFrame
+            ref={findFocusRoot}
+            style={styles.container}
+            enabled={Platform.OS === 'web' && !phonePage && partial !== null && displayMode !== 'diff'}
+        >
             <View
                 style={{
                     width: '100%',
@@ -2171,7 +2176,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                     bottomInset={safeAreaInsets.bottom}
                 />
             ) : null}
-        </View>
+        </FloatingChromeClearedFrame>
     );
 }
 

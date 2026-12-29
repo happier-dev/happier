@@ -3,6 +3,7 @@ import { View, type StyleProp, type ViewProps, type ViewStyle } from 'react-nati
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
+import { FloatingChromeClearedFrame } from './FloatingChromeClearedFrame';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { FloatingChromeClearanceReservedContext, useFloatingChromeClearanceReservation } from '@/components/ui/layout/useFloatingChromeClearance';
 import { PageBarFoldedChrome, useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
@@ -26,7 +27,22 @@ export const PagePinnedBarGutterContext = React.createContext(0);
  * On a phone it is the one bottom chrome while on screen: the shell's bar folds, and a detail page's way
  * between its pages comes along as one More beside the contents.
  */
-export function PagePinnedBar(props: Readonly<Pick<ViewProps, 'testID' | 'children'> & { style?: StyleProp<ViewStyle> }>) {
+type PagePinnedBarProps = Readonly<Pick<ViewProps, 'testID' | 'children'> & {
+    style?: StyleProp<ViewStyle>;
+    /** A pane's bar keeps its own appearance and lives alongside the shell's navigation. */
+    appearance?: 'page' | 'embedded';
+}>;
+
+export function PagePinnedBar({ appearance, ...props }: PagePinnedBarProps) {
+    if (appearance === 'embedded') {
+        return <FloatingChromeClearedFrame>
+            <View {...props} />
+        </FloatingChromeClearedFrame>;
+    }
+    return <PageNavigationPinnedBar {...props} />;
+}
+
+function PageNavigationPinnedBar(props: Omit<PagePinnedBarProps, 'appearance'>) {
     const { theme } = useUnistyles();
     // The bar stands on the page's material: clear under glass, the page surface without it (never its own band).
     const materialColor = useHappierMaterialColorResolver();

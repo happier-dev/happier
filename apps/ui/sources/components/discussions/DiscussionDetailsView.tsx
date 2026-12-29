@@ -11,6 +11,7 @@ import { projectDiscussionMessageLabels, EMPTY_DISCUSSION_MESSAGE_LABELS, type D
 import { prepareDiscussionContentForPassage, readDiscussionContentPassage } from './discussionComposerDocument';
 import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { Platform, ScrollView, View, type LayoutChangeEvent, type ViewToken } from 'react-native';
+import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { useSessionViewContentBottomSpacing } from '@/components/sessions/shell/view/useSessionViewContentBottomSpacing';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -180,6 +181,7 @@ import { discussionFailureLabel, itemDiscussionSendRecoveryLabel, isPlainItemDis
 import { DiscussionMessageAttachments, type DiscussionAttachmentReader } from '@/components/discussions/DiscussionMessageAttachments';
 import { DiscussionDeliveryNotice } from './DiscussionDeliveryNotice';
 import { AgentContentView } from '@/components/sessions/transcript/AgentContentView';
+import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import { ComposerKeyboardScrollInset } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardScrollInset';
 import { DiscussionPhoneDetailsPresentedContext, useDiscussionRightSidebarHosted, usePublishDiscussionRightSidebarPanels, type DiscussionRightSidebarPanels } from './discussionRightSidebarPanels';
 import { DiscussionDetailsPanel } from './DiscussionDetailsPanel';
@@ -455,7 +457,7 @@ function DiscussionSurfaceFrame(props: DiscussionSurfacePresentation & Readonly<
     return <TranscriptMessageSelectionBoundary sessionId={props.dataKey} eligibleMessageIdsInOrder={props.eligibleMessageIds}>
         <FindComposerSlotProvider>
         {props.beforeSurface}
-        <View style={styles.root} testID={props.drafting ? 'session-discussion-new-details' : 'session-discussion-details'} onLayout={onLayout}>
+        <FloatingChromeClearedFrame style={styles.root} enabled={Platform.OS === 'web' && !isMobileLayoutWidth(windowWidth)} testID={props.drafting ? 'session-discussion-new-details' : 'session-discussion-details'} onLayout={onLayout}>
             <PaneHeaderScrollScope>
                 {externalComment ? null : props.header}
                 <AgentContentView bottomInsetPx={externalComment ? 0 : composerBottomGap} content={externalComment ? null : props.content} input={<>
@@ -463,7 +465,7 @@ function DiscussionSurfaceFrame(props: DiscussionSurfacePresentation & Readonly<
                     {props.composer ? <FindComposerSlotHost composer={<DiscussionDraftComposer key="editor" {...props.composer} />} /> : null}
                 </>} />
             </PaneHeaderScrollScope>
-        </View>
+        </FloatingChromeClearedFrame>
         </FindComposerSlotProvider>
     </TranscriptMessageSelectionBoundary>;
 }

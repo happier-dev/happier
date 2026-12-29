@@ -1,5 +1,7 @@
 import * as React from 'react';
+import { StyleSheet } from 'react-native';
 import { t } from '@/text';
+import { SessionCockpitChromeRegistryProvider, useReportSessionCockpitPageFloatingCover } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { DiscussionSecondOpinionPreviewV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
@@ -82,7 +84,7 @@ function setSharing(serverId: string, enabled: boolean, workflowHomeId?: string)
 }
 
 async function mount(options: { sharingEnabled?: boolean; intent?: 'second_opinion' | 'discuss'; pane?: boolean; sheet?: boolean; longList?: boolean;
-  sourceText?: string; directory?: string; resultAndMarkers?: boolean; approvalReview?: boolean; suggestion?: 'pending'; machines?: Readonly<Record<string, 'on' | 'off' | 'role-off'>>; sharedWorkflow?: boolean } = {}) {
+  sourceText?: string; directory?: string; resultAndMarkers?: boolean; approvalReview?: boolean; suggestion?: 'pending'; machines?: Readonly<Record<string, 'on' | 'off' | 'role-off'>>; sharedWorkflow?: boolean; pageCover?: boolean } = {}) {
   await setUpBoundary(options.sharedWorkflow ? { secondaryServerIdentityId: workflowHomeId } : undefined);
   const serverId = boundary.serverIds[1]!;
   const sourceText = options.sourceText ?? 'The source answer.';
@@ -156,16 +158,23 @@ async function mount(options: { sharingEnabled?: boolean; intent?: 'second_opini
       <DiscussionSourceMarkers source={{ ...source.message, messageId: 'unselected-answer' }} navigate={markerNavigation} />
       <Pane />
     </SessionDiscussionSourceLinksProvider> : <Pane />}</>;
+  let publishCover: ((height: number) => void) | undefined;
+  function CoverPublisher() {
+    publishCover = useReportSessionCockpitPageFloatingCover(true);
+    return null;
+  }
   const screen = options.approvalReview
     ? await (await import('@/dev/testkit/harness/mountedCurrentUiContext')).renderMountedCurrentUiContext(<ModalProvider>{content}</ModalProvider>)
-    : await renderScreen(<AppPaneProvider>{content}</AppPaneProvider>);
+    : await renderScreen(<AppPaneProvider>{options.pageCover
+      ? <SessionCockpitChromeRegistryProvider><CoverPublisher />{content}</SessionCockpitChromeRegistryProvider>
+      : content}</AppPaneProvider>);
   // The start has chosen its first suitable one and read what that one may see; each case begins from the person's own choice.
   if (!options.sharedWorkflow && options.sharingEnabled !== false && options.intent !== 'discuss' && options.suggestion !== 'pending') {
     await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
     const { requests } = boundary.http;
     for (let index = requests.length - 1; index >= 0; index -= 1) if (requests[index]!.path.split('?')[0] === previewPath) requests.splice(index, 1);
   }
-  return { screen, serverId, previewPath, markerNavigation, setActive: (active: boolean) => setActive(active), commits: () => commits };
+  return { screen, serverId, previewPath, markerNavigation, publishCover, setActive: (active: boolean) => setActive(active), commits: () => commits };
 }
 
 it('mounts the real Start form inside a wide transcript host without a Details renderer', async () => {
@@ -177,6 +186,31 @@ it('mounts the real Start form inside a wide transcript host without a Details r
   expect(boundary.http.requestsFor('/v1/discussions')).toHaveLength(0);
   await act(async () => Modal.hideAll());
   expect(screen.findByTestId('contextual-start-composer')).toBeNull();
+  await screen.unmount();
+});
+
+it('lifts Start discussion above a published Side Chat cover and returns it when the cover clears', async () => {
+  const { screen, publishCover } = await mount({ pane: true, intent: 'discuss', pageCover: true });
+  const actionId = 'second-opinion.ask';
+  await vi.waitFor(() => expect(screen.findByTestId(actionId)?.props.disabled).toBe(false));
+
+  // Measure the in-flow space below the action within the form, regardless of which wrapper reserves it.
+  function roomBelowAction(): number {
+    let room = 0;
+    for (let node = screen.findHostByTestId(actionId)?.parent; node; node = node.parent) {
+      if (typeof node.type !== 'string') continue;
+      const style = StyleSheet.flatten(node.props.style);
+      room += style?.paddingBottom ?? style?.paddingVertical ?? style?.padding ?? 0;
+      if (node.props.testID === 'second-opinion.sheet') return room;
+    }
+    throw new Error('Start discussion is outside its form');
+  }
+
+  const uncovered = roomBelowAction();
+  await act(async () => publishCover!(56));
+  expect(roomBelowAction() - uncovered).toBe(56);
+  await act(async () => publishCover!(0));
+  expect(roomBelowAction()).toBe(uncovered);
   await screen.unmount();
 });
 

@@ -3,6 +3,8 @@ import { Animated, Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX, useHappierPageBarFrame, type HappierListMultiSelectionStore } from '@happier-dev/plugin-ui/presentation';
 
+import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import { useOptionalSafeAreaInsets } from '@/hooks/ui/useOptionalSafeAreaInsets';
 import { useSessionCockpitBottomChromeHeight, useSessionCockpitPageBottomClearance, useReportSessionCockpitFloatingBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { resolveFloatingTabBarBottomPadding } from '@/components/ui/navigation/floatingTabBarBottomInset';
@@ -26,7 +28,11 @@ export function SelectionActionBarReserve({ store }: Readonly<{ store: HappierLi
 /** Core and plugin selection bars share the same frame and the shell's phone slot arithmetic. */
 export function useSelectionActionBarPinnedBottom(claimsPhoneBottom: boolean): number {
     const safeArea = useOptionalSafeAreaInsets();
-    const bottomChrome = useSessionCockpitPageBottomClearance();
+    const pageBottom = useSessionCockpitPageBottomClearance();
+    const clearance = useFloatingChromeClearance();
+    const compact = useIsMobileLayoutWidth();
+    const inModal = useIsInsideModalBoundary();
+    const bottomChrome = Platform.OS === 'web' && !compact && !inModal ? clearance : pageBottom;
     return claimsPhoneBottom
         ? resolveFloatingTabBarBottomPadding(safeArea.bottom, Platform.OS === 'ios')
         : (bottomChrome > 0 ? bottomChrome : safeArea.bottom) + PINNED_GAP_PX;

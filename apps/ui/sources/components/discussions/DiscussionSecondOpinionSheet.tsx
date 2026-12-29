@@ -13,6 +13,7 @@ import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/wo
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
+import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { Item } from '@/components/ui/lists/Item';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { ContextualStartLabel } from '@/components/sessions/authoring/ContextualStartLabel';
@@ -432,6 +433,7 @@ function SheetFrame(
   }>,
 ) {
   const pane = props.presentation === 'pane';
+  const Footer = pane && !props.phoneSheet ? PaneFooter : View;
   return (
     <View style={pane ? styles.paneForm : styles.form} testID="second-opinion.sheet">
       {pane ? (
@@ -461,13 +463,17 @@ function SheetFrame(
       >
         {props.children}
       </ScrollView>
-      {props.footer || props.notice ? <View style={[pane ? styles.paneFooter : styles.footer, props.phoneSheet ? styles.phoneFooter : null]}>
+      {props.footer || props.notice ? <Footer style={[pane ? styles.paneFooter : styles.footer, props.phoneSheet ? styles.phoneFooter : null]}>
         {/* On the buttons' own edge, not a list row's inset. */}
         <HappierBodyEdgeContext.Provider value>{props.notice}</HappierBodyEdgeContext.Provider>
         {props.footer ? <View style={styles.footerRow}>{props.footer}</View> : null}
-      </View> : null}
+      </Footer> : null}
     </View>
   );
+}
+
+function PaneFooter(props: React.ComponentProps<typeof View>) {
+  return <PagePinnedBar appearance="embedded" style={props.style}>{props.children}</PagePinnedBar>;
 }
 
 /** The chosen reviewers and the question as they were asked; nothing here changes while approval waits. */

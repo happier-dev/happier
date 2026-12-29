@@ -6,10 +6,12 @@ import {
     type HappierPresenceEnded,
 } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import { CORE_CAPSULE_HOST, useCoreCapsuleColors } from '@/components/ui/status/capsuleHost';
 import { useRemoteViewerHandBackOffer } from '@/components/stream/RemoteViewerControlBar';
 import type { BrowserAgentActivity, BrowserCopresence } from '@/sync/domains/browser/automation/copresence';
@@ -168,6 +170,7 @@ export function BrowserPresenceFooter(
     props: Omit<BrowserPresenceCapsuleProps, 'placement'> & Readonly<{ frameTestID: string }>,
 ): React.ReactElement | null {
     const { frameTestID, ...capsule } = props;
+    const compact = useIsMobileLayoutWidth();
     // While this viewer controls the picture with a finger, its touch bar carries "You have control · Hand back";
     // the footer then draws no second band under it.
     const lendHandBack = capsule.presence.kind === 'human'
@@ -179,8 +182,10 @@ export function BrowserPresenceFooter(
     const barHolds = useRemoteViewerHandBackOffer(offer);
     if (!capsule.ended && (capsule.presence.kind === 'idle' || barHolds)) return null;
     return (
-        <View style={footerStyles.footer} testID={frameTestID}>
-            <BrowserPresenceCapsule {...capsule} placement="inline" />
-        </View>
+        <FloatingChromeClearedFrame enabled={Platform.OS === 'web' && !compact}>
+            <View style={footerStyles.footer} testID={frameTestID}>
+                <BrowserPresenceCapsule {...capsule} placement="inline" />
+            </View>
+        </FloatingChromeClearedFrame>
     );
 }
