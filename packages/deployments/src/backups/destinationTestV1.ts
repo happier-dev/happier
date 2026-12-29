@@ -1,6 +1,5 @@
-import { isBackupVaultDestinationRefV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupConfigurationV1, type DeploymentBackupTestResultV1 } from '@happier-dev/deployments/contracts/v1';
+import { readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupTestResultV1 } from '@happier-dev/deployments/contracts/v1';
 import { RESTIC_REPOSITORY_PASSWORD_INCORRECT_EXIT_CODE_V1, readResticBackupSummaryV1, readResticRepositoryConfigV1, readResticRepositoryInitializationV1, isResticVaultCredentialFailureV1 } from './manifestV1.js';
 import { buildResticRequestV1, type ResticAccessV1, type ResticCommandV1 } from './resticExecutor.js';
 import type { DeploymentBackupNativeResultV1 } from '../actions/backups.js';
@@ -8,7 +7,7 @@ import { backupOperationFailureV1, executeBackupOperationStepV1, readBackupNativ
 
 /** Prove write/read/delete through the admitted native owner. Probe snapshots never enter backup inventory. */
 export async function testDeploymentBackupDestinationV1(input: DeploymentBackupReadInputV1 & Readonly<{
-    operationId: string; initializeIfMissing?: boolean; destinationRef?: DeploymentBackupConfigurationV1['destinationRef'];
+    operationId: string; initializeIfMissing?: boolean;
 }>): Promise<DeploymentBackupTestResultV1> {
     const initial = await executeRepositoryRequestV1(input, { kind: 'config' }).catch(error => {
         if (error && typeof error === 'object' && 'details' in error) throw error;
@@ -46,16 +45,13 @@ function repositoryNativeFailureV1(exitCode: number): RepositoryFailureV1 {
 }
 
 /** Repository access returns closed outcomes; optional diagnostic capture never decides the native exit. */
-async function executeRepositoryRequestV1(input: DeploymentBackupReadInputV1 & Readonly<{
-    destinationRef?: DeploymentBackupConfigurationV1['destinationRef'];
-}>, command: ResticCommandV1)
+async function executeRepositoryRequestV1(input: DeploymentBackupReadInputV1, command: ResticCommandV1)
     : Promise<Extract<DeploymentBackupNativeResultV1, { kind: 'completed' }> | RepositoryFailureV1> {
     if (input.signal.aborted) return repositoryUncertainV1(input.signal);
     const result = await input.execute(buildResticRequestV1({ environmentId: input.environmentId, access: input.access, command }));
     if (input.signal.aborted || result.kind === 'outcome_unknown') return repositoryUncertainV1(input.signal);
     if (result.exitCode === 0) return result;
-    const vaultRepository = input.destinationRef !== undefined && isBackupVaultDestinationRefV1(input.destinationRef);
-    if (isResticVaultCredentialFailureV1(result.exitCode, vaultRepository)) {
+    if (isResticVaultCredentialFailureV1(result.exitCode, input.destinationRef)) {
         return backupOperationFailureV1('backup_vault_recovery_required', 'repository', { ...readBackupNativeFailureEvidenceV1(result) });
     }
     return repositoryNativeFailureV1(result.exitCode);

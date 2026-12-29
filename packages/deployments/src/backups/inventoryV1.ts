@@ -16,9 +16,10 @@ export type DeploymentBackupInventoryResultV1 = Readonly<{ kind: 'listed'; repos
 
 /** Demand-driven selected-repository inventory; history is the existing operation store, not another backup ledger. */
 export async function inventoryDeploymentBackupsV1(input: DeploymentBackupInventoryInputV1): Promise<DeploymentBackupInventoryResultV1> {
+    const repository = { ...input, destinationRef: input.configuration.destinationRef };
     const [configOutcome, snapshotsOutcome] = await Promise.allSettled([
-        executeBackupOperationStepV1(input, { kind: 'config' }, 'repository'),
-        executeBackupOperationStepV1(input, { kind: 'snapshots' }, 'inventory'),
+        executeBackupOperationStepV1(repository, { kind: 'config' }, 'repository'),
+        executeBackupOperationStepV1(repository, { kind: 'snapshots' }, 'inventory'),
     ]);
     if (configOutcome.status === 'rejected') throw configOutcome.reason;
     const config = configOutcome.value;

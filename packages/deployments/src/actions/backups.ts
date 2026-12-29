@@ -3,9 +3,9 @@ import type { DeploymentPostgresBackupScopeV1 } from '@happier-dev/protocol/depl
 import { DeploymentBackupSnapshotV1Schema, DeploymentMysqlBackupMetadataV1Schema, readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupConfigurationV1, type DeploymentBackupSourceV1, type DeploymentEnvironmentContentV1, type DeploymentPreMigrationBackupV1, type DeploymentBackupRestoreCapture, type DeploymentBackupManifest, type DeploymentMysqlBackupMetadataV1 } from '@happier-dev/deployments/contracts/v1';
 
 import { buildResticRequestV1, RESTIC_VOLUME_SOURCE_PATH_V1, type ResticAccessV1, type ResticCommandV1, type ResticRequestV1 } from '../backups/resticExecutor.js';
-import { readResticBackupManifestV1, readResticBackupSummaryV1,
+import { isResticVaultCredentialFailureV1, readResticBackupManifestV1, readResticBackupSummaryV1,
     readResticRepositoryConfigV1, readResticSnapshotsV1 } from '../backups/manifestV1.js';
-import { backupOperationStepV1, readBackDeploymentBackupManifestV1 } from '../backups/verificationV1.js';
+import { backupOperationFailureV1, backupOperationStepV1, readBackupNativeFailureEvidenceV1, readBackDeploymentBackupManifestV1 } from '../backups/verificationV1.js';
 
 /** Facts supplied by the canonical native execution adapter; dump bytes never cross this result. */
 export type DeploymentBackupNativeResultV1 = Readonly<{ kind: 'outcome_unknown' }> | Readonly<{
@@ -85,13 +85,18 @@ async function executeDeploymentBackup(input: DeploymentBackupRunInputV1): Promi
     let missingServices: string[] = [];
     const repository = { repository: input.access.repository, ...(input.access.s3 ? { s3: input.access.s3 } : {}) };
     const checkCancelled = () => { if (input.signal.aborted) refuse('cancelled', 'backup'); };
-    const execute = async (command: ResticCommandV1, source?: DeploymentBackupSourceV1) => {
-        return backupOperationStepV1(command.kind, async () => {
+    const { destinationRef } = input.configuration;
+    const execute = async (command: ResticCommandV1, step: string, source?: DeploymentBackupSourceV1) => {
+        const result = await backupOperationStepV1(command.kind, async () => {
             checkCancelled();
-            const result = await input.execute(buildResticRequestV1({ environmentId: input.environmentId, access: input.access, command }), source);
-            if (result.kind === 'outcome_unknown') return refuse('outcome_unknown');
-            return result;
+            const native = await input.execute(buildResticRequestV1({ environmentId: input.environmentId, access: input.access, command }), source);
+            if (native.kind === 'outcome_unknown') return refuse('outcome_unknown');
+            return native;
         });
+        if (isResticVaultCredentialFailureV1(result.exitCode, destinationRef)) {
+            return backupOperationFailureV1('backup_vault_recovery_required', step, readBackupNativeFailureEvidenceV1(result));
+        }
+        return result;
     };
     try {
         checkCancelled();
@@ -109,7 +114,7 @@ async function executeDeploymentBackup(input: DeploymentBackupRunInputV1): Promi
             if (adapter === 'sqlite-v1' && !data.logicalBackup.path) return refuse('unsupported_action');
             return { source, data, filename: deploymentBackupDumpFilenameV1(adapter, source.service) };
         });
-        const configResult = await execute({ kind: 'config' });
+        const configResult = await execute({ kind: 'config' }, 'repository');
         // Saving the setup proves or creates the repository. A run never creates one: a new, empty repository in place
         // of one that is gone (an unmounted disk) would report a complete backup while every earlier one is lost.
         const { repositoryId } = await backupOperationStepV1('repository', () =>
@@ -119,7 +124,7 @@ async function executeDeploymentBackup(input: DeploymentBackupRunInputV1): Promi
             try {
                 backup = await execute(source.kind === 'volume'
                     ? { kind: 'backupPaths', sourceId: source.sourceId, paths: [RESTIC_VOLUME_SOURCE_PATH_V1] }
-                    : { kind: 'backupStdin', sourceId: source.sourceId, filename: filename! }, source);
+                    : { kind: 'backupStdin', sourceId: source.sourceId, filename: filename! }, 'backup', source);
             } catch (error) {
                 if (failureCode(error) !== 'backup_source_not_running') throw error;
                 // One service that isn't running must not cost the others their backup.
@@ -138,7 +143,7 @@ async function executeDeploymentBackup(input: DeploymentBackupRunInputV1): Promi
                 configRevision: input.configuration.configRevision, repositoryId, snapshotId: summary.snapshotId });
             const producerChecksumSha256 = source.kind === 'dump' ? await backupOperationStepV1('producer', () =>
                 DeploymentBackupSnapshotV1Schema.shape.snapshotId.parse(backup.producer!.checksumSha256)) : undefined;
-            const inventory = await execute({ kind: 'snapshots', snapshotId: summary.snapshotId });
+            const inventory = await execute({ kind: 'snapshots', snapshotId: summary.snapshotId }, 'snapshot');
             const resticManifest = await backupOperationStepV1('snapshot', () => readResticBackupManifestV1({ summary,
                 snapshots: readResticSnapshotsV1(inventory.stdout, inventory.exitCode, inventory.stdoutTruncated),
                 environmentId: input.environmentId, sourceId: source.sourceId,
@@ -160,7 +165,7 @@ async function executeDeploymentBackup(input: DeploymentBackupRunInputV1): Promi
                 ? { ...resticManifest, schemaVersion: 2, kind: 'dump', producerChecksumSha256, postgresScope: scope }
                 : legacyManifest;
             manifests.push(manifest);
-            await readBackDeploymentBackupManifestV1({ ...input, manifest });
+            await readBackDeploymentBackupManifestV1({ ...input, destinationRef, manifest });
             if (source.kind === 'volume') {
                 restoreCaptures.push({ source: legacyManifest, sourceFormat: 'volume',
                     target: { service: source.service, adapter: 'volume-v1', volume: source.volume },

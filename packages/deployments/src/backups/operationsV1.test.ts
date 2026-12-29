@@ -129,6 +129,17 @@ describe('selected repository backup operations', () => {
         expect(readDeploymentBackupMaintenanceFailureEvidenceV1({ details: { nativeFailure: { ...nativeFailure, argv: 'private' } } })).toBeUndefined();
     });
 
+    it('reports the recovery phrase needed when Run backup cannot open its Vault', async () => {
+        const native = boundary({ repositoryExitCode: 12 });
+        const settled: unknown[][] = [];
+        await expect(owners.runDeploymentBackupV1({
+            ...input(native), configuration: { ...configuration, destinationRef: BACKUP_VAULT_DESTINATION_REF_V1 },
+            data: [{ engine: 'postgres', service: 'db', logicalBackup: { adapter: 'postgres-v1', database: 'DATABASE_NAME' } }],
+            onSettled: async (...facts) => { settled.push(facts); },
+        })).rejects.toMatchObject({ code: 'backup_vault_recovery_required', step: 'repository' });
+        expect(settled).toEqual([['failed', configuration.configRevision, 'backup_vault_recovery_required']]);
+    });
+
     it('never initializes an absent repository from inventory, verification or pruning', async () => {
         for (const name of ['inventoryDeploymentBackupsV1', 'verifyDeploymentBackupV1', 'pruneDeploymentBackupsV1']) {
             const native = boundary({ repositoryExitCode: 10 });
