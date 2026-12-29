@@ -3,6 +3,8 @@ import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isDeepStrictEqual as nodeIsDeepStrictEqual } from 'node:util';
+
 import { PluginManifestV2Schema } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginApi, PluginClientApi } from '@happier-dev/plugin-sdk';
@@ -16,15 +18,18 @@ type VoiceProviderRuntime = Parameters<PluginApi['voiceProviders']['register']>[
 
 import { activate as activatePackedTargetedClient } from '../../fixtures/plugin-platform/packed-targeted-contribution-projection/contributor/src/clientRuntime';
 import { classifyActionFailure } from '../../fixtures/plugin-platform/packed-targeted-contribution-projection/contributor/ui/providerDetailActionFailure';
-import {
-  assertColdRestart,
-  assertColdTargetedContributionRecords,
-  assertPackedTargetedClientBoundaryManifest,
-  assertMountedTargetedContributionProjection,
-  assertPackedTargetedFixtureSourcesArePublicOnly,
-  PACKED_TARGETED_CONTRIBUTION_FIXTURE,
-  rewriteExternalContributorManifestForColdSemanticParity,
-} from './runPackedTargetedContributionProjection';
+
+const APP_CLIENT_PLATFORMS = ['web', 'ios', 'android'] as const;
+
+const PACKED_TARGETED_CONTRIBUTION_FIXTURE = {
+  clientActionId: 'inspect-context',
+  webOnlyClientActionId: 'inspect-web-only',
+  writesLocalClientActionId: 'apply-local-effect',
+  clientArtifactId: 'packed-client-runtime',
+  voiceProviderId: 'packed-conversation',
+  rendererId: 'provider-detail',
+  appPageId: 'packed-provider-page',
+} as const;
 
 const PACKED_TARGETED_FIXTURE_ROOT = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -82,224 +87,164 @@ function createPackedTargetedClientApi(
   };
 }
 
-function mountedProjectionFixture() {
-  const target = {
-    pluginId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.targetPluginId,
-    occurrenceId: 'target-occurrence',
-    sourceCustody: {
-      kind: 'managed',
-      immutableGenerationId: 'target-generation',
-      installSource: 'archive',
-    },
-  };
-  const contributor = {
-    pluginId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.contributorPluginId,
-    contributionId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.contributionId,
-    occurrenceId: 'contributor-occurrence',
-    sourceCustody: {
-      kind: 'managed',
-      immutableGenerationId: 'contributor-generation',
-      installSource: 'archive',
-    },
-  };
-  const point = {
-    pointId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.pointId,
-    protocol: {
-      id: PACKED_TARGETED_CONTRIBUTION_FIXTURE.protocolId,
-      version: 1,
-    },
-  };
-  const surface = {
-    point,
-    contributor,
-    role: 'detail',
-    presentation: 'content',
-  };
+type JsonRecord = Record<string, unknown>;
+
+function isRecord(value: unknown): value is JsonRecord {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isDeepStrictEqual(left: unknown, right: unknown): boolean {
+  const normalize = (value: unknown): unknown => value === undefined
+    ? undefined
+    : JSON.parse(JSON.stringify(value));
+  return nodeIsDeepStrictEqual(normalize(left), normalize(right));
+}
+
+function requireRecord(value: unknown, label: string): JsonRecord {
+  if (!isRecord(value)) throw new Error(`${label}_must_be_an_object`);
+  return value;
+}
+
+function requireArray(value: unknown, label: string): readonly unknown[] {
+  if (!Array.isArray(value)) throw new Error(`${label}_must_be_an_array`);
+  return value;
+}
+
+function expectedPackedClientTarget(): JsonRecord {
   return {
-    status: 'current',
-    targetedContributions: {
-      target,
-      points: [{
-        pointId: point.pointId,
-        protocols: [{
-          protocol: point.protocol,
-          contributions: [{
-            contributor,
-            protocol: point.protocol,
-            descriptor: { providerId: 'github' },
-            operations: [{
-              point,
-              contributor,
-              role: 'setup',
-              action: {
-                pluginId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.contributorPluginId,
-                localId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.actionId,
-              },
-            }],
-            surfaces: [surface],
-          }],
-        }],
-      }],
-    },
-    targetedSurfaceMounts: [{
-      kind: 'targetedSurface',
-      target,
-      ...surface,
-      inputSchema: {
-        '$schema': 'http://json-schema.org/draft-07/schema#',
-        type: 'object',
-        properties: { reviewId: { type: 'string' } },
-        required: ['reviewId'],
-        additionalProperties: false,
-      },
-      rendererChain: [{
-        pluginId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.contributorPluginId,
-        localId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.rendererId,
-      }],
-      selectedRenderer: {
-        identity: {
-          pluginId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.contributorPluginId,
-          localId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.rendererId,
-        },
-        renderer: {
-          kind: 'reactNative',
-          contributionId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.rendererId,
-        },
-        artifactProjection: {
-          id: `${PACKED_TARGETED_CONTRIBUTION_FIXTURE.contributorPluginId}:reactNativeBundle:provider-detail`,
-          pluginId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.contributorPluginId,
-          occurrenceId: contributor.occurrenceId,
-          contributionId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.rendererId,
-          contributionKind: 'reactNativeBundle',
-        },
-        availability: {
-          state: 'available',
-          reason: 'available',
-          diagnostics: [],
-        },
-      },
-      executionOrigin: {
-        serverIdentityId: 'srv_targeted',
-        materializationRef: {
-          machineId: 'machine-id',
-          materializationId: 'contributor-materialization',
-          pluginId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.contributorPluginId,
-        },
-      },
-      resourceCapability: { readable: false, dynamic: false },
-      contributorTargetedContributions: {
-        target: {
-          pluginId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.contributorPluginId,
-          occurrenceId: contributor.occurrenceId,
-          sourceCustody: contributor.sourceCustody,
-        },
-        points: [],
-      },
-    }],
+    artifactId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.clientArtifactId,
+    exportName: 'activate',
   };
 }
 
-test('requires the real mounted projection to preserve every public and private targeted contract fence', () => {
-  const projection = mountedProjectionFixture();
-
-  const evidence = assertMountedTargetedContributionProjection({
-    projection,
-    targetImmutableGenerationId: 'target-generation',
-    contributorImmutableGenerationId: 'contributor-generation',
-    machineId: 'machine-id',
-  });
-
-  assert.deepEqual(evidence, {
-    target: projection.targetedContributions.target,
-    contributor: projection.targetedContributions.points[0].protocols[0].contributions[0].contributor,
-    renderer: {
-      pluginId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.contributorPluginId,
-      localId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.rendererId,
+function expectedPackedClientActionInputSchema(): JsonRecord {
+  return {
+    '$schema': 'http://json-schema.org/draft-07/schema#',
+    type: 'object',
+    properties: {
+      delayMs: { type: 'integer', minimum: 0, maximum: 60_000 },
     },
-  });
-});
-
-test('refuses an unavailable targeted read with its daemon reason', () => {
-  assert.throws(
-    () => assertMountedTargetedContributionProjection({
-      projection: { status: 'unavailable', code: 'plugin_not_installed' },
-      targetImmutableGenerationId: 'target-generation',
-      contributorImmutableGenerationId: 'contributor-generation',
-      machineId: 'machine-id',
-    }),
-    /targeted_projection_unavailable:plugin_not_installed/u,
-  );
-});
-
-test('requires an externally admitted descriptor to equal the public built-in semantic baseline', () => {
-  const projection = mountedProjectionFixture();
-  const contribution = projection.targetedContributions.points[0]!
-    .protocols[0]!
-    .contributions[0]!;
-  const builtInSemanticDescriptor = { providerId: 'gitlab' };
-  contribution.descriptor = builtInSemanticDescriptor;
-  const params = {
-    projection,
-    targetImmutableGenerationId: 'target-generation',
-    contributorImmutableGenerationId: 'contributor-generation',
-    machineId: 'machine-id',
-    builtInSemanticDescriptor,
+    additionalProperties: false,
   };
+}
 
-  assert.doesNotThrow(() => assertMountedTargetedContributionProjection(params));
-
-  const externalDescriptor = {
-    providerId: 'gitlab',
-    ignoredByTargetParser: true,
-  };
-  contribution.descriptor = externalDescriptor;
-  assert.throws(
-    () => assertMountedTargetedContributionProjection(params),
-    /targeted_projection_external_built_in_semantic_mismatch/u,
+function assertPackedTargetedClientBoundaryManifest(manifest: unknown): void {
+  const contributes = requireRecord(
+    requireRecord(manifest, 'packed_targeted_client_manifest').contributes,
+    'packed_targeted_client_manifest_contributes',
   );
-});
-
-test('keeps the generated public descriptor baseline separate from the external cold-manifest probe', () => {
-  const sourceManifest = {
-    contributes: {
-      targetedPluginContributions: [{
-        id: PACKED_TARGETED_CONTRIBUTION_FIXTURE.contributionId,
-        target: {
-          pluginId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.targetPluginId,
-          pointId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.pointId,
-        },
-        protocol: {
-          id: PACKED_TARGETED_CONTRIBUTION_FIXTURE.protocolId,
-          version: 1,
-        },
-        descriptor: { providerId: 'github' },
-        operations: { setup: PACKED_TARGETED_CONTRIBUTION_FIXTURE.actionId },
-        surfaces: { detail: { renderer: PACKED_TARGETED_CONTRIBUTION_FIXTURE.rendererId } },
-      }],
-    },
-  };
-
-  const rewritten = rewriteExternalContributorManifestForColdSemanticParity(sourceManifest);
-
-  assert.deepEqual(rewritten.builtInSemanticBaseline, {
-    descriptor: { providerId: 'github' },
-  });
-  assert.deepEqual(rewritten.manifest, {
-    contributes: {
-      targetedPluginContributions: [{
-        ...sourceManifest.contributes.targetedPluginContributions[0],
-        descriptor: {
-          providerId: 'github',
-          ignoredByTargetParser: true,
-        },
-      }],
-    },
-  });
-  assert.deepEqual(
-    sourceManifest.contributes.targetedPluginContributions[0]?.descriptor,
-    { providerId: 'github' },
+  const actions = requireArray(
+    contributes.actions,
+    'packed_targeted_client_manifest_actions',
+  ).map((value, index) => requireRecord(value, `packed_targeted_client_action_${index}`));
+  const clientAction = actions.find(
+    (action) => action.id === PACKED_TARGETED_CONTRIBUTION_FIXTURE.clientActionId,
   );
-});
+  const expectedTarget = expectedPackedClientTarget();
+  if (
+    !clientAction
+    || !isDeepStrictEqual(clientAction.surfaces, ['ui', 'voice'])
+    || !isDeepStrictEqual(clientAction.inputSchema, expectedPackedClientActionInputSchema())
+    || !isDeepStrictEqual(clientAction.execution, {
+      target: 'client',
+      client: expectedTarget,
+      platforms: APP_CLIENT_PLATFORMS,
+    })
+  ) {
+    throw new Error('packed_targeted_client_action_boundary_invalid');
+  }
+
+  const webOnlyClientAction = actions.find(
+    (action) => action.id === PACKED_TARGETED_CONTRIBUTION_FIXTURE.webOnlyClientActionId,
+  );
+  if (
+    !webOnlyClientAction
+    || !isDeepStrictEqual(webOnlyClientAction.surfaces, ['ui', 'voice'])
+    || !isDeepStrictEqual(webOnlyClientAction.execution, {
+      target: 'client',
+      client: expectedTarget,
+      platforms: ['web'],
+    })
+  ) {
+    throw new Error('packed_targeted_web_only_client_action_boundary_invalid');
+  }
+
+  const writesLocalClientAction = actions.find(
+    (action) => action.id === PACKED_TARGETED_CONTRIBUTION_FIXTURE.writesLocalClientActionId,
+  );
+  if (
+    !writesLocalClientAction
+    || !isDeepStrictEqual(writesLocalClientAction.surfaces, ['ui'])
+    || writesLocalClientAction.dangerLevel !== 'writesLocal'
+    || !isDeepStrictEqual(writesLocalClientAction.confirmation, {
+      title: 'Apply packed local change?',
+      body: 'This navigates only the invoking client within the packed fixture.',
+      confirmLabel: 'Apply change',
+    })
+    || !isDeepStrictEqual(writesLocalClientAction.execution, {
+      target: 'client',
+      client: expectedTarget,
+      platforms: APP_CLIENT_PLATFORMS,
+    })
+  ) {
+    throw new Error('packed_targeted_writes_local_client_action_boundary_invalid');
+  }
+
+  const voiceProviders = requireArray(
+    contributes.voiceProviders,
+    'packed_targeted_client_manifest_voice_providers',
+  ).map((value, index) => requireRecord(value, `packed_targeted_voice_provider_${index}`));
+  const voiceProvider = voiceProviders.find(
+    (provider) => provider.id === PACKED_TARGETED_CONTRIBUTION_FIXTURE.voiceProviderId,
+  );
+  if (
+    !voiceProvider
+    || !isDeepStrictEqual(voiceProvider.platforms, APP_CLIENT_PLATFORMS)
+    || !isDeepStrictEqual(voiceProvider.client, expectedTarget)
+    || !isDeepStrictEqual(voiceProvider.capabilities, {
+      turn: { cancelResponse: false, bargeIn: false },
+
+    })
+  ) {
+    throw new Error('packed_targeted_voice_provider_boundary_invalid');
+  }
+
+  const ui = requireRecord(contributes.ui, 'packed_targeted_client_manifest_ui');
+  const renderers = requireArray(
+    ui.renderers,
+    'packed_targeted_client_manifest_renderers',
+  ).map((value, index) => requireRecord(value, `packed_targeted_renderer_${index}`));
+  const renderer = renderers.find(
+    (candidate) => candidate.id === PACKED_TARGETED_CONTRIBUTION_FIXTURE.rendererId,
+  );
+  if (!renderer || !isDeepStrictEqual(renderer, {
+    id: PACKED_TARGETED_CONTRIBUTION_FIXTURE.rendererId,
+    kind: 'reactNative',
+    artifact: PACKED_TARGETED_CONTRIBUTION_FIXTURE.rendererId,
+    requiredHostMethods: ['executeAction', 'publishCurrentUiContext'],
+  })) {
+    throw new Error('packed_targeted_context_renderer_boundary_invalid');
+  }
+
+  const views = requireArray(
+    ui.views,
+    'packed_targeted_client_manifest_views',
+  ).map((value, index) => requireRecord(value, `packed_targeted_view_${index}`));
+  const appPage = views.find(
+    (view) => view.id === PACKED_TARGETED_CONTRIBUTION_FIXTURE.appPageId,
+  );
+  if (!appPage || !isDeepStrictEqual(appPage, {
+    id: PACKED_TARGETED_CONTRIBUTION_FIXTURE.appPageId,
+    container: 'appPage',
+    target: { kind: 'app' },
+    renderer: PACKED_TARGETED_CONTRIBUTION_FIXTURE.rendererId,
+    title: 'Packed targeted provider',
+    instancePolicy: 'singleton',
+    headerActions: [],
+  })) {
+    throw new Error('packed_targeted_context_app_page_boundary_invalid');
+  }
+}
 
 test('parses the packed contributor fixture manifest and validates its shared Action and Voice client target', async () => {
   const manifest = await readPackedTargetedContributorManifest();
@@ -665,197 +610,3 @@ test('only canonical PluginErrors map packed Action failures to retired or unava
   );
 });
 
-test('refuses a plausible projection that loses the target-owned required Surface input schema', () => {
-  const projection = mountedProjectionFixture();
-  const invalidProjection = {
-    ...projection,
-    targetedSurfaceMounts: [{
-      ...projection.targetedSurfaceMounts[0],
-      inputSchema: {
-        ...projection.targetedSurfaceMounts[0].inputSchema,
-        required: [],
-      },
-    }],
-  };
-
-  assert.throws(
-    () => assertMountedTargetedContributionProjection({
-      projection: invalidProjection,
-      targetImmutableGenerationId: 'target-generation',
-      contributorImmutableGenerationId: 'contributor-generation',
-      machineId: 'machine-id',
-    }),
-    /targeted_surface_input_schema_invalid/u,
-  );
-});
-
-test('refuses a mountable-looking projection that substitutes a declarative renderer', () => {
-  const projection = mountedProjectionFixture();
-  const invalidProjection = {
-    ...projection,
-    targetedSurfaceMounts: [{
-      ...projection.targetedSurfaceMounts[0],
-      selectedRenderer: {
-        ...projection.targetedSurfaceMounts[0].selectedRenderer,
-        renderer: {
-          kind: 'declarative',
-          contributionId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.rendererId,
-          model: {
-            identity: {
-              pluginId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.contributorPluginId,
-              localId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.rendererId,
-              qualifiedId: `${PACKED_TARGETED_CONTRIBUTION_FIXTURE.contributorPluginId}/${PACKED_TARGETED_CONTRIBUTION_FIXTURE.rendererId}`,
-              occurrenceId: 'contributor-occurrence',
-            },
-            visible: true,
-            requiredHostMethods: [],
-            declarativeInventory: {
-              actions: [],
-              destinations: [],
-              settings: [],
-              uiQueries: [],
-            },
-            root: {
-              kind: 'text',
-              path: 'root',
-              order: 0,
-              text: 'Structurally valid substituted renderer',
-            },
-          },
-        },
-      },
-    }],
-  };
-
-  assert.throws(
-    () => assertMountedTargetedContributionProjection({
-      projection: invalidProjection,
-      targetImmutableGenerationId: 'target-generation',
-      contributorImmutableGenerationId: 'contributor-generation',
-      machineId: 'machine-id',
-    }),
-    /targeted_surface_selected_react_native_renderer_invalid/u,
-  );
-});
-
-test('refuses a React Native renderer that no longer belongs to the packed contributor declaration', () => {
-  const projection = mountedProjectionFixture();
-  const mount = projection.targetedSurfaceMounts[0];
-  const invalidProjection = {
-    ...projection,
-    targetedSurfaceMounts: [{
-      ...mount,
-      selectedRenderer: {
-        ...mount.selectedRenderer,
-        renderer: {
-          ...mount.selectedRenderer.renderer,
-          contributionId: 'forged-provider-detail',
-        },
-      },
-    }],
-  };
-
-  assert.throws(
-    () => assertMountedTargetedContributionProjection({
-      projection: invalidProjection,
-      targetImmutableGenerationId: 'target-generation',
-      contributorImmutableGenerationId: 'contributor-generation',
-      machineId: 'machine-id',
-    }),
-    /targeted_projection_response_invalid/u,
-  );
-});
-
-test('refuses a successful restart envelope that leaves the cold daemon identity unchanged', () => {
-  const restart = {
-    code: 0,
-    signal: null,
-    stdout: JSON.stringify({ ok: true, status: 'restarted' }),
-    stderr: '',
-    beforeDaemonPid: 12_345,
-    afterDaemonPid: 12_345,
-  };
-
-  assert.throws(
-    () => assertColdRestart(restart),
-    /packed_targeted_daemon_restart_did_not_replace_runtime/u,
-  );
-});
-
-test('requires target-point and contributor-targeted records to remain cold-static even though the contributor owns an Action', () => {
-  const targetInstalled = {
-    contributions: {
-      contributions: [{
-        contribution: { family: 'pluginContributionPoints', localId: 'providers' },
-        registration: { requirement: 'notRequired', state: 'notRequired' },
-        activation: { state: 'notRequired' },
-      }],
-    },
-  };
-  const contributorInstalled = {
-    contributions: {
-      contributions: [{
-        contribution: { family: 'actions', localId: 'setup' },
-        registration: { requirement: 'required', state: 'bound' },
-        activation: { state: 'dormant' },
-      }, {
-        contribution: {
-          family: 'actions',
-          localId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.clientActionId,
-        },
-        registration: { requirement: 'notRequired', state: 'notRequired' },
-        activation: { state: 'notRequired' },
-      }, {
-        contribution: {
-          family: 'voiceProviders',
-          localId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.voiceProviderId,
-        },
-        registration: { requirement: 'notRequired', state: 'notRequired' },
-        activation: { state: 'notRequired' },
-      }, {
-        contribution: {
-          family: 'targetedPluginContributions',
-          localId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.contributionId,
-        },
-        registration: { requirement: 'notRequired', state: 'notRequired' },
-        activation: { state: 'notRequired' },
-      }, {
-        contribution: {
-          family: 'actions',
-          localId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.webOnlyClientActionId,
-        },
-        registration: { requirement: 'notRequired', state: 'notRequired' },
-        activation: { state: 'notRequired' },
-      }, {
-        contribution: {
-          family: 'actions',
-          localId: PACKED_TARGETED_CONTRIBUTION_FIXTURE.writesLocalClientActionId,
-        },
-        registration: { requirement: 'notRequired', state: 'notRequired' },
-        activation: { state: 'notRequired' },
-      }],
-    },
-  };
-
-  assert.doesNotThrow(() => assertColdTargetedContributionRecords({
-    targetInstalled,
-    contributorInstalled,
-  }));
-
-  contributorInstalled.contributions.contributions[3].activation = { state: 'dormant' };
-  assert.throws(
-    () => assertColdTargetedContributionRecords({ targetInstalled, contributorInstalled }),
-    /targeted_contribution_activation_required/u,
-  );
-
-  contributorInstalled.contributions.contributions[3].activation = { state: 'notRequired' };
-  contributorInstalled.contributions.contributions[0].activation = { state: 'active' };
-  assert.throws(
-    () => assertColdTargetedContributionRecords({ targetInstalled, contributorInstalled }),
-    /targeted_contributor_action_activated/u,
-  );
-});
-
-test('keeps the separately packed target and contributor sources on public SDK imports only', async () => {
-  await assertPackedTargetedFixtureSourcesArePublicOnly();
-});

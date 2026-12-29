@@ -285,7 +285,7 @@ test.describe('packed candidate: resources package vertical', () => {
       label: 'author-install',
       args: [
         'plugins',
-        'author',
+        'dev',
         'install',
         pluginRoot,
         '--sdk-registry',
@@ -298,7 +298,7 @@ test.describe('packed candidate: resources package vertical', () => {
       requireSuccessfulEnvelope(await runCliJson({
         ...cliParams,
         label: `author-${operation}`,
-        args: ['plugins', 'author', operation, pluginRoot, '--json'],
+        args: ['plugins', 'dev', operation, pluginRoot, '--json'],
         timeoutMs: 300_000,
       }), `plugins_dev_${operation}`);
     }

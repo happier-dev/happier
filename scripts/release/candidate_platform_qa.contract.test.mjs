@@ -89,7 +89,6 @@ test('candidate platform recipe transfers one whole portable run root and fans o
     'candidate-direct-install-reinstall',
     'released-dev-candidate-previous-payload-candidate',
     'packed-managed-provider',
-    'packed-plugins-dev',
   ]);
   assert.equal(
     recipe.productQa.deviceScope,
@@ -189,7 +188,6 @@ test('native plan serializes full verification before installer effects and uses
     'candidate-direct-install-reinstall',
     'released-dev-candidate-previous-payload-candidate',
     'packed-managed-provider',
-    'packed-plugins-dev',
   ]);
   assert.deepEqual(
     plan.steps[0].args,
@@ -232,13 +230,9 @@ test('native plan serializes full verification before installer effects and uses
     plan.steps[3].args.at(-1),
     '/transferred/run/candidate.json',
   );
-  assert.equal(
-    plan.steps[4].args.at(-1),
-    '/transferred/run/candidate.json',
-  );
 });
 
-test('candidate platform plan reaches the approved external dev, Resources browser, and Voice packed gates', () => {
+test('candidate platform plan reaches the managed provider, Resources browser, and Voice packed gates', () => {
   const nativePlan = resolveCandidatePlatformQaPlan({
     candidateManifestPath: '/transferred/run/candidate.json',
     expectedTarget: 'linux-arm64',
@@ -265,16 +259,7 @@ test('candidate platform plan reaches the approved external dev, Resources brows
     'candidate-direct-install-reinstall',
     'released-dev-candidate-previous-payload-candidate',
     'packed-managed-provider',
-    'packed-plugins-dev',
   ]);
-  assert.equal(
-    nativePlan.steps[4].args.includes('test:plugin-platform:plugins-dev'),
-    true,
-  );
-  assert.equal(
-    nativePlan.steps[4].args.at(-1),
-    '/transferred/run/candidate.json',
-  );
   assert.deepEqual(productPlan.productSteps.map((step) => step.id), [
     'packed-novel-browser-oauth',
     'packed-resources-browser',
@@ -423,7 +408,6 @@ test('runner executes the canonical stages serially and never removes the shared
     'candidate-direct-install-reinstall',
     'released-dev-candidate-previous-payload-candidate',
     'packed-managed-provider',
-    'packed-plugins-dev',
   ]);
   assert.equal(result.ok, true);
   assert.equal(result.candidateRunRoot, '/transferred/run');

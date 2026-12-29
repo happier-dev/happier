@@ -3290,7 +3290,7 @@ async function preparePackedChannelProviderAuthoring(input: Readonly<{
       env,
       args: [
         'plugins',
-        'author',
+        'dev',
         'install',
         pluginRoot,
         '--sdk-registry',
@@ -3302,7 +3302,7 @@ async function preparePackedChannelProviderAuthoring(input: Readonly<{
       cliEntrypoint,
       cwd: fixtureRoot,
       env,
-      args: ['plugins', 'author', 'typecheck', pluginRoot, '--json'],
+      args: ['plugins', 'dev', 'typecheck', pluginRoot, '--json'],
     }, 'plugins_dev_typecheck');
     const archivePath = join(
       fixtureRoot,
@@ -3454,7 +3454,7 @@ async function prepareCandidateHandoffAuthoring(
         env,
         args: [
           'plugins',
-          'author',
+          'dev',
           'install',
           pluginRoot,
           '--sdk-registry',
@@ -3583,7 +3583,7 @@ async function packAndInstallCandidateHandoffGeneration(input: Readonly<{
   for (const operation of ['typecheck', 'build'] as const) {
     await runCandidateHandoffCliJson({
       authoring: input.authoring,
-      args: ['plugins', 'author', operation, pluginRoot, '--json'],
+      args: ['plugins', 'dev', operation, pluginRoot, '--json'],
       expectedKind: `plugins_dev_${operation}`,
     });
   }
@@ -4453,7 +4453,7 @@ export async function runPackedCurrentSourceExternalSessions(): Promise<
       env: daemonEnv,
       args: [
         'plugins',
-        'author',
+        'dev',
         'install',
         agentRoot,
         '--sdk-registry',
