@@ -18,6 +18,7 @@ export const appHarnessSpecs = [
     'sources/app/session/organization/sessionOrganizationReseal.sqlite.composed.integration.spec.ts',
     'sources/app/session/sessionOwnerOpenAttestationTuple.sqlite.composed.integration.spec.ts',
     'sources/app/artifacts/artifactInventoryPublications.composed.integration.spec.ts',
+    'sources/app/artifacts/artifactAllResultsCost.composed.integration.spec.ts',
     'sources/app/api/routes/connect/qualifiedConnectedAccounts/usagePageProjection.composed.integration.spec.ts',
     'sources/app/session/sessionSharedActionConfirmation.sqlite.composed.integration.spec.ts',
     'sources/app/api/routes/session/sessionReadBatch.sqlite.composed.integration.spec.ts',
