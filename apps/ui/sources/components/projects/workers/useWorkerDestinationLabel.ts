@@ -6,7 +6,7 @@ import type {
 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 
 import { useMachinePoolProjections } from '@/sync/engine/machines/useMachinePoolProjections';
-import { useServerScopedMachine } from '@/sync/store/hooks';
+import { useIsMachineListSettled, useServerScopedMachine } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
@@ -75,8 +75,7 @@ export function formatWorkersScriptsRowSummary(
 
 /**
  * Names a saved or chosen Project execution choice from the canonical Machine and Pool projections.
- * "This machine" is the checkout's own Machine; an unresolved Pool stays unnamed until its Home's
- * Pool answer settles, and only a settled answer without it is reported missing.
+ * The Home's inventory must settle before a saved Machine or Pool is reported missing.
  */
 export function useWorkerDestinationLabel(
   serverId: string,
@@ -91,6 +90,7 @@ export function useWorkerDestinationLabel(
         ? destination.machineId
         : '';
   const machineNameOrMissing = useServerScopedMachine(serverId, machineId, selectMachineDisplayNameOrMissing);
+  const machineInventoryReady = useIsMachineListSettled(destination?.kind === 'machine' ? serverId : null);
   const scopes = React.useMemo(
     () => (destination?.kind === 'pool' ? [{ serverId, machines: [] }] : []),
     [destination?.kind, serverId],
@@ -114,9 +114,9 @@ export function useWorkerDestinationLabel(
     if (destinationKind === 'machine') {
       return machineNameOrMissing !== MISSING_MACHINE
         ? { name: machineNameOrMissing ?? machineId, missing: false }
-        : { name: null, missing: true };
+        : { name: null, missing: machineInventoryReady };
     }
     if (poolName !== null) return { name: poolName, missing: false };
     return { name: null, missing: projectionReady };
-  }, [choiceKind, destinationKind, machineId, machineNameOrMissing, poolName, projectionReady]);
+  }, [choiceKind, destinationKind, machineId, machineInventoryReady, machineNameOrMissing, poolName, projectionReady]);
 }
