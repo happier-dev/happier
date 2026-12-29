@@ -9,8 +9,8 @@ import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 import { voiceAgentSessions } from '@/voice/agent/voiceAgentSessions';
 import { voiceConversationBindingResolver } from '@/voice/binding/VoiceConversationBindingResolver';
 import { getVoiceAdapterRegistry, resolveVoiceAdapterContextChannel } from '@/voice/session/voiceAdapterRegistry';
+import { getVoiceSessionAttemptId, subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import { voiceSessionManager } from '@/voice/session/voiceSession';
-import { getVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleControllerStore';
 import { localVoiceRuntimeController } from '@/voice/local/localVoiceRuntimeController';
 import { installDaemonSpeechStreamQaRouteRequirement } from '@/voice/runtime/daemonInference/daemonSpeechStreamQaRouteRequirement';
 import {
@@ -22,7 +22,6 @@ import {
 import type { VoiceQaControllerDeps } from './voiceQaController';
 import { ensureDefaultLocalVoiceQaBinding } from './ensureDefaultLocalVoiceQaBinding';
 import { useVoiceQaStore } from './voiceQaStore';
-import { waitForVoiceQaLifecycleController } from './waitForVoiceQaLifecycleController';
 
 /**
  * The realtime adapter, the media lifecycle controller and the speech transport all address a
@@ -178,18 +177,12 @@ export function createDefaultVoiceQaControllerDeps(): VoiceQaControllerDeps {
             }),
         startMedia: async (target) => {
             resolveMountedHomeRuntimeSessionId(target);
-            const settings = (storage.getState() as any).settings;
-            const expectedProviderId = typeof settings?.voice?.providerId === 'string'
-                ? settings.voice.providerId.trim()
-                : null;
-            const lifecycleController = await waitForVoiceQaLifecycleController({
-                getController: getVoiceSessionLifecycleController,
-                isReady: (controller) => controller.getConfiguredProviderId() === expectedProviderId,
-            });
-            await lifecycleController.toggle(target);
+            await voiceSessionManager.toggle(target);
         },
         stopMedia: async (sessionId) => await voiceSessionManager.stop(sessionId),
         getMediaSnapshot: () => voiceSessionManager.getSnapshot(),
+        getMediaAttemptId: getVoiceSessionAttemptId,
+        subscribeMediaSnapshot: subscribeToVoiceSessionSnapshot,
         qaStore: useVoiceQaStore,
     };
 }

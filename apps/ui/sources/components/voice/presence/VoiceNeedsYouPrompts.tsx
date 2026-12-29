@@ -4,9 +4,9 @@ import { SessionPendingPromptCards } from '@/components/tools/shell/permissions/
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { useSessionWaitingAnswerIds, withoutAnswered } from '@/components/sessions/transcript/source/waitingAnswers';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { groupPendingSessionRequestsByRun } from '@/sync/domains/session/pending/listPendingSessionRequests';
-import { useSession, useSessionMessages } from '@/sync/domains/state/storage';
-import { listPendingPermissionRequests, listPendingUserActionRequests } from '@/utils/sessions/sessionUtils';
+import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
+import { groupPendingSessionRequestsByRun, listPendingRequestListsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
+import { useSession, useStorage } from '@/sync/domains/state/storage';
 
 /**
  * One exact session's waiting requests (permission and user-action prompts), through the canonical
@@ -15,15 +15,26 @@ import { listPendingPermissionRequests, listPendingUserActionRequests } from '@/
  */
 export function useSessionPendingPrompts(address: SessionAddress, runId?: string) {
     const session = useSession(address.sessionId, address.serverId);
-    // Waiting requests are request rows; streamed text never changes them.
-    const { messages } = useSessionMessages(runId ? '' : address.sessionId, { textUpdates: false });
+    const { serverId, sessionId } = address;
+    const messageScope = React.useMemo(() => ({
+        sessionMessages: runId ? [] : [sessionId],
+        sessions: runId ? [] : [sessionId],
+    }), [runId, sessionId]);
+    const slice = useStorage(
+        state => runId ? null : readStoredSessionTranscriptForAddress(state, { serverId, sessionId }),
+        messageScope,
+    );
     const prompts = React.useMemo(() => {
         if (!session) return null;
         const runRequests = runId ? groupPendingSessionRequestsByRun(session).get(runId) ?? [] : null;
-        const permissions = runRequests?.filter(request => request.kind === 'permission') ?? listPendingPermissionRequests(session, messages);
-        const userActions = runRequests?.filter(request => request.kind === 'user_action') ?? listPendingUserActionRequests(session, messages);
+        const { permissionRequests: permissions, userActionRequests: userActions } = runRequests
+            ? {
+                permissionRequests: runRequests.filter(request => request.kind === 'permission'),
+                userActionRequests: runRequests.filter(request => request.kind === 'user_action'),
+            }
+            : listPendingRequestListsFromSession(session, undefined, () => slice);
         return permissions.length + userActions.length > 0 ? { permissions, userActions } : null;
-    }, [messages, runId, session]);
+    }, [runId, session, slice]);
     const requests = React.useMemo(() => prompts ? [...prompts.permissions, ...prompts.userActions] : [], [prompts]);
     const answeredIds = useSessionWaitingAnswerIds(address.sessionId, requests);
     const unanswered = React.useMemo(() => {

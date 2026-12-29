@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react-test-renderer';
+import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
+import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 
 import { createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
 import { getStorage } from '@/sync/domains/state/storage';
@@ -13,7 +16,7 @@ const initialStorageState = getStorage().getState();
 
 const TARGET_SESSION_ID = 'target-session';
 
-function seedSession(thinking: boolean): void {
+function seedSession(thinking: boolean, serverId?: string): void {
     getStorage().setState((state) => ({
         ...state,
         isDataReady: true,
@@ -32,6 +35,7 @@ function seedSession(thinking: boolean): void {
             ...state.sessions,
             [TARGET_SESSION_ID]: createSessionFixture({
                 id: TARGET_SESSION_ID,
+                serverId,
                 thinking,
                 thinkingAt: thinking ? 10 : 0,
                 presence: 'online',
@@ -109,6 +113,36 @@ describe('useVoiceSurfaceModel delegated work', () => {
         expect(model?.delegatedWork?.statusText).toBe('Codex is editing AgentInput.tsx');
 
         await hook.unmount();
+    });
+
+    it('keeps Global unnamed on both surfaces when the next call targets a focused Session', async () => {
+        const address = { serverId: 'target-home', sessionId: TARGET_SESSION_ID };
+        const target = useVoiceTargetStore.getState();
+        seedSession(false, address.serverId);
+        const { useVoiceSurfaceModel } = await import('./useVoiceSurfaceModel');
+        const { beginVoiceSessionRuntimePreparation } = await import('@/voice/session/voiceSessionStore');
+        const snapshot = { adapterId: 'local_conversation', sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+            status: 'connecting', mode: 'idle', canStop: true } as const;
+        const preparation = beginVoiceSessionRuntimePreparation(snapshot, {
+            accountScope: { serverId: address.serverId, accountId: 'target-account' },
+            conversationScope: { kind: 'voice_home' }, targetSessionAddress: null,
+        });
+        preparation.adopt({ ...snapshot, status: 'connected', mode: 'listening' });
+        const hook = await renderHook(() => ({
+            composer: useVoiceSurfaceModel({ variant: 'session', sessionAddress: address }),
+            sidebar: useVoiceSurfaceModel({ variant: 'sidebar' }),
+        }));
+        try {
+            await act(async () => { target.setLastFocusedSessionAddress(address); });
+            for (const model of [hook.getCurrent().composer, hook.getCurrent().sidebar]) {
+                expect(model?.attemptControl.live).toBe(true);
+                expect(model?.targetLabel).toBeNull();
+                expect(model?.subtitle ?? '').not.toContain('Dashboard auth');
+            }
+        } finally {
+            await hook.unmount();
+            target.setLastFocusedSessionAddress(target.lastFocusedSessionAddress);
+        }
     });
 
     it('reports no delegated work when neither the agent nor the session is doing any', async () => {

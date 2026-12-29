@@ -108,7 +108,7 @@ export async function prepareDaemonVoiceInferenceSttSource(params: Readonly<{
     inputMimeType: string;
     normalization: DaemonVoiceInferenceNormalizationDecision;
 }>> {
-    if (Platform.OS === 'web' && params.uri.startsWith('blob:')) {
+    if (params.webBlob || (Platform.OS === 'web' && params.uri.startsWith('blob:'))) {
         const blob = params.webBlob ?? await (await runtimeFetch(params.uri)).blob();
         const transcodedWav = await maybePretranscodeWebBlobToWav(blob);
         if (transcodedWav) {

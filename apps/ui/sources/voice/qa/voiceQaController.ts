@@ -97,6 +97,8 @@ export type VoiceQaControllerDeps = Readonly<{
   startMedia?: (target: SessionAddress | null) => Promise<void>;
   stopMedia?: (sessionId: string, adapterId: string | null) => Promise<void>;
   getMediaSnapshot?: () => VoiceSessionSnapshot;
+  getMediaAttemptId?: () => string | null;
+  subscribeMediaSnapshot?: (notify: () => void) => () => void;
   qaStore: typeof useVoiceQaStore;
 }>;
 
@@ -122,7 +124,7 @@ export function createVoiceQaController(
     provider: VoiceQaStartResult['provider'];
     sessionId: string;
     adapterId: string | null;
-    releaseTransportRouteRequirement: (() => void) | null;
+    release: () => void;
   }> | null = null;
   let activeMediaStart: Promise<VoiceQaStartResult> | null = null;
 
@@ -191,12 +193,32 @@ export function createVoiceQaController(
           throw failure;
         }
 
-        activeMediaSession = {
+        const releaseRoute = pendingMediaTransportRouteRelease;
+        const readSnapshot = deps.getMediaSnapshot;
+        const attemptId = deps.getMediaAttemptId?.();
+        const unsubscribe = deps.subscribeMediaSnapshot?.(() => {
+          if (activeMediaSession !== mediaSession || deps.qaStore.getState().status === 'stopping') return;
+          const current = readSnapshot();
+          if (current.status !== 'disconnected' && current.status !== 'error'
+            && current.sessionId === snapshot.sessionId && current.adapterId === snapshot.adapterId
+            && deps.getMediaAttemptId?.() === attemptId) return;
+          activeMediaSession = null;
+          mediaSession.release();
+          deps.qaStore.getState().setStatus(current.status === 'error' ? 'error' : 'idle');
+          if (current.status === 'error') {
+            deps.qaStore.getState().appendError(current.errorMessage ?? current.errorCode ?? 'voice_qa_media_session_failed');
+          }
+        });
+        const mediaSession = {
           provider,
           sessionId: snapshot.sessionId,
           adapterId: snapshot.adapterId,
-          releaseTransportRouteRequirement: pendingMediaTransportRouteRelease,
+          release: () => {
+            unsubscribe?.();
+            releaseRoute?.();
+          },
         };
+        activeMediaSession = mediaSession;
         pendingMediaTransportRouteRelease = null;
         deps.qaStore.getState().setResolvedSessions({
           targetSessionAddress,
@@ -582,8 +604,8 @@ export function createVoiceQaController(
         try {
           await deps.stopMedia(mediaSession.sessionId, mediaSession.adapterId);
         } finally {
-          mediaSession.releaseTransportRouteRequirement?.();
           activeMediaSession = null;
+          mediaSession.release();
         }
         deps.qaStore.getState().appendSystem('Stopped media QA session');
         deps.qaStore.getState().setStatus('idle');

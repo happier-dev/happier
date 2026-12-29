@@ -264,6 +264,32 @@ describe('one Voice announcer for the whole app shell', () => {
         } finally { await screen.unmount(); preparation.dispose(); }
     });
 
+    it('keeps announcing the call if optional visual registration rejects', async (context) => {
+        const visual = await import('../../../../../../packages/voice-visual/src/index.ts' as string).catch(() => null);
+        if (!visual) { context.skip(); return; }
+        const failure = new Error('Visual feature failed to register');
+        const create = vi.spyOn(visual, 'createVoiceVisualFeature').mockImplementationOnce(() => { throw failure; });
+        const scope = { serverId: 'home', accountId: 'watcher' };
+        getStorage().setState({ profileScope: scope });
+        const snapshot = { adapterId: 'local_conversation', sessionId: 'voice-watch-rejected',
+            status: 'connecting', mode: 'idle', canStop: true } as const;
+        const preparation = beginVoiceSessionRuntimePreparation(snapshot, { accountScope: scope, conversationScope: null });
+        const registration = preparation.visualFeature?.catch(error => error);
+        preparation.adopt({ ...snapshot, status: 'connected', mode: 'listening' });
+        const screen = await renderScreen(<VoiceAnnouncer />);
+        try {
+            expect(await registration).toBe(failure);
+            await act(async () => { setVoiceSessionSnapshot({ ...getVoiceSessionSnapshot(), mode: 'speaking' }); });
+            expect(screen.findByTestId(VOICE_ANNOUNCER_TEST_ID)?.props.children?.props.children)
+                .toBe(tLoose('voiceAssistant.speaking'));
+            expect(getVoiceSessionSnapshot().status).toBe('connected');
+        } finally {
+            await screen.unmount();
+            preparation.dispose();
+            create.mockRestore();
+        }
+    });
+
     it('announces attention on appearance without replacing or repeating the call phase', async () => {
         const session = createSessionFixture({ id: 'voice-session-1', active: true,
             activeAt: Date.now(), updatedAt: Date.now(), pendingPermissionRequestCount: 0,

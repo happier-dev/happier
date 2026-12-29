@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createSessionFixture, renderScreen, standardCleanup, type RenderScreenResult } from '@/dev/testkit';
+import { createSessionFixture, createSessionMessagesFixture, renderScreen, standardCleanup, type RenderScreenResult } from '@/dev/testkit';
+import type { Message } from '@happier-dev/session-core/messages';
+import { buildTranscriptRenderableAggregate } from '@/sync/domains/session/listing/transcriptRenderableAggregate';
 import { getStorage } from '@/sync/domains/state/storage';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -123,6 +125,32 @@ describe('VoiceEndedPendingApproval', () => {
         view.pressByTestId('pending.review');
         expect(routerPush).toHaveBeenCalledTimes(1);
         expect(String(routerPush.mock.calls[0]![0])).toContain(TARGET.sessionId);
+    });
+
+    it.each(['Bash', 'AskUserQuestion'])('finds stored-only %s requests without walking transcript rows', async (tool) => {
+        const message: Message = { id: 'stored-prompt', kind: 'tool-call', localId: null, createdAt: 1_000, children: [],
+            tool: { id: 'stored-tool', name: tool, state: 'running', input: {}, createdAt: 1_000,
+                startedAt: 1_000, completedAt: null, description: null,
+                permission: { id: 'stored-prompt', status: 'pending', kind: tool === 'Bash' ? 'permission' : 'user_action' } } };
+        let rowReads = 0;
+        const messagesById = { get [message.id]() { rowReads += 1; return message; } };
+        const slice = createSessionMessagesFixture({
+            isLoaded: true,
+            messageIdsOldestFirst: [message.id],
+            messagesById,
+            renderableAggregate: buildTranscriptRenderableAggregate({ messages: [message], completedRequests: null }),
+        });
+        getStorage().setState({
+            sessions: { [TARGET.sessionId]: createSessionFixture({
+                id: TARGET.sessionId, serverId: TARGET.serverId, active: true, metadata: null, agentState: null,
+                pendingUserActionRequestCount: tool === 'AskUserQuestion' ? 1 : undefined,
+            }) },
+            sessionMessages: { [TARGET.sessionId]: slice },
+        });
+        rowReads = 0;
+        const view = await render(ended());
+        expect(view.findByTestId('pending.review')).not.toBeNull();
+        expect(rowReads).toBe(0);
     });
 
     it('shows nothing for an ended attempt of another Account', async () => {

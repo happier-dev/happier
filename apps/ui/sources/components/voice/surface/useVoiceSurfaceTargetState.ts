@@ -64,8 +64,29 @@ export function useVoiceSurfaceTargetState(params: Readonly<{
     });
     const bindingScope: VoiceAssistantScope = target.kind;
     const startSessionAddress = target.kind === 'session' ? target.sessionAddress : null;
-    const startServerId = startSessionAddress?.serverId ?? null;
     const startSessionId = startSessionAddress?.sessionId ?? null;
+    const voiceAgentEnabled = useFeatureEnabled(
+        surfaceCapabilities?.requiresVoiceAgentFeature === true ? 'voice.agent' : null,
+    );
+    const daemonLocalVoiceUnavailable =
+        surfaceCapabilities?.requiresVoiceAgentFeature === true
+        && voiceAgentEnabled !== true;
+
+    return {
+        activityFeedEnabled,
+        allowsGlobalStart,
+        bindingScope,
+        agentRuntime: surfaceCapabilities?.agentRuntime ?? null,
+        daemonLocalVoiceUnavailable,
+        routeSessionId,
+        startSessionId,
+        startSessionAddress,
+    };
+}
+
+export function useVoiceSurfaceTargetLabel(targetSessionAddress: SessionAddress | null): string | null {
+    const startServerId = targetSessionAddress?.serverId ?? null;
+    const startSessionId = targetSessionAddress?.sessionId ?? null;
     const targetMetadataScope = React.useMemo(
         () => (startServerId && startSessionId
             ? {
@@ -93,36 +114,13 @@ export function useVoiceSurfaceTargetState(params: Readonly<{
     );
     const targetDisplayName = useStorage(selectTargetDisplayName, targetMetadataScope);
     const isSessionVisible = useSessionRecordingVisibility();
-    const voiceAgentEnabled = useFeatureEnabled(
-        surfaceCapabilities?.requiresVoiceAgentFeature === true ? 'voice.agent' : null,
-    );
-    const bargeInEnabled = surfaceCapabilities?.bargeInEnabled === true;
-    const cancelResponseSupported = surfaceCapabilities?.cancelResponse === 'immediate';
-    const daemonLocalVoiceUnavailable =
-        surfaceCapabilities?.requiresVoiceAgentFeature === true
-        && voiceAgentEnabled !== true;
-
     /*
      * What this device shows its own user: the target Session's display name, from the same
      * display-name owner as every other Session label. Voice privacy limits what is shared with the
      * provider (`resolveVoiceSessionLabel`, for the model). Recording discretion masks this incidental
      * identity while keeping the configured target. A target absent on this device has no name to show.
      */
-    const targetLabel = startSessionAddress && targetDisplayName !== null
-        ? !isSessionVisible(startSessionAddress) ? t('message.provenanceSession') : targetDisplayName
+    return targetSessionAddress && targetDisplayName !== null
+        ? !isSessionVisible(targetSessionAddress) ? t('message.provenanceSession') : targetDisplayName
         : null;
-
-    return {
-        activityFeedEnabled,
-        allowsGlobalStart,
-        bargeInEnabled,
-        bindingScope,
-        cancelResponseSupported,
-        agentRuntime: surfaceCapabilities?.agentRuntime ?? null,
-        daemonLocalVoiceUnavailable,
-        routeSessionId,
-        startSessionId,
-        startSessionAddress,
-        targetLabel,
-    };
 }

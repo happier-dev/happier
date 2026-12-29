@@ -2376,7 +2376,7 @@ describe('useVoiceAttemptControl capture and caption projection', () => {
     const merge = vi.spyOn(mergeOwner, 'mergeVoiceSurfaceTranscriptEntries');
     const latest = vi.spyOn(
       mergeOwner,
-      'resolveVoiceSurfaceLatestTranscriptText',
+      'prepareVoiceSurfaceLatestTranscriptText',
     );
     const conversationSessionId = 'compact-line-conversation';
     voiceSessionBindingStore.getState().bind({

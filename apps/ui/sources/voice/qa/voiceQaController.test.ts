@@ -46,7 +46,7 @@ const { resolveSessionLiveConsumption } = await import('@/sync/runtime/sessionLi
 afterAll(() => restoreModuleLoader());
 const fixtureStorage = await getStorage();
 const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
-const { getVoiceSessionLifecycleController, setVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleControllerStore');
+const { acknowledgeVoiceSessionRuntimeReady, getVoiceSessionLifecycleController, setVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleControllerStore');
 const { voiceSessionManager } = await import('@/voice/session/voiceSession');
 const { getVoiceConversationRuntimeSnapshot } = await import('@/voice/runtime/machine/voiceConversationRuntimeStore');
 const { readDaemonSpeechStreamQaRouteRequirement } = await import('@/voice/runtime/daemonInference/daemonSpeechStreamQaRouteRequirement');
@@ -1202,6 +1202,7 @@ describe('voiceQaController', () => {
       lifecycle = createVoiceSessionLifecycleController();
       lifecycle.setConfiguredProviderId('local_conversation');
       setVoiceSessionLifecycleController(lifecycle);
+      acknowledgeVoiceSessionRuntimeReady(true);
       vi.stubEnv('EXPO_PUBLIC_DEBUG', '1');
     });
     afterEach(async () => {
@@ -1230,6 +1231,25 @@ describe('voiceQaController', () => {
       await controller.stop();
       expect(voiceSessionManager.getSnapshot().status).toBe('disconnected');
       expect(readDaemonSpeechStreamQaRouteRequirement('s1')).toBeNull();
+    });
+
+    it('releases the route on a production stop and starts a fresh media attempt', async () => {
+      const { setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
+      const unsubscribe = lifecycle.subscribe(() => setVoiceSessionSnapshot(lifecycle.getSnapshot()));
+      const controller = createVoiceQaController();
+      const params = { sessionAddress: qaAddress('s1'), mode: 'media' as const, transportRouteRequirement: 'server_relay' as const };
+      try {
+        await controller.start(params);
+        await voiceSessionManager.stop('s1');
+        expect(readDaemonSpeechStreamQaRouteRequirement('s1')).toBeNull();
+        expect(useVoiceQaStore.getState().status).toBe('idle');
+        await controller.start(params);
+        expect(voiceSessionManager.getSnapshot().status).toBe('connected');
+        expect(nativeMicRequestPermissionsAsync).toHaveBeenCalledTimes(2);
+      } finally {
+        await controller.stop();
+        unsubscribe();
+      }
     });
 
     it('coalesces repeated media Start attempts without toggling the production lifecycle or leaking a forced route', async () => {

@@ -18,22 +18,27 @@ function canonicalEntryId(item: CanonicalVoiceTranscriptItem): string {
   });
 }
 
-function mergedEntries(
-  persisted: readonly (VoiceTranscriptEntry | VoiceSurfaceTranscriptEntry)[],
-  canonical: readonly CanonicalVoiceTranscriptItem[],
-): ReadonlyMap<string, VoiceTranscriptEntry | VoiceSurfaceTranscriptEntry> {
+function indexPersistedEntries(persisted: readonly (VoiceTranscriptEntry | VoiceSurfaceTranscriptEntry)[]) {
   const entries = new Map<string, VoiceTranscriptEntry | VoiceSurfaceTranscriptEntry>();
   let latestCreatedAt = 0;
   for (const entry of persisted) {
     latestCreatedAt = Math.max(latestCreatedAt, entry.createdAt);
     entries.set(entry.id, entry);
   }
+  return { entries, latestCreatedAt };
+}
+
+function overlayCanonicalEntries(
+  persisted: ReturnType<typeof indexPersistedEntries>,
+  canonical: readonly CanonicalVoiceTranscriptItem[],
+): ReadonlyMap<string, VoiceSurfaceTranscriptEntry> {
+  const entries = new Map<string, VoiceSurfaceTranscriptEntry>();
   for (const item of canonical) {
     const id = canonicalEntryId(item);
-    const previous = entries.get(id);
+    const previous = entries.get(id) ?? persisted.entries.get(id);
     entries.set(id, {
       id,
-      createdAt: previous?.createdAt ?? latestCreatedAt + item.firstSequence + 1,
+      createdAt: previous?.createdAt ?? persisted.latestCreatedAt + item.firstSequence + 1,
       kind: item.role,
       text: item.text,
       interrupted: false,
@@ -55,7 +60,9 @@ export function mergeVoiceSurfaceTranscriptEntries(
   persisted: readonly (VoiceTranscriptEntry | VoiceSurfaceTranscriptEntry)[],
   canonical: readonly CanonicalVoiceTranscriptItem[],
 ): readonly VoiceSurfaceTranscriptEntry[] {
-  const entries = [...mergedEntries(persisted, canonical).values()].map((entry): VoiceSurfaceTranscriptEntry => ({
+  const indexed = indexPersistedEntries(persisted);
+  for (const [id, entry] of overlayCanonicalEntries(indexed, canonical)) indexed.entries.set(id, entry);
+  const entries = [...indexed.entries.values()].map((entry): VoiceSurfaceTranscriptEntry => ({
     ...entry,
     transcriptState: 'transcriptState' in entry ? entry.transcriptState : entry.interrupted ? 'interrupted' : 'final',
     announce: 'announce' in entry ? entry.announce : false,
@@ -64,14 +71,18 @@ export function mergeVoiceSurfaceTranscriptEntries(
   return Object.freeze(entries.sort(compareEntries));
 }
 
-/** Same overlay/order semantics as the detail feed, without sorting or building a detail array. */
-export function resolveVoiceSurfaceLatestTranscriptText(
-  persisted: readonly (VoiceTranscriptEntry | VoiceSurfaceTranscriptEntry)[],
-  canonical: readonly CanonicalVoiceTranscriptItem[],
-): string | null {
-  let latest: VoiceTranscriptEntry | null = null;
-  for (const entry of mergedEntries(persisted, canonical).values()) {
-    if (!latest || compareEntries(latest, entry) < 0) latest = entry;
+/** Cache stored ordering once and apply the same overlay as the detail feed. */
+export function prepareVoiceSurfaceLatestTranscriptText(persisted: readonly VoiceTranscriptEntry[]) {
+  const indexed = indexPersistedEntries(persisted);
+  let latestPersisted: VoiceTranscriptEntry | null = null;
+  for (const entry of indexed.entries.values()) {
+    if (!latestPersisted || compareEntries(latestPersisted, entry) < 0) latestPersisted = entry;
   }
-  return latest?.text ?? null;
+  return (canonical: readonly CanonicalVoiceTranscriptItem[]): string | null => {
+    let latest = latestPersisted;
+    for (const entry of overlayCanonicalEntries(indexed, canonical).values()) {
+      if (!latest || latest.id === entry.id || compareEntries(latest, entry) < 0) latest = entry;
+    }
+    return latest?.text ?? null;
+  };
 }

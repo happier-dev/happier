@@ -116,22 +116,10 @@ async function transcribeRecordedAudioWithExplicitDaemonQaTarget(
     }>,
     daemonClientDeps?: Partial<DaemonVoiceInferenceClientDeps>,
 ): Promise<string | null> {
-    const preparedSource = params.webFile
-        ? {
-            source: {
-                kind: 'web' as const,
-                file: params.webFile,
-            },
-            inputMimeType: params.webFile.type || 'audio/wav',
-            normalization: {
-                inputTransport: 'upload_transfer' as const,
-                strategy: 'ui_pretranscoded_pcm16_fallback' as const,
-                systemFfmpegAllowed: false as const,
-            },
-        }
-        : await prepareDaemonVoiceInferenceSttSource({
-            uri: params.uri,
-        });
+    const preparedSource = await prepareDaemonVoiceInferenceSttSource({
+        uri: params.uri,
+        webBlob: params.webFile,
+    });
 
     const transcription = await new DaemonSttController({
         client: new DaemonVoiceInferenceClient({

@@ -129,7 +129,15 @@ export function useVoicePresenceDrag(input: Readonly<{
     }, [initialPoint, isWeb, webX, webY]);
 
     const handleWebMove = React.useCallback((move: CompanionPointerDragMove) => {
-        webReleasePendingRef.current = true;
+        if (!webReleasePendingRef.current) {
+            cancelAnimation(webX);
+            cancelAnimation(webY);
+            webPointRef.current = { x: webX.get(), y: webY.get() };
+            webReleasePendingRef.current = true;
+            webProgress.set(snapMotion
+                ? 1
+                : withTiming(1, { duration: VOICE_MOTION.feedback.durationMs }));
+        }
         const next = clampVoicePresencePoint({
             x: webPointRef.current.x + move.deltaX,
             y: webPointRef.current.y + move.deltaY,
@@ -137,16 +145,6 @@ export function useVoicePresenceDrag(input: Readonly<{
         webPointRef.current = next;
         webX.set(next.x);
         webY.set(next.y);
-    }, [webX, webY]);
-
-    const handleWebDragStart = React.useCallback(() => {
-        cancelAnimation(webX);
-        cancelAnimation(webY);
-        webPointRef.current = { x: webX.get(), y: webY.get() };
-        webReleasePendingRef.current = false;
-        webProgress.set(snapMotion
-            ? 1
-            : withTiming(1, { duration: VOICE_MOTION.feedback.durationMs }));
     }, [snapMotion, webProgress, webX, webY]);
 
     const settleWebRelease = React.useCallback((release: Readonly<{ velocityX: number; velocityY: number }>) => {
@@ -196,7 +194,6 @@ export function useVoicePresenceDrag(input: Readonly<{
         coordinateSpace: 'client',
         selectors: input.pointerSelectors ?? VOICE_ORB_POINTER_DRAG_SELECTORS,
         onDragMove: handleWebMove,
-        onDragStart: handleWebDragStart,
         onDragEnd: handleWebDragEnd,
         onDragRelease: handleWebRelease,
     });
@@ -208,17 +205,20 @@ export function useVoicePresenceDrag(input: Readonly<{
         [isWeb, nativeShouldSuppressPress, webShouldSuppressPress],
     );
 
+    const settleNativePoint = pan.settleToPoint;
     const moveTo = React.useCallback((point: CompanionPoint) => {
         const next = clampVoicePresencePoint(point, boundsRef.current);
-        const x = isWeb ? webX : pan.translateX;
-        const y = isWeb ? webY : pan.translateY;
-        cancelAnimation(x);
-        cancelAnimation(y);
-        webPointRef.current = next;
-        x.set(next.x);
-        y.set(next.y);
+        if (isWeb) {
+            cancelAnimation(webX);
+            cancelAnimation(webY);
+            webPointRef.current = next;
+            webX.set(next.x);
+            webY.set(next.y);
+        } else {
+            settleNativePoint(next);
+        }
         onDragRelease({ point: next, velocityX: 0, velocityY: 0 });
-    }, [isWeb, onDragRelease, pan.translateX, pan.translateY, webX, webY]);
+    }, [isWeb, onDragRelease, settleNativePoint, webX, webY]);
 
     return {
         gesture: pan.gesture,

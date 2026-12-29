@@ -1,5 +1,5 @@
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentTextMessage, UserTextMessage } from '@happier-dev/session-core/messages';
 
 import { createSessionFixture, createSessionMessagesFixture, renderHook, standardCleanup } from '@/dev/testkit';
@@ -131,14 +131,43 @@ describe('useVoiceSurfaceConversationState transcript gating (L10.T4)', () => {
         const original = { kind: 'agent-text' as const, id: anchorId, localId: null, createdAt: 1,
             text: 'Original old text', isThinking: false };
         const latest: UserTextMessage = { kind: 'user-text', id: 'latest', localId: null, createdAt: 2, text: 'Newest persisted' };
+        const history = Array.from({ length: 40 }, (_, index): UserTextMessage => ({
+            kind: 'user-text', id: `history-${String(index).padStart(3, '0')}`, localId: null, createdAt: 1, text: 'Previous turn',
+        }));
+        const stored = [...history, original, latest];
         getStorage().setState({ sessionMessages: { [CONVERSATION_ID]: createSessionMessagesFixture({
-            messageIdsOldestFirst: [anchorId, latest.id], messagesById: { [anchorId]: original, [latest.id]: latest },
+            messageIdsOldestFirst: stored.map(entry => entry.id),
+            messagesById: Object.fromEntries(stored.map(entry => [entry.id, entry])),
         }) } });
         const params = { providerId: PROVIDER_ID, activeControlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
             surfaceSessionId: null, transcriptEnabled: true, voiceSettings: {} };
         const hook = await renderHook(() => useVoiceSurfaceLatestTranscriptText(params));
-        try { expect(hook.getCurrent()).toBe('Newest persisted'); }
-        finally {
+        const compare = String.prototype.localeCompare;
+        let historyComparisons = 0;
+        const spy = vi.spyOn(String.prototype, 'localeCompare').mockImplementation(function (this: string, other) {
+            if (this.includes('history-') && other.includes('history-')) historyComparisons += 1;
+            return compare.call(this, other);
+        });
+        try {
+            expect(hook.getCurrent()).toBe('Newest persisted');
+            await act(async () => {
+                projectCanonicalVoiceTranscriptEvent({ conversationSessionId: CONVERSATION_ID, event: {
+                    v: 1, type: 'voice.transcript.updated', epoch: attempt.epoch, sequence: 2, revision: 2,
+                    eventId: 'older-revised', itemId: 'older', role: 'assistant', text: 'Second correction', provenance: 'live',
+                } });
+            });
+            expect(hook.getCurrent()).toBe('Newest persisted');
+            expect(historyComparisons).toBe(0);
+            await act(async () => {
+                const previous = getStorage().getState().sessionMessages[CONVERSATION_ID]!;
+                getStorage().setState({ sessionMessages: { [CONVERSATION_ID]: {
+                    ...previous,
+                    messagesById: { ...previous.messagesById, [latest.id]: { ...latest, text: 'Edited persisted' } },
+                } } });
+            });
+            expect(hook.getCurrent()).toBe('Edited persisted');
+        } finally {
+            spy.mockRestore();
             await hook.unmount();
             await releaseCanonicalVoiceTranscriptConversation({ conversationSessionId: CONVERSATION_ID, attemptIdentity: attempt.attemptIdentity });
         }

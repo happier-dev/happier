@@ -360,7 +360,12 @@ const selectVoiceAttemptSettings = ({ voice }: Pick<Settings, 'voice'>) => {
     return attempt;
 };
 
-export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): VoiceAttemptControlProjection {
+export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): VoiceAttemptControlProjection & Readonly<{
+    canBargeIn: boolean;
+    canCancelTurn: boolean;
+    onBargeIn: () => void | Promise<boolean>;
+    onCancelTurn: () => void | Promise<boolean>;
+}> {
     const ownsVoiceRuntime = resolveDesktopWindowContext().role === 'primary';
     const router = useRouter();
     const navigateWithFocusReturn = useNavigationFocusReturn();
@@ -937,6 +942,18 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     const canStart = control.canStart;
     const canMute = control.canMute;
     const muted = control.muted;
+    const hasTurnSession = Boolean(snapSessionId?.trim());
+    const canBargeIn = hasTurnSession && capabilities?.bargeInEnabled === true && surfaceState === 'speaking' && !muted;
+    const canCancelTurn = hasTurnSession && capabilities?.cancelResponse === 'immediate'
+        && snap.status === 'connected' && (snap.mode === 'thinking' || snap.mode === 'speaking');
+    const onBargeIn = React.useCallback(() => {
+        if (!canBargeIn || !expectedAttempt) return;
+        return executeControl('ui.voice_global.turn_control', { expectedAttempt, control: 'interrupt' }, 'VoiceAttemptControl.interrupt');
+    }, [canBargeIn, executeControl, expectedAttempt]);
+    const onCancelTurn = React.useCallback(() => {
+        if (!canCancelTurn || !expectedAttempt) return;
+        return executeControl('ui.voice_global.turn_control', { expectedAttempt, control: 'cancel' }, 'VoiceAttemptControl.cancel');
+    }, [canCancelTurn, executeControl, expectedAttempt]);
     const refusalReasonKey = startAdmission.refusal?.reasonKey;
     const refusalRecoveryAction = startAdmission.refusal?.recoveryAction;
     const recoverStart = React.useCallback(() => {
@@ -1163,6 +1180,10 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     return React.useMemo(
         () => ({
             ...control,
+            canBargeIn,
+            canCancelTurn,
+            onBargeIn,
+            onCancelTurn,
             runningElsewhere,
             startRefusal,
             quotaRecovery,
@@ -1210,6 +1231,10 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         }),
         [
             control,
+            canBargeIn,
+            canCancelTurn,
+            onBargeIn,
+            onCancelTurn,
             runningElsewhere,
             startRefusal,
             quotaRecovery,

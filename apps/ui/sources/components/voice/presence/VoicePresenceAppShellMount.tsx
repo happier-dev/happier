@@ -90,9 +90,10 @@ function VoiceFloatingPresenceRuntime(props: Readonly<{ container: 'island' | 'o
     // A reading stays presented with its Stop whatever the call can do next.
     const visible = !yieldsToSection && (resolveVoicePresenceReadAloud(voice, readAloud) !== null
         || (voice.availability !== 'unavailable' && (orb || presentsVoiceCallStatus(voice))));
-    React.useLayoutEffect(() => visible ? registerVoiceGlancePresentation((expanded) => {
+    const glanceAvailable = visible && presentsVoiceCallStatus(voice);
+    React.useLayoutEffect(() => glanceAvailable ? registerVoiceGlancePresentation((expanded) => {
         if (!expanded || !revealVoiceCompanionSection()) setOpen(expanded);
-    }) : undefined, [visible]);
+    }) : undefined, [glanceAvailable]);
     if (!visible) return null;
     return <VoiceVisibleFloatingPresence {...props} voice={voice} phone={phone} open={open} />;
 }

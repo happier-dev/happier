@@ -32,6 +32,7 @@ import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { answerVoiceRealtimePreparationHttpRequest } from '@/dev/testkit/harness/voiceRealtimePreparationHttpBoundary';
 import { createSessionFixture } from '@/dev/testkit';
+import * as surfaceTarget from '@/components/voice/surface/useVoiceSurfaceTargetState';
 import { createPlainSessionByIdResponseFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES } from '@/voice/registry/generatedBundledVoiceRuntimeEntries';
@@ -1286,7 +1287,13 @@ describe('mounted Voice Brief request', () => {
         await selectService();
         void lifecycle?.toggle(null);
         await speech.connect();
-        await openBrief();
+        const extraTargetResolution = vi.spyOn(surfaceTarget, 'useVoiceSurfaceTargetState');
+        try {
+            await openBrief();
+            expect(extraTargetResolution).not.toHaveBeenCalled();
+        } finally {
+            extraTargetResolution.mockRestore();
+        }
         const attemptId = getVoiceSessionAttemptId();
         await speech.waitForSpoken();
         await act(async () => speech.startOutput('initial-brief'));
@@ -1307,6 +1314,7 @@ describe('mounted Voice Brief request', () => {
         expect(outcome).toEqual({ ok: true, result: { status: 'waiting', attemptId } });
         await speech.waitForInterrupted();
         expect(lifecycle?.getSnapshot().status).toBe('connected');
+        expect(getVoiceSessionAttemptId()).toBe(attemptId);
         expect(executeVoiceBriefOperation('retry')).toEqual({ ok: false, errorCode: 'voice_brief_not_retryable' });
         await screen!.unmount(); screen = null;
         // Request now navigates to Home; non-request controls still require their mounted owner.

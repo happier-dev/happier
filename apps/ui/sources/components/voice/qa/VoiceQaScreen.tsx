@@ -31,6 +31,8 @@ import { getVoiceConversationRuntimeSnapshot } from '@/voice/runtime/machine/voi
 import { daemonSpeechStreamDiagnostics } from '@/voice/runtime/daemonInference/daemonSpeechStreamDiagnostics';
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 import { useVoiceSessionStore } from '@/voice/session/voiceSessionStore';
+import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
+import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
 import { selectVoiceTranscriptEntriesForConversationSession } from '@/voice/transcript/voiceTranscriptSelectors';
 import {
   readLocalConversationVoiceSettings,
@@ -207,20 +209,20 @@ export function VoiceQaScreen() {
     }
   }, [routeSessionId]);
   React.useEffect(() => {
-    if (!recordedAudioDaemonSttPackId && routeRecordedAudioDaemonSttPackId) {
+    if (routeRecordedAudioDaemonSttPackId) {
       setRecordedAudioDaemonSttPackId(routeRecordedAudioDaemonSttPackId);
     }
-  }, [recordedAudioDaemonSttPackId, routeRecordedAudioDaemonSttPackId]);
+  }, [routeRecordedAudioDaemonSttPackId]);
   React.useEffect(() => {
-    if (!recordedAudioDaemonMachineId && routeRecordedAudioDaemonMachineId) {
+    if (routeRecordedAudioDaemonMachineId) {
       setRecordedAudioDaemonMachineId(routeRecordedAudioDaemonMachineId);
     }
-  }, [recordedAudioDaemonMachineId, routeRecordedAudioDaemonMachineId]);
+  }, [routeRecordedAudioDaemonMachineId]);
   React.useEffect(() => {
-    if (!recordedAudioDaemonBasePath && routeRecordedAudioDaemonBasePath) {
+    if (routeRecordedAudioDaemonBasePath) {
       setRecordedAudioDaemonBasePath(routeRecordedAudioDaemonBasePath);
     }
-  }, [recordedAudioDaemonBasePath, routeRecordedAudioDaemonBasePath]);
+  }, [routeRecordedAudioDaemonBasePath]);
   const releaseRecordedAudioObjectUrl = React.useCallback(() => {
     const currentObjectUrl = recordedAudioObjectUrlRef.current;
     if (!currentObjectUrl) return;
@@ -361,17 +363,17 @@ export function VoiceQaScreen() {
     () => createVoiceQaFormatterPrefs(appState.settings),
     [appState.settings],
   );
-  const boundConversationSessionId = React.useMemo(() => {
-    if (qaState.runtimeSessionId) return qaState.runtimeSessionId;
-    const controlSessionId = qaState.sessionId ?? voiceSessionState.sessionId ?? null;
-    if (!controlSessionId) return null;
-    return voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId })?.conversationSessionId ?? null;
-  }, [appState, bindingState, qaState.runtimeSessionId, qaState.sessionId, voiceSessionState.sessionId]);
   const boundVoiceBinding = React.useMemo(() => {
     const controlSessionId = qaState.sessionId ?? voiceSessionState.sessionId ?? null;
     if (!controlSessionId) return null;
     return voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId }) ?? null;
   }, [appState, bindingState, qaState.sessionId, voiceSessionState.sessionId]);
+  const conversationAddress = React.useMemo(() => {
+    if (qaState.runtimeSessionId) {
+      return resolveVoiceBindingBySessionId({ sessionId: qaState.runtimeSessionId })?.conversationSessionAddress ?? null;
+    }
+    return boundVoiceBinding?.conversationSessionAddress ?? null;
+  }, [appState, bindingState, boundVoiceBinding, qaState.runtimeSessionId]);
   const helperSessionAddress = qaState.targetSessionAddress
     ?? boundVoiceBinding?.targetSessionAddress
     ?? targetState.primaryActionSessionAddress
@@ -387,31 +389,25 @@ export function VoiceQaScreen() {
     [appState, formatterPrefs, helperSessionAddress, qaState.sessionId],
   );
   const runtimeSessionId =
-    normalizeSessionId(qaState.runtimeSessionId)
-    ?? normalizeSessionId(boundVoiceBinding?.conversationSessionId)
+    conversationAddress?.sessionId
+    ?? normalizeSessionId(qaState.runtimeSessionId)
     ?? normalizeSessionId(voiceSessionState.sessionId)
     ?? null;
   const runtimeSessionText = React.useMemo(
     () =>
-      formatVoiceQaSessionLabel(runtimeSessionId, formatterPrefs, {
+      formatVoiceQaSessionLabel(conversationAddress ?? runtimeSessionId, formatterPrefs, {
         emptyLabel: t('common.none'),
         globalLabel: t('voiceActivity.format.voiceAgent'),
         fallbackLabel: t('devVoiceQa.runtimeSession'),
       }),
-    [appState, formatterPrefs, runtimeSessionId],
+    [appState, conversationAddress, formatterPrefs, runtimeSessionId],
   );
-  const projectedConversationSessionId = React.useMemo(
-    () => normalizeSessionId(boundConversationSessionId) ?? normalizeSessionId(effectiveActivitySessionId),
-    [boundConversationSessionId, effectiveActivitySessionId],
-  );
-  const projectedConversationEntries = React.useMemo(
-    () =>
-      selectVoiceTranscriptEntriesForConversationSession(
-        appState,
-        projectedConversationSessionId,
-      ),
-    [appState, projectedConversationSessionId],
-  );
+  const projectedConversationEntries = React.useMemo(() => {
+    if (!conversationAddress) return selectVoiceTranscriptEntriesForConversationSession(appState, effectiveActivitySessionId);
+    const { sessionId } = conversationAddress;
+    const slice = readStoredSessionTranscriptForAddress(appState, conversationAddress);
+    return selectVoiceTranscriptEntriesForConversationSession({ sessionMessages: { [sessionId]: slice } }, sessionId);
+  }, [appState, conversationAddress, effectiveActivitySessionId]);
   const outputTapSnapshot = React.useSyncExternalStore(
     subscribeToVoiceQaOutputTap,
     getVoiceQaOutputTapSnapshot,
@@ -650,17 +646,13 @@ export function VoiceQaScreen() {
                 display="inverted"
                 onPress={() => voiceQaController.clear()}
               />
-              {boundConversationSessionId ? (
+              {conversationAddress ? (
                 <RoundButton
                   testID="voiceQa.openConversation"
                   title={t('common.open')}
                   size="normal"
                   display="inverted"
-                  onPress={() => router.push(buildScopedSessionRouteHref({
-                    sessionId: boundConversationSessionId,
-                    // The binding names the conversation carrier's Home.
-                    serverId: boundVoiceBinding?.conversationSessionAddress?.serverId ?? null,
-                  }) as any)}
+                  onPress={() => router.push(buildScopedSessionRouteHref(conversationAddress))}
                 />
               ) : null}
               {routeOutputCaptureEnabled && routeOutputFixtureUrl ? (
