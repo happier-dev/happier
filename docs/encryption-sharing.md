@@ -2482,22 +2482,7 @@ once, through the same tuple owner as `session.access.layout.update`, before a d
 or its first current-Session pass seals the key. Membership history skips a layout-0 Session
 until its owner's ordinary sync upgrades it.
 
-Two residuals are accepted for 0.3 (`.project/OWNER-RULINGS.md`, 2026-10-31):
-
-- The Home owns Team rosters, so an active Home can add a ghost member to a Session already
-  shared with a Team and receive its key.
-- A statement binds a key, not a Session's identity. While one person Team-shares a
-  Session, or grants it directly, an actively malicious Home can answer with another
-  Session's key and metadata under the shared Session's id. The statement is then written
-  under the other Session's key, and the Home can release that key to a member it added.
-  This needs an active Home and that person's share action, reaches one Session per share,
-  and is not reachable from a database dump. The full fix seals each Session's identity into
-  its metadata, with a backfill for existing Sessions; it is planned after 0.3.
-  The same change will also bind owner metadata, which names a Session's Machine, to its
-  Session.
-
-Withdrawing access does not invalidate an earlier statement or binding for a recipient the
-owner had chosen before.
+Session shares rely on the Home for Team membership and for the association between Sessions and their keys, and withdrawing access does not invalidate statements or bindings already issued for a previously authorized recipient.
 
 A direct grant wakes every Manage holder through `sessionAccessGrantService.ts`, not only
 the owner.

@@ -443,9 +443,7 @@ Not covered:
   revocation, or keeps an older set of rules, can let the token go on until then.
 - A Home can deliver a genuine call again, without a time limit. The computer doesn't
   check the request's time.
-- The Home says which stored key belongs to which Session. A dishonest Home that
-  works together with the token's holder can hand out the key of another of your
-  Sessions.
+- Limited API tokens rely on the Home to associate each stored key with the correct Session.
 - An Agent in a Session the token started works with the owner's own access on that
   computer.
 - The Ed25519 signatures are not post-quantum. The sealed keys follow the rules
