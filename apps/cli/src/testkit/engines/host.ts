@@ -408,6 +408,7 @@ type EngineSessionConversation = EngineConversation & {
   sendWhileBusy(text: string, choice: BusyChoice, requestedPermission?: PermissionMode): Promise<void>;
   chooseTeamModel(selection: SessionModelSelectionV2, model: AgentSessionProviderBinding['model']): Promise<void>;
   chooseMode(modeId: string, updatedAt?: number): Promise<void>;
+  choosePermission(permissionMode: PermissionMode): Promise<void>;
   answerNativeChoice(choiceId: string): Promise<void>;
   updateConfiguration: HostSessionRuntimeHookRuntime['updateSessionRuntimeConfig'];
   openTerminal(): Promise<void>;
@@ -756,6 +757,16 @@ export async function openSession(
         value: { v: 1, modeId: modeId || null, updatedAt },
         reason: 'user-mutation',
         metadataReason: 'ui-acp-session-mode',
+      });
+      if (!result.ok) throw new Error(`Session state metadata update failed: ${result.reason}`);
+    },
+    choosePermission: async permissionMode => {
+      const result = await state.engine.writeHappierField({
+        sessionId: session.sessionId,
+        fieldId: 'intent.permissionMode',
+        value: { v: 1, permissionMode, updatedAt: Date.now() },
+        reason: 'user-mutation',
+        metadataReason: 'ui-permission-mode',
       });
       if (!result.ok) throw new Error(`Session state metadata update failed: ${result.reason}`);
     },

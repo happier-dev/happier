@@ -119,6 +119,7 @@ type TerminalVendor = SimulatedVendor & {
     complete(decision: 'yes' | 'no' | 'stop' | 'mode-refused'): Promise<void>;
   }>;
   observeStatusline(): Promise<void>;
+  onModePress(callback: (mode: string) => Promise<void>): void;
   beforeReturningNextCapture(callback: () => Promise<void>): void;
   repaintAfterCompaction(): Promise<void>;
   readTerminalKeys(): readonly string[];
@@ -237,6 +238,7 @@ const withTerminal = (
   let nextModePaint: 'late' | 'without-plan' | undefined;
   let staleModePaint: string | undefined;
   const modeChanges: string[] = [];
+  let onModePress: ((mode: string) => Promise<void>) | undefined;
   let questionScreen: string | undefined;
   let questionViewport: readonly string[] = [];
   let questionFocus = 0;
@@ -282,6 +284,7 @@ const withTerminal = (
       if (paint === 'late') staleModePaint = permissionMode;
       permissionMode = terminalModes[(terminalModes.indexOf(permissionMode) + 1) % terminalModes.length]!;
       modeChanges.push(permissionMode);
+      await onModePress?.(permissionMode);
     },
   });
   const modeMarkers: Record<string, string> = {
@@ -502,6 +505,7 @@ const withTerminal = (
         if (!hooks?.onStatuslineUpdate) throw new Error('Claude has no statusline receiver');
         await hooks.onStatuslineUpdate({ ...scope(), version: '2.1.358' });
       },
+      onModePress(callback) { onModePress = callback; },
       beforeReturningNextCapture(callback) { beforeReturningCapture = callback; },
       async repaintAfterCompaction() {
         await hook({ hook_event_name: 'PreCompact', trigger: 'manual' });
@@ -1558,21 +1562,71 @@ it.each([
       await vendor.finishTurn();
       await session.outcome();
 
+      // Match the native idle statusline notification with no new App input.
       await vendor.pressShiftTab();
-      await vendor.repaintAfterCompaction();
+      await vendor.observeStatusline();
       await vi.waitFor(() => expect(readAppMode()).toMatchObject({
         effectiveModeId: 'acceptEdits',
         effectiveModeName: 'Accept edits',
       }));
 
       await vendor.pressShiftTab();
-      await vendor.repaintAfterCompaction();
+      await vendor.observeStatusline();
       await vi.waitFor(() => expect(readAppMode()).toMatchObject({
         effectiveModeId: 'plan',
         effectiveModeName: 'Plan',
       }));
+      expect(vendor.prompts).toHaveLength(1);
     } finally { await session.dispose(); }
   }, true, 'app_only', false, true, undefined, undefined, statusRows));
+
+it.each([
+  { choice: 'Plan', permission: null, target: 'plan', heldMode: 'acceptEdits', savedMode: 'plan' },
+  { choice: 'Read only', permission: 'read-only', target: 'plan', heldMode: 'acceptEdits', savedMode: null },
+  { choice: 'Auto', permission: 'safe-yolo', target: 'auto', heldMode: 'plan', savedMode: null },
+] as const)('keeps App $choice when a statusline capture returns after the mode control', ({ permission, target, heldMode, savedMode }) =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(engine, 'Start');
+    const captureStarted = Promise.withResolvers<void>();
+    const releaseCapture = Promise.withResolvers<void>();
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.terminalMode).toBe('default'));
+      await vendor.finishTurn();
+      await session.outcome();
+      const appliedControls = () => session.readAppTranscriptSources().rows.filter(row =>
+        row.role === 'event' && row.content.type === 'runtime-config-outcome' && row.content.status === 'applied');
+      const appliedBeforeChoice = appliedControls().length;
+
+      vendor.onModePress(async mode => {
+        if (mode === heldMode) {
+          vendor.beforeReturningNextCapture(async () => {
+            captureStarted.resolve();
+            await releaseCapture.promise;
+          });
+        }
+        await vendor.observeStatusline();
+        if (mode === heldMode) await captureStarted.promise;
+      });
+
+      if (permission) await session.choosePermission(permission);
+      else await session.chooseMode('plan');
+      await vi.waitFor(() => {
+        expect(vendor.readPermissionMode()).toBe(target);
+        expect(appliedControls()).toHaveLength(appliedBeforeChoice + 1);
+      });
+
+      releaseCapture.resolve();
+      await setImmediate();
+      expect(readAcpSessionModeIntentFromMetadata(session.readMetadata()!)?.modeId ?? null).toBe(savedMode);
+      expect(session.readMetadata()?.permissionMode).toBe(permission ?? 'default');
+      expect(vendor.prompts).toHaveLength(1);
+    } finally {
+      captureStarted.resolve();
+      releaseCapture.resolve();
+      await session.dispose();
+    }
+  }, true, 'app_only', false, true));
 
 it('applies a permission choice after the terminal leaves an observed Plan', () =>
   withTerminal(async engine => {

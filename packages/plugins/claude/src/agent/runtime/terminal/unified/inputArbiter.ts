@@ -115,7 +115,7 @@ export type ClaudeUnifiedInputArbiter = Readonly<{
   dispose(): void;
 }>;
 
-type TerminalWakeReason = 'readiness' | 'stale_turn' | 'dialog' | 'retry';
+type TerminalWakeReason = 'readiness' | 'stale_turn' | 'dialog' | 'retry' | 'mode';
 
 /** Multiplex the terminal's demand-driven wakeups onto the earliest pending deadline. */
 export function createClaudeUnifiedTerminalWake() {

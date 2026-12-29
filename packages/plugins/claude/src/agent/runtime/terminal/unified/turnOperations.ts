@@ -2608,6 +2608,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
             await observeCurrentReadiness();
             await arbiter.drain();
             ensureReadinessWake();
+          } else if (statuslineProviderSessionId && statuslineProviderSessionId === state.providerSessionId) {
+            wakeForIdleModeObservation();
           }
         },
         onPermissionHook: async (data, options) => {
@@ -3969,17 +3971,44 @@ export function createClaudeUnifiedTerminalTurnOperations(
     turnEndDialogProbeGeneration += 1;
   }
 
-  async function probeVisibleDialogOnce(isCurrent: () => boolean = () => !state.disposed): Promise<boolean> {
-    if (!isCurrent()) return true;
-    const handle = state.handle;
-    if (!handle) return true;
+  async function captureObservedScreen(
+    handle: TerminalHostHandle,
+    isCurrent: () => boolean,
+  ): Promise<ClaudeScreenState | null> {
+    const markerBefore = observedModeMarker;
+    const controlledBefore = tuiController?.isControlInFlight() || tuiController?.hasPendingRuntimeConfig();
     const publishModeObservation = params.ctx.agentRuntime.modes?.prepareObservation?.();
     const inputState = await params.ctx.agentRuntime.terminalHost.captureInputState(handle).catch(() => null);
-    if (!isCurrent()) return true;
-    if (!inputState || !inputState.stable) return false;
+    if (!isCurrent() || !inputState?.stable) return null;
     const screen = parseClaudeScreenState(inputState.currentInput, { cursor: inputState.cursor });
-    await observeCapturedMode(screen, inputState.observedAt, publishModeObservation);
-    if (!isCurrent()) return true;
+    // A capture can finish after the mode control has verified a newer screen.
+    if (!controlledBefore && observedModeMarker === markerBefore) {
+      await observeCapturedMode(screen, inputState.observedAt, publishModeObservation);
+    }
+    return screen;
+  }
+
+  function wakeForIdleModeObservation(): void {
+    const handle = state.handle;
+    if (!handle || !params.ctx.agentRuntime.modes?.prepareObservation) return;
+    const isCurrent = () => state.handle === handle && !state.disposed
+      && !isCanonicalTurnActive() && !hasPromptDeliveryDemand();
+    if (!isCurrent() || wake.has('mode')) return;
+    // Claude refreshes its statusline when Shift+Tab changes the idle composer.
+    wake.schedule('mode', 0, () => {
+      if (!isCurrent()) return;
+      void captureObservedScreen(handle, isCurrent).catch((error: unknown) => {
+        params.ctx.logger.debug('[ClaudeUnifiedTerminal] idle mode observation failed', { error });
+      });
+    });
+  }
+
+  async function probeVisibleDialogOnce(isCurrent: () => boolean = () => !state.disposed): Promise<boolean> {
+    const handle = state.handle;
+    if (!handle || !isCurrent()) return true;
+    const screen = await captureObservedScreen(handle, () => state.handle === handle && isCurrent());
+    if (!isCurrent() || state.handle !== handle) return true;
+    if (!screen) return false;
     if (!hasClaudeUnifiedVisibleDialog(screen) && !resumeChoiceStartupHandler?.hasNativePrompt()
       && !resumeChoiceStartupHandler?.hasPendingUserAction()) return true;
     // Reuse the Lane 1 resolver as the probe — no second prober. Published / handled / awaiting-user
@@ -4753,6 +4782,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       terminalExitSubscription = null;
       pendingNativeStarts.length = 0;
       usageObservationListeners.clear();
+      wake.cancel('mode');
       stopReadinessWake();
       clearQueuedBannerCustodyTimers();
       clearTurnEndDialogProbe();
