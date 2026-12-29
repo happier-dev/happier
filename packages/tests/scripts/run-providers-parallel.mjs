@@ -151,20 +151,19 @@ export async function filterProviderIdsByScenarioRegistry(params) {
   const filtered = [];
   for (const providerId of providerIds) {
     const parsed = await loadProviderScenarioRegistry(providerId);
-    if (!parsed) {
+    const defaultTiers = Object.values(parsed?.tiers ?? {}).filter(Array.isArray);
+    if (defaultTiers.length === 0) {
       filtered.push(providerId);
       continue;
     }
 
-    // Which kind of sign-in applies is only known in the run, so either list keeps the provider.
-    const tierIds = [parsed.tiers, parsed.tiersByAuthMode?.host, parsed.tiersByAuthMode?.env]
-      .flatMap((tiers) => tiers?.[params.tier] ?? []);
-    if (!Array.isArray(parsed.tiers?.[params.tier])) {
-      filtered.push(providerId);
-      continue;
-    }
-
-    const hasAnySelectedScenario = scenarioSelection.some((scenarioId) => tierIds.includes(scenarioId));
+    // Explicit IDs take precedence over the tier. Either sign-in mode can apply in the run.
+    const declaredIds = [
+      ...defaultTiers,
+      ...Object.values(parsed.tiersByAuthMode?.host ?? {}).filter(Array.isArray),
+      ...Object.values(parsed.tiersByAuthMode?.env ?? {}).filter(Array.isArray),
+    ].flat();
+    const hasAnySelectedScenario = scenarioSelection.some((scenarioId) => declaredIds.includes(scenarioId));
     if (hasAnySelectedScenario) filtered.push(providerId);
   }
 
@@ -440,7 +439,6 @@ export async function main(argv = process.argv) {
   const scenarioSelectionRaw = process.env.HAPPIER_E2E_PROVIDER_SCENARIOS ?? process.env.HAPPY_E2E_PROVIDER_SCENARIOS ?? '';
   const providerIds = await filterProviderIdsByScenarioRegistry({
     providerIds: filterProviderIdsForScenarioSelection(resolvedProviderIds, scenarioSelectionRaw),
-    tier: parsed.tier,
     scenarioSelectionRaw,
   });
   const results = new Map();
