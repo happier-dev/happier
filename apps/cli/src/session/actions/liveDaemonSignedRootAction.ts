@@ -78,6 +78,7 @@ export type TryExecuteLiveDaemonSignedRootActionParams = Readonly<{
   credentials: StoredCredentials;
   readCredentials: () => Promise<StoredCredentials | null>;
   externalActionClient?: true;
+  afterHomeUnavailable?: true;
   serverId?: string;
   serverApiUrl?: string;
   serverIdentityId?: string;
@@ -310,14 +311,19 @@ export async function tryExecuteLiveDaemonSignedRootAction(
     admittedInput = cliInput.data;
   }
 
-  if (!canUseLiveDaemonSignedRootFastPath(spec, admittedInput)) {
+  const exactLocalControl = params.afterHomeUnavailable === true
+    && (await import('./localSessionControl')).isExactLocalSessionControl(spec.id) && admittedInput !== null
+    && typeof admittedInput === 'object' && 'sessionId' in admittedInput
+    && typeof admittedInput.sessionId === 'string'
+    && (await import('@/session/query/resolveSessionId')).isFullSessionId(admittedInput.sessionId);
+  if (!exactLocalControl && !canUseLiveDaemonSignedRootFastPath(spec, admittedInput)) {
     return { kind: 'fallback' };
   }
 
   const declaredDaemonIngress = hasDeclaredActionDaemonIngress(spec, 'cli');
   const allowsDaemonIngress = spec.originalExecution?.daemonIngressSurfaces === undefined || declaredDaemonIngress;
   const usesDaemonIngress = declaredDaemonIngress || Boolean(params.externalActionClient && allowsDaemonIngress);
-  if (!usesDaemonIngress) return { kind: 'fallback' };
+  if (!exactLocalControl && !usesDaemonIngress) return { kind: 'fallback' };
 
   // Re-read credentials through the exact same current-Account boundary as
   // `createCredentialSelectionReader` so sign-out or cross-Account switches
@@ -350,7 +356,7 @@ export async function tryExecuteLiveDaemonSignedRootAction(
     && provenance.provenance.authority === 'present_user'
     && params.authority !== 'account_automation';
   const machineCliSignIn = isMachineCliSignIn(current);
-  if (!ordinary && !machineCliSignIn) {
+  if (!ordinary && (exactLocalControl || !machineCliSignIn)) {
     return { kind: 'fallback' };
   }
 

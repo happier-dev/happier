@@ -12,6 +12,7 @@ import { SessionMetadataOwnerMigrationPatchV1Schema, SessionMetadataTuplePatchSu
 import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createAccountScopedCryptoMaterialSnapshotV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1, SessionMetadataTuplePatchV1Schema, TranscriptRawRecordV1Schema } from '@happier-dev/protocol';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { readSessionWorkStateV1FromMetadata, type SessionWorkStateV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { openSessionStoredContent, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -127,6 +128,68 @@ describe('daemon session client durable mutation outbox', () => {
             await outbox.close();
         }
         expect(visibleWorkState).toEqual(workState.op.kind === 'set' ? workState.op.value : null);
+    });
+
+    it('replays a Stop Hold staged without a Home row and commits it once', async () => {
+        const accountId = 'stop-owner';
+        const machineId = 'stop-machine';
+        const token = 'e30.' + Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url') + '.e30';
+        const credentials: StoredCredentials = { token, encryption: null };
+        const tuple = buildSessionMetadataEnvelopeFields({
+            writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+            credentials, accountEncryptionMode: 'plain', metadata: { machineId }, agentState: null, storedContentMode: 'plain',
+        });
+        const row = createSessionRecordFixture({
+            id: 'caaaaaaaaaaaaaaaaaaaaaaaa', ownerAccountId: accountId, encryptionMode: 'plain',
+            metadataLayoutVersion: 1, metadata: tuple.sharedMetadata.ciphertext, metadataVersion: 1,
+            ownerMetadata: tuple.ownerMetadata, agentState: tuple.agentState, agentStateVersion: 1, share: null,
+        });
+        const hold = { v: 1, cause: 'explicit_stop', requestId: 'offline-stop', requestedAtMs: 100 } as const;
+        const mutation = { sessionId: row.id, accountId, machineId, hold };
+        let homeOnline = false;
+        vi.mocked(axios.get).mockImplementation(async url => {
+            if (!homeOnline) throw Object.assign(new Error('Home disconnected'), { code: 'ECONNREFUSED' });
+            return { status: 200, data: String(url).endsWith('/v1/account/encryption/currentness')
+                ? createAccountEncryptionCurrentnessFixture()
+                : { session: row } };
+        });
+        const patchHome = vi.mocked(axios.patch);
+        patchHome.mockClear();
+        patchHome.mockImplementation(async (_url, body) => {
+            const patch = SessionMetadataTuplePatchV1Schema.parse(body);
+            if (!homeOnline || patch.mode !== 'owner') throw new Error('Expected an online owner write');
+            row.metadata = patch.sharedMetadata.ciphertext;
+            row.ownerMetadata = patch.ownerMetadata;
+            row.metadataVersion += 1;
+            return { status: 200, data: SessionMetadataTuplePatchSuccessV1Schema.parse({
+                success: true, metadataLayoutVersion: 1, sharedMetadata: { version: row.metadataVersion },
+                agentState: { version: row.agentStateVersion },
+            }) };
+        });
+        const custody = createDaemonSessionMutationCustody({ credentials });
+        try {
+            await custody.stageStopHold(mutation);
+            const { queuePath } = resolveSessionClientDurableMutationJournalPaths({
+                activeServerDir: configurationMock.activeServerDir, custody: 'daemon', sessionId: row.id,
+            });
+            expect(JSON.parse(await readFile(queuePath, 'utf8')).mutations).toContainEqual(
+                expect.objectContaining({ payload: mutation }),
+            );
+            expect(await custody.flushStopHold(row.id)).toBe(false);
+            expect(patchHome).not.toHaveBeenCalled();
+
+            homeOnline = true;
+            expect(await custody.flushStopHold(row.id)).toBe(true);
+            expect(readSessionExplicitStopV1FromMetadata(tryDecryptSessionOwnerMetadataView({
+                credentials, rawSession: row, accountEncryptionMode: 'plain',
+            }))).toEqual(hold);
+
+            await custody.stageStopHold(mutation);
+            expect(await custody.flushStopHold(row.id)).toBe(true);
+            expect(patchHome).toHaveBeenCalledTimes(1);
+        } finally {
+            await custody.close();
+        }
     });
 
     it('keeps Goal custody pending until the real metadata writer commits', async () => {

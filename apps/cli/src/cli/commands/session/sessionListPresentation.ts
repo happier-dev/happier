@@ -61,6 +61,19 @@ function isCliSessionRowModel(value: unknown): value is CliSessionRowModel {
 export const SESSION_LIST_PRESENTATION: ActionCliPresentation = {
   envelopeKind: () => ACTION_CLI_ENVELOPE_KINDS['session.list'],
   presentSuccess: async (payload, context) => {
+    const { readLocalSessionControlResult } = await import('@/session/actions/localSessionControl');
+    const local = readLocalSessionControlResult(payload);
+    if (local) {
+      if (context.json) {
+        await printJsonEnvelope({ ok: true, kind: 'session_list', data: {
+          sessions: local.localSessions, nextCursor: null, hasNext: false, partial: true, notice: local.notice,
+        } });
+      } else {
+        for (const session of local.localSessions) console.log(session.id);
+        console.warn(local.notice);
+      }
+      return true;
+    }
     if (isAwarenessRequest(context.input)) {
       const { SessionAwarenessListResultV1Schema } = await import('@happier-dev/protocol/sessions/awareness/action');
       const awareness = SessionAwarenessListResultV1Schema.parse(payload);

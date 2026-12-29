@@ -4,6 +4,7 @@ import {
   clearSessionExplicitStopV1FromMetadata,
   readSessionExplicitStopV1FromMetadata,
   recordSessionStopHoldV1,
+  type SessionExplicitStopV1,
   type SessionStopIntent,
 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
@@ -14,23 +15,30 @@ import type { ActionExecutorContext } from '@happier-dev/protocol';
 
 export { resolveSessionExplicitControlIntent, resolveSessionResumeControlIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
-export async function recordSessionStopIntent(input: Readonly<{
+type SessionStopHoldWriterInput = Readonly<{
   credentials: StoredCredentials;
   rawSession: RawSessionRecord;
   sessionId: string;
-  requestId?: string;
-  actionContext?: ActionExecutorContext;
-  stopIntent: SessionStopIntent;
   resolveAuthorizationHeaders?: Parameters<typeof updateSessionMetadataWithRetry>[0]['resolveAuthorizationHeaders'];
   accountEncryptionCurrentness?: Parameters<typeof updateSessionMetadataWithRetry>[0]['accountEncryptionCurrentness'];
   currentness?: Parameters<typeof updateSessionMetadataWithRetry>[0]['currentness'];
   signal?: AbortSignal;
+}>;
+
+export async function recordSessionStopIntent(input: SessionStopHoldWriterInput & Readonly<{
+  requestId?: string;
+  actionContext?: ActionExecutorContext;
+  stopIntent: SessionStopIntent;
 }>): Promise<void> {
   const hold = buildSessionStopHoldV1({ ...input, requestId: input.requestId ?? randomUUID(), requestedAtMs: Date.now() });
   if (hold.kind === 'refused') throw new Error('Explicit Stop caller unavailable');
   // A lifecycle Stop never writes or clears a hold, including an existing
   // person's hold. Physical Stop/currentness remains with the caller's owner.
   if (hold.kind === 'no_hold') return;
+  await persistSessionStopHold(input, hold.stop);
+}
+
+export async function persistSessionStopHold(input: SessionStopHoldWriterInput, hold: SessionExplicitStopV1): Promise<void> {
   await updateSessionMetadataWithRetry({
     token: input.credentials.token,
     credentials: input.credentials,
@@ -47,7 +55,12 @@ export async function recordSessionStopIntent(input: Readonly<{
     ...(input.currentness || input.signal ? { currentness: { ...input.currentness,
       ...(input.signal ? { signal: input.signal } : {}),
     } } : {}),
-    updater: (metadata) => recordSessionStopHoldV1(metadata, hold.stop),
+    updater: (metadata) => {
+      const current = readSessionExplicitStopV1FromMetadata(metadata);
+      if (current && !('status' in current)
+        && (current.requestId === hold.requestId || current.requestedAtMs > hold.requestedAtMs)) return metadata;
+      return recordSessionStopHoldV1(metadata, hold);
+    },
   });
 }
 

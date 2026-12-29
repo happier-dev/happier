@@ -43,6 +43,18 @@ export const SESSION_STATUS_PRESENTATION: ActionCliPresentation = {
     // compiled dispatcher catch a stale presenter and emit the canonical
     // success payload; a presenter must not relabel an accomplished effect as
     // failure and encourage an unsafe retry.
+    const { readLocalSessionControlResult } = await import('@/session/actions/localSessionControl');
+    const local = readLocalSessionControlResult(payload);
+    if (local?.localSessions[0]) {
+      const session = local.localSessions[0];
+      if (context.json) {
+        await printJsonEnvelope({ ok: true, kind: 'session_status', data: { session, partial: true, notice: local.notice } });
+      } else {
+        console.log(`${session.id} running`);
+        console.warn(local.notice);
+      }
+      return true;
+    }
     const parsed = SessionStatusResultSchema.parse(payload);
     const data = {
       session: parsed.session,

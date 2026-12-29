@@ -473,6 +473,16 @@ export async function runParsedActionCliCommand(params: Readonly<{
     ? params.signal ? AbortSignal.any([params.signal, observation.signal]) : observation.signal
     : params.signal;
   const requestSignal = requestSignalForCommand(command, callerSignal);
+  const tryLocalSessionControl = async (errorCode: string | undefined, effectAttempted?: boolean) => {
+    if (errorCode !== 'server_unreachable' || effectAttempted || !credentials || machineId !== null || executionTarget || fixedServer
+      || deps.createExecutorFn !== DEFAULT_DEPS.createExecutorFn) return null;
+    const { isExactLocalSessionControl } = await import('@/session/actions/localSessionControl');
+    if (!isExactLocalSessionControl(command.actionId)) return null;
+    const { tryExecuteLiveDaemonSignedRootAction } = await import('@/session/actions/liveDaemonSignedRootAction');
+    const live = await tryExecuteLiveDaemonSignedRootAction({ spec: command.spec, input, requestId: invocationId,
+      credentials, readCredentials: deps.readCredentialsFn, signal: requestSignal, afterHomeUnavailable: true });
+    return live.kind === 'handled' ? live.result : null;
+  };
   try {
     const createServerFeaturesSnapshotStore = deps.createServerFeaturesSnapshotStoreFn
       ?? (await import('@/features/serverFeaturesSnapshotStore')).createServerUrlServerFeaturesSnapshotStore;
@@ -703,6 +713,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
       } : {}),
     });
     if (!result.ok && requestTimedOut(requestSignal)) result = REQUEST_TIMEOUT_FAILURE;
+    if (!result.ok) result = await tryLocalSessionControl(result.errorCode, result.effectAttempted) ?? result;
   } catch (error) {
     if (error instanceof SavedSecretsInputReadApproval) {
       await tryHandleApprovalRequestCreated({ envelopeKind: kind, json, result: error.result });
@@ -717,17 +728,21 @@ export async function runParsedActionCliCommand(params: Readonly<{
     const mapped = requestTimedOut(requestSignal)
       ? { failure: { errorCode: REQUEST_TIMEOUT_FAILURE.errorCode, errorMessage: REQUEST_TIMEOUT_FAILURE.error }, unexpected: false }
       : normalizeCliActionThrownError(error);
-    await reportFailure({
-      json,
-      kind,
-      actionId: command.actionId,
-      failure: mapped.failure,
-      extraFields: presentation?.failureFields?.(mapped.failure, context) ?? null,
-      humanSuffix: null,
-      unexpected: mapped.unexpected,
-      help: null,
-    });
-    return;
+    const local = await tryLocalSessionControl(mapped.failure.errorCode, mapped.failure.effectAttempted);
+    if (!local) {
+      await reportFailure({
+        json,
+        kind,
+        actionId: command.actionId,
+        failure: mapped.failure,
+        extraFields: presentation?.failureFields?.(mapped.failure, context) ?? null,
+        humanSuffix: null,
+        unexpected: mapped.unexpected,
+        help: null,
+      });
+      return;
+    }
+    result = local;
   } finally {
     if (observation) process.removeListener('SIGINT', onInterrupt);
   }

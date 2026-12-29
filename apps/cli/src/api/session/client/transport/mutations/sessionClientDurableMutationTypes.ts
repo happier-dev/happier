@@ -1,5 +1,6 @@
 import { StrictSessionStoredMessageContentEnvelopeSchema, type StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { createHash, randomUUID } from 'node:crypto';
+import type { SessionExplicitStopV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import type { UsageTimingBoundsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 
 import type {
@@ -212,7 +213,24 @@ type SessionClientDurableMutationAttemptAccounting =
         lastAttempt: SessionClientDurableMutationAttemptV1;
     }>;
 
+export type DaemonSessionStopHoldMutation = Readonly<{
+    sessionId: string;
+    accountId: string;
+    machineId: string;
+    hold: SessionExplicitStopV1;
+}>;
+
 export type QueuedSessionClientDurableMutation = SessionClientDurableMutationAttemptAccounting & (
+    | Readonly<{
+        kind: 'daemon_session_stop_hold';
+        mutationId: string;
+        payload: DaemonSessionStopHoldMutation;
+        createdAt: number;
+        attempts: number;
+        nextAttemptAt: number;
+        dependsOn?: undefined;
+        paused?: undefined;
+    }>
     | Readonly<{
         kind: 'agent_state_request_settlement';
         mutationId: string;

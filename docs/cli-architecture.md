@@ -11664,6 +11664,14 @@ automation contexts keep their original bearer, kind, epoch and automation ceili
 through Home's existing Account/Session owners or Machine carrier, rather than
 borrowing a local daemon's Account connection.
 
+During a Home outage in 0.3 development, the running daemon uses its existing
+signed-root ingress for partial List and exact Status and Stop for its own
+Account. Attach uses exact Status and the existing terminal attachment. The
+daemon stages the ordinary Stop Hold in its Session mutation journal before
+signaling the tracked runner. Reconnect applies it with the existing owner
+metadata writer before waiting input or an automatic resume can reopen the
+Session. Create and Send still require the Home.
+
 CLI Stop delegates acknowledgement expiry to the relay's existing finite
 forwarding deadline rather than imposing the generic machine-RPC timer. Fork
 cleanup uses the same Stop contract. Local `/stop-session` requests follow the

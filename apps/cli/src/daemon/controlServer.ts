@@ -358,6 +358,9 @@ type DaemonExternalActionApi = Readonly<{
   readAccountCurrentness?: AccountServerPatReader;
   executor: ExternalActionExecutor;
   approvalAcknowledgement?: Parameters<typeof executeExternalAction>[0]['approvalAcknowledgement'];
+  executeLocalSessionControl?: (request: SignedRootActionExecuteRequest, custody: Readonly<{
+    serverIdentityId: string; accountId: string;
+  }>, signal: AbortSignal) => Promise<ActionExecuteResult | null>;
   executeOriginalAccountAction?: (request: SignedRootActionExecuteRequest & Readonly<{
     authority: 'present_user' | 'account_automation'; signal: AbortSignal;
   }>) => Promise<ActionExecuteResult>;
@@ -1472,6 +1475,20 @@ export function createDaemonControlApp({
           const authority = surface === 'mcp' || request.headers[AUTHORITY_CEILING_HEADER_V1] === 'account_automation'
             ? 'account_automation'
             : resolveInvocationAuthority({ credential: 'terminal', surface });
+          let authenticatedLocalRootCustody: Awaited<ReturnType<typeof readLocalOwnerCustody>>;
+          const localControl = surface === 'cli' && authority === 'present_user' && !parsed.data.target
+            ? externalActionApi.executeLocalSessionControl : undefined;
+          const localActions = localControl ? await import('@/session/actions/localSessionControl') : undefined;
+          const tryLocalControl = async () => {
+            authenticatedLocalRootCustody ??= await readLocalOwnerCustody(lifetime.signal);
+            return authenticatedLocalRootCustody
+              ? await localControl?.(parsed.data, authenticatedLocalRootCustody, lifetime.signal) : null;
+          };
+          const exactLocalControl = localActions?.isExactLocalSessionControl(parsed.data.actionId) === true;
+          if (exactLocalControl) {
+            const local = await tryLocalControl();
+            if (local) return settle(local);
+          }
           const controlControllerTarget = await externalActionApi.resolveManagedControlControllerTarget?.(
             parsed.data.actionId, parsed.data.input, lifetime.signal) ?? null;
           const proof = keepsOriginalWorkspaceSyncApprovalOnRequester(parsed.data.actionId) ? null
@@ -1487,7 +1504,7 @@ export function createDaemonControlApp({
               surface, authority, signal: lifetime.signal,
             });
           }
-          const authenticatedLocalRootCustody = await readLocalOwnerCustody(lifetime.signal);
+          authenticatedLocalRootCustody ??= await readLocalOwnerCustody(lifetime.signal);
           const result = await approvalAcknowledgement.execute({ actionId: parsed.data.actionId, surface, signal: lifetime.signal,
             ...(streamsApproval ? { onApprovalRequested: (approval: ActionApprovalRequestCreatedResult) => {
               writeFrame({ ok: true, result: approval });
@@ -1532,6 +1549,10 @@ export function createDaemonControlApp({
               return execution.response.execution;
             },
           });
+          if (!result.ok && !exactLocalControl && localActions?.isLocalSessionControl(parsed.data.actionId)) {
+            const local = await tryLocalControl();
+            if (local) return settle(local);
+          }
           return settle(result);
         });
       } catch (error) {

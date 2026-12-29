@@ -79,6 +79,18 @@ Short version:
 
 For the full workflows, see [Attach to a running session](/sessions/attach-to-session) and [Resume inactive sessions](/sessions/session-resume).
 
+### When your Home is unreachable
+
+In the 0.3 Developer Preview, use your own terminal on the computer running the
+Session. While its daemon is running, `happier session list` shows the running
+Sessions it can verify locally and names the unreachable Home. Use the full
+Session ID with `happier session status`, `happier attach`, or
+`happier session stop`. Attach requires an existing attachable terminal.
+
+A local Stop keeps waiting messages queued when the Home reconnects. Create
+and Send need the Home to be reachable. For scripts, `--json` sets
+`data.partial` to `true` for local List and Status results.
+
 ## Create a session
 
 ```bash

@@ -28,7 +28,9 @@ import { SESSION_ROLE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/rol
 import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { WORKFLOW_OPERATION_PROBLEM_COPY_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { describeKeyHandoffRefusal } from '@/cli/actions/teamArtifactCustodyText';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
+import { describeUnreachableHome } from '@/session/actions/localSessionControl';
 import { describeSessionIdLookupFailure } from '@/session/query/sessionIdPrefixScanBudget';
 import { describeHomeCertificateActionFailure } from '@/server/homeClientCertificateFiles';
 import { describeProviderRefusalV1, readProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
@@ -111,6 +113,8 @@ export function resolveActionFailureMessage(
   if (sessionLookup) return sessionLookup;
   const certificate = describeHomeCertificateActionFailure(failureCause, configuration.activeServerId);
   if (certificate) return certificate;
+  if (errorCode === 'server_unreachable' && (!message || message === errorCode
+    || /^Home identity probe failed: (?:network|timeout)$/u.test(message))) return describeUnreachableHome(resolveServerHttpBaseUrl());
   const settings = describeAccountRoleSettingsStartRefusalV1({ errorCode, details, failureCause, reviewStart: options?.reviewStart });
   if (settings) return settings.message;
   const unregisteredComputer = describeUnregisteredComputerRefusal(details);

@@ -1,3 +1,4 @@
+import { SessionExplicitStopV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import * as z from 'zod/mini';
 import { UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -448,7 +449,8 @@ function createDeadLetterEntry(params: Readonly<{
 
 function resolveQueuedMutationKind(value: unknown): SessionClientDurableMutationDeadLetterEntry['kind'] {
     if (
-        value === 'agent_state_request_settlement'
+        value === 'daemon_session_stop_hold'
+        || value === 'agent_state_request_settlement'
         || value === 'session_turn_mutation'
         || value === 'session_end'
         || value === 'transcript_message_append'
@@ -1036,6 +1038,20 @@ function parseQueuedSessionClientDurableMutation(value: unknown, sessionId: stri
         };
     }
 
+    if (value.kind === 'daemon_session_stop_hold') {
+        const payload = isRecord(value.payload) ? value.payload : null;
+        const hold = SessionExplicitStopV1Schema.safeParse(payload?.hold);
+        if (!hold.success || hold.data.managerSessionId !== undefined || hold.data.requestId !== mutationId
+            || payload?.sessionId !== sessionId || typeof payload.accountId !== 'string' || !payload.accountId
+            || typeof payload.machineId !== 'string' || !payload.machineId || dependsOn.length || paused) {
+            return { mutations: [], deadLetters: [createDeadLetterEntry({ sessionId, kind: value.kind,
+                reason: 'invalid_daemon_custody_mutation', mutationId, attempts, createdAt, payload })] };
+        }
+        return { mutations: [{ kind: value.kind, mutationId: hold.data.requestId,
+            payload: { sessionId, accountId: payload.accountId, machineId: payload.machineId, hold: hold.data },
+            createdAt, attempts, nextAttemptAt, ...attemptAccounting.value }], deadLetters: [] };
+    }
+
     if (value.kind === 'agent_state_request_settlement') {
         const payload = getAgentStateRequestSettlementPayloadSchema().safeParse(value.payload);
         if (!payload.success || payload.data.sessionId !== sessionId || payload.data.mutationId !== mutationId) return {
@@ -1330,7 +1346,7 @@ export function parseDaemonSessionClientDurableMutation(
         && mutation.mutationId === mutation.payload.mutationId
         && mutation.dependsOn === undefined
         && mutation.paused === undefined;
-    if (admittedExactTurnEnd || admittedDaemonField || admittedTranscriptMessage) return parsed;
+    if (mutation.kind === 'daemon_session_stop_hold' || admittedExactTurnEnd || admittedDaemonField || admittedTranscriptMessage) return parsed;
 
     const record = isRecord(value) ? value : null;
     return {
