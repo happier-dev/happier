@@ -33,6 +33,8 @@ function entry(reviewId: string) {
 function fixture(input: {
     directories: Readonly<Record<string, string | undefined>>;
     reviewFailure?: 'refused' | 'failed';
+    /** The folder each finding says its reviewer worked in; null for a comment a person wrote. */
+    findingFolders?: readonly (string | null)[];
     sessionStartEligible?: boolean;
     profilePlacement?: 'ask' | { fixed: Omit<typeof previous, 'directory'>; directory: string };
 }) {
@@ -73,6 +75,9 @@ function fixture(input: {
                     seq: 1, createdAt: 1, updatedAt: 2, revision: { headerVersion: 1, bodyVersion: 1 },
                 } });
             }
+            case 'reviews.comments.list':
+                return { items: (input.findingFolders ?? []).map((path, index) => ({ id: `finding-${index}`, reviewId: args.reviewId,
+                    ...(path === null ? {} : { workspace: { machineId: machine, path } }) })), cursor: null };
             case 'machines.list':
                 return { items: [{ serverId: home, machineId: machine, sessionStartEligible: input.sessionStartEligible ?? true }] };
             case 'projects.list':
@@ -159,11 +164,23 @@ describe('Review Fix placement', () => {
         expect(f.calls('artifact.get')).toHaveLength(0);
     });
 
+    it('takes the folder of a whole-repository Review from what its reviewer found there', async () => {
+        const f = fixture({ directories: { 'review-b': undefined }, findingFolders: [null, '/repo-b'] });
+        await startSingle(f);
+        expect(f.openNewSession.mock.calls[0]?.[0].placement).toEqual(exactTarget('/repo-b'));
+    });
+
+    it('asks when the findings of one Review name different folders', async () => {
+        const f = fixture({ directories: { 'review-b': undefined }, findingFolders: ['/repo-b', '/repo-c'] });
+        await startSingle(f);
+        expect(f.openNewSession.mock.calls[0]?.[0].placement).toBeUndefined();
+    });
+
     it.each([
         { reason: 'the shared machine cannot start Sessions', directory: '/repo-b', sessionStartEligible: false },
         { reason: 'the Review is refused', directory: '/repo-b', reviewFailure: 'refused' as const },
         { reason: 'reading the Review fails', directory: '/repo-b', reviewFailure: 'failed' as const },
-        { reason: 'the whole-repository round has no capture', directory: undefined },
+        { reason: 'the whole-repository Review found nothing', directory: undefined },
     ])('opens the ordinary form without an inferred placement when $reason', async ({ directory, ...options }) => {
         const f = fixture({ directories: { 'review-b': directory }, ...options });
         await startSingle(f);

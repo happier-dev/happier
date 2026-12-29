@@ -26,7 +26,16 @@ export async function readTriageReviewPlacementsV1(
                 const capture = rounds[index]?.comparisonCapture;
                 if (capture) return capture.input.cwd ? { key, target: capture.target, directory: capture.input.cwd } : null;
             }
-            return null;
+            // A whole-repository Review compares nothing; its findings say where the reviewers worked.
+            const found = await host.executeAction('reviews.comments.list', { reviewId: entryRef.entryId }, { signal });
+            const places = new Map((isRecord(found) && Array.isArray(found.items) ? found.items as unknown[] : []).flatMap(item => {
+                const workspace = isRecord(item) ? item.workspace : undefined;
+                return isRecord(workspace) && typeof workspace.machineId === 'string' && typeof workspace.path === 'string'
+                    ? [[JSON.stringify([workspace.machineId, workspace.path]), { machineId: workspace.machineId, directory: workspace.path }] as const] : [];
+            }));
+            const [place, another] = [...places.values()];
+            return place === undefined || another !== undefined ? null
+                : { key, target: { machineId: place.machineId }, directory: place.directory };
         } catch {
             // An unavailable Review or checkout leaves placement to New Session.
             return null;
