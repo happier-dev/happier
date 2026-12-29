@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -10,7 +11,7 @@ import { validateInputFieldSchema } from '../inputs/inputTypeRuntime.js';
 import { workflowChildLists, workflowInputToFieldHint, type WorkflowValidationIssue } from './workflowV1.js';
 import { createWorkflowAuthoredOccurrenceLocatorV1 } from './workflowInvocationStructureV1.js';
 import { parseWorkflowDefinitionRefV1, type WorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
-import type { WorkflowAcceptedTestSelectionV1, WorkflowTestSelectionRequestV1 } from './workflowTestSelectionV1.js';
+import type { WorkflowAcceptedTestSelectionV1, WorkflowSelectedTestV1, WorkflowTestSelectionRequestV1 } from './workflowTestSelectionV1.js';
 import type { WorkflowIngressContextV1 } from './workflowV1.js';
 import { findWorkflowStepRefusingSessionV1 } from './workflowInputSessionV1.js';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
@@ -20,16 +21,7 @@ import { resolveWorkflowAcceptedStepSelectionV1 } from './workflowStepSelectionV
 export type WorkflowResolvedSessionTargetV1 = Readonly<{ address: ActionSessionAddressV1; machineId: string }>;
 export type ResolveWorkflowSessionTargetV1 = (value: JsonValue) => Promise<WorkflowResolvedSessionTargetV1 | null>;
 
-/** Freeze the selection against the same source reads used by Run materialization. */
-export async function resolveWorkflowRunTestSelectionV1(params: Readonly<{
-  definition: WorkflowDefinitionV1;
-  request: WorkflowTestSelectionRequestV1;
-  ingressContext?: WorkflowIngressContextV1;
-  readDefinition: (ref: WorkflowDefinitionRefV1) => Promise<Readonly<{ definition: unknown }> | null>;
-  matchesChangedPaths: (patterns: readonly string[], paths: readonly string[]) => boolean;
-}>): Promise<WorkflowAcceptedTestSelectionV1> {
-  const { definition, request } = params;
-  if (definition.purpose !== 'suite') throw new WorkflowInputErrorV1('testSelection', 'invalid_input');
+function listWorkflowSuiteTestsV1(definition: WorkflowDefinitionV1) {
   const tests: Extract<WorkflowBlock, { kind: 'workflow' }>[] = [];
   const visit = (blocks: readonly WorkflowBlock[]) => {
     for (const block of blocks) {
@@ -42,13 +34,45 @@ export async function resolveWorkflowRunTestSelectionV1(params: Readonly<{
     }
   };
   visit(definition.blocks);
+  return tests;
+}
+
+export function createWorkflowSuiteTestLocatorV1(definition: WorkflowDefinitionV1) {
+  const members = new Map(listWorkflowSuiteTestsV1(definition).map(test => [test.id, test]));
+  const locate = createWorkflowAuthoredOccurrenceLocatorV1(definition, {});
+  return ({ blockId, scope }: WorkflowSelectedTestV1) => {
+    const member = members.get(blockId);
+    return member && (scope === undefined || sameStrictJsonValue(locate({ blockId, scope })?.block, member))
+      ? member : undefined;
+  };
+}
+
+/** Freeze the selection against the same source reads used by Run materialization. */
+export async function resolveWorkflowRunTestSelectionV1(params: Readonly<{
+  definition: WorkflowDefinitionV1;
+  request: WorkflowTestSelectionRequestV1;
+  priorFailures?: readonly Readonly<{ test: WorkflowSelectedTestV1; workflowRef: string }>[];
+  ingressContext?: WorkflowIngressContextV1;
+  readDefinition: (ref: WorkflowDefinitionRefV1) => Promise<Readonly<{ definition: unknown }> | null>;
+  matchesChangedPaths: (patterns: readonly string[], paths: readonly string[]) => boolean;
+}>): Promise<WorkflowAcceptedTestSelectionV1> {
+  const { definition, request } = params;
+  if (definition.purpose !== 'suite') throw new WorkflowInputErrorV1('testSelection', 'invalid_input');
+  const tests = listWorkflowSuiteTestsV1(definition);
   const testBlockIds = tests.map(test => test.id);
+  if (request.kind === 'failed_in_run') {
+    if (!params.priorFailures) throw new WorkflowInputErrorV1('testSelection', 'invalid_input');
+    const locate = createWorkflowSuiteTestLocatorV1(definition);
+    const tests: WorkflowSelectedTestV1[] = [];
+    const missingTests: WorkflowSelectedTestV1[] = [];
+    for (const { test, workflowRef } of params.priorFailures) {
+      (locate(test)?.workflowRef === workflowRef ? tests : missingTests).push(test);
+    }
+    return { request, testBlockIds, tests, ...(missingTests.length ? { missingTests } : {}) };
+  }
   if (request.kind === 'exact') {
-    const ids = new Set(testBlockIds);
-    const locate = createWorkflowAuthoredOccurrenceLocatorV1(definition, {});
-    const missing = request.tests.find(test => !ids.has(test.blockId) || (test.scope !== undefined && !locate({
-      blockId: test.blockId, scope: test.scope,
-    })));
+    const locate = createWorkflowSuiteTestLocatorV1(definition);
+    const missing = request.tests.find(test => !locate(test));
     if (missing) throw new WorkflowInputErrorV1('testSelection', 'invalid_input', {
       blockId: missing.blockId, message: `The suite has no test at the selected location for "${missing.blockId}".`,
     });

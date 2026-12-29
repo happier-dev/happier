@@ -302,6 +302,7 @@ export function projectWorkflowRequesterConfirmationInputV1(
 export const WorkflowRunStartResultV1Schema = lazyZodSchema(() => z.strictObject({
   run: WorkflowRunSummaryV1Schema,
   admission: z.enum(['created', 'existing']),
+  testSelection: z.optional(WorkflowAcceptedTestSelectionV1Schema),
 }));
 export const WorkflowRunActionResultReferenceV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowRunIdV1Schema,

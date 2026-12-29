@@ -111,9 +111,9 @@ import { usesAgentApprovalDefault } from '../actionApprovalPolicy.js';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError, parseActionExecuteFailure, readActionFailureCauseV1 } from '../actionExecutionResult.js';
 import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1,
   WorkflowOperationErrorCodeV1Schema, type WorkflowOperationErrorCodeV1,
-  projectWorkflowFinalResultProducerV1 } from '../../workflows/workflowProgressV1.js';
+  projectWorkflowFinalResultProducerV1, readWorkflowTestOutcomeV1 } from '../../workflows/workflowProgressV1.js';
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
-import { prepareWorkflowRunStartV1, resolveWorkflowContextInputsV1, resolveWorkflowRunStartInputsV1 as resolveInputs, resolveWorkflowRunTestSelectionV1,
+import { createWorkflowSuiteTestLocatorV1, prepareWorkflowRunStartV1, resolveWorkflowContextInputsV1, resolveWorkflowRunStartInputsV1 as resolveInputs, resolveWorkflowRunTestSelectionV1,
   supportsWorkflowAnotherRoundV1, WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '../../workflows/workflowStartPreparationV1.js';
 import { readOtherPersonRecordRefusal, resolveActionCurrentSessionScopeFailure } from './sessionListAccess.js';
 import { readActionCallerLedSubtreeSessionIds } from './sessionLedSubtree.js';
@@ -1680,6 +1680,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const executionAdmission: WorkflowRunExecutionAdmissionV1 | undefined = occurrenceReplay && seedAddress
       ? { kind: 'replay', ...seedAddress, ...(occurrenceReplay.targetRevision ? { targetRevision: occurrenceReplay.targetRevision } : {}) }
       : testStep ? { kind: 'test_step', ...(seedAddress ? { seed: seedAddress } : {}) } : undefined;
+    if (input.testSelection?.kind === 'failed_in_run'
+      && (input.testSelection.runId === input.runId || (rawSource.kind !== 'saved' && rawSource.kind !== 'repo'))) {
+      throw workflowError('invalid_input');
+    }
     if (replayRequest && input.subject !== undefined || replayRequest?.runId === input.runId || seedAddress?.seededFromRunId === input.runId
       || (occurrenceReplay && (!fromOccurrencePath || !seedAddress))
       || (executionAdmission && (input.origin || input.onComplete || input.subject))) throw workflowError('invalid_input');
@@ -1967,7 +1971,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       await assertAcceptedAuthorizationCurrent(existing.accepted.authorization, args.context.signal, deps.isAcceptedAuthorizationCurrent);
       const result = WorkflowActionOutputSchemasV1['workflow.run.start'].parse({ run: { ...existing.snapshot.run,
-        origin: projectAcceptedOrigin(existing.accepted.origin, existing.snapshot.run.origin) }, admission: 'existing' });
+        origin: projectAcceptedOrigin(existing.accepted.origin, existing.snapshot.run.origin) }, admission: 'existing',
+        ...(existing.accepted.testSelection ? { testSelection: existing.accepted.testSelection } : {}) });
       return { snapshot: existing.accepted, execute: async (context: ActionExecutorContext) => {
         context.signal?.throwIfAborted();
         if (!executionAdmission) await prepareRunRecipients(input.runId, existing.enc, existing.snapshot.keyCensus,
@@ -2281,6 +2286,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const testSelection = reviewedSources?.accepted.testSelection ?? replaySource?.accepted.testSelection ?? (requestSelection
         ? await resolveWorkflowRunTestSelectionV1({
           definition, request: requestSelection, ingressContext,
+          ...(requestSelection.kind === 'failed_in_run' ? {
+            priorFailures: await readPriorSuiteFailures(requestSelection.runId, source, projectTarget, args.context),
+          } : {}),
           readDefinition: materialization.effects.readWorkflowDefinition!,
           matchesChangedPaths: (patterns, paths) => {
             if (!deps.matchesChangedPaths) throw workflowError('target_unavailable');
@@ -2771,7 +2779,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (reviewedSources && requesterConfirmation) await deps.approveRepositoryReview?.(reviewedSources, context);
       const run = WorkflowRunSummaryV1Schema.parse(result.run);
       return WorkflowActionOutputSchemasV1['workflow.run.start'].parse({ run: { ...run,
-        origin: projectAcceptedOrigin(accepted.origin, run.origin) }, admission: result.kind });
+        origin: projectAcceptedOrigin(accepted.origin, run.origin) }, admission: result.kind,
+        ...(accepted.testSelection ? { testSelection: accepted.testSelection } : {}) });
     } };
   };
   const start = async (args: WorkflowActionExecuteArgs<'workflow.run.start'>, ingressContext?: WorkflowIngressContextV1,
@@ -3037,17 +3046,54 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     return invocationIds.map(id => rows.get(id)!);
   };
 
+  const readPriorSuiteFailures = async (
+    runId: string,
+    source: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['source'],
+    project: NonNullable<WorkflowMachineTarget['project']>,
+    context: ActionExecutorContext,
+  ) => {
+    const display = retainedDisplay(context);
+    const prior = await readAcceptedContent(runId, context.signal, undefined, undefined, {
+      projectionOnly: true, display, ...(context.accountMadeRunContentOnly ? { accountMadeOnly: true } : {}),
+    });
+    const earlier = prior.accepted.source;
+    const earlierProject = prior.accepted.workspaceTarget?.project;
+    const sameSuite = source.kind === 'saved' && (earlier.kind === 'saved' || earlier.kind === 'automation')
+      ? source.definitionId === earlier.definitionId
+      : source.kind === 'repo' && earlier.kind === 'repo' && source.workflow === earlier.workflow
+        && earlierProject !== undefined
+        && (project.workspaceRefId !== undefined ? project.workspaceRefId === earlierProject.workspaceRefId
+          : sameStrictJsonValue(normalizeProjectTargetForComparison(project, deps.normalizeAbsolutePath),
+            normalizeProjectTargetForComparison(earlierProject, deps.normalizeAbsolutePath)));
+    if (!sameSuite || prior.accepted.definition.purpose !== 'suite'
+      || !isTerminalAutomationRunStateV3(prior.snapshot.run.state)) throw workflowError('invalid_input');
+    const locate = createWorkflowSuiteTestLocatorV1(prior.accepted.definition);
+    const graph = await readInvocationGraph(runId, prior, context.signal, undefined, display ? true : undefined);
+    const failures: { test: WorkflowInvocationPathV1; workflowRef: string }[] = [];
+    for (const id of graph.currentParents.keys()) {
+      const row = graph.get(id)!;
+      const path = row.progress.invocationPath;
+      if (row.progress.blockKind !== 'workflow' || path.scope.some(marker => marker.kind === 'workflow')) continue;
+      const authored = locate(path);
+      if (!authored) continue;
+      const outcome = readWorkflowTestOutcomeV1([row]);
+      if (outcome === 'failed' || outcome === 'not_set_up') failures.push({ test: path, workflowRef: authored.workflowRef });
+    }
+    return failures;
+  };
+
   const readInvocationGraph = async (
     runId: string,
     resolvedEncryption: Readonly<{ accountId: string; enc: WorkflowRunEncryptionV1 }>,
     signal?: AbortSignal,
     seed?: PriorInvocationRow,
+    retainedHistory?: true,
   ): Promise<InvocationGraph> => {
     const graph = new Map<string, PriorInvocationRow>();
     if (seed) graph.set(seed.index.id, seed);
     let cursor: string | undefined;
     do {
-      const page = await readRunInvocationProgressPage(runId, cursor, signal);
+      const page = await readRunInvocationProgressPage(runId, cursor, signal, { retainedHistory });
       if (!Array.isArray(page.invocations)) throw workflowError('content_unavailable');
       const envelopes = page.invocations.length > 0 ? record(page.progressEnvelopesByInvocationId) : {};
       for (const raw of page.invocations) {

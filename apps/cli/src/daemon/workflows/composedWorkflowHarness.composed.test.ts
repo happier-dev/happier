@@ -5522,6 +5522,7 @@ it.each(['shared', 'private', 'withdrawn'] as const)('starts a Workflow Run with
 });
 
 it.each([
+  ['retained failures', undefined, ['setup-step', 'first', 'cleanup']],
   ['explicit', { kind: 'exact', tests: [{ blockId: 'second' }] }, ['setup-step', 'second', 'cleanup']],
   ['loop row', { kind: 'exact', tests: [{ blockId: 'second', scope: [{ kind: 'iteration', blockId: 'matrix', index: 1 }] }] },
     ['setup-step', 'second', 'cleanup']],
@@ -5549,13 +5550,17 @@ it.each([
   const definition: WorkflowDefinitionV1 = { version: 1, purpose: 'suite', inputs: [], defaults: retainedConversationDefaults(),
     blocks: [{ kind: 'group', id: 'setup', purpose: 'setup', body: [step('setup-step')] }, ...testBlocks], alwaysAtEnd: [step('cleanup')] };
   const saved = structuredClone(definition);
+  let currentDefinition = definition;
+  const nextRunId = randomUUID();
+  const next = createWorkflowRunStorageTestkit({ runId: nextRunId, machineId, origin: { kind: 'direct' } });
   const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
   const prepareWorkspace = vi.fn(async () => ({ ok: true as const,
     workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }));
   const admitProjectWorkspace = vi.fn(async () => ({ ok: true as const, prepareWorkspace }));
   const owner = createWorkflowRunActionOwner({
-    resolveAccountId: async () => accountId, storage,
-    definitions: { get: async () => ({ definitionId, revision, definition, metadata: { title: 'Suite selection' } }) },
+    resolveAccountId: async () => accountId, storage: { execute: async (operation, options) =>
+      await (operation.runId === nextRunId ? next : storage).execute(operation, options) },
+    definitions: { get: async () => ({ definitionId, revision, definition: currentDefinition, metadata: { title: 'Suite selection' } }) },
     resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
     resolveMaterializationContext: async () => ({ effects: {
       resolveTargetAvailability: async () => true,
@@ -5571,11 +5576,31 @@ it.each([
     input: WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'saved', definitionId, revision }, testSelection }),
     context,
   });
-  const sessionInput = sessionInputBoundary();
+  const sessionInput = sessionInputBoundary(scenario === 'retained failures' ? { first: 'failed', second: 'failed' } : {});
   const result = await workflowDaemonProcess({ directory, storage, sessionInput })({
     runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: currentness,
     acceptedEnvelope: storage.acceptedEnvelope()!,
   });
+  if (scenario === 'retained failures') {
+    expect(result).toMatchObject({ state: 'failed' });
+    currentDefinition = { ...definition, blocks: definition.blocks.filter(block => block.id !== 'second') };
+    const start = () => owner.execute({
+      actionId: 'workflow.run.start',
+      input: WorkflowRunStartRequestV1Schema.parse({ runId: nextRunId, source: { kind: 'saved', definitionId, revision },
+        testSelection: { kind: 'failed_in_run', runId } }),
+      context,
+    });
+    const selection = { tests: [{ blockId: 'first', scope: [] }], missingTests: [{ blockId: 'second', scope: [] }] };
+    expect(await start()).toMatchObject({ admission: 'created', testSelection: selection });
+    expect(await start()).toMatchObject({ admission: 'existing', testSelection: selection });
+    const retryInput = sessionInputBoundary();
+    expect(await workflowDaemonProcess({ directory, storage: next, sessionInput: retryInput })({
+      runId: nextRunId, attempt: 0, expectedRevision: next.run().revision, accountCurrentness: currentness,
+      acceptedEnvelope: next.acceptedEnvelope()!,
+    })).toMatchObject({ state: 'succeeded' });
+    expect(retryInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(expected);
+    return;
+  }
   expect(result).toMatchObject(scenario === 'none' ? { state: 'skipped', reason: 'no_matching_tests' } : { state: 'succeeded' });
   expect(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(expected);
   if (scenario === 'none') {
