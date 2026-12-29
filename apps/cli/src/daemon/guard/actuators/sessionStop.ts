@@ -2,6 +2,8 @@ import type { GuardCandidate } from '../guardPlanner';
 import type { SessionEligibility } from '../sessionEligibility';
 import type { TrackedSession } from '../../types';
 import { readTrackedSessionProcessIdentity } from '../../processes/roots/listHappierProcessRoots';
+import { logger } from '@/ui/logger';
+import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 
 export type SessionStopInput = Readonly<{
   candidate: Pick<GuardCandidate, 'kind' | 'target' | 'root' | 'settledAt'>;
@@ -16,8 +18,12 @@ export async function sessionStop(input: SessionStopInput): Promise<
   Readonly<{ status: 'stopped' } | { status: 'failed'; reason: string }>> {
   const { candidate, signal } = input;
   const failed = async (reason: string) => {
-    if (candidate.target.kind === 'session') await candidate.target.tracked.guardStopReceipt?.settle(
-      reason === 'stop_incomplete' || reason === 'native_stop_failed' ? 'failed' : 'cancelled');
+    try {
+      if (candidate.target.kind === 'session') await candidate.target.tracked.guardStopReceipt?.settle(
+        reason === 'stop_incomplete' || reason === 'native_stop_failed' ? 'failed' : 'cancelled');
+    } catch (error) {
+      logger.warn('[GUARD] Session stop receipt settlement failed', { reason, error: serializeAxiosErrorForLog(error) });
+    }
     return { status: 'failed' as const, reason };
   };
   if (signal.aborted) return failed('cancelled');

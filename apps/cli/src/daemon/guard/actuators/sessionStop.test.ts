@@ -42,7 +42,7 @@ describe('memory guard Session stop admission', () => {
     expect(result).toEqual(change === 'equal_promoted_runner' ? { status: 'stopped' } : { status: 'failed', reason: 'identity_changed' });
     expect(nativeStops).toBe(change === 'equal_promoted_runner' ? 1 : 0);
   });
-  it.each(['refused', 'error', 'draft', 'cancelled'] as const)('settles the original intent when native admission is %s', async mode => {
+  it.each(['refused', 'error', 'draft', 'cancelled', 'receipt_failed'] as const)('settles the original intent when native admission is %s', async mode => {
     let content: LegacyHostSessionSystemRecord['content'] = { t: 'plain', v: {
       v: 1, at: 1000, status: 'requested', rule: 'memory_guard',
     } };
@@ -52,7 +52,11 @@ describe('memory guard Session stop admission', () => {
       fetchSessionSystemRecord: async request => ({ id: 'record', sessionId: 's',
         createdAt: new Date(1000).toISOString(), updatedAt: new Date(1000).toISOString(),
         namespace: request.namespace, localId: request.localId, kind: 'session_stop.v1', content }),
-      upsertSessionSystemRecord: async request => { content = request.content; addresses.push(request.localId); },
+      upsertSessionSystemRecord: async request => {
+        addresses.push(request.localId);
+        if (mode === 'receipt_failed') throw new Error('Receipt write failed');
+        content = request.content;
+      },
     });
     const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(10), pid: 10, happySessionId: 's', startedBy: 'daemon',
       guardStopReceipt: createGuardSessionStopReceipt({ at: 1000, withAccess: settle => settle({ records }) }) };
@@ -66,13 +70,20 @@ describe('memory guard Session stop admission', () => {
     const candidate: GuardCandidate = { kind: 'session', rung: 'idleSessions', step: 3, root,
       target: { kind: 'session', root, tracked, eligibility, label: 'Session' }, settledAt: 0, footprintBytes: 80, attribution: { kind: 'unknown' } };
     const controller = new AbortController(); if (mode === 'cancelled') controller.abort();
+    let nativeStops = 0;
     const result = await sessionStop({ candidate, signal: controller.signal, readCurrentTracked: () => tracked,
       readCurrentEligibility: async () => (await evaluateSessionEligibility({ ...eligibilityInput,
-        draft: mode === 'draft' ? { status: 'present', updatedAt: 1 } : { status: 'absent' } })),
+        draft: mode === 'receipt_failed' ? { status: 'unknown' }
+          : mode === 'draft' ? { status: 'present', updatedAt: 1 } : { status: 'absent' } })),
       // Native stop adapter boundary; cancelled admissions must not reach it.
-      stopSession: async () => { if (mode !== 'refused') throw new Error('Native stop failed'); return false; } });
+      stopSession: async () => { nativeStops++; if (mode !== 'refused') throw new Error('Native stop failed'); return false; } });
     expect(result.status).toBe('failed');
-    expect(content).toMatchObject({ t: 'plain', v: { status: mode === 'refused' || mode === 'error' ? 'failed' : 'cancelled' } });
+    if (mode === 'receipt_failed') {
+      expect(result).toEqual({ status: 'failed', reason: 'draft_unknown' });
+      expect(nativeStops).toBe(0);
+    }
+    expect(content).toMatchObject({ t: 'plain', v: { status: mode === 'receipt_failed' ? 'requested'
+      : mode === 'refused' || mode === 'error' ? 'failed' : 'cancelled' } });
     expect(addresses).toEqual(['activity:session_stop:v1:1000']);
   });
   it('does not stop a replaced occurrence, fresh draft, or newly settled interval', async () => {

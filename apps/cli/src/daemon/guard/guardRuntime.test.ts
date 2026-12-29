@@ -26,6 +26,7 @@ import { waitForChangeOrDeadline } from '../lifecycle/waitForChangeOrDeadline';
 import type { SessionDraftPresence } from '@/session/drafts/readSessionDraftPresence';
 import { createGuardSessionRestoration } from './sessionRestoration';
 import { sessionStop } from './actuators/sessionStop';
+import { createGuardSessionStopReceipt } from './sessionStopReceipt';
 import { createGuardLeftBehindFixture, guardLeftBehindAttribution } from './actuators/leftBehind.testkit';
 import { planLeftBehind } from './actuators/leftBehind';
 import { createProcessActionExecutor } from '../processes/actions/processActionExecutor';
@@ -206,6 +207,7 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       setLevel: (value: typeof level) => { level = value; }, setAvailable: (value: number) => { available = value; },
       setLowMemorySignal: (value: typeof lowMemorySignal) => { lowMemorySignal = value; },
       setDraft: (value: SessionDraftPresence) => { draft = value; changed(); },
+      setStopReceipt: (receipt: TrackedSession['guardStopReceipt']) => { tracked.guardStopReceipt = receipt; },
       setFootprint: (value: number | undefined) => { footprint = value; changed(); },
       setNoticeAvailable: (value: boolean) => { noticeAvailable = value; },
       setMissing: (value: boolean) => { missing = value; },
@@ -826,6 +828,24 @@ describe('memory guard episode on the incumbent minute sampler', () => {
         // the later genuine native failure; neither means the Session stopped.
         expect.objectContaining({ rule: 'idle_sessions', outcome: 'failed', note: 'stop_incomplete' }),
         expect.objectContaining({ rule: 'idle_sessions', outcome: 'failed', note: 'working' })]);
+    } finally { await fixture.close(); }
+  });
+  it('records the final draft refusal in Activity when the idle stop receipt cannot be settled', async () => {
+    const fixture = await setup('session', false);
+    try {
+      fixture.setIdlePolicy({ enabled: true, afterMs: 600000 }); await fixture.drain();
+      fixture.onNotice(async state => {
+        if (state.kind !== 'stopped') return;
+        fixture.setStopReceipt(createGuardSessionStopReceipt({ at: state.at, withAccess: async () => {
+          throw new Error('Receipt transport failed');
+        } }));
+        fixture.setDraft({ status: 'unknown' });
+      });
+      await vi.advanceTimersByTimeAsync(600000); await fixture.drain();
+      expect(fixture.stops).toBe(0);
+      expect((await fixture.activity.list({ range: 'today' })).entries.filter(entry => entry.kind === 'stop_failed')).toEqual([
+        expect.objectContaining({ rule: 'idle_sessions', outcome: 'failed', note: 'draft_unknown' }),
+      ]);
     } finally { await fixture.close(); }
   });
   it.each(['idle', 'memory'] as const)('uses only the final exact Session admission after an awaited %s stop notice', async rule => {
