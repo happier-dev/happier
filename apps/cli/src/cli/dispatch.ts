@@ -30,7 +30,7 @@ import { takeCliApiTokenEnvironment } from '@/auth/cliApiTokenEnvironment';
 import type { EphemeralResolvedServerSelection } from '@/server/serverSelection';
 import { argvBeforeOptionTerminator, isHomeSelectionFlag, readFlagValue } from '@/cli/commands/shared/argvFlags';
 import { readCliInvocationOptionArgs } from './invocationOptionArgs';
-import { isFamilyHelpRequest, isRootPromptFlag, isTopLevelHelpRequest } from './processArgs';
+import { isFamilyHelpRequest, isPlainTerminalCommand, isRootPromptFlag, isTopLevelHelpRequest } from './processArgs';
 import { resolveReleasedRegistryAgentCommand } from './releasedRegistryAgentCommand';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
@@ -462,10 +462,15 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
     return;
   }
 
-  const daemonAgentCommand = !commandDescriptor && subcommand && args.length === 1
+  const daemonAgentCommand = !commandDescriptor && subcommand
     && process.stdin.isTTY && process.stdout.isTTY && !sessionStart && !scopedEnvironment
     && !params.explicitServerSelection && !invocationEnv.HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE
     && !resolveCliApiToken(invocationEnv)
+    && (args.length === 1 || (
+      process.stderr.isTTY && isPlainTerminalCommand(args)
+      && (await import('./providerSessionArgPartition')).areForegroundSessionOptions(args.slice(1))
+      && invocationEnv[(await import('@/session/runtime/control/sessionControlEnvironment')).TERMINAL_SESSION_EXECUTION_TARGET_ENV_KEY] === undefined
+    ))
     ? await findBundledAgentCommandForRunningDaemon(subcommand)
     : null;
   if (daemonAgentCommand) commandDescriptor = daemonAgentCommand;

@@ -64,3 +64,8 @@ export function argvBeforeOptionTerminator(argv: readonly string[]): readonly st
     const terminatorIndex = argv.indexOf('--');
     return terminatorIndex < 0 ? argv : argv.slice(0, terminatorIndex);
 }
+
+export function isPlainTerminalCommand(args: readonly string[]): boolean {
+  return !argvBeforeOptionTerminator(args)
+    .some(arg => arg === '--help' || arg === '-h' || arg === '--version' || arg === '-v' || arg === '--json' || arg === '--tmux');
+}

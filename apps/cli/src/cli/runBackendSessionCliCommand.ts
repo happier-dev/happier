@@ -1209,9 +1209,19 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
       if (error === foregroundHandoffComplete) return;
       const { reportSessionRunnerFailure } = await import('./resolveSessionRunnerFailureExitCode');
       const exitCode = reportSessionRunnerFailure(error);
-      const rawLines = error instanceof DirectProviderLaunchError
-        ? presentProviderCliRefusal(error.providerError, describeOwnUnreadableKey(error.providerError))
-        : [error instanceof Error ? error.message : 'Unknown error'];
+      let rawLines: readonly string[];
+      if (error instanceof DirectProviderLaunchError) {
+        const cause = error.providerError.failureCause;
+        const code = cause?.errorCode;
+        let named = describeOwnUnreadableKey(error.providerError);
+        if (cause?.phase === 'foreground.admission' && (code === 'plugin_disabled' || code === 'organization_policy_plugin_blocked')) {
+          const { describeUnavailableAgentPlugin } = await import('@/plugins/projection/registry/builtIn/enablement');
+          named = describeUnavailableAgentPlugin({ code }, 'This Agent plugin is disabled. Re-enable it in Plugins before starting a Session.');
+        }
+        rawLines = presentProviderCliRefusal(error.providerError, named);
+      } else {
+        rawLines = [error instanceof Error ? error.message : 'Unknown error'];
+      }
       console.error(errorFrame('Error:', rawLines.map(redactBugReportSensitiveText)));
       if (sessionEnvironment.DEBUG) {
         const rawDiagnostic = error instanceof Error

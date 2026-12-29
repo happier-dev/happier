@@ -149,6 +149,11 @@ export function buildAgentCliSessionCommandBuildInput(params: Readonly<{
   });
 }
 
+const PERMISSION_MODE_FLAG = '--permission-mode';
+const AGENT_MODE_FLAG = '--agent-mode';
+const MODEL_FLAG = '--model';
+const AUTO_PERMISSION_FLAG = '--auto';
+const YOLO_PERMISSION_FLAG = '--yolo';
 const HELP_FLAGS = new Set(['-h', '--help']);
 // A real terminal starts an Agent from its manifest, before any plugin runtime can add to these.
 const DEFAULT_DIRECTORY_FLAGS = ['-C', '--cd'] as const;
@@ -221,6 +226,27 @@ function readOpaqueIdentifierValue(raw: unknown): string | undefined {
 function readOpaqueIdentifierFlagValue(raw: unknown): string | undefined {
   if (typeof raw !== 'string' || raw.startsWith('-')) return undefined;
   return readOpaqueIdentifierValue(raw);
+}
+
+/**
+ * Only host options that keep a fresh terminal Session on foreground admission.
+ * Positional text, native syntax, and context overrides need full discovery.
+ */
+export function areForegroundSessionOptions(args: readonly string[]): boolean {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === AUTO_PERMISSION_FLAG || arg === YOLO_PERMISSION_FLAG) continue;
+
+    const equals = splitEqualsFlag(arg);
+    const flag = equals?.flag ?? arg;
+    if (flag !== PERMISSION_MODE_FLAG && flag !== AGENT_MODE_FLAG && flag !== MODEL_FLAG) return false;
+
+    const raw = equals ? equals.value : args[index + 1];
+    if (typeof raw !== 'string' || !normalizeOptionalFlagValue(raw)) return false;
+    if (flag === PERMISSION_MODE_FLAG && !parsePermissionModeAlias(raw)) return false;
+    if (!equals) index += 1;
+  }
+  return true;
 }
 
 export function partitionProviderSessionArgs(
@@ -302,7 +328,7 @@ export function partitionProviderSessionArgs(
       continue;
     }
 
-    if (arg === '--auto') {
+    if (arg === AUTO_PERMISSION_FLAG) {
       permissionMode = parsePermissionModeAlias('auto')!;
       continue;
     }
@@ -313,7 +339,7 @@ export function partitionProviderSessionArgs(
       continue;
     }
 
-    if (arg === '--yolo') {
+    if (arg === YOLO_PERMISSION_FLAG) {
       permissionMode = 'yolo';
       providerArgs.push(...(opts.yoloProviderArgs ?? []));
       continue;
@@ -395,9 +421,9 @@ export function partitionProviderSessionArgs(
       continue;
     }
 
-    if (flag === '--permission-mode' || arg === '--auto') {
-      const raw = arg === '--auto' ? 'auto' : equalsValue ?? readRequiredNext(input, i, '--permission-mode', SESSION_PERMISSION_INTENT_INPUTS.join('|'));
-      if (arg !== '--auto' && !equalsValue) i += 1;
+    if (flag === PERMISSION_MODE_FLAG || arg === AUTO_PERMISSION_FLAG) {
+      const raw = arg === AUTO_PERMISSION_FLAG ? 'auto' : equalsValue ?? readRequiredNext(input, i, PERMISSION_MODE_FLAG, SESSION_PERMISSION_INTENT_INPUTS.join('|'));
+      if (arg !== AUTO_PERMISSION_FLAG && !equalsValue) i += 1;
       const parsed = parsePermissionModeAlias(raw);
       if (!parsed) {
         console.error(
@@ -420,8 +446,8 @@ export function partitionProviderSessionArgs(
       continue;
     }
 
-    if (flag === '--agent-mode') {
-      const raw = equalsValue ?? readRequiredNext(input, i, '--agent-mode', 'ACP session mode id');
+    if (flag === AGENT_MODE_FLAG) {
+      const raw = equalsValue ?? readRequiredNext(input, i, AGENT_MODE_FLAG, 'ACP session mode id');
       if (!equalsValue) i += 1;
       const normalized = normalizeOptionalValue(raw);
       if (!normalized) {
@@ -439,8 +465,8 @@ export function partitionProviderSessionArgs(
       continue;
     }
 
-    if (flag === '--model') {
-      const raw = equalsValue ?? readRequiredNext(input, i, '--model', 'model id');
+    if (flag === MODEL_FLAG) {
+      const raw = equalsValue ?? readRequiredNext(input, i, MODEL_FLAG, 'model id');
       if (!equalsValue) i += 1;
       if (!raw.trim()) {
         console.error(chalk.red('Invalid --model value: empty'));

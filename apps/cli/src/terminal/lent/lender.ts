@@ -11,18 +11,13 @@ import { AGENT_IDS } from '@happier-dev/agents/agent-ids';
 import packageJson from '../../../package.json' with { type: 'json' };
 import { hasAmbientCliApiTokenEnv } from '@/auth/cliApiTokenEnvironmentCore';
 import { isHomeSelectionFlag } from '@/cli/commands/shared/argvFlags';
-import { argvBeforeOptionTerminator, isRootPromptFlag } from '@/cli/processArgs';
+import { argvBeforeOptionTerminator, isPlainTerminalCommand, isRootPromptFlag } from '@/cli/processArgs';
 import { DAEMON_CONTROL_TOKEN_HEADER, LEND_TERMINAL_PATH, LENT_TERMINAL_READY_PATH, resolveDaemonControlTimeoutMs } from '@/daemon/controlTokenHeader';
 import { readLightweightDaemonStateSync, resolveLightweightDaemonStateLocation } from '@/daemon/lightweightLocalState';
 
 import { onFrame, sendFrame, type BorrowerFrame, type LenderFrame, type LentCommand, type LentProgram } from './frames';
 
 const FORWARDED_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
-
-function isPlainTerminalCommand(args: readonly string[]): boolean {
-  return !argvBeforeOptionTerminator(args)
-    .some(arg => arg === '--help' || arg === '-h' || arg === '--version' || arg === '-v' || arg === '--json' || arg === '--tmux');
-}
 
 /** The lists a person reads before starting or resuming an Agent. */
 function listsSessionsOrMachines(args: readonly string[]): boolean {
