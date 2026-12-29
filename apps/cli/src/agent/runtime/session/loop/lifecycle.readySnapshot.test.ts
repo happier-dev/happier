@@ -592,7 +592,7 @@ describe('host ready after a provider successor starts', () => {
       expect(observed.ok).toBe(true);
       if (!observed.ok) throw new Error('Missing original input observation');
       const classified = classifyWorkflowSessionInputResult(observed.result);
-      if (omitReceipt) expect(classified).toMatchObject({ kind: 'failed', code: 'session_input_failed' });
+      if (omitReceipt) expect(classified).toMatchObject({ kind: 'failed', code: 'runtime_transcript_required_admission_failed' });
       else if (hostAnswer) {
         expect(classified).toMatchObject({ kind: 'completed', result: hostAnswer });
         if (classified.kind !== 'completed') throw new Error('Missing committed reply');

@@ -410,7 +410,16 @@ describe('native start admission through the retained Run owner', () => {
   });
 
   it('preserves accepted turn output and completion while a steer request is refused', async () => {
-    await withCodexNativeAttachFixture(async ({ openConfiguredSession }) => {
+    let publishAcceptedTurnOutput!: () => void;
+    await withCodexNativeAttachFixture(async ({ openConfiguredSession, emitNotification }) => {
+      publishAcceptedTurnOutput = () => {
+        emitNotification('item/agentMessage/delta', {
+          threadId: 'fresh-thread', turnId: 'provider-turn-1', itemId: 'accepted-message', delta: 'Existing accepted turn output.',
+        });
+        emitNotification('turn/completed', {
+          threadId: 'fresh-thread', turn: { id: 'provider-turn-1', status: 'completed' },
+        });
+      };
       const session = await openConfiguredSession();
       const events: AgentSessionRuntimeEvent[] = [];
       const invariant = createAgentSessionTurnInvariant({ sessionId: 'actual-happier-session' });
@@ -441,14 +450,7 @@ describe('native start admission through the retained Run owner', () => {
       expect(violations).toEqual([]);
     }, {
       turnSteerFailure: { code: -32000, message: 'Steer refused' },
-      beforeTurnSteerResponse: async ({ socket }) => {
-        socket.send(JSON.stringify({ method: 'item/agentMessage/delta', params: {
-          threadId: 'fresh-thread', turnId: 'provider-turn-1', itemId: 'accepted-message', delta: 'Existing accepted turn output.',
-        } }));
-        socket.send(JSON.stringify({ method: 'turn/completed', params: {
-          threadId: 'fresh-thread', turn: { id: 'provider-turn-1', status: 'completed' },
-        } }));
-      },
+      beforeTurnSteerRequest: async () => publishAcceptedTurnOutput(),
     });
   });
 

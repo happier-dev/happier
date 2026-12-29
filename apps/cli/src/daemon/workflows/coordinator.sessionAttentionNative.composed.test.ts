@@ -272,10 +272,11 @@ describe('D3 native request producer → Workflow → registered permission owne
         await classifier.accept();
         await vi.advanceTimersByTimeAsync(500);
       }
-      if (decision === 'error') await expect(running).resolves.toMatchObject({ state: 'interrupted' });
-      else await expect(running).resolves.toMatchObject(decision === 'answer' ? { state: 'succeeded' }
+      await expect(running).resolves.toMatchObject(decision === 'answer' ? { state: 'succeeded' }
         : decision === 'abstain' ? { state: 'skipped', reason: 'abstain' }
-        : { state: 'interrupted', reason: decision === 'timeout' ? 'workflow_step_timeout' : 'invalid_result_contract' });
+        : decision === 'timeout' ? { state: 'interrupted', reason: 'workflow_step_timeout' }
+        : decision === 'error' ? { state: 'failed' }
+        : { state: 'failed', reason: 'invalid_result_contract' });
       if (decision !== 'answer') {
         expect(native.session.getAgentStateSnapshot()?.requests?.['native-request']).toBeDefined();
         expect(native.session.getAgentStateSnapshot()?.completedRequests?.['native-request']).toBeUndefined();
