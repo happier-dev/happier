@@ -251,19 +251,24 @@ export function classifySelectedConnectedServiceRuntimeFailure(
   options?: Readonly<{ allowScopedSignInRefusal?: boolean }>,
 ): ConnectedServiceRuntimeFailureClassification | null {
   const declared = readConnectedServiceRuntimeFailureFromDiagnostic(diagnostic);
-  if (!isRecord(diagnostic) || !isRecord(diagnostic.details)
-    || (declared && (declared.kind !== 'usage_limit' || declared.profileId !== null || declared.groupId !== null
-      || declared.connectedServiceRecovery === 'unavailable'))) return declared;
+  if (!isRecord(diagnostic) || !isRecord(diagnostic.details)) return declared;
 
   const details = diagnostic.details;
   const cause = options?.allowScopedSignInRefusal ? readSessionRuntimeFailureCause(diagnostic) : null;
-  if (!declared && cause?.httpStatus === 401
-    && (cause.phase === 'authentication' || agentServiceIds.length === 1)) {
-    // The catalog can offer several sign-in methods. Only this Session's one
-    // selected model service can identify which connected account was refused.
-    const [selection, ambiguous] = Array.from(selections).filter(entry => agentServiceIds.includes(entry.serviceId));
-    if (selection?.kind === 'profile' && !ambiguous) {
+  const providerAccessWithdrawn = cause?.phase === 'authentication' && cause.failureReason === 'authentication_required';
+  const declaredProfileRefusal = declared?.kind === 'auth_expired' && declared.groupId === null;
+  if (cause?.httpStatus === 401
+    && (declared ? declaredProfileRefusal && providerAccessWithdrawn
+      : cause.phase === 'authentication' || agentServiceIds.length === 1)) {
+    // The catalog may offer several sign-in methods. Bind the refusal only to
+    // the admitted profile, preserving any exact identity in the provider report.
+    const [selection, ambiguous] = Array.from(selections).filter(entry =>
+      agentServiceIds.includes(entry.serviceId) && (!declared || declared.serviceId === entry.serviceId));
+    if (selection?.kind === 'profile' && !ambiguous
+      && (declared?.profileId == null || declared.profileId === selection.profileId)
+      && (declared?.expectedCredentialRevision == null || declared.expectedCredentialRevision === selection.credentialRevision)) {
       return sanitizeConnectedServiceRuntimeFailureClassification({
+        ...declared,
         kind: 'auth_expired',
         limitCategory: 'auth_invalid',
         serviceId: selection.serviceId,
@@ -271,12 +276,13 @@ export function classifySelectedConnectedServiceRuntimeFailure(
         groupId: null,
         expectedCredentialRevision: selection.credentialRevision,
         source: 'structured_provider_error',
-        ...(cause.phase === 'authentication' && cause.failureReason === 'authentication_required'
-          ? { providerAccessWithdrawn: true } : {}),
+        ...(providerAccessWithdrawn ? { providerAccessWithdrawn: true } : {}),
       });
     }
-    return null;
+    return declared;
   }
+  if (declared && (declared.kind !== 'usage_limit' || declared.profileId !== null || declared.groupId !== null
+    || declared.connectedServiceRecovery === 'unavailable')) return declared;
   const usage = SessionRuntimeUsageLimitDetailsV1Schema.safeParse(details.usageLimit);
   if (!usage.success || usage.data.limitCategory !== 'usage_limit') return declared;
 

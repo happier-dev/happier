@@ -897,6 +897,21 @@ async function runSdkStreamUntilEof() {
       }
     }
 
+    if (scenario === 'auth-refused-while-stale-key') {
+      const refused = !/^sk-ant-synthetic-renewed-/u.test(process.env.ANTHROPIC_API_KEY ?? '');
+      safeAppendJsonl(logPath, { type: refused ? 'sdk_auth_refused' : 'sdk_auth_accepted', invocationId, sessionId, userText: submittedPrompt, ts: now });
+      if (refused) {
+        const text = 'API Error: 401 Invalid API key.';
+        emitSdk({ ...createAssistantMessage([{ type: 'text', text }]), error: 'authentication_failed',
+          api_error_type: 'authentication_error', api_error_status: 401 });
+        emitSdk({ ...createResultSuccess(), is_error: true, api_error_status: 401, result: text });
+      } else {
+        emitSdk(createAssistantMessage([{ type: 'text', text: fakeClaudeEchoResponseText(submittedPrompt) }]));
+        emitSdk(createResultSuccess());
+      }
+      continue;
+    }
+
     // Refuses the sign-in it was started with; a renewed one is accepted.
     if (scenario === 'auth-refused-while-stale-token') {
       // The real CLI names the organization of its sign-in after the first message and is refused about two seconds

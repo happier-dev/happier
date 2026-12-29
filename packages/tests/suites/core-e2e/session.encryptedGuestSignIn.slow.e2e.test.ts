@@ -32,7 +32,7 @@ import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwt
 import { prepareSavedSecretResourceCreateForOperation } from '../../../../apps/cli/src/settings/secrets/hydrateSavedSecretCatalog';
 import { enrollProjectDaemonHome, startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
-import { CLAUDE_ACCOUNT_SERVICE as SERVICE, connectEncryptedClaudeAccount, readClaudeSignInDeclaration } from '../../src/testkit/encryptedClaudeAccount';
+import { CLAUDE_ACCOUNT_SERVICE as SERVICE, connectClaudeAccountForReconnect, connectEncryptedClaudeAccount, readClaudeSignInDeclaration } from '../../src/testkit/encryptedClaudeAccount';
 import { fetchJson } from '../../src/testkit/http';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
@@ -116,7 +116,7 @@ async function readRunner(homeDir: string, sessionId: string): Promise<{ pid: nu
 }
 
 /** An encrypted guest with their own AI account, and somebody else's computer they may use fully. */
-async function shareComputer(scenario: 'echo-user-text' | 'review-json', workspaceDir?: string,
+async function shareComputer(scenario: 'auth-refused-while-stale-key' | 'echo-user-text' | 'review-json', workspaceDir?: string,
   guestJourney?: Readonly<{ mode?: 'plain' | 'e2ee'; holdProviderReceipt?: true; ownComputer?: true; plainOwner?: true }>) {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
@@ -166,7 +166,9 @@ async function shareComputer(scenario: 'echo-user-text' | 'review-json', workspa
       await accept(teamOwner, 'teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(member), role: 'member', historyAccess: 'all_existing' });
     }
   }
-  const agent = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: SHOP_NAMES, logFullStdin: true, scenario, keepLaunchConfigDir: true,
+  const agent = await createIsolatedFakeClaudeControlShim({ testDir,
+    captureEnvironmentKeys: scenario === 'auth-refused-while-stale-key' ? ['ANTHROPIC_API_KEY'] : SHOP_NAMES,
+    logFullStdin: true, scenario, keepLaunchConfigDir: true,
     ...(guestJourney?.holdProviderReceipt ? { runtimeContinuityReleaseFile: releaseProviderReceipt } : {}),
     captureStartupInstructions: true });
   const machine = await fixture.enrollDaemon(owner, { ...(workspaceDir ? { workspaceDir } : {}), env: { HAPPIER_CLAUDE_PATH: agent.executablePath } });
@@ -328,6 +330,81 @@ it.each(['full', 'restricted'] as const)('sends an encrypted guest message from 
   expect(JSON.stringify(await readFakeClaudeLogEvents(agent.logPath)).includes(wrongPin)).toBe(false);
   if (accessClass === 'restricted') expect(await holdsGuestSignIn()).toBe(false);
 });
+
+it('lends the reconnected guest sign-in on the next App Send after a vendor refusal', async () => {
+  const shared = await shareComputer('auth-refused-while-stale-key', undefined, { mode: 'e2ee' });
+  const { fixture, owner, guest, agent, machine } = shared;
+  await accept(owner, 'machines.access.grant.set', {
+    ...machine.target, level: 'view', accessClass: 'restricted',
+    principal: { kind: 'account', accountId: accountIdOf(guest) },
+  });
+  const oldKey = `sk-ant-synthetic-stale-${randomUUID()}`;
+  const newKey = `sk-ant-synthetic-renewed-${randomUUID()}`;
+  const { connectedServices, reconnect } = await connectClaudeAccountForReconnect(fixture.server.baseUrl, guest, oldKey);
+
+  await guest.withPersonActionClient(async (execute, compose, openSession) => {
+    const { act, start } = guestCalls(execute, { ...shared, connectedServices });
+    const sessionId = await start({ creationKey: randomUUID() }, true);
+    const page = await openSession(sessionId);
+    const refused = `refused-${randomUUID()}`;
+    const next = `next-${randomUUID()}`;
+    const send = async (message: string) => {
+      expect(await compose(sessionId, message)).toMatchObject({ type: 'success' });
+    };
+    const grantWrites = () => (fixture.requestProxy?.entries() ?? []).filter(entry =>
+      entry.method === 'POST' && entry.path === `/v1/sessions/${sessionId}/machine-secret-grants`
+        && entry.statusCode === 200 && JSON.parse(entry.body?.text ?? '{}').operation === 'set');
+    const expectVendorSignIn = async (invocationId: unknown, key: string) => {
+      const invocation = (await readFakeClaudeLogEvents(agent.logPath)).find(event =>
+        event.type === 'invocation' && event.invocationId === invocationId);
+      expect(invocation?.environmentAttestation).toMatchObject({
+        ANTHROPIC_API_KEY: { sha256: createHash('sha256').update(key).digest('hex') },
+      });
+    };
+    const attempts = async () => (await readFakeClaudeLogEvents(agent.logPath))
+      .filter(event => event.type === 'sdk_auth_refused' || event.type === 'sdk_auth_accepted');
+    try {
+      await send(refused);
+      await waitFor(async () => (await attempts()).length > 0, {
+        timeoutMs: 65_000, context: 'Claude receives the first App Send',
+      });
+      const receivedRefusal = await attempts();
+      expect(receivedRefusal).toEqual([expect.objectContaining({ type: 'sdk_auth_refused', userText: expect.stringContaining(refused) })]);
+      await expectVendorSignIn(receivedRefusal[0]!.invocationId, oldKey);
+      await waitFor(() => {
+        const transcript = page.text();
+        return transcript.includes('connected-service-runtime-auth-recovery') && transcript.includes('provider_access_withdrawn');
+      }, { timeoutMs: 65_000, context: 'the open Session receives the terminal lent sign-in refusal' }).catch(async error => {
+        const transcript = await act('session.transcript.get', { sessionId, includeEvents: true, includeRaw: true });
+        const observed = transcript && typeof transcript === 'object' && 'items' in transcript && Array.isArray(transcript.items)
+          ? transcript.items.map(item => ({
+              kind: item.kind, rawKind: item.raw?.content?.type, event: item.raw?.content?.data?.type,
+              issue: item.raw?.meta?.runtimeIssueV1?.code, failureCause: item.raw?.meta?.runtimeIssueV1?.failureCause?.failureReason,
+            }))
+          : [];
+        throw new Error(`${error.message}. Committed transcript evidence ${JSON.stringify(observed)}. Session status ${JSON.stringify(await page.status())}.`);
+      });
+      const previousGrants = grantWrites().length;
+      expect(previousGrants).toBeGreaterThan(0);
+
+      await reconnect(newKey);
+      await send(next);
+      const delivered = await waitForFakeClaudeUserText(agent.logPath, text => text.includes(next), { timeoutMs: 65_000 });
+      await waitFor(() => page.text().includes(fakeClaudeEchoResponseText(delivered)), {
+        timeoutMs: 65_000, context: 'the same Session answers the next App Send',
+      });
+      expect(grantWrites().length).toBe(previousGrants + 1);
+      const received = await attempts();
+      expect(received).toEqual([
+        ...receivedRefusal,
+        expect.objectContaining({ type: 'sdk_auth_accepted', sessionId: receivedRefusal[0]!.sessionId, userText: expect.stringContaining(next) }),
+      ]);
+      await expectVendorSignIn(received[1]!.invocationId, newKey);
+    } finally {
+      page.close();
+    }
+  });
+}, 720_000);
 
 it("lets an encrypted guest hand work to a background Agent in their own Session on somebody else's computer, also after a restart", async () => {
   const shared = await shareComputer('echo-user-text');
