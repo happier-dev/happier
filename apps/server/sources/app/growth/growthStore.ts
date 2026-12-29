@@ -390,6 +390,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 return { ok: false, error: 'scheduled_occurrence_mismatch' } as const;
             }
             if (authoring) {
+                if (isDeepStrictEqual(parsed, current.value)) return { ok: true, revision: current.revision } as const;
                 const next = parsed.outcome;
                 const prior = current.value.outcome;
                 const sameContent = samePostExceptOutcome(parsed, current.value);

@@ -162,8 +162,12 @@ it('signals the Social Account after a post is linked and after its campaign cha
     const campaign = await notice();
     expect.soft(campaign?.cursor ?? 0).toBeGreaterThan(link?.cursor ?? 0);
     expect.soft(campaign?.hint).toMatchObject({ pluginDomain: 'dataKv', pluginId: 'happier.social', full: true });
-    expect(await store.putAuthoringScheduledSocialPost(tagged, 3)).toEqual({ ok: true, revision: 4 });
+    expect(await store.putAuthoringScheduledSocialPost(tagged, 3)).toEqual({ ok: true, revision: 3 });
     expect(await notice()).toEqual(campaign);
+    // The other device received no new cursor, so its open editor still holds revision 3.
+    const revised = { ...tagged, campaign: 'Spring launch' };
+    expect(await store.putAuthoringScheduledSocialPost(revised, 3)).toEqual({ ok: true, revision: 4 });
+    expect((await store.readScheduledSocialPost(post.id))?.value.campaign).toBe('Spring launch');
 });
 
 it('writes and signals only changed GSC snapshots with bounded SQL statements', async () => {
