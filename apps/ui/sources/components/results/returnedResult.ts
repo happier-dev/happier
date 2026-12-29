@@ -49,7 +49,6 @@ function describeNotKept(code: string): string {
         case 'permission_denied': return t('sessionWork.cameBack.notKept.somebodyElse');
         case 'artifact_encryption_material_unavailable':
         case 'account_encryption_mode_unavailable': return t('sessionWork.cameBack.notKept.locked');
-        case 'not_authenticated': return t('sessionWork.cameBack.notKept.signedOut');
         default: return t('sessionWork.cameBack.notKept.other');
     }
 }

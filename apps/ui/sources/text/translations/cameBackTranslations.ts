@@ -4,7 +4,7 @@ type CameBackCopy = Readonly<{
     kind: Readonly<{ page: string; picture: string; document: string; table: string; file: string; preview: string; pullRequest: string }>;
     /** A file an older worker only named: it opens while that computer answers. */
     onWorkersComputer: string;
-    notKept: Readonly<{ outside: string; missing: string; unreachable: string; somebodyElse: string; locked: string; signedOut: string; other: string }>;
+    notKept: Readonly<{ outside: string; missing: string; unreachable: string; somebodyElse: string; locked: string; other: string }>;
 }>;
 
 export const cameBackTranslations = {
@@ -18,7 +18,6 @@ export const cameBackTranslations = {
             unreachable: 'Not kept. The worker’s computer couldn’t be read. Ask the worker to send it again.',
             somebodyElse: 'Not kept. Somebody else asked for this, so it doesn’t go into your account.',
             locked: 'Not kept. It couldn’t be encrypted for your account. Ask the worker to send it again.',
-            signedOut: 'Not kept. That computer isn’t signed in to your account.',
             other: 'Not kept. Ask the worker to send it again.',
         },
     },
@@ -32,7 +31,6 @@ export const cameBackTranslations = {
             unreachable: 'Nicht aufbewahrt. Der Computer des Workers war nicht lesbar. Bitte den Worker, sie noch einmal zu senden.',
             somebodyElse: 'Nicht aufbewahrt. Jemand anderes hat darum gebeten, darum kommt es nicht in dein Konto.',
             locked: 'Nicht aufbewahrt. Es konnte nicht für dein Konto verschlüsselt werden. Bitte den Worker, es noch einmal zu senden.',
-            signedOut: 'Nicht aufbewahrt. Dieser Computer ist nicht in deinem Konto angemeldet.',
             other: 'Nicht aufbewahrt. Bitte den Worker, es noch einmal zu senden.',
         },
     },
@@ -46,7 +44,6 @@ export const cameBackTranslations = {
             unreachable: 'No se guardó. No se pudo leer el ordenador del worker. Pídele que lo envíe de nuevo.',
             somebodyElse: 'No se guardó. Lo pidió otra persona, así que no va a tu cuenta.',
             locked: 'No se guardó. No se pudo cifrar para tu cuenta. Pide al worker que lo envíe de nuevo.',
-            signedOut: 'No se guardó. Ese ordenador no ha iniciado sesión en tu cuenta.',
             other: 'No se guardó. Pide al worker que lo envíe de nuevo.',
         },
     },
@@ -60,7 +57,6 @@ export const cameBackTranslations = {
             unreachable: 'Non conservé. L’ordinateur du worker n’a pas pu être lu. Demande-lui de le renvoyer.',
             somebodyElse: 'Non conservé. Quelqu’un d’autre l’a demandé, il ne va donc pas dans ton compte.',
             locked: 'Non conservé. Il n’a pas pu être chiffré pour ton compte. Demande au worker de le renvoyer.',
-            signedOut: 'Non conservé. Cet ordinateur n’est pas connecté à ton compte.',
             other: 'Non conservé. Demande au worker de le renvoyer.',
         },
     },
@@ -74,7 +70,6 @@ export const cameBackTranslations = {
             unreachable: 'Non conservato. Il computer del worker non era leggibile. Chiedigli di inviarlo di nuovo.',
             somebodyElse: 'Non conservato. L’ha chiesto un’altra persona, quindi non va nel tuo account.',
             locked: 'Non conservato. Non è stato possibile cifrarlo per il tuo account. Chiedi al worker di inviarlo di nuovo.',
-            signedOut: 'Non conservato. Quel computer non è connesso al tuo account.',
             other: 'Non conservato. Chiedi al worker di inviarlo di nuovo.',
         },
     },
@@ -88,7 +83,6 @@ export const cameBackTranslations = {
             unreachable: 'Não foi guardado. Não foi possível ler o computador do worker. Peça que ele o envie de novo.',
             somebodyElse: 'Não foi guardado. Foi outra pessoa que pediu, por isso não vai para a sua conta.',
             locked: 'Não foi guardado. Não foi possível criptografá-lo para a sua conta. Peça ao worker para enviá-lo de novo.',
-            signedOut: 'Não foi guardado. Esse computador não está conectado à sua conta.',
             other: 'Não foi guardado. Peça ao worker para enviá-lo de novo.',
         },
     },
@@ -102,7 +96,6 @@ export const cameBackTranslations = {
             unreachable: 'No s’ha desat. No s’ha pogut llegir l’ordinador del worker. Demana-li que el torni a enviar.',
             somebodyElse: 'No s’ha desat. Ho ha demanat una altra persona, i per això no va al teu compte.',
             locked: 'No s’ha desat. No s’ha pogut xifrar per al teu compte. Demana al worker que el torni a enviar.',
-            signedOut: 'No s’ha desat. Aquest ordinador no té la sessió iniciada al teu compte.',
             other: 'No s’ha desat. Demana al worker que el torni a enviar.',
         },
     },
@@ -116,7 +109,6 @@ export const cameBackTranslations = {
             unreachable: 'Nie zachowano. Nie udało się odczytać komputera workera. Poproś, aby wysłał go ponownie.',
             somebodyElse: 'Nie zachowano. Poprosił o to ktoś inny, więc nie trafia na twoje konto.',
             locked: 'Nie zachowano. Nie udało się zaszyfrować go dla twojego konta. Poproś workera, aby wysłał go ponownie.',
-            signedOut: 'Nie zachowano. Ten komputer nie jest zalogowany na twoje konto.',
             other: 'Nie zachowano. Poproś workera, aby wysłał to ponownie.',
         },
     },
@@ -130,7 +122,6 @@ export const cameBackTranslations = {
             unreachable: 'Не сохранено. Компьютер исполнителя не удалось прочитать. Попросите отправить файл снова.',
             somebodyElse: 'Не сохранено. Об этом попросил другой человек, поэтому в ваш аккаунт это не попадает.',
             locked: 'Не сохранено. Не удалось зашифровать это для вашего аккаунта. Попросите исполнителя отправить снова.',
-            signedOut: 'Не сохранено. На том компьютере не выполнен вход в ваш аккаунт.',
             other: 'Не сохранено. Попросите исполнителя отправить снова.',
         },
     },
@@ -144,7 +135,6 @@ export const cameBackTranslations = {
             unreachable: '保存されませんでした。ワーカーのコンピューターを読み取れませんでした。もう一度送るよう頼んでください。',
             somebodyElse: '保存されませんでした。別の人が依頼したものなので、あなたのアカウントには入りません。',
             locked: '保存されませんでした。あなたのアカウント用に暗号化できませんでした。もう一度送るようワーカーに頼んでください。',
-            signedOut: '保存されませんでした。そのコンピューターはあなたのアカウントにサインインしていません。',
             other: '保存されませんでした。もう一度送るようワーカーに頼んでください。',
         },
     },
@@ -158,7 +148,6 @@ export const cameBackTranslations = {
             unreachable: '未保存。无法读取工作会话的电脑。请让它再发送一次。',
             somebodyElse: '未保存。这是别人要求的，所以不会进入你的账户。',
             locked: '未保存。无法为你的账户加密。请让工作会话再发送一次。',
-            signedOut: '未保存。那台电脑没有登录你的账户。',
             other: '未保存。请让工作会话再发送一次。',
         },
     },
@@ -172,7 +161,6 @@ export const cameBackTranslations = {
             unreachable: '未保存。無法讀取工作階段的電腦。請讓它再傳送一次。',
             somebodyElse: '未保存。這是別人要求的，所以不會進入你的帳戶。',
             locked: '未保存。無法為你的帳戶加密。請讓工作階段再傳送一次。',
-            signedOut: '未保存。那台電腦沒有登入你的帳戶。',
             other: '未保存。請讓工作階段再傳送一次。',
         },
     },

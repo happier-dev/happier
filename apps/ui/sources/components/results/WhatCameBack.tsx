@@ -14,7 +14,7 @@ export type WhatCameBackItem = Readonly<{
     key: string;
     testID: string;
     reference: WorkerDeliverableReferenceV1;
-    /** Opens it where it lives. False: it could not be opened. Absent: this place can't open anything. */
+    /** Opens it where it lives. False or a failure: it could not be opened. Absent: this place can't open anything. */
     onOpen?: () => Promise<boolean> | boolean;
 }>;
 
@@ -60,7 +60,8 @@ function ReturnedResultRow({ item, divided }: Readonly<{ item: WhatCameBackItem;
     const second = unavailable ? t('common.unavailable') : problem ?? fact;
     const press = onOpen && open ? async () => {
         setUnavailable(false);
-        if (!await onOpen()) setUnavailable(true);
+        const opened = await Promise.resolve().then(onOpen).catch(() => false);
+        if (!opened) setUnavailable(true);
     } : undefined;
     const content = <>
         <View style={styles.mark}>
