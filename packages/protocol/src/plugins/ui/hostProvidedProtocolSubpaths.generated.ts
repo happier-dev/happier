@@ -1481,7 +1481,6 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/embed/embedConfigV1',
     '@happier-dev/protocol/embed/embedSessionOptionsV1',
     '@happier-dev/protocol/embed/embedSessionRecipientBindingSchemasV1',
-    '@happier-dev/protocol/embed/embedSessionRecipientBindingV1',
     '@happier-dev/protocol/embed/embedSessionRecipientBindingV2',
     '@happier-dev/protocol/embed/embedStyleV1',
     '@happier-dev/protocol/embed/index',
