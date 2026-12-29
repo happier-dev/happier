@@ -1,17 +1,12 @@
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { t } from '@/text';
+import { startOfLocalDayMs, startOfNextLocalDayMs } from '@/utils/time/localDay';
 
 const DAY_MS = 86_400_000;
 
 const CLOCK_TIME = Object.freeze({ hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } as const);
 const SHORT_DAY = Object.freeze({ weekday: 'short', day: 'numeric', month: 'short' } as const);
 const DAY_WITH_YEAR = Object.freeze({ ...SHORT_DAY, year: 'numeric' } as const);
-
-function resolveDayStartMs(atMs: number): number {
-    const date = new Date(atMs);
-    date.setHours(0, 0, 0, 0);
-    return date.getTime();
-}
 
 /** "10:18" in the reader's locale: the turn stamp, the "Back to" target. */
 export function formatTranscriptNavigationClockTime(atMs: number): string {
@@ -23,10 +18,10 @@ export function formatTranscriptNavigationDay(dayStartMs: number, nowMs: number)
     name: string | null;
     date: string;
 }> {
-    const todayStartMs = resolveDayStartMs(nowMs);
+    const todayStartMs = startOfLocalDayMs(nowMs);
     const name = dayStartMs === todayStartMs
         ? t('sessionHistory.today')
-        : dayStartMs === todayStartMs - DAY_MS
+        : startOfNextLocalDayMs(dayStartMs) === todayStartMs
             ? t('sessionHistory.yesterday')
             : null;
     const includeYear = todayStartMs - dayStartMs > 300 * DAY_MS;
