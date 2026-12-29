@@ -48,7 +48,7 @@ import { useStoreOpenReference, useOpenStoreCategory } from './catalog/useStoreO
 import { StoreItemMark } from './catalog/StoreItemMark';
 import { hydrateStoreRegistryIdentity, StoreRegistryIdentityProvider } from './catalog/StoreRegistryIdentity';
 import { StoreListingPaneHost, StoreListingPaneOpenContext, useOpenStoreListing, useStoreListingSelection } from './StoreListing';
-import { StoreBrowserExtensionLinkResult } from './StoreBrowserExtensionLinkResult';
+import { StoreBrowserExtensionInstallResult, StoreBrowserExtensionLinkResult } from './StoreBrowserExtensionLinkResult';
 import { readWebStoreExtensionId } from './catalog/storeBrowserExtensions';
 import type { StoreListingReference } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import {
@@ -251,13 +251,15 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
   if (kindPageWaitsForCuration({ browsing, kind: props.kind, curationRead: props.curationRead, settled: curationSettled.current })) return frame(
     <SkeletonRows testID={`store.kind.${props.kind}.loading`} rows={5} accessibilityLabel={t('common.loading')} />);
   switch (props.kind) {
-    case 'browserExtension':
+    case 'browserExtension': {
       // A pasted Chrome Web Store link or ID installs that extension, whether or not the catalog lists it or is reachable.
-      return frame(<><StoreBrowserExtensionLinkResult query={state.query} />{browserExtension
+      const extensionId = readWebStoreExtensionId(state.query);
+      return frame(<>{extensionId ? <StoreBrowserExtensionInstallResult extensionId={extensionId} /> : null}{browserExtension
         ? <RegistryDirectory kind="browserExtension" list={browserExtension} catalog={state.catalog} query={state.query} browsing={browsing} onSeeSource={setSourceId}
-          showEmptyState={readWebStoreExtensionId(state.query) === null} />
+          showEmptyState={extensionId === null} />
         : <Directory kind={props.kind} rows={[]} groups={[]} list={{ loading: false, hasNextPage: false }} query={state.query} sourceTitle={sourceTitle}
-          showEmptyState={readWebStoreExtensionId(state.query) === null} />}</>);
+          showEmptyState={extensionId === null} />}</>);
+    }
     case 'designTemplate':
     case 'designSystem':
     case 'workflow': {

@@ -21,10 +21,10 @@ export function StoreBrowserExtensionLinkResult(
   props: Readonly<{ query: string }>,
 ): React.ReactNode {
   const extensionId = readWebStoreExtensionId(props.query);
-  return extensionId ? <LinkResult extensionId={extensionId} /> : null;
+  return extensionId ? <StoreBrowserExtensionInstallResult extensionId={extensionId} /> : null;
 }
 
-function LinkResult(
+export function StoreBrowserExtensionInstallResult(
   props: Readonly<{ extensionId: string }>,
 ): React.ReactElement {
   const { extensionId } = props;

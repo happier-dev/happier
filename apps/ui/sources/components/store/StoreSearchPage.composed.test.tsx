@@ -229,7 +229,7 @@ async function giveViewport(screen: Awaited<ReturnType<typeof renderScreen>>) {
     });
 }
 
-async function setup(qualifier = 'cursors', withFailure = false) {
+async function setup(qualifier = 'cursors', withFailure = false, extensionCatalog?: string) {
     const serverUrl = `https://store-page-${qualifier}.test`;
     const sourceId = 'user:paged-mcp';
     const failedSourceId = 'user:failed-mcp';
@@ -239,6 +239,8 @@ async function setup(qualifier = 'cursors', withFailure = false) {
     const fixture = await createPlainPromptLibraryCatalogHomeFixture(serverUrl, {
         key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [{ id: sourceId, title: 'Paged MCP',
             format: 'mcp-registry', kinds: ['mcpServer'], url: 'https://paged-mcp.test', enabled: true, addedAt: 1 },
+            ...(extensionCatalog ? [{ id: 'user:refused-extension-catalog', title: 'Extension catalog', format: 'happier-catalog',
+                kinds: ['browserExtension'], url: extensionCatalog, enabled: true, addedAt: 1 }] : []),
             ...(withFailure ? [{ id: failedSourceId, title: 'Unavailable MCP', format: 'mcp-registry', kinds: ['mcpServer'],
                 url: 'https://failed-mcp.test', enabled: true, addedAt: 1 }] : [])] },
     }, 'updated', { handleExternalRequest: async href => {
@@ -261,10 +263,10 @@ async function setup(qualifier = 'cursors', withFailure = false) {
     const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
     const target = resolveDestinationRefFromHref(catalog, '/plugins?view=search')!;
     const initial = { kind: { include: ['mcpServer'], exclude: [] }, source: { include: [sourceId, ...(withFailure ? [failedSourceId] : [])], exclude: [] } };
-    function Page(props: Readonly<{ kind?: 'mcpServer'; filters?: string; presented?: boolean; focused?: boolean; dispatch?: boolean }>) {
+    function Page(props: Readonly<{ kind?: 'mcpServer' | 'browserExtension'; filters?: string; query?: string; presented?: boolean; focused?: boolean; dispatch?: boolean }>) {
         const presented = props.presented ?? true;
         const [params, setParams] = React.useState<Record<string, string>>({ ...target.params,
-            filters: props.filters ?? JSON.stringify(initial) });
+            filters: props.filters ?? JSON.stringify(initial), ...(props.query ? { q: props.query } : {}) });
         // The workspace owner keeps one navigation object per tab.
         const navigation = React.useMemo(() => ({ push: () => {}, replace: () => {}, back: () => {},
             setParams: (values: Record<string, string | undefined>) => setParams(previous => {
@@ -351,6 +353,36 @@ it('mounts the shared kind controller and composes exclusions before native acqu
     expect(await executor.execute('settings.column.filter.get', { column: 'store', ...scope },
         { surface: 'agent', serverId: scope.serverId, runtimeAccountId: scope.accountId })).toMatchObject({ ok: true,
         result: { searchQuery: 'Page', filters: { source: { include: [], exclude: [sourceId] } } } });
+});
+
+it.each([
+    { name: 'browser extensions included', include: ['browserExtension'], exclude: [], showsInstall: true },
+    { name: 'browser extensions excluded', include: ['app', 'browserExtension'], exclude: ['browserExtension'], showsInstall: false },
+    { name: 'Apps only', include: ['app'], exclude: [], showsInstall: false },
+])('only shows the pasted extension result when admitted: $name', async ({ include, exclude, showsInstall }) => {
+    const { Page } = await setup(`pasted-${include.join('-')}-${exclude.join('-')}`);
+    const screen = await renderWindowedScreen(<Page query={`https://chromewebstore.google.com/detail/reader/${'a'.repeat(32)}`}
+        filters={JSON.stringify({ kind: { include, exclude } })} />);
+    const directory = () => screen.root.findByType(Directory);
+    await waitForHomeGovernance(() => expect(directory().props.list.loading).toBe(false));
+    expect(screen.findByTestId('store.browserExtension.link.add') !== null).toBe(showsInstall);
+    expect(directory().props.showEmptyState).toBe(!showsInstall);
+});
+
+it('keeps the pasted install available on Browser Extensions when its catalog refuses', async () => {
+    const { Page } = await setup('refused-extension-catalog', false, 'https://refused-catalog.test/catalog.json');
+    const extensionId = 'a'.repeat(32);
+    const screen = await renderWindowedScreen(<Page kind="browserExtension"
+        query={`https://chromewebstore.google.com/detail/reader/${extensionId}`}
+        filters={JSON.stringify({ source: { include: ['user:refused-extension-catalog'], exclude: [] } })} />);
+    const directory = () => screen.root.findByType(Directory);
+    await waitForHomeGovernance(() => expect(directory().props.list.sourceFailures).toContainEqual(
+        expect.objectContaining({ sourceId: 'user:refused-extension-catalog', status: { state: 'unreachable' } }),
+    ));
+    const add = screen.findHostByTestId('store.browserExtension.link.add');
+    expect(add).not.toBeNull();
+    expect(add?.props.accessibilityState?.disabled).not.toBe(true);
+    expect(directory().props.showEmptyState).toBe(false);
 });
 
 it('keeps malformed kind narrowing unavailable instead of browsing all sources', async () => {

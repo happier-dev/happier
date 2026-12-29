@@ -21,7 +21,7 @@ import {
   buildPluginListingRoute,
   buildPluginsHomeRoute,
 } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
-import { StoreBrowserExtensionLinkResult } from './StoreBrowserExtensionLinkResult';
+import { StoreBrowserExtensionInstallResult } from './StoreBrowserExtensionLinkResult';
 import { readWebStoreExtensionId } from './catalog/storeBrowserExtensions';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
@@ -523,6 +523,7 @@ function SearchResults(
     groupAction, list, loading, count, sourceTitle } = useStoreSearchSections(props);
   const phone = !useAppShellColumn().columnVisible;
   const query = state.query.trim();
+  const extensionId = lists.browserExtension ? readWebStoreExtensionId(query) : null;
   // A warm read changes activity, not what the held rows cover or the page's height.
   const partial = filter.result.coverage === 'partial' && count > 0;
   const { setQuery } = state;
@@ -564,7 +565,7 @@ function SearchResults(
         {lists.software && (selectedKind === 'software' || lists.software.items.length > 0 || !!lists.software.error)
           ? <SoftwareSource list={lists.software} target={props.softwareTarget} /> : null}
         {/* A pasted Chrome Web Store link or ID is one result: install that extension. */}
-        {selectedKind === 'all' || selectedKind === 'browserExtension' ? <StoreBrowserExtensionLinkResult query={query} /> : null}
+        {extensionId ? <StoreBrowserExtensionInstallResult extensionId={extensionId} /> : null}
         <SearchDirectory
           kind="search"
           label={t('capabilities.store.discover.title')}
@@ -575,7 +576,7 @@ function SearchResults(
           onClear={clearAll}
           moreNote={partial ? t('capabilities.store.search.partial') : null}
           sourceTitle={sourceTitle}
-          showEmptyState={contributedKinds.length === 0 && readWebStoreExtensionId(query) === null}
+          showEmptyState={contributedKinds.length === 0 && extensionId === null}
           {...(preview ? { groupAction } : {})}
         />
         <ContributedStoreKindSections kinds={contributedKinds} mode="search" presented={props.presented} query={query} filters={filter.filters} />
