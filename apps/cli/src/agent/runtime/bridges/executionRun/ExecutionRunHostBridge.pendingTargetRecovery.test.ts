@@ -84,7 +84,7 @@ import { encryptSessionPayload } from '@/session/transport/encryption/sessionEnc
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewWalkthroughResponseSchema } from '@happier-dev/protocol/reviews/reviewNarration';
-import { listExecutionRunMarkersForRehydration, readRetainedExecutionRunRecords, reconcileRetainedExecutionRunRecords } from '@/daemon/executionRunRegistry';
+import { listExecutionRunMarkersForRehydration, readRetainedExecutionRunRecords, reconcileRetainedExecutionRunRecords, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { resolveDaemonExecutionRunBrokerAuthority } from '@/daemon/executionRunBrokerAuthority';
 import { restartSessionRunnerOnCurrentRuntime } from '@/daemon/plannedRunnerRestart/restartSessionRunnerOnCurrentRuntime';
 import { requestPlannedRunnerRestart } from '@/daemon/plannedRunnerRestart/requestPlannedRunnerRestart';
@@ -2755,9 +2755,13 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     expect(requestRunMaterialization).toHaveBeenCalledOnce();
     expect(requestRunMaterialization.mock.calls[0]![0]).toMatchObject({ runId: 'run-1', controllerOccurrenceId: expect.any(String) });
   });
-  it.each(['missing', 'in another Session'] as const)('refuses Pending input for a Run %s', async (location) => {
+  it.each(['missing', 'in another Session', 'alive in another Session\'s host'] as const)('refuses Pending input for a Run %s', async (location) => {
     const harness = createHarness();
     if (location === 'in another Session') harness.runs.set('run-1', runState({ sessionId: 'session-2' }));
+    // Each Session's host keeps its own Runs; another host's live Run is known only from its saved record.
+    if (location === 'alive in another Session\'s host') {
+      await retainExecutionRunState(runState({ sessionId: 'session-2', status: 'running' }));
+    }
 
     await harness.manager.reconcilePendingExecutionRunTarget('run-1');
 

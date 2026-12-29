@@ -3119,7 +3119,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       await this.settleRecoveredRunRequests(record.state);
     }
     if (restingWithoutHost && !this.controllers.has(runId)) return 'resting';
-    return record === null ? 'absent' : 'other';
+    // Another Session's live Run stays with its own host, so this Session has no such Run.
+    const session = this.sessionInteractionHost?.session;
+    return record === null || record !== 'unavailable' && session && record.state.sessionId !== session.sessionId ? 'absent' : 'other';
   }
 
   private async settleRecoveredRunRequests(run: ExecutionRunState): Promise<void> {
