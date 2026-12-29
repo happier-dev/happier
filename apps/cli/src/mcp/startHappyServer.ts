@@ -92,6 +92,7 @@ export type HappyMcpSessionClient = {
     getMachineAdmissionTransport?: import('@/api/session/sessionClient').ApiSessionClient['getMachineAdmissionTransport'];
     mutateSessionMessageReply?: import('@/api/session/sessionClient').ApiSessionClient['mutateSessionMessageReply'];
     publishSessionMessageReply?: import('@/api/session/sessionClient').ApiSessionClient['publishSessionMessageReply'];
+    getRestrictedCurrentSessionList?: import('@/api/session/sessionClient').ApiSessionClient['getRestrictedCurrentSessionList'];
     getMcpRequestAuthPort?: import('@/api/session/sessionClient').ApiSessionClient['getMcpRequestAuthPort'];
     rpcHandlerManager: RpcHandlerManagerLike;
     updateMetadata(updater: (metadata: Metadata) => Metadata): void | Promise<void>;

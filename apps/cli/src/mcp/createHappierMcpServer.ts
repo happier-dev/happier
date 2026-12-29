@@ -279,6 +279,8 @@ function createHappierMcpToolRuntime(
   const voiceActionTransport = resolveMcpVoiceActionTransport(actionInvocation, environment);
   const credentials = opts?.authorityScope === 'session' ? null : opts?.credentials ?? null;
   const sessionCredentials = opts?.sessionCredentials ?? opts?.credentials ?? null;
+  const sessionList = opts?.sessionList ?? (credentials === null && !actionInvocation
+    ? client.getRestrictedCurrentSessionList?.() : undefined);
   const sessionToolsBridge = opts?.sessionToolsBridge;
   const sessionMetadataSnapshot = client.getMetadataSnapshot?.() ?? null;
   const happierToolsEnabled = opts?.happierToolsEnabled ?? isSessionHappierToolsEnabled(sessionMetadataSnapshot);
@@ -733,7 +735,7 @@ function createHappierMcpToolRuntime(
       executionRunWait: async (sessionId, request, options) => await runForBoundSession(sessionId, async () =>
         await executionRuns.wait(request, readBoundRunOptions(options))),
 
-      ...(opts?.sessionList ? { sessionList: opts.sessionList } : {}),
+      ...(sessionList ? { sessionList } : {}),
       ...(opts?.sessionRead ? { sessionRead: opts.sessionRead } : {}),
       ...(client.readAdmittedSkill ? { skillsRead: client.readAdmittedSkill } : {}),
 
@@ -943,7 +945,7 @@ function createHappierMcpToolRuntime(
     observeQuota: (...args) => readAdmittedAuthenticationHost().observeQuota(...args),
   }));
   const accountExecutor = createSessionAccountActionExecutor({ base: localExecutor, client, hasAccountAuthority: credentials !== null,
-    hasSessionReader: Boolean(opts?.sessionList),
+    sessionReader: opts?.sessionList ? 'list_and_targets' : sessionList ? 'list' : undefined,
     writeOwnSessionField: async (actionId, input, context) => {
       const admission = resolveInitiatingActionCaller();
       if (!admission.ok) return admission.result;

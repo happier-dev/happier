@@ -41,6 +41,8 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
   serverId: string;
   serverHttpBaseUrl: string;
   material: SessionTransportEncryptionMaterial;
+  /** The scoped launch signed only the exact Session detail read. */
+  sessionDetailProof?: Readonly<Record<string, string>>;
   contributionRegistry?: Parameters<typeof listSessions>[0]['contributionRegistry'];
 }>): NonNullable<ActionExecutorDeps['sessionList']> {
   return async (input) => {
@@ -91,20 +93,25 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
     }
 
     const query = input.query;
-    const page = underSelf && query
+    const useSubtree = underSelf && !params.sessionDetailProof;
+    const page = useSubtree && query
       ? await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => fetchSessionRuntimeManagedSubtreeQueryPage({
           token: params.credentials.token, query, ...(input.signal ? { signal: input.signal } : {}),
         }))
       : null;
-    const detail = page ? null : await fetchSessionById({
+    const detail = page ? null : await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => fetchSessionById({
       reason: 'session-action',
       token: params.credentials.token,
       sessionId: params.sessionId,
       serverUrl: params.serverHttpBaseUrl,
+      sessionDetailProof: params.sessionDetailProof,
       ...(input.signal ? { signal: input.signal } : {}),
-    });
-    const admission = !underSelf && input.query && detail
-      ? resolveAdmittedSessionListQueryAdmission(input.query, detail)
+    }));
+    // Admission may add Under-self for another person's work. The exact proof
+    // supplies that root row alone, so apply the remaining filters to it.
+    const detailQuery = underSelf && query ? { ...query, underSessionId: undefined } : query;
+    const admission = !useSubtree && detailQuery && detail
+      ? resolveAdmittedSessionListQueryAdmission(detailQuery, detail)
       : null;
     if (admission?.kind === 'unsupported') {
       return unsupportedSessionListQueryArmsResult(admission.arms);

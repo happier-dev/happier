@@ -2282,6 +2282,8 @@ export class ApiSessionClient extends EventEmitter {
             readSessionAttachmentNativeRuntime: () => this.sessionAttachmentNativeRuntime
                 ?? (options.startAttachmentRequester ? { requester: options.startAttachmentRequester } : null),
             token: options.runtimePrincipalCredentials?.token ?? this.token,
+            ...(!options.runtimePrincipalCredentials && this.isSessionKeyRuntime() && this.transport.sessionDetailProof
+                ? { sessionDetailProof: this.transport.sessionDetailProof } : {}),
             ...this.serverBinding,
             ...(this.runtimePrincipalAccountId
                 ? { runtimePrincipalAccountId: this.runtimePrincipalAccountId }
@@ -4945,6 +4947,10 @@ export class ApiSessionClient extends EventEmitter {
 
     bindMcpRequestAuthPort(port: import('@/mcp/runtime/mcpRequestAuth').McpRequestAuthPort | undefined): void {
         this.mcpRequestAuth = port;
+    }
+
+    getRestrictedCurrentSessionList(): ReturnType<typeof registerSessionClientRuntimeHandlers>['restrictedCurrentSessionList'] {
+        return this.sessionHandlersRegistration.restrictedCurrentSessionList;
     }
 
     getMcpRequestAuthPort(): import('@/mcp/runtime/mcpRequestAuth').McpRequestAuthPort | undefined {

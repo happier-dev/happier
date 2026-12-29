@@ -166,6 +166,8 @@ export function registerSessionClientRuntimeHandlers(
         serverUrl: string;
         /** Verified restricted-runtime principal; absent for ordinary Account clients. */
         runtimePrincipalAccountId?: string;
+        /** The Session transport's proof for reading its own signed detail. */
+        sessionDetailProof?: Readonly<Record<string, string>>;
         /**
          * The Account credentials the owning composition may use for
          * Account-scoped Action policy and approval storage. A restricted
@@ -245,6 +247,7 @@ export function registerSessionClientRuntimeHandlers(
     }>,
 ): ReturnType<typeof registerSessionHandlers> & Readonly<{
     refreshDemandedMcpCatalog(signal?: AbortSignal): Promise<void>;
+    restrictedCurrentSessionList: ActionExecutorDeps['sessionList'];
     disposeExecutionRuns(reason?: ExecutionRunHostDisposeReason): Promise<void>;
 }> {
     if (params.session) {
@@ -333,6 +336,11 @@ export function registerSessionClientRuntimeHandlers(
     const sessionTransportMaterial = transcriptQueryContext.encryptionMode === 'plain'
         ? { mode: 'plain' as const }
         : { mode: 'e2ee' as const, dataEncryptionKey: transcriptQueryContext.encryptionKey };
+    const restrictedCurrentSessionList = params.sessionDetailProof ? createRestrictedCurrentSessionListActionDependency({
+        credentials: { token: params.token, encryption: null },
+        sessionId: params.sessionId, serverId: params.serverId, serverHttpBaseUrl: params.serverUrl,
+        material: sessionTransportMaterial, sessionDetailProof: params.sessionDetailProof,
+    }) : undefined;
     const parentProvider = resolveSessionClientParentProvider(params.metadata);
     const workingDirectory = params.metadataPath ?? sessionWorkingDirectory();
     const metadataMachineId = typeof (params.metadata as { machineId?: unknown })?.machineId === 'string'
@@ -1685,6 +1693,7 @@ export function registerSessionClientRuntimeHandlers(
     };
     let disposePromise: Promise<void> | null = null;
     return { refreshDemandedMcpCatalog: ownerAccountSnapshots.refreshDemandedMcpCatalog,
+        restrictedCurrentSessionList,
         readSessionAttachmentRequester: sessionHandlersRegistration.readSessionAttachmentRequester,
         resolveSessionAttachment: sessionHandlersRegistration.resolveSessionAttachment,
         disposeExecutionRuns,

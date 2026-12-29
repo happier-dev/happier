@@ -200,6 +200,31 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}, option
     vendor, permissionPath, operationReads: () => operationReads };
 }
 
+it('lists only the encrypted requester’s current Session through its native Agent bridge', async () => {
+  const { accept, fixture, grantMachine, machine, member, start, vendor } = await shareMachineWithMember();
+  await grantMachine('restricted');
+  const startSession = async (title: string) => {
+    const result = SessionSpawnNewActionResultV1Schema.parse(await accept(start(), 'Restricted Session start'));
+    if (result.type !== 'success') throw new Error(`Restricted Session start returned ${result.type}`);
+    await accept(member.executeAsPerson('session.title.set', {
+      serverId: machine.target.serverId, sessionId: result.sessionId, title,
+    }), 'Set Session title');
+    return result.sessionId;
+  };
+  const siblingId = await startSession('Other requester Session');
+  const title = 'Current requester Session';
+  const sessionId = await startSession(title);
+  expect(sessionId).not.toBe(siblingId);
+
+  const listed = await fixture.executeSessionMcpAction(member, { sessionId, logPath: vendor.logPath },
+    'session.list', {}, { sendPrompt: member.executeAsPerson, waitForTerminal: false });
+  if (!listed.ok) throw new Error(`Native Session list refused: ${JSON.stringify({ errorCode: listed.errorCode, details: listed.details })}`);
+  expect(listed).toMatchObject({
+    ok: true,
+    result: { sessions: [expect.objectContaining({ id: sessionId, title, agentId: 'claude' })], hasNext: false },
+  });
+});
+
 it.each([
   { mode: 'encrypted', transport: 'app' },
   { mode: 'plain', transport: 'app' },
