@@ -862,6 +862,47 @@ describe('Environment → Domains: add form (P6)', () => {
     } finally { await close(); }
   });
 
+  it('reviews a changed Domain and retries with its new revision and the same Environment revision', async () => {
+    const detail = platformDetail();
+    const pending = domain('provider-domain', 'app.example.test', { target: { kind: 'provider' }, healthCheck: undefined,
+      providerObservation: { v: 1, hostname: 'app.example.test', state: 'pending',
+        dns: [{ type: 'CNAME', name: 'app.example.test', value: 'cname.vercel-dns.com' }] } });
+    const rowId = 'project-deployments.environment.domains';
+    const createDomainDns = vi.fn<(input: unknown) => unknown>()
+      .mockReturnValueOnce({ ok: false, error: 'deployment_conflict' })
+      .mockReturnValueOnce({ ok: true, domainId: pending.domain.id, records: [
+        { name: 'app.example.test.', type: 'CNAME', result: { kind: 'configured' } },
+      ] });
+    const inspectPlatformTarget = vi.fn<DomainIngressInspection>(async () => ({ ok: true, value: { kind: 'ready', options: [],
+      zones: [{ zoneId: 'zone', name: 'example.test' }],
+      dnsRecordAction: { pluginId: 'happier.deploy.cloudflare', localId: 'records-create' } } }));
+    const { screen, controller, settle } = await renderDomains(detail, [pending], { ...domainActions(detail), createDomainDns, inspectPlatformTarget });
+    try {
+      await settle(`${rowId}.provider-domain`);
+      await screen.pressByTestIdAsync(`${rowId}.provider-domain.dnsProvider`);
+      await settle(`${rowId}.dns.form`);
+      const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
+      await act(async () => screen.findAllByType(ConnectedAccountPurposeTargetChooser)[0]!.props.onChange({ kind: 'account',
+        account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'dns-account' } }, null));
+      await screen.pressByTestIdAsync(`${rowId}.add.ingress.zones.read`);
+      await settle(`${rowId}.add.ingress.zone`);
+      await screen.pressByTestIdAsync(`${rowId}.dns.save`);
+      const review = 'project-deployments.outcome.refused.other.action';
+      expect(await settle(review)).not.toBeNull();
+      const { revision } = pending.domain;
+      await seedDomains(detail.environment.id, [{ ...pending, domain: { ...pending.domain, revision: revision + 1, state: 'failed' } }]);
+      await screen.pressByTestIdAsync(review);
+      expect(await settle(`${rowId}.provider-domain.investigate`)).not.toBeNull();
+      expect(createDomainDns).toHaveBeenCalledOnce();
+      await screen.pressByTestIdAsync(`${rowId}.dns.save`);
+      await vi.waitFor(() => expect(createDomainDns).toHaveBeenCalledTimes(2));
+      expect(createDomainDns.mock.calls.map(([input]) => input)).toMatchObject([
+        { expectedRevision: detail.environment.revision, expectedDomainRevision: revision },
+        { expectedRevision: detail.environment.revision, expectedDomainRevision: revision + 1 },
+      ]);
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
   it.each([
     ['a refused and an added record', 'refused', 'pending', { refused: 'app.example.test (CNAME)', added: '_proof.app.example.test (TXT)' }],
     ['an added and a refused record', 'pending', 'refused', { added: 'app.example.test (CNAME)', refused: '_proof.app.example.test (TXT)' }],
