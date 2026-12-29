@@ -130,7 +130,8 @@ export function readProviderRuntimeRefusalV1(issue: ProviderRuntimeRefusalFacts)
   if (status === 429) return known('rateLimited');
   if (issue.inputRejected || cause?.failureReason === 'model_selection_invalid' || cause?.providerErrorCode === 'CyberPolicy') return undefined;
   if (status === undefined || status < 400 || status > 599) return undefined;
-  if (status >= 500) return known('unavailable');
+  // Providers answer 529 when they are overloaded, not when they are down.
+  if (status >= 500) return known(status === 529 ? 'capacity' : 'unavailable');
   return { kind: 'httpStatus', text: `${PROVIDER_REQUEST_REFUSED} (HTTP ${status}). Try another model, or check the provider’s settings.` };
 }
 
