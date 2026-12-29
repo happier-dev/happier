@@ -2128,6 +2128,85 @@ describe('sessionDraftRepository', () => {
         });
     });
 
+    describe('concurrent composer attachments', () => {
+        const attachment = (instanceId: string, label = instanceId) => ({
+            v: 1, instanceId, attachment: { pluginId: 'happier.core', localId: 'current-ui-context' },
+            key: instanceId, value: {}, presentation: { label, typeLabel: 'Current page' },
+        });
+        const removed = attachment('removed');
+        const kept = attachment('kept');
+        const addedHere = attachment('here');
+        const addedThere = attachment('there');
+
+        async function start(attachments: ReturnType<typeof attachment>[]) {
+            const remote = createRemote();
+            let next = 8000;
+            const device = () => createSessionDraftRepository({
+                storage: createMemoryStorage(), transport: remote.transport, cipher: plainCipher(),
+                syncEnabled: true, randomUUID: () => uuid(next += 1), now: () => next,
+            });
+            const here = device();
+            const there = device();
+            const write = (repository: typeof here, attachments: ReturnType<typeof attachment>[]) =>
+                repository.writeExistingSessionDraft({ scope, sessionId: sessionAddress.sessionId, patch: { attachments } });
+            const flush = (repository: typeof here) => repository.flushSessionDraft({ scope, address: sessionAddress });
+            const read = (repository: typeof here) => repository.getSessionDraftSnapshot(scope, sessionAddress);
+            there.writeExistingSessionDraft({ scope, sessionId: sessionAddress.sessionId, patch: { text: 'Unsent text', attachments } });
+            expect(await flush(there)).toEqual({ status: 'clean' });
+            return { here, there, remote, write, flush, read };
+        }
+
+        it('adds a record before the destination draft has been read, after the other device removed its record', async () => {
+            const { here, there, remote, write, flush, read } = await start([removed]);
+            write(there, []);
+            expect(await flush(there)).toEqual({ status: 'clean' });
+            expect(read(here)).toBeNull();
+            write(here, [addedHere]);
+            expect(remote.transport.read).not.toHaveBeenCalled();
+            expect(await flush(here)).toEqual({ status: 'clean' });
+            expect(read(here)).toMatchObject({
+                conflict: null, document: { composer: { text: { value: 'Unsent text' }, attachments: { value: [addedHere] } } },
+            });
+            await there.materializeExact(scope, sessionAddress);
+            expect(read(there)?.document).toEqual(read(here)?.document);
+        });
+
+        it('keeps synced additions and removals when this device only appends to its known list', async () => {
+            const { here, there, write, flush, read } = await start([removed, kept]);
+            await here.materializeExact(scope, sessionAddress);
+            write(there, [kept, addedThere]);
+            expect(await flush(there)).toEqual({ status: 'clean' });
+            write(here, [removed, kept, addedHere]);
+            expect(await flush(here)).toEqual({ status: 'clean' });
+            expect(read(here)).toMatchObject({
+                conflict: null, document: { composer: { attachments: { value: [kept, addedThere, addedHere] } } },
+            });
+            await there.materializeExact(scope, sessionAddress);
+            expect(read(there)?.document).toEqual(read(here)?.document);
+        });
+
+        it('asks about competing edits to the same attachment and clears the question when the lists agree', async () => {
+            const { here, there, write, flush, read } = await start([removed]);
+            await here.materializeExact(scope, sessionAddress);
+            const mine = attachment(removed.instanceId, 'My edit');
+            const synced = attachment(removed.instanceId, 'Synced edit');
+            write(there, [synced]);
+            expect(await flush(there)).toEqual({ status: 'clean' });
+            write(here, [mine]);
+            expect(await flush(here)).toEqual({ status: 'conflict' });
+            expect(read(here)?.conflict?.fields).toMatchObject([
+                { fieldId: 'composer.attachments', mine: [mine], synced: [synced] },
+            ]);
+            write(there, []);
+            expect(await flush(there)).toEqual({ status: 'clean' });
+            await here.materializeExact(scope, sessionAddress);
+            expect(read(here)?.conflict?.fields).toMatchObject([{ fieldId: 'composer.attachments', mine: [mine], synced: [] }]);
+            write(here, []);
+            expect(read(here)).toMatchObject({ status: 'clean', conflict: null, document: { composer: { attachments: { value: [] } } } });
+            expect(await flush(here)).toEqual({ status: 'clean' });
+        });
+    });
+
     it('retains same-field concurrent values as an explicit reload-durable conflict', async () => {
         const cipher = plainCipher();
         const baseDocument = createSessionDocument('base', uuid(20));

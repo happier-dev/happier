@@ -26,6 +26,7 @@ import { SessionSendMessageInputSchema, type SessionMessageSendAuthoredInput } f
 import { SessionSpawnNewHomeActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildComposerAttachmentDedupeKeyV1, ComposerAttachmentDraftV1Schema, MAX_COMPOSER_ATTACHMENT_INSTANCES_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 
 import { randomUUID as platformRandomUUID } from '@/platform/randomUUID';
 import { log } from '@/log';
@@ -655,6 +656,44 @@ function areDraftFieldsSemanticallyEqual(
     if (!left && !right) return true;
     const present = left ?? right;
     return present !== null && isIntrinsicDraftFieldDefault(path, present.value);
+}
+
+/** Apply only this device's additions. The synced list owns the order and fate of the base records. */
+function mergeComposerAttachmentAdditions(
+    base: StrictJsonValue | undefined,
+    mine: StrictJsonValue,
+    synced: StrictJsonValue | undefined,
+): StrictJsonValue[] | null {
+    const previous = base ?? [];
+    const current = synced ?? [];
+    if (!Array.isArray(previous) || !Array.isArray(mine) || !Array.isArray(current)) return null;
+    // The composer appends new records after the ones it read. Any local removal,
+    // replacement or reorder needs the ordinary conflict question.
+    if (mine.length <= previous.length || !areJsonValuesEqual(previous, mine.slice(0, previous.length))) return null;
+
+    const instances = new Map<string, unknown>();
+    const keys = new Map<string, unknown>();
+    const merged = [...current];
+    for (const [index, raw] of [...current, ...mine.slice(previous.length)].entries()) {
+        if (!isRecord(raw)) return null;
+        const record = ComposerAttachmentDraftV1Schema.safeParse(raw);
+        if (!record.success) return null;
+        const { instanceId, attachment, key } = record.data;
+        const dedupeKey = buildComposerAttachmentDedupeKeyV1(attachment, key);
+        // Compare the stored payload so even opaque presentation data is preserved.
+        const { instanceId: _instanceId, ...payload } = raw;
+        if (index >= current.length) {
+            const sameInstance = instances.get(instanceId);
+            const sameKey = keys.get(dedupeKey);
+            if ((sameInstance && !areJsonValuesEqual(sameInstance, payload))
+                || (sameKey && !areJsonValuesEqual(sameKey, payload))) return null;
+            if (sameInstance || sameKey) continue;
+            merged.push(raw);
+        }
+        instances.set(instanceId, payload);
+        keys.set(dedupeKey, payload);
+    }
+    return merged.length <= MAX_COMPOSER_ATTACHMENT_INSTANCES_V1 ? merged : null;
 }
 
 function cloneDocument(document: SessionDraftDocumentV2): SessionDraftDocumentV2 {
@@ -1733,7 +1772,7 @@ export class SessionDraftRepository {
                 path: write.path,
                 mutationId: field?.mutationId ?? this.randomUUID(),
                 intent: 'edit',
-                baseMutationId: priorPending?.baseMutationId ?? getField(existing?.baseRawDocument ?? null, write.path)?.mutationId ?? null,
+                baseMutationId: priorPending ? priorPending.baseMutationId : getField(existing?.baseRawDocument ?? null, write.path)?.mutationId ?? null,
                 field,
             });
             changed = true;
@@ -1741,6 +1780,29 @@ export class SessionDraftRepository {
         // A Send turns an opener's untouched context into a kept draft, so that its attempt survives a reload.
         const launchKeepsContext = materializationIntent === 'launchInterrupted' && existing?.materialized === false;
         if (!changed && !launchKeepsContext && (existing || materializationIntent === 'passiveHydration')) return false;
+        let conflict = existing?.conflict ?? null;
+        if (changed && existing && conflict) {
+            const paths = new Map<string, DraftFieldPathV1>();
+            for (const field of conflict.fields) {
+                paths.set(field.fieldId, field.path);
+                const message = messagePaths(field.path);
+                // A question on text also holds that version's references.
+                if (message && field.fieldId === pathKey(message.text)) paths.set(pathKey(message.mentions), message.mentions);
+            }
+            const fields: SessionDraftConflictField[] = [];
+            for (const [fieldId, path] of paths) {
+                const mine = getField(document, path);
+                const synced = getField(existing.baseRawDocument, path);
+                if (areDraftFieldsSemanticallyEqual(path, mine, synced)) {
+                    pending = pending.filter((mutation) => pathKey(mutation.path) !== fieldId);
+                    document = setField(document, path, synced);
+                } else {
+                    fields.push({ fieldId, path, mine: mine?.value ?? null, synced: synced?.value ?? null });
+                }
+            }
+            this.askOncePerMessage(document, existing.baseRawDocument, fields, pending);
+            conflict = fields.length > 0 ? { fields } : null;
+        }
         const now = this.now();
         const materialized = existing?.materialized === true
             || materializationIntent === 'seeded'
@@ -1764,8 +1826,8 @@ export class SessionDraftRepository {
             documentRevision: (existing?.documentRevision ?? 0) + (changed ? 1 : 0),
             pendingFieldMutations: pending,
             unansweredFieldIds: existing?.unansweredFieldIds,
-            status: shouldSync ? 'pending' : 'clean',
-            conflict: existing?.conflict ?? null,
+            status: conflict ? 'conflict' : shouldSync && (!existing?.conflict || pending.length > 0) ? 'pending' : 'clean',
+            conflict,
             createdAt: existing?.createdAt ?? now,
             updatedAt: now,
             materialized: address.kind === 'newSession' ? materialized : meaningfulContent,
@@ -3071,6 +3133,20 @@ export class SessionDraftRepository {
             if (areDraftFieldsSemanticallyEqual(mutation.path, remoteField, mutation.field)) {
                 localDocument = setField(localDocument, mutation.path, remoteField);
                 continue;
+            }
+            if (mutation.path.kind === 'composer' && mutation.path.field === 'attachments' && mutation.field) {
+                const base = getField(replica.baseRawDocument, mutation.path);
+                if ((base?.mutationId ?? null) === mutation.baseMutationId) {
+                    const merged = mergeComposerAttachmentAdditions(base?.value, mutation.field.value, remoteField?.value);
+                    if (merged !== null) {
+                        if (!areDraftFieldsSemanticallyEqual(mutation.path, remoteField, { value: merged })) {
+                            const field = { mutationId: this.randomUUID(), value: merged };
+                            localDocument = setField(localDocument, mutation.path, field);
+                            remaining.push({ ...mutation, field, mutationId: field.mutationId, baseMutationId: remoteField?.mutationId ?? null });
+                        }
+                        continue;
+                    }
+                }
             }
             localDocument = setField(localDocument, mutation.path, mutation.field);
             remaining.push(mutation);
