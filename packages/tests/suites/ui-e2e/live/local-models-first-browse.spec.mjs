@@ -12,7 +12,7 @@ import {
 } from '../../../../../packages/protocol/src/modelPacks/catalog.ts';
 import { RPC_METHODS } from '../../../../../packages/protocol/src/rpc/methods.ts';
 import { readStackEnvObject } from '../../../../../apps/stack/scripts/stack/stack_environment.mjs';
-import { runQaBrowserSession } from '../../../../../apps/stack/scripts/utils/dev_targets/qa_browser.mjs';
+import { runQaBrowserSession } from '../../../../../apps/stack/scripts/utils/dev_targets/qa_browser_session.mjs';
 import { browserStep } from '../../../../../apps/stack/scripts/utils/dev_targets/qa_browser_signin_page.mjs';
 import { resolveControlledQaBrowserTarget } from '../../../../../apps/stack/scripts/utils/dev_targets/service_placement.mjs';
 import { createPqEnrolledTestAccount, createTestAccountRecoveryAuth, createTestAuth } from '../../../src/testkit/auth.ts';

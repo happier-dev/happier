@@ -11,7 +11,7 @@ import { withLiveUsageAccountLifetime } from '../../../src/testkit/liveQa/usageL
 import { runCliJson } from '../../../src/testkit/uiE2e/cliJson.ts';
 import { seedUsageQaAccount } from '../../../src/testkit/usageAnalytics.ts';
 import { readStackEnvObject } from '../../../../../apps/stack/scripts/stack/stack_environment.mjs';
-import { runQaBrowserSession } from '../../../../../apps/stack/scripts/utils/dev_targets/qa_browser.mjs';
+import { runQaBrowserSession } from '../../../../../apps/stack/scripts/utils/dev_targets/qa_browser_session.mjs';
 import { resolveControlledQaBrowserTarget } from '../../../../../apps/stack/scripts/utils/dev_targets/service_placement.mjs';
 
 const { chromium, expect } = createRequire(import.meta.url)('@playwright/test');

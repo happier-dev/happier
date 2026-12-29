@@ -63,7 +63,7 @@ async function runJourney() {
 
   const fromRepo = path => import(new URL(path, repo).href);
   const [{ runQaBrowserSession }, { resolveControlledQaBrowserTarget }] = await Promise.all([
-    fromRepo('apps/stack/scripts/utils/dev_targets/qa_browser.mjs'),
+    fromRepo('apps/stack/scripts/utils/dev_targets/qa_browser_session.mjs'),
     fromRepo('apps/stack/scripts/utils/dev_targets/service_placement.mjs'),
   ]);
   const { chromium } = createRequire(new URL('packages/tests/package.json', repo))('playwright');
