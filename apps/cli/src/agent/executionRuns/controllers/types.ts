@@ -159,6 +159,7 @@ export type ExecutionRunBackendController = {
   releaseSessionInputAttachment?: () => Promise<void>;
   failureSignal?: ExecutionRunControllerFailureSignal;
   pendingHostBarrier?: Promise<void>;
+  hasUnsettledSessionInput?: () => boolean;
   settleToolTranscript?: (reason: 'cancelled' | 'failed') => void;
   /** Child job completion is part of bounded settlement. Stop still drains only publication. */
   heldChildJobs?: import('./heldChildJobs').ExecutionRunHeldChildJobs;

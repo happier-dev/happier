@@ -162,6 +162,8 @@ type AdmittedSessionRunOptions = Readonly<{
   runReportPreferencesUnavailable?: boolean;
   beforeRunReportPreferencesRead?: () => Promise<void>;
   beforeTranscriptAck?: () => Promise<void>;
+  beforeRunPendingClaimAck?: () => Promise<void>;
+  runInputLookupUnavailable?: (localId: string) => Promise<boolean>;
   observeTranscriptObservation?: (payload: unknown) => void;
   transcriptSaveFault?: (rows: readonly ReturnType<typeof SessionTranscriptObservationInputSchema.parse>[]) => 'reject' | 'lose_before_save' | 'lose_ack' | undefined;
   observePublicRunState?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['onPublicStateUpdated'];
@@ -253,6 +255,7 @@ export type AdmittedSessionRunFixture = Readonly<{
   activationDisposals: readonly string[];
   admittedRuntime: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>>;
   restartDaemon(): Promise<void>;
+  replaceSessionHost(): Promise<void>;
   replaceAgent(options: Readonly<{ profile?: boolean; resume?: boolean }>): Promise<void>;
   start(input?: Partial<ExecutionRunManagerStartParams>): Promise<ReturnType<typeof ExecutionRunStartResponseSchema.parse>>;
 }>;
@@ -551,6 +554,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         socket.conn.close();
         return;
       }
+      if (event === SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2 && options?.beforeRunPendingClaimAck) {
+        await options.beforeRunPendingClaimAck();
+      }
       if (answer !== null && typeof callback === 'function') callback(answer);
       else if (options?.parentRuntime && typeof callback === 'function' && !unansweredHomeEvents.has(event)) {
         unansweredHomeEvents.add(event);
@@ -630,6 +636,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       return { recipient: { kind: 'execution_run', runId }, pending: pendingHome.readRows(runId) };
     });
     home.get<{ Params: { localId: string } }>('/v2/sessions/admitted-session/messages/by-local-id/:localId', async (request, reply) => {
+      if (await options.runInputLookupUnavailable?.(request.params.localId)) {
+        return reply.code(503).send({ error: 'fixture_home_away' });
+      }
       const message = committedPendingInputs.find(row => row.localId === request.params.localId);
       return message ? { message } : reply.code(404).send({ error: 'Message not found' });
     });
@@ -1166,7 +1175,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     metadataVersion: initialParentSession.metadataVersion, ownerMetadata: parentTuple.ownerMetadata,
     agentState: parentTuple.agentState, agentStateVersion: initialParentSession.agentStateVersion,
     encryptionMode: 'plain', share: null, ...(options?.parentActive ? { active: true } : {}), ...parentTurn });
-  const session = createTestApiSessionClient(ApiSessionClient, token,
+  const createParentSessionClient = () => createTestApiSessionClient(ApiSessionClient, token,
     parentTuple ? { ...initialParentSession, metadataLayoutVersion: 1,
       ownerMetadata: parentTuple.ownerMetadataValue, ownerMetadataEnvelope: parentTuple.ownerMetadata } : initialParentSession,
     { localMachineId: attribution.machineId,
@@ -1179,6 +1188,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({
       sessionId: 'admitted-session', agentRuntimeApplicability: 'not_applicable' })],
     metadataAuthority: { kind: 'owner', credentials, readCurrentCredentials: async () => credentials } });
+  let session = createParentSessionClient();
   let parentPermissionHandler: import('@/agent/acp/permissions/acpPermissionHandler').AcpPermissionHandler | undefined;
   let sessionOpenAccountOperation: ReturnType<typeof createInvocationSavedSecretOperationContextV1> | undefined;
   // The Session host publishes this reader with its runtime controls. Its Runs
@@ -1212,7 +1222,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         backendTarget: { kind: 'agent' as const, identity: agentIdentity }, modelId: null, ...options.parentModel, connectedServices: options.parentConnectedServices ?? null }) } : {}),
       resolveAccountSettingsSnapshot: resolveSessionAccountSettingsSnapshot });
   }
-  const rpc = session.rpcHandlerManager;
+  let rpc = session.rpcHandlerManager;
   const inventory = createManagedActivityInventory({ producers: [createExecutionRunLiveWorkProducer()] });
   let runId: string | undefined;
   let stopObservingRun: (() => void) | undefined;
@@ -1292,6 +1302,43 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       ...(options?.parentRuntime ? { homeBoundary: [...homeBoundary], unansweredHomeEvents: [...unansweredHomeEvents], parentStartup } : {}),
       nativeOpenCount: nativeOpen.mock.calls.length }));
   });
+  const startParentRuntime = async () => {
+    if (!options?.parentRuntime) throw new Error('Missing fixture parent runtime options');
+    expect(configuration.apiServerUrl).toBe(origin);
+    expect(session.getServerBinding().serverUrl).toBe(origin);
+    const [{ ApiClient }, { startMcpRequesterParent }] = await Promise.all([
+      import('@/api/api'), import('@/agent/runtime/session/loop/runHostSessionRuntime.mcpRequester.composed.testkit'),
+    ]);
+    const parent = await startMcpRequesterParent({ credentials, session,
+      api: await ApiClient.create(credentials), machineId: attribution.machineId,
+      snapshot: accountSettings, pluginRuntimeRegistryLease: admittedFixture.lease,
+      // A guest's Session process asks this computer's daemon which Home it belongs to.
+      ...(options.computerOwnerAccountId ? { daemonTurnContributionsBridge: {
+        readAdmittedFacts: async (demand, signal) => {
+          const { dispatchCurrentAgentRuntimeDaemonServiceRequest } = await import('@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient');
+          const answer = await dispatchCurrentAgentRuntimeDaemonServiceRequest({ timeoutMs: null, signal,
+            authority: { ...configuration, path, sessionId: session.sessionId, runner, retainedAgent: binding },
+            createRequest: capability => ({ v: 1, context: { token: capability, sessionId: session.sessionId },
+              operation: { kind: 'admitted_facts.read', demand } }) });
+          if (!answer.ok || answer.result.kind !== 'admitted_facts') throw new Error(JSON.stringify(answer));
+          return answer.result.facts;
+        },
+        resolvePrompt: async () => ({ kind: 'prompt', promptAssetBlocks: [], toolPromptContributions: [] }),
+        resolveAgentComposition: async () => ({ kind: 'composition', managedPluginIds: [], selectedTools: [], selectedToolBindings: [],
+          promptAssetBlocks: [], toolPromptContributions: [], additionalInstructions: [] }),
+        resolveComposerReference: async () => { throw new Error('Unexpected composer reference'); },
+        resolveComposerAttachment: async () => { throw new Error('Unexpected composer attachment'); },
+        afterComposerAttachmentMessageAccepted: async () => undefined,
+        transformAgentContext: async ({ payload }) => payload,
+        transformSessionInput: async ({ payload }) => payload,
+        transformAgentRequest: async ({ payload }) => payload,
+      } } : {}) });
+    stopParentRuntime = parent.stop;
+    // Bind the incumbent owner after startup has installed its request store
+    // and response RPC; an earlier handler would publish into a retired store.
+    parentPermissionHandler = parent.readControls()?.readPermissionHandler?.() ?? undefined;
+    if (!parentPermissionHandler) throw new Error('Missing started parent permission owner');
+  };
   try {
     if (options?.parentRuntime) {
       if (!session) throw new Error('Ordinary parent startup requires a real Session');
@@ -1302,45 +1349,15 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           requestedAction: { v: 1, kind: 'enqueue' }, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text },
             meta: withSessionInputRequestV1({}, { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: {} }) } } });
       } });
-      expect(configuration.apiServerUrl).toBe(origin);
-      expect(session.getServerBinding().serverUrl).toBe(origin);
-      const [{ ApiClient }, { startMcpRequesterParent }] = await Promise.all([
-        import('@/api/api'), import('@/agent/runtime/session/loop/runHostSessionRuntime.mcpRequester.composed.testkit'),
-      ]);
-      const parent = await startMcpRequesterParent({ credentials, session,
-        api: await ApiClient.create(credentials), machineId: attribution.machineId,
-        snapshot: accountSettings, pluginRuntimeRegistryLease: admittedFixture.lease,
-        // A guest's Session process asks this computer's daemon which Home it belongs to.
-        ...(options.computerOwnerAccountId ? { daemonTurnContributionsBridge: {
-          readAdmittedFacts: async (demand, signal) => {
-            const { dispatchCurrentAgentRuntimeDaemonServiceRequest } = await import('@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient');
-            const answer = await dispatchCurrentAgentRuntimeDaemonServiceRequest({ timeoutMs: null, signal,
-              authority: { ...configuration, path, sessionId: session.sessionId, runner, retainedAgent: binding },
-              createRequest: capability => ({ v: 1, context: { token: capability, sessionId: session.sessionId },
-                operation: { kind: 'admitted_facts.read', demand } }) });
-            if (!answer.ok || answer.result.kind !== 'admitted_facts') throw new Error(JSON.stringify(answer));
-            return answer.result.facts;
-          },
-          resolvePrompt: async () => ({ kind: 'prompt', promptAssetBlocks: [], toolPromptContributions: [] }),
-          resolveAgentComposition: async () => ({ kind: 'composition', managedPluginIds: [], selectedTools: [], selectedToolBindings: [],
-            promptAssetBlocks: [], toolPromptContributions: [], additionalInstructions: [] }),
-          resolveComposerReference: async () => { throw new Error('Unexpected composer reference'); },
-          resolveComposerAttachment: async () => { throw new Error('Unexpected composer attachment'); },
-          afterComposerAttachmentMessageAccepted: async () => undefined,
-          transformAgentContext: async ({ payload }) => payload,
-          transformSessionInput: async ({ payload }) => payload,
-          transformAgentRequest: async ({ payload }) => payload,
-        } } : {}) });
-      stopParentRuntime = parent.stop;
-      // Bind the incumbent owner after startup has installed its request store
-      // and response RPC; an earlier handler would publish into a retired store.
-      parentPermissionHandler = parent.readControls()?.readPermissionHandler?.() ?? undefined;
-      if (!parentPermissionHandler) throw new Error('Missing started parent permission owner');
+      await startParentRuntime();
     }
     bridge = createDirectBridge();
     if (options) {
       if (!session) throw new Error('The composed Session Run fixture requires a real Session');
-      await options.run({ credentials, serverHttpBaseUrl: origin, requesterWorkAttributionV1: attribution, rpc, session, trackedSessions: tracked, directory, agentIdentity, nativeOpen, nativeDetachedOpen: nativeConversationOpen, daemonObservations, bridge, lifecycleEvents, activationDisposals,
+      await options.run({ credentials, serverHttpBaseUrl: origin, requesterWorkAttributionV1: attribution,
+        get rpc() { return rpc; },
+        get session() { return session; },
+        trackedSessions: tracked, directory, agentIdentity, nativeOpen, nativeDetachedOpen: nativeConversationOpen, daemonObservations, bridge, lifecycleEvents, activationDisposals,
         readHomeBoundary: () => [...homeBoundary].map(([operation, count]) => ({ operation, count })),
         loseHome(when) {
           homeAway = when ?? true;
@@ -1362,6 +1379,19 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           const replacement = await publishAgentRuntimeDaemonServiceAuthority({ ...configuration, path,
             sessionId: session.sessionId, runner, retainedAgent: binding, httpPort });
           tracked[0]!.agentRuntimeDaemonServiceCapabilityHash = replacement.capabilityDigest;
+        },
+        async replaceSessionHost() {
+          if (!stopParentRuntime) throw new Error('Missing fixture parent runtime');
+          session.retireUndispatchedProviderInput();
+          await session.disposeExecutionRuns('host_shutdown');
+          const stop = stopParentRuntime;
+          stopParentRuntime = undefined;
+          try { await stop(); }
+          finally { await session.close(); }
+          delete tracked[0]!.plannedRestartAdmission;
+          session = createParentSessionClient();
+          rpc = session.rpcHandlerManager;
+          await startParentRuntime();
         },
         async replaceAgent(selection) {
           const previous = admittedRuntimeFixture;

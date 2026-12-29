@@ -261,6 +261,8 @@ export class RpcTransportDisconnect extends Error {
     }
 }
 
+export const EXECUTION_RUN_PENDING_INPUT_ADMISSION = "execution-run-pending-input";
+
 export class RpcHandlerManager {
     private handlers: RpcHandlerMap = new Map();
     private readonly scopePrefix: string;
@@ -2156,6 +2158,30 @@ export class RpcHandlerManager {
                 if (this.pausedRequestAdmission.get(method) === refusal) this.pausedRequestAdmission.delete(method);
             }
         };
+    }
+
+    /** Local Run input uses the same admission and in-flight accounting as receiving RPCs. */
+    async runExecutionRunPendingInput<T>(
+        signal: AbortSignal,
+        operation: () => Promise<T>,
+        canContinueWhilePaused?: () => boolean,
+    ): Promise<T | undefined> {
+        const method = EXECUTION_RUN_PENDING_INPUT_ADMISSION;
+        while (!signal.aborted) {
+            if (this.pausedRequestAdmission.has(method) && !canContinueWhilePaused?.()) {
+                const wait = this.revalidatePausedRequestAdmission(method, signal);
+                if (!wait) return undefined;
+                await wait;
+                continue;
+            }
+            this.beginInFlightRequest(method);
+            try {
+                return await operation();
+            } finally {
+                this.finishInFlightRequest(method);
+            }
+        }
+        return undefined;
     }
 
     private revalidatePausedRequestAdmission(method: string, signal: AbortSignal): Promise<void> | undefined {

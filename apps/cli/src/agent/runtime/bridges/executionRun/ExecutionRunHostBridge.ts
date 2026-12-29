@@ -29,6 +29,7 @@ import {
   type ExecutionRunHostRuntimeEvent,
   type ExecutionRunNativeInputContext,
 } from './executionRunHostRuntime';
+import { RUNNER_REPLACEMENT_RUN_LIST_REQUEST } from './executionRunBridgeContract';
 import type {
   ExecutionRunHistoryDeleteResult,
   ExecutionRunInputTurnWaitResult,
@@ -651,6 +652,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private readonly homeRefused = new AbortController();
   private retainedRunRecovery: Promise<void> | null = null;
   private readonly controllers = new Map<string, ExecutionRunController>();
+  private readonly reopeningPendingInput = new Map<string, { localId: string; attached: boolean }>();
   private readonly boundedRecoveryInputs = new Map<string, { localId: string; consumer?: ExecutionRunPendingInputConsumer }>();
   private readonly markerWriteChains = new Map<string, Promise<void>>();
   private readonly terminalMarkerWritePromises = new Map<string, Promise<void>>();
@@ -1535,13 +1537,24 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           : {}),
       },
     });
+    const reopening = this.reopeningPendingInput.get(runId);
     const consumer = createExecutionRunPendingInputConsumer({
       recipient: { kind: 'execution_run', runId },
       sidechainId,
       bindPendingInput: (binding) => bindPendingInput.call(host.session, binding),
+      ...(!bounded && reopening && reopening.localId === params.reopenedForInput ? {
+        reopeningInput: {
+          localId: reopening.localId,
+          isPending: () => this.reopeningPendingInput.get(runId) === reopening,
+          settle: () => this.settleReopeningInput(runId, reopening),
+        },
+      } : {}),
+      ...(!bounded ? { onUnsettledInputDrained: () => this.notifyReplacementInputDrained(runId) } : {}),
       homeRefused: this.homeRefused.signal,
       getMetadataSnapshot: () => host.session.getMetadataSnapshot(),
       readPermissionCeiling: (request, receipt) => this.readRunStarterPermissionCeiling(runId, request, receipt),
+      // A one-shot Run already holds the runner through its turn and drains input before it settles.
+      allowInputDuringRunnerReplacement: bounded !== undefined,
       readRuntimeActivity: () => ({
         turnInFlight: controller.turnInFlight,
         supportsSteer: !controller.delegatedTurn
@@ -1571,6 +1584,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       },
       delivery: runInput.delivery,
     });
+    if (!bounded) {
+      controller.hasUnsettledSessionInput = consumer.hasUnsettledInput;
+      if (reopening && reopening.localId === params.reopenedForInput) reopening.attached = true;
+    }
     return Object.freeze({
       awaitInputAdmission: (localId: string) => consumer.awaitAcceptedUserAnchor(localId),
       ...(bounded ? { drain: async () => await consumer.drain().catch(() => {
@@ -1649,26 +1666,60 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private async reopenRunWithCurrentAccounts(
     runId: string, controller: ExecutionRunBackendController, localId: string, releaseInput: () => void,
   ): Promise<boolean> {
-    // What an ended turn could not store ends the Run with that reason instead.
-    if (!await Promise.resolve(controller.pendingHostBarrier).then(() => true, () => false)) return false;
-    const run = this.runs.get(runId);
-    if (!run || controller.turnInFlight || !isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers })
-      || resolveExecutionRunLifecycle(run, null, 'input').projection.state !== 'recoverable') return false;
-    const admittedRun = { ...run, inputTurns: this.projectInputTurns(run, controller) };
-    this.runs.set(runId, admittedRun);
-    releaseInput();
-    controller.cancelled = true;
-    await settleExecutionRunController({ runId, controller, controllers: this.controllers });
-    const reopened = await this.ensure(runId, { resume: 'if_running', admittedRun, reopenedForInput: localId, pendingReturn: 'caller' });
-    if (reopened.ok) return true;
-    const left = this.runs.get(runId);
-    const holder = this.controllers.get(runId);
-    if (left?.status === 'running' && (!holder || holder === controller)) {
-      await this.endFailedRun(left, projectExecutionRunError(createExecutionRunCodedError(reopened.errorCode, reopened.error), { runId }), undefined, 'caller');
+    if (this.reopeningPendingInput.has(runId)) return false;
+    // Keep ownership from the refusal through the ended turn's publication and the successor's claim.
+    const reopening = { localId, attached: false };
+    this.reopeningPendingInput.set(runId, reopening);
+    let reopenedWithInput = false;
+    try {
+      // What an ended turn could not store ends the Run with that reason instead.
+      if (!await Promise.resolve(controller.pendingHostBarrier).then(() => true, () => false)) return false;
+      const run = this.runs.get(runId);
+      if (!run || controller.turnInFlight || !isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers })
+        || resolveExecutionRunLifecycle(run, null, 'input').projection.state !== 'recoverable') return false;
+      const admittedRun = { ...run, inputTurns: this.projectInputTurns(run, controller) };
+      this.runs.set(runId, admittedRun);
+      releaseInput();
+      controller.cancelled = true;
+      await settleExecutionRunController({ runId, controller, controllers: this.controllers });
+      const reopened = await this.ensure(runId, { resume: 'if_running', admittedRun, reopenedForInput: localId, pendingReturn: 'caller' });
+      if (reopened.ok) {
+        reopenedWithInput = reopening.attached;
+        return true;
+      }
+      const left = this.runs.get(runId);
+      const holder = this.controllers.get(runId);
+      if (left?.status === 'running' && (!holder || holder === controller)) {
+        await this.endFailedRun(left, projectExecutionRunError(createExecutionRunCodedError(reopened.errorCode, reopened.error), { runId }), undefined, 'caller');
+      }
+      // The released message is told the Run's own reason, like those that waited behind it.
+      this.returnWaitingRunInputs(runId, true);
+      return true;
+    } finally {
+      if (!reopenedWithInput) this.settleReopeningInput(runId, reopening);
     }
-    // The released message is told the Run's own reason, like those that waited behind it.
-    this.returnWaitingRunInputs(runId, true);
-    return true;
+  }
+
+  private settleReopeningInput(runId: string, reopening: { localId: string; attached: boolean }): void {
+    if (this.reopeningPendingInput.get(runId) !== reopening) return;
+    this.reopeningPendingInput.delete(runId);
+    this.notifyReplacementInputDrained(runId);
+  }
+
+  private hasUnsettledRunInput(runId: string): boolean {
+    const controller = this.controllers.get(runId);
+    return this.reopeningPendingInput.has(runId)
+      || (controller?.kind === 'backend' && controller.hasUnsettledSessionInput?.() === true);
+  }
+
+  private notifyReplacementInputDrained(runId: string): void {
+    const run = this.runs.get(runId);
+    if (!run || run.status !== 'running' || this.hasUnsettledRunInput(runId)
+      || this.projectPublicState(run).turnInFlight !== false) return;
+    // The daemon already watches this marker for the next activity transition.
+    void this.writeActivityMarker(runId, this.getNowMs(), { force: true }).catch(() => {
+      logger.debug('[EXECUTION RUN] Could not publish input settlement activity', { runId });
+    });
   }
 
   /** Connects a one-shot Run that takes further messages to its Session's queue for as long as it works. */
@@ -3419,7 +3470,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       selected.push(run);
     }
 
-    return applyExecutionRunListRequest(selected, request).map((run) => this.projectPublicState(run));
+    return applyExecutionRunListRequest(selected, request).map((run) => {
+      const state = this.projectPublicState(run);
+      if (request.forRunnerReplacement === RUNNER_REPLACEMENT_RUN_LIST_REQUEST.forRunnerReplacement
+        && state.turnInFlight === false && this.hasUnsettledRunInput(run.runId)) {
+        return { ...state, turnInFlight: true };
+      }
+      return state;
+    });
   }
 
   getDepthByRunId(runId: string): number | null {

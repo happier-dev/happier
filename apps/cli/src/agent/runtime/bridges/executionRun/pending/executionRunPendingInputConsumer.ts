@@ -29,6 +29,7 @@ export type ExecutionRunPendingInputPortLike = SessionProviderInputConsumerSessi
     readHomeConnection: () => number | null;
     /** Settles with the next live connection; rejects when this Session won't get one, or on `signal`. */
     waitForHomeConnection: (signal: AbortSignal) => Promise<void>;
+    runPendingInputWithAdmission?: <T>(signal: AbortSignal, operation: () => Promise<T>, canContinueWhilePaused?: () => boolean) => Promise<T | undefined>;
     /** Lets go of a claimed message the Agent never got. The Home hands it to this Run's next binding first. */
     releaseUndeliveredInput: (localId: string) => void;
     dispose: () => void;
@@ -69,6 +70,10 @@ export type ExecutionRunPendingInputConsumerOptions = Readonly<{
     /** Bind through the exact parent Session client custody owner. */
     bindPendingInput: (binding: ExecutionRunPendingInputBinding) => ExecutionRunPendingInputPortLike;
     readRuntimeActivity: () => ExecutionRunRuntimeActivity;
+    allowInputDuringRunnerReplacement?: boolean;
+    /** The exact input this occurrence was opened to take from its predecessor. */
+    reopeningInput?: Readonly<{ localId: string; isPending: () => boolean; settle: () => void }>;
+    onUnsettledInputDrained?: () => void;
     /** The exact current controller occurrence for this run. */
     isCurrent: () => boolean;
     getMetadataSnapshot?: () => ReturnType<ExecutionRunPendingInputBinding['getMetadataSnapshot']>;
@@ -94,6 +99,8 @@ export type ExecutionRunPendingInputConsumer = Readonly<{
     wake: () => void;
     /** One claim pass now, settled once every message it claimed was delivered or refused. */
     drain: () => Promise<void>;
+    /** Claimed or in-flight handover for runner replacement. Durable Home settlement is separate. */
+    hasUnsettledInput: () => boolean;
     /**
      * The durable native-acceptance anchor for one admitted input.
      *
@@ -113,6 +120,7 @@ function resolveForegroundState(activity: ExecutionRunRuntimeActivity): PendingC
 }
 
 type AdmittedEntry = Readonly<{
+    localId: string;
     input: ExecutionRunAdmittedPendingInputV1;
     admission: PendingInputAdmission;
 }>;
@@ -139,6 +147,18 @@ export function createExecutionRunPendingInputConsumer(
     const takenByAgent = new Set<string>();
     const abortController = new AbortController();
     let disposed = false;
+    let claimingDuringTurn = false;
+    let handingOver: string | null = null;
+    const hasUnsettledInput = () => !disposed && (claimingDuringTurn || claimed.length > 0 || handingOver !== null);
+    const notifyInputDrained = (wasUnsettled: boolean): void => {
+        if (wasUnsettled && !hasUnsettledInput()) options.onUnsettledInputDrained?.();
+    };
+    const finishHandover = (localId: string): void => {
+        if (handingOver !== localId) return;
+        const wasUnsettled = hasUnsettledInput();
+        handingOver = null;
+        notifyInputDrained(wasUnsettled);
+    };
     const wakeWaiters = new Set<() => void>();
     let pumping: Promise<void> | null = null;
     let waitingSendNowLocalIds: readonly string[] = [];
@@ -167,9 +187,10 @@ export function createExecutionRunPendingInputConsumer(
         // A claim whose answer was lost is handed out again; the Agent gets it once.
         if (admitted.has(localId)) return true;
         if (input.pendingProviderAction !== 'steer') waitingSendNowLocalIds = waitingBeforeClaim ?? [];
-        const entry = { input, admission: getOrCreatePendingAdmission(localId) };
+        const entry = { localId, input, admission: getOrCreatePendingAdmission(localId) };
         admitted.set(localId, entry);
         claimed.push(entry);
+        if (options.reopeningInput?.localId === localId) options.reopeningInput.settle();
         return true;
     };
 
@@ -196,6 +217,9 @@ export function createExecutionRunPendingInputConsumer(
         outcome: SessionProviderInputOutcome | null,
         concernsRun = true,
     ): Promise<void> => {
+        // Custody observed by the provider isn't a delivery outcome. Once delivery
+        // ends, the durable read only settles the user anchor and local custody.
+        if (outcome?.kind !== 'custody_observed') finishHandover(localId);
         const entry = admitted.get(localId);
         const pendingAdmission = entry?.admission ?? pendingAdmissions.get(localId);
         try {
@@ -230,22 +254,24 @@ export function createExecutionRunPendingInputConsumer(
         if (outcome.kind === 'rejected_before_effect' && entry && entry.input.pendingProviderAction !== 'steer'
             && !disposed && options.isCurrent()
             && await options.reopenForInput?.(outcome, () => {
-                for (const undelivered of [localId, ...claimed.splice(0).map(entry => entry.input.localId!)]) port.releaseUndeliveredInput(undelivered);
+                for (const undelivered of [localId, ...claimed.splice(0).map(entry => entry.localId)]) port.releaseUndeliveredInput(undelivered);
             })) return;
         await settleAcceptance(localId, outcome);
     };
 
     const unsubscribeOutcomes = options.delivery.subscribeProviderInputOutcomes?.((outcome) => {
         if (disposed || !options.isCurrent() || !admitted.has(outcome.localId)) return;
-        if (outcome.kind === 'accepted') takenByAgent.add(outcome.localId);
+        if (outcome.kind === 'accepted') {
+            takenByAgent.add(outcome.localId);
+            finishHandover(outcome.localId);
+        }
         if (options.homeRefused?.aborted) acceptWithoutHome();
         void settleProviderOutcome(outcome).catch((error) => {
             logger.debug('[executionRunPendingInput] settlement remains unresolved', error);
         });
     });
 
-    const deliverOne = async (input: ExecutionRunAdmittedPendingInputV1): Promise<void> => {
-        const localId = typeof input.localId === 'string' ? input.localId.trim() : '';
+    const deliverOne = async (input: ExecutionRunAdmittedPendingInputV1, localId: string): Promise<void> => {
         if (disposed || !options.isCurrent()) {
             // The Run ended between the claim and the Agent, so its sender gets this message back.
             await settleAcceptance(localId, {
@@ -307,14 +333,36 @@ export function createExecutionRunPendingInputConsumer(
     /** Hands over in order. Once the Agent has a message, a late answer to its command holds nothing that comes after it. */
     const deliverClaimed = async (): Promise<void> => {
         while (claimed.length > 0) {
-            const { input, admission } = claimed.shift()!;
-            await Promise.race([deliverOne(input), new Promise<void>((resolve) => {
-                void admission.promise.then((acceptance) => { if (acceptance === 'accepted') resolve(); });
-            })]);
+            const { localId, input, admission } = claimed.shift()!;
+            handingOver = localId;
+            try {
+                await Promise.race([deliverOne(input, localId), new Promise<void>((resolve) => {
+                    void admission.promise.then((acceptance) => { if (acceptance === 'accepted') resolve(); });
+                })]);
+            } finally {
+                finishHandover(localId);
+            }
         }
     };
 
+    const runWithAdmission = options.allowInputDuringRunnerReplacement ? undefined : port.runPendingInputWithAdmission;
     const drainAdapter = createSessionProviderPendingDrainAdapter(port, {
+        ...(runWithAdmission ? { runPass: async drain => await runWithAdmission(abortController.signal, async () => {
+            claimingDuringTurn = options.readRuntimeActivity().turnInFlight;
+            try {
+                const result = await drain();
+                if (result.stoppedReason === 'no_pending' || result.stoppedReason === 'auth_failure') {
+                    options.reopeningInput?.settle();
+                }
+                return result;
+            } finally {
+                const wasUnsettled = hasUnsettledInput();
+                claimingDuringTurn = false;
+                notifyInputDrained(wasUnsettled);
+            }
+        }, // The hold defers new work. A live turn or an already admitted reopen can continue.
+        () => options.readRuntimeActivity().turnInFlight || options.reopeningInput?.isPending() === true)
+            ?? { materialized: 0, stoppedReason: 'aborted' as const } } : {}),
         afterDrain: async () => {
             await deliverClaimed();
             for (const localId of pendingAdmissions.keys()) await settleAcceptance(localId, null);
@@ -343,6 +391,7 @@ export function createExecutionRunPendingInputConsumer(
     });
 
     return Object.freeze({
+        hasUnsettledInput,
         wake: () => {
             wake();
         },
@@ -353,7 +402,7 @@ export function createExecutionRunPendingInputConsumer(
             for (;;) {
                 const connection = port.readHomeConnection();
                 const returnedBefore = returned;
-                const pass = await drainAdapter.drainPending();
+                const pass = await drainAdapter.drainPending({ abortSignal: abortController.signal });
                 if (pass.stoppedReason !== 'error' || disposed || !options.isCurrent()
                     || pass.retryAfterMs !== undefined && connection !== null && port.readHomeConnection() === connection) {
                     if (returned !== returnedBefore && !disposed && options.isCurrent()) continue;
@@ -399,6 +448,7 @@ export function createExecutionRunPendingInputConsumer(
             for (const admission of pendingAdmissions.values()) admission.resolve('unknown');
             pendingAdmissions.clear();
             port.dispose();
+            options.reopeningInput?.settle();
             // Revocation is synchronous with this occurrence's authority. A provider
             // delivery already in flight may never settle and must not hold stop or
             // supersession open; the pump retains its own terminal catch above.

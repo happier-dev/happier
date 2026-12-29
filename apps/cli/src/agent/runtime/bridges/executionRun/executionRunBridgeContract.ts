@@ -8,6 +8,9 @@ import type {
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
+/** The local Session runner's activity view for the daemon replacement gate. */
+export const RUNNER_REPLACEMENT_RUN_LIST_REQUEST = { forRunnerReplacement: true } as const satisfies ExecutionRunListRequest;
+
 export type ExecutionRunHostDisposeReason = Extract<
   import('@happier-dev/agent-session-host/runtimeTurnOperations').RuntimeTurnDisposeReason, 'session_closed' | 'host_shutdown'
 >;

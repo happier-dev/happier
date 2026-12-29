@@ -1099,7 +1099,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         claimCount: pendingHome.readClaimCount(recipient.runId), pending: Boolean(pendingHome.readPending(recipient.runId)), claimed: Boolean(pendingHome.readClaimed(recipient.runId)), boundaryFailures, observedRuns, observedPaths, homePaths, homeStatuses,
         socketEvents: socket.emitWithAck.mock.calls.map(([event]) => event), rows: rows.map(row => ({ seq: row.seq, localId: row.localId })) });
       if (turnFailure) {
-        expect(nativeInputs).toEqual([['initial-input'], [localId]]);
+        expect(nativeInputs, diagnostic).toEqual([['initial-input'], [localId]]);
         expect(rows.filter(row => row.localId === localId)).toHaveLength(1);
         const replayRecoveredFailure = failNativeTurn!;
         await manager.waitForTerminal(recipient.runId);

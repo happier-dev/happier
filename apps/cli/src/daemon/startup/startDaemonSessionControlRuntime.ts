@@ -116,9 +116,7 @@ import { reportPendingSessionActivationFailure } from '@/api/session/pendingActi
 import type { PendingActivationAuthorizationV1, PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { readTrackedSessionInputLiveWorkRequired } from '../lifecycle/readTrackedSessionInputLiveWork';
 import { endRunnerForItsPerson } from '../plannedRunnerRestart/endRunnerForItsPerson';
-import { waitForChangeOrDeadline } from '../lifecycle/waitForChangeOrDeadline';
 import { prepareSessionRunnerRestartAdmission, SessionRunnerRestartAdmissionUnsupportedError } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
-import { ExecutionRunListResponseSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readTrackedSessionMaterializedStateObservationBinding } from '../sessions/trackedSessionFromMarker';
 import { rm } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
@@ -427,7 +425,6 @@ import { createAdoptedExecutionRunRootCleanup } from '../connectedServices/runs/
 import { createExecutionRunConnectedServicesRunnerIdentityCapture } from '../connectedServices/runs/runnerIdentity';
 import { resolveConnectedServiceMaterializedRootDir } from '../connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
 import {
-  createExecutionRunLiveWorkProducer,
   clearExecutionRunConnectedServicesCleanupReceipt,
   readRetainedExecutionRunRecord,
   listExecutionRunMarkersForRehydration,
@@ -864,6 +861,7 @@ import {
   resolveSessionRunnerEntrypointIdentityFromProcessCommand,
 } from '../sessionRunnerRuntime/resolveRunnerEntrypointIdentity';
 import { resolveTrackedProcessVersionState, resolveSessionRunnerRuntimeState, resolveTrackedSessionRunnerActivity } from '../sessionRunnerRuntime/resolveRuntimeState';
+import { waitForSessionRunnerChildTurns as observeSessionRunnerChildTurns } from '../plannedRunnerRestart/waitForSessionRunnerChildTurns';
 import { shouldRefreshSessionRunnerResumeIdentity } from '../sessionRunnerRuntime/resolveRestartEligibility';
 import { resolveSessionRunnerRuntimeStatusV2 } from '../sessionRunnerRuntime/resolveRuntimeStatusV2';
 import { resolveAuthoritativeTrackedRunnerAgentRuntimeCurrentness } from '../sessionRunnerRuntime/resolveAgentRuntimeCurrentness';
@@ -6435,35 +6433,15 @@ export async function startDaemonSessionControlRuntime(
           const credentials = accountContext?.bootstrap.credentials ?? params.credentials;
           const encryption = deferSessionRpcEncryption({ reason: 'session-control', credentials, idOrPrefix: sessionId, signal,
             unavailable: () => new Error('activity_observation_unavailable') });
-          const executionRunActivityChanges = createExecutionRunLiveWorkProducer();
-          while (!signal.aborted) {
-            const observation = new AbortController();
-            const changed = waitForChangeOrDeadline({ signal: AbortSignal.any([signal, observation.signal]),
-              waitForChange: waiting => new Promise<void>(resolve => {
-                const unsubscribe = executionRunActivityChanges.subscribe(() => resolve());
-                waiting.addEventListener('abort', () => { unsubscribe(); resolve(); }, { once: true });
-                if (waiting.aborted) { unsubscribe(); resolve(); }
-              }),
-            });
-            try {
-              const request = { token: credentials.token, sessionId,
-                method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_LIST}`, request: {}, timeoutMs: null, signal };
-              const raw = await callSessionRpc({ ...request, ...encryption });
-              const { runs } = ExecutionRunListResponseSchema.parse(raw);
-              await assertSessionProcessCurrent(sessionId, accountContext);
-              if (!runs.some(isExecutionRunActive)) {
-                // Leave foreground input on the old account until the Run settles.
-                await holdInput?.();
-                acknowledgeBoundary?.();
-                return resolveSessionRunnerActivityDisabledReason(sessionId, observingActionId) ?? true;
-              }
-              // Foreground input remains available while a background Run is working.
-              acknowledgeBoundary?.();
-              if (!holdInput && resolveSessionRunnerActivityDisabledReason(sessionId, observingActionId)) return 'turn_in_progress';
-              if (await changed === 'aborted') return 'activity_observation_unavailable';
-            } finally { observation.abort(); }
-          }
-          return 'activity_observation_unavailable';
+          return await observeSessionRunnerChildTurns({
+            signal,
+            readRuns: async request => await callSessionRpc({ token: credentials.token, sessionId,
+              method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_LIST}`, request, timeoutMs: null, signal, ...encryption }),
+            assertSessionProcessCurrent: async () => { await assertSessionProcessCurrent(sessionId, accountContext); },
+            readForegroundActivity: () => resolveSessionRunnerActivityDisabledReason(sessionId, observingActionId),
+            ...(holdInput ? { holdInput } : {}),
+            ...(acknowledgeBoundary ? { acknowledgeBoundary } : {}),
+          });
         }), undefined, signal);
     } catch {
       if (!signal.aborted) logger.debug('[DAEMON RUN] Planned restart child activity unavailable', {

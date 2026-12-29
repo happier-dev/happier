@@ -73,28 +73,31 @@ export function createSessionProviderPendingDrainAdapter(
   defaults?: Readonly<{
     pendingQueueDeliveryTiming?: SessionPendingQueueDeliveryTiming;
     afterDrain?: () => Promise<void>;
+    runPass?: (drain: () => Promise<DrainPendingResult>) => Promise<DrainPendingResult>;
     waitForInputChange?: (abortSignal: AbortSignal) => Promise<boolean>;
   }>,
 ): Pick<SessionProviderInputConsumer<never, never>, 'drainPending' | 'pumpPendingWhileActive'> {
   // One pass at a time: an overlapping look would claim a message that is just being let go.
   let lastPass: Promise<unknown> = Promise.resolve();
   const drainPending = async (options?: DrainPendingOptions): Promise<DrainPendingResult> => {
-    const pass = lastPass.then(async () => await drainOnce(options));
+    const pass = lastPass.then(async () => {
+      // The admission hold waits for the claim. Its Run already tracks custody
+      // through handover, and publication at Home can finish independently.
+      const result = await (defaults?.runPass?.(() => drainOnce(options)) ?? drainOnce(options));
+      await defaults?.afterDrain?.();
+      return result;
+    });
     lastPass = pass.catch(() => undefined);
     return await pass;
   };
-  const drainOnce = async (options?: DrainPendingOptions): Promise<DrainPendingResult> => {
-    const result = await drainPendingMessages(
-      withDefaultDrainOptions(
-        session,
-        defaults?.pendingQueueDeliveryTiming,
-        undefined,
-        options,
-      ),
-    );
-    await defaults?.afterDrain?.();
-    return result;
-  };
+  const drainOnce = (options?: DrainPendingOptions): Promise<DrainPendingResult> => drainPendingMessages(
+    withDefaultDrainOptions(
+      session,
+      defaults?.pendingQueueDeliveryTiming,
+      undefined,
+      options,
+    ),
+  );
   return {
     drainPending,
     pumpPendingWhileActive: async (options) => await pumpPendingWhileActive({

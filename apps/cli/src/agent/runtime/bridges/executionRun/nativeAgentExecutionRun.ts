@@ -31,7 +31,6 @@ import type {
     AgentSessionRuntime,
     AgentSessionRuntimeContext,
     AgentSessionRuntimeEvent,
-    AgentSessionSendResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import {
@@ -2493,7 +2492,9 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
     });
     let pendingTurnInputId: string | null = null;
     let pendingTurnIsHostPrompt = false;
-    let pendingTurnAdmissionFailure: Exclude<AgentSessionSendResult, { status: 'admitted' }> | null = null;
+    let pendingTurnAdmissionFailure: Extract<SessionProviderInputOutcome, {
+        kind: 'rejected_before_effect' | 'effect_may_have_occurred';
+    }> | null = null;
     const readPendingTurnAdmissionFailure = () => pendingTurnAdmissionFailure;
     let transcriptOpenRequest: AgentSessionOpenRequest | undefined;
     let resumedProviderSessionId: string | null = null;
@@ -2658,12 +2659,9 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                 operations.setOnPromptDeliveryOutcome((evidence) => {
                     const outcome = normalizeHostProviderInputOutcome(evidence);
                     if (!outcome) return;
-                    if (outcome.localId === pendingTurnInputId) {
-                        if (outcome.kind === 'rejected_before_effect') {
-                            pendingTurnAdmissionFailure = { status: 'rejected', diagnostic: outcome.diagnostic, retryable: outcome.retryable };
-                        } else if (outcome.kind === 'effect_may_have_occurred') {
-                            pendingTurnAdmissionFailure = { status: 'unavailable', diagnostic: outcome.issue, retryable: false };
-                        }
+                    if (outcome.localId === pendingTurnInputId
+                        && (outcome.kind === 'rejected_before_effect' || outcome.kind === 'effect_may_have_occurred')) {
+                        pendingTurnAdmissionFailure = outcome;
                     }
                     for (const listener of inputOutcomeListeners) listener(outcome);
                 });
@@ -2739,7 +2737,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
         }
         // A native refusal never started a turn. The Session owner returns to
         // idle, but this Run still owes its caller a failed operation/result.
-        if (!completionError && pendingTurnAdmissionFailure?.status === 'rejected') {
+        if (!completionError && pendingTurnAdmissionFailure?.kind === 'rejected_before_effect') {
             completionError = createExecutionRunDiagnosticError(
                 pendingTurnAdmissionFailure.diagnostic, Date.now(), params.lease.agentId,
             );
@@ -2956,7 +2954,8 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                         const refusal = readPendingTurnAdmissionFailure();
                         if (!refusal) throw error;
                         throw createExecutionRunDiagnosticError(
-                            sanitizeNativeProviderDiagnostic(refusal.diagnostic, sanitize), Date.now(), params.lease.agentId,
+                            sanitizeNativeProviderDiagnostic(refusal.kind === 'rejected_before_effect' ? refusal.diagnostic : refusal.issue, sanitize),
+                            Date.now(), params.lease.agentId,
                         );
                     }
                 }
@@ -3023,7 +3022,12 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             } catch (error) {
                 const refusal = readPendingTurnAdmissionFailure();
                 if (!refusal) throw error;
-                return { ...refusal, diagnostic: sanitizeNativeProviderDiagnostic(refusal.diagnostic, sanitize) };
+                if (refusal.kind === 'effect_may_have_occurred') {
+                    throw createExecutionRunDiagnosticError(
+                        sanitizeNativeProviderDiagnostic(refusal.issue, sanitize), Date.now(), params.lease.agentId,
+                    );
+                }
+                return { status: 'rejected', diagnostic: sanitizeNativeProviderDiagnostic(refusal.diagnostic, sanitize), retryable: refusal.retryable };
             }
             return { status: 'admitted' as const };
         },

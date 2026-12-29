@@ -18,10 +18,13 @@ import type { HostSessionHooksOwner } from '@/plugins/runtime/hooks/session/serv
 import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { ExternalSessionHostOperationPortFactory } from '@/agent/runtime/registry/engineRegistry/types';
 
+type InputRejection = Extract<AgentSessionRuntimeEvent, { kind: 'input-rejected' }>['diagnostic'];
+
 /** Controllable external Agent SDK boundary; host admission and lifecycle stay real. */
 export function createNativeSessionBoundary(
     providerSessionId: (request: AgentSessionOpenRequest) => string = () => 'registry-native-session',
-    scheduleAcceptance: (input: AgentSessionSendRequest, accept: () => void) => void = (_input, accept) => accept(),
+    scheduleAcceptance: (input: AgentSessionSendRequest, accept: () => void,
+        reject: (diagnostic: InputRejection) => void) => void = (_input, accept) => accept(),
     /** Claude and Codex report only that their turn was cancelled, whoever asked. */
     reportedCancelCause?: 'providerCancelled',
 ) {
@@ -115,7 +118,9 @@ export function createNativeSessionBoundary(
                             currentInput = input;
                             listener?.({ ...base(), kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
                         }
-                    });
+                    }, diagnostic => listener?.({
+                        ...base(), kind: 'input-rejected', inputIds: input.inputIds, diagnostic, retryable: true,
+                    }));
                     for (const waiter of inputWaiters) if (inputs.length >= waiter.count) waiter.resolve();
                     return { status: 'admitted' };
                 },

@@ -436,6 +436,7 @@ export type ExecutionRunPendingInputPort = SessionProviderInputConsumerSession &
     readHomeConnection: () => number | null;
     /** Settles with the next live connection; rejects when this Session won't get one, or on `signal`. */
     waitForHomeConnection: (signal: AbortSignal) => Promise<void>;
+    runPendingInputWithAdmission: <T>(signal: AbortSignal, operation: () => Promise<T>, canContinueWhilePaused?: () => boolean) => Promise<T | undefined>;
     /** Lets go of a claimed message the Agent never got. The Home hands it to this Run's next binding first. */
     releaseUndeliveredInput: (localId: string) => void;
     dispose: () => void;
@@ -6689,6 +6690,8 @@ export class ApiSessionClient extends EventEmitter {
             waitForHomeConnection: (signal) => this.waitForSessionSocketOnlineForAckWrite(
                 'execution-run-pending-look', signal, () => this.socket?.connected === true,
             ),
+            runPendingInputWithAdmission: (signal, operation, canContinueWhilePaused) =>
+                this.rpcHandlerManager.runExecutionRunPendingInput(signal, operation, canContinueWhilePaused),
             releaseUndeliveredInput: (localId) => {
                 if (!ownsLocalId(localId)) return;
                 this.deletePendingProviderInputLocalState(localId);
