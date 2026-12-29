@@ -70,7 +70,7 @@ it.each([false, true])('discloses a shared database host at Where (shared: %s)',
   await publishMachineInventoryForTest(accountLifetime.scope, [machine]);
   const screen = await renderScreen(<InjectedAuthProvider credentials={null}><ModalProvider>
     <DeploymentEnvironmentDraft lifetime={accountLifetime} catalogApp={catalogApp} sourceId={null} phone={false}
-      initialMachineId={machine.id} steps={{ onFrame: () => {}, onExit: () => {} }}
+      initialMachineId={machine.id} actions={createDeploymentActions(accountLifetime)} steps={{ onFrame: () => {}, onExit: () => {} }}
       onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />
   </ModalProvider></InjectedAuthProvider>);
   try {
