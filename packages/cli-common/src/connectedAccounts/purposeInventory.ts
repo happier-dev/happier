@@ -103,7 +103,7 @@ export async function readConnectedAccountPurposeInventory(
 type ConnectedAccountFormOption<Value = ConnectedAccountActionFormSelectionV1> = Readonly<{
   value: Value;
   label: string;
-  sourceOwnerDisplayName?: string;
+  sourceOwnerDisplayName?: string | null;
 }>;
 
 export function selectOwnOrTeamConnectedAccountFormOption(
