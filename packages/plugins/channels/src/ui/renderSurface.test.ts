@@ -10334,6 +10334,8 @@ describe('Channels offline Account-local binding policy', () => {
       await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-page-no-bots"]')).not.toBeNull());
       expect(document.querySelector('[data-testid="channels-page-connect-bot"]')).toBeNull();
       await expect(fixture.getByText(machineRecoveryReason)).resolves.toBeDefined();
+      // Without the column, the way to the bots stays under the state.
+      expect(document.querySelector('[data-testid="channels-page-bots"]')).not.toBeNull();
       await fixture.press(await fixture.getByRole('button', { name: 'Add a machine' }));
       expect(addMachine).toHaveBeenCalledOnce();
     } finally { await fixture.dispose(); }

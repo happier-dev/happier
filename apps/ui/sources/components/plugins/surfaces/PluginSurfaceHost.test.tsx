@@ -4755,9 +4755,14 @@ describe('PluginSurfacePlacementHost', () => {
                 await vi.waitFor(() => {
                     const page = screen.getTextContent();
                     expect(page.match(/Update required/g) ?? [], page).toHaveLength(1);
+                    expect(page).toContain('Update the older ones, then try again.');
                     expect(page).not.toContain('Happier couldn’t read');
                     expect(page).not.toContain('Couldn’t read these messages');
+                    // A computer doesn't repair a version difference: the one way on is reading again.
+                    expect(page).not.toContain(label);
+                    expect(page).toContain('Try again');
                 });
+                return;
             }
             await vi.waitFor(() => expect(screen.getTextContent(), surfaceFixtureDiagnostics(screen, pluginId)).toContain(sentence));
             expect(screen.getTextContent()).toContain(label);

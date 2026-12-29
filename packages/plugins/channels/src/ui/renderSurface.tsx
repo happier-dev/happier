@@ -1376,16 +1376,16 @@ function parseResourceErrorMessage(
 function ChannelsCollectionRefusalState(props: Readonly<{
   code: ChannelsCollectionRefusal;
   source: 'account' | 'machine';
-  resourceError?: PluginUiResourceSnapshot['error'];
   onRefresh: () => void;
   t: Translate;
 }>): React.ReactElement {
   const notice = React.useContext(PluginUiSurfaceNoticeContext);
   const title = props.t('plugins.channels.surface.updateRequiredTitle', 'Update required');
-  // The direct reader's refusal does not establish that the Machine needs an update.
+  // The direct reader's refusal does not establish which side is older. A missing computer isn't its cause, so
+  // the state says one thing and its one action reads again.
   const description = props.source === 'machine' || props.code === 'plugin_collection_contract_conflict'
     ? parseResourceErrorMessage(props.code, props.t)
-    : undefined;
+    : props.t('plugins.channels.surface.updateRequiredVersions', 'Happier can’t read your Channels data because your app, Home and computers run different versions. Update the older ones, then try again.');
   const retryLabel = props.t('plugins.channels.surface.tryAgain', 'Try again');
   return notice ? (
     <SurfaceState
@@ -1393,8 +1393,8 @@ function ChannelsCollectionRefusalState(props: Readonly<{
       kind="error"
       namesHostCause
       title={title}
-      description={description ?? notice.sentence}
-      note={description === undefined ? undefined : notice.sentence}
+      description={description}
+      note={notice.sentence}
       action={{ label: retryLabel, onPress: props.onRefresh }}
     />
   ) : (
@@ -1402,7 +1402,6 @@ function ChannelsCollectionRefusalState(props: Readonly<{
       testID="channels-collection-read-refusal"
       title={title}
       description={description}
-      resourceError={props.resourceError}
       retryLabel={retryLabel}
       onRetry={props.onRefresh}
     />
@@ -3492,7 +3491,7 @@ function useInstalledProviderNames(): readonly string[] {
   }, [resolveProviderName, surface.targetedContributions]);
 }
 
-function ConversationsEmptyPage(props: Readonly<{
+function ConversationsEmptyState(props: Readonly<{
   connections: readonly ChannelsConnection[];
   /** The settled refusal (no Machine yet): the state offers the mount's recovery in its primary's place. */
   resourceError?: PluginUiResourceSnapshot['error'];
@@ -3500,7 +3499,8 @@ function ConversationsEmptyPage(props: Readonly<{
   onLink: () => void;
   t: Translate;
 }>): React.ReactElement {
-  const { locale } = useSurfaceContext();
+  const { locale, page } = useSurfaceContext();
+  const columnVisible = page?.columnVisible === true;
   const { t } = props;
   const providerNames = useInstalledProviderNames();
   const bots = props.connections.filter((connection) => connection.deletionState === 'none');
@@ -3517,7 +3517,7 @@ function ConversationsEmptyPage(props: Readonly<{
           })}
         description={t(
           'plugins.channels.page.noBotsLinkDescription',
-          'Link a chat, a mailbox, a channel or an issue to a session. People there can ask the agent for help and get its replies, without installing Happier.',
+          'Link a chat, a mailbox, a channel or an issue to a session. People there can ask the agent for help and get its replies, without installing Happier. The computer you choose for Channels has to be on.',
         )}
         resourceError={props.resourceError}
         action={(
@@ -3551,15 +3551,44 @@ function ConversationsEmptyPage(props: Readonly<{
           onPress={props.onLink}
         />
       )}
-      secondaryAction={(
-        <Button
-          testID="channels-page-bots"
-          variant="plain"
-          title={t('plugins.channels.column.botsAndConnections', 'Bots & connections')}
-          onPress={props.onConnectBot}
-        />
-      )}
+      {...(columnVisible ? {
+        secondaryAction: (
+          <Button
+            testID="channels-page-bots"
+            variant="plain"
+            title={t('plugins.channels.column.botsAndConnections', 'Bots & connections')}
+            onPress={props.onConnectBot}
+          />
+        ),
+      } : {})}
     />
+  );
+}
+
+/**
+ * The empty page. Without the column (phones), its "Bots & connections" footer stands under the state, in every
+ * state: a missing computer never hides the way back to the bots.
+ */
+function ConversationsEmptyPage(props: React.ComponentProps<typeof ConversationsEmptyState>): React.ReactElement {
+  const columnVisible = useSurfaceContext().page?.columnVisible === true;
+  return columnVisible ? <ConversationsEmptyState {...props} /> : (
+    <Stack gap="large">
+      <ConversationsEmptyState {...props} />
+      <BotsAndConnectionsRow onPress={props.onConnectBot} t={props.t} />
+    </Stack>
+  );
+}
+
+function BotsAndConnectionsRow(props: Readonly<{ onPress: () => void; t: Translate }>): React.ReactElement {
+  return (
+    <ItemGroup>
+      <Item
+        testID="channels-page-bots"
+        title={props.t('plugins.channels.column.botsAndConnections', 'Bots & connections')}
+        icon={<Icon name="settings" />}
+        onPress={props.onPress}
+      />
+    </ItemGroup>
   );
 }
 
@@ -3631,14 +3660,7 @@ function ConversationsIndexPage(props: Readonly<{
         />
       </MountedConversationSessionsProvider>
       {/* Without the column (phones), its "Bots & connections" footer lives at the end of the list. */}
-      <ItemGroup>
-        <Item
-          testID="channels-page-bots"
-          title={t('plugins.channels.column.botsAndConnections', 'Bots & connections')}
-          icon={<Icon name="settings" />}
-          onPress={props.onOpenSettings}
-        />
-      </ItemGroup>
+      <BotsAndConnectionsRow onPress={props.onOpenSettings} t={t} />
     </Stack>
   );
 }
@@ -9369,7 +9391,6 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
             <ChannelsCollectionRefusalState
               code={collectionRefusal}
               source={props.collectionReadSource}
-              resourceError={props.resourceError}
               onRefresh={props.onRefresh}
               t={props.t}
             />
@@ -10378,7 +10399,6 @@ function AccountLocalBindingsSurface(props: Readonly<{
             <ChannelsCollectionRefusalState
               code={collectionRefusal}
               source="account"
-              resourceError={props.resourceError}
               onRefresh={refreshPage}
               t={t}
             />
