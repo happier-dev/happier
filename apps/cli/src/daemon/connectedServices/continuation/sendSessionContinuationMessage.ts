@@ -236,22 +236,31 @@ async function queuedInputWaitsForHelpers(params: SendParams, timing: SessionPen
     && !queued.some(({ requestedAction }) => requestedAction && resolvePendingPriorityInvocation(requestedAction.kind, 'ready', true));
 }
 
-/** Uses the running installation's retained Start and its exact Session key for quota recovery. */
-export async function openRestrictedQuotaContinuationSession({ sessionId, token, signal }: Readonly<{
+/** Resolves the Home authority for the running installation's retained Start. */
+export async function readRestrictedQuotaContinuationAuthority({ sessionId, token }: Readonly<{
   sessionId: string;
   token: string;
-  signal?: AbortSignal;
 }>) {
   const { readScopedSessionRequester } = await import('@/daemon/sessionRegistry');
   const { readScopedSessionHomeAuthority } = await import('@/daemon/spawn/scopedSessionHomeCalls');
-  const { openRestrictedDaemonSession } = await import('@/daemon/spawn/resolveRestrictedDaemonSessionAttach');
   const requester = await readScopedSessionRequester(sessionId);
   const binding = requester?.start?.binding;
   const home = { token, serverId: configuration.activeServerId, serverHttpBaseUrl: resolveServerHttpBaseUrl() };
   const signed = requester && await readScopedSessionHomeAuthority(home, requester);
   if (!binding || !signed) throw new Error('continued_turn_session_unavailable');
+  return { binding, signed, home, sessionKeyDigest: requester?.sessionKeyDigest };
+}
+
+/** Uses the running installation's exact Session key for quota recovery. */
+export async function openRestrictedQuotaContinuationSession({ sessionId, token, signal }: Readonly<{
+  sessionId: string;
+  token: string;
+  signal?: AbortSignal;
+}>) {
+  const { openRestrictedDaemonSession } = await import('@/daemon/spawn/resolveRestrictedDaemonSessionAttach');
+  const { binding, signed, home, sessionKeyDigest } = await readRestrictedQuotaContinuationAuthority({ sessionId, token });
   const session = await openRestrictedDaemonSession({
-    sessionId, binding, authority: signed.authority, token, sessionKeyDigest: requester?.sessionKeyDigest, signal,
+    sessionId, binding, authority: signed.authority, token, sessionKeyDigest, signal,
   });
   if (!session) throw new Error('continued_turn_session_unavailable');
   return { session, binding, signed, home };

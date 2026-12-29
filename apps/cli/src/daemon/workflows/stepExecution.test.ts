@@ -56,6 +56,14 @@ describe('Workflow Session step execution', () => {
     const outcome = { kind: 'failed' as const, runtimeIssueV1 };
     expect(classifyWorkflowSessionInputResult({ kind: 'fulfilled', outcome })).toMatchObject({ kind: 'needs_attention', runtimeIssueV1 });
   });
+  it('preserves the provider process failure code and cause from the original Session reply', () => {
+    const runtimeIssueV1 = {
+      v: 1, scope: 'primary_session', status: 'failed', source: 'agent_process_exit',
+      code: 'claude_sdk_no_result', occurredAt: 2, sanitizedPreview: 'Agent process exited during the turn',
+    } as const;
+    expect(classifyWorkflowSessionInputResult({ kind: 'fulfilled', outcome: { kind: 'failed', runtimeIssueV1 } }))
+      .toMatchObject({ kind: 'failed', code: runtimeIssueV1.code, message: runtimeIssueV1.sanitizedPreview, runtimeIssueV1 });
+  });
   it.each([
     { outcome: { kind: 'pass' as const }, expected: { kind: 'completed', result: '' } },
     { outcome: { kind: 'terminal_no_result' as const }, expected: { kind: 'needs_attention', code: 'session_input_result_unavailable' } },

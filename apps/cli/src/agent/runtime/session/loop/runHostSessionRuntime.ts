@@ -2603,14 +2603,18 @@ async function runHostedSessionRuntime(
       const purposeTarget = activeTarget?.connectedAccountBinding?.target;
       const providerSource = activeTarget?.providerBinding?.source;
       const selections = new Map(readConnectedServiceChildSelectionsFromEnv(sessionEnvironment));
-      const admitted = purposeTarget?.kind === 'group' && providerSource?.kind === 'connected_account'
-        ? {
+      const admitted = providerSource?.kind === 'connected_account'
+        ? purposeTarget?.kind === 'group' ? {
             kind: 'group' as const,
             serviceId: buildQualifiedPluginContributionKey(purposeTarget.service),
             groupId: purposeTarget.groupId,
             activeProfileId: providerSource.account.accountId,
             generation: null,
-          }
+          } : purposeTarget?.kind === 'account' ? {
+            kind: 'profile' as const,
+            serviceId: buildQualifiedPluginContributionKey(providerSource.account.service),
+            profileId: providerSource.account.accountId,
+          } : null
         : null;
       const classification = classifySelectedConnectedServiceRuntimeFailure(
         outcome.diagnostic,
@@ -2618,12 +2622,16 @@ async function runHostedSessionRuntime(
           : selections.values(),
         readDeclaredCatalogConnectedAccountServiceIds(agentToolCapabilities),
       );
-      if (classification?.kind !== 'usage_limit' || classification.quotaScope !== 'account' || !classification.groupId
+      if (classification?.kind !== 'usage_limit' || classification.quotaScope !== 'account' || !classification.profileId
         || classification.connectedServiceRecovery === 'unavailable') return;
-      const admission = { serviceId: classification.serviceId, groupId: classification.groupId,
-        epochId: `${outcome.localId}:${outcome.occurredAt}` };
       const signal = readHostTurnAbortSignal?.() ?? startupRegistrationLifetime.signal;
-      const clear = inputConsumer && holdProviderInputForRecovery(inputConsumer, admission);
+      const clear = inputConsumer
+        ? holdProviderInputForRecovery(inputConsumer, {
+            serviceId: classification.serviceId,
+            groupId: classification.groupId ?? classification.profileId,
+            epochId: `${outcome.localId}:${outcome.occurredAt}`,
+          })
+        : undefined;
       return retired => {
         if (!retired) {
           clear?.();

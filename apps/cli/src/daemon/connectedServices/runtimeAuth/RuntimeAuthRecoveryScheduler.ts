@@ -10,6 +10,7 @@ import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '@happier-dev/protocol/co
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { ConnectedServiceCredentialRevisionV1, ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import { readUsageLimitIssueFailureIdentity, sameUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
@@ -76,7 +77,13 @@ const RUNTIME_AUTH_RECOVERY_UNPROVEN_PROVIDER_OUTCOME_ERROR = 'recovery_unproven
 type InputContinuation = Readonly<{ inputKey: string; localId?: string; endedReason?: string }>;
 
 type InputFailureAddress = Readonly<{ inputLocalId: string; failureOccurredAt?: number }>;
-type InputContinuationQuery = InputFailureAddress & Readonly<{ sessionId: string; signal: AbortSignal; waitingKnown?: true }>;
+type InputContinuationQuery = InputFailureAddress & Readonly<{
+  sessionId: string;
+  signal: AbortSignal;
+  waitingKnown?: true;
+  issue?: SessionRuntimeIssueV1;
+}>;
+type ReadInputReportSource = (sessionId: string, issue?: SessionRuntimeIssueV1) => object | null;
 type RuntimeAuthRecoveryStopAddress = Readonly<{ sessionId: string }> & (
   Readonly<{ attemptId: string }> | (InputFailureAddress & Readonly<{ failureOccurredAt: number }>)
 );
@@ -1125,7 +1132,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
   readonly #scheduler: DurableBackoffRecoveryScheduler<RuntimeAuthRecoveryIntent>;
   readonly #onUsageLimitResumeAdmitted: ((sessionId: string) => void) | undefined;
   readonly #recordDiagnostic: ((event: RuntimeAuthRecoveryDiagnostic) => void) | null;
-  readonly #readInputReportSource: ((sessionId: string) => object | null) | undefined;
+  readonly #readInputReportSource: ReadInputReportSource | undefined;
   readonly #subscribeInputSessionEnd: SubscribeInputSessionEnd | undefined;
   readonly #subscribeInputReportSource: ((sessionId: string, listener: () => void) => () => void) | undefined;
   readonly #inputReports = new WeakMap<object, Map<string, InputFailureReport>>();
@@ -1166,7 +1173,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     onUsageLimitResumeAdmitted?: (sessionId: string) => void;
     recordDiagnostic?: (event: RuntimeAuthRecoveryDiagnostic) => void;
     durableStore?: DurableBackoffRecoveryStore<RuntimeAuthRecoveryIntent>;
-    readInputReportSource?: (sessionId: string) => object | null;
+    readInputReportSource?: ReadInputReportSource;
     subscribeInputSessionEnd?: SubscribeInputSessionEnd;
     subscribeInputReportSource?: (sessionId: string, listener: () => void) => () => void;
   }>) {
@@ -1760,10 +1767,10 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
         (intent.inputContinuations?.length ?? 0) > (latest?.inputContinuations?.length ?? 0) ? intent : latest, undefined);
   }
 
-  async readInputContinuation({ sessionId, inputLocalId, failureOccurredAt, signal: callerSignal, waitingKnown }: InputContinuationQuery): Promise<RuntimeAuthInputContinuation> {
+  async readInputContinuation({ sessionId, inputLocalId, failureOccurredAt, signal: callerSignal, waitingKnown, issue }: InputContinuationQuery): Promise<RuntimeAuthInputContinuation> {
     const signal = AbortSignal.any([callerSignal, this.#lifetime.signal]);
     signal.throwIfAborted();
-    const source = this.#readInputReportSource?.(sessionId);
+    const source = this.#readInputReportSource?.(sessionId, issue);
     const exactKey = inputFailureKey({ inputLocalId, failureOccurredAt });
     const read = (): RuntimeAuthInputContinuation | undefined => {
       const intent = this.#readInputContinuationIntent(sessionId, exactKey);
@@ -1785,7 +1792,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       if (intent?.status === 'resumed_awaiting_proof' || intent?.status === 'recovered') {
         return { kind: 'ended', reason: 'continuation_not_enqueued' };
       }
-      const sameProcess = source && this.#readInputReportSource?.(sessionId) === source;
+      const sameProcess = source && this.#readInputReportSource?.(sessionId, issue) === source;
       if (intent) {
         if (intent.status === 'checking' || reported === null || this.#readNextRetryAtMs(intent) !== null) return undefined;
         if (reported?.kind === 'ended') return reported;

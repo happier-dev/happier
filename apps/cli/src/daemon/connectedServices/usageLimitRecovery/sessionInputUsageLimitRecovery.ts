@@ -88,7 +88,7 @@ export function createSessionInputUsageLimitRecovery(deps: Readonly<{
     !recovery.runtimeAuthRecoveryAttemptId && isSessionUsageLimitRecoveryForIssue(issue, recovery);
 
   const readInputContinuation: ReadSessionInputRecoveryContinuation = async ({ issue, ...query }) => {
-    const pool = await deps.pool.readInputContinuation(query);
+    const pool = await deps.pool.readInputContinuation({ ...query, issue });
     if (pool.kind !== 'none' || issue.usageLimit?.recoverability !== 'wait') return pool;
 
     const signal = deps.signal ? AbortSignal.any([query.signal, deps.signal]) : query.signal;

@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
+import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { hasConnectedServiceInputReportSource } from './sanitizeConnectedServiceRuntimeFailureClassification';
 import { mergeUsageLimitRecoveryIntent } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { projectUsageLimitWait } from '@/session/usageLimitRecoveryControls/projectUsageLimitWait';
 import { buildRuntimeAuthUsageLimitRecoveryProjection } from './projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
@@ -1682,6 +1684,39 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     expect(diagnostics).not.toEqual(expect.arrayContaining([
       expect.objectContaining({ event: 'runtime_auth_recovery_terminal', sessionId: 'sess_pinned' }),
     ]));
+  });
+
+  it('waits for the running Session to report a pinned account refusal already published in its reply', async () => {
+    const { RuntimeAuthRecoveryScheduler } = await import('./RuntimeAuthRecoveryScheduler');
+    const classification = usageLimitClassification({ groupId: null });
+    const selection = { kind: 'profile', serviceId: classification.serviceId, profileId: 'primary' } as const;
+    const source = {};
+    const subscribed = Promise.withResolvers<string>();
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => 1_000,
+      recover: async () => ({ status: 'waiting' }),
+      readInputReportSource: (sessionId, issue) => sessionId === 'pinned-session' && hasConnectedServiceInputReportSource({
+        selections: [selection], issue, declaredServiceIds: () => [selection.serviceId],
+      }) ? source : null,
+      subscribeInputReportSource: sessionId => {
+        subscribed.resolve(sessionId);
+        return () => {};
+      },
+    });
+    onTestFinished(() => scheduler.dispose());
+    const address = { sessionId: 'pinned-session', inputLocalId: 'first-input', failureOccurredAt: 1_000 };
+    const issue = SessionRuntimeIssueV1Schema.parse({
+      v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 1_000,
+      usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, limitCategory: 'usage_limit', quotaScope: 'account', recoverability: 'wait',
+        connectedService: { serviceId: selection.serviceId, profileId: selection.profileId, groupId: null } },
+    });
+    const signal = new AbortController().signal;
+    await expect(scheduler.readInputContinuation({ ...address, sessionId: 'ended-session', signal, issue }))
+      .resolves.toEqual({ kind: 'none' });
+    const result = scheduler.readInputContinuation({ ...address, signal, issue });
+    expect(await Promise.race([subscribed.promise, result.then(value => value.kind)])).toBe(address.sessionId);
+    scheduler.trackInputFailureReport(address)({ kind: 'waiting' });
+    await expect(result).resolves.toEqual({ kind: 'waiting' });
   });
 
   it('retains the original pinned Retry-After across intake settlement and scheduled recovery', async () => {

@@ -38,13 +38,14 @@ import { classifyClaudeConnectedServiceRuntimeAuthFailure } from '../../../../..
 import type { ConnectedServiceRuntimeFailureClassification } from '../runtimeAuth/types';
 import { createConnectedServiceContinuationMessageDispatcher } from './createConnectedServiceContinuationMessageDispatcher';
 import { RuntimeAuthRecoveryScheduler } from '../runtimeAuth/RuntimeAuthRecoveryScheduler';
+import { buildRuntimeAuthUsageLimitRecoveryProjection } from '../runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
 import { resolveRoutedUsageLimitRecoveryResumePromptMode } from '@/session/usageLimitRecoveryControls/resolveRoutedUsageLimitRecoveryResumePromptMode';
 import { createConnectedServiceContinuationHandler, resolveConnectedServiceContinuationInterruptionForSwitch } from './switchRecovery';
 import { USAGE_LIMIT_CONTINUATION_RESUME_PROMPT } from './continuationResumePrompt';
 
 // HTTP is the process boundary. Keep issue validation, continuation identity,
 // Session authoring, envelopes and ordinary Pending transport real.
-const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn() }));
 vi.mock('axios', async importOriginal => {
   const axios = await importOriginal<typeof import('axios')>();
   return { ...axios, default: Object.assign(axios.default, http) };
@@ -364,13 +365,21 @@ describe('continueSessionAfterUsageLimitReset', () => {
     http.post.mockResolvedValue({ status: 200, data: { didWrite: true, terminal: false } });
   });
 
-  it('records the accepted Pending local ID for a failed input waiting on a single account reset', async () => {
-    const { rawSession, metadata } = fixture({ latestTurnId: 'interrupted-turn' });
+  it.each(['before acceptance', 'after acceptance'] as const)(
+    'follows the same single account reset for an input refused %s', async refusal => {
+    const beforeAcceptance = refusal === 'before acceptance';
+    const { rawSession, metadata } = fixture(beforeAcceptance
+      ? { latestTurnId: null, latestTurnStatus: null, lastRuntimeIssue: null }
+      : { latestTurnId: 'interrupted-turn' });
+    const originalLocalId = 'failed-input';
     const classification: ConnectedServiceRuntimeFailureClassification = {
       kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, profileId: 'account-1', groupId: null,
       resetsAtMs: 200, retryAfterMs: null, quotaScope: 'account', providerLimitId: null,
       action: null, planType: null, rateLimits: null, source: 'structured_provider_error',
-      sourceProviderAccountId: 'quota-subject', runtimeIssueFingerprint: 'usage-limit:claude:interrupted-turn:100:200',
+      sourceProviderAccountId: 'quota-subject',
+      ...(beforeAcceptance
+        ? { rejectedInput: { localId: originalLocalId, occurredAt: 100 } }
+        : { runtimeIssueFingerprint: 'usage-limit:claude:interrupted-turn:100:200' }),
     };
     let now = 110;
     const scheduler: RuntimeAuthRecoveryScheduler = new RuntimeAuthRecoveryScheduler({
@@ -383,8 +392,8 @@ describe('continueSessionAfterUsageLimitReset', () => {
       }),
     });
     try {
-      await scheduler.beginClassifiedFailure({ sessionId, classification, inputLocalId: 'failed-input',
-        reportId: 'failed-input:100', usageLimitContinuation: true });
+      await scheduler.beginClassifiedFailure({ sessionId, classification, inputLocalId: originalLocalId,
+        reportId: 'failed-input:100', usageLimitContinuation: !beforeAcceptance });
       const intent = scheduler.readForSession(sessionId)[0]!;
       expect(intent.inputContinuations).toHaveLength(1);
       await scheduler.settleResultByKey({
@@ -393,13 +402,23 @@ describe('continueSessionAfterUsageLimitReset', () => {
         result: { status: 'recovery_action_required', action: { kind: 'profile_action_required', reason: 'usage_limit' } },
       });
       Object.assign(metadata.sessionUsageLimitRecoveryV1, {
-        issueFingerprint: classification.runtimeIssueFingerprint, runtimeAuthRecoveryAttemptId: intent.attemptId,
+        issueFingerprint: classification.runtimeIssueFingerprint ?? intent.attemptId, runtimeAuthRecoveryAttemptId: intent.attemptId,
       });
       rawSession.metadata = JSON.stringify(metadata);
+      http.patch.mockResolvedValue({ status: 200, data: { ok: true, didUpdate: true, requestedAction: { v: 1, kind: 'enqueue' } } });
       now = 250;
       await scheduler.wake({ sessionId, reason: 'timer' });
-      expect(http.post).toHaveBeenCalledOnce();
-      const acceptedLocalId = http.post.mock.calls[0]?.[1]?.localId;
+      if (beforeAcceptance) {
+        expect(http.post).not.toHaveBeenCalled();
+        expect(http.patch).toHaveBeenCalledWith(
+          expect.stringContaining(`/v2/sessions/${sessionId}/pending/${originalLocalId}/action`),
+          { expectedQuotaRefusalAtMs: 100, requestedAction: { v: 1, kind: 'enqueue' } }, expect.anything(),
+        );
+      } else {
+        expect(http.post).toHaveBeenCalledOnce();
+        expect(http.patch).not.toHaveBeenCalled();
+      }
+      const acceptedLocalId = beforeAcceptance ? originalLocalId : http.post.mock.calls[0]?.[1]?.localId;
       expect(acceptedLocalId).toEqual(expect.any(String));
       expect(scheduler.readForSession(sessionId)[0]).toMatchObject({ status: 'resumed_awaiting_proof',
         inputContinuations: [{ localId: acceptedLocalId }] });

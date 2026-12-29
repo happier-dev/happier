@@ -235,6 +235,7 @@ import { projectRequesterHomeReadFailure, captureRequesterCurrentnessRefusal, re
 import { buildRuntimeAuthUsageLimitRecoveryProjection } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
 import { checkRuntimeAuthUsageLimitRecovery } from '@/daemon/connectedServices/runtimeAuth/checkRuntimeAuthUsageLimitRecovery';
 import { continueSingleAccountUsageLimitReset } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
+import { releaseRefusedSessionInput } from '@/daemon/connectedServices/continuation/releaseRefusedSessionInput';
 import { readQualifiedConnectedAccountCredentialMaterial, readQualifiedConnectedAccountCredentialIdentity } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { projectTemporaryThrottleRecoveryMetadata } from '@/daemon/connectedServices/runtimeAuth/projection/temporaryThrottleRecoveryMetadata';
 import { resolveConnectedServiceCredentialResolutions } from '@/cloud/connectedServices/resolveConnectedServiceCredentials';
@@ -303,6 +304,7 @@ import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
 import {
   findCatalogEntry,
   isLegacyServiceKeyedCompatibilityCatalogAgent,
+  readDeclaredCatalogConnectedAccountServiceIds,
   readDeclaredCatalogConnectedServiceIds,
 } from '@/agent/catalog/registry';
 import {
@@ -646,7 +648,6 @@ import { peekObservedAccountEncryptionCurrentness, readAccountEncryptionCurrentn
 import {
   persistUsageLimitRecoveryFieldDurably,
 } from '@/session/usageLimitRecoveryControls/persistUsageLimitRecoveryFieldDurably';
-import { updatePendingQueueV2RequestedAction } from '@/api/session/pendingQueueV2Transport';
 import { sendSessionContinuationMessage } from '@/daemon/connectedServices/continuation/sendSessionContinuationMessage';
 import type { executeSpawnSessionRequest } from './executeSpawnSessionRequest';
 import { refreshAccountSettingsForDaemonRequest } from './accountSettingsFreshness';
@@ -822,7 +823,10 @@ import type {
   ConnectedServiceProviderOutcomeTarget,
   ConnectedServiceRuntimeFailureClassification,
 } from '../connectedServices/runtimeAuth/types';
-import { sanitizeConnectedServiceRuntimeFailureClassification } from '../connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
+import {
+  hasConnectedServiceInputReportSource,
+  sanitizeConnectedServiceRuntimeFailureClassification,
+} from '../connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { isConnectedServiceAuthGroupLimiterFailureKind } from '../connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { createConnectedServicePredictiveSwitchGuard } from '../connectedServices/accountGroups/switching/connectedServicePredictiveSwitchGuard';
 import type { PredictiveSoftSwitchCapability } from '../connectedServices/accountGroups/switching/predictiveSoftSwitchPolicy';
@@ -922,10 +926,7 @@ import type { ConnectedServiceGroupHomeCleanupScheduler } from '../connectedServ
 import { disposeSessionHookArtifactsForSession } from '@/plugins/runtime/hooks/session/service';
 import { dispatchPluginHookEvent } from '@/plugins/runtime/hooks/execution/dispatchPluginHookEvent';
 import { disposeTerminalAttachmentInfoForSession } from '@/terminal/attachment/terminalAttachmentInfo';
-import {
-  createConnectedServiceContinuationMessageDispatcher,
-  recordContinuationBestEffort,
-} from '../connectedServices/continuation/createConnectedServiceContinuationMessageDispatcher';
+import { createConnectedServiceContinuationMessageDispatcher } from '../connectedServices/continuation/createConnectedServiceContinuationMessageDispatcher';
 import {
   createConnectedServiceProviderActivityProofRecorder,
   isProviderActivityTurnLifecycleEvent,
@@ -9631,37 +9632,18 @@ export async function startDaemonSessionControlRuntime(
           if (!rejectedInput || !target.activeProfileId || target.activeProfileId === input.classification.profileId) return false;
           await assertSessionAccountCurrent(input.sessionId, accountContext);
           const isCurrent = () => mayReleaseRefusedInput() && !signal?.aborted && !input.signal?.aborted;
-          if (!isCurrent()) return false;
-          const reservation = interruptedOriginId
-            ? { sessionId: input.sessionId, attemptId: interruptedOriginId, localId: rejectedInput.localId } : null;
-          if (reservation) await recordContinuationBestEffort(
-            () => runtimeAuthRecoveryScheduler.recordInputContinuation(reservation), input.sessionId,
-          );
-          if (!isCurrent()) return false;
-          let refusalReason = 'provider_rejected_before_acceptance';
-          try {
-            const release = await withSessionAccountHome(accountContext, async () => await updatePendingQueueV2RequestedAction({
-              token: sessionCredentials.token,
-              sessionId: input.sessionId,
-              localId: rejectedInput.localId,
-              requestedAction: { v: 1, kind: 'enqueue' },
-              expectedQuotaRefusalAtMs: rejectedInput.occurredAt,
-              signal: signal ?? input.signal ?? shutdownCancellationDomains.daemonWorkSignal,
-              resolveAuthorizationHeaders: () => ({ authorization: `Bearer ${sessionCredentials.token}` }),
-            }));
-            if (release.didUpdate && release.requestedAction.kind === 'enqueue') {
-              releasedInputLocalId = rejectedInput.localId;
-              return isCurrent();
-            }
-          } catch (error) {
-            const response = axios.isAxiosError<{ error?: unknown }>(error) ? error.response?.data : undefined;
-            if (typeof response?.error === 'string') refusalReason = response.error;
-            logger.debug('[connected-services] Could not release the refused Pending input',
-              serializeAxiosErrorForLog(error));
-          }
-          if (reservation) await recordContinuationBestEffort(
-            () => runtimeAuthRecoveryScheduler.recordInputContinuation({ ...reservation, endedReason: refusalReason }), input.sessionId,
-          );
+          const released = await withSessionAccountHome(accountContext, () => releaseRefusedSessionInput({
+            token: sessionCredentials.token,
+            sessionId: input.sessionId,
+            refused: rejectedInput,
+            isCurrent,
+            signal: signal ?? input.signal ?? shutdownCancellationDomains.daemonWorkSignal,
+            recordLocalId: interruptedOriginId ? (localId, endedReason) => runtimeAuthRecoveryScheduler.recordInputContinuation({
+              sessionId: input.sessionId, attemptId: interruptedOriginId, localId,
+              ...(endedReason === undefined ? {} : { endedReason }),
+            }) : undefined,
+          }));
+          if (released) releasedInputLocalId = rejectedInput.localId;
           return isCurrent();
         };
         let replacementContinuationAttemptId: string | undefined;
@@ -10220,13 +10202,18 @@ export async function startDaemonSessionControlRuntime(
       jitterMs: () =>
         Math.floor(Math.random() * runtimeAuthRecoveryJitterMaxMs),
       recover: runConnectedServiceRuntimeAuthFailureRecovery,
-      readInputReportSource: sessionId => {
+      readInputReportSource: (sessionId, issue) => {
         const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
         if (!tracked || tracked.reattachedFromDiskMarker || tracked.reportMarkerCustody?.retiring) return null;
         const registry = tracked.requesterSessionRuntimeContext?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry;
-        const hasPool = registry.getBySessionId(sessionId)?.connectedServiceSelections.some(selection => selection.kind === 'group')
-          || Boolean(modelSourceRefusals.get(tracked)?.classification.groupId);
-        return hasPool ? tracked : null;
+        const runtime = registry.getBySessionId(sessionId);
+        return hasConnectedServiceInputReportSource({
+          selections: runtime?.connectedServiceSelections ?? [],
+          modelSourceRefusal: modelSourceRefusals.get(tracked)?.classification,
+          issue,
+          declaredServiceIds: () =>
+            readDeclaredCatalogConnectedAccountServiceIds(findCatalogEntry(runtime?.agentId ?? issue?.agentId ?? '')),
+        }) ? tracked : null;
       },
       subscribeInputReportSource: (sessionId, listener) => sessionLiveWorkProducer.subscribe(listener, sessionId),
       subscribeInputSessionEnd: (sessionId, listener) => {
@@ -10282,7 +10269,7 @@ export async function startDaemonSessionControlRuntime(
               } : null;
             };
             return await continueSingleAccountUsageLimitReset({
-              intent, probeRequired, requestedResumePromptMode, credentials,
+              intent, probeRequired, requestedResumePromptMode, credentials, signal,
               machineId: params.machineId, scheduler: runtimeAuthRecoveryScheduler, readAccount,
               assertAccountCurrent: () => assertSessionAccountCurrent(intent.sessionId, accountContext),
               isBindingCurrent, readActiveBinding,

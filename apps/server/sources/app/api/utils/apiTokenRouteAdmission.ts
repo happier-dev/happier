@@ -73,7 +73,7 @@ export type RestrictedMachineSessionAdmission =
     | Readonly<{ kind: "envelope" | "selected_grants"; custodianAccountId: string; installationId: string;
         /** A start by API key that names saved secrets, which the Home itself seals. */
         apiTokenStart?: VerifiedExternalActionExecutionRequest["binding"] }>
-    | Readonly<{ kind: "runtime-detail" | "runtime-socket" } & RestrictedMachineSessionPlacement>
+    | Readonly<{ kind: "runtime-detail" | "runtime-socket" | "runtime-quota-retry" } & RestrictedMachineSessionPlacement>
     | Readonly<{ kind: "runtime-call"; stepReplyUnavailable?: true } & RestrictedMachineSessionPlacement>;
 
 export type RestrictedMachineSessionRoute = RestrictedMachineSessionAdmission["kind"];
@@ -85,6 +85,8 @@ export function readRestrictedMachineSessionRoute(request: AuthenticatedRouteReq
     const path = request.routeOptions?.url;
     if (path === "/v1/sessions" && request.method === "POST") return "birth";
     if (path === "/v2/sessions/:sessionId" && request.method === "GET") return "runtime-detail";
+    if (path === "/v2/sessions/:sessionId/pending/:localId/action" && request.method === "PATCH"
+        && readRecord(request.body)?.expectedQuotaRefusalAtMs !== undefined) return "runtime-quota-retry";
     // Only an installed sign-in sends a bearer beside its proof; every other signed read keeps its exact URL.
     if (path !== undefined && readRestrictedSessionRuntimeCallV1(request.method ?? "", path)
         && request.headers?.authorization !== undefined) return "runtime-call";
@@ -246,6 +248,15 @@ export async function admitRestrictedMachineActionRoute(
         const path = sessionRoute === "runtime-detail" ? `/v2/sessions/${encodedSessionId}` : bindRestrictedSessionSocketSigningPathV1(sessionId);
         if (request.method !== "GET" || request.body !== undefined || request.url !== path) return false;
         return { kind: sessionRoute, accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, start };
+    }
+    if (sessionRoute === "runtime-quota-retry") {
+        // The signed Start binds the current placement. The Pending owner checks
+        // the input's author, blocked action and exact refusal before reopening it.
+        if (typeof params.localId !== "string"
+            || request.url !== `/v2/sessions/${encodedSessionId}/pending/${encodeURIComponent(params.localId)}/action`) return false;
+        const scope = { accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, start };
+        return await inReadSnapshot(tx => readRunningRestrictedMachineSessionInTx(tx, scope, sessionId, { admittedWork: true }))
+            ? { kind: sessionRoute, ...scope } : false;
     }
     if (sessionRoute === "runtime-call") {
         // The route's own Session access check still runs, as this Session's owner.

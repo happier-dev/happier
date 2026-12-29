@@ -120,7 +120,8 @@ export async function updatePendingQueueV2RequestedAction(params: Readonly<{
     initialInput?: PendingResetStartSetInputV1['initialInput'];
     /** Who sends the new input. */
     executionAuthority?: ActionRequiredAuthority;
-    resolveAuthorizationHeaders: (request: Readonly<{ method: 'PATCH' | 'POST'; path: string; body: unknown }>) => Readonly<Record<string, string>> | null;
+    resolveAuthorizationHeaders: (request: Readonly<{ method: 'PATCH' | 'POST'; path: string; body: unknown }>) =>
+        Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
 }>): Promise<SessionPendingActionSetResultV1> {
     const requestedAction = PendingRequestedActionV1Schema.parse(params.requestedAction);
     if (params.initialInput !== undefined) {
@@ -144,7 +145,7 @@ export async function updatePendingQueueV2RequestedAction(params: Readonly<{
     const body = { requestedAction,
         ...(params.expectedQuotaRefusalAtMs !== undefined ? { expectedQuotaRefusalAtMs: params.expectedQuotaRefusalAtMs } : {}),
         ...(params.resumeWhenAvailable !== undefined ? { resumeWhenAvailable: params.resumeWhenAvailable } : {}) };
-    const authorization = params.resolveAuthorizationHeaders({ method: 'PATCH', path, body });
+    const authorization = await params.resolveAuthorizationHeaders({ method: 'PATCH', path, body });
     if (!authorization) throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
     const response = await axios.patch<unknown>(`${resolveServerHttpBaseUrl()}${path}`, body, {
         headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorization },
@@ -1420,6 +1421,9 @@ type PendingQueueEnqueueHttpResult = Readonly<{
     pendingActivationLocalId?: string;
 }>;
 
+type ResolvePendingQueueWriteAuthorizationHeaders = (request: Readonly<{ method: 'POST'; path: string; body: unknown }>) =>
+    Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
+
 export async function enqueuePendingQueueV2MessageViaHttp(params: {
     token: string;
     sessionId: string;
@@ -1427,7 +1431,7 @@ export async function enqueuePendingQueueV2MessageViaHttp(params: {
     executionAuthority?: ActionRequiredAuthority;
     timeoutMs?: number;
     signal?: AbortSignal;
-    resolveAuthorizationHeaders?: ResolvePendingQueueAuthorizationHeaders;
+    resolveAuthorizationHeaders?: ResolvePendingQueueWriteAuthorizationHeaders;
 }): Promise<PendingQueueEnqueueHttpResult> {
     return postPendingQueueMessageViaHttp({
         ...params,
@@ -1460,15 +1464,15 @@ async function postPendingQueueMessageViaHttp(params: {
     executionAuthority?: ActionRequiredAuthority;
     timeoutMs?: number;
     signal?: AbortSignal;
-    resolveAuthorizationHeaders?: ResolvePendingQueueAuthorizationHeaders;
+    resolveAuthorizationHeaders?: ResolvePendingQueueWriteAuthorizationHeaders;
 }): Promise<PendingQueueEnqueueHttpResult> {
     const serverUrl = resolveServerHttpBaseUrl();
     // This marker only suppresses present-person attribution at the Home.
     const body = params.executionAuthority === 'present_user'
         ? params.body : { ...params.body, automatedInput: true };
-    const authorizationHeaders = params.resolveAuthorizationHeaders?.({
+    const authorizationHeaders = (await params.resolveAuthorizationHeaders?.({
         method: 'POST', path: params.path, body,
-    }) ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
+    })) ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
     if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();
     const response = await (async () => {
         try {

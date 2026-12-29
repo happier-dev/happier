@@ -1,7 +1,7 @@
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { readConnectedServiceLimitCategoryV1 } from '@happier-dev/protocol/connect/connected-service-limit-category';
-import { readSessionRuntimeFailureCause, SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readSessionRuntimeFailureCause, SessionRuntimeUsageLimitDetailsV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
 
@@ -307,4 +307,22 @@ export function classifySelectedConnectedServiceRuntimeFailure(
     action: limit.action,
     source: requiresQuotaReading ? 'stable_provider_message' : 'structured_provider_error',
   });
+}
+
+/** Whether this running Session is the source of a connected-account failure report. */
+export function hasConnectedServiceInputReportSource({
+  selections, modelSourceRefusal, issue, declaredServiceIds,
+}: Readonly<{
+  selections: readonly ConnectedServiceChildSelection[];
+  modelSourceRefusal?: ConnectedServiceRuntimeFailureClassification;
+  issue?: SessionRuntimeIssueV1;
+  declaredServiceIds: () => readonly ConnectedAccountServiceKey[];
+}>): boolean {
+  if (selections.some(selection => selection.kind === 'group') || modelSourceRefusal?.groupId) return true;
+  if (!issue) return selections.length > 0 || Boolean(modelSourceRefusal?.profileId);
+  const classification = classifySelectedConnectedServiceRuntimeFailure(
+    { details: { usageLimit: issue.usageLimit } }, selections, declaredServiceIds(),
+  );
+  return classification?.quotaScope === 'account'
+    || (issue.usageLimit?.limitCategory === 'usage_limit' && modelSourceRefusal?.quotaScope === 'account');
 }

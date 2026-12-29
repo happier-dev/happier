@@ -60,5 +60,5 @@ export async function continueSessionGrantUsageLimitReset<
       return isQuotaSignInRefused(error) ? 'reconnect_required' : 'unavailable';
     }
   };
-  return await continueSingleAccountUsageLimitReset({ ...continuation, intent, readAccount, checkAccount });
+  return await continueSingleAccountUsageLimitReset({ ...continuation, intent, readAccount, checkAccount, signal });
 }
