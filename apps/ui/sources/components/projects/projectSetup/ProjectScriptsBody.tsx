@@ -604,14 +604,16 @@ function DeclaredScripts(
   });
   const workers = props.workers ?? localWorkers;
   const preference = workers.state.kind === 'ready' ? workers.state.value.preference : null;
-  const hasSetup =
-    (props.manifest.workspace?.setup?.length ?? 0) > 0 ||
-    (props.manifest.toolchain !== undefined &&
-      props.manifest.toolchain.kind !== 'host');
+  const managed = props.manifest.toolchain !== undefined && props.manifest.toolchain.kind !== 'host';
   const setupRun = useProjectSetupRun(props.workspace, props.controller.accountId, undefined, props.sessionId);
   const setupPresentation = presentProjectRun(setupRun, machineName, '');
-  const setupReadiness = setupPresentation.live || props.controller.consent || props.controller.pendingKeys.setup
-    ? undefined : props.inspection.setupReadiness;
+  const setupActive = setupPresentation.live || Boolean(props.controller.consent || props.controller.pendingKeys.setup);
+  const readinessKind = props.inspection.setupReadiness?.kind;
+  const hasSetup = setupActive || (readinessKind !== 'notRequired' && (
+    readinessKind === 'unprepared' || readinessKind === 'current' || readinessKind === 'needsReview'
+    || (props.manifest.workspace?.setup?.length ?? 0) > 0 || managed
+  ));
+  const setupReadiness = setupActive ? undefined : props.inspection.setupReadiness;
   const setupReady = !hasSetup || setupReadiness?.kind === 'current' || setupReadiness?.kind === 'notRequired';
   const project =
     props.workspace.rootPath.split(/[\\/]/).filter(Boolean).pop() ??
@@ -619,7 +621,6 @@ function DeclaredScripts(
   const { theme } = useUnistyles();
   const columnMaxWidth = useLayoutMaxWidth();
   const toolchain = describeProjectToolchain(props.manifest.toolchain ?? { kind: 'host' });
-  const managed = props.manifest.toolchain !== undefined && props.manifest.toolchain.kind !== 'host';
   // Installed versions are inspection facts; without them the configuration file names the source.
   const versions = describeProjectToolVersions(props.inspection.tools).join(' · ');
   const sharedSourceId = props.layersDefinition?.sharedBasis?.sourceId ?? null;
@@ -830,8 +831,8 @@ function DeclaredScripts(
         <ProjectAgentGuidanceDisclosure
           testID={`${props.testID}.agents.guide`}
           workspace={props.workspace}
-          // Regenerated when the project file or this checkout's worker preferences change.
-          factsKey={JSON.stringify([props.inspection.definition.basis,
+          // Regenerated when the inspected setup or this checkout's worker preferences change.
+          factsKey={JSON.stringify([props.inspection.definition.basis, props.inspection.revision,
             workers.state.kind === 'ready' ? workers.state.value.revision : workers.state.kind])}
         />
       </ItemGroup>

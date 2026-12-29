@@ -13,6 +13,7 @@ import type { ProjectManifestV1 } from '@happier-dev/protocol/workspaces/project
 import type { ProjectSharedSetupChangeV1 } from '@happier-dev/protocol/projects/projectSetupChangeV1';
 
 import { presentLockedArtifact, type LockedArtifactPresentation } from '@/components/artifacts/presentLockedArtifact';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { Modal } from '@/modal';
 import type { CustomModalChromeCardConfig, CustomModalInjectedProps } from '@/modal/types';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
@@ -45,6 +46,7 @@ import type {
   ProjectSharedSetupUpdateDecisionResult,
   ProjectSharedSetupUpdateRequest,
 } from './projectSetupConsentDecision';
+import { describeProjectRunRefusal } from './projectScriptPresentation';
 import { useProjectSharedSetupReview } from './useProjectSharedSetupReview';
 import { useProjectSetupRow } from './useProjectSetupRow';
 import type { ProjectSharedSetupReviewSnapshot } from './projectSharedSetupReview';
@@ -159,7 +161,7 @@ function ProjectSharedSetupUpdateBody(
   const changed = snapshot?.kind === 'ready' && snapshot.change.kind === 'changed';
   useModalCardChrome(props.setChrome, React.useMemo(() => sharedSetupUpdateChrome(props.sourceName, changed, props.pending),
     [props.sourceName, changed, props.pending]));
-  const { decide, onClose, binding, sourceId, workspace } = props;
+  const { decide, onClose, binding, sourceId, workspace, machineName } = props;
   const navigateToOpen = useNavigateToProjectOpen();
   const changeTarget = () => {
     fireAndForget(seedAndOpenProjectDraft({
@@ -184,8 +186,19 @@ function ProjectSharedSetupUpdateBody(
         return;
       }
       onClose();
+      if (result.kind === 'acceptedConsentUnavailable') {
+        const { serverId, projectKey } = request.projectRef;
+        publishPresentationNotice({
+          key: `project-setup-prepare:${serverId}:${projectKey}`,
+          severity: 'warning',
+          message: describeProjectRunRefusal({ errorCode: result.code }, machineName, t('errors.errorWithCode', {
+            message: t('projects.scripts.run.refused'), code: result.code,
+          })),
+          code: result.code,
+        });
+      }
     },
-    [decide, onClose, request],
+    [decide, machineName, onClose, request],
   );
   return (
     <ProjectSharedSetupUpdateView
