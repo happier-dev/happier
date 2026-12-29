@@ -39,9 +39,9 @@ import {
     useSessionListScrollRetention,
 } from './scroll/useSessionListScrollRetention';
 import { buildSessionListRetentionKey } from './scroll/sessionListRetentionKey';
-import { useSessionListPaneCommands, useVisibleSessionListPaneState, type VisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
+import { useSessionListPaneCommands, type VisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
 import { useSessionListLayoutChoice } from '@/hooks/session/sessionListLayoutIntent';
-import { buildSessionListCollapseContextKey } from '@/sync/domains/session/listing/sessionListCollapseState';
+import { useSessionListPaneProjection } from './useSessionListPaneProjection';
 import { sync } from '@/sync/sync';
 import { useSessionDraftCollectionObservation } from '@/components/sessions/drafts/useSessionDraftCollectionObservation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -70,7 +70,7 @@ import {
 import { SessionListRowFactsProvider } from './sessionListRowFacts';
 import { BoardsInboxBoundary } from '@/components/boards/BoardsInboxBoundary';
 import { SessionListSurfaceDataActiveProvider } from './surface/sessionListSurfaceDataActive';
-import { getMyWorkKindOptions, supportsMyWorkSources, widenToAllAccessible, type SessionListViewContext } from './search/sessionListViewFilters';
+import { supportsMyWorkSources, widenToAllAccessible, type SessionListViewContext } from './search/sessionListViewFilters';
 import type { SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { hasSessionListHomeSelectionGap } from './sessionListViewEmptyStateModel';
 import {
@@ -239,27 +239,17 @@ function SessionsListViewWithResolvedPaneState(props: Readonly<{
     const attentionInteractionHeld = useSessionListAttentionInteractionHeld(attentionInteraction);
     const surfaceOwnership = normalizeSessionListSurfaceOwnership(props.surfaceOwnership);
     const sourceScopeKey = props.filterController.retentionScopeKey;
-    const layout = useSessionListLayoutChoice();
-    const collapseContextKey = buildSessionListCollapseContextKey(props.filterController, layout);
     const retentionIdentity = React.useMemo(() => ({
         storageKind: props.storageKind,
         pathname: props.pathname,
         sourceScopeKey,
     }), [props.pathname, props.storageKind, sourceScopeKey]);
-    const paneState = useVisibleSessionListPaneState(props.storageKind, {
-        collapseContextKey,
+    const paneState = useSessionListPaneProjection(props.storageKind, props.filterController, {
         pathname: props.pathname,
         sessionListSurfaceDataActive: surfaceOwnership.dataActive,
         attentionInteractionHeld: surfaceOwnership.interactive && attentionInteractionHeld,
-        queryHomes: props.filterController.pagingHomes,
-        organizationFilterHomes: props.filterController.homeOptions,
-        emptyQuerySelectionComplete: props.filterController.emptyQuerySelectionComplete,
         corpusStorage: props.corpusStorage,
-        workFilter: props.filterController.displayFilters,
-        workKindOptions: getMyWorkKindOptions(props.filterController),
         discoverAvailableKinds: isSessionListKindSwitchAvailable(surfaceOwnership, props.filterController.fixedShow),
-        spaceMembership: props.filterController.spaceMembership,
-        filterControlsRequired: props.filterController.filterControlsRequired,
     });
     React.useEffect(() => {
         if (!surfaceOwnership.dataActive) return;
