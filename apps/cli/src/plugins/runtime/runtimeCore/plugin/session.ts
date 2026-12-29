@@ -847,7 +847,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
                     if (isPluginError(error)) throw new PluginError({ ...error.data, effectAttempted: false }, { cause: error });
                     const failureCause = readSessionRuntimeFailureCause(error, 'client_start');
                     if (failureCause) throw new PluginError({
-                        code: failureCause.code, effectAttempted: false, details: { failureCause },
+                        code: failureCause.code ?? 'agent_startup_failed', effectAttempted: false, details: { failureCause },
                     }, { cause: error });
                 }
                 if (nextSessionOpenIntent && !isAbortLikeError(error) && !isPluginError(error)

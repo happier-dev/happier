@@ -262,6 +262,7 @@ function settleScopedRuntimeAuthFailure(
     return { status: 'not_classified' };
   }
   const { serviceId, profileId, expectedCredentialRevision } = classification;
+  if (profileId === null) return { status: 'not_classified' };
   const lent = tracked.lentConnectedAccounts?.get(serviceId);
   const access = tracked.sessionGrantConnectedAccountAccess?.get(serviceId);
   const matchesLent = lent && profileId === lent.account.accountId
