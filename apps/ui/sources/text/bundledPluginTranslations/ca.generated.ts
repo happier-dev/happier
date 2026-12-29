@@ -2793,6 +2793,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.page.noTarget": "Obre una base de dades des de «Servidors de desenvolupament»",
   "plugins.database.page.title": "Base de dades",
   "plugins.database.picker.label": "Tria una base de dades",
+  "plugins.database.query.unshareAll": "Deixa de compartir amb tots els equips",
   "plugins.database.rail.chooseTable": "Tria una taula",
   "plugins.database.rail.console": "Consola",
   "plugins.database.rail.find": "Cerca una taula",

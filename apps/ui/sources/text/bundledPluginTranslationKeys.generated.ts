@@ -2791,6 +2791,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.page.noTarget'
     | 'plugins.database.page.title'
     | 'plugins.database.picker.label'
+    | 'plugins.database.query.unshareAll'
     | 'plugins.database.rail.chooseTable'
     | 'plugins.database.rail.console'
     | 'plugins.database.rail.find'
@@ -14703,6 +14704,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.page.noTarget",
   "plugins.database.page.title",
   "plugins.database.picker.label",
+  "plugins.database.query.unshareAll",
   "plugins.database.rail.chooseTable",
   "plugins.database.rail.console",
   "plugins.database.rail.find",

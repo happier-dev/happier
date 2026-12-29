@@ -2793,6 +2793,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.page.noTarget": "Open a database from Dev servers",
   "plugins.database.page.title": "Database",
   "plugins.database.picker.label": "Choose a database",
+  "plugins.database.query.unshareAll": "Stop sharing with all Teams",
   "plugins.database.rail.chooseTable": "Choose a table",
   "plugins.database.rail.console": "Console",
   "plugins.database.rail.find": "Find a table",

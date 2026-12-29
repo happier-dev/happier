@@ -2793,6 +2793,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.page.noTarget": "从「开发服务器」打开数据库",
   "plugins.database.page.title": "数据库",
   "plugins.database.picker.label": "选择数据库",
+  "plugins.database.query.unshareAll": "停止与所有团队共享",
   "plugins.database.rail.chooseTable": "选择表",
   "plugins.database.rail.console": "控制台",
   "plugins.database.rail.find": "查找表",
