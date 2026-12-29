@@ -213,10 +213,11 @@ export function createCodeRabbitAgentOutput(publish: (text: string) => void) {
       // Close the document started by the findings, or write it whole when there were none.
       publish((findings.length === 0 ? '{"findings":[],' : '],') + fields.slice(1));
       const diagnostic = failureDiagnostic(code, details, invalidOutput ? undefined : errors[0]);
+      const partialDiagnostic = !invalidOutput && errors[0] ? diagnostic : processFailure;
       return {
         hasReviewResult: findings.length > 0 || (!invalidOutput && errors.length === 0 && terminal !== null),
         diagnostic,
-        ...(!invalidOutput && reviewOutcome === 'partial' && errors[0] ? { partialDiagnostic: diagnostic } : {}),
+        ...(reviewOutcome === 'partial' && partialDiagnostic ? { partialDiagnostic } : {}),
       };
     },
   };

@@ -113,8 +113,8 @@ describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)'
   });
 
   it('preserves the host process diagnostic beside native findings', async () => {
-    const result = await runFixture({ records: [finding, { ...complete, findings: 1 }], processFailure: hostProcessDiagnostic });
-    expect(result.events.at(-1)?.kind).toBe('run-complete');
+    const result = await runFixture({ records: [finding], processFailure: hostProcessDiagnostic });
+    expect(result.events.at(-1)).toMatchObject({ kind: 'run-complete', diagnostic: hostProcessDiagnostic });
     expect(result.output).toMatchObject({
       reviewOutcome: 'partial',
       findings: [expect.objectContaining({ title: 'Validate redirect' })],
