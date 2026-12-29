@@ -193,7 +193,9 @@ export async function createUiConnectedAccountAuthenticationRuntime(input: Reado
                 if (binding.kind !== 'none' && binding.cloud && (!broker
                     || runtimeMode.kind !== 'oauthAuthorizationCode' || !runtimeMode.hostedAuthorizationOrigin)
                     && (await persistence.content.resolveAccountMode()) === 'plain') {
-                    return connectedAccountBrokerFailure('broker_signer_unavailable');
+                    // The same sign-in works once the Account is encrypted; the other causes of this code don't change with it.
+                    return connectedAccountBrokerFailure('broker_signer_unavailable', { phase: 'connected_account.admission',
+                        errorClass: 'Error', errorCode: 'account_encryption_required', httpStatus: null });
                 }
                 return { service: input.declaration.service, descriptor,
                     serviceName: resolvePluginLocalizedStringV2Text(input.declaration.descriptor.title),

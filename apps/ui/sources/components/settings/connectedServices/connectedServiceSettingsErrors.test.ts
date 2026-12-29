@@ -33,6 +33,15 @@ describe('connected-service settings errors', () => {
     const failure = { ok: false, errorCode: 'broker_signer_unavailable', error: 'broker_signer_unavailable' };
     expect(resolveConnectedServiceSettingsErrorMessage(failure)).toBe(t('connectedServices.errors.signInDeviceUnavailable'));
   });
+  it.each([
+    ['account_encryption_required', 'signInNeedsEncryption'],
+    ['another_cause', 'signInDeviceUnavailable'],
+  ] as const)('explains a refused sign-in from its %s cause', (errorCode, copy) => {
+    const code = 'broker_signer_unavailable';
+    const failureCause = { phase: 'connected_account.admission', errorClass: 'Error', errorCode, httpStatus: null };
+    expect(resolveConnectedServiceSettingsErrorMessage({ status: 'unavailable', code,
+      diagnostic: { code, severity: 'error', details: { failureCause } } })).toBe(t(`connectedServices.errors.${copy}`));
+  });
   it('names app-side artifact failure without blaming the selected Machine', () => {
     expect(resolveConnectedServiceSettingsErrorMessage({ code: 'connected_account_app_service_unavailable' }))
       .toBe(t('connectedServices.errors.accountAppServiceUnavailable'));

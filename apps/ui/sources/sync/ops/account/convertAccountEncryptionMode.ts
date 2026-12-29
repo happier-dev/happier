@@ -397,7 +397,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             });
             if ('cloud' in custody && custody.cloud) {
                 const refuseReadableCredentials = () => {
-                    throw new HappyError(t('settingsAccount.encryptionUpdateFailed'), false, { code: 'broker_operation_unavailable' });
+                    throw new HappyError(t('settingsAccount.encryptionCloudItemsBlock'), false, { code: 'broker_operation_unavailable' });
                 };
                 const legacyProjections = qualifiedConnectedAccountLegacyProjectionKeys(profile.connectedAccountsV4);
                 if (profile.connectedAccountsV4.some(account => account.secretLocation !== 'broker')

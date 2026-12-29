@@ -1,5 +1,5 @@
 import { isHappierCloudHomeOrigin } from '@happier-dev/cli-common/happierCloud';
-import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     BrokerEntrySuccessV1Schema, BrokerJobSuccessV1Schema, HOME_BROKER_ENTRIES_PATH_V1,
     HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, type BrokerConnectedAccountCredentialV1,
@@ -28,8 +28,8 @@ type Begin = Readonly<{
     stagedAccountConfigurationContent?: unknown;
 }>;
 
-export function connectedAccountBrokerFailure(code: string): never {
-    throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
+export function connectedAccountBrokerFailure(code: string, failureCause?: ActionFailureCauseV1): never {
+    throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code, ...(failureCause ? { failureCause } : {}) });
 }
 
 export function bindUiBrokerAccountCustody(account: LazyActionAccountContext, signal?: AbortSignal,

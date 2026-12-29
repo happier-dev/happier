@@ -395,6 +395,9 @@ it.each([
     const begin = await action({ operation: 'beginConnect', service, modeId: 'oauth' });
     if (mode === 'plain') {
         expect(begin).toMatchObject({ status: 'unavailable', code: 'broker_signer_unavailable' });
+        const { resolveConnectedServiceSettingsErrorMessage } = await import('@/components/settings/connectedServices/connectedServiceSettingsErrors');
+        const { t } = await import('@/text');
+        expect(resolveConnectedServiceSettingsErrorMessage(begin)).toBe(t('connectedServices.errors.signInNeedsEncryption'));
         expect(transactionRequests.filter(request => request.method === 'POST')).toEqual([]);
         expect(exchanges).toBe(0);
         expect(writes).toBe(0);

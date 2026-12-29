@@ -5439,6 +5439,7 @@ const enConnectedServices = {
     accountSaveUnavailable:
       'Happier could not save or read the account state. Check the Home connection, then refresh this page and review the account before continuing.',
     signInDeviceUnavailable: "This device can't complete this sign-in for this Home.",
+    signInNeedsEncryption: "On Happier Cloud, this sign-in needs end-to-end encryption. Turn it on in your Account settings, then try again.",
     signInLoadFailed: ({ service }: { service: string }) => `Couldn’t load ${service}’s sign-in. Try again.`,
   },
   diagnostics: {
@@ -19954,6 +19955,8 @@ const enSettingsAccount = {
   encryptionCloudDeleteFailed: "Couldn’t be deleted.",
   encryptionCloudDeleteChanged: "Work started on it in the meantime.",
   encryptionSwitchBlockedTitle: "Can’t switch encryption yet",
+  encryptionStaysOnTitle: "Encryption stays on",
+  encryptionCloudItemsBlock: "Happier Cloud can’t keep some of your saved secrets or connected accounts without encryption. Nothing changed, and your Account is still encrypted. To turn encryption off, first delete those secrets and disconnect those accounts.",
   encryptionInventoryChanged: "Account data no longer matches this conversion. Refresh and try again.",
   encryptionRequiredByHome: "This Home requires end-to-end encryption.",
   encryptionPlainOnlyHome: "This Home does not allow end-to-end encryption.",

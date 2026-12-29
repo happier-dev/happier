@@ -205,6 +205,9 @@ const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
 const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
 const { t } = await import('@/text');
 const { createSavedSecretResource } = await import('@/sync/ops/settings/savedSecretResourceOperations');
+const { deleteSavedSecretResource } = await import('@/sync/ops/settings/savedSecretDeletion');
+const { encodeQualifiedConnectedAccountV4StructuredQueryValue } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec');
+const { QualifiedConnectedAccountRefSchema } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence');
 const { readHostedWorkerSecretChoices } = await import('@/sync/api/account/apiSavedSecretCatalog');
 const { parseSavedSecretRefV1 } = await import('@happier-dev/protocol/account/settings/savedSecretReferenceV1');
 const { resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
@@ -574,6 +577,8 @@ async function withEncryptionSettings({ scope, credentials }: CurrentAccount,
                 await act(async () => { approval.settle(options?.approve ?? true); if (options?.running && action) options.running(action); else await action; });
             }
             expect(approval.presented).toEqual(options?.refusesFirst ? [] : ['review']);
+            // A refused switch asked nothing. Take its unused answer, or it would answer the next review.
+            if (options?.refusesFirst) await Modal.confirm('');
         }, alert, screen);
     } finally {
         await screen.unmount();
@@ -753,7 +758,9 @@ it.each([
     { status: 500, body: { error: 'internal' }, message: 'settingsAccount.encryptionUpdateFailed' },
     { status: 400, body: { error: 'invalid-params', reason: 'migration_inventory_changed' }, message: 'settingsAccount.encryptionInventoryChanged' },
     { status: 400, body: { error: 'migration_too_large' }, message: 'settingsAccount.encryptionRequestTooLarge' },
-] as const)('shows the Settings history inventory refusal ($status) without switching Account mode', async ({ status, body, message }) => {
+    { status: 400, body: { error: 'invalid-params', reason: 'broker_operation_unavailable' },
+        title: 'settingsAccount.encryptionStaysOnTitle', message: 'settingsAccount.encryptionCloudItemsBlock' },
+] as const)('shows the Settings history inventory refusal ($status, $message) without switching Account mode', async ({ status, body, message, ...row }) => {
     await withCurrentAccount(async fixture => {
         await withEncryptionSettings(fixture, async (toggle, alert) => {
             const inventoryReads = vi.fn();
@@ -770,7 +777,7 @@ it.each([
                 setRuntimeFetch(homeFetch);
             }
             expect(inventoryReads).toHaveBeenCalledOnce();
-            expect(alert).toHaveBeenCalledWith('common.error', message);
+            expect(alert).toHaveBeenCalledWith('title' in row ? row.title : 'common.error', message);
             expect(migrations).toEqual([]);
             await expect(fetchAccountEncryptionCurrentness(fixture.credentials, { request: fixture.request }))
                 .resolves.toMatchObject({ mode: 'e2ee' });
@@ -1691,7 +1698,7 @@ async function createPreRotationCredential({ credentials, request, scope }: Curr
 }
 
 it.each(['Saved Secret', 'Connected Account'] as const)(
-    'refuses to turn encryption off on Happier Cloud before review for a %s', async item => {
+    'refuses to turn encryption off on Happier Cloud before review for a %s, and reviews it once that is removed', async item => {
         const cloudHome = 'https://api.happier.dev';
         browser.activate();
         const { getServerProfileById, removeServerProfile } = await import('@/sync/domains/server/serverProfiles');
@@ -1706,21 +1713,39 @@ it.each(['Saved Secret', 'Connected Account'] as const)(
                 await withEncryptionSettings(fixture, async (toggle, alert) => {
                     // The same Cloud Account can review the switch before it has any affected items.
                     await toggle(false, { approve: false });
+                    let remove: () => Promise<void>;
                     if (item === 'Saved Secret') {
                         const created = await createSavedSecretResource({
                             scope, name: 'Cloud test token', kind: 'token', value: 'synthetic-cloud-test-token',
                             accountGrants: [], teamGrants: [], groupGrants: [],
                         });
                         expect(created.ok).toBe(true);
+                        if (!created.ok) return;
+                        const saved = parseSavedSecretRefV1(created.resourceRef);
+                        if (saved?.kind !== 'shared_resource') throw new Error('Expected a Saved Secret resource');
+                        remove = async () => {
+                            expect(await deleteSavedSecretResource({ scope, resourceId: saved.resourceId,
+                                expectedRevision: created.revision, confirmedByPresentUser: true })).toMatchObject({ ok: true });
+                        };
                     } else {
-                        const { ref } = await createPreRotationCredential(fixture);
+                        const { ref, revision } = await createPreRotationCredential(fixture);
+                        remove = async () => {
+                            const query = new URLSearchParams({ ref: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, ref),
+                                expectedCredentialRevision: revision, cleanupGroupReferences: 'false' });
+                            const response = await request(`/v4/connect/qualified/credential?${query}`, { method: 'DELETE' });
+                            expect(response.status, await response.text()).toBe(200);
+                            await fetchAndApplyProfile({ credentials, request, applyProfile: storage.getState().applyProfile });
+                        };
                         await fetchAndApplyProfile({ credentials, request, applyProfile: storage.getState().applyProfile });
                         expect(storage.getState().profile.connectedAccountsV4).toContainEqual(expect.objectContaining({ ref }));
                     }
                     await toggle(false, { refusesFirst: true, approve: false });
-                    expect(alert).toHaveBeenLastCalledWith(t('settingsAccount.encryptionSwitchBlockedTitle'), expect.any(String));
+                    expect(alert).toHaveBeenLastCalledWith('settingsAccount.encryptionStaysOnTitle', 'settingsAccount.encryptionCloudItemsBlock');
                     expect(migrations).toEqual([]);
                     await expect(fetchAccountEncryptionCurrentness(credentials, { request })).resolves.toMatchObject({ mode: 'e2ee' });
+                    // The sentence tells the person to remove these items first, so removing them must open the review.
+                    await remove();
+                    await toggle(false, { approve: false });
                 });
             }, 'recovery', undefined, undefined, cloudHome);
         } finally {

@@ -5706,6 +5706,7 @@ export const ru: TranslationStructure = {
       catalogDefaultsUnavailable: "Happier не удалось загрузить подключённые аккаунты по умолчанию. Обновите подключённые аккаунты и повторите это действие.",
       accountSaveUnavailable: "Happier не смог сохранить или прочитать состояние аккаунта. Проверьте подключение к Home, обновите страницу и проверьте аккаунт, прежде чем продолжать.",
       signInDeviceUnavailable: "Это устройство не может завершить вход для этого Home.",
+      signInNeedsEncryption: "В Happier Cloud для этого входа нужно сквозное шифрование. Включите его в настройках аккаунта и повторите попытку.",
       signInLoadFailed: ({ service }: { service: string }) => `Не удалось загрузить вход в ${service}. Попробуйте ещё раз.`,
     },
     diagnostics: {
@@ -17618,6 +17619,8 @@ settingsSession: {
     encryptionCloudDeleteFailed: "Не удалось удалить.",
     encryptionCloudDeleteChanged: "Тем временем на нём началась работа.",
     encryptionSwitchBlockedTitle: "Пока нельзя сменить шифрование",
+    encryptionStaysOnTitle: "Шифрование остаётся включённым",
+    encryptionCloudItemsBlock: "Happier Cloud не может хранить некоторые ваши сохранённые секреты или подключённые аккаунты без шифрования. Ничего не изменилось, ваш аккаунт по-прежнему зашифрован. Чтобы выключить шифрование, сначала удалите эти секреты и отключите эти аккаунты.",
     encryptionInventoryChanged: "Данные аккаунта больше не соответствуют этому преобразованию. Обновите страницу и повторите попытку.",
     encryptionRequiredByHome: "Этот Home требует сквозного шифрования.",
     encryptionPlainOnlyHome: "Этот Home не допускает сквозного шифрования.",

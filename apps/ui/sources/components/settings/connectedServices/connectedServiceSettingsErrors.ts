@@ -90,6 +90,14 @@ export function readConnectedServiceSettingsErrorDiagnostic(error: unknown) {
     return PluginDiagnosticDataV1Schema.safeParse(asErrorLike(error).diagnostic).data;
 }
 
+/** The typed cause behind a refusal whose code several situations share. */
+function readDiagnosticCauseCode(error: unknown): string | null {
+    const details = readConnectedServiceSettingsErrorDiagnostic(error)?.details;
+    if (!details || typeof details !== 'object' || !('failureCause' in details)) return null;
+    const cause = ActionFailureCauseV1Schema.safeParse(details.failureCause);
+    return cause.success ? cause.data.errorCode : null;
+}
+
 /** The account a repeated Connect found already there, named by the credential settlement owner. */
 export function readAlreadyConnectedAccountId(error: unknown): string | null {
     if (readConnectedServiceSettingsErrorCode(error) !== 'connected_account_already_connected') return null;
@@ -163,7 +171,9 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
 
     switch (code) {
         case 'broker_signer_unavailable':
-            return t('connectedServices.errors.signInDeviceUnavailable');
+            return readDiagnosticCauseCode(error) === 'account_encryption_required'
+                ? t('connectedServices.errors.signInNeedsEncryption')
+                : t('connectedServices.errors.signInDeviceUnavailable');
         case 'share_record_unavailable':
             return t('teams.credentials.share.notSaved');
         case 'connected_account_machine_required':

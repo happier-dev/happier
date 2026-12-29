@@ -6326,6 +6326,7 @@ localTailscale: {
       catalogDefaultsUnavailable: "デフォルトの接続済みアカウントを読み込めませんでした。接続済みアカウントを更新してから、この操作を再試行してください。",
       accountSaveUnavailable: "アカウントの状態を保存または読み取れませんでした。Home への接続を確認し、このページを更新してアカウントを確認してから続けてください。",
       signInDeviceUnavailable: "このデバイスでは、この Home へのサインインを完了できません。",
+      signInNeedsEncryption: "Happier Cloud でこのサインインを使うには、エンドツーエンド暗号化が必要です。アカウント設定でオンにしてから、もう一度お試しください。",
       signInLoadFailed: ({ service }: { service: string }) => `${service} のサインインを読み込めませんでした。もう一度お試しください。`,
     },
     diagnostics: {
@@ -18062,6 +18063,8 @@ settingsSession: {
     encryptionCloudDeleteFailed: "削除できませんでした。",
     encryptionCloudDeleteChanged: "その間に、このコンピューターで作業が始まりました。",
     encryptionSwitchBlockedTitle: "まだ暗号化を切り替えられません",
+    encryptionStaysOnTitle: "暗号化はオンのままです",
+    encryptionCloudItemsBlock: "Happier Cloud では、保存済みシークレットや接続済みアカウントの一部を暗号化なしで保管できません。何も変更されておらず、アカウントは暗号化されたままです。暗号化をオフにするには、先に該当するシークレットを削除し、該当するアカウントの接続を解除してください。",
     encryptionInventoryChanged: "アカウントのデータがこの変換の内容と一致しなくなりました。更新して再試行してください。",
     encryptionRequiredByHome: "このHomeではエンドツーエンド暗号化が必要です。",
     encryptionPlainOnlyHome: "このHomeではエンドツーエンド暗号化を使用できません。",

@@ -5756,6 +5756,7 @@ export const zhHans: TranslationStructure = {
       catalogDefaultsUnavailable: "Happier 无法加载默认的已连接账户。请刷新已连接账户，然后重试此操作。",
       accountSaveUnavailable: "Happier 无法保存或读取账号状态。请检查 Home 连接，刷新此页面并查看账号后再继续。",
       signInDeviceUnavailable: "此设备无法完成此 Home 的登录。",
+      signInNeedsEncryption: "在 Happier Cloud 上，此登录需要端到端加密。请在账户设置中开启加密，然后重试。",
       signInLoadFailed: ({ service }: { service: string }) => `无法加载 ${service} 的登录。请重试。`,
     },
     diagnostics: {
@@ -17295,6 +17296,8 @@ settingsSession: {
     encryptionCloudDeleteFailed: "无法删除。",
     encryptionCloudDeleteChanged: "在此期间，上面开始了新的工作。",
     encryptionSwitchBlockedTitle: "暂时无法切换加密方式",
+    encryptionStaysOnTitle: "加密保持开启",
+    encryptionCloudItemsBlock: "Happier Cloud 无法在不加密的情况下保存你的部分已保存机密或已连接账户。未做任何更改，你的账户仍处于加密状态。要关闭加密，请先删除这些机密并断开这些账户的连接。",
     encryptionInventoryChanged: "账户数据与此次转换不再匹配。请刷新后重试。",
     encryptionRequiredByHome: "此 Home 要求使用端到端加密。",
     encryptionPlainOnlyHome: "此 Home 不允许使用端到端加密。",

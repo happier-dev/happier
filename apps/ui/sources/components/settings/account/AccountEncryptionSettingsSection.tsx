@@ -58,9 +58,9 @@ type AccountEncryptionModePresentation = Readonly<{
 
 /** A refused switch changed nothing, so it is named as a refusal rather than an error. */
 function encryptionRefusalTitle(error: unknown): string {
+    if (error instanceof HappyError && error.code === 'broker_operation_unavailable') return t('settingsAccount.encryptionStaysOnTitle');
     return error instanceof HappyError && (error.code === 'plugin_webhooks_pending'
-        || error.code === 'pets_not_empty' || error.code === 'artifacts_not_empty'
-        || error.code === 'broker_operation_unavailable')
+        || error.code === 'pets_not_empty' || error.code === 'artifacts_not_empty')
         ? t('settingsAccount.encryptionSwitchBlockedTitle') : t('common.error');
 }
 function presentConversionNoticeForFocusedAccount(scope: AccountSettingsScope | null, notice: Parameters<typeof presentEncryptionOnNotice>[0]): boolean {
@@ -493,7 +493,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                                     ? `${message}\n\n${t('browserDiagnostics.host.devtools.fields.requestId')}: ${e.requestId}`
                                                     : message;
                                                 if (e.code === 'broker_operation_unavailable') {
-                                                    await Modal.alertAsync(encryptionRefusalTitle(e), withRequestId(t('settingsAccount.encryptionUpdateFailed')));
+                                                    await Modal.alertAsync(encryptionRefusalTitle(e), withRequestId(t('settingsAccount.encryptionCloudItemsBlock')));
                                                     return;
                                                 }
                                                 if (nextMode === 'e2ee') {

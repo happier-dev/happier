@@ -68,7 +68,7 @@ describe('migrateAccountEncryptionMode', () => {
     { status: 400, body: { error: 'invalid-params', reason: 'migration_inventory_changed' },
       code: 'migration_inventory_changed', messageKey: 'settingsAccount.encryptionInventoryChanged' },
     { status: 400, body: { error: 'invalid-params', reason: 'broker_operation_unavailable' },
-      code: 'broker_operation_unavailable', messageKey: 'settingsAccount.encryptionUpdateFailed' },
+      code: 'broker_operation_unavailable', messageKey: 'settingsAccount.encryptionCloudItemsBlock' },
     { status: 413, body: { error: 'migration_too_large' }, code: 'migration_too_large', messageKey: 'settingsAccount.encryptionRequestTooLarge' },
     { status: 400, body: { error: 'pets_not_empty' }, code: 'pets_not_empty', messageKey: 'settingsAccount.encryptionPetBlocks' },
     { status: 400, body: { error: 'artifacts_not_empty' }, code: 'artifacts_not_empty', messageKey: 'settingsAccount.encryptionInventoryChanged' },

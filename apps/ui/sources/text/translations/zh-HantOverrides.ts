@@ -3961,6 +3961,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             catalogDefaultsUnavailable: "Happier 無法載入預設的已連接帳戶。請重新整理已連接帳戶，然後重試此操作。",
             accountSaveUnavailable: "Happier 無法儲存或讀取帳號狀態。請檢查 Home 連線，重新整理此頁面並查看帳號後再繼續。",
             signInDeviceUnavailable: "這部裝置無法完成此 Home 的登入。",
+            signInNeedsEncryption: "在 Happier Cloud 上，此登入需要端對端加密。請在帳戶設定中開啟加密，然後再試一次。",
             signInLoadFailed: ({ service }: { service: string }) => `無法載入 ${service} 的登入。請再試一次。`,
         },
         diagnostics: {
@@ -14840,6 +14841,8 @@ settingsSession: {
         encryptionCloudDeleteFailed: "無法刪除。",
         encryptionCloudDeleteChanged: "在此期間，上面開始了新的工作。",
         encryptionSwitchBlockedTitle: "暫時無法切換加密方式",
+        encryptionStaysOnTitle: "加密保持開啟",
+        encryptionCloudItemsBlock: "Happier Cloud 無法在不加密的情況下保存你的部分已儲存機密或已連結帳戶。未做任何變更，你的帳戶仍處於加密狀態。若要關閉加密，請先刪除這些機密並中斷這些帳戶的連結。",
         encryptionInventoryChanged: "帳戶資料與此次轉換已不相符。請重新整理後再試。",
         encryptionRequiredByHome: "此 Home 要求使用端對端加密。",
         encryptionPlainOnlyHome: "此 Home 不允許使用端對端加密。",
