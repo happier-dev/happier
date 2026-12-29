@@ -262,7 +262,8 @@ RealtimeVoiceProviderRuntime & Readonly<{
       inputMuted = muted;
       activeHandle?.setMicMuted(muted);
     },
-    encodeToolResults: (results) => Object.freeze(results.map((result) => ({
+    // ElevenLabs tool results carry text only.
+    encodeToolResults: (results) => Object.freeze(results.map(({ image: _image, ...result }) => ({
       type: 'voice.tool_result', result,
     }))),
     encodeToolContinuation: () => Object.freeze({ type: 'voice.provider_managed_tools' }),
