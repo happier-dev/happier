@@ -11,13 +11,13 @@ import { AppShellPluginUiProjectionValueProvider, useAppShellPluginUiProjection,
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ModalProvider } from '@/modal';
-import { storage } from '@/sync/domains/state/storage';
 import { getMachineContributionRegistryProjectionRevision } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { getPreferredLanguage } from '@/text';
+import { VERCEL_FIXTURE_REGISTRY, VercelFixtureSetupFlow } from './reconnectSheetFrames';
 
 /**
  * Dev-only specimen of the Connect sheet's saved accounts (owner-approved lab coherence-map-r2 saved-*): the real
- * Connect sheet, opened by its presenter, over fixture Vercel accounts placed in this device's profile view only.
+ * Connect sheet, opened by its presenter, over fixture Vercel accounts owned by this specimen.
  * `?frame=connected` (default) preselects a connected account, `signedOut` a signed-out one, `teams` the account whose
  * credential reached several Teams (`scopeSelection`), `empty` has none and opens on Add account. Nothing is written to the Home.
  */
@@ -77,11 +77,12 @@ export function ConnectSavedSpecimen(props: Readonly<{ frame?: string }>) {
 function ConnectSavedSpecimenOpener(props: Readonly<{ frame?: string }>) {
     const frame = props.frame ?? 'connected';
     const open = React.useCallback(() => {
-        const state = storage.getState();
-        const others = state.profile.connectedAccountsV4.filter((candidate) => candidate.ref.service.pluginId !== VERCEL.pluginId);
-        state.applyProfile({ ...state.profile, connectedAccountsV4: frame === 'empty' ? others : [...others, ...FIXTURES] });
         const preselected = frame === 'signedOut' ? FIXTURES[1]! : frame === 'teams' ? FIXTURES[2]! : FIXTURES[0]!;
-        void presentConnectSheet({ service: VERCEL, intent: 'link', ...(frame === 'empty' ? {} : { account: preselected.ref }) });
+        void presentConnectSheet({ service: VERCEL, intent: 'link', accountInventory: frame === 'empty' ? [] : FIXTURES,
+            registry: VERCEL_FIXTURE_REGISTRY,
+            renderServiceFlow: (_entry, target, onClose) => <VercelFixtureSetupFlow
+                key={target.kind} initial="oauth" onClose={onClose} onComplete={onClose} />,
+            ...(frame === 'empty' ? {} : { account: preselected.ref }) });
     }, [frame]);
     React.useEffect(() => { open(); }, [open]);
     return (

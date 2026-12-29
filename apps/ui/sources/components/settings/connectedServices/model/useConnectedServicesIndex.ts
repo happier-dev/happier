@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { AccountProfile } from '@happier-dev/protocol/account/profile';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import {
@@ -62,7 +63,8 @@ export function useConnectedServicesIndex(options: Readonly<{ agents: 'load' | '
     targetSelection?: MachineAdministrationTargetSelectionV1; initialMachineTarget?: MachineAdministrationTargetV1 | null;
     machineChoices?: boolean;
     /** A focused setup flow reads only its service before joining accounts, pools and labels. */
-    serviceKey?: string }>) {
+    serviceKey?: string;
+    accountInventory?: Readonly<AccountProfile['connectedAccountsV4']> }>) {
     const presented = useLayoutPresentationActive();
     const { scope, targetSelection, appShellProjection, daemonAgentProjection, agentEntries, agentsKnown, agentUses }
         = useConnectedServicesAgentUses(options);
@@ -168,10 +170,12 @@ export function useConnectedServicesIndex(options: Readonly<{ agents: 'load' | '
             const entry = getLegacyConnectedServiceRegistryEntry(service.serviceId);
             return entry.service && buildQualifiedPluginContributionKey(entry.service) === options.serviceKey;
         }), ['connectedServicesV2']);
-    const qualifiedAccounts = useProfile(profile => transport !== 'advertised-v4' ? NO_ACCOUNTS
-        : options.serviceKey === undefined ? profile.connectedAccountsV4
-            : profile.connectedAccountsV4.filter(account => buildQualifiedPluginContributionKey(account.ref.service) === options.serviceKey),
-        transport === 'advertised-v4' ? ['connectedAccountsV4'] : []);
+    const qualifiedAccounts = useProfile(profile => {
+        if (transport !== 'advertised-v4') return NO_ACCOUNTS;
+        const inventory = options.accountInventory ?? profile.connectedAccountsV4;
+        return options.serviceKey === undefined ? inventory
+            : inventory.filter(account => buildQualifiedPluginContributionKey(account.ref.service) === options.serviceKey);
+    }, transport === 'advertised-v4' && options.accountInventory === undefined ? ['connectedAccountsV4'] : []);
     const qualifiedGroups = useProfile(profile => transport !== 'advertised-v4' ? NO_ACCOUNTS
         : options.serviceKey === undefined ? profile.connectedAccountGroupsV4
             : profile.connectedAccountGroupsV4.filter(group => buildQualifiedPluginContributionKey(group.ref.service) === options.serviceKey),

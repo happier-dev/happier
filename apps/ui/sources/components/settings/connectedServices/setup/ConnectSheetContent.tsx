@@ -455,11 +455,12 @@ function ConnectAccountSheetLeaf(
           catalog={model.catalog}
           onTargetChange={model.setTarget}
           onClose={model.close}
+          renderServiceFlow={props.request.renderServiceFlow}
           onConnected={(account, _serviceKey, facts) => model.onConnected(account, facts)}
           targetSelection={targetSelection}
           initialMachineTarget={props.request.initialMachineTarget}
           onMachineRequirementChange={model.onMachineRequirementChange}
-          registry={purposeSetup.registry}
+          registry={purposeSetup.registry ?? props.request.registry}
           targetLocked={Boolean(purposeRequest)}
           methodOrder={props.request.methodOrder}
           credentialKinds={props.request.credentialKinds}
@@ -477,6 +478,7 @@ function ConnectAccountSheetLeaf(
         <>
           <ConnectSheetSavedChoices
             accounts={model.savedAccounts}
+            accountInventory={props.request.accountInventory}
             names={names}
             catalog={model.catalog}
             fallbackEntry={selectedEntry}
@@ -515,6 +517,7 @@ type ConnectSheetAccountModel = ReturnType<typeof useConnectAccountSheetModel>;
  */
 function ConnectSheetSavedChoices(props: Readonly<{
   accounts: ConnectSheetAccountModel['savedAccounts'];
+  accountInventory?: ConnectSheetAccountRequest['accountInventory'];
   names: ReturnType<typeof presentConnectedAccountNames>;
   catalog: ConnectSheetAccountModel['catalog'];
   fallbackEntry: ConnectSheetAccountModel['catalog'][number] | null;
@@ -530,7 +533,11 @@ function ConnectSheetSavedChoices(props: Readonly<{
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const serviceKeys = [...new Set(props.accounts.map((profile) => buildQualifiedPluginContributionKey(profile.ref.service)))];
-  const { indexModel } = useConnectedServicesIndex({ agents: 'cached', ...(serviceKeys.length === 1 ? { serviceKey: serviceKeys[0] } : {}) });
+  const { indexModel } = useConnectedServicesIndex({
+    agents: 'cached',
+    accountInventory: props.accountInventory,
+    ...(serviceKeys.length === 1 ? { serviceKey: serviceKeys[0] } : {}),
+  });
   return (
     <HappierRadioChoiceList<string>
       presentation="rows"

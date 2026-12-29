@@ -74,7 +74,7 @@ export type ConnectedServiceSetupPanelProps = Readonly<{
     /** The new or re-signed account: the panel's host settles it into its row. */
     onConnected?: (account: QualifiedConnectedAccountRef, serviceKey: string, facts?: ConnectedAccountSetupFacts) => void;
     /** Renders one service's flow; the live panel runs the service's controller (a fixture preview passes its own). */
-    renderServiceFlow?: (entry: ConnectedServiceSetupCatalogEntry, target: ConnectedServiceSetupTarget) => React.ReactNode;
+    renderServiceFlow?: (entry: ConnectedServiceSetupCatalogEntry, target: ConnectedServiceSetupTarget, onClose: () => void) => React.ReactNode;
     /** A host's canonical selection input (dev frames supply a non-executable presentation fixture). */
     targetSelection?: MachineAdministrationTargetSelectionV1;
     initialMachineTarget?: MachineAdministrationTargetV1 | null;
@@ -335,7 +335,7 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
 
     const renderFlow = (entry: ConnectedServiceSetupCatalogEntry) => (
         <View style={styles.flow} testID="connected-service-setup:service-flow">
-            {props.renderServiceFlow ? props.renderServiceFlow(entry, target) : (
+            {props.renderServiceFlow ? props.renderServiceFlow(entry, target, onClose) : (
                 <ConnectedAccountSetupController
                     service={entry.service}
                     panel={controllerPanel}

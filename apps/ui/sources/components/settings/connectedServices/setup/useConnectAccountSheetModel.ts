@@ -47,10 +47,11 @@ export function useConnectAccountSheetModel(request: ConnectSheetAccountRequest,
     const chosenNeedsMachine = machineDemand?.key === JSON.stringify([viewer, chosenTarget]) && machineDemand.required;
     // Only a Machine publishes some services; without its answer the sheet has no method to show or to report a demand.
     const projectedRegistry = useProjectedConnectedServicesRegistry();
-    const chosenUnpublished = chosenTarget.kind !== 'catalog' && !(purposeSetup.registry ?? projectedRegistry).entries.some(entry =>
+    const registry = purposeSetup.registry ?? request.registry;
+    const chosenUnpublished = chosenTarget.kind !== 'catalog' && !(registry ?? projectedRegistry).entries.some(entry =>
         entry.service && buildQualifiedPluginContributionKey(entry.service) === chosenTarget.serviceKey);
     const { indexModel, targetSelection } = useConnectedServicesIndex({
-        agents: chosenNeedsMachine || chosenUnpublished || chosenTarget.kind === 'catalog' ? 'load' : 'cached', registry: purposeSetup.registry,
+        agents: chosenNeedsMachine || chosenUnpublished || chosenTarget.kind === 'catalog' ? 'load' : 'cached', registry, accountInventory: request.accountInventory,
         targetSelection: request.targetSelection, initialMachineTarget: request.initialMachineTarget, machineChoices: true,
         serviceKey: chosenTarget.kind === 'catalog' ? undefined : chosenTarget.serviceKey });
     const catalog = React.useMemo(() => purposeSetup.filterCatalog(buildConnectedServiceSetupCatalog(indexModel)),
@@ -68,8 +69,10 @@ export function useConnectAccountSheetModel(request: ConnectSheetAccountRequest,
         : request.service ? [request.service] : purposeSetup.declaration?.serviceRefs,
         [selectedService, request.service, purposeSetup.declaration]);
     // Every account of the service names the ones offered, so a filtered list does not number them differently.
-    const serviceAccounts = useProfile(profile => profile.connectedAccountsV4.filter(account => !services || services.some(service =>
-        service.pluginId === account.ref.service.pluginId && service.localId === account.ref.service.localId)), ['connectedAccountsV4']);
+    const serviceAccounts = useProfile(profile => (request.accountInventory ?? profile.connectedAccountsV4).filter(
+        account => !services || services.some(service =>
+            service.pluginId === account.ref.service.pluginId && service.localId === account.ref.service.localId)),
+        request.accountInventory === undefined ? ['connectedAccountsV4'] : []);
     const savedAccounts = React.useMemo(() => serviceAccounts.filter(account =>
         readConnectedServiceCredentialKindRefusal(account.kind, request.credentialKinds, 'agent') === null),
         [serviceAccounts, request.credentialKinds]);

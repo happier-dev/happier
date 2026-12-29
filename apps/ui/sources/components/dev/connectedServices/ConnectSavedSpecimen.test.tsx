@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 import * as React from 'react';
+import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -42,6 +43,14 @@ it('derives saved-row usage from isolated Agent declarations and retires its fix
         capabilities: { connectedServices: { credentialDelete: { revisionGuard: false }, qualifiedAccounts: { protocolVersion: 4 } } },
     }) });
     const lifetime = captureActiveServerAccountScopeLifetime();
+    const { storage } = await import('@/sync/domains/state/storage');
+    const savedAccount = QualifiedConnectedAccountProfileV4Schema.parse({
+        ref: { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'real-vercel' },
+        status: 'connected', authenticationModeId: 'token', configurationReady: true, configurationRevision: null,
+        revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+    });
+    const accounts = [savedAccount];
+    storage.getState().applyProfile({ ...storage.getState().profile, connectedAccountsV4: accounts });
     const existing = new Map(PROJECTION_CACHE);
     const container = document.createElement('div'); document.body.append(container);
     const root = createRoot(container);
@@ -63,6 +72,49 @@ it('derives saved-row usage from isolated Agent declarations and retires its fix
         }
     });
     await act(async () => root.render(<ModalProvider />));
+    expect(storage.getState().profile.connectedAccountsV4.map(account => account.ref.accountId)).toEqual(['real-vercel']);
     for (const [key, value] of existing) expect(PROJECTION_CACHE.get(key)).toBe(value);
     expect([...PROJECTION_CACHE.keys()].filter(key => key.includes('connect-saved-specimen'))).toEqual([]);
+});
+
+it.each(['empty', 'teams'] as const)('finishes fixture setup in the %s frame without saving a credential', async frame => {
+    const scope = await account.restore({ machines: [], currentAccount: true, features: createRootLayoutFeaturesResponse({
+        capabilities: { connectedServices: { credentialDelete: { revisionGuard: false }, qualifiedAccounts: { protocolVersion: 4 } } },
+    }) });
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    const { storage } = await import('@/sync/domains/state/storage');
+    const before = storage.getState().profile.connectedAccountsV4;
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    onTestFinished(async () => { await act(async () => root.unmount()); container.remove(); });
+    function Host() {
+        const current = useAppShellPluginUiProjection(value => value);
+        return <InjectedAuthProvider credentials={null}><AppShellPluginUiProjectionValueProvider value={{ ...current,
+            accountLifetime: lifetime, serverId: scope.serverId, machineId: null,
+        }}><ConnectSavedSpecimen frame={frame} /></AppShellPluginUiProjectionValueProvider></InjectedAuthProvider>;
+    }
+    const control = <Element extends HTMLElement = HTMLElement>(id: string) =>
+        document.querySelector<Element>(`[data-testid="${id}"]`);
+    const press = async (id: string) => {
+        await vi.waitFor(() => expect(control(id), `${id} in ${document.body.textContent ?? ''}`).not.toBeNull());
+        await act(async () => control(id)!.click());
+    };
+    await act(async () => root.render(<ModalProvider />));
+    await act(async () => root.render(<ModalProvider><Host /></ModalProvider>));
+    if (frame === 'teams') await press('connect-sheet:mode:new');
+    await press('connected-service-setup:method:token');
+    const token = control<HTMLInputElement>('connected-account-manual:token');
+    expect(token).not.toBeNull();
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(token, 'specimen-only');
+        token!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const submit = 'connected-account-manual:submit';
+    expect(control(submit)).not.toBeNull();
+    expect(control(submit)!.getAttribute('aria-disabled')).not.toBe('true');
+    await press(submit);
+    await vi.waitFor(() => expect(control('connect-sheet')).toBeNull());
+    expect(storage.getState().profile.connectedAccountsV4).toEqual(before);
+    expect(account.home.requests.filter(request => request.method !== 'GET' && request.path.startsWith('/v4/connect/qualified'))).toEqual([]);
 });
