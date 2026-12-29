@@ -67,6 +67,7 @@ import { computeWorkspaceSyncRootFingerprint } from '@/workspaces/sync/workspace
 
 const socketIo = vi.hoisted(() => vi.fn());
 const executionBoundary = vi.hoisted(() => ({ member: true, denyWorkspacePromotion: false,
+  launchRefusal: undefined as Error | undefined,
   recovery: undefined as undefined | { pending: boolean; root: string; calls: number } }));
 vi.mock('socket.io-client', () => ({ io: socketIo }));
 vi.mock('node:fs', async original => {
@@ -122,6 +123,9 @@ vi.mock('node:child_process', async original => {
       });
       // The native process/pipe ABI is the substituted OS boundary.
       return child as unknown as ReturnType<typeof actual.spawn>;
+    }
+    if (executionBoundary.launchRefusal && command === 'sudo' && args.at(-1) === 'agent-launch') {
+      throw executionBoundary.launchRefusal;
     }
     return spawnRequesterWorkspaceSyncProcessBoundary(actual, command, args, options, executionBoundary.member);
   } };
@@ -629,7 +633,8 @@ it.skipIf(process.platform !== 'linux').each(['use', 'manage'] as const)('enforc
   expect(setup.requesterProjectionReads() - readsBeforeNextCreate).toBe(1);
 });
 
-it.skipIf(process.platform !== 'linux')('recovers a native source whose accepted target is on another Machine', async () => {
+it.skipIf(process.platform !== 'linux').each(['available', 'launch and cleanup refused'] as const)(
+  'recovers a native source whose target is on another Machine with native execution %s', async scenario => {
   executionBoundary.member = true;
   const setup = await createRequesterWorkspaceSyncFixture({ role: 'use', socketIo });
   const { installed, fixture, identity, rows, credentials, sourceRef, targetRef } = setup;
@@ -648,15 +653,39 @@ it.skipIf(process.platform !== 'linux')('recovers a native source whose accepted
     attribution: identity.requester, executionIdentity, credentials,
     homeServerIdentityId: installed.homeServerIdentityId,
     machineAdmission: { custodianAccountId: 'requester', role: 'use' } });
-  expect(await recoverPrivateWorkspaceSyncExecutions({ happyHomeDir, relationshipId,
+  const launchRefusal = Object.assign(new Error('Native launch denied'), { code: 'EACCES' });
+  const cleanupRefusal = new Error('Native cleanup failed');
+  const cleanup = vi.fn(async () => { throw cleanupRefusal; });
+  const warnings = vi.spyOn(logger, 'warnLocalFile');
+  onTestFinished(() => warnings.mockRestore());
+  if (scenario !== 'available') executionBoundary.launchRefusal = launchRefusal;
+  onTestFinished(() => { executionBoundary.launchRefusal = undefined; });
+  const recovery = recoverPrivateWorkspaceSyncExecutions({ happyHomeDir, relationshipId,
     localProfileId: installed.serverId, serverId: installed.homeServerIdentityId,
     installedAccount: null,
     serverHttpBaseUrl: installed.serverHttpBaseUrl,
     boundary: { machineId: installed.machineId, daemonToken: installed.bootstrap.credentials.token,
       isHomeCurrent: installed.isHomeCurrent, readInstallation: () => installed.installation },
     adapter: fixture.parent.handoffAdapter, readProjectRows: readProjectAccountRows,
-    privateCheckout: { prepareNativeOperation: input => installed.machine.prepareNativeOperation(input) },
-  })).toBe(true);
+    privateCheckout: { async prepareNativeOperation(input) {
+      const prepared = await installed.machine.prepareNativeOperation(input);
+      if (scenario === 'available') return prepared;
+      return { ...prepared, async dispose() { await prepared.dispose(); await cleanup(); } };
+    } },
+  });
+  if (scenario !== 'available') {
+    await expect(recovery).rejects.toMatchObject({ code: 'plugin_exec_spawn_failed' });
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(warnings.mock.calls.filter(([message]) => message === '[Project Open] Cleanup failed')).toEqual([
+      ['[Project Open] Cleanup failed', expect.objectContaining({
+        code: 'workspace_private_checkout_cleanup_failed',
+        phase: 'native_execution_cleanup',
+      })],
+    ]);
+    expect(fixture.parent.handoffAdapter.resolvePrivateExecution?.({ relationshipId })).toBeFalsy();
+    return;
+  }
+  await expect(recovery).resolves.toBe(true);
   const recovered = fixture.parent.handoffAdapter.resolvePrivateExecution?.({ relationshipId });
   expect(recovered?.execution.nativeSync).toBeDefined();
   expect(recovered?.input).toMatchObject({ sourceMachineId: installed.machineId,

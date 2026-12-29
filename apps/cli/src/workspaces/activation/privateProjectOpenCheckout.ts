@@ -47,6 +47,15 @@ export type PrivateProjectCheckoutOpenRuntime = Readonly<{
   }>>;
 }>;
 
+async function reportPrivateCheckoutCleanupFailure(cleanup: () => Promise<void>) {
+  try { await cleanup(); }
+  catch {
+    logger.warnLocalFile('[Project Open] Cleanup failed', {
+      code: 'workspace_private_checkout_cleanup_failed', phase: 'native_execution_cleanup',
+    });
+  }
+}
+
 /** Open's existing native invocation lifetime owns all captures here. The
  * accepted WorkspaceRef remains data, never native directory authority. */
 export async function preparePrivateProjectOpenCheckout(input: Readonly<{
@@ -89,7 +98,7 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
     ingress: input.ingress ? { ...input.ingress, signal } : undefined,
     readMaterial: () => live && !signal.aborted ? material : undefined, signal }).catch(async error => {
       input.signal.removeEventListener('abort', cancelOpen);
-      await releaseAccount?.();
+      await reportPrivateCheckoutCleanupFailure(async () => { await releaseAccount?.(); });
       throw error;
     });
   let retainedRegistry: Awaited<ReturnType<typeof acquireAuthoritativePluginRuntimeRegistryLease>> | undefined;
@@ -218,16 +227,10 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
     live = false;
     input.signal.removeEventListener('abort', cancelOpen);
     lifetime.abort();
-    try {
+    await reportPrivateCheckoutCleanupFailure(async () => {
       try { await retainedRegistry?.release(); }
       finally { try { await native.dispose(); } finally { await releaseAccount?.(); } }
-    } catch {
-      // Failed preparation must preserve its primary typed refusal. No cleanup
-      // diagnostic includes native paths, requester attribution or credentials.
-      logger.warnLocalFile('[Project Open] Cleanup failed', {
-        code: 'workspace_private_checkout_cleanup_failed', phase: 'native_execution_cleanup',
-      });
-    }
+    });
     throw error;
   }
 }
@@ -267,7 +270,10 @@ export async function recoverPrivateProjectSyncCheckout(input: Readonly<{
   try {
     const native = await prepared.startSync(input.configuration, input.network);
     return { native, release: prepared.release };
-  } catch (error) { await prepared.release(); throw error; }
+  } catch (error) {
+    await reportPrivateCheckoutCleanupFailure(prepared.release);
+    throw error;
+  }
 }
 
 type PrivateProjectOpenCheckout = Awaited<ReturnType<typeof preparePrivateProjectOpenCheckout>>;
