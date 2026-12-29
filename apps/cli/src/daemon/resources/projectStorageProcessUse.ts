@@ -53,7 +53,8 @@ export function projectStorageProcessUse(owners: ProcessOwnershipRead): StorageP
         const row = byPid.get(owner.pid);
         if (row?.cwd && !isStartFolder(row.cwd)) cwdPaths.push(row.cwd);
         const heldPaths = [row?.executablePath,
-            ...(row?.argv ?? []).filter(arg => isAbsolute(arg) && !isStartFolder(arg))].filter((path): path is string => !!path);
+            // argv[0] may be a display title. The census supplies the executable path separately.
+            ...(row?.argv ?? []).filter((arg, index) => index > 0 && isAbsolute(arg) && !isStartFolder(arg))].filter((path): path is string => !!path);
         if (owner.level === 'not_happier') {
             // A project folder named by an editor doesn't hold its unused child worktrees.
             cwdPaths.push(...heldPaths);

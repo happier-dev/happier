@@ -12,7 +12,7 @@ import { createMachineResourceSummary } from '@/daemon/resources/machineResource
 import { createMachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsSampler';
 import { createMinuteHistoryStore } from '@/daemon/vitals/history/minuteHistoryStore';
 import { createStorageService } from '@/storage/storageService';
-import { classifyPhysicalPath } from '@/storage/protection/protectedPaths';
+import { classifyPaths, classifyPhysicalPath } from '@/storage/protection/protectedPaths';
 import { projectStorageProcessUse } from './projectStorageProcessUse';
 import { createStoragePolicyFixture } from '@/storage/storagePolicy.testkit';
 import { createHappierLinuxScopeName, formatProcessOwnerTag, resolveProcessOwnerScopeKey } from '@/processes/ownerTag';
@@ -319,6 +319,23 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
 
 // Constructed census observations exercise the real ownership resolver; no internal owner is mocked.
 describe('Storage process census scope', () => {
+    it.skipIf(process.platform !== 'linux')('sizes unrelated folders even when an ambient process has a long absolute title', async () => {
+        const home = homedir();
+        const executable = join(home, 'storage-census-fixture', 'bin', 'editor');
+        const operand = join(home, 'storage-census-fixture', 'work', 'input');
+        const unrelated = join(home, 'storage-census-fixture', 'unrelated');
+        const ownership = createProcessOwnershipRuntime({ daemonScopeKey: 'fixture-scope', platform: 'linux', listRoots: () => [] });
+        const self = { pid: process.pid, ppid: null, start: { startTimeMs: 1 },
+            principal: { kind: 'uid' as const, value: '1000' }, name: 'daemon', memory: null, cpuTimeUs: null };
+        const use = projectStorageProcessUse(await ownership.resolveSnapshot({ status: 'ok', capturedAtMs: 1,
+            rows: [self, { ...self, pid: process.pid + 1, name: 'editor', cgroup: '/ambient', executablePath: executable,
+                argv: [join(home, `editor ${'x'.repeat(512)}`), operand] }], partial: [] }));
+
+        await expect(classifyPaths([unrelated, executable, operand].map(path => ({ path })),
+            { homeDir: home, inUsePaths: use.paths, inUseCwds: use.cwdPaths })).resolves.toMatchObject([
+                { tier: null }, { tier: 'keep', inUse: true }, { tier: 'keep', inUse: true },
+            ]);
+    });
     it('does not hold the whole computer or home folder for a program that was only started there', async () => {
         const home = homedir();
         const project = join(home, 'project');

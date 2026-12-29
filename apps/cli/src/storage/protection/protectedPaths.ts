@@ -370,11 +370,11 @@ async function compileStoragePathClassifier(facts: StorageProtectionFacts, rules
         target = leaf;
       }
     } catch (error) {
-      if (rule.code !== 'in_use' || rule.cwd || !isOpaqueDependencyPathError(error)) throw error;
-      // Protect the physical branch of an unresolved process dependency while
-      // serving unrelated rows. Candidate and explicit policy paths stay strict.
+      if (rule.code !== 'in_use' || !isOpaqueDependencyPathError(error)) throw error;
+      // Protect the physical branch of an unresolved process hold while
+      // serving unrelated rows. An unresolved hold cannot grant a cwd exemption.
       const boundary = await resolveOpaqueDependencyBoundary(path, error);
-      return [{ ...rule, path: boundary, tier: 'forbidden' }];
+      return [{ ...rule, path: boundary, tier: 'forbidden', cwd: false }];
     }
     const except = rule.except ? await realpathWithAbsentSuffix(expand(rule.except)) : undefined;
     return [...new Set([leaf, target])].map(path => ({ ...rule, path, except }));
