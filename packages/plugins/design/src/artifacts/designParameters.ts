@@ -430,9 +430,10 @@ export function designParameterIsShown(parameter: DesignParameterV1,
         || (Object.hasOwn(values, controller.key) ? values[controller.key] : controller.defaultValue) === true;
 }
 
-function applicableTemplateParameters(parameters: readonly DesignParameterV1[], framePlans: Iterable<TemplateFramePlan>) {
+function applicableTemplateParameters(parameters: readonly DesignParameterV1[], framePlans: ReadonlyMap<string, TemplateFramePlan>,
+    frames: Readonly<DesignWorkV1['frames']>) {
     const targets = new Map<string, { frame: TemplateFramePlan; nodeId: string }[]>();
-    for (const frame of framePlans) {
+    for (const frame of framePlans.values()) {
         for (const nodeId of frame.activeNodeIds) {
             const node = frame.source.layerTree.nodes[nodeId] as DesignElement;
             const key = designBlockParameterKey(node);
@@ -442,12 +443,20 @@ function applicableTemplateParameters(parameters: readonly DesignParameterV1[], 
             else targets.set(key, [{ frame, nodeId }]);
         }
     }
+    const otherBindings = new Set<string>();
+    for (const [frameId, frame] of Object.entries(frames)) {
+        if (framePlans.has(frameId)) continue;
+        for (const layer of Object.values(frame.layerTree.nodes)) {
+            const key = designBlockParameterKey(layer);
+            if (key !== undefined) otherBindings.add(key);
+        }
+    }
     return parameters.filter(parameter => {
         if (parameter.kind === 'mode' || ('token' in parameter && parameter.token && parameter.token !== `--param-${parameter.key}`)) {
             return true;
         }
         const bound = targets.get(parameter.key);
-        if (!bound) return true;
+        if (!bound) return !otherBindings.has(parameter.key);
         return bound.some(({ frame, nodeId }) => !isDesignLayerEditLocked(
             frame.locks.get(nodeId), parameter.kind === 'text' || parameter.kind === 'image',
         ));
@@ -456,7 +465,8 @@ function applicableTemplateParameters(parameters: readonly DesignParameterV1[], 
 
 /** Fill and template/apply share the selected formats' lock and binding decision. */
 export function designFillParameters(work: DesignWorkV1): readonly DesignParameterV1[] {
-    return applicableTemplateParameters(work.parameters ?? [], Object.values(work.frames).map(planTemplateFrame));
+    const plans = new Map(Object.entries(work.frames).map(([id, frame]) => [id, planTemplateFrame(frame)]));
+    return applicableTemplateParameters(work.parameters ?? [], plans, work.frames);
 }
 
 /** Copy the selected frames' declarations, including bindings that can be unlocked after insertion. */
@@ -609,7 +619,7 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
     const modes = new Set(work.themeModes.map(mode => mode.id));
     const workAssets = new Set(work.assets);
     const framePlans = new Map(selected.map(id => [id, planTemplateFrame(work.frames[id]!)] as const));
-    const applicable = applicableTemplateParameters(work.parameters ?? [], framePlans.values());
+    const applicable = applicableTemplateParameters(work.parameters ?? [], framePlans, work.frames);
     const perRow = output === 'per-row';
     const group = !perRow && rows.length > 1;
     const outputWorks: DesignParameterWork[] = [];

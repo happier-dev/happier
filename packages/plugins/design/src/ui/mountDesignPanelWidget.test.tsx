@@ -1957,6 +1957,29 @@ describe('Design Panel journeys from the mounted card', () => {
     /** The person goes to the other pane. */
     const comeBack = () => act(async () => { window.dispatchEvent(new Event('focus')); });
 
+    it('opens the first variant card in the same frame, dark mode and 390px viewport as Details', async () => {
+        const { native, hostApi, openSurface } = await mixedDesigns();
+        const saved = native.rows.get('destination')!;
+        saved.viewports = [{ id: 'phone', name: 'Phone', width: 390, height: 844 }];
+        saved.frames[frameId]!.viewportId = 'phone';
+        saved.frames[frameId]!.modeId = 'dark';
+        saved.themeModes = [
+            { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-preview': '#fff' } },
+            { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-preview': '#123' } },
+        ];
+        const card = await mountJourney(runId, hostApi);
+        const stage = card.element.querySelector<HTMLElement>('.dpc-live .dpc-stage');
+        const preview = stage?.querySelector('.dpc-host')?.shadowRoot?.querySelector<HTMLElement>('[data-sc-frame]');
+        await card.click('Open in Details');
+        const details = await mountJourney(runId, hostApi, openSurface.mock.lastCall?.[1]);
+        const opened = details.element.querySelector(`[data-dce-placement^="${frameId}:"]`)
+            ?.shadowRoot?.querySelector<HTMLElement>('[data-sc-frame]');
+        expect(opened?.style.getPropertyValue('--sc-preview')).toBe('#123');
+        expect(stage?.style.width).toBe('390px');
+        expect(preview?.textContent).toBe(opened?.textContent);
+        expect(preview?.style.getPropertyValue('--sc-preview')).toBe('#123');
+    });
+
     it('draws the Mix at the viewer width in the saved mode without saving that width', async () => {
         const { native, hostApi } = await mixedDesigns();
         const original = native.rows.get('destination')!;

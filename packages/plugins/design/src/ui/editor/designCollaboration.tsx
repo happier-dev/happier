@@ -482,6 +482,7 @@ function DesignCommentReactions({ reactions, viewerAccountId, people, expression
     const pills = summarizeMessageReactions(reactions, viewerAccountId, null);
     const roster = pills.map(pill => ({ ...pill, people: designReactors(pill.actorIds, viewerAccountId, people) }));
     const [pending, setPending] = useState(false);
+    const reactionsList = useRef<HTMLDivElement>(null);
     const run = async (operation: () => Promise<void>) => {
         setPending(true);
         try { await operation(); }
@@ -506,7 +507,7 @@ function DesignCommentReactions({ reactions, viewerAccountId, people, expression
         </ul>
     </li>)}</ul> : null;
     return (
-        <div className="reactions" role="list" aria-label={say('plugins.design.ui.reactions', 'Reactions')}>
+        <div ref={reactionsList} tabIndex={changeReaction ? -1 : undefined} className="reactions" role="list" aria-label={say('plugins.design.ui.reactions', 'Reactions')}>
             {roster.map(({ key, reaction, count, mine, people: { label: who } }) => {
                 const label = reaction.kind === 'unicode' ? reaction.emoji : formatExpressionFallbackV1(reaction);
                 const summary = `${label}, ${sayCount(count, ['plugins.design.ui.1Reaction', '1 reaction'], ['plugins.design.ui.reactions2', '{count} reactions'])}${mine ? say('plugins.design.ui.includingYours', ', including yours') : ''}`;
@@ -515,7 +516,11 @@ function DesignCommentReactions({ reactions, viewerAccountId, people, expression
                 if (changeReaction) {
                     return <div key={key} role="listitem" aria-label={summary}><button type="button" className={mine ? 'mine' : undefined}
                         aria-pressed={mine} aria-label={mine ? say('plugins.design.ui.removeReaction', 'Remove reaction {reaction}, {count}', { reaction: label, count }) : say('plugins.design.ui.addReaction', 'Add reaction {reaction}, {count}', { reaction: label, count })} title={who}
-                        disabled={pending} onClick={() => void run(() => toggle(reaction))}>{expression}{count > 1 ? ` ${count}` : ''}</button></div>;
+                        aria-description={who} aria-disabled={pending} onClick={event => {
+                            if (pending) return;
+                            if (mine && count === 1 && event.currentTarget.matches(':focus')) reactionsList.current?.focus();
+                            void run(() => toggle(reaction));
+                        }}>{expression}{count > 1 ? ` ${count}` : ''}</button></div>;
                 }
                 return (
                     <span key={key} role="listitem" className={mine ? 'mine' : undefined} aria-label={summary} title={who}>

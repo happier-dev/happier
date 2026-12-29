@@ -651,7 +651,6 @@ export function DesignPanelCardStatus(props: Readonly<{
 }
 
 export function DesignPanelCard(props: DesignPanelCardProps) {
-  // Previews open in the work's mode matching the app's appearance (its first mode when it has no such mode).
   const [modeKind, setModeKind] = useState<'light' | 'dark' | null>(null);
   const focus =
     props.variants.find((variant) => variant.id === props.focusVariantId) ??
@@ -665,9 +664,12 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
   const focusWork = focus?.work ?? props.work;
   const light = focusWork?.themeModes.find((mode) => mode.kind === 'light');
   const dark = focusWork?.themeModes.find((mode) => mode.kind === 'dark');
-  const modeId = (work: DesignWorkV1): string | null =>
-    work.themeModes.find((mode) => mode.kind === (modeKind ?? props.appearance))?.id ?? work.themeModes[0]?.id ?? null;
-  const selectedMode = focusWork ? modeId(focusWork) : null;
+  const modeId = (work: DesignWorkV1, frameId: string | undefined) => resolveDesignFrameModeId(
+    frameId ? work.frames[frameId]?.modeId : undefined,
+    work.themeModes.find(mode => mode.kind === modeKind)?.id,
+    work.themeModes.find(mode => mode.kind === props.appearance)?.id ?? work.themeModes[0]?.id,
+  ) ?? null;
+  const selectedMode = focusWork ? modeId(focusWork, focus?.frameId) : null;
   const { pickedHere, previousPicks } = useMemo(() => {
     const pickedHere: { layerId: string; label: string }[] = [];
     const previousPicks: DesignMixPart[] = [];
@@ -1162,9 +1164,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
           >
             {mix ? (
               <>
-                <DesignFramePreview work={mix.work} frameId={mix.frameId} modeId={resolveDesignFrameModeId(
-                  mix.work.frames[mix.frameId]?.modeId, mix.work.themeModes.find(mode => mode.kind === modeKind)?.id, modeId(mix.work),
-                ) ?? null} height={previewHeight} reflow
+                <DesignFramePreview work={mix.work} frameId={mix.frameId} modeId={modeId(mix.work, mix.frameId)} height={previewHeight} reflow
                   fit={props.inDetails ? 'width' : 'contain'} resolveAsset={mix.resolveAsset ?? props.resolveAsset} fonts={mix.fonts} />
                 {mix.outcome ? (
                   <span className="dpc-ribbon" role="status">
@@ -1267,7 +1267,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
                   <DesignFramePreview
                     work={work}
                     frameId={variant.frameId}
-                    modeId={modeId(work)}
+                    modeId={modeId(work, variant.frameId)}
                     height={64}
                     resolveAsset={variant.resolveAsset ?? props.resolveAsset}
                     fonts={variant.fonts}

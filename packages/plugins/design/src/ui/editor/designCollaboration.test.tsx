@@ -153,6 +153,33 @@ describe('Design collaboration', () => {
         expect(changeReaction).toHaveBeenCalledExactlyOnceWith('t1', 'm1', { operation: 'add', reaction });
     });
 
+    it('announces my pressed reaction and keeps focus in the thread after its pill is removed', async () => {
+        const work = createPricingWork();
+        const thread: DesignCommentThread = {
+            id: 't1', frameId: 'pricing-page', nodeId: layerIdByName(work, 'pricing-page', 'Start a Team'),
+            where: 'Pricing', resolved: false, parent: { messageId: 'm1' },
+            messages: [{ id: 'm1', author: { name: 'Jules', initials: 'J', color: '#888', agent: false }, text: 'Ready?', at: '10:14',
+                reactions: [{ actorId: 'me', equalityToken: 'my-token', reaction: { kind: 'unicode', emoji: '👍' } }] }],
+        };
+        const changeReaction = vi.fn(async () => {});
+        const editor = await mount({ work, comments: [thread], initialSelection: null },
+            { viewerAccountId: 'me', changeReaction, openThread: () => undefined });
+        onTestFinished(editor.unmount);
+        await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+        const pill = editor.button('Remove reaction 👍')!;
+        expect(pill.tabIndex).toBe(0);
+        expect(pill.getAttribute('aria-pressed')).toBe('true');
+        expect.soft(pill.getAttribute('aria-description')).toBe('You');
+        pill.focus();
+        expect(document.activeElement).toBe(pill);
+        // jsdom omits the native Enter/Space default action on buttons.
+        await act(async () => pill.click());
+        expect(changeReaction).toHaveBeenCalledExactlyOnceWith('t1', 'm1', { operation: 'remove', equalityToken: 'my-token' });
+        await editor.update({ comments: [{ ...thread, messages: [{ ...thread.messages[0]!, reactions: [] }] }] });
+        expect(editor.button('Remove reaction 👍')).toBeUndefined();
+        expect(editor.container.querySelector('.dce-thread')?.contains(document.activeElement)).toBe(true);
+    });
+
     it('removes my custom reaction when I reopen More and choose it again', async () => {
         const work = createPricingWork();
         const reaction = { kind: 'pack_asset', packId: 'team', assetId: 'ship', version: 'v1', label: 'Ship' } as const;

@@ -258,6 +258,40 @@ describe('Design Fill', () => {
     expect(kit.onCreatedWork).toHaveBeenCalledExactlyOnceWith('created');
   });
 
+  it('Bulk: required fields follow the selected format while unbound required fields apply everywhere', async () => {
+    const kit = await mountKit('studio', work => {
+      work.parameters!.push(
+        { key: 'storyCaption', kind: 'text', label: 'Story caption', required: true },
+        { key: 'campaign', kind: 'text', label: 'Campaign', required: true },
+      );
+      const caption = Object.values(work.frames.story!.layerTree.nodes).find(
+        node => node.kind === 'element' && node.attributes['data-design-param'] === 'subhead',
+      );
+      if (caption?.kind !== 'element') throw new Error('Expected the Story subhead');
+      caption.attributes['data-design-param'] = 'storyCaption';
+    });
+    const switchFormat = async (from: string, to: string) => {
+      await kit.press(`Format: ${from}`);
+      await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+        .find(button => button.textContent?.includes(to))!.click());
+    };
+    const rowProblem = () => kit.host.querySelector('[role=alert]')?.textContent;
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    await kit.press('Paste rows');
+    await kit.type(kit.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Rows to paste"]')!,
+      'headline,storyCaption,campaign\nLaunch,,Spring\nFollow-up,Read more,');
+    await kit.press('Use rows');
+    await switchFormat('Open Graph', 'Story / Reel');
+    expect(rowProblem()).toContain('Row 1 · Story caption');
+    await switchFormat('Story / Reel', 'Open Graph');
+    expect(rowProblem()).toContain('Row 2 · Campaign');
+    const create = [...kit.host.querySelectorAll('button')].find(button => button.textContent === 'Create 1 slide');
+    expect(create?.disabled).toBe(false);
+    await switchFormat('Open Graph', 'Story / Reel');
+    expect(rowProblem()).toContain('Row 1 · Story caption');
+  });
+
   it('Bulk: 500 rows mount a bounded window, a missing value names its row, an edit reapplies one row, and Create sends every row', async () => {
     const kit = await mountKit();
     await kit.press('Fill');
