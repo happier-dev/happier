@@ -1,7 +1,8 @@
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import Fastify from 'fastify';
@@ -16,7 +17,7 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { logger } from '@/ui/logger';
 import { BufferedFileAppender } from '@/ui/logFileAppender';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import type { BackgroundServiceSetupGuidance } from '@happier-dev/cli-common/systemTasks';
 import { resolveInstalledFirstPartyComponentPaths, type SyncInstalledFirstPartyShimsResult } from '@happier-dev/cli-common/firstPartyRuntime';
@@ -2404,10 +2405,14 @@ function withoutAgentCliPathOverrides(): () => void {
     });
   });
 
-  it('warns that no coding agent is installed when setup finishes and none resolve', async () => {
+  it.each([false, true])('prints a runnable command when no coding agent resolves (off PATH: %s)', async (offPath) => {
+    const windows = process.platform === 'win32';
+    const systemRoot = process.env.SystemRoot ?? 'C:\\Windows';
+    const cmdPath = process.env.ComSpec ?? join(systemRoot, 'System32', 'cmd.exe');
     await withTempDir('happier-setup-no-agent-', async (homeDir) => {
+      const installHome = offPath ? join(homeDir, 'Happier files') : homeDir;
       envScope.patch({
-        HAPPIER_HOME_DIR: homeDir,
+        HAPPIER_HOME_DIR: installHome,
         HAPPIER_SERVER_URL: 'https://relay.example.test',
         HAPPIER_ACTIVE_SERVER_ID: undefined,
         // Agent CLI resolution reads PATH, HOME and HAPPIER_HOME_DIR; pointing all
@@ -2416,6 +2421,21 @@ function withoutAgentCliPathOverrides(): () => void {
         PATH: '',
         HOME: homeDir,
       });
+      if (offPath) {
+        const { shimPaths } = resolveInstalledFirstPartyComponentPaths({
+          componentId: 'happier-cli', channel: 'stable', processEnv: process.env,
+        });
+        const shim = shimPaths.find(path => basename(path) === (windows ? 'happier.exe' : 'happier'));
+        if (!shim) throw new Error('Expected the stable Happier shim');
+        await mkdir(dirname(shim), { recursive: true });
+        if (windows) {
+          await copyFile(process.execPath, shim);
+          // The printed setup command starts the stand-in with a script named "agents".
+          await writeFile(join(homeDir, 'agents'), 'process.stdout.write(JSON.stringify(process.argv.slice(2)))');
+        } else {
+          await writeFile(shim, '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o700 });
+        }
+      }
       const restoreOverrides = withoutAgentCliPathOverrides();
       const { handleSetupCommand } = await importHandleSetupCommand();
 
@@ -2438,7 +2458,28 @@ function withoutAgentCliPathOverrides(): () => void {
       const text = stripAnsi(output.logs.join('\n'));
       expect(text).toContain('No coding agent found on this computer.');
       for (const agentId of getAgentCliSetupRecommendedIds()) {
-        expect(text).toContain(`happier agents install ${agentId}`);
+        if (offPath && windows) {
+          const install = text.split('\n').map(line => line.trim())
+            .find(line => line.startsWith('PowerShell: ') && line.includes(` 'install' '${agentId}'`));
+          const match = install?.match(/^PowerShell: (.*) or cmd\.exe: (.*)$/u);
+          if (!match) throw new Error('Expected both Windows shell commands');
+          const powerShell = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+          const fromPowerShell = execFileSync(powerShell, ['-NoProfile', '-NonInteractive', '-Command', match[1]!], {
+            cwd: homeDir, encoding: 'utf8',
+          });
+          const fromCmd = execFileSync(cmdPath, ['/D', '/S', '/C', `"${match[2]}"`], {
+            cwd: homeDir, encoding: 'utf8', windowsVerbatimArguments: true,
+          });
+          expect(JSON.parse(fromPowerShell)).toEqual(['install', agentId]);
+          expect(JSON.parse(fromCmd)).toEqual(['install', agentId]);
+        } else if (offPath) {
+          const install = text.split('\n').map(line => line.trim()).find(line => line.endsWith(` 'install' '${agentId}'`) || line.endsWith(` install ${agentId}`));
+          expect(install).toBeDefined();
+          expect(execFileSync('/bin/sh', ['-c', install!], { encoding: 'utf8' }).trim().split('\n'))
+            .toEqual(['agents', 'install', agentId]);
+        } else {
+          expect(text).toContain(`happier agents install ${agentId}`);
+        }
       }
       expect(text).toContain('Setup complete.');
     });

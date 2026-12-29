@@ -48,6 +48,7 @@ import {
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import { AGENTS_CORE } from '@happier-dev/agents/manifest';
 import { getAgentCliSetupRecommendedIds } from '@happier-dev/agents/cli/runtime';
+import { buildPosixShellCommand, buildPowerShellCommand, buildWindowsCmdCommand } from '@happier-dev/agents/process/shellCommand';
 import { resolvePublicReleaseRingIdForLabel } from '@happier-dev/release-runtime/releaseRings';
 import {
     buildSetupPlan,
@@ -282,6 +283,13 @@ async function listInstalledAgentIds(): Promise<readonly string[]> {
     }).map((agent) => agent.id);
 }
 
+function renderSetupCommand(invoker: string, ...args: string[]): string {
+    const argv = [invoker, ...args];
+    if (argv.every(value => /^[a-zA-Z0-9._/-]+$/u.test(value))) return cmd(argv.join(' '));
+    if (process.platform !== 'win32') return cmd(buildPosixShellCommand(argv));
+    return `PowerShell: ${cmd(buildPowerShellCommand(argv))} or cmd.exe: ${cmd(buildWindowsCmdCommand(argv))}`;
+}
+
 /**
  * Happier runs a coding agent and ships none, so a machine that finishes setup
  * without one is paired but unusable — and today that only surfaces later, as a
@@ -298,11 +306,11 @@ function printNoCodingAgentWarning(): void {
     if (recommendedIds.length > 0) {
         out.blank();
         for (const agentId of recommendedIds) {
-            out.line(`  ${cmd(`${happier} agents install ${agentId}`)}`);
+            out.line(`  ${renderSetupCommand(happier, 'agents', 'install', agentId)}`);
         }
     }
     out.blank();
-    out.line(`  See them all with ${cmd(`${happier} agents list`)}, or choose interactively with ${cmd(`${happier} agents setup`)}.`);
+    out.line(`  See them all with ${renderSetupCommand(happier, 'agents', 'list')}, or choose interactively with ${renderSetupCommand(happier, 'agents', 'setup')}.`);
     out.blank();
     out.line('This computer is connected, but you still need a coding agent before starting a session.');
     out.line('  App: Settings → Agents → CLI & Authentication');
@@ -319,7 +327,7 @@ async function printSetupAgentReadiness(
         // Advisory, so a check that cannot run must not fail a setup that otherwise
         // succeeded — but it must not be silent either.
         const out = createOutputBuilder();
-        out.line(neutral(`Could not check which coding agents are installed. Run ${cmd(`${resolveRunnableInvoker()} agents list`)} to check.`));
+        out.line(neutral(`Could not check which coding agents are installed. Run ${renderSetupCommand(resolveRunnableInvoker(), 'agents', 'list')} to check.`));
         console.log(out.render());
         return;
     }
@@ -335,7 +343,7 @@ async function printSetupAgentReadiness(
     out.line(ok('Computer connected. Coding agent installed.'));
     out.line('Start your first session:');
     out.line(`  App: New session → this computer → choose a project`);
-    out.line(`  CLI: ${cmd(`${resolveRunnableInvoker()} ${cliSubcommand}`)}`);
+    out.line(`  CLI: ${renderSetupCommand(resolveRunnableInvoker(), cliSubcommand)}`);
     out.line('Agent installation and sign-in are separate. Manage both in the app:');
     out.line('  Settings → Agents → CLI & Authentication');
     console.log(out.render());
@@ -567,7 +575,7 @@ async function continueSetupForSelectedHome(input: Readonly<{
     const out = createOutputBuilder();
     out.line(ok('Setup complete.'));
     if (startsWithoutService) {
-        out.line(neutral(`This computer can't start Happier by itself after a restart. Run ${cmd(`${resolveRunnableInvoker()} daemon start`)} then.`));
+        out.line(neutral(`This computer can't start Happier by itself after a restart. Run ${renderSetupCommand(resolveRunnableInvoker(), 'daemon', 'start')} then.`));
     }
     if (!input.quiet) console.log(out.render());
     if (!input.quiet) {
