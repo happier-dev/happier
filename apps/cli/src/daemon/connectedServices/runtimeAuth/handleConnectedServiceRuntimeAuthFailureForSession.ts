@@ -37,7 +37,7 @@ import { assessPinnedTeamPoolExhaustion } from './assessPinnedTeamPoolExhaustion
 import { buildConnectedServiceUxDiagnostic } from '../diagnostics/connectedServiceUxDiagnostics';
 import type { ConnectedServiceRuntimeAuthRecoveryTranscriptEventV1 } from './projection/connectedServiceRuntimeAuthRecoveryProjection';
 
-import type { ConnectedServiceProviderAdoptedGenerationTarget } from '../sessionAuthSwitch/connectedServiceAuthSwitchOutcome';
+import type { ConnectedServiceAuthGroupGenerationTarget } from '../sessionAuthSwitch/connectedServiceAuthSwitchOutcome';
 
 type SwitchCoordinatorLike = NonNullable<Parameters<typeof handleConnectedServiceRuntimeAuthFailure>[0]['switchCoordinator']>
   & Partial<Pick<ConnectedServiceAuthGroupSwitchCoordinator, 'observeCurrentGenerationForRecovery'>>;
@@ -61,7 +61,7 @@ type RuntimeAuthSupersedingGenerationSettlement = (input: Readonly<{
   groupId: string;
   fromProfileId: string | null;
   result: Extract<ConnectedServiceAuthGroupSwitchResult, Readonly<{ status: 'superseded_after_apply' | 'observed_generation' }>>;
-}>) => Promise<ConnectedServiceProviderAdoptedGenerationTarget>;
+}>) => Promise<ConnectedServiceAuthGroupGenerationTarget>;
 type RuntimeAuthCredentialRefresh = (input: Readonly<{
   serviceId: ConnectedAccountServiceKey;
   profileId: string;
@@ -936,12 +936,12 @@ function reconnectProfileAction(input: Readonly<{
 
 function settledRuntimeGroupRecoveryResult(
   result: Parameters<RuntimeAuthSupersedingGenerationSettlement>[0]['result'],
-  adopted: ConnectedServiceProviderAdoptedGenerationTarget,
+  settled: ConnectedServiceAuthGroupGenerationTarget,
 ): Extract<ConnectedServiceAuthGroupSwitchResult, { status: 'observed_generation' }> {
-  return { status: 'observed_generation', activeProfileId: adopted.profileId,
-    generation: adopted.generation, credentialRevision: adopted.credentialRevision,
-    ...(result.status === 'observed_generation' && result.activeProfileId === adopted.profileId
-      && result.generation === adopted.generation && (result.credentialRevision ?? null) === adopted.credentialRevision
+  return { status: 'observed_generation', activeProfileId: settled.profileId,
+    generation: settled.generation, credentialRevision: settled.credentialRevision,
+    ...(result.status === 'observed_generation' && result.activeProfileId === settled.profileId
+      && result.generation === settled.generation && (result.credentialRevision ?? null) === settled.credentialRevision
       && result.quotaRecovery ? { quotaRecovery: result.quotaRecovery } : {}) };
 }
 
@@ -1408,14 +1408,14 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
       result.result.status === 'superseded_after_apply'
       && input.settleSupersedingRuntimeGroupGeneration
     ) {
-      const adopted = await input.settleSupersedingRuntimeGroupGeneration({
+      const settled = await input.settleSupersedingRuntimeGroupGeneration({
         sessionId: input.sessionId,
         serviceId: selection.serviceId,
         groupId: activeGroupId,
         fromProfileId: normalizeNullableProfileId(observedProfileId),
         result: result.result,
       });
-      result = { ...result, result: settledRuntimeGroupRecoveryResult(result.result, adopted) };
+      result = { ...result, result: settledRuntimeGroupRecoveryResult(result.result, settled) };
     }
     const unqualifiedInactiveFailure = !input.requestedSwitch && !sourceAuthorization.sourceBinding
       && isRuntimeFailureForInactiveProfile({ selection: groupSelection, classification });

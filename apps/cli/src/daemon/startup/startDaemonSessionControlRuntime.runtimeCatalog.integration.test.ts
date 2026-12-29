@@ -8585,6 +8585,8 @@ describe('startDaemonSessionControlRuntime', () => {
         /** The usage-limit wait the Home shows for the Session. */
         readWait: () => string | undefined;
         retryAfterDaemonRestart: () => Promise<unknown>;
+        switchPiAccountAfterRestart: () => Promise<unknown>;
+        deliverPiContinuation: () => Promise<void>;
         parkOnUsedUpPool: (resetsAtMs: number) => Promise<string>; switchByHand: (accountId: string) => Promise<unknown>;
         /** The owner asks for another account by the App, the CLI or an Action. */
         switchAccountNow: (request?: Readonly<{ accountId?: string | null; resumePromptMode?: 'standard' | 'off' }>) => Promise<unknown>;
@@ -8616,7 +8618,7 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     };
     /** The real daemon around two Sessions on one pool of two keys; only the Home's saved pool and the vendor are substituted. */
-    const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal' | 'cloud' | 'fixed-cloud', ownSignIn: boolean, run: RunOnPool, autoSwitch = true, gatewayAgent?: 'claude' | 'pi', claudeIdentity?: ClaudePoolIdentity, piSignIn: boolean | 'switch_during_open' = false) => {
+    const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal' | 'cloud' | 'fixed-cloud', ownSignIn: boolean, run: RunOnPool, autoSwitch = true, gatewayAgent?: 'claude' | 'pi', claudeIdentity?: ClaudePoolIdentity, piSignIn: boolean | 'switch_during_open' | 'restart_before_manual_switch' = false) => {
         const readWallClock = Date.now.bind(Date);
         let offsetMs = 0;
         const clock = gatewayAgent || piSignIn ? vi.spyOn(Date, 'now').mockImplementation(() => readWallClock() + offsetMs) : undefined;
@@ -8718,9 +8720,13 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         answerPlainAccountCurrentness();
         const registry = new ConnectedServiceRuntimeRegistry();
+        const guest = { accountId: 'guest', serverId: 'server', machineId: 'machine-1', installationId: 'installation' };
+        const restartBeforeManualSwitch = piSignIn === 'restart_before_manual_switch';
         const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(7791), happySessionId: 'pool-session', pid: 7791,
+            ...(restartBeforeManualSwitch ? { requesterWorkAttributionV1: guest } : {}),
             startedBy: road === 'terminal' ? 'happy directly - likely by user from terminal' : 'daemon',
-            ...(piSignIn ? { spawnOptions: { directory: '/repo', backendTarget: { kind: 'backend', backendId: 'pi', sourceKind: 'built_in' } } } : {}),
+            ...(piSignIn ? { spawnOptions: { directory: '/repo', backendTarget: { kind: 'backend', backendId: 'pi', sourceKind: 'built_in' },
+                ...(restartBeforeManualSwitch ? { requesterWorkAttributionV1: guest } : {}) } } : {}),
             ...(road === 'cloud' || road === 'fixed-cloud' ? { spawnOptions: { directory: '/repo', backendTarget: { kind: 'backend', backendId: 'opencode', sourceKind: 'built_in' }, runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: { source: 'cloud' } } } } : {}) };
         const other: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(7792), startedBy: 'daemon', happySessionId: 'other-session', pid: 7792 };
         const trackedSessionsByKey = new Map([tracked, other].map(session => [session.trackingKey, session]));
@@ -8795,7 +8801,8 @@ describe('startDaemonSessionControlRuntime', () => {
             accounts: ['first', 'second'].map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'token',
                 revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null, scopes: [] })),
         }).accounts;
-        const runtime = await startDaemonSessionControlRuntime({
+        const runtimeInput = (registry: ConnectedServiceRuntimeRegistry, trackedSessionsByKey: Map<SessionTrackingKey, TrackedSession>):
+            Parameters<typeof startDaemonSessionControlRuntime>[0] => ({
             machineId: 'machine-1', credentials: { token: 'token-daemon', encryption: null },
             api: claudeIdentity || piSignIn ? accountApi : { push: () => ({}), getAccountEncryptionMode: async () => ({ mode: 'plain', updatedAt: 1 }) } as never,
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
@@ -8816,13 +8823,41 @@ describe('startDaemonSessionControlRuntime', () => {
             sessionAttachCleanupByKey: new Map(), connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
         });
+        const startPoolRuntime = async (registry: ConnectedServiceRuntimeRegistry, sessions: Map<SessionTrackingKey, TrackedSession>) => {
+            const input = runtimeInput(registry, sessions);
+            if (!restartBeforeManualSwitch) return await startDaemonSessionControlRuntime(input);
+            const scope = (accountId: string) => registry.scopeToRequester(target => {
+                const session = [...sessions.values()].find(session => session.happySessionId === target.sessionId);
+                const attribution = target.requesterWorkAttributionV1 ?? session?.requesterWorkAttributionV1;
+                return (attribution?.accountId ?? 'owner') === accountId;
+            }, { serverId: guest.serverId, accountId });
+            let guestRuntime: RequesterSessionRuntimeContext;
+            const runtime = await startDaemonSessionControlRuntime({
+                ...input, serverId: guest.serverId, externalActionAccountId: 'owner', ownedConnectedServiceRuntimeRegistry: scope('owner'),
+                resolveRequesterSessionRuntimeContext: async (sessionId, attribution) =>
+                    sessionId === 'pool-session' && attribution?.accountId === guest.accountId ? guestRuntime : null,
+                releaseRequesterSessionRuntimeContext: async () => {},
+            });
+            guestRuntime = {
+                bootstrap: { attribution: guest, credentials: { token: 'guest-sign-in', encryption: null },
+                    serverHttpBaseUrl: 'https://home.example.test', getBoundSessionId: () => 'pool-session' },
+                api: accountApi, isCurrent: async () => true, dispose: async () => {},
+                activeServerDir: requestAuthDirectory, connectedServicesMaterializationBaseDir: requestAuthDirectory,
+                connectedServiceRuntimeRegistry: scope(guest.accountId), connectedServiceRefreshCoordinator: refreshCoordinator,
+                connectedServiceQuotasCoordinator: null, providerAccountUsageStore: runtime.providerAccountUsageStore,
+                qualifiedConnectedAccountApi: { readGroup }, daemonSessionMutationCustody: input.daemonSessionMutationCustody,
+                readAccountSettingsSnapshot: () => ({ settings: {} }),
+            } as unknown as RequesterSessionRuntimeContext;
+            return runtime;
+        };
+        let runtime = await startPoolRuntime(registry, trackedSessionsByKey);
         try {
             registry.registerTarget({ pid: 7791, sessionId: 'pool-session', agentId: piSignIn ? 'pi' : gatewayAgent ?? 'opencode',
                 connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
                     [serviceId]: { source: 'connected', selection: 'group', groupId: 'two-keys', profileId: 'first' } } },
                 ...(ownSignIn ? { connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{ kind: 'group',
                     serviceId, groupId: 'two-keys', activeProfileId: 'first', fallbackProfileId: 'first', generation: 1, credentialRevision }]) } } : {}) });
-            if ((road === 'fixed-cloud' || piSignIn === 'switch_during_open') && tracked.spawnOptions) {
+            if ((road === 'fixed-cloud' || piSignIn === 'switch_during_open' || restartBeforeManualSwitch) && tracked.spawnOptions) {
                 const sessionTarget = registry.getBySessionId('pool-session');
                 if (!sessionTarget) throw new Error('Expected the Session to have a pool binding');
                 tracked.spawnOptions = {
@@ -8913,10 +8948,11 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect([...quotaWrites.values()].map(({ source }) => source.ref.accountId).sort()).toEqual(['first', 'second']);
             }
             const dependencies = connectedAccountRequestAuthServiceDependenciesCapture.current;
-            const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
-            if (!dependencies || !controlServerInput) throw new Error('Expected the daemon request-auth and control owners');
+            const initialControlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
+            if (!dependencies || !initialControlServerInput) throw new Error('Expected the daemon request-auth and control owners');
             const { createDaemonControlApp } = await vi.importActual<typeof import('../controlServer')>('../controlServer');
-            const control = createDaemonControlApp({ ...controlServerInput, controlToken: 'control' });
+            let controlServerInput = initialControlServerInput;
+            let control = createDaemonControlApp({ ...controlServerInput, controlToken: 'control' });
             const failedReports: { request: unknown; response: { ok: boolean; result: unknown } }[] = [];
             if (gatewayAgent || piSignIn) control.addHook('onSend', async (request, _reply, payload) => {
                 if (request.url === '/connected-service-runtime-auth/failure' && typeof payload === 'string') {
@@ -9043,6 +9079,9 @@ describe('startDaemonSessionControlRuntime', () => {
                     { ...source, bindingKind: 'group_member', groupId: 'two-keys', groupGeneration: generation },
                 ] })).toMatchObject({ status: 'snapshot_advanced' });
             };
+            let deliverPiContinuation: () => Promise<void> = async () => { throw new Error('Expected the retained Pi runner'); };
+            let retainedPi: TrackedSession | undefined;
+            let switchPiAccountAfterRestart: () => Promise<unknown> = async () => { throw new Error('Expected the retained Pi runner'); };
             if (piSignIn) {
                 const state = vi.spyOn(daemonPersistence, 'readDaemonState');
                 onTestFinished(() => { state.mockRestore(); });
@@ -9053,6 +9092,16 @@ describe('startDaemonSessionControlRuntime', () => {
                 await expect(resolveConnectedServiceGenerationApplicationScope(serviceId, 'pi')).resolves.toMatchObject({
                     status: 'supported', scope: 'request_time_auth',
                 });
+                const piDispatchContext = {
+                    retainedAgent: createAgentSessionRunnerFactoryBinding({
+                        v: 1, pluginId: 'happier.agent.pi', pluginVersion: '1.0.0', agentId: 'pi', localAgentId: 'pi',
+                        sourceCustody: { kind: 'managed', immutableGenerationId: 'pool', installSource: 'localPath' },
+                        locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+                        normalizedModulePath: '/immutable/runtime.mjs', loadMode: 'immutable-js',
+                    }),
+                    invocationContext: { cwd: requestAuthDirectory, environment: {}, providerBindingActive: false },
+                    isCurrent: async () => true,
+                };
                 runner = await startModelSourcePoolAppSession({
                     agent: 'pi', sessionId: 'pool-session', catalogEntry: AGENTS.pi, cwd: requestAuthDirectory,
                     model: { source: 'native', agentTargetKey: 'pi', modelId: 'gpt-4.1-nano' },
@@ -9083,20 +9132,80 @@ describe('startDaemonSessionControlRuntime', () => {
                             }), {
                                 sessionId: 'pool-session', trackedSession: tracked,
                                 runner: { pid: tracked.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'snapshot:pool' },
-                                retainedAgent: createAgentSessionRunnerFactoryBinding({
-                                    v: 1, pluginId: 'happier.agent.pi', pluginVersion: '1.0.0', agentId: 'pi', localAgentId: 'pi',
-                                    sourceCustody: { kind: 'managed', immutableGenerationId: 'pool', installSource: 'localPath' },
-                                    locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
-                                    normalizedModulePath: '/immutable/runtime.mjs', loadMode: 'immutable-js',
-                                }),
-                                invocationContext: { cwd: requestAuthDirectory, environment: {}, providerBindingActive: false },
-                                isCurrent: async () => true,
+                                ...piDispatchContext,
                             });
                         if (!reply.ok || reply.result.kind !== 'provider_broker.refusal') throw new Error('Expected daemon refusal evidence');
                         return reply.result;
                     },
                 });
-                sendSessionMessageMock.mockImplementation(async ({ idOrPrefix, message, localId }) => {
+                switchPiAccountAfterRestart = async () => {
+                    const { persistAcceptedSpawnMarker } = await import('../spawn/persistAcceptedSpawnMarker');
+                    const { adoptSessionsFromMarkers } = await import('../reattach');
+                    const { readOrCreateDeviceLocalSecretStorage } = await import('../deviceLocalSecretStorage');
+                    const { readSessionMarker } = await vi.importActual<typeof import('../sessionRegistry')>('../sessionRegistry');
+                    const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(requestAuthDirectory, 'device-key.json') });
+                    const command = 'happier pi --started-by daemon';
+                    const observedIdentity = { pid: tracked.pid, processStartTimeMs: 200, command };
+                    await persistAcceptedSpawnMarker({
+                        trackedSession: tracked, deviceLocalSecretStorage: storage,
+                        readProcessIdentityByPidFn: async () => observedIdentity,
+                    });
+                    const marker = await readSessionMarker(tracked.trackingKey);
+                    if (!marker) throw new Error('Expected the accepted Pi runner marker');
+                    await installTrackedRunnerProcfsBoundary(tracked, () => true);
+                    await runtime.stopControlServer();
+                    await control.close();
+                    const adopted = new Map<SessionTrackingKey, TrackedSession>();
+                    await adoptSessionsFromMarkers({
+                        markers: [marker], trackedSessionsByKey: adopted, deviceLocalSecretStorage: storage,
+                        happyProcesses: [{ pid: tracked.pid, command, type: 'daemon-spawned-session' }],
+                        processIdentityByPid: new Map([[tracked.pid, observedIdentity]]),
+                    });
+                    retainedPi = adopted.get(tracked.trackingKey);
+                    expect(retainedPi?.reattachedFromDiskMarker).toBe(true);
+                    expect(retainedPi?.pid).toBe(tracked.pid);
+                    expect(retainedPi?.requesterWorkAttributionV1).toEqual(guest);
+                    runtime = await startPoolRuntime(new ConnectedServiceRuntimeRegistry(), adopted);
+                    const replacementControlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
+                    if (!replacementControlServerInput) throw new Error('Expected the replacement daemon control owner');
+                    controlServerInput = replacementControlServerInput;
+                    control = createDaemonControlApp({ ...controlServerInput, controlToken: 'control' });
+                    const address = new URL(await control.listen({ host: '127.0.0.1', port: 0 }));
+                    state.mockResolvedValue({ pid: process.pid, httpPort: Number(address.port), controlToken: 'control',
+                        startedAt: Date.now(), startedWithCliVersion: 'test' });
+                    await runtime.initializeReattachedSessions();
+                    await runtime.reconcileReattachedConnectedServiceCredentialProjection();
+                    if (!runtimeIssue) throw new Error('Expected the Home’s projected Pi usage limit');
+                    const { routeSessionUsageLimitRecoverySwitchAccountNow } = await import(
+                        '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoverySwitchAccountNow');
+                    return await routeSessionUsageLimitRecoverySwitchAccountNow({
+                        sessionId: 'pool-session',
+                        rawSession: { id: 'pool-session', active: true, lastRuntimeIssue: runtimeIssue,
+                            latestTurnStatus: 'failed' } as Parameters<typeof routeSessionUsageLimitRecoverySwitchAccountNow>[0]['rawSession'],
+                        request: { sessionId: 'pool-session', resumePromptMode: 'standard' },
+                    });
+                };
+                deliverPiContinuation = async () => {
+                    const { idOrPrefix, message, localId } = sendSessionMessageMock.mock.lastCall?.[0] ?? {};
+                    if (!idOrPrefix || !localId || !message || !runner) throw new Error('Expected the sent Pi continuation');
+                    if (!retainedPi || !controlServerInput?.agentRuntimeDaemonServices) throw new Error('Expected the reattached Pi runner');
+                    const reply = await controlServerInput.agentRuntimeDaemonServices.dispatch(
+                        AgentRuntimeDaemonServiceRequestV1Schema.parse({
+                            v: 1, context: { token: 'e'.repeat(43), sessionId: idOrPrefix },
+                            operation: { kind: 'turn.admission.authorize', requestId: localId, keepsGitName: true,
+                                witness: { turnId: 'continued-turn', inputId: localId, userMessageSeq: 2, userMessageSeqs: [2] } },
+                        }), {
+                            sessionId: idOrPrefix, trackedSession: retainedPi,
+                            runner: { pid: retainedPi.pid, processStartTimeMs: 200,
+                                processCommandHash: retainedPi.processCommandHash!, snapshotIdentity: 'snapshot:pool' },
+                            ...piDispatchContext,
+                        });
+                    expect(reply).toMatchObject({ ok: true, result: { kind: 'turn.admission', status: 'admitted' } });
+                    await deliverPiMessage({ idOrPrefix, message, localId });
+                };
+                async function deliverPiMessage({ idOrPrefix, message, localId }: {
+                    idOrPrefix: string; message: string; localId?: string;
+                }) {
                     const subject = await readRequestSubject(idOrPrefix);
                     if (!subject || !runner || !localId) throw new Error('Expected the admitted Pi continuation');
                     await runner.prompt({ text: message, localId });
@@ -9105,8 +9214,11 @@ describe('startDaemonSessionControlRuntime', () => {
                     });
                     await runner.answerPiTurn();
                     resumedPiRequests.push(credentialContext.account.accountId);
-                    return { ok: true, sessionId: idOrPrefix, localId, waited: false };
-                });
+                    return { ok: true as const, sessionId: idOrPrefix, localId, waited: false };
+                }
+                sendSessionMessageMock.mockImplementation(async input => restartBeforeManualSwitch
+                    ? { ok: true, sessionId: input.idOrPrefix, localId: input.localId, waited: false }
+                    : await deliverPiMessage(input));
                 requestVendor = async () => {
                     const response = vendorRefusal;
                     const subject = await readRequestSubject('pool-session');
@@ -9121,6 +9233,10 @@ describe('startDaemonSessionControlRuntime', () => {
                         } } });
                     };
                     const first = await report();
+                    if (restartBeforeManualSwitch) {
+                        expect(first.accountExhausted).toBe(true);
+                        return new Response(response.body, { status: response.status });
+                    }
                     if (active !== 'second' || first.accountExhausted !== true) {
                         throw new Error(`The first refusal did not move the pool: ${JSON.stringify({ active, first })}`);
                     }
@@ -9320,7 +9436,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     },
                     checkLimitNow: async (attemptId, resumePromptMode) =>
                         await runtime.checkRuntimeAuthUsageLimitRecovery({ sessionId: 'pool-session', attemptId, resumePromptMode }),
-                    resumedPiRequests,
+                    resumedPiRequests, switchPiAccountAfterRestart, deliverPiContinuation,
                     setVendorQuota: (accountId, spent) => { keyLimits.set(accountId, spent); },
                     vendorQuotaReads,
                     vendorModelRequests,
@@ -9447,6 +9563,25 @@ describe('startDaemonSessionControlRuntime', () => {
             await rm(requestAuthDirectory, { recursive: true, force: true });
         }
     };
+
+    it('continues a retained Pi Session for its guest on the new account after a daemon restart and manual pool switch', async () => {
+        await withSessionsOnPool('direct', true, async ({ refuseCurrentAccount, reportFailedTurn, readActive,
+            switchPiAccountAfterRestart, deliverPiContinuation, resumedPiRequests }) => {
+            const resetAtMs = Math.floor(Date.now() / 1000) * 1000 + 60_000;
+            await refuseCurrentAccount(resetAtMs);
+            await expect(reportFailedTurn()).resolves.toMatchObject({ status: 'pool_used_up' });
+            expect(readActive()).toBe('first');
+            expect(sendSessionMessageMock).not.toHaveBeenCalled();
+
+            await expect(switchPiAccountAfterRestart()).resolves.toMatchObject({ ok: true });
+            expect(readActive()).toBe('second');
+            expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                message: continuation.message, credentials: { token: 'guest-sign-in', encryption: null },
+            }));
+            await deliverPiContinuation();
+            expect(resumedPiRequests).toEqual(['second']);
+        }, false, undefined, undefined, 'restart_before_manual_switch');
+    });
 
     it('opens Pi and sends the first prompt once when the ChatGPT pool switches during native launch', async () => {
         const { applyConnectedServiceAuthGenerationToTrackedSession } = await vi.importActual<

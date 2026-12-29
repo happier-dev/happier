@@ -2579,6 +2579,8 @@ export async function startDaemonSessionControlRuntime(
           : []);
     const currentness = await Promise.all(groups.filter(group => parseQualifiedPluginContributionKey(group.serviceId))
       .map(async (binding) => {
+        // Request-time auth selects the current account for each request. Its launch selection is not materialized auth.
+        if (await readsPoolForEveryRequest(tracked, binding.serviceId)) return true;
         const group = await readQualifiedConnectedServiceAuthGroup({
           serviceId: binding.serviceId, groupId: binding.groupId, sessionId, signal,
         }).catch(() => null);

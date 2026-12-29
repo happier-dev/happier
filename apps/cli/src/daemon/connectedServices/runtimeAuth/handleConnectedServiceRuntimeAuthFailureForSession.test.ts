@@ -352,7 +352,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         expect(result).toMatchObject({ status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'B' } });
         expect(effects).toEqual([]);
     });
-    it.each(['observe', 'ordinary', 'unsettled', 'predecessor', 'unacknowledged', 'exhausted', 'unknown'] as const)(
+    it.each(['observe', 'request_time', 'ordinary', 'unsettled', 'predecessor', 'unacknowledged', 'exhausted', 'unknown'] as const)(
         'retains stopped work and exact redirected provider proof (%s)', async (scenario) => {
         const serviceId = 'happier.agent.codex/openai-codex';
         const ordinary = scenario === 'ordinary' || scenario === 'unsettled';
@@ -391,7 +391,9 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
             },
         });
         const consumer = new ConnectedServiceAuthGroupGenerationConsumer({
-            resolveGenerationApplicationScope: async () => ({ status: 'supported', scope: 'per_session_runtime', ownerId: 'runner' }),
+            resolveGenerationApplicationScope: async () => scenario === 'request_time'
+                ? { status: 'supported', scope: 'request_time_auth', ownerId: 'runner' }
+                : { status: 'supported', scope: 'per_session_runtime', ownerId: 'runner' },
             verifySharedGenerationApplication: async () => null,
             clearAdoptedGeneration: async () => {},
             applyCommittedGeneration: async ({ committedGeneration }) => {
@@ -455,12 +457,18 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
                 expect(effects.filter(effect => effect.startsWith('select:'))).toEqual([]);
                 return;
             }
-            expect(effects).toEqual([...(ordinary ? ['select:B', 'apply:B'] : []), 'apply:C', 'apply:D', 'continue']);
-            expect(recovered).toMatchObject({ status: 'switch_attempted', result: { status: 'observed_generation', activeProfileId: 'D', generation: 4 } });
-            expect(intent).toMatchObject({ status: 'resumed_awaiting_proof', pendingTargetProfileId: 'D', pendingTargetGeneration: 4,
-                pendingTargetCredentialRevision: targetD.credentialRevision });
-            await scheduler.markProviderOutcomeProofByIdentity({ sessionId: 'stopped', serviceId, groupId: 'team', profileId: 'D',
-                groupGeneration: 4, credentialRevision: targetD.credentialRevision, proofKind: 'provider_activity', observedAtMs: 1_001 });
+            const target = scenario === 'request_time'
+                ? { profileId: 'C', generation: 3, credentialRevision: revisionC } : targetD;
+            expect(effects).toEqual(scenario === 'request_time'
+                ? ['continue'] : [...(ordinary ? ['select:B', 'apply:B'] : []), 'apply:C', 'apply:D', 'continue']);
+            expect(recovered).toMatchObject({ status: 'switch_attempted', result: {
+                status: 'observed_generation', activeProfileId: target.profileId, generation: target.generation,
+            } });
+            expect(intent).toMatchObject({ status: 'resumed_awaiting_proof', pendingTargetProfileId: target.profileId,
+                pendingTargetGeneration: target.generation, pendingTargetCredentialRevision: target.credentialRevision });
+            await scheduler.markProviderOutcomeProofByIdentity({ sessionId: 'stopped', serviceId, groupId: 'team',
+                profileId: target.profileId, groupGeneration: target.generation, credentialRevision: target.credentialRevision,
+                proofKind: 'provider_activity', observedAtMs: 1_001 });
             expect(scheduler.readForSession('stopped')[0]).toMatchObject({ status: 'recovered' });
         } finally { scheduler.dispose(); }
     });

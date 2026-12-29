@@ -1,5 +1,5 @@
 import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
-import type { ConnectedServiceProviderAdoptedGenerationTarget } from '../sessionAuthSwitch/connectedServiceAuthSwitchOutcome';
+import type { ConnectedServiceAuthGroupGenerationTarget } from '../sessionAuthSwitch/connectedServiceAuthSwitchOutcome';
 import { ConnectedServiceAuthGroupGenerationConsumer } from "@/daemon/connectedServices/accountGroups/generation/ConnectedServiceAuthGroupGenerationConsumer";
 import { resolveCommittedGenerationFromRuntimeAuthRecovery } from "@/daemon/connectedServices/sessionAuthSwitch/resolveCommittedGenerationFromRuntimeAuthRecovery";
 
@@ -42,7 +42,7 @@ export async function settleSupersedingRuntimeAuthGenerationForSource(
       >
     >;
   }>,
-): Promise<ConnectedServiceProviderAdoptedGenerationTarget> {
+): Promise<ConnectedServiceAuthGroupGenerationTarget> {
   const resolved = resolveCommittedGenerationFromRuntimeAuthRecovery({
     serviceId: input.serviceId,
     groupId: input.groupId,
@@ -85,12 +85,14 @@ export async function settleSupersedingRuntimeAuthGenerationForSource(
     );
   }
   const recipient = consumption.resultsBySessionId[input.sessionId];
-  const adopted = recipient?.providerAdoptedTarget;
-  if (recipient?.reconciliationDisposition !== 'converged' || !adopted
-    || adopted.serviceId !== resolved.committedGeneration.decisionCommittedTarget.serviceId
-    || adopted.groupId !== resolved.committedGeneration.decisionCommittedTarget.groupId) {
+  const committed = resolved.committedGeneration.decisionCommittedTarget;
+  // A request-time recipient can converge on the committed target without materializing it in the runner.
+  const settled = recipient?.providerAdoptedTarget ?? committed;
+  if (recipient?.reconciliationDisposition !== 'converged'
+    || settled.serviceId !== committed.serviceId
+    || settled.groupId !== committed.groupId) {
     const code = 'connected_service_runtime_auth_superseding_generation_target_not_settled';
     throw Object.assign(new Error(code), { code, retryable: true });
   }
-  return adopted;
+  return settled;
 }
