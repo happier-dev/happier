@@ -15,6 +15,7 @@ import { deriveManagedStartApprovalRequestIdV1 } from '@happier-dev/protocol/app
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedWakeTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createDeferred } from '@/testkit/async/deferred';
 import { resolveCliApprovalDecisionPlacement } from '@/session/actions/approvals/decisionPlacement';
 import { executeManagedMachinePolicyAction } from './managedMachinePolicyAction';
 
@@ -66,7 +67,7 @@ describe('executeManagedMachinePolicyAction', () => {
     const coordinator = createBlockingApprovalCoordinator();
     const lifetime = new AbortController();
     let stored: ApprovalRequestV2 | undefined;
-    const published = Promise.withResolvers<string>();
+    const published = createDeferred<string>();
     const runApproved = vi.fn(async () => ({ ...machine, intentRevision: 2 }));
 
     const baseDeps = {
@@ -88,7 +89,7 @@ describe('executeManagedMachinePolicyAction', () => {
         stored = next;
         return { ok: true as const };
       },
-      approvalsWaitForDecision: async (args: Parameters<typeof coordinator.waitForDecision>[0]) => ({
+      approvalsWaitForDecision: async (args: Parameters<NonNullable<ActionExecutorDeps['approvalsWaitForDecision']>>[0]) => ({
         ...await coordinator.waitForDecision({
           ...args,
           readRequest: async () => stored ?? null,
@@ -206,7 +207,7 @@ describe('executeManagedMachinePolicyAction', () => {
     const coordinator = createBlockingApprovalCoordinator();
     const lifetime = new AbortController();
     let stored: ApprovalRequestV2 | undefined;
-    const published = Promise.withResolvers<string>();
+    const published = createDeferred<string>();
     const runApproved = vi.fn(async () => machine);
     const detachedControl = vi.fn(async () => ({
       kind: 'accepted' as const,
@@ -235,7 +236,7 @@ describe('executeManagedMachinePolicyAction', () => {
         stored = next;
         return { ok: true as const };
       },
-      approvalsWaitForDecision: async (args: Parameters<typeof coordinator.waitForDecision>[0]) => ({
+      approvalsWaitForDecision: async (args: Parameters<NonNullable<ActionExecutorDeps['approvalsWaitForDecision']>>[0]) => ({
         ...await coordinator.waitForDecision({
           ...args,
           readRequest: async () => stored ?? null,

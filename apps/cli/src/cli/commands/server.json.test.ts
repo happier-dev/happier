@@ -405,9 +405,11 @@ describe('happier server --json', () => {
     const transport = vi.spyOn(https, 'request').mockImplementation((options, callback) => {
       const address = fixture.address();
       if (!address || typeof address === 'string') throw new Error('Expected a TCP fixture');
-      if (typeof callback !== 'function' || typeof options !== 'object') throw new Error('Expected HTTP request options');
+      const onResponse: unknown = callback;
+      if (typeof onResponse !== 'function' || typeof options !== 'object') throw new Error('Expected HTTP request options');
       // Use a real Node HTTP response stream for the HTTPS request boundary.
-      return http.request({ hostname: '127.0.0.1', port: address.port, path: 'path' in options ? options.path : undefined }, callback);
+      const path = 'path' in options && typeof options.path === 'string' ? options.path : undefined;
+      return http.request({ hostname: '127.0.0.1', port: address.port, path }, response => onResponse(response));
     });
     try {
       await new Promise<void>((resolve) => fixture.listen(0, '127.0.0.1', resolve));
