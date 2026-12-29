@@ -725,14 +725,14 @@ case "$*" in *MemAvailable*/proc/meminfo) echo ${free} ;; *MemTotal*/proc/meminf
 `, { mode: 0o755 });
     writeFileSync(join(base, 'worker-bin/nproc'), `#!/bin/sh\necho ${cores}\n`, { mode: 0o755 });
   };
-  has(21, 1000);
+  has(17, 1000);
   const child = spawn(launcher, ['--worker', '--', 'echo', 'ran', 'a.test.mjs'], { cwd: repo, env });
   t.after(() => child.kill());
   let said = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { said += data; });
   const says = async text => { while (!said.includes(text)) { assert.doesNotMatch(said, /^ran/mu); await sleep(50, null, { signal: t.signal }); } };
-  await says('w: 11 GB of memory free beyond the 10 that stay free, needs 12');
-  has(22, 0);
+  await says('w: 7 GB of memory free beyond the 10 that stay free, needs 8');
+  has(18, 0);
   await says('takes runs below 0');
   has(22, 1000);
   assert.deepEqual(await once(child, 'close'), [0, null], said);
@@ -743,7 +743,7 @@ test('two runs that start at the same moment do not count the same free memory t
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 3, smallPlaces: 3 }] }));
   const places = join(worker, '.happier-stack/run/places');
   mkdirSync(places, { recursive: true });
-  // Another run takes its place after this one has read the free memory: 13 GB are enough for one of them. The disk is what a
+  // Another run takes its place after this one has read the free memory: 9 GB are enough for one of them. The disk is what a
   // run looks at next.
   const df = execFileSync('sh', ['-c', 'command -v df'], { encoding: 'utf8' }).trim();
   writeFileSync(join(base, 'worker-bin/df'), `#!/bin/sh
@@ -753,13 +753,13 @@ exec ${df} "$@"
   const free = gb => writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
 case "$*" in *MemAvailable*/proc/meminfo) echo ${gb}; touch ${base}/read ;; *MemTotal*/proc/meminfo) echo 64 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
 `, { mode: 0o755 });
-  free(13);
+  free(9);
   const child = spawn(launcher, ['--target=w', '--', 'echo', 'ran', 'a.test.mjs'], { cwd: repo, env });
   t.after(() => child.kill());
   let said = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { said += data; });
   while (!said.includes('too little memory')) { assert.doesNotMatch(said, /^ran/mu); await sleep(50, null, { signal: t.signal }); }
-  free(16);
+  free(12);
   assert.deepEqual(await once(child, 'close'), [0, null], said);
 });
 

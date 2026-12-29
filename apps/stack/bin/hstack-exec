@@ -496,8 +496,9 @@ default_places() {
 emergency_memory() { local total; total=$(memory_gb MemTotal); if [ "${total:-0}" -ge 100 ]; then echo 10; else echo 0; fi; }
 
 # What has to be free beyond that, in GB, before a run starts. Half of the 200 large runs measured on 29 December 2026 never
-# had more than 7 GB, the largest kind 13, and that with files the system gives up when memory gets short.
-needed_memory() { echo 12; }
+# had more than 7 GB, the largest kind 13, and that with files the system gives up when memory gets short. A small run cannot
+# use more than its limit of 8: with 12 for these too, 260 waited that day while each running one had 2 GB on average.
+needed_memory() { if [ "$1" = small ]; then echo 8; else echo 12; fi; } # size
 
 # What has to be free on the disk, in GB: 8.6 always stay free, and each start looks again.
 needed_disk() { echo 10; }
@@ -517,7 +518,7 @@ count_room() { # size places
   local times=4; [ "$1" != small ] || times=12
   free=$(free_here "$1" "$2"); room=$((($(disk_left_mb) / 1000 - $(needed_disk)) * times))
   [ "$room" -lt "${memory:-$room}" ] || room=${memory:-$room}
-  fit=$((room / $(needed_memory))); [ "$fit" -ge 1 ] || fit=1; [ "$fit" -le "$free" ] || fit=$free
+  fit=$((room / $(needed_memory "$1"))); [ "$fit" -ge 1 ] || fit=1; [ "$fit" -le "$free" ] || fit=$free
 }
 
 # Runs with --queue-first and those without leave a mark at each try. While both kinds wait, and one more run fits, they take
@@ -548,10 +549,10 @@ probe_worker() { # caller size needs places
   load=$(cut -d. -f1 /proc/loadavg); [ "$load" -lt $(($(nproc) * 5 / 2)) ] || { echo "load $load, takes runs below $(($(nproc) * 5 / 2))"; return; }
   mkdir -p "$HOME/.happier-stack/run/places" || return
   free_memory "$(emergency_memory)"
-  if [ "${memory:-0}" -lt "$(needed_memory)" ]; then
+  if [ "${memory:-0}" -lt "$(needed_memory "$2")" ]; then
     # It waits for memory: the others hold back for it, but not on a small computer, where it would hardly ever get so much.
-    [ "$(memory_gb MemTotal)" -lt $((2 * $(needed_memory))) ] || gives_way "$2"
-    echo "$memory GB $what, needs $(needed_memory)"; return
+    [ "$(memory_gb MemTotal)" -lt $((2 * $(needed_memory "$2"))) ] || gives_way "$2"
+    echo "$memory GB $what, needs $(needed_memory "$2")"; return
   fi
   count_room "$2" "${4:-$(default_places)}"
   if gives_way "$2" && [ "$fit" -le 1 ]; then echo "a run with${first:+out} --queue-first is next"; return; fi
@@ -592,7 +593,7 @@ serve() { # checkout-id folder wait size places needs command...
   # On 28 December 2026 the runs of half an hour read 11 GB, and 22 GB lay there after an hour.
   trim_cache trimmed-cache 12e9 cache
   if [ "$(free_disk_mb "$base")" -lt 8600 ]; then say 'this worker has less than 8.6 GB of free disk'; exit 75; fi
-  places=${places:-$(default_places)} needed=$(needed_memory)
+  places=${places:-$(default_places)} needed=$(needed_memory "$size")
   said=''
   while :; do
     free_memory "$(emergency_memory)"; count_room "$size" "$places"
@@ -792,8 +793,8 @@ run_there() {
   insist=-; [ -z "$target" ] || insist=${docker:--}${arch:+,$arch}
   # All checkouts of one repository share their installations.
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1
-  # Launchers that wait share what a worker answered. After a change of the number they would read an answer to the old one.
-  answers=$id/direct-tests/answers-$(needed_memory); mkdir -p "$answers" || exit 1; id=${id%/.git}
+  # Launchers that wait share what a worker answered.
+  answers=$id/direct-tests/answers-12; mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
   functions=$(declare -f say discard tidy end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache still_takes disk_left_mb memory_gb free_memory emergency_memory default_places needed_memory needed_disk free_here count_room gives_way lacks probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came, the types of one package before all other small runs. Each holds a lock on its mark, so one that was killed counts no more.
@@ -859,7 +860,7 @@ reasons() { for one in "$own"/probe.*; do echo "  ${one##*/probe.}: $(tail -n 1 
 # A worker says that its places are taken only when it has the memory, the disk and the rest for the run.
 why_none() { # answers
   if cat "$@" 2>/dev/null | grep -qE ' are taken$| is next$|^[0-9]+ [0-9]+$'; then echo 'every worker is full; waiting'; return; fi
-  echo "no worker fits this run now, it needs $(needed_memory) GB of memory and $(needed_disk) GB of disk$([ "$needs" = - ] || echo ", and ${needs//,/ }"); waiting"
+  echo "no worker fits this run now, it needs $(needed_memory "$size") GB of memory and $(needed_disk) GB of disk$([ "$needs" = - ] || echo ", and ${needs//,/ }"); waiting"
 }
 
 # Waits if at least so many others have waited longer for the same thing, until the one that many places before takes a place
@@ -911,7 +912,7 @@ take_place() ( # worker
   file=$(cat "$own/file.$1")
   exec 5>"$file.lock"; lock 5
   [ "$(head -n 1 "$file" 2>/dev/null)" = "$(head -n 1 "$own/answer.$1")" ] || exit 1
-  awk -v takes="$(needed_memory)" 'FNR == 2 { if (--$2 < 1) exit 1; $1 = ($1 > takes ? $1 - takes : 0) } { print }' "$file" >"$own/taken" \
+  awk -v takes="$(needed_memory "$size")" 'FNR == 2 { if (--$2 < 1) exit 1; $1 = ($1 > takes ? $1 - takes : 0) } { print }' "$file" >"$own/taken" \
     && cp "$own/taken" "$file.new" && mv "$file.new" "$file" || rm -f "$file"
 )
 
