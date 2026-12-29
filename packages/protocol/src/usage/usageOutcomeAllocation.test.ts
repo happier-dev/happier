@@ -17,6 +17,24 @@ function evidence(sessionId: string, turnId: string, number: number, repositoryK
 }
 
 describe('evidence-derived Work allocation', () => {
+  it('does not encode contribution turn keys when there are no SCM witnesses', () => {
+    const contributions = Array.from({ length: 20 }, (_, index) => contribution(`c-${index}`, 'session-0', 'turn'));
+    contributions.push(contribution('no-turn', 'session-0', null));
+    const stringify = vi.spyOn(JSON, 'stringify');
+    let projected: ReturnType<typeof allocateUsageOutcomes>;
+    let encodings: number;
+    try {
+      projected = allocateUsageOutcomes({ contributions, evidence: [] });
+      encodings = stringify.mock.calls.filter(([value]) => Array.isArray(value) && value[0] === 'session-0').length;
+    } finally {
+      stringify.mockRestore();
+    }
+    const reasons = [...Array(20).fill('missing_evidence'), 'missing_turn'];
+    expect(projected.allocations.map(row => row.reason)).toEqual(reasons);
+    expect(projected.branchAllocations.map(row => row.reason)).toEqual(reasons);
+    expect(encodings).toBe(0);
+  });
+
   it('encodes each contribution turn once for both pull request and branch allocation', () => {
     // The QA A Work target batch admitted 3,026 Sessions. Exercise two contributions per Session turn.
     const contributions = Array.from({ length: 3_026 }, (_, index) => [
