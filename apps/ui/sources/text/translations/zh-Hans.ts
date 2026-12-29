@@ -3035,6 +3035,7 @@ export const zhHans: TranslationStructure = {
     review: '查看',
     loadError: "加载审批失败。",
     decisionError: "更新审批失败。",
+    resumeSessionToAnswer: '如果会话已停止，请恢复会话后再次回复请求。',
     decisionAuthorityError: "此登录方式无法批准请求。请使用账户恢复密钥登录此 Home，或在已登录账户的另一台设备上批准。",
     staleFailure: "请求发出后，其目标已发生变化，因此未执行任何操作。",
     staleCredentialNotCurrent: "发出此请求的 API 令牌已失效。未执行任何操作。请自行重新发起操作。",

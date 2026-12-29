@@ -3221,6 +3221,7 @@ export const es: TranslationStructure = {
     review: 'Revisar',
     loadError: "No se pudo cargar la aprobación.",
     decisionError: "No se pudo actualizar la aprobación.",
+    resumeSessionToAnswer: 'Si la sesión se ha detenido, reanúdala y vuelve a responder a la solicitud.',
     decisionAuthorityError: "Esta sesión no permite aprobar solicitudes. Inicia sesión en este Home con la clave de recuperación de tu cuenta, o aprueba desde otro dispositivo con una sesión de cuenta.",
     staleFailure: "Lo que cambiaría ha cambiado desde que se pidió, así que no se ejecutó nada.",
     staleCredentialNotCurrent: "El token de API que hizo la solicitud ya no es válido. No se ejecutó nada. Vuelve a iniciar la acción tú.",

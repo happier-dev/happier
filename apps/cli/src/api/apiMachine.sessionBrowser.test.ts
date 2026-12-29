@@ -6,6 +6,12 @@ import { tmpdir } from 'node:os';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { projectSocketRpcTargetAcknowledgementV1 } from '@happier-dev/protocol/rpc/socket';
+import { buildApprovalExecutionOriginV1, createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
+import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { ApprovalRequestV2Schema, buildApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { registerApprovalRpcHandlers } from '@/rpc/handlers/approvals';
+import { resolveSessionRpcContent } from '@/session/transport/rpc/sessionRpc';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { configuration } from '@/configuration';
 import { encodeStoredCredentials, type StoredCredentials } from '@/persistence';
@@ -119,7 +125,7 @@ it.each(['plain', 'e2ee'] as const)('uses retained guest custody for shared Brow
 });
 
 it.each([
-    { local: 'not_local', browser: undefined, decision: 'plain', dataEncryptionKey: null },
+    { local: 'not_local', browser: undefined, decision: undefined, dataEncryptionKey: null },
     { local: 'unavailable', browser: undefined, decision: undefined, dataEncryptionKey: null },
     { local: 'plain', browser: 'plain', decision: 'plain', dataEncryptionKey: null },
     { local: 'e2ee', browser: 'e2ee', decision: 'e2ee', dataEncryptionKey: null },
@@ -183,5 +189,110 @@ it.each([
     } else {
         expect(browser?.mode).toBe(scenario.browser);
     }
-    expect(decision?.content.mode).toBe(scenario.decision);
+    if (scenario.local === 'not_local') {
+        expect(decision).toEqual({ errorCode: 'session_not_running' });
+    } else {
+        expect(decision?.content.mode).toBe(scenario.decision);
+    }
+});
+
+const fixtureSource = new URL('../../../../packages/tests/src/testkit/actionExecutorBoundary.ts', import.meta.url).href;
+const { createActionExecutorBoundaryFixture }: {
+    createActionExecutorBoundaryFixture(overrides: Partial<ActionExecutorDeps>): ActionExecutorDeps;
+} = await import(fixtureSource);
+
+it.each([
+    { accountMode: 'e2ee', sessionMode: 'plain' },
+    { accountMode: 'e2ee', sessionMode: 'e2ee' },
+    { accountMode: 'plain', sessionMode: 'plain' },
+] as const)('answers the same Ask when allowed for a $sessionMode Session on a $accountMode Account', async ({ accountMode, sessionMode }) => {
+    const keys = tweetnacl.sign.keyPair();
+    const installationId = '11111111-1111-4111-8111-111111111111';
+    boundary.identity = { version: 1, installationId, createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+        privateKey: Buffer.from(keys.secretKey).toString('base64url') };
+    const secret = new Uint8Array(32).fill(8);
+    boundary.credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.fixture`,
+        encryption: accountMode === 'e2ee' ? { type: 'legacy', secret } : null };
+    const sessionId = 'c' + '8'.repeat(24), machineId = 'machine', artifactId = 'requester-ask';
+    const encryption = sessionMode === 'e2ee' ? { mode: 'e2ee' as const, ctx: { encryptionKey: secret, encryptionVariant: 'legacy' as const } }
+        : { mode: 'plain' as const };
+    const codec = createMachineContentCodec(encryption.mode === 'plain' ? { encryptionMode: 'plain' } : encryption.ctx);
+    const needsRunner = accountMode === 'e2ee' && sessionMode === 'plain';
+    let local = false;
+    let active = needsRunner; // Active on another computer at first for the old plain Session.
+    let reportedMachineId = needsRunner ? 'other-machine' : machineId;
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const path = new URL(String(url)).pathname;
+        if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: createSessionRecordFixture({
+            id: sessionId, active, encryptionMode: sessionMode, metadata: codec.encodeStored({ machineId: reportedMachineId, path: '/repo' }),
+            dataEncryptionKey: null,
+        }) } };
+        if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+            mode: accountMode, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        } };
+        throw new Error(`Unexpected Home read ${path}`);
+    });
+    const client = new ApiMachineClient(boundary.credentials.token, { id: machineId, encryptionMode: accountMode,
+        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+        ...(accountMode === 'e2ee' ? { encryptionKey: secret, encryptionVariant: 'legacy' as const } : {}),
+    }, undefined, { readLiveSessionRpcEncryption: async () => local ? { mode: 'plain' } : 'not_local' });
+    onTestFinished(() => client.shutdown());
+    const manager = Reflect.get(client, 'rpcHandlerManager') as RpcHandlerManager;
+    const actionId = 'session.message.send', requestId = 'ask-original', serverId = configuration.activeServerId, serverIdentityId = 'srv_browser_home';
+    const actionArgs = { sessionId, message: 'Ask preview' };
+    const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
+    const target = { kind: 'session' as const, sessionId };
+    const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const };
+    const actionRequestAttributionV1 = { requestRef: 'requester-ref', requester: { serverId, accountId: 'asker' },
+        persona: { serverId, sessionId }, origin: null };
+    const context: ActionExecutorContext = {
+        surface: 'agent', authority: 'account_automation', runtimeAccountId: 'custodian', defaultSessionId: sessionId,
+        serverId, serverIdentityId, actionRequestId: requestId, actionCaller: caller, callerPermissionMode: 'default',
+        causalPermissionAuthority, externalActionTarget: target, actionRequestAttributionV1,
+        sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'turn', via: 'action' },
+        externalActionExecutionAuthorization: { v: 1, token: 'ask-origin', binding: {
+            serverIdentityId, accountId: 'custodian', custodianAccountId: 'custodian', machineId, installationId, actionId, requestId, target,
+            authentication: { kind: 'account', tokenEpoch: 1 },
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input: actionArgs }),
+            sessionActionOrigin: { v: 1, caller, sourceTurnId: 'turn', callerPermissionMode: 'default', causalPermissionAuthority, requestId, actionRequestAttributionV1 },
+            sessionActionSource: { machineId, installationId },
+        } },
+        signExternalActionApprovalInput: args => signExternalActionApprovalInputV1({ ...args,
+            authorizationToken: args.authorization.token, privateKey: keys.secretKey }),
+    };
+    const requesterConfirmation = buildApprovalRequesterConfirmationV1({ context, actionId, input: actionArgs });
+    if (!requesterConfirmation) throw new Error('Expected requester confirmation');
+    const executionOriginV1 = buildApprovalExecutionOriginV1({ context, actionId, input: actionArgs, targetSessionId: sessionId, requesterConfirmation });
+    if (!executionOriginV1) throw new Error('Expected signed Ask origin');
+    let stored = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+        createdBy: { surface: 'agent' }, requestedSurface: 'agent', actionId, actionArgs, summary: 'Ask preview',
+        requesterConfirmation, executionOriginV1 });
+    registerApprovalRpcHandlers({ rpcHandlerManager: manager, actionExecutor: createActionExecutor(createActionExecutorBoundaryFixture({
+        approvalsGet: async () => stored,
+        approvalsUpdate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+        isApprovalExecutionOriginCurrent: async () => true,
+    })) });
+
+    const decide = async (callId: string) => {
+        const method = `${sessionId}:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`;
+        const content = resolveSessionRpcContent(encryption);
+        const params = await socketRpcCodec.encodeParams(content, { artifactId, decision: 'reject', sessionId }, { method, callId });
+        const response = await manager.handleRequest({ method, params, callerAuthority: 'present_user',
+            authorization: { kind: 'session.permission.respond', sessionId, authentication: { tokenEpoch: 1 },
+                actor: { kind: 'accountUser', accountId: 'asker', relationship: 'sharedApprover' } },
+        }, undefined, 'authenticated_home_socket');
+        return await socketRpcCodec.decodeResult(content, projectSocketRpcTargetAcknowledgementV1(response), callId);
+    };
+    if (needsRunner) {
+        expect(await decide('73'.repeat(16))).toMatchObject({ ok: false, errorCode: 'session_not_running', effectAttempted: false });
+        expect(stored.status).toBe('open');
+        active = false;
+        reportedMachineId = machineId;
+        expect(await decide('74'.repeat(16))).toMatchObject({ ok: false, errorCode: 'session_not_running', effectAttempted: false });
+        expect(stored.status).toBe('open');
+        expect(stored.decision).toBeUndefined();
+        local = active = true;
+    }
+    expect(await decide('75'.repeat(16))).toMatchObject({ ok: true, status: 'rejected' });
+    expect(stored).toMatchObject({ status: 'rejected', decision: { kind: 'reject', decidingAccountId: 'asker' } });
 });

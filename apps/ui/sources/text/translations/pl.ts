@@ -3055,6 +3055,7 @@ export const pl: TranslationStructure = {
     review: 'Przejrzyj',
     loadError: "Nie udało się wczytać zatwierdzenia.",
     decisionError: "Nie udało się zaktualizować zatwierdzenia.",
+    resumeSessionToAnswer: 'Jeśli sesja została zatrzymana, wznów ją i ponownie odpowiedz na prośbę.',
     decisionAuthorityError: "Ten sposób logowania nie pozwala zatwierdzać żądań. Zaloguj się do tego Home kluczem odzyskiwania konta albo zatwierdź żądanie na innym urządzeniu zalogowanym do konta.",
     staleFailure: "To, co miała zmienić, zmieniło się od czasu prośby, więc nic nie zostało wykonane.",
     staleCredentialNotCurrent: "Token API użyty do wysłania prośby jest już nieważny. Nic nie wykonano. Uruchom działanie samodzielnie.",

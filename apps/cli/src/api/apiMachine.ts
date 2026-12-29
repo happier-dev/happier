@@ -2202,7 +2202,6 @@ export class ApiMachineClient {
             credentials: StoredCredentials;
             serverHttpBaseUrl: string;
             signal: AbortSignal;
-            allowStoppedDecision: boolean;
             birth?: AdmittedRequesterSessionBootstrap;
         }>): Promise<SessionRpcEncryption | 'session_not_running' | null> => {
             const { sessionId, credentials, serverHttpBaseUrl, signal, birth } = input;
@@ -2227,8 +2226,7 @@ export class ApiMachineClient {
             }
             const live = await readLive();
             if (!isCurrent()) return null;
-            // A committed approval can be answered after the requesting runner has stopped.
-            if (live === 'not_local') return input.allowStoppedDecision ? transport : 'session_not_running';
+            if (live === 'not_local') return 'session_not_running';
             return live ?? null;
         };
         // Socket and signed direct ingress share the same installed Machine boundary.
@@ -2250,10 +2248,10 @@ export class ApiMachineClient {
                     && configuration.activeServerId === machineRuntimeServerId;
                 const encryption = await resolveMachineSessionRpcEncryption({
                     sessionId: authorization.sessionId, credentials, serverHttpBaseUrl: readMachineRuntimeServerHttpBaseUrl(),
-                    signal, allowStoppedDecision: true,
+                    signal,
                 });
-                return encryption && encryption !== 'session_not_running'
-                    ? { content: resolveSessionRpcContent(encryption), isCurrent } : null;
+                if (encryption === 'session_not_running') return { errorCode: encryption };
+                return encryption && { content: resolveSessionRpcContent(encryption), isCurrent };
             },
             resolveSessionBrowserContent: async ({ authorization, signal }) => {
                 if (signal.aborted || this.projectionSchedulingClosed) return null;
@@ -2272,7 +2270,7 @@ export class ApiMachineClient {
                     const encryption = await resolveMachineSessionRpcEncryption({
                         sessionId: authorization.sessionId, credentials,
                         serverHttpBaseUrl: birth?.serverHttpBaseUrl ?? readMachineRuntimeServerHttpBaseUrl(),
-                        signal, allowStoppedDecision: false, ...(birth ? { birth } : {}),
+                        signal, ...(birth ? { birth } : {}),
                     });
                     if (encryption === 'session_not_running') return { errorCode: encryption };
                     return encryption && createMachineContentCodec(encryption.mode === 'plain' ? { encryptionMode: 'plain' } : encryption.ctx);

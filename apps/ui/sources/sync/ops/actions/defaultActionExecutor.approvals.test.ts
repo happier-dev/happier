@@ -1538,6 +1538,34 @@ describe('createDefaultActionExecutor approvals', () => {
         if (input.appStart === WORKFLOW_RUN_START_ACTION_ID_V1) expect(isRequesterAppWorkflowStartV1(request)).toBe(true);
         await seedApproval(input.artifactId, request);
     }
+    it('keeps a requester Ask open and offers to resume after a Session decision refusal', async () => {
+        const { buildSettledSignedSessionApprovalOrigin } = await import('@/dev/testkit/fixtures/signedSessionApprovalOrigin');
+        const { presentApprovalFailure } = await import('@/components/tools/shell/approvals/approvalFailurePresentation');
+        const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/actionInputApprovalDigestV1');
+        const artifactId = 'stopped-requester-ask', sessionId = 's1';
+        await seedFinishedSessionAsk({ artifactId: 'session-fixture', stopped: true, online: true });
+        const actionId = 'session.status.set_reason', actionArgs = { sessionId, reason: 'Investigating' };
+        const origin = buildSettledSignedSessionApprovalOrigin({ serverId: homeId, serverIdentityId: 'srv_approval_home',
+            accountId: 'account-owner', requesterAccountId: 'account-a', sessionId, machineId: 'machine-exact',
+            installationId: 'installation-1', reason: actionArgs.reason });
+        const attribution = origin.actionRequestAttributionV1;
+        if (!attribution) throw new Error('Expected requester attribution');
+        await seedApproval(artifactId, ApprovalRequestV2Schema.parse({
+            v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent', sessionId },
+            requestedSurface: 'agent', actionId, actionArgs, summary: 'Set status', executionOriginV1: origin,
+            requesterConfirmation: { requestRef: attribution.requestRef, requesterAccountId: 'account-a', executionAccountId: 'account-owner',
+                personaSessionRef: { serverId: homeId, sessionId }, inputDigest: computeActionInputApprovalDigestV1(actionId, actionArgs) },
+        }));
+        rpcResult = { ok: false, errorCode: 'session_not_running', error: 'If the Session has stopped, resume it and answer the Ask again.',
+            effectAttempted: false };
+        const decided = await executor.execute('approval.request.decide', { artifactId, decision: 'reject' },
+            { ...context(), authority: 'present_user' });
+        expect(decided).toMatchObject({ ok: false, errorCode: 'session_not_running', effectAttempted: false });
+        expect(presentApprovalFailure(decided)).toMatchObject({ code: 'session_not_running',
+            reason: expect.stringMatching(/if the Session has stopped, resume it/i) });
+        expect(persistedApproval(artifactId).status).toBe('open');
+    });
+
     function answerHomeQueue(artifactId: string): unknown[] {
         const queued: unknown[] = [];
         homes.answer(homeId, '/v2/sessions/s1/pending', { select: input => {

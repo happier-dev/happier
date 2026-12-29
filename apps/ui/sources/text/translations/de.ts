@@ -2816,6 +2816,7 @@ export const de: TranslationStructure = {
         review: 'Ansehen',
         loadError: 'Freigabe konnte nicht geladen werden.',
         decisionError: 'Freigabe konnte nicht aktualisiert werden.',
+        resumeSessionToAnswer: 'Falls die Session beendet wurde, setze sie fort und beantworte die Anfrage erneut.',
         decisionAuthorityError: 'Diese Anmeldung kann Anfragen nicht genehmigen. Melde dich mit dem Wiederherstellungsschlüssel deines Kontos bei diesem Home an oder genehmige die Anfrage auf einem anderen Gerät mit einer Kontoanmeldung.',
         staleFailure: "Was sie ändern würde, hat sich seit der Anfrage geändert, daher wurde nichts ausgeführt.",
         staleCredentialNotCurrent: "Das API-Token für diese Anfrage ist nicht mehr gültig. Es wurde nichts ausgeführt. Starte die Aktion erneut selbst.",

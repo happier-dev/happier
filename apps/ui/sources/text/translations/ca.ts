@@ -3057,6 +3057,7 @@ export const ca: TranslationStructure = {
         review: 'Revisa',
         loadError: 'No s\'ha pogut carregar l\'aprovació.',
         decisionError: 'No s\'ha pogut actualitzar l\'aprovació.',
+        resumeSessionToAnswer: 'Si la sessió s’ha aturat, reprèn-la i torna a respondre la sol·licitud.',
         decisionAuthorityError: 'Aquest inici de sessió no permet aprovar sol·licituds. Inicia sessió en aquest Home amb la clau de recuperació del teu compte, o aprova des d’un altre dispositiu amb una sessió de compte.',
         staleFailure: "El que canviaria ha canviat des que es va demanar, així que no s'ha executat res.",
         staleCredentialNotCurrent: "El token d’API que va fer la sol·licitud ja no és vàlid. No s’ha executat res. Torna a iniciar l’acció tu mateix.",

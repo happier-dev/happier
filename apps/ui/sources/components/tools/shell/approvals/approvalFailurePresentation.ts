@@ -97,6 +97,7 @@ export function presentApprovalFailure(
     }
     // The reviewed change met a newer revision, so the executor applied nothing; its English diagnostic is not product copy.
     if (code === 'content_unavailable') return { reason: t('workflows.contentUnavailable'), code };
+    if (code === 'session_not_running') return { reason: t('approvals.resumeSessionToAnswer'), code };
     // The saved item an Ask needs is another person's, or gone. Nothing was sent.
     if (code === 'collection_unavailable') return { reason: t('plugins.database.failure.collection_unavailable'), code };
     if (code === 'machine_manage_required') return { reason: t('toolView.actionOutcome.cause.machineManageRequired'), code };

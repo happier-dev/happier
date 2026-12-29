@@ -1085,6 +1085,10 @@ export class RpcHandlerManager {
                     || !this.resolveSessionDecisionContext) return await deny('session_decision_authorization');
                 const admitted = await this.resolveSessionDecisionContext({ authorization: sessionDecisionAuthorization, signal: controller.signal });
                 if (!admitted) return await deny('session_decision_currentness');
+                if ('errorCode' in admitted) return await deny(admitted.errorCode, {
+                    ok: false, errorCode: admitted.errorCode, effectAttempted: false,
+                    error: 'If the Session has stopped, resume it and answer the Ask again.',
+                });
                 rpcContent = admitted.content;
                 requesterApprovalDecision = { sessionId: sessionDecisionAuthorization.sessionId,
                     actor: sessionDecisionAuthorization.actor,

@@ -275,7 +275,7 @@ type RpcHandlerCommonConfig = {
     }>) => Promise<Readonly<{
         content: import('@happier-dev/sync-client').SocketRpcContent;
         isCurrent: () => Promise<boolean>;
-    }> | null>;
+    }> | Readonly<{ errorCode: 'session_not_running' }> | null>;
     /** Select the existing Session key once for this Home-admitted Browser call. */
     resolveSessionBrowserContent?: (input: Readonly<{
         authorization: import('@happier-dev/protocol/socketRpc').SocketRpcSessionBrowserAuthorizationContext;

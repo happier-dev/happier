@@ -2351,6 +2351,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     accessChanged: "你的存取權限已變更，因此無法執行。請向擁有者申請存取權限。",
     couldntRun: "無法執行",
     approveWhereAsked: "請在你發出請求的視窗中核准。如果該視窗已關閉，請拒絕此請求並重新發起。",
+    resumeSessionToAnswer: '如果工作階段已停止，請繼續工作階段，再回覆要求。',
     failureDispatchRefused: '該機器未接受此請求。原因請見技術詳細資料。',
     failureUnworded: '它在完成前停止了。原因請見技術詳細資料。',
     failureNamed: ({ action }: { action: string }) => `未能完成：${action}`,

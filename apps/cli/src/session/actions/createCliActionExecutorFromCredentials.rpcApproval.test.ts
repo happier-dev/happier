@@ -17,8 +17,10 @@ import { runCompiledActionCliCommand } from '@/cli/actions/executeCommand';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
-import * as sessionRpc from '@/session/transport/rpc/sessionRpc';
-import { unwrapActionResultForRpc } from '@/rpc/handlers/registerActionSpecRpcHandlers';
+import { formatCliActionFailureText, normalizeActionExecuteResult } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
+import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { projectSocketRpcTargetAcknowledgementV1 } from '@happier-dev/protocol/rpc/socket';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createCliApprovalsArtifactStore } from './approvals/artifactStore';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 
@@ -144,8 +146,9 @@ it('reads an Account approval through an external CLI client without a daemon, a
 it.each([
   { ok: true, status: 'executed', execution: { executedAtMs: 2, ok: true, result: { runId: 'run' } } },
   { ok: true, status: 'failed', execution: { executedAtMs: 2, ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' } },
-])('tells a guest who approves by command that his request $status on the other computer', async answer => {
-  await withApprovalHome('cli-requester-approval-', async ({ home, serverId, serverIdentityId, alice, features }) => {
+  { ok: false, errorCode: 'session_not_running', error: 'If the Session has stopped, resume it and answer the Ask again.', effectAttempted: false },
+] as const)('reports the other computer’s decision response ($ok, $status)', async answer => {
+  await withApprovalHome('cli-requester-approval-', async ({ home, serverId, serverIdentityId, alice, features, store }) => {
     const sessionId = 'cmwiqxdcs00r2mcnz01awx7f5';
     const actionId = 'execution.run.stop', requestId = 'stop', actionArgs = { sessionId, runId: 'run' };
     const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
@@ -183,16 +186,31 @@ it.each([
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => new URL(String(url)).pathname === `/v2/sessions/${sessionId}`
       ? { status: 200, data: { session: { ...createSessionNotificationContextFixture(sessionId), active: true, encryptionMode: 'plain' } } }
       : await get(url, config));
-    // The other computer answers as its own registered handler does.
-    const calls = vi.spyOn(sessionRpc, 'callSessionRpc')
-      .mockImplementation(async () => unwrapActionResultForRpc('approval.request.decide', { ok: true, result: answer }));
-    const executor = createCliActionExecutorFromCredentials({ credentials: alice, serverId, serverApiUrl: home, serverIdentityId,
-      readCredentials: async () => alice, externalActionClient: true, admittedAccountEncryptionMode: 'plain',
-      resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }) });
-    const decided = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
-      { surface: 'cli', authority: 'present_user', actionRequestId: 'decide' });
-    expect(calls).toHaveBeenCalledOnce();
-    expect(decided, JSON.stringify(decided)).toEqual({ ok: true, result: answer });
+    const socket = await createRequesterCurrentnessSocketHarness();
+    try {
+      const methods: string[] = [];
+      socket.server.on('connection', connection => {
+        connection.on(SOCKET_RPC_EVENTS.CALL, (payload: SocketRpcRequestPayload, acknowledge) => {
+          methods.push(payload.method);
+          acknowledge(projectSocketRpcTargetAcknowledgementV1(answer));
+        });
+      });
+      const executor = createCliActionExecutorFromCredentials({ credentials: alice, serverId, serverApiUrl: home, serverIdentityId,
+        readCredentials: async () => alice, externalActionClient: true, admittedAccountEncryptionMode: 'plain',
+        resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }) });
+      const decided = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+        { surface: 'cli', authority: 'present_user', actionRequestId: 'decide' });
+      expect(methods).toEqual([`${sessionId}:approval.request.decide`]);
+      if (answer.ok) {
+        expect(decided).toEqual({ ok: true, result: answer });
+      } else {
+        expect(decided).toMatchObject(answer);
+        const failure = normalizeActionExecuteResult(decided);
+        if (failure.ok) throw new Error('Expected the decision refusal');
+        expect(formatCliActionFailureText(undefined, failure)).toMatch(/if the Session has stopped, resume it and answer/i);
+        expect(await store.approvalsGet({ artifactId, serverId })).toMatchObject({ status: 'open' });
+      }
+    } finally { await socket.close(); }
   });
 });
 
