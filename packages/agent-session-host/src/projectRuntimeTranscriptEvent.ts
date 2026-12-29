@@ -29,6 +29,7 @@ import type { NormalizedToolChangeResult } from './diff/normalizedToolChangeType
 import { hasAcceptedEphemeralSendOutcome } from './ephemeralSendOutcome.js';
 import type { ACPMessageData, ACPProvider } from './sessionMessageTypes.js';
 import type { StreamedTranscriptFlushSummary, StreamedTranscriptWriter } from './streamedTranscriptWriter/index.js';
+import { hasVisibleTranscriptText } from './streamedTranscriptWriter/buildStreamedTranscriptSegmentSnapshot.js';
 import { carryHolderReplayRange, getHolderReplayCommit, type HolderReplayCommit } from './sessionHolderReplayPosition.js';
 import { getCommittedLaunchCreationTimes, getSessionCommittedTranscriptLocalIds } from './committedTranscriptLocalIdBaseline.js';
 import type { CommittedTranscriptAdmission } from './transcriptPort.js';
@@ -202,14 +203,14 @@ function isAssistantAnswerTranscript(
 export function isForegroundAssistantAnswer(
   event: Extract<AgentSessionRuntimeEvent, { kind: 'transcript-message-committed' | 'message-delta' }>,
 ): event is typeof event & Readonly<{ turnId: string }> {
-  return isForegroundTurnRuntimeTranscriptEvent(event) && isAssistantAnswerTranscript(event, event.text.trim().length > 0);
+  return isForegroundTurnRuntimeTranscriptEvent(event) && isAssistantAnswerTranscript(event, hasVisibleTranscriptText(event.text));
 }
 
 function projectCommittedAssistantReceipt(
   event: Extract<AgentSessionRuntimeEvent, { kind: 'transcript-message-committed' | 'message-delta' }>,
   result: TranscriptMessageCommitResult,
   onTurnRowCommitted?: TurnRowReceipt,
-  hasText = event.text.trim().length > 0,
+  hasText = hasVisibleTranscriptText(event.text),
 ): Readonly<{ finalAssistantMessageSeq?: number }> {
   if (!isForegroundTurnRuntimeTranscriptEvent(event)) return {};
   const sequence = readTurnRowSequence(result.delivered, result.committedSequence);
@@ -1392,6 +1393,8 @@ async function projectRuntimeTranscriptEventContent(
   }
   const provider = params.provider;
   const channel = event.role;
+  const hasText = hasVisibleTranscriptText(event.text);
+  const omitBlankAssistant = channel === 'assistant' && !hasText;
   const commit = async (): Promise<NativeTranscriptCommitReceipt> => {
     if (event.role === 'user') {
       const result = await commitRequiredRuntimeTranscriptUserText({
@@ -1438,14 +1441,16 @@ async function projectRuntimeTranscriptEventContent(
       });
       assertRequiredTranscriptAdmission(params.admission, event.kind);
       if (summary) {
+        if (summary.segments.length === 0) return { persisted: false, delivered: true };
         const receipt = readFinishedMessageReceipt(summary, event.kind, null);
         committedLocalIds.add(event.messageId);
         return receipt;
       }
     }
-    if (holderReplay?.finishFromStream && (committedLocalIds.has(event.messageId) || !event.text)) {
-      holderReplay.onCommitted();
-      return { persisted: false, delivered: false };
+    // Let the stream writer replace an existing draft before omitting a standalone blank reply.
+    if (omitBlankAssistant || (holderReplay?.finishFromStream && (committedLocalIds.has(event.messageId) || !event.text))) {
+      holderReplay?.onCommitted();
+      return { persisted: false, delivered: omitBlankAssistant };
     }
     const result = await commitRequiredRuntimeTranscriptMessage({
       session: params.session,
@@ -1472,10 +1477,10 @@ async function projectRuntimeTranscriptEventContent(
   };
   const publication = commit();
   pending.set(event.messageId, { role: channel, sidechainId: event.sidechainId ?? null,
-    hasText: event.text.trim().length > 0, result: publication });
+    hasText, result: publication });
   try {
     const result = await publication;
-    if (holderReplay?.finishFromStream && !result.persisted) pending.delete(event.messageId);
+    if (holderReplay?.finishFromStream && !result.persisted && !result.delivered) pending.delete(event.messageId);
     return { projected: true, kind: event.kind, ...projectCommittedAssistantReceipt(event, result, onTurnRowCommitted) };
   } catch (error) {
     pending.delete(event.messageId);

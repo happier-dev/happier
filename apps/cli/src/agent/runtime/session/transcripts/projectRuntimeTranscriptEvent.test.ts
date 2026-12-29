@@ -111,6 +111,23 @@ function canonicalRuntimeEvent(input: Readonly<Record<string, unknown>>): AgentS
 }
 
 describe('projectRuntimeTranscriptEvent', () => {
+  it.each([false, true])('finishes a blank assistant turn without a row (streamed: %s)', async (streamed) => {
+    const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
+    const capture = createCommittedAgentMessageCapture();
+    const session = { sessionId: 'blank-answer', enqueueAgentMessageCommitted: capture.enqueueAgentMessageCommitted };
+    const context = { sessionId: session.sessionId, emittedAtMs: 1, turnId: 'turn' };
+    const bridge = createKeyedStreamedTranscriptBridge({ provider: 'gemini', createSessionForStream: () => session });
+    const project = (event: Readonly<Record<string, unknown>>) => projectRuntimeTranscriptEvent({
+      session, provider: 'gemini', runtimeMessageDeltaBridge: bridge, event: canonicalRuntimeEvent({ ...context, ...event }),
+    });
+    if (streamed) await project({ kind: 'message-delta', channel: 'assistant', messageId: 'blank', text: '\n\n' });
+    const result = await project({ kind: 'transcript-message-committed', role: 'assistant', messageId: 'blank', text: '\n\n' });
+    expect(result).not.toHaveProperty('finalAssistantMessageSeq');
+    await project({ kind: 'message-delta', channel: 'assistant', messageId: 'blank', text: 'Late draft' });
+    await project({ kind: 'turn-complete' });
+    expect(capture.enqueueAgentMessageCommitted).not.toHaveBeenCalled();
+  });
+
   it('restores ACP occupancy and the newer window independently from committed rows', async () => {
     const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
     const { normalizeRawMessage } = await import('@happier-dev/session-core/raw');
@@ -1306,7 +1323,11 @@ describe('projectRuntimeTranscriptEvent', () => {
     }
   });
 
-  it.each(['assistant', 'reasoning'] as const)('finalizes the checkpoint for an unnamed %s output under its existing identity', async (channel) => {
+  it.each([
+    ['assistant', 'Authoritative'],
+    ['assistant', ''],
+    ['reasoning', 'Authoritative'],
+  ] as const)('finalizes the checkpoint for an unnamed %s output with text %j under its existing identity', async (channel, finalText) => {
     const { createKeyedStreamedTranscriptBridge } = await import('@/api/session/createKeyedStreamedTranscriptBridge');
     const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
     const stored = new Map<string, { body: CommittedAgentMessageBody; meta?: Record<string, unknown> }>();
@@ -1328,11 +1349,11 @@ describe('projectRuntimeTranscriptEvent', () => {
     await vi.waitFor(() => expect([...stored.values()].some(({ body }) => body.type === draftType)).toBe(true));
     const checkpointLocalId = [...stored.entries()].find(([, { body }]) => body.type === draftType)![0];
     if (channel === 'reasoning') await project({ kind: 'message-delta', channel: otherChannel, text: 'Other channel' });
-    await project({ kind: 'transcript-message-committed', role: channel, messageId: 'native-fact', text: 'Authoritative' });
+    await project({ kind: 'transcript-message-committed', role: channel, messageId: 'native-fact', text: finalText });
     await project({ kind: 'turn-complete' });
     expect(stored.size).toBe(2);
     expect(stored.get(checkpointLocalId)).toMatchObject({ body: channel === 'assistant'
-      ? { type: 'message', message: 'Authoritative' } : { type: 'thinking', text: 'Authoritative' },
+      ? { type: 'message', message: finalText } : { type: 'thinking', text: finalText },
       meta: { happierStreamSegmentV1: { segmentLocalId: checkpointLocalId, segmentState: 'complete', sourceMessageId: 'native-fact' } },
     });
     expect([...stored.values()].some(({ body }) => channel === 'assistant'

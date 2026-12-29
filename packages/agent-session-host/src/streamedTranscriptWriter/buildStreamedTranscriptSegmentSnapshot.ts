@@ -1,6 +1,10 @@
 import type { ACPMessageData } from '../sessionMessageTypes.js';
 import type { StreamedTranscriptSegmentRuntime, StreamedTranscriptSegmentState } from './segmentRuntime.js';
 
+export function hasVisibleTranscriptText(text: string): boolean {
+  return /\S/.test(text);
+}
+
 export function buildStreamedTranscriptSegmentSnapshotBody(segment: StreamedTranscriptSegmentRuntime): ACPMessageData {
   return segment.kind === 'assistant'
     ? {

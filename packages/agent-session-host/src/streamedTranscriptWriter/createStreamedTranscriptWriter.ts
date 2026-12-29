@@ -20,6 +20,7 @@ import {
   buildStreamedTranscriptSegmentDeltaBody,
   buildStreamedTranscriptSegmentSnapshotBody,
   buildStreamedTranscriptSegmentSnapshotMeta,
+  hasVisibleTranscriptText,
 } from './buildStreamedTranscriptSegmentSnapshot.js';
 import { normalizeSidechainId } from './normalizeSidechainId.js';
 import { waitForSegmentDrain, type StreamedTranscriptSegmentRuntime, type StreamedTranscriptSegmentState } from './segmentRuntime.js';
@@ -52,6 +53,13 @@ type SegmentKey = StreamedTranscriptSegmentKey;
 type SegmentRuntime = StreamedTranscriptSegmentRuntime;
 
 const DURABLE_COMMIT_FAILURE_RETRY_DELAY_MS = 2_000;
+
+function isUnpublishedBlankAssistantSegment(segment: SegmentRuntime): boolean {
+  return segment.kind === 'assistant' && !segment.didWriteDurable && !segment.isCommittingDurable
+    && !segment.liveDelivery.locallyAccepted && !segment.liveDelivery.inFlight
+    && !segment.terminalIntent?.withdrawn
+    && !hasVisibleTranscriptText(segment.accumulatedText);
+}
 
 function didSegmentDurablyFlush(segment: SegmentRuntime, expectedState: SegmentState): boolean {
   if (segment.accumulatedText.length === 0 && segment.sourceMessageId === undefined) return false;
@@ -159,7 +167,7 @@ export function createStreamedTranscriptWriter(
       return;
     }
     clearDurableCheckpointTimer(segment);
-    if (!durableCommitsEnabled && opts.force !== true) return;
+    if (opts.force !== true && (!durableCommitsEnabled || isUnpublishedBlankAssistantSegment(segment))) return;
     commitStreamedTranscriptSegmentSnapshot({
       runtime,
       provider,
@@ -438,6 +446,7 @@ export function createStreamedTranscriptWriter(
   const requestLivePublication = (segment: SegmentRuntime, intent: LiveDeliveryIntent): void => {
     if (typeof session.sendAgentMessageEphemeral !== 'function') return;
     clearLiveSnapshotTimer(segment);
+    if (isUnpublishedBlankAssistantSegment(segment)) return;
     queueLiveDeliveryIntent(segment.liveDelivery, intent);
     ensureLiveDeliveryDrain(segment);
   };
@@ -498,7 +507,7 @@ export function createStreamedTranscriptWriter(
   };
 
   const maybeCommitDurableStreamingSnapshot = (segment: SegmentRuntime) => {
-    if (!durableCommitsEnabled) {
+    if (!durableCommitsEnabled || isUnpublishedBlankAssistantSegment(segment)) {
       clearDurableCheckpointTimer(segment);
       return;
     }
@@ -621,6 +630,7 @@ export function createStreamedTranscriptWriter(
     keepOpen?: boolean;
   }): Promise<StreamedTranscriptFlushSummary> => {
     const drainPromises: Promise<void>[] = [];
+    const publishedSegments: SegmentRuntime[] = [];
     const boundaryIntent = {
       state: opts.reason === 'abort' ? 'interrupted' : 'complete',
       interruptedReason: opts.interruptedReason,
@@ -638,6 +648,14 @@ export function createStreamedTranscriptWriter(
       const { state, interruptedReason } = intent;
       clearDurableCheckpointTimer(segment);
       clearLiveSnapshotTimer(segment);
+      if (isUnpublishedBlankAssistantSegment(segment)) {
+        if (!keepOpen) {
+          segments.delete(segment);
+          for (const replay of segment.pendingHolderReplayCommits ?? []) replay.onCommitted();
+        }
+        continue;
+      }
+      publishedSegments.push(segment);
       const didFlush = () => isCommittedTranscriptAdmissionSatisfied(opts.admission, {
         persisted: didSegmentDurablyFlush(segment, state), delivered: segment.lastCommittedDelivered,
       });
@@ -673,7 +691,7 @@ export function createStreamedTranscriptWriter(
 
     await Promise.all(drainPromises);
     return buildFlushSummary({
-      flushedSegments,
+      flushedSegments: publishedSegments,
       expectedState: (segment) => segment.terminalIntent?.state ?? (checkpointOnHandover(segment) ? 'streaming' : boundaryIntent.state),
       namedMessageId: params.namedMessageId,
       nameInterrupted,

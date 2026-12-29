@@ -6807,6 +6807,11 @@ through the existing startup or turn outcome. Returning null keeps the default
 host diagnosis. This optional in-process SDK hook adds no wire field or stored
 format.
 
+The runtime transcript omits a whitespace-only assistant reply that has never
+been published. Leading whitespace stays with later visible text. A terminal
+update can still clear an already published draft, and a turn can settle without
+an assistant transcript sequence.
+
 CodeBuddy distinguishes authentication, network failure and an empty model reply
 using the numeric ACP code and its native category. Its quota projector uses
 the native business code, quota subject and an explicit reset time when present.
