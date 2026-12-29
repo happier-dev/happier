@@ -13,7 +13,7 @@ import {
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { describe, expect, it } from 'vitest';
 
-import type { RpcHandlerRegistrar } from '@/api/rpc/types';
+import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createLocalServicesDaemonRuntime } from '@/daemon/local/services/runtime';
 
 import { registerRestrictedRunnerMachineServices } from './registerRestrictedRunnerMachineServices';
@@ -53,21 +53,38 @@ describe('restricted Runner terminal real PTY QA', () => {
     const suiteDirectory = await mkdtemp(join(tmpdir(), 'happier-runner-terminal-real-'));
     const workingDirectory = join(suiteDirectory, 'workspace');
     await mkdir(workingDirectory, { recursive: true });
+    const sessionId = 'runner-session-real-pty';
+    const machineId = 'runner-machine-real-pty';
+    const context: RpcHandlerContext = {
+      signal: new AbortController().signal,
+      callerAuthority: 'present_user',
+      authorization: { kind: 'session.write', sessionId },
+      machineAdmission: {
+        actorAccountId: 'runner-account',
+        custodianAccountId: 'runner-account',
+        machineId,
+        installationId: 'runner-installation',
+        role: 'use',
+        encryptionMode: 'plain',
+      },
+      verifyMachineAdmissionCurrent: async () => true,
+    };
     const handlers = new Map<string, (params: unknown) => Promise<unknown>>();
     const registrar: RpcHandlerRegistrar = {
       registerHandler: (method, handler) => {
-        handlers.set(method, async (params) => await handler(params as never));
+        handlers.set(method, async (params) => await handler(params as never, context));
       },
     };
     const registration = registerRestrictedRunnerMachineServices({
       rpcHandlerManager: registrar,
       workingDirectory,
-      machineId: 'runner-machine-real-pty',
-      sessionId: 'runner-session-real-pty',
+      machineId,
+      sessionId,
       runtimeOrigin: 'https://home.example.test',
       runtimeToken: 'runner-token',
       stopSession: async () => ({ status: 'requested' }),
       terminalDeps: {
+        resolveHostHomeServerIdentityId: async () => 'srv_runner_terminal_fixture',
         env: {
           ...process.env,
           HAPPIER_DAEMON_TERMINAL_ENABLED: '1',
@@ -76,7 +93,7 @@ describe('restricted Runner terminal real PTY QA', () => {
         platform: process.platform,
       },
       localServicesRuntime: createLocalServicesDaemonRuntime({
-        machineId: 'runner-machine-real-pty',
+        machineId,
         inventoryEnabled: () => false,
         startLoop: false,
         inventoryAnnotations: { read: () => null, write: () => undefined },
@@ -94,7 +111,7 @@ describe('restricted Runner terminal real PTY QA', () => {
     try {
       const ensured = await handlers.get(RPC_METHODS.DAEMON_TERMINAL_ENSURE)?.({
         terminalKey: `runner-real-${Date.now()}`,
-        sessionId: 'runner-session-real-pty',
+        sessionId,
         cwd: workingDirectory,
         cols: 80,
         rows: 24,
