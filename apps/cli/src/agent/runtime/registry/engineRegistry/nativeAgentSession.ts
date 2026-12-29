@@ -3528,6 +3528,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             });
             const agentSkills = resolveSessionAgentSkills(hostRuntimeParams.skills);
             const mcpToolPolicy = hostRuntimeParams.mcpToolPolicy;
+            const nativeArgs = params.sessionInput.bootstrap.nativeArgs;
+            const nativeArgInput = nativeArgs?.length ? { nativeArgs } : {};
             const buildOpenRequest = (): AgentSessionOpenRequest =>
                 nativeForkSource
                     ? Object.freeze({
@@ -3547,6 +3549,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         sessionId,
                         cwd: agentCwd,
                         providerSessionId: resumeId,
+                        ...nativeArgInput,
                         ...(strictNativeResumeIdentity
                             ? { strictNativeResumeIdentity: true }
                             : {}),
@@ -3561,6 +3564,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         kind: 'create',
                         sessionId,
                         cwd: agentCwd,
+                        ...nativeArgInput,
                         ...openInputs,
                         ...(startupInstructions ? { startupInstructions } : {}),
                         ...(mcpServers ? { mcpServers } : {}),
@@ -3594,9 +3598,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 }>,
             ) => {
                 if (!openRequest) throw new Error('Native Session open request unavailable');
+                const { nativeArgs: _privateLaunchArgs, ...attestedRequest } = openRequest;
                 return await params.attestSessionOpen?.({
                     phase,
-                    request: openRequest,
+                    request: attestedRequest,
                     ...outcome,
                     providerSessionId: openRequest.kind === 'resume' && !outcome?.replacesProviderSessionId
                         ? openRequest.providerSessionId : outcome?.providerSessionId ?? null,

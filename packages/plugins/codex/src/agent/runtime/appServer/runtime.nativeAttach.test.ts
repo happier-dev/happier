@@ -118,6 +118,64 @@ describe('native Codex attachment preparation', () => {
     }, { rateLimitsRead: () => pendingRead });
   });
 
+  it('keeps ordered CLI configuration on the local app-server socket for one Session', async () => {
+    let nextSession = 0;
+    await withFixture(async ({ openConfiguredSession, endpoints, nativeLaunches }) => {
+      const first = await openConfiguredSession();
+      try {
+        const second = await openConfiguredSession();
+        try {
+          expect(endpoints).toHaveLength(2);
+          expect(new Set(endpoints).size).toBe(2);
+          const configuredBytes = nativeLaunches.map(args => args.flatMap((flag, index) => {
+            const value = args[index + 1];
+            return flag === '-c' && value?.startsWith('project_doc_max_bytes=') ? [value] : [];
+          }));
+          expect(configuredBytes).toEqual([
+            ['project_doc_max_bytes=4000', 'project_doc_max_bytes=5000'],
+            [],
+          ]);
+        } finally {
+          await second.dispose();
+        }
+      } finally {
+        await first.dispose();
+      }
+    }, {
+      sessionFactory: {
+        open(request, context) {
+          const sessionNumber = ++nextSession;
+          const sessionId = `configured-session-${sessionNumber}`;
+          return openCodexNativeAppServerConversation({
+            ...request,
+            sessionId,
+            ...(sessionNumber === 1 ? {
+              nativeArgs: ['--config', 'project_doc_max_bytes=4000', '-c', 'project_doc_max_bytes=5000'],
+            } : {}),
+          }, { ...context, session: { ...context.session, id: sessionId } });
+        },
+      },
+    });
+  });
+
+  it('refuses CLI configuration before opening an existing daemon app-server proxy', async () => {
+    await withFixture(async ({ openConfiguredSession, requests, nativeLaunches }) => {
+      const open = openConfiguredSession('retained-thread').then(async runtime => { await runtime.dispose(); });
+      await expect(open).rejects.toMatchObject({ code: 'agent_startup_transport_failed', retryable: false });
+      expect(requests).toEqual([]);
+      expect(nativeLaunches).toEqual([]);
+    }, {
+      appServerTransport: 'daemonProxy',
+      sessionFactory: {
+        open(request, context) {
+          return openCodexNativeAppServerConversation({
+            ...request, nativeArgs: ['-c', 'project_doc_max_bytes=4000'],
+          }, context);
+        },
+      },
+    });
+  });
+
   it('reopens the linked conversation on the same server after stopping it', async () => {
     let descriptor: AgentSessionRuntime['runtimeDescriptorV1'];
     let serverClosed = false;

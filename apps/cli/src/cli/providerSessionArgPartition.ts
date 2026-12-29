@@ -6,7 +6,7 @@ import { readProviderConnectionFlag } from '@/cli/commands/session/shared/readPr
 import type { AgentId } from '@happier-dev/agents';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
-import { countClaudeCliOptionValues } from '@happier-dev/agents/cli/claude-argv';
+import { readBundledAgentNativeCliOptionGrammar } from '@/plugins/projection/registry/bundledAgentNativeCliOptions';
 import type { AgentCliSessionCommandBuildInputV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -86,6 +86,8 @@ export interface ProviderSessionArgPartitionResult {
   readonly startingMode: string | undefined;
   readonly directory: string | undefined;
   readonly providerArgs: string[];
+  readonly nativeArgs: readonly string[];
+  readonly nativeOptionRefusal: string | undefined;
   /** What a person typed beside the options: the Session's first message. */
   readonly typedText: string | undefined;
   /** Options neither Happier nor the Agent's Session start reads. */
@@ -131,7 +133,7 @@ export function buildAgentCliSessionCommandBuildInput(params: Readonly<{
       ...(params.parsed.resume === undefined
         ? {}
         : { resume: params.parsed.resume }),
-      agentArgs: Object.freeze([...params.parsed.providerArgs]),
+      agentArgs: Object.freeze([...(params.parsed.nativeArgs.length ? params.parsed.agentSessionFlags : params.parsed.providerArgs)]),
     }),
     settings: params.settings,
     // The daemon/catalog owner resolves the exact scope-qualified Agent
@@ -188,9 +190,9 @@ function parseSessionControlTimestamp(raw: string, flag: string): number {
 }
 
 function splitEqualsFlag(raw: string): { flag: string; value: string } | null {
-  if (!raw.startsWith('--')) return null;
+  if (!raw.startsWith('-')) return null;
   const equalsIndex = raw.indexOf('=');
-  if (equalsIndex <= 2) return null;
+  if (equalsIndex < (raw.startsWith('--') ? 3 : 2)) return null;
   return {
     flag: raw.slice(0, equalsIndex),
     value: raw.slice(equalsIndex + 1),
@@ -232,7 +234,7 @@ export function partitionProviderSessionArgs(
   const directoryFlags = new Set<string>(opts.directoryFlags ?? DEFAULT_DIRECTORY_FLAGS);
   const yoloFlags = new Set<string>(opts.yoloProviderArgs ?? DEFAULT_YOLO_FLAGS);
   const versionFlags = new Set(opts.versionFlags ?? DEFAULT_VERSION_FLAGS);
-  const isClaude = areSameAgentRoutingIdentity(opts.providerSubcommand ?? DEFAULT_AGENT_ID, 'claude');
+  const nativeOptions = readBundledAgentNativeCliOptionGrammar(opts.providerSubcommand ?? DEFAULT_AGENT_ID);
 
   let startedBy: 'daemon' | 'terminal' | undefined;
   let refreshSettings = false;
@@ -263,6 +265,8 @@ export function partitionProviderSessionArgs(
   let helpRequested = false;
   let versionFlag: string | undefined;
   const providerArgs: string[] = [];
+  const nativeArgs: string[] = [];
+  let nativeOptionRefusal: string | undefined;
   const typedWords: string[] = [];
   const unsupportedOptions: string[] = [];
   const agentSessionFlags: string[] = [];
@@ -492,10 +496,10 @@ export function partitionProviderSessionArgs(
       continue;
     }
 
-    if (flag === '--resume' || arg === '-r') {
+    if (flag === '--resume' || flag === '-r') {
       const raw = equalsValue ?? input[i + 1];
       const hasValue = typeof raw === 'string' && !raw.startsWith('-');
-      if (!equalsValue && hasValue) i += 1;
+      if (equalsValue === undefined && hasValue) i += 1;
       resume = equalsValue !== undefined ? readOpaqueIdentifierValue(raw) : readOpaqueIdentifierFlagValue(raw);
       if (resume === undefined) unsupportedOptions.push(flag);
       if (opts.forwardResumeFlag) {
@@ -700,11 +704,30 @@ export function partitionProviderSessionArgs(
       continue;
     }
 
-    const operandCount = isClaude ? countClaudeCliOptionValues(input, i, 'terminalPositionalPrompt') : 0;
-    if (arg.startsWith('-')) unsupportedOptions.push(flag);
-    else typedWords.push(arg);
-    providerArgs.push(...input.slice(i, i + operandCount + 1));
-    i += operandCount;
+    if (arg.startsWith('-') && arg !== '-') {
+      if (!nativeOptions) {
+        unsupportedOptions.push(flag);
+      } else {
+        const operandCount = equalsValue === undefined ? nativeOptions.countValues(input, i, !opts.rootPrompt) : 0;
+        const operands = input.slice(i + 1, i + 1 + operandCount);
+        const refusal = nativeOptions.refusal?.(flag);
+        if (refusal) {
+          nativeOptionRefusal ??= refusal;
+          providerArgs.push(arg, ...operands);
+        } else if (nativeOptions.isInitialPromptFlag?.(flag)) {
+          if (equalsValue !== undefined) typedWords.push(equalsValue);
+          else typedWords.push(...operands);
+        } else {
+          nativeArgs.push(arg, ...operands);
+          providerArgs.push(arg, ...operands);
+        }
+        i += operandCount;
+        continue;
+      }
+    } else {
+      typedWords.push(arg);
+    }
+    providerArgs.push(arg);
   }
 
   if (providerConnectionId !== undefined && !modelId) {
@@ -803,6 +826,8 @@ export function partitionProviderSessionArgs(
     startingMode,
     directory,
     providerArgs,
+    nativeArgs,
+    nativeOptionRefusal,
     typedText,
     unsupportedOptions,
     agentSessionFlags,

@@ -19,15 +19,36 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 
 describeEngine('Claude', withClaudeEngine, recording);
 
+it('passes Claude options to the SDK process in order without replacing the first message', () => withClaudeEngine(async engine => {
+  const nativeArgs = ['--max-turns', '3', '--strict-mcp-config', '--append-system-prompt', 'Keep the draft private.'];
+  const session = await openSession({ ...engine, nativeArgs }, 'Revise the draft.');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    expect(engine.vendor.prompts[0]?.text).toMatch(/Revise the draft\.$/u);
+    const argv = engine.vendor.readSdkLaunchArgs();
+    const firstOption = argv.indexOf(nativeArgs[0]!);
+    expect(argv.slice(firstOption, firstOption + nativeArgs.length)).toEqual(nativeArgs);
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}));
+
 it('resumes with Ask first and applies live Mode changes over the Claude SDK transport', () => withClaudeEngine(async engine => {
   const { vendor } = engine;
-  const conversation = await openSession(engine, 'Edit the draft', createTestMetadata({
+  const nativeArgs = ['--continue=other', '-c', '--session-id', 'competing-id', '--fork-session',
+    '--from-pr', '123', '--resume=other', '-r=other', '--max-turns', '3'];
+  const conversation = await openSession({ ...engine, nativeArgs }, 'Edit the draft', createTestMetadata({
     path: engine.cwd, flavor: 'claude', claudeSessionId: '4b2f4045-8042-48bd-8f31-d02b96cde67a',
     sessionModeOverrideV1: { v: 1, modeId: 'ask-first', updatedAt: 1 },
   }));
   try {
     await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
     expect(vendor.prompts[0]?.resumed).toBe('4b2f4045-8042-48bd-8f31-d02b96cde67a');
+    const argv = vendor.readSdkLaunchArgs();
+    expect(argv.filter(arg => /^(?:-c|--continue|--session-id|--fork-session|--from-pr|-r|--resume)(?:=|$)/u.test(arg)))
+      .toEqual(['--resume']);
+    expect(argv[argv.indexOf('--resume') + 1]).toBe('4b2f4045-8042-48bd-8f31-d02b96cde67a');
+    expect(argv.slice(argv.indexOf('--max-turns'), argv.indexOf('--max-turns') + 2)).toEqual(['--max-turns', '3']);
     expect(vendor.readPermissionMode()).toBe('default');
     const edit = vendor.askForTool({ name: 'Edit', input: { file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised' } });
     await vi.waitFor(() => expect(conversation.openAsks).toBe(1));

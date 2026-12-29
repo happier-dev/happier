@@ -1,4 +1,4 @@
-import { CLAUDE_CLI_DIRECTORY_FLAGS } from '@happier-dev/plugin-sdk/agents';
+import { CLAUDE_CLI_DIRECTORY_FLAGS, countClaudeCliOptionValues } from '@happier-dev/plugin-sdk/agents';
 
 export type ClaudeCliSessionParsedArgs = Readonly<{
   startingMode?: string;
@@ -25,6 +25,24 @@ export const claudeCliSessionCommandConfig = {
   yoloAgentArgs: ['--dangerously-skip-permissions'],
   versionFlags: ['-v', '--version'],
 } as const;
+
+export const claudeCliNativeOptions = {
+  countValues: (args: readonly string[], index: number, terminalPrompt?: boolean) =>
+    countClaudeCliOptionValues(args, index, terminalPrompt ? 'terminalPositionalPrompt' : 'cli'),
+  isInitialPromptFlag: (flag: string) => flag === '-p' || flag === '--print',
+  refusal(flag: string): string | undefined {
+    switch (flag) {
+      case '--input-format':
+      case '--output-format':
+        return `Nothing was started. Happier manages Claude's input and output formats and cannot use ${flag} in a Session.`;
+      case '--init-only':
+      case '--maintenance':
+        return `Nothing was started. Claude's ${flag} exits instead of opening a Session. Run it with Claude directly.`;
+      default:
+        return undefined;
+    }
+  },
+};
 
 function normalizeStartingMode(value: string | undefined): 'terminal' | 'remote' | undefined {
   if (value === undefined) return undefined;

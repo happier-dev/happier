@@ -215,12 +215,13 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     } finally { unregister.close(); subscription.dispose(); await operations.disposeProviderSession(); }
   });
   describe('Agent start at open (first word)', () => {
-    const openRemote = (options: Readonly<{ startsRemote: boolean; resume?: string }>) => {
+    const openRemote = (options: Readonly<{ startsRemote: boolean; resume?: string; nativeArgs?: readonly string[] }>) => {
       const exec = createSdkExecFixture();
       const fixture = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
       const ctx = options.startsRemote ? { ...fixture, agentRuntime: { ...fixture.agentRuntime, startsRemote: true } } : fixture;
       const operations = createClaudeAgentSdkProviderOperations({ ctx, directory: '/tmp/claude-project', launchEnv: {},
         happierSessionId: 'sdk-start-at-open', permissionMode: 'default', enableSessionResumability: true,
+        nativeArgs: options.nativeArgs,
         ...(options.resume ? { initialProviderSessionId: options.resume } : {}) });
       const context = { session: { services: {
         activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
@@ -258,8 +259,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       }
     });
 
-    it('launches a fresh Claude when a launch setting changes before the first prompt', async () => {
-      const { exec, operations, subscription } = openRemote({ startsRemote: true });
+    it('preserves --continue when replacing idle Claude before the first prompt', async () => {
+      const { exec, operations, subscription } = openRemote({ startsRemote: true, nativeArgs: ['--continue'] });
       try {
         await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledTimes(1));
         await operations.updateProviderConfiguration({ modelId: 'claude-opus-4-1' });
@@ -268,6 +269,33 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         expect(exec.spawnClient).toHaveBeenCalledTimes(2);
         expect(userRecords(exec.processes[0]!.written)).toHaveLength(0);
         expect(userRecords(exec.processes[1]!.written)).toHaveLength(1);
+        for (const [request] of exec.spawnClient.mock.calls) {
+          expect(request.launch.args).toContain('--continue');
+        }
+        const completion = operations.waitForProviderTurnCompletion();
+        await exec.processes[1]!.emit({ type: 'result', subtype: 'success', is_error: false, result: 'answered' });
+        await expect(completion).resolves.toBeUndefined();
+      } finally { subscription.dispose(); await operations.disposeProviderSession(); }
+    });
+
+    it.each([true, false])('refuses to reuse --continue after an accepted prompt without a known ID (prelaunch=%s)', async startsRemote => {
+      const { exec, operations, subscription } = openRemote({ startsRemote, nativeArgs: ['--continue'] });
+      try {
+        if (startsRemote) {
+          await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledTimes(1));
+        }
+        operations.beginProviderTurn('first-turn');
+        await expect(operations.sendProviderTurnPrompt('first')).resolves.toEqual({ kind: 'accepted' });
+        expect(exec.spawnClient.mock.calls[0]?.[0].launch.args).toContain('--continue');
+        await exec.processes[0]!.exitWith({ exitCode: 1, signal: null });
+        await vi.waitFor(() => expect(operations.isTurnInFlight()).toBe(false));
+
+        operations.beginProviderTurn('second-turn');
+        await expect(operations.sendProviderTurnPrompt('second')).resolves.toMatchObject({
+          kind: 'rejected_before_effect',
+          failureCause: { providerErrorCode: 'agent_startup_transport_failed' },
+        });
+        expect(exec.spawnClient).toHaveBeenCalledTimes(1);
       } finally { subscription.dispose(); await operations.disposeProviderSession(); }
     });
   });

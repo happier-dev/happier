@@ -270,6 +270,26 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     }
   });
 
+  it('preserves --continue when terminal creation fails and is retried', async () => {
+    const terminalHost = createTerminalHostFixture();
+    const createHost = vi.mocked(terminalHost.service.createOrAttachHost);
+    const startupError = new Error('test terminal creation failed');
+    createHost.mockRejectedValueOnce(startupError);
+    const operations = createClaudeUnifiedTerminalProviderOperations({
+      ctx: createPluginContextFixture(terminalHost.service, createEventsFixture().service),
+      directory: '/tmp/claude-project', happierSessionId: 'terminal-retry',
+      hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default', nativeArgs: ['--continue'],
+    });
+    try {
+      await expect(operations.startProviderSession()).rejects.toBe(startupError);
+      await expect(operations.startProviderSession()).resolves.toMatchObject({ sessionId: terminalHost.handle.sessionName });
+      expect(createHost).toHaveBeenCalledTimes(2);
+      for (const [request] of createHost.mock.calls) {
+        expect(request.launch?.args).toContain('--continue');
+      }
+    } finally { await operations.disposeProviderSession(); }
+  });
+
   it('refuses malformed native configuration before terminal launch and preserves the original file', async () => {
     const configDir = await mkdtemp(join(tmpdir(), 'claudeterm-invalid-config-'));
     const configPath = join(configDir, '.claude.json');

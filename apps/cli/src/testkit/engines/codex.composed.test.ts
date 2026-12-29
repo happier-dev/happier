@@ -63,6 +63,32 @@ const { resolveToolCallsGroupSummary } = await import('../../../../ui/sources/co
 
 describeEngine('Codex', withCodexEngine, recording);
 
+it('passes Codex configuration overrides to the app server in order beside the first message', () => {
+  const launches: (readonly string[])[] = [];
+  return withCodexEngine(async engine => {
+    const nativeArgs = ['--config', 'project_doc_max_bytes=4000', '-c', 'project_doc_max_bytes=5000'];
+    const session = await openSession({ ...engine, nativeArgs }, 'Revise the draft.');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts.map(prompt => prompt.text)).toEqual([
+        expect.stringMatching(/Revise the draft\.$/u),
+      ]));
+      const args = launches.find(argv => argv.includes('project_doc_max_bytes=4000')) ?? [];
+      expect(args.filter(arg => arg.startsWith('project_doc_max_bytes='))).toEqual([
+        'project_doc_max_bytes=4000',
+        'project_doc_max_bytes=5000',
+      ]);
+      await engine.vendor.finishTurn();
+      await session.outcome();
+    } finally { await session.dispose(); }
+  }, undefined, undefined, false, {
+    observer: {
+      recordLaunch({ argv }) { launches.push(argv); },
+      recordAppServerRequest() {},
+    },
+  });
+});
+
+
 it('delivers messages sent during native compaction once and in order', () => withCodexEngine(async engine => {
   const events: AgentSessionRuntimeEvent[] = [];
   const session = await openSession(withRuntimeObserver(engine, event => events.push(event)), 'Before compaction');

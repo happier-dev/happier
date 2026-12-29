@@ -364,8 +364,13 @@ describe('foreground CLI runner authority scope', () => {
           expect(sessionId).toBe('cforegroundpolicysession01');
           if (op === 'open') return respond(200, { ok: true, terminalId: 'agent-terminal', byteOffset: 0 });
           expect(request.terminalId).toBe('agent-terminal');
-          if (op === 'read') return respond(200, { ok: true, terminalId: 'agent-terminal', frames: [],
-            nextByteOffset: 0, done: true });
+          if (op === 'read') {
+            const output = Buffer.from('Agent terminal ready\n');
+            return respond(200, { ok: true, terminalId: 'agent-terminal', frames: [{
+              t: 'bytes', terminalId: 'agent-terminal', seq: 0, byteOffset: 0,
+              byteLength: output.length, encoding: 'base64', data: output.toString('base64'),
+            }], nextByteOffset: output.length, done: true });
+          }
           expect(['input', 'detach']).toContain(op);
           return respond(200, { ok: true });
         }

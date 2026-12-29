@@ -72,6 +72,26 @@ Practical guidance:
 
 For service ids, security model, and environment overrides, see [Connected services](/accounts/connected-services).
 
+## Claude Code startup options
+
+On the 0.3 development line, pass Claude Code options when starting a terminal
+Session. For example, `happier claude --max-turns 3 --mcp-config ./mcp.json
+--strict-mcp-config "Review this change"` sends a first message and applies the
+options to Claude Code. Repeat `--mcp-config` for several files when providing
+a positional first message. Use Happier's `--model`, `--resume` and
+`--permission-mode` controls alongside Claude Code's options.
+
+Claude Code conversation selectors such as `--continue`, `--session-id`,
+`--fork-session` and `--from-pr` apply on the first launch. Happier uses the
+active conversation's ID when switching modes or restarting Claude within the
+Session. With an explicit Happier resume, that conversation takes precedence.
+If Claude has yet to confirm the conversation, Happier refuses to restart it.
+
+Use `-p` or `--print` to supply a first message. Use `--help` or `--version`
+to display information and exit. Happier manages the transport and refuses
+`--input-format`, `--output-format`, `--init-only` and `--maintenance` when
+starting a Session.
+
 ## Modes: local vs remote
 
 Happier supports two ways of running Claude:

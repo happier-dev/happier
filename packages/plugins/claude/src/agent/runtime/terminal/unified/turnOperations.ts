@@ -172,7 +172,7 @@ import { isClaudeUnifiedPendingInputInterruptAndRunEnabled } from './pendingInpu
 import { captureScreenState } from './tuiControls/controlRuntime.js';
 import { createClaudeUnifiedResumeTurnBarrier } from './resumeTurnBarrier.js';
 import {
-  applyClaudeUnifiedTerminalLaunchIntent,
+  createClaudeNativeLaunchArgs,
   type ClaudeUnifiedTerminalLaunchIntent,
 } from './launchIntent.js';
 import { classifyClaudeStartupRefusal } from './startupRefusal.js';
@@ -420,6 +420,7 @@ export type ClaudeUnifiedTerminalTurnOperationsParams = Readonly<{
   happierSessionId: string;
   hostPreference: TerminalHostPreference;
   launchEnv: Readonly<Record<string, string>>;
+  nativeArgs?: readonly string[];
   skills?: AgentSessionSkillDelivery;
   idleCompaction?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionOpenRequest['idleCompaction'];
   mcpToolPolicy?: Readonly<Record<string, AgentSessionMcpToolPolicy>>;
@@ -2113,6 +2114,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
   // The launch's merged settings, as a private file (one per launch; replaced on relaunch).
   let launchArgsForSpawn: ReturnType<typeof materializeClaudeMcpConfigArgsForSpawn> | undefined;
 
+  const nativeLaunchArgs = createClaudeNativeLaunchArgs(params.nativeArgs);
+
   async function ensureHost(): Promise<TerminalHostHandle> {
     if (state.disposed) {
       throw new Error('Claude unified terminal runtime is disposed');
@@ -2132,6 +2135,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       if (retained) {
         retainedHostAdopted = true;
         state.handle = retained;
+        nativeLaunchArgs.consumeStartupSelectors();
         await subscribeToHostExit(retained);
         return retained;
       }
@@ -2167,8 +2171,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
         permissionMode: launchPermissionMode ?? 'default',
         agentModeId: launchAgentModeId,
       });
-      launchArgsForSpawn = materializeClaudeMcpConfigArgsForSpawn(applyClaudeUnifiedTerminalLaunchIntent(await resolveClaudeSessionLaunchSettingsOverlayArgs({
+      const resumeId = requestedResumeProviderSessionId ?? state.providerSessionId
+        ?? params.knownProviderSession?.providerSessionId;
+      launchArgsForSpawn = materializeClaudeMcpConfigArgsForSpawn(await resolveClaudeSessionLaunchSettingsOverlayArgs({
         args: [
+          ...nativeLaunchArgs.read(Boolean(resumeId)),
+          ...(resumeId ? ['--resume', resumeId] : []),
           ...buildClaudeSettingSourcesArgs(params.settingSources),
           ...(params.supportsSystemPromptSnapshotOff === true ? ['--system-prompt-snapshot', 'off'] : []),
           ...(startupInstructionsFile?.args ?? []),
@@ -2204,8 +2212,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         providerSettingsEnv: params.providerSettingsEnv,
         allowedTools: params.allowedTools,
         unlistedTools: params.unlistedTools,
-      }, message => params.ctx.logger.warn(message)), params.launchIntent ?? { kind: 'new_session' }),
-      message => params.ctx.logger.warn(message), ['--settings']);
+      }, message => params.ctx.logger.warn(message)), message => params.ctx.logger.warn(message), ['--settings']);
       handle = await params.ctx.agentRuntime.terminalHost.createOrAttachHost({
         preference: params.hostPreference,
         sessionName: resolution.hostKind === 'herdr' ? 'default' : sessionName,
@@ -2221,6 +2228,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
           env: stripConnectedServiceRuntimeMetadata({ ...params.launchEnv }),
         },
       });
+      nativeLaunchArgs.consumeStartupSelectors();
       if (state.disposed) {
         // Stop came while the terminal was being created and had none to close yet.
         await params.ctx.agentRuntime.terminalHost.dispose(handle, resolveClaudeTerminalHostDisposeIntent(disposeReason));

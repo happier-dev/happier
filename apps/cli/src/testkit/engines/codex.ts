@@ -52,7 +52,7 @@ type CodexEngine = SimulatedEngine & {
 export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<void>, observeThreadStart?: (params: Record<string, unknown>) => void,
   stdioMaxFrameBytes?: number, connectedAccount = false,
   fixtureOptions?: Pick<NonNullable<Parameters<typeof withCodexNativeAttachFixture>[1]>,
-    'nativeVersion' | 'configRequirements' | 'nativeProcessResult' | 'threadStartFailure'>) => {
+    'nativeVersion' | 'configRequirements' | 'nativeProcessResult' | 'threadStartFailure' | 'observer'>) => {
   let native: { socket: WebSocket; threadId: string; turnId: string } | null = null;
   let calls = 0;
   let refusal: string | null = null;

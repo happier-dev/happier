@@ -1503,9 +1503,21 @@ happier codex --model <model-id> "Add a changelog entry"
 ```
 
 `--resume <id>`, `--model`, `--permission-mode` and Happier's other options work
-beside the text. An option Happier can't use, such as Claude Code's
-`--system-prompt`, is refused by name and nothing starts. Put `--` before text
-that begins with a dash.
+beside the text. On the 0.3 development line, you can also supply startup options
+to [Claude Code](/agents/claude), or configuration overrides to
+[Codex App Server](/agents/codex):
+
+```bash
+happier claude --max-turns 3 --append-system-prompt "Use short replies" "Review this change"
+happier codex -c project_doc_max_bytes=4000 "Review this change"
+```
+
+Agent startup options survive mode switches while the Session runner is alive and must be supplied again for a new runner, including after a daemon restart or cold resume.
+
+Put `--` before message text that begins with a dash. For a newer Claude Code
+option that takes a value, use `--option=value` so its value stays with the
+option. Happier subcommands such as `happier session create` accept their own
+documented options.
 
 ## Happier tools
 

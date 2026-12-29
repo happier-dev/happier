@@ -2,6 +2,7 @@ import type { AgentId } from '@happier-dev/agents';
 import { randomUUID } from 'node:crypto';
 import { consumeSessionInitialAccessFile } from '@/daemon/spawn/sessionInitialAccessFile';
 import { errorFrame, warn } from '@happier-dev/cli-common/output';
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { readBackendTargetRefV2, readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -280,6 +281,9 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
       const resume = parsed.resume;
       const profileQuery = parsed.profileQuery ?? '';
       const startedBy = resolved.startedBy ?? 'terminal';
+      if (startedBy !== 'daemon' && parsed.nativeOptionRefusal) {
+        throw new Error(parsed.nativeOptionRefusal);
+      }
       if (startedBy !== 'daemon' && parsed.unsupportedOptions.length > 0) {
         throw new Error(`Nothing was started. Happier can't use ${[...new Set(parsed.unsupportedOptions)].join(', ')} here${
           parsed.unsupportedOptions.some(option => option === '--resume' || option === '-r') ? ' (resume needs the id of a conversation)' : ''
@@ -1101,6 +1105,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         accountSettingsContext,
         ...providerSpawnExtras,
         ...extraOptions,
+        ...(parsed.nativeArgs.length ? { nativeArgs: parsed.nativeArgs } : {}),
         existingSessionId: foreground.birth?.sessionId ?? (normalizedExistingSessionId || undefined),
         sessionAttachFilePath: foreground.birth?.attachFilePath ?? params.context.directSessionLaunch?.sessionAttachFilePath,
         ...(admittedPermission ? {
@@ -1165,12 +1170,12 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
       const rawLines = error instanceof DirectProviderLaunchError
         ? presentProviderCliRefusal(error.providerError, describeOwnUnreadableKey(error.providerError))
         : [error instanceof Error ? error.message : 'Unknown error'];
-      console.error(errorFrame('Error:', rawLines));
+      console.error(errorFrame('Error:', rawLines.map(redactBugReportSensitiveText)));
       if (sessionEnvironment.DEBUG) {
         const rawDiagnostic = error instanceof Error
           ? `${error.name}: ${error.message}${error.stack ? `\n${error.stack}` : ''}`
           : String(error);
-        console.error(rawDiagnostic);
+        console.error(redactBugReportSensitiveText(rawDiagnostic));
       }
       await cleanupForegroundAdmission();
       // A Session added to a session host ends only itself; a runner exits its process.

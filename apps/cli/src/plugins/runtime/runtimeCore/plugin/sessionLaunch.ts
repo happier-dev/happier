@@ -49,6 +49,7 @@ export type PluginSessionBindingInput = Readonly<{
         target?: BackendTargetRefV2Input;
         source?: 'daemon' | 'terminal';
         accountSettingsContext?: AccountSettingsContext | null;
+        nativeArgs?: readonly string[];
         environmentVariables?: Readonly<Record<string, string>>;
         unsetEnvironmentVariables?: readonly string[];
         resolveLateEnvironment?: HostPrivateLateSessionEnvironmentResolver;
@@ -124,6 +125,7 @@ export type PluginHostSessionRuntimeOptions = Readonly<{
     resume?: string;
     nativeForkSource?: NativeForkSource;
     accountSettingsContext?: AccountSettingsContext | null;
+    nativeArgs?: readonly string[];
     environmentVariables?: Readonly<Record<string, string>>;
     unsetEnvironmentVariables?: readonly string[];
     resolveLateEnvironment?: HostPrivateLateSessionEnvironmentResolver;
@@ -375,6 +377,9 @@ export function buildPluginSessionBindingInput(raw: unknown): PluginSessionBindi
     const modelSelection = readModelSelection(raw);
     const agentCliLaunch = readBoundAgentCliLaunchSpec(raw.agentCliLaunch);
     const nativeForkSource = readNativeForkSource(raw.nativeForkSource);
+    const nativeArgs = Array.isArray(raw.nativeArgs) && raw.nativeArgs.every((arg): arg is string => typeof arg === 'string')
+        ? Object.freeze([...raw.nativeArgs])
+        : undefined;
     const initialTitle = readOptionalString(raw.initialTitle);
     const workingDirectory = readWorkspacePathSpellingV1(raw.directory);
     const placementOrigin = raw.placementOrigin === undefined
@@ -451,6 +456,7 @@ export function buildPluginSessionBindingInput(raw: unknown): PluginSessionBindi
         ...(primaryTeamId !== undefined ? { primaryTeamId } : {}),
         ...(teamCredentialBindings !== undefined ? { teamCredentialBindings } : {}),
         bootstrap: Object.freeze({
+            ...(nativeArgs?.length ? { nativeArgs } : {}),
             ...(workingDirectory ? { workingDirectory } : {}),
             ...(isRecord(raw.backendTarget) ? { target: raw.backendTarget as BackendTargetRefV2Input } : {}),
             ...(raw.startedBy === 'daemon' || raw.startedBy === 'terminal'
@@ -570,6 +576,7 @@ export function buildPluginHostSessionRuntimeOptions(
         ...(input.bootstrap.accountSettingsContext !== undefined
             ? { accountSettingsContext: input.bootstrap.accountSettingsContext }
             : {}),
+        ...(input.bootstrap.nativeArgs ? { nativeArgs: input.bootstrap.nativeArgs } : {}),
         ...(input.bootstrap.environmentVariables
             ? { environmentVariables: { ...input.bootstrap.environmentVariables } }
             : {}),

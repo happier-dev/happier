@@ -767,6 +767,8 @@ export type AgentSessionOpenRequest =
     /** Happier's own small text task (a title, a commit message). Its empty tool list asks for
      * plain text; it is no limit that a person set. Omission keeps the list a limit to enforce. */
     backgroundTask?: true;
+    /** Machine-local arguments authored for this Session's native CLI. Treat values as private launch data. */
+    nativeArgs?: readonly string[];
     launchEnvironment?: AgentLaunchEnvironment;
     /** Agent-owned runtime identity, interpreted only by the target Agent. */
     runtimeDescriptorV1?: RuntimeDescriptorV1;

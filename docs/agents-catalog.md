@@ -1669,8 +1669,11 @@ preference, a daemon-started invocation, or malformed start-origin arguments kee
 their existing admission behavior.
 `sessionFlags` names the options an Agent's own `buildSessionOptions` reads, such
 as Pi's `--continue`. The terminal builds the command from the manifest, before
-any plugin runtime is loaded, and refuses an option that neither Happier nor this
-list knows.
+any plugin runtime is loaded. On the 0.3 development line, the bundled CLI
+argument grammar partitions native Claude Code options and Codex App Server
+configuration overrides from Happier controls and the first message. Native
+arguments travel with the local launch input. Agent manifests continue to
+declare the Session flags read by their own `buildSessionOptions` contribution.
 
 In the development daemon inventory, `installed` records an admitted native
 runtime or a runnable CLI established by the launch resolver. Optional version

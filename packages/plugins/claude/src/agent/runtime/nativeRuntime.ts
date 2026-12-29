@@ -1800,6 +1800,7 @@ async function openClaudeNativeAgentSdkConversation(input: ClaudeNativeSdkOpenIn
     permissionEngine: createClaudeNativePermissionEngine(context,
       input.scope === 'session' && !input.context.session.executionRunId ? input.context.session.services.modes : undefined),
     directory: request.cwd,
+    ...(input.scope === 'session' ? { nativeArgs: input.request.nativeArgs } : {}),
     launchEnv: launchSettings.launchEnv,
     providerSettingsEnv: launchSettings.providerSettingsEnv,
     advancedOptions: launchSettings.advancedOptions,

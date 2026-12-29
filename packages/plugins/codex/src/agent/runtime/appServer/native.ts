@@ -1,3 +1,4 @@
+import { readCodexAppServerCliConfigOverrides } from '../../cli/command.js';
 import {
   type AgentExecutionRunConversationRuntimeV1,
   type AgentExecutionRunConversationSendOptionsV1,
@@ -1021,6 +1022,17 @@ export async function openCodexNativeAppServerConversation(
   if (appServerTransport === 'daemonProxy' && request.configuration?.unlistedTools === 'deny') {
     throw createSanitizedNativeStartupError(new PluginError({ code: 'codex_tool_restriction_unsupported_transport' }), 'client_start');
   }
+  const configOverrides = readCodexAppServerCliConfigOverrides(session?.request.nativeArgs ?? []);
+  if (configOverrides.length > 0) {
+    if (appServerTransport === 'daemonProxy') {
+      throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
+        message: 'Happier cannot apply -c/--config to an already-running Codex server. Start a new Session with -c key=value.' });
+    }
+    if (runtimeDescriptor?.appServerTransport === 'cloud') {
+      throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
+        message: 'Happier cannot apply -c/--config to Codex Cloud. Start a local Codex Session with -c key=value.' });
+    }
+  }
   const cloud = session && runtimeDescriptor?.appServerTransport === 'cloud'
     ? { ...session, descriptor: runtimeDescriptor, turn: createCloudTurnRuntime(session.request, session.context.signal) }
     : null;
@@ -1166,6 +1178,7 @@ export async function openCodexNativeAppServerConversation(
     initialProviderSessionId: providerSessionId,
     appServerEndpoint: sharedAppServer?.endpoint,
     appServerTransport,
+    configOverrides,
     initialModelId: readInitialModelId(request),
     initialProviderModel: request.providerBinding?.model,
     initialProviderConnectionId: request.providerBinding?.connectionId,

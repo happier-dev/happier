@@ -1,59 +1,34 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyClaudeUnifiedTerminalLaunchIntent } from './launchIntent.js';
+import { createClaudeNativeLaunchArgs } from './launchIntent.js';
 
-describe('applyClaudeUnifiedTerminalLaunchIntent', () => {
-  it('preserves resume-shaped operands and the words after the option terminator', () => {
-    expect(applyClaudeUnifiedTerminalLaunchIntent([
-      '--system-prompt', '--resume', '--debug-file', '--continue', '--', '--fork-session',
-    ], { kind: 'resume_native', providerSessionId: 'native-session' })).toEqual([
-      '--system-prompt', '--resume', '--debug-file', '--continue', '--resume', 'native-session', '--', '--fork-session',
-    ]);
-  });
-
-  it('replaces every conflicting continuation, session-id, and fork flag with one exact resume ID', () => {
-    const args = applyClaudeUnifiedTerminalLaunchIntent([
+describe('Claude native launch options', () => {
+  it('uses conversation selectors on the first launch and leaves them out of relaunches', () => {
+    const argv = [
       '--model', 'claude-opus-4-6',
-      '--continue',
-      '-c',
-      '--resume', 'stale-long',
-      '-r', 'stale-short',
-      '--resume=stale-equals',
-      '-r=stale-short-equals',
-      '--session-id', 'stale-session',
-      '--session-id=stale-session-equals',
-      '--fork-session',
-      '--fork-session=stale-fork',
+      '--continue', '--continue=other', '-c', '-c=other',
+      '--resume', 'old', '-r', 'old', '--resume=old', '-r=old',
+      '--session-id', '-stale-id', '--session-id=old',
+      '--fork-session', '--fork-session=true', '--from-pr', '123', '--from-pr=123',
       '--permission-mode', 'default',
-    ], {
-      kind: 'resume_native',
-      providerSessionId: 'provider-session-exact',
-    });
+    ];
+    const options = createClaudeNativeLaunchArgs(argv);
+    expect(options.read(false)).toEqual(argv);
+    options.consumeStartupSelectors();
+    expect(() => options.read(false)).toThrow(expect.objectContaining({
+      code: 'agent_startup_transport_failed',
+      retryable: false,
+    }));
+    expect(options.read(true)).toEqual(['--model', 'claude-opus-4-6', '--permission-mode', 'default']);
+  });
 
-    expect(args).toEqual([
-      '--model', 'claude-opus-4-6',
-      '--permission-mode', 'default',
-      '--resume', 'provider-session-exact',
+  it('filters competing selectors even on the first launch when the runtime owns an identity', () => {
+    const options = createClaudeNativeLaunchArgs([
+      '--system-prompt', '--resume', '--debug-file', '--continue',
+      '--resume', '--fork-session', '--', '--session-id',
     ]);
-  });
-
-  it('does not add a resume argument for a new session', () => {
-    expect(applyClaudeUnifiedTerminalLaunchIntent([
-      '--model', 'claude-sonnet-4-5',
-      '--resume', 'stale-session',
-      '--fork-session',
-    ], {
-      kind: 'new_session',
-    })).toEqual(['--model', 'claude-sonnet-4-5']);
-  });
-
-  it('removes a required session-id value while leaving the flag after an optional resume intact', () => {
-    expect(applyClaudeUnifiedTerminalLaunchIntent([
-      '--session-id', '-stale-id',
-      '--resume', '--permission-mode', 'default',
-    ], {
-      kind: 'resume_native',
-      providerSessionId: 'provider-session-exact',
-    })).toEqual(['--permission-mode', 'default', '--resume', 'provider-session-exact']);
+    expect(options.read(true)).toEqual([
+      '--system-prompt', '--resume', '--debug-file', '--continue', '--', '--session-id',
+    ]);
   });
 });

@@ -160,6 +160,7 @@ export async function openClaudeNativeUnifiedTerminalSession(
     hostPreference: readClaudeTerminalRuntimeSelection(input.request.runtimeDescriptorV1)?.host
       ?? readHostPreference(hostSetting),
     launchEnv,
+    nativeArgs: input.request.nativeArgs,
     idleCompaction: input.request.idleCompaction,
     skills: input.request.skills,
     mcpToolPolicy: input.request.mcpToolPolicy,

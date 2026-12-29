@@ -93,6 +93,7 @@ export type SimulatedEngine = Readonly<{
   configuredAcp?: AcpCatalogDefinitionV1;
   cwd: string;
   env?: Readonly<Record<string, string>>;
+  nativeArgs?: readonly string[];
   launchSecret?: Readonly<{ name: string; value: string }>;
   model: string;
   configOptions?: Readonly<Record<string, string>>;

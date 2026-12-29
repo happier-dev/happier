@@ -537,6 +537,19 @@ const withTerminal = (
   });
 }, true);
 
+it('starts the terminal with Claude’s continuation selector and native options in order', () => withTerminal(async engine => {
+  const nativeArgs = ['--continue', '--max-turns', '3', '--strict-mcp-config', '--append-system-prompt', 'Keep the draft private.'];
+  const session = await openSession({ ...engine, nativeArgs }, 'Revise the draft.');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    expect(engine.vendor.prompts[0]?.text).toMatch(/Revise the draft\.$/u);
+    const createHost = vi.mocked(engine.sessionOwners!.terminalHost!.createOrAttachHost);
+    const argv = createHost.mock.calls[0]![0].launch!.args ?? [];
+    const firstOption = argv.indexOf(nativeArgs[0]!);
+    expect(argv.slice(firstOption, firstOption + nativeArgs.length)).toEqual(nativeArgs);
+  } finally { await session.dispose(); }
+}));
+
 const poolSelection = {
   kind: 'group', serviceId: 'happier.agent.claude/claude-subscription', groupId: 'team-pool',
   activeProfileId: 'workspace-member', fallbackProfileId: 'fallback-member', generation: 7,

@@ -124,6 +124,15 @@ Codex on a Machine signed in to the same ChatGPT account.
 
 See [Start a new session](/sessions/start-a-session) for the placement workflow.
 
+## Codex App Server configuration overrides
+
+On the 0.3 development line, `happier codex -c key=value "First message"`
+passes a Codex configuration override when Happier launches App Server for the
+Session. Repeat `-c` or `--config` to supply multiple overrides in order.
+They apply only to that Session's own local App Server. Happier refuses
+overrides for existing daemon App Server connections and Codex Cloud.
+Happier also refuses other Codex startup options that it cannot pass to App Server.
+
 ## Start in Happier, continue in the terminal
 
 Codex supports Happier’s attach flow for app-started sessions:

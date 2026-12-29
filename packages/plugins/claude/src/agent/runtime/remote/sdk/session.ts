@@ -26,6 +26,7 @@ import { createClaudeBackgroundTaskCauses, startsClaudeRun, type ClaudeBackgroun
 import { createClaudeSkillUsageWitness } from './skillUsage.js';
 import { CLAUDE_MCP_CONFIG_UNAVAILABLE_CODE, readClaudeMcpStartupFailure } from '../../../mcp/managedPolicy.js';
 import { parseMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createClaudeNativeLaunchArgs } from '../../terminal/unified/launchIntent.js';
 import { buildClaudeMcpConfigArgs, materializeClaudeMcpConfigArgsForSpawn } from '../../../mcp/materializeConfigArgs.js';
 import {
     projectPluginFailureText,
@@ -968,6 +969,7 @@ export type ClaudeAgentSdkTurnOperationsParams = Readonly<{
     permissionEngine?: ClaudePermissionEngine;
     directory: string;
     launchEnv: Readonly<Record<string, string>>;
+    nativeArgs?: readonly string[];
     providerSettingsEnv?: ClaudeProviderSettingsEnv;
     advancedOptions?: ClaudeRemoteAdvancedOptions;
     settingSources?: QueryOptions['settingSources'];
@@ -1891,16 +1893,20 @@ export function createClaudeAgentSdkTurnOperations(
         },
     };
 
+    const nativeLaunchArgs = createClaudeNativeLaunchArgs(params.nativeArgs);
     const sdkRequestClocks = new WeakMap<SDKMessage, number>();
     function createOwnedQuery(config: Parameters<typeof queryWithContext>[1], readTurnId?: () => string | null): ClaudeSdkQuery {
         if (runtimeDisposed) throw new Error('Claude Agent SDK runtime is disposed.');
         let inference: { id: string; sessionId: string | null; startedAtMs: number } | null = null;
+        const cliArgs = nativeLaunchArgs.read(Boolean(config.options?.resume));
+        if (config.options?.resume) nativeLaunchArgs.consumeStartupSelectors();
         const turnQuery = queryWithContext(params.queryContext ?? params.ctx.agentRuntime.exec, {
             ...config,
             // Apply the Run ceiling after advanced/native options, including idle control queries.
             options: {
                 ...config.options,
                 ...noToolsLaunchOptions,
+                ...(cliArgs.length ? { extraArgs: [...(config.options?.extraArgs ?? []), ...cliArgs] } : {}),
                 onPermissionAbort: (agentId) => {
                     // A Stop for the main request can end as error_during_execution.
                     // Claude stops a background agent's request within the shared query.
@@ -3427,6 +3433,7 @@ export function createClaudeAgentSdkTurnOperations(
                 await terminalLaunchArgs?.cleanup();
                 terminalLaunchArgs = materializeClaudeMcpConfigArgsForSpawn(await resolveClaudeSessionLaunchSettingsOverlayArgs({
                         args: [
+                            ...nativeLaunchArgs.read(Boolean(resumeId)),
                             ...(resumeId ? ['--resume', resumeId] : []),
                             ...(terminalStartupInstructions?.args ?? []),
                             ...(params.supportsSystemPromptSnapshotOff === true ? ['--system-prompt-snapshot', 'off'] : []),
@@ -3491,6 +3498,7 @@ export function createClaudeAgentSdkTurnOperations(
             if (!binding || (owned && input.kind === 'launch_failed')) return;
             if (input.kind === 'started') {
                 if (runtimeDisposed || !pending) return;
+                nativeLaunchArgs.consumeStartupSelectors();
                 preparedLocalHookBinding = null;
                 providerActivityLedger.registerTerminalOwner(binding);
                 // The local terminal Agent owns the conversation now; an earlier SDK Agent never sees what is typed there.
@@ -3739,6 +3747,7 @@ export function createClaudeAgentSdkTurnOperations(
                             hostTurnId, completion, submission, settle };
                     }) : null;
                     const transportOutcome = await retainedQuery.sendUserMessage(promptContent, nativeUserMessageId);
+                    if (transportOutcome.kind !== 'rejected_before_effect') nativeLaunchArgs.consumeStartupSelectors();
                     let outcome = projectPromptTransportOutcome(transportOutcome);
                     if (outcome.kind === 'rejected_before_effect' && waitingTurn?.submission === submission) {
                         waitingTurn.settle(false);
@@ -3822,6 +3831,7 @@ export function createClaudeAgentSdkTurnOperations(
                 disposeQuery = turnQuery;
                 void consumeTurnMessages(turnQuery, completion, submittedTurnId, launchEffort);
                 const transportOutcome = await turnQuery.promptTransportOutcome;
+                if (transportOutcome.kind !== 'rejected_before_effect') nativeLaunchArgs.consumeStartupSelectors();
                 const outcome = projectPromptTransportOutcome(transportOutcome);
                 publishTransportOutcome(outcome, nativeUserMessageId);
                 return outcome;

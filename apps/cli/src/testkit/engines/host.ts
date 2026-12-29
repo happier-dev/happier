@@ -539,6 +539,7 @@ export async function openSession(
       sessionModeId: engine.acpSessionModeId,
       ...(stored ? {} : { sessionConfigOptionOverrides: options(engine) }),
       ...(resume ? { resume } : {}),
+      nativeArgs: engine.nativeArgs,
       environmentVariables: { ...nativeHome, ...engine.env, ...(engine.launchSecret ? { [engine.launchSecret.name]: engine.launchSecret.value } : {}) },
     }),
   });

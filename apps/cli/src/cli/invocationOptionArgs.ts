@@ -1,6 +1,5 @@
 import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
-import { areSameAgentRoutingIdentityV1 } from '@happier-dev/protocol/plugins/contribution-key';
-import { countClaudeCliOptionValues } from '@happier-dev/agents/cli/claude-argv';
+import { readBundledAgentNativeCliOptionGrammar } from '@/plugins/projection/registry/bundledAgentNativeCliOptions';
 import { argvBeforeOptionTerminator } from './processArgs';
 
 export const ROOT_PROMPT_FLAG = '--prompt';
@@ -15,16 +14,16 @@ export function readCliInvocationOptionArgs(
     agentId = argv[0]?.startsWith('-') || !argv[0] ? DEFAULT_AGENT_ID : argv[0],
 ): readonly string[] {
     const options = argvBeforeOptionTerminator(argv);
-    const isClaude = areSameAgentRoutingIdentityV1(agentId, 'claude');
+    const nativeOptions = readBundledAgentNativeCliOptionGrammar(agentId);
     const isRootLaunch = argv[0]?.startsWith('-');
-    if (!isClaude && !isRootLaunch) return options;
+    if (!nativeOptions && !isRootLaunch) return options;
     const controls = [...options];
     for (let index = 0; index < options.length; index += 1) {
         // The root parser validates the raw value. A misplaced flag is still its
         // operand and must not start a tmux window or switch the runner role.
         const values = isRootLaunch && options[index] === ROOT_PROMPT_FLAG
             ? Number(index + 1 < options.length)
-            : isClaude ? countClaudeCliOptionValues(options, index) : 0;
+            : nativeOptions?.countValues(options, index) ?? 0;
         for (let operand = index + 1; operand <= index + values; operand += 1) {
             if (options[operand]?.startsWith('-')) controls[operand] = '';
         }

@@ -845,6 +845,7 @@ export type HostSessionRuntimeRunOptions = {
   accountSettingsContext?: import('@/settings/accountSettings/bootstrapAccountSettingsContext').AccountSettingsContext | null;
   environmentVariables?: Record<string, string>;
   unsetEnvironmentVariables?: readonly string[];
+  nativeArgs?: readonly string[];
   resolveLateEnvironment?: import('@/plugins/runtime/runtimeCore/plugin/sessionLaunch').HostPrivateLateSessionEnvironmentResolver;
   launchControlMetadata?: SessionLaunchControlMetadata;
   /**
@@ -5401,6 +5402,7 @@ function createCanonicalHostSessionRuntimeRunOptions(
     ...(opts.sessionAttachSecret ? { sessionAttachSecret: opts.sessionAttachSecret } : {}),
     resume: opts.resume,
     accountSettingsContext: opts.accountSettingsContext ?? null,
+    ...(opts.nativeArgs ? { nativeArgs: opts.nativeArgs } : {}),
     ...(opts.environmentVariables ? { environmentVariables: { ...opts.environmentVariables } } : {}),
     ...(opts.unsetEnvironmentVariables
       ? { unsetEnvironmentVariables: normalizeUnsetEnvKeys(opts.unsetEnvironmentVariables) }

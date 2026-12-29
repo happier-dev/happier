@@ -377,6 +377,7 @@ type CodexAppServerRuntimeParams = CodexAppServerRuntimeTarget & Readonly<{
   activeInput?: AgentSessionRuntimeContext['session']['services']['activeInput'];
   appServerEndpoint?: string | null;
   appServerTransport?: 'daemonProxy' | null;
+  configOverrides?: readonly string[];
   initialModelId?: string | null;
   initialCollaborationModeId?: string | null;
   initialWorkspaceWrites?: 'allow' | 'deny';
@@ -2924,7 +2925,7 @@ export function createCodexAppServerRuntime(
       clientPromise = params.host.createClient({
         cwd: params.directory,
         processEnv,
-        configOverrides: bindsOverridesPerThread ? [] : processOverrides,
+        configOverrides: [...(params.configOverrides ?? []), ...(!bindsOverridesPerThread ? processOverrides : [])],
         disableUserMcpServers: !bindsOverridesPerThread,
         toolRestrictionRequired: mustProveCodexToolRestriction(params.toolRestriction, params.backgroundTask),
         toolRestrictionAllowedMcpServerKeys: [...mcpServerKeys.values()],

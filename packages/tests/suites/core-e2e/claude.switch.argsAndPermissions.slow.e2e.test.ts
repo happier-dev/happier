@@ -1,18 +1,21 @@
+// @happier-test-preparation host-native
+
 import { afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 import { parsePermissionIntentAlias } from '@happier-dev/agents';
+import { resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol';
 
 import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
-import { tryDecryptSessionOwnerMetadata } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
+import { openSessionForRead, tryDecryptSessionOwnerMetadata } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
 import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
-import { createSessionWithCiphertexts, fetchAllMessages, fetchSessionV2 } from '../../src/testkit/sessions';
+import { createSessionWithCiphertexts, fetchSessionV2 } from '../../src/testkit/sessions';
 import { repoRootDir } from '../../src/testkit/paths';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { spawnLoggedProcess } from '../../src/testkit/process/spawnProcess';
@@ -36,7 +39,6 @@ async function sendPrompt(params: Readonly<{
   sessionId: string;
   secret: Uint8Array;
   text: string;
-  metaExtras?: Record<string, unknown>;
 }>): Promise<void> {
   const localId = randomUUID();
   const queued = await enqueuePendingQueueV2({
@@ -49,7 +51,7 @@ async function sendPrompt(params: Readonly<{
       role: 'user',
       content: { type: 'text', text: params.text },
       localId,
-      meta: { source: 'ui', sentFrom: 'e2e', ...params.metaExtras },
+      meta: { source: 'ui', sentFrom: 'e2e' },
     }, params.secret),
   });
   expect(queued.status).toBe(200);
@@ -61,7 +63,8 @@ async function startClaudeSwitchCli(params: {
   env: NodeJS.ProcessEnv;
   sessionId: string;
   flags?: string[];
-}): Promise<() => Promise<void>> {
+  withInteractiveTerminal?: boolean;
+}) {
   const launch = await resolveCliTestLaunchSpec(params, { preferSourceEntrypoint: true });
   // The terminal command would start this computer's service itself; from source that start alone can
   // outlast the wait for the Agent, which is what this test is about.
@@ -69,55 +72,47 @@ async function startClaudeSwitchCli(params: {
   const daemon = await startTestDaemon({
     testDir: params.testDir, happyHomeDir: params.cliHome, env: daemonEnv, cliLaunchSpec: launch, requireMachineControlReady: true,
   });
-  const proc = spawnLoggedProcess({
-    command: launch.command,
-    args: [...launch.args, 'claude', '--existing-session', params.sessionId, '--started-by', 'terminal',
-      // Without a real screen a start follows the Session; this journey begins on the Agent's own screen.
-      '--happy-starting-mode', 'terminal', ...(params.flags ?? [])],
-    cwd: launch.cwd ?? repoRootDir(),
-    env: { ...params.env, ...launch.env },
-    stdoutPath: resolve(join(params.testDir, 'cli.stdout.log')),
-    stderrPath: resolve(join(params.testDir, 'cli.stderr.log')),
-  });
-  return async () => {
+  const args = [...launch.args, 'claude', '--existing-session', params.sessionId, '--started-by', 'terminal',
+    '--happy-starting-mode', 'terminal', ...(params.flags ?? [])];
+  const cwd = launch.cwd ?? repoRootDir();
+  const env = { ...params.env, ...launch.env };
+  const stop = async (stopClient: () => void | Promise<void>) => {
     try {
-      await proc.stop();
+      await stopClient();
     } finally {
       await daemon.stop();
       await launch.cleanup?.();
     }
   };
+  if (params.withInteractiveTerminal) {
+    const { spawn } = await import('@homebridge/node-pty-prebuilt-multiarch');
+    const terminal = spawn(launch.command, args, {
+      cwd, name: 'xterm-256color', cols: 110, rows: 35,
+      env: Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+    });
+    let screen = '';
+    let exited = false;
+    terminal.onData(chunk => { screen += chunk; });
+    terminal.onExit(() => { exited = true; });
+    return {
+      writeTerminal: (text: string) => terminal.write(text),
+      stop: () => stop(async () => {
+        if (!exited) terminal.kill();
+        await writeFile(join(params.testDir, 'cli.terminal.log'), screen);
+      }),
+    };
+  }
+  const proc = spawnLoggedProcess({
+    command: launch.command, args, cwd, env,
+    stdoutPath: resolve(join(params.testDir, 'cli.stdout.log')),
+    stderrPath: resolve(join(params.testDir, 'cli.stderr.log')),
+  });
+  return { writeTerminal: undefined, stop: () => stop(() => proc.stop()) };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   return value as Record<string, unknown>;
-}
-
-async function waitForSessionSwitchEvent(params: Readonly<{
-  baseUrl: string;
-  token: string;
-  sessionId: string;
-  secret: Uint8Array;
-  mode: 'local' | 'remote';
-}>): Promise<void> {
-  await waitFor(async () => {
-    const rows = await fetchAllMessages(params.baseUrl, params.token, params.sessionId);
-    for (const row of rows) {
-      const decrypted = asRecord(decryptLegacyBase64(row.content.c, params.secret));
-      const content = asRecord(decrypted?.content);
-      const eventData = asRecord(content?.data);
-      if (decrypted?.role !== 'agent') continue;
-      if (content?.type !== 'event') continue;
-      if (eventData?.type !== 'switch') continue;
-      if (eventData?.mode === params.mode) return true;
-    }
-    return false;
-  }, {
-    timeoutMs: 60_000,
-    intervalMs: 500,
-    context: `session switch event (${params.mode})`,
-  });
 }
 
 describe('core e2e: Claude switching preserves permissions', () => {
@@ -128,8 +123,16 @@ describe('core e2e: Claude switching preserves permissions', () => {
     server = null;
   });
 
-  it('preserves bypassPermissions across local→remote→local switching', async () => {
+  it('preserves Claude launch options and bypassPermissions across local→remote→local switching', async () => {
     const testDir = run.testDir('claude-switch-permissions-preserved');
+    const configPath = join(testDir, 'claude-mcp.json');
+    await writeFile(configPath, JSON.stringify({ mcpServers: {} }));
+    const launchOptions = ['--max-turns', '3', '--strict-mcp-config', '--append-system-prompt', 'E2E_APPEND_PROMPT'];
+    const assertLaunchOptions = (invocation: FakeClaudeInvocation) => {
+      expect(invocation.argv.filter(arg => launchOptions.includes(arg))).toEqual(launchOptions);
+      expect(invocation.argv[invocation.argv.indexOf(configPath) - 1]).toBe('--mcp-config');
+      expect(invocation.argv.filter(arg => arg === '--permission-mode')).toHaveLength(1);
+    };
     const startedAt = new Date().toISOString();
 
     server = await startServerLight({ testDir });
@@ -160,7 +163,6 @@ describe('core e2e: Claude switching preserves permissions', () => {
     const attachFile = await writeCliSessionAttachFile({ cliHome, sessionId, secret });
 
     const fakeClaudePath = fakeClaudeFixturePath();
-
     const fakeLog = resolve(join(testDir, 'fake-claude.jsonl'));
 
     writeTestManifestForServer({
@@ -176,6 +178,14 @@ describe('core e2e: Claude switching preserves permissions', () => {
       },
     });
 
+    const claudeSessionId = randomUUID();
+    const competingFlag = /^(?:-c|--continue|--session-id|--fork-session|--from-pr|-r)(?:=|$)/u;
+    const assertManagedResume = (invocation: FakeClaudeInvocation) => {
+      expect(invocation.argv.filter(arg => competingFlag.test(arg))).toEqual([]);
+      const resumeFlags = invocation.argv.filter(arg => /^--resume(?:=|$)/u.test(arg));
+      expect(resumeFlags).toEqual(['--resume']);
+      expect(invocation.argv[invocation.argv.indexOf('--resume') + 1]).toBe(claudeSessionId);
+    };
     const cliEnv: NodeJS.ProcessEnv = {
       ...process.env,
       CI: '1',
@@ -187,15 +197,18 @@ describe('core e2e: Claude switching preserves permissions', () => {
       HAPPIER_STACK_INVOKED_CWD: workspace.path,
       HAPPIER_CLAUDE_PATH: fakeClaudePath,
       HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeLog,
-      HAPPIER_E2E_FAKE_CLAUDE_SESSION_ID: `fake-claude-session-${randomUUID()}`,
+      HAPPIER_E2E_FAKE_CLAUDE_SESSION_ID: claudeSessionId,
+      HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: 'terminal-resume',
+      CLAUDE_CONFIG_DIR: join(testDir, 'claude-home'),
     };
 
-    const stopCli = await startClaudeSwitchCli({
+    const cli = await startClaudeSwitchCli({
       testDir,
       cliHome,
       env: cliEnv,
       sessionId,
-      flags: ['--dangerously-skip-permissions'],
+      withInteractiveTerminal: true,
+      flags: ['--continue', '--dangerously-skip-permissions', ...launchOptions, '--mcp-config', configPath],
     });
 
     const ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
@@ -211,45 +224,28 @@ describe('core e2e: Claude switching preserves permissions', () => {
           i.argv.includes('--permission-mode') &&
           i.argv.includes('bypassPermissions') &&
           i.argv.includes('--settings'),
-      );
+      ).catch(async error => {
+        const stderr = await readFile(join(testDir, 'cli.stderr.log'), 'utf8').catch(() => '');
+        throw new Error(`${error.message}\nTerminal stderr:\n${stderr.trim().split('\n').slice(-14).join('\n')}`, { cause: error });
+      });
       expect(localInvocation1.argv).toContain('--permission-mode');
+      assertLaunchOptions(localInvocation1);
+      expect(localInvocation1.argv.filter(arg => competingFlag.test(arg))).toEqual(['--continue']);
       expect(localInvocation1.argv).toContain('bypassPermissions');
       expect(localInvocation1.argv).not.toContain('--dangerously-skip-permissions');
 
-      // Legacy remote runner: should still keep bypassPermissions.
-      await requestSessionSwitchRpc({ ui, sessionId, to: 'remote', secret, timeoutMs: 20_000 });
-      await waitForSessionSwitchEvent({ baseUrl: server.baseUrl, token: auth.token, sessionId, secret, mode: 'remote' });
+      if (!cli.writeTerminal) throw new Error('The Claude switch test needs a terminal input surface.');
+      cli.writeTerminal('A native terminal message before switching.\r');
+      const baseUrl = server.baseUrl;
+      await waitFor(async () => {
+        const { ownerMetadata } = await openSessionForRead({
+          rawSession: await fetchSessionV2(baseUrl, auth.token, sessionId),
+          accountEncryptionMode: 'e2ee',
+          credentials: { token: auth.token, encryption: { type: 'legacy', secret } },
+        });
+        return resolveVendorResumeIdFromSessionMetadata('claude', ownerMetadata) === claudeSessionId;
+      }, { timeoutMs: 30_000, context: 'the first terminal turn proves the Claude conversation identity' });
 
-      await sendPrompt({
-        baseUrl: server.baseUrl,
-        token: auth.token,
-        sessionId,
-        secret,
-        text: 'FAKE_SWITCH_REMOTE_LEGACY_PROMPT',
-      });
-
-      const legacyRemoteInvocation: FakeClaudeInvocation = await waitForFakeClaudeInvocation(
-        fakeLog,
-        (i) =>
-          i.argv.includes('--input-format') &&
-          i.argv.includes('--permission-mode') &&
-          i.argv.includes('bypassPermissions') &&
-          i.argv.includes('--allow-dangerously-skip-permissions'),
-      );
-      expect(legacyRemoteInvocation.argv).toContain('--permission-mode');
-      expect(legacyRemoteInvocation.argv).toContain('bypassPermissions');
-
-      await requestSessionSwitchRpc({ ui, sessionId, to: 'local', secret, timeoutMs: 25_000 });
-      await waitForSessionSwitchEvent({ baseUrl: server.baseUrl, token: auth.token, sessionId, secret, mode: 'local' });
-
-      // The Agent's own screen is back before the person leaves it again.
-      const localInvocation2 = await waitForFakeClaudeInvocation(
-        fakeLog,
-        (i) => !i.argv.includes('--input-format') && i.invocationId !== localInvocation1.invocationId,
-      );
-      expect(localInvocation2.argv).toContain('bypassPermissions');
-
-      // Agent SDK remote runner: should also keep bypassPermissions.
       expect(await requestSessionSwitchRpc({ ui, sessionId, to: 'remote', secret, timeoutMs: 20_000 })).toBe(true);
 
       await sendPrompt({
@@ -257,25 +253,38 @@ describe('core e2e: Claude switching preserves permissions', () => {
         token: auth.token,
         sessionId,
         secret,
-        text: 'FAKE_SWITCH_REMOTE_AGENT_SDK_PROMPT',
-        metaExtras: {
-          claudeRemoteAgentSdkEnabled: true,
-        },
+        text: 'FAKE_SWITCH_OPTIONS_PROMPT',
       });
 
-      const agentSdkRemoteInvocation: FakeClaudeInvocation = await waitForFakeClaudeInvocation(
+      const appInvocation: FakeClaudeInvocation = await waitForFakeClaudeInvocation(
         fakeLog,
-        (i) => i.argv.includes('--input-format') && i.invocationId !== legacyRemoteInvocation.invocationId,
-        { timeoutMs: 120_000 },
+        (i) =>
+          i.argv.includes('--input-format') &&
+          i.argv.includes('--permission-mode') &&
+          i.argv.includes('bypassPermissions') &&
+          i.argv.includes('--allow-dangerously-skip-permissions'),
       );
-      expect(agentSdkRemoteInvocation.argv).toContain('--permission-mode');
-      expect(agentSdkRemoteInvocation.argv).toContain('bypassPermissions');
+      expect(appInvocation.argv).toContain('--permission-mode');
+      assertLaunchOptions(appInvocation);
+      assertManagedResume(appInvocation);
+      expect(appInvocation.argv).toContain('bypassPermissions');
+
+      expect(await requestSessionSwitchRpc({ ui, sessionId, to: 'local', secret, timeoutMs: 25_000 })).toBe(true);
+
+      // The Agent's own screen is back before the person leaves it again.
+      const localInvocation2 = await waitForFakeClaudeInvocation(
+        fakeLog,
+        (i) => !i.argv.includes('--input-format') && i.invocationId !== localInvocation1.invocationId,
+      );
+      expect(localInvocation2.argv).toContain('bypassPermissions');
+      assertLaunchOptions(localInvocation2);
+      assertManagedResume(localInvocation2);
     } finally {
       ui.close();
-      await stopCli();
+      await cli.stop();
       await workspace.cleanup();
     }
-  }, 240_000);
+  });
 
   it.each([
     { saved: 'bypassPermissions', claudeMode: 'bypassPermissions', switches: true },
@@ -349,7 +358,7 @@ describe('core e2e: Claude switching preserves permissions', () => {
       HAPPIER_E2E_FAKE_CLAUDE_SESSION_ID: `fake-claude-session-${randomUUID()}`,
     };
 
-    const stopCli = await startClaudeSwitchCli({ testDir, cliHome, env: cliEnv, sessionId });
+    const { stop: stopCli } = await startClaudeSwitchCli({ testDir, cliHome, env: cliEnv, sessionId });
 
     const ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
     ui.connect();
