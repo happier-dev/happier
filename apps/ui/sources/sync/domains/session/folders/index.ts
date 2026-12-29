@@ -5,7 +5,6 @@ export * from './mutations';
 export * from './names';
 export * from './normalize';
 export * from './orderKey';
-export * from './sessionFolderMoveTargets';
 export * from './tree';
 export * from './types';
 export * from './workspaceRefs';

@@ -14,6 +14,7 @@ import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
@@ -66,7 +67,7 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, c
     const { usesFocusedSettings, settings } = useScopedAccountSettingsValues(scope, ['workDepthLimit'], { requireAccepted: true });
     const depthRead = useScopedAccountSettingObservation(!usesFocusedSettings && settings === null ? binding : null, 'workDepthLimit');
     const depthLimit = settings === null ? depthRead.value : settings.workDepthLimit;
-    const { result: opened, retry } = useCrewDetail(api, crewId, ready);
+    const { result: opened, lastReadable, retry } = useCrewDetail(api, crewId, ready);
     useCrewChanges({ binding, ready: ready && crewId !== null }, retry, crewId);
     const locked = useLockedReference(scope, opened?.ok === false ? crewId : null);
     const storeUpdate = useCrewStoreUpdate(opened?.ok && readCrewOwnership(opened.value).yours ? opened.value.storeCopy : undefined, scope);
@@ -92,12 +93,13 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, c
         else if (fromTeam) router.replace(teamSharedKindPath(fromTeam, 'crews'));
         else router.replace(crewSettingsHref(CREWS_COLLECTION_ROOT, serverId));
     };
-    const initial = crewId !== null ? opened?.ok ? asEditorInitial(opened.value) : null
+    const readable = opened?.ok ? opened : lastReadable;
+    const initial = crewId !== null ? readable ? asEditorInitial(readable.value) : null
         : crewDraftId ? seed && asUnsavedInitial(seed) : NEW_CREW;
     if (crewDraftId && scope && !seed) return <ItemList testID="settings.crews.detail">
         <SurfaceStateCard kind="error" title={t('crews.draftUnavailable')} action={{ label: t('common.close'), onPress: close }} />
     </ItemList>;
-    if (initial && (!serverId || binding)) return <CrewEditor initial={initial} api={api} scope={scope} depthLimit={depthLimit} roleEntries={roleEntries}
+    const editor = initial && (!serverId || binding) ? <CrewEditor initial={initial} api={api} scope={scope} depthLimit={depthLimit} roleEntries={roleEntries}
         initialOwner={fromTeam ? { kind: 'team', teamId: fromTeam.teamId } : undefined}
         readSavedDestination={seed?.readSavedDestination}
         prepareCreate={(body, owner) => prepareTeamArtifactDraft({
@@ -126,16 +128,21 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, c
         usedBy={crewId !== null ? <CrewUsedBy crewId={crewId} scope={scope} /> : undefined}
         onCreated={createdId => {
             router.replace(crewSettingsHref(crewRoute(createdId), serverId));
-        }} onClose={close} />;
+        }} onClose={close} /> : null;
     const refused = opened && !opened.ok && locked !== undefined ? opened : null;
     const closed = locked ?? (refused && isCrewGone(refused) ? presentArtifactGone() : null);
     const failure = refused && !closed ? presentActionExecutionFailure(refused, t('crews.loadFailed')) : null;
-    return <ItemList testID="settings.crews.detail">
-        {closed ? <PageHeader title={t('artifacts.teamReferences.kinds.crew')} alwaysShowTitle /> : null}
-        <SurfaceStateCard kind={closed ? 'warning' : failure ? 'error' : 'loading'} testID="settings.crews.detail.state"
-            title={closed?.title ?? failure?.reason ?? t('common.loading')} reason={closed?.body}
-            action={failure ? { label: t('common.retry'), onPress: retry } : undefined} />
-    </ItemList>;
+    return <>
+        {editor ? <RetainedPanelSurface testID="settings.crews.detail.editor" isActive={!lastReadable} hiddenMode="activity">
+            {editor}
+        </RetainedPanelSurface> : null}
+        {!editor || lastReadable ? <ItemList testID="settings.crews.detail">
+            {closed ? <PageHeader title={t('artifacts.teamReferences.kinds.crew')} alwaysShowTitle /> : null}
+            <SurfaceStateCard kind={closed ? 'warning' : failure ? 'error' : 'loading'} testID="settings.crews.detail.state"
+                title={closed?.title ?? failure?.reason ?? t('common.loading')} reason={closed?.body}
+                action={failure ? { label: t('common.retry'), onPress: retry } : undefined} />
+        </ItemList> : null}
+    </>;
 }
 
 function asUnsavedInitial(seed: Omit<CrewEditorInitial, 'saved'>): CrewEditorInitial {

@@ -119,16 +119,17 @@ function CountedWorkMap(props: Readonly<{ serverId: string; counter: ReturnType<
         scopeId={createSessionPaneScopeId('lead', props.serverId)} />;
 }
 
-function WorkHost(props: Readonly<{ serverId: string; onPane?: (pane: AppPaneScopeApi) => void;
+function WorkHost(props: Readonly<{ serverId: string; sessionId?: string; onPane?: (pane: AppPaneScopeApi) => void;
     presentationTarget?: boolean; showWork?: boolean; workPresented?: boolean;
     children?: React.ReactNode;
     onSources?: (sources: ReturnType<typeof useSessionWorkSourcesOwner>) => void }>) {
-    const activity = useSessionAgentActivity({ sessionId: 'lead', serverId: props.serverId });
-    const sources = useSessionWorkSourcesOwner({ sessionId: 'lead', serverId: props.serverId,
-        ownerMetadata: storage.getState().sessions.lead?.metadata ?? null, agentActivity: activity });
+    const sessionId = props.sessionId ?? 'lead';
+    const activity = useSessionAgentActivity({ sessionId, serverId: props.serverId });
+    const sources = useSessionWorkSourcesOwner({ sessionId, serverId: props.serverId,
+        ownerMetadata: storage.getState().sessions[sessionId]?.metadata ?? null, agentActivity: activity });
     React.useLayoutEffect(() => props.onSources?.(sources), [props.onSources, sources]);
-    const scopeId = createSessionPaneScopeId('lead', props.serverId);
-    const workView = props.showWork !== false ? <SessionWorkView sessionId="lead" serverId={props.serverId} scopeId={scopeId} /> : null;
+    const scopeId = createSessionPaneScopeId(sessionId, props.serverId);
+    const workView = props.showWork !== false ? <SessionWorkView sessionId={sessionId} serverId={props.serverId} scopeId={scopeId} /> : null;
     return <SessionWorkSourcesProvider value={sources}>
         {props.presentationTarget ? <SessionPresentedSurfacePresentationTarget sessionId="lead" serverId={props.serverId}
             presented openBoard={() => ({ status: 'unavailable' })}
@@ -169,6 +170,102 @@ function workingTurn() {
 }
 
 describe('phone Work List → Map', () => {
+    it('reveals Connect for the Map’s refused Crew start and keeps that notice in its own Session', async () => {
+        const { SessionRolesV1Schema } = await import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot');
+        const { SessionAgentsLaunchMenu } = await import('@/components/sessions/agents/launch/SessionAgentsLaunchMenu');
+        const { publishMachineActivityForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { Modal } = await import('@/modal');
+        const { SESSION_SPAWN_NEW_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const actionModule = await import('@/sync/ops/actions/defaultActionExecutor');
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://work-crew-account.test', serverIdentityId: 'srv_work_crew_account', accountId: 'account',
+            request: async url => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                return Response.json({}, { status: 404 });
+            },
+        });
+        const initial = storage.getState();
+        const { serverId } = connection;
+        const draftScope = getActiveServerAccountScope();
+        if (!draftScope) throw new Error('Expected the restored Account draft scope');
+        await ensureSessionDraftRepositoryHydrated(draftScope);
+        const machine = createMachineFixture({ id: 'machine', active: true, activeAt: Date.now() });
+        publishMachineActivityForTest([machine]);
+        const roles = SessionRolesV1Schema.parse({
+            overrides: {}, sessionRoles: {}, notes: '', crew: { source: { kind: 'account' },
+                rows: [{ rowId: 'review', as: 'session', label: 'Reviewer', job: 'Read the change' }] },
+        });
+        const leadSession = (id: string) => createSessionFixture({ id, serverId, ...workingTurn(),
+            metadata: { path: '/repo', host: 'machine', machineId: 'machine', work: { sessionRolesV1: roles } } });
+        const child = createSessionFixture({ id: 'existing', serverId, manager: { sessionId: 'lead' }, ...workingTurn() });
+        storage.setState({ sessions: { lead: leadSession('lead'), other: leadSession('other'), existing: child },
+            machines: { machine }, machineListByServerId: { [serverId]: [machine] }, sessionListRowsByServerId: {} });
+
+        const purpose = { consumer: { pluginId: 'happier.agent.opencode', localId: 'opencode' }, purpose: 'gemini' };
+        const service = { pluginId: 'happier.agent.gemini', localId: 'gemini-account' };
+        const withdrawn = { ok: false, errorCode: 'resource_unavailable', error: 'resource_unavailable', effectAttempted: false,
+            details: { code: 'resource_unavailable', purpose, recovery: 'use_own_account_for_start' } } as const;
+        const missing = { ok: false, errorCode: 'connected_services_default_unavailable', error: 'connected_services_default_unavailable', effectAttempted: false } as const;
+        const started = { ok: true, result: { type: 'success', disposition: 'created', sessionId: 'reviewer',
+            executionTarget: { serverId, machineId: 'machine' }, organizationPlacement: { sectionId: null, tagIds: [] },
+            initialInput: { status: 'notRequested' } } } as const;
+        const createExecutor = actionModule.createDefaultActionExecutor;
+        const execute = vi.fn<ReturnType<typeof createExecutor>['execute']>()
+            .mockResolvedValueOnce(withdrawn).mockResolvedValueOnce(withdrawn).mockResolvedValueOnce(missing)
+            .mockResolvedValueOnce(withdrawn).mockResolvedValueOnce(started);
+        const executor = vi.spyOn(actionModule, 'createDefaultActionExecutor').mockImplementation(options => {
+            const delegate = createExecutor(options);
+            return { ...delegate, execute: (...args) => args[0] === SESSION_SPAWN_NEW_ACTION_ID_V1
+                ? execute(...args) : delegate.execute(...args) };
+        });
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false).mockResolvedValue(true);
+        const show = vi.mocked(Modal.show);
+        show.mockClear();
+        routerPush.mockClear();
+        const screen = await renderScreen(<WorkHost serverId={serverId} />, {
+            wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider>,
+        });
+        try {
+            const map = () => screen.findHostByTestId('session-work-map-node-session:existing');
+            const noticeId = 'session-crew-pending-row:review.account';
+            const start = () => act(async () => { screen.tree.findByType(SessionAgentsLaunchMenu).props.crew.onStart('review'); });
+            await pressTestInstanceAsync(screen.findByTestId('session-work-view:map')!);
+            expect(map()).not.toBeNull();
+            await vi.waitFor(() => expect(screen.tree.findByType(SessionAgentsLaunchMenu).props.crew?.rows[0]?.rowId).toBe('review'));
+
+            await start();
+            expect(execute).toHaveBeenCalledTimes(1);
+            expect(map()).not.toBeNull();
+            expect(routerPush).not.toHaveBeenCalled();
+
+            await start();
+            await vi.waitFor(() => expect(screen.findHostByTestId(noticeId)).not.toBeNull());
+            expect(map()).toBeNull();
+            await screen.update(<WorkHost serverId={serverId} sessionId="other" />);
+            expect(screen.findHostByTestId(noticeId)).toBeNull();
+            await screen.update(<WorkHost serverId={serverId} />);
+            await screen.pressByTestIdAsync(noticeId + '.action');
+            const connect = show.mock.calls.find(([config]) => config.chrome?.testID === 'connect-sheet')?.[0];
+            const props = connect?.props as import('@/components/settings/connectedServices/setup/ConnectedServiceSetupModal').ConnectSheetContentProps | undefined;
+            expect(props?.request).toMatchObject({ service, scope: { serverId, accountId: 'account' }, intent: 'link' });
+            await act(async () => props!.onResult({ kind: 'connected', account: { service, accountId: 'personal' } }));
+
+            await start();
+            await vi.waitFor(() => expect(routerPush).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('/session/reviewer')));
+            expect(execute).toHaveBeenCalledTimes(5);
+            expect(execute.mock.calls[4]?.[1]).toMatchObject({ crewRowId: 'review', manager: { sessionId: 'lead' }, useOwnAccountForPurpose: purpose });
+        } finally {
+            executor.mockRestore();
+            confirm.mockRestore();
+            await screen.unmount();
+            storage.setState(initial, true);
+            await connection.dispose();
+        }
+    });
+
     it('opens the Steps checklist and counts completed tasks without counting the Goal', async () => {
         const connection = await restoreServerAccountForTest({
             serverUrl: 'https://work-steps.test', serverIdentityId: 'srv_work_steps', accountId: 'account',

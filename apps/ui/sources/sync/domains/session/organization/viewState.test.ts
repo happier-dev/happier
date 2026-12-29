@@ -21,8 +21,6 @@ import { buildSessionOrganizationSessionKey } from './keys';
 import { resolveSessionSectionChoiceLabel } from './sections';
 import type { SessionOrganizationOrderItemAddress } from './viewState';
 import {
-    buildSessionFolderWorkspaceTargets,
-    selectAvailableSessionFolders,
     type SessionFolderV1,
     type SessionFoldersV1,
 } from '@/sync/domains/session/folders';
@@ -294,72 +292,6 @@ describe('buildSessionOrganizationListViewState', () => {
             'folder-home-b',
         ]);
         expect(state.sessionListGroupOrderV1['shared-order']).toEqual([homeAKey, homeBKey]);
-    });
-
-    it('projects only the selected Machine\'s persisted Chats folders into embed picker targets', () => {
-        const state = buildSessionOrganizationListViewState({
-            serverId: 'server-a',
-            projection: {
-                ...projectOrganizationPins('server-a'),
-                schemaVersion: 1,
-                version: 1,
-                foldersById: {
-                    'folder-leads': {
-                        folderId: 'folder-leads',
-                        folderKey: 'folder-leads',
-                        parentFolderId: null,
-                        parentFolderKey: null,
-                        sortKey: '0001',
-                        display: {
-                            t: 'plain',
-                            v: {
-                                name: 'Leads',
-                                workspace: {
-                                    t: 'managedSessions',
-                                    serverId: 'server-a',
-                                    machineId: 'machine-a',
-                                },
-                            },
-                        },
-                        displayState: { status: 'available', value: null },
-                        archivedAt: null,
-                        createdAt: 1,
-                        updatedAt: 2,
-                    },
-                    'folder-other-machine': {
-                        folderId: 'folder-other-machine',
-                        folderKey: 'folder-other-machine',
-                        parentFolderId: null,
-                        parentFolderKey: null,
-                        sortKey: '0002',
-                        display: {
-                            t: 'plain',
-                            v: {
-                                name: 'Other Machine',
-                                workspace: {
-                                    t: 'managedSessions',
-                                    serverId: 'server-a',
-                                    machineId: 'machine-b',
-                                },
-                            },
-                        },
-                        displayState: { status: 'available', value: null },
-                        archivedAt: null,
-                        createdAt: 1,
-                        updatedAt: 2,
-                    },
-                },
-            },
-        });
-
-        expect(buildSessionFolderWorkspaceTargets({
-            folders: selectAvailableSessionFolders(state.sessionFoldersV1),
-            workspace: {
-                t: 'managedSessions',
-                serverId: 'server-a',
-                machineId: 'machine-a',
-            },
-        })).toEqual([{ folderId: 'folder-leads', title: 'Leads', depth: 0 }]);
     });
 
     it('reads a folder written with a bare plain name (an Action caller\'s shorthand) as that name, not as unavailable', () => {

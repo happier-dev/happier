@@ -106,20 +106,37 @@ export const useCrewSettingsCollection = () => React.useContext(CrewCollectionCo
 
 export function useCrewDetail(api: Pick<CrewEditorActions, 'get'>, crewId: string | null, enabled: boolean) {
     type Result = Awaited<ReturnType<CrewEditorActions['get']>>;
-    const [opened, setOpened] = React.useState<{ api: typeof api; crewId: string; result: Result } | null>(null);
+    type Readable = Extract<Result, { ok: true }>;
+    const [opened, setOpened] = React.useState<{
+        api: typeof api; crewId: string; result: Result; lastReadable?: Readable;
+    } | null>(null);
     const [readVersion, retry] = React.useReducer(value => value + 1, 0);
     React.useEffect(() => {
         if (crewId === null || !enabled) return;
         let active = true;
-        // An open Crew stays through a failed refresh, but not once this person may no longer read it.
-        const isRefused = (failure: Extract<Result, { ok: false }>) => isCrewGone(failure) || failure.errorCode === 'team_authentication_required';
-        const isOpen = (previous: typeof opened) => previous?.api === api && previous.crewId === crewId && previous.result.ok;
+        const retain = (previous: typeof opened) => previous?.api === api && previous.crewId === crewId
+            && (previous.result.ok || previous.lastReadable) ? previous : null;
         const settle = (result: Result) => {
-            if (active) setOpened(previous => !result.ok && !isRefused(result) && isOpen(previous) ? previous : { api, crewId, result });
+            if (!active) return;
+            setOpened(previous => {
+                const current = retain(previous);
+                if (result.ok || isCrewGone(result) || result.errorCode === 'team_authentication_required') return { api, crewId, result };
+                const unreadable = result.errorCode === 'recipient_key_unavailable' || result.errorCode === 'content_unavailable'
+                    || result.errorCode === 'crew_content_unavailable'
+                    || (result.errorCode === 'artifact_content_unavailable' && result.failureCause?.httpStatus !== 503);
+                if (unreadable) {
+                    const lastReadable = current?.result.ok ? current.result : current?.lastReadable;
+                    // Keep the draft mounted while the read refusal replaces the editor.
+                    return { api, crewId, result, ...(lastReadable ? { lastReadable } : {}) };
+                }
+                // Failed refreshes keep the last view, including a refusal the Home has yet to clear.
+                return current ?? { api, crewId, result };
+            });
         };
-        setOpened(previous => isOpen(previous) ? previous : null);
+        setOpened(retain);
         void api.get(crewId).then(settle, error => settle({ ok: false, errorCode: 'action_failed', error: String(error) }));
         return () => { active = false; };
     }, [api, crewId, enabled, readVersion]);
-    return { result: enabled && opened?.api === api && opened.crewId === crewId ? opened.result : null, retry };
+    const current = enabled && opened?.api === api && opened.crewId === crewId ? opened : null;
+    return { result: current?.result ?? null, lastReadable: current?.lastReadable, retry };
 }

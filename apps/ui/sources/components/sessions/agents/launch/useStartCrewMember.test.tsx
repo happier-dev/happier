@@ -39,7 +39,9 @@ type Machine = ReturnType<typeof createMachineFixture>;
 function showMachine(machine: Partial<Machine>) {
     const shown = createMachineFixture({ id: 'machine', ...machine });
     publishMachineActivityForTest([shown]);
-    storage.setState({ sessions: { lead: createSessionFixture({ id: 'lead', serverId: 'home', active: shown.active, metadata: { path: '/work', host: 'machine', machineId: 'machine' } }) },
+    const lead = (id: string) => createSessionFixture({ id, serverId: 'home', active: shown.active,
+        metadata: { path: '/work', host: 'machine', machineId: 'machine' } });
+    storage.setState({ sessions: { lead: lead('lead'), other: lead('other') },
         machines: { machine: shown }, machineListByServerId: { home: [shown] } });
 }
 /** Its host stopped; `wakeState` is null when "Start it for new messages" is off. */
@@ -82,6 +84,28 @@ it('asks a start with a lost answer again on the account the person chose for it
     const [, lost, again] = seams.execute.mock.calls.map(call => call[1]);
     expect(again).toMatchObject({ creationKey: lost.creationKey, useOwnAccountForPurpose: purpose });
     expect(seams.confirm).toHaveBeenCalledOnce();
+});
+
+it('replays an uncertain Crew start only for the Session that requested it', async () => {
+    seams.execute.mockResolvedValueOnce(withdrawn).mockRejectedValueOnce(new Error('connection lost'))
+        .mockResolvedValueOnce(started).mockResolvedValueOnce(started);
+    seams.confirm.mockResolvedValueOnce(true);
+    const hook = await renderHook((sessionId: string) => useStartCrewMember(sessionId, 'home'), { initialProps: 'lead' });
+    hook.getCurrent()!('review');
+    await vi.waitFor(() => expect(seams.alert).toHaveBeenCalledOnce());
+
+    await hook.rerender('other');
+    hook.getCurrent()!('review');
+    await vi.waitFor(() => expect(seams.push).toHaveBeenCalledTimes(1));
+    await hook.rerender('lead');
+    hook.getCurrent()!('review');
+    await vi.waitFor(() => expect(seams.push).toHaveBeenCalledTimes(2));
+
+    const [, lost, other, replay] = seams.execute.mock.calls.map(call => call[1]);
+    expect(other).toMatchObject({ manager: { sessionId: 'other' } });
+    expect(other).not.toHaveProperty('useOwnAccountForPurpose');
+    expect(other.creationKey).not.toBe(lost.creationKey);
+    expect(replay).toMatchObject({ manager: { sessionId: 'lead' }, creationKey: lost.creationKey, useOwnAccountForPurpose: purpose });
 });
 
 it('names the row when the person has no account of their own for it', async () => {

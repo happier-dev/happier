@@ -151,15 +151,15 @@ it('rereads an open Crew after its own or a coarse wake, and skips a different C
     putCrew(crewId, 'Delivery', 1);
     putCrew(otherCrewId, 'Release', 1);
     let temporarilyUnavailable = false;
+    let locked: ReturnType<typeof createLockedArtifactHttpHandler> | null = null;
     const served = await serveActionHomes({
         homes: [{ key: 'current', serverUrl: 'https://crew-detail-wake.test', accountId, currentAccount: true }],
         route: request => {
             if (temporarilyUnavailable && request.method === 'GET' && request.path === `/v1/artifacts/${crewId}`) {
-                return Response.json({ error: 'unavailable' }, { status: 503 });
+                return Response.json({ error: 'artifact_content_unavailable' }, { status: 503 });
             }
-            return boundary.handle(request.path, {
-                method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}),
-            }) ?? undefined;
+            const init = { method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) };
+            return locked?.handle(request.path, init) ?? boundary.handle(request.path, init) ?? undefined;
         },
     });
     onTestFinished(served.dispose);
@@ -193,12 +193,30 @@ it('rereads an open Crew after its own or a coarse wake, and skips a different C
     await vi.waitFor(() => expect(name()).toBe('Delivery recovered'));
     expect(detailReads()).toBe(3);
 
+    const draft = 'Unsaved delivery';
+    await act(async () => screen.findByTestId('crew.name')?.props.onChangeText(draft));
     temporarilyUnavailable = true;
     await wake(crewId);
     await vi.waitFor(() => expect(detailReads()).toBe(4));
-    expect(name()).toBe('Delivery recovered');
+    expect(name()).toBe(draft);
+    expect(screen.findByTestId('settings.crews.detail.state')).toBeNull();
 
     temporarilyUnavailable = false;
+    locked = createLockedArtifactHttpHandler({ id: crewId, kindHint: CREW_ARTIFACT_KIND_V1 });
+    await wake(crewId);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.plainTitle')));
+    expect(screen.findHostByTestId('settings.crews.detail.editor')?.props).toMatchObject({ accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' });
+    expect(boundary.readPlainBody(crewId)).toBe(JSON.stringify({ name: 'Delivery recovered', members: [] }));
+
+    locked = null;
+    await wake(crewId);
+    await vi.waitFor(() => {
+        expect(screen.findByTestId('settings.crews.detail.state')).toBeNull();
+        expect(name()).toBe(draft);
+    });
+    await act(async () => screen.findByTestId('crew.name')?.props.onBlur());
+    await vi.waitFor(() => expect(boundary.readPlainBody(crewId)).toBe(JSON.stringify({ name: draft, members: [] })));
+
     const removed = await boundary.handle(`/v1/artifacts/${crewId}`, { method: 'DELETE' });
     expect(removed?.ok).toBe(true);
     await wake(crewId);

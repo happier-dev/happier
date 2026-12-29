@@ -7,7 +7,6 @@ import {
     compareSessionFolderWorkspaceRefs,
     createSessionFolder,
     deleteSessionFolder,
-    buildSessionFolderWorkspaceTargets,
     moveSessionFolder,
     renameSessionFolder,
     normalizeSessionFolderName,
@@ -327,38 +326,4 @@ describe('session folder domain helpers', () => {
             rootPath: 'c:/users/lee/repo',
         });
     });
-
-    it('shares normalized workspace folder targets with creation-draft pickers', () => {
-        const normalized = normalizeSessionFolders({
-            v: 1,
-            folders: [
-                folder({
-                    id: 'windows-folder',
-                    name: 'Windows project',
-                    workspace: {
-                        t: 'workspaceScope',
-                        serverId: 'server-a',
-                        machineId: 'machine-a',
-                        rootPath: 'C:\\Users\\Lee\\repo\\',
-                    },
-                }),
-                folder({ id: 'other-workspace', name: 'Other', workspace: workspaceB }),
-            ],
-        });
-
-        expect(buildSessionFolderWorkspaceTargets({
-            folders: normalized,
-            workspace: {
-                t: 'workspaceScope',
-                serverId: 'server-a',
-                machineId: 'machine-a',
-                rootPath: 'c:/users/lee/repo',
-            },
-        })).toEqual([{
-            folderId: 'windows-folder',
-            title: 'Windows project',
-            depth: 0,
-        }]);
-    });
-
 });

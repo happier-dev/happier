@@ -6344,7 +6344,6 @@
     "sources/sync/domains/session/folders/index.ts",
     "sources/sync/domains/session/folders/mutations.ts",
     "sources/sync/domains/session/folders/normalize.ts",
-    "sources/sync/domains/session/folders/sessionFolderMoveTargets.ts",
     "sources/sync/domains/session/folders/sessionListFolders.ts",
     "sources/sync/domains/session/folders/tree.ts",
     "sources/sync/domains/session/folders/workspaceRefs.ts",

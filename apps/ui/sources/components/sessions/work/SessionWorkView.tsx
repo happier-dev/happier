@@ -527,9 +527,18 @@ export const SessionWorkView = React.memo((props: Readonly<{
         : projectSessionCrewTree({ rows: roles.crew.rows, branchRowId: roles.crew.branchRowId, groups: fullStateGroups, rowIdByItemKey, rosterByItemKey }),
     [fullStateGroups, hasCrew, roles, rosterByItemKey, rowIdByItemKey]);
     const crewTree = view === 'map' && workMap ? null : crewRoster;
-    const [accountMissing, setAccountMissing] = React.useState<CrewRowAccountMissing>();
-    const startCrewMember = useStartCrewMember(props.sessionId, sessionServerId, (rowId, purpose) =>
-        setAccountMissing({ rowId, purpose, onSettled: () => setAccountMissing(undefined) }));
+    const [missingAccount, setMissingAccount] = React.useState<(CrewRowAccountMissing & {
+        serverId: string | null; sessionId: string; accountId: string | undefined;
+    })>();
+    const accountId = lifetime?.scope.accountId;
+    const accountMissing = missingAccount?.serverId === sessionServerId && missingAccount.sessionId === props.sessionId
+        && missingAccount.accountId === accountId ? missingAccount : undefined;
+    const startCrewMember = useStartCrewMember(props.sessionId, sessionServerId, (rowId, purpose) => {
+        const missing = { rowId, purpose, serverId: sessionServerId, sessionId: props.sessionId, accountId,
+            onSettled: () => setMissingAccount(current => current === missing ? undefined : current) };
+        setMissingAccount(missing);
+        selectWorkView('list');
+    });
     // Only the Session's owner can start its crew. A Session row is offered until someone starts it; a Subagent row
     // takes work again each time. The key keeps the header still while other work in the pane moves.
     const startableRowsKey = crewRoster === null || ownerMetadata === null ? '[]'
