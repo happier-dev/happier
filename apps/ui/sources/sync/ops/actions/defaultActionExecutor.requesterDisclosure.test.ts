@@ -1636,7 +1636,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
             const pluginId = 'happier.qa';
             const contributionId = 'qa';
-            const surfaceContext = { pluginId, contributionId, surfaceId: 'qa-repository-catalog', placement: 'appSurface',
+            const surfaceContext = { pluginId, contributionId, surfaceId: 'qa-repository-catalog', placement: 'appSurface' as const,
                 platform: 'web' as const, channel: 'internal' as const, resourceScope: [], diagnostics: [] };
             const host = createAppPageActionHostApi({ surfaceContext, actionAccountLifetime: accountLifetime,
                 callerBinding: { pluginId, contributionLocalId: contributionId, occurrenceId: 'qa-current' },
