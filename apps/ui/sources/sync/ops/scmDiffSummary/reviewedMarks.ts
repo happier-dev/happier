@@ -2,6 +2,7 @@ import { buildScmReviewedMarksKey, createScmReviewedMarksRecordPort, buildScmRev
 import type { ScmComparison } from '@happier-dev/protocol/scm/comparison';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { AccountStorageContext } from '@/sync/encryption/accountStorageContext';
+import { AccountStorageCurrentnessUnavailableError } from '@/sync/encryption/accountStorageReadFailure';
 import type { ServerFetch } from '@/sync/http/client';
 import { AccountKvScopeRetiredError, createAccountKvJsonTransport } from '@/sync/ops/account/accountKvJsonTransport';
 import { subscribeKvPrefixChanges } from '@/sync/engine/socket/kvUpdateDispatcher';
@@ -38,13 +39,17 @@ export function createScmReviewedMarksOperations(params: ScmReviewedMarksSelecti
     const reconciled = reconcileScmReviewedMarksState(state, next);
     if (state === reconciled) return;
     const recordChanged = state.record !== reconciled.record;
-    const statusChanged = state.status !== reconciled.status || state.errorCode !== reconciled.errorCode;
+    const statusChanged = state.status !== reconciled.status || state.errorCode !== reconciled.errorCode
+      || state.currentnessReason !== reconciled.currentnessReason;
     state = reconciled;
     if (recordChanged) for (const listener of recordListeners) listener();
     if (statusChanged) for (const listener of statusListeners) listener();
     for (const listener of listeners) listener();
   };
-  const fail = (error: unknown) => apply({ status: current() ? 'error' : 'retired', record: null, version: state.version, errorCode: errorCode(error) });
+  const fail = (error: unknown) => apply({
+    status: current() ? 'error' : 'retired', record: null, version: state.version, errorCode: errorCode(error),
+    ...(error instanceof AccountStorageCurrentnessUnavailableError ? { currentnessReason: error.reason } : {}),
+  });
   let pendingRead: Promise<Awaited<ReturnType<typeof port.read>>> | null = null;
   let readNeeded = true;
   const wantsRead = () => params.readDemand?.get() ?? true;

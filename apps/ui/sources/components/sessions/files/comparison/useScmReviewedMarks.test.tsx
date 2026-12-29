@@ -15,6 +15,7 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { t } from '@/text';
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -48,13 +49,14 @@ afterEach(async () => {
 });
 
 describe('mounted reviewed marks Account identity', () => {
-    it.each(['hostless', 'offline', 'disabled', 'keyed', 'certificate'] as const)('keeps pushed Account marks readable while %s, refuses writes, and fences retired callbacks', async state => {
+    it.each(['hostless', 'offline', 'disabled', 'keyed', 'certificate', 'unreachable'] as const)('keeps pushed Account marks readable while %s, refuses writes, and fences retired callbacks', async state => {
         const source = { repositoryRootPath: '/repo', source: { kind: 'workingTree' as const }, changeKeys: ['change-a', 'change-b'] };
         const scopeId = buildScmReviewScopeId(source);
         const key = buildScmReviewedMarksKey(scopeId);
         let record = applyScmReviewedKeysIntent(scopeId, null, [], true);
         let version = 1;
         let currentnessReads = 0;
+        let currentnessUnavailable = false;
         let kvReads = 0;
         let kvWrites = 0;
         const kvCertificates: Array<string | null> = [];
@@ -74,7 +76,9 @@ describe('mounted reviewed marks Account identity', () => {
                 const path = new URL(String(input)).pathname;
                 if (path === '/v1/account/encryption/currentness') {
                     currentnessReads++;
-                    return Response.json(currentness);
+                    return currentnessUnavailable
+                        ? Response.json({ error: 'unavailable' }, { status: 503 })
+                        : Response.json(currentness);
                 }
                 if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
                 if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
@@ -132,6 +136,31 @@ describe('mounted reviewed marks Account identity', () => {
         };
         if (state === 'certificate') await publishCertificate('original');
         const warmReads = currentnessReads;
+        if (state === 'unreachable') {
+            currentnessUnavailable = true;
+            const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+            invalidateAccountEncryptionModeCache({ serverId: connection.serverId });
+            const { useHunkReviewController } = await import('@/components/workspaces/scm/review/hunkReview/useHunkReviewController');
+            const review = await renderHook(() => useHunkReviewController({
+                source: { kind: 'live', root: '/repo' }, path: 'a.ts',
+                unifiedDiff: '@@ -1 +1 @@\n-old\n+new\n', host: { machineId: 'review-machine' }, serverId: connection!.serverId,
+            }), {
+                wrapper: ({ children }) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>,
+            });
+            try {
+                await expect.poll(() => currentnessReads).toBeGreaterThan(warmReads);
+                await expect.poll(() => {
+                    const controller = review.getCurrent();
+                    const change = controller.reviewUnits[0]!;
+                    return controller.changeActionsForKey(change.key)?.disabledReason('keep');
+                }).toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
+                expect(kvReads).toBe(0);
+            } finally {
+                releaseFirstRead();
+                await review.unmount();
+            }
+            return;
+        }
         const counter = createRenderCommitCounter();
         const hook = await renderHook(() => {
             useRenderCommitCounter(counter);

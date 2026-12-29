@@ -4,6 +4,7 @@ import type { ScmReviewedMarksRecord, ScmReviewedMarksSelection, ScmReviewedMark
 import { buildScmReviewScopeId } from '@happier-dev/protocol/scm/comparisonOccurrences';
 
 import { useOptionalAuth } from '@/auth/context/AuthContext';
+import { t } from '@/text';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerSnapshot, readActiveServerTransportFields } from '@/sync/domains/server/serverRuntime';
@@ -147,12 +148,15 @@ export function useScmReviewedMarks(params: Readonly<{
         const clear = () => { if (canWrite()) void operations.clear(); };
         const publish = () => {
             const snapshot = operations.getSnapshot();
+            const unavailableReason = snapshot.status === 'ready' || snapshot.status === 'idle' ? null
+                : snapshot.currentnessReason === 'unreachable' ? t('settingsPlugins.targetSelection.unreachableThisHome')
+                : snapshot.errorCode ?? 'reviewed_marks_unavailable';
             setPublished({ scopeId, credentials, serverId: server.serverId, serverUrl: server.serverUrl, generation: server.generation,
                 current: shouldContinue, marks: {
                 get record() { return operations.recordSource.getSnapshot(); },
                 recordSource: operations.recordSource,
                 pending: snapshot.status === 'idle',
-                unavailableReason: snapshot.status === 'ready' || snapshot.status === 'idle' ? null : snapshot.errorCode ?? 'reviewed_marks_unavailable',
+                unavailableReason,
                 setReviewed,
                 setReviewedKeys,
                 clear,
