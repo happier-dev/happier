@@ -266,7 +266,7 @@ it.each(modes)("lets a Full guest reopen and retry their own interrupted Workflo
     const sent = await waitForFakeClaudeUserText(agent.logPath, text => text.includes(retryWord));
     expect(JSON.stringify(await loadInvocations(execute, exact.runId))).toContain(fakeClaudeEchoResponseText(sent));
     const retryInputs = (await readFakeClaudeLogEvents(agent.logPath)).filter(event =>
-      event.type === 'sdk_stdin' && event.userText?.includes(retryWord));
+      event.type === 'sdk_stdin' && typeof event.userText === 'string' && event.userText.includes(retryWord));
     expect(retryInputs).toHaveLength(1);
   });
 });
@@ -430,7 +430,8 @@ it.each(modes)("runs a guest's Workflow on a computer shared with them, across a
       const run = await startToPause(execute, [step('before', before, fresh, guestAccount.choice), pause, step('after', after, fresh, otherGuestAccount.choice)], before, subject);
       await machine.restart();
       const reopened = WorkflowRunGetResultV1Schema.parse(await act(execute, 'workflow.run.get', { runId: run.runId }));
-      expect(reopened.acceptedContext?.subject).toEqual(subject.entryRef);
+      const acceptedContext = reopened.acceptedContext;
+      expect(acceptedContext?.machineId != null ? acceptedContext.subject : undefined).toEqual(subject.entryRef);
       const sessionIds = await run.finish(after);
       expect(sessionIds).toHaveLength(2);
       for (const id of sessionIds) expect(storedSession(id).accountId).toBe(accountIdOf(guest));

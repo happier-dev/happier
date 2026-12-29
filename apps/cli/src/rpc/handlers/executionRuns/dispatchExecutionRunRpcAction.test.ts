@@ -8,6 +8,7 @@ import {
 } from '@happier-dev/protocol';
 
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { projectProtectedSessionRunSettings, type ProtectedSessionRunSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import type { ExecutionRunHostBridgeContract } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
@@ -274,9 +275,9 @@ describe('execution-run RPC Action settings provider', () => {
     const restricted = normalizeActionsSettingsV1({ v: 1, actions: { 'execution.run.start': { enabled: false } } });
     const permitted = normalizeActionsSettingsV1({ v: 1, actions: {} });
     const settings = { ...accountSettingsParse({}), executionRunsNotifyParentOnCompletionDefault: true };
-    const readProtectedRunSettings = vi.fn()
-      .mockResolvedValueOnce({ ...settings, actionsSettingsV1: restricted })
-      .mockResolvedValueOnce({ ...settings, actionsSettingsV1: permitted });
+    const readProtectedRunSettings = vi.fn<() => Promise<ProtectedSessionRunSettings>>()
+      .mockResolvedValueOnce(projectProtectedSessionRunSettings({ settings: { ...settings, actionsSettingsV1: restricted } }))
+      .mockResolvedValueOnce(projectProtectedSessionRunSettings({ settings: { ...settings, actionsSettingsV1: permitted } }));
     const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
       runId: 'run_started', callId: 'call_started', sidechainId: 'sidechain_started',
       status: 'running', startedAtMs: 1,
@@ -318,8 +319,9 @@ describe('execution-run RPC Action settings provider', () => {
       runId: 'run_started', callId: 'call_started', sidechainId: 'sidechain_started', status: 'running', startedAtMs: 1 }));
     const run = (settingsWithheld: true | undefined) => createExecutionRunRpcActionExecutor({
       manager: createExecutionRunBridgeWithRun({ start }),
-      context: { sessionId: 'sess_1', cwd: '/workspace', readProtectedRunSettings: async () => ({ ...accountSettingsParse({}),
-        actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {} }), ...(settingsWithheld ? { settingsWithheld } : {}) }) },
+      context: { sessionId: 'sess_1', cwd: '/workspace', readProtectedRunSettings: async () => projectProtectedSessionRunSettings({
+        settings: accountSettingsParse({ actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {} }) }), settingsWithheld,
+      }) },
       policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
       isExecutionRunsEnabled: () => true,
     });

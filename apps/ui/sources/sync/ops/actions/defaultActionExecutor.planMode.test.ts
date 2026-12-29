@@ -1181,8 +1181,8 @@ describe('default Action executor mode and catalog contracts', () => {
           }),
           resourceIds: [],
         },
-      } } as const,
-    };
+      } },
+    } satisfies ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture>;
     const row = plain ? sealedStart : await sealSessionForEncryptedAccount(sealedStart, keys, self);
     if (agent) {
       const callerMetadata = { path: '/repo', host: 'alice.local', flavor: 'claude' };
@@ -1241,7 +1241,7 @@ describe('default Action executor mode and catalog contracts', () => {
       }
       if (kind === 'running with a later answer') storage.getState().applyMessages(sessionId, [{
         id: 'answer', seq: 2, localId: null, createdAt: 2, isSidechain: false, role: 'agent',
-        content: [{ type: 'text', text: 'Answered after reconnecting' }],
+        content: [{ type: 'text', text: 'Answered after reconnecting', uuid: 'answer', parentUUID: null }],
       }]);
     }
     const calls: string[] = [];
@@ -1281,7 +1281,7 @@ describe('default Action executor mode and catalog contracts', () => {
       await ensureBundledPluginUiDeclarationsLoaded();
       const account = await captureLazyActionAccountContext(serverId);
       try {
-        accountHomeId = account.serverIdentityId;
+        accountHomeId = account.serverIdentityId ?? null;
         replacePluginAccountAvailabilityProjection({ scope: account.accountLifetime.scope,
           snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
         // The guest replaces the refused sign-in after the diagnostic arrives and before Send.

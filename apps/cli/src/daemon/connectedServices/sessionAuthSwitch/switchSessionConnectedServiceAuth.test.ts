@@ -18,6 +18,7 @@ import {
   type ConnectedServiceMaterializationIdentityV1,
   type SessionUsageLimitRecoveryV1,
 } from '@happier-dev/protocol';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { CODEX_PLUGIN } from '@happier-dev/plugins-codex/manifest';
 import { SessionConnectedServiceAuthSwitchReceiptSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
@@ -1537,7 +1538,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       loadState: async () => ({
         serviceId, groupId, activeProfileId: newProfileId, generation: 2, credentialRevision: revision,
         policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
-        members: currentGroup.members.map(member => ({
+        members: currentGroup.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map(member => ({
           profileId: member.connectedAccountId, priority: member.priority, enabled: member.enabled, createdAtMs: member.createdAt,
         })),
         memberStatesByProfileId: new Map(),
