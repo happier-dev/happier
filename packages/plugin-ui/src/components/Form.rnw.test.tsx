@@ -1167,6 +1167,30 @@ describe('standalone Select presentation', () => {
     mount.unmount();
   });
 
+  it('gives back the room of a text that became shorter', async () => {
+    // A browser reports a text box's content as never shorter than the box itself; jsdom lays nothing out.
+    const lines = (box: HTMLTextAreaElement) => 24 * box.value.split('\n').length;
+    const scrollHeight = vi.spyOn(HTMLTextAreaElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLTextAreaElement) {
+      return Math.max(Number.parseFloat(this.style.height) || 0, lines(this));
+    });
+    function Note() {
+      const [value, setValue] = useState('');
+      return <Form.TextField label="Note" presentation="document" minLines={2} multiline value={value} onChange={setValue} />;
+    }
+    const mount = mountWithMenuHost(<Note />);
+    const box = mount.container.querySelector('textarea')!;
+    const type = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(box, value);
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await type('one\ntwo\nthree\nfour\nfive');
+    expect(box.style.height).toBe('120px');
+    await type('one\ntwo\nthree');
+    expect(box.style.height).toBe('72px');
+    mount.unmount();
+    scrollHeight.mockRestore();
+  });
+
   it('presents a chip Select as its choice alone, named by its field, and opens the shared menu', async () => {
     const onChange = vi.fn();
     const mount = mountWithMenuHost(
