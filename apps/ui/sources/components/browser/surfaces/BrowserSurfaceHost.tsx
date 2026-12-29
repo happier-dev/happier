@@ -106,7 +106,7 @@ import { useRetainedPresentationSlotGeometry } from '@/components/ui/presentatio
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { t } from '@/text';
-import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { isBrowserCloseUnanswered } from '@/sync/domains/browser/control/closeOutcome';
 import { readSharedSessionMachineId } from '@/sync/ops/sessionMachineTarget';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
@@ -872,14 +872,14 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         defaultSessionId: props.pluginBrowserActionContext?.sessionId ?? undefined,
         externalActionTarget: browserActionTarget,
         });
-        if (result.ok && browserActionAccountLifetime
+        const dispatched = result.ok ? BrowserCommandDispatchResultV1Schema.safeParse(result.result) : null;
+        if (browserActionAccountLifetime
             && (command.kind === 'openView' || command.kind === 'setTarget' || command.kind === 'navigate')) {
-            const dispatched = BrowserCommandDispatchResultV1Schema.safeParse(result.result);
             const openedTarget = surfaceStateRef.current.browserState.viewsById[command.viewId]?.target;
             // Address resolution owns Service identity; managed streams reopen the requested page.
             const requestedTarget = command.kind === 'navigate' ? resolveExternalUrlTargetFromInput(command.url) : command.target;
             const recentTarget = openedTarget?.kind === 'localServicePreview' ? openedTarget : requestedTarget;
-            if (dispatched.success && dispatched.data.status === 'dispatched' && openedTarget && recentTarget) {
+            if (dispatched?.success && dispatched.data.status === 'dispatched' && openedTarget && recentTarget) {
                 rememberOpenedBrowserTarget(browserActionAccountLifetime.scope, recentTarget);
             }
         }
@@ -891,6 +891,17 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                 browserSessionId: command.browserSessionId, viewId: command.viewId, occurredAt: 0 }]);
             publishPresentationNotice({ key: `browser-close-unanswered:${command.viewId}`, severity: 'info',
                 message: t('browserPresence.closedUnanswered') });
+        }
+        // The person's own browser can keep a tab (a page asking "Leave site?", a drag): say so, the page stays usable.
+        if (command.kind === 'closeView') {
+            const key = `browser-close-refused:${command.viewId}`;
+            if (!result.ok && result.errorCode === 'tab_still_open') {
+                publishPresentationNotice({ key, severity: 'info', message: t('browserPresence.closeRefused') });
+            } else retirePresentationNotice(key);
+        }
+        if (dispatched?.success && dispatched.data.status === 'dispatched' && dispatched.data.cleanupFailure) {
+            publishPresentationNotice({ key: `browser-replaced-tab-kept:${dispatched.data.cleanupFailure.viewId}`, severity: 'info',
+                message: t('browserPresence.replacedTabKept') });
         }
         return result;
     }, [executeBrowserAction, applyDaemonEvents, browserActionAccountLifetime, props.pluginBrowserActionContext?.sessionId, browserActionTarget]);

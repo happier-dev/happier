@@ -5402,6 +5402,8 @@ const browserPresenceTranslations = { fr: {
         youHaveControl: 'Tu as la main',
         stopUnconfirmed: 'Arrêt non confirmé',
         closedUnanswered: 'Onglet fermé. Sa machine n’a pas répondu, la page y est peut-être encore ouverte.',
+        closeRefused: 'Ton navigateur a gardé cet onglet ouvert. Si la page y pose une question, réponds-y, puis ferme à nouveau l’onglet.',
+        replacedTabKept: 'La nouvelle page est ouverte, mais ton navigateur a gardé l’ancien onglet. Tu peux l’y fermer.',
         checkAgain: 'Vérifier à nouveau',
         pausedUntilHandBack: ({ agent }) => `${agent} est en pause jusqu’à ce que tu rendes la main`,
         handBackFailed: 'Impossible de rendre la main',

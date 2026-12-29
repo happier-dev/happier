@@ -5391,6 +5391,8 @@ const browserPresenceTranslations = { pl: {
         youHaveControl: 'Masz sterowanie',
         stopUnconfirmed: 'Nie udało się potwierdzić zatrzymania',
         closedUnanswered: 'Karta zamknięta. Jej maszyna nie odpowiedziała, więc strona może być tam nadal otwarta.',
+        closeRefused: 'Twoja przeglądarka pozostawiła tę kartę otwartą. Jeśli strona o coś tam pyta, odpowiedz, a potem zamknij kartę ponownie.',
+        replacedTabKept: 'Nowa strona jest otwarta, ale Twoja przeglądarka zachowała starą kartę. Możesz ją tam zamknąć.',
         checkAgain: 'Sprawdź ponownie',
         pausedUntilHandBack: ({ agent }) => `${agent} czeka, aż oddasz sterowanie`,
         handBackFailed: 'Nie udało się oddać sterowania',

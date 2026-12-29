@@ -5361,6 +5361,8 @@ const browserPresenceTranslations = { pt: {
         youHaveControl: 'Você está no controle',
         stopUnconfirmed: 'Não foi possível confirmar a parada',
         closedUnanswered: 'Aba fechada. A máquina dela não respondeu, então a página ainda pode estar aberta lá.',
+        closeRefused: 'O teu navegador manteve esta aba aberta. Se a página estiver a perguntar algo lá, responde e volta a fechar a aba.',
+        replacedTabKept: 'A nova página está aberta, mas o teu navegador manteve a aba antiga. Podes fechá-la lá.',
         checkAgain: 'Verificar de novo',
         pausedUntilHandBack: ({ agent }) => `${agent} fica em pausa até você devolver o controle`,
         handBackFailed: 'Não foi possível devolver o controle',

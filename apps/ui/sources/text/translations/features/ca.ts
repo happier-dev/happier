@@ -5367,6 +5367,8 @@ const browserPresenceTranslations = { ca: {
         youHaveControl: 'Tens el control',
         stopUnconfirmed: 'No s’ha pogut confirmar l’aturada',
         closedUnanswered: 'S’ha tancat la pestanya. La seva màquina no ha respost, així que la pàgina encara hi pot estar oberta.',
+        closeRefused: 'El teu navegador ha mantingut oberta aquesta pestanya. Si la pàgina hi pregunta alguna cosa, respon i torna a tancar la pestanya.',
+        replacedTabKept: 'La pàgina nova és oberta, però el teu navegador ha conservat la pestanya antiga. La pots tancar allà.',
         checkAgain: 'Torna-ho a comprovar',
         pausedUntilHandBack: ({ agent }) => `${agent} està en pausa fins que li tornis el control`,
         handBackFailed: 'No s’ha pogut tornar el control',

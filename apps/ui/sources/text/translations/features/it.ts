@@ -5375,6 +5375,8 @@ const browserPresenceTranslations = { it: {
         youHaveControl: 'Hai il controllo',
         stopUnconfirmed: 'Impossibile confermare l’arresto',
         closedUnanswered: 'Scheda chiusa. La sua macchina non ha risposto, quindi la pagina potrebbe essere ancora aperta lì.',
+        closeRefused: 'Il tuo browser ha tenuto aperta questa scheda. Se la pagina chiede qualcosa lì, rispondi e poi chiudi di nuovo la scheda.',
+        replacedTabKept: 'La nuova pagina è aperta, ma il tuo browser ha mantenuto la vecchia scheda. Puoi chiuderla lì.',
         checkAgain: 'Controlla di nuovo',
         pausedUntilHandBack: ({ agent }) => `${agent} è in pausa finché non restituisci il controllo`,
         handBackFailed: 'Impossibile restituire il controllo',

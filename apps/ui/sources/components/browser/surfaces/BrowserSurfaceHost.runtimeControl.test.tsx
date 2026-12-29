@@ -987,4 +987,88 @@ describe('BrowserSurfaceHost runtime control registration', () => {
         expect(stated).toHaveLength(condition === 'refused' ? 0 : 1);
         await screen.unmount();
     });
+    it('says when the person\'s browser keeps a tab open, on Close and on replacing its page', async () => {
+        const browserSessionId = 'browser_session_kept';
+        const viewId = 'view_kept';
+        const pageTarget = { kind: 'externalUrl', targetId: 'external_kept', url: 'https://browser.example.test/start' } satisfies BrowserViewTargetV1;
+        const initialBrowserState = stateFromEvents([
+            { kind: 'sessionCreated', eventId: 'event_session', browserSessionId, profileId: 'profile_1', occurredAt: 1_000 },
+            { kind: 'viewOpened', eventId: 'event_view', browserSessionId, viewId, target: pageTarget, platform: 'desktop',
+                currentUrl: pageTarget.url, adapterKind: 'userBrowserExtension', engineKind: 'streamedSurface',
+                adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind: 'userBrowserExtension',
+                    supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'] }), occurredAt: 1_001 },
+            { kind: 'viewFocused', eventId: 'event_focus', browserSessionId, viewId, occurredAt: 1_002 },
+        ]);
+        let closeRefusal: 'permission_denied' | 'tab_still_open' | null = 'permission_denied';
+        const machineId = 'machine-kept';
+        let closeAttempts = 0;
+        const boundaries = await Promise.all((['browser.view.open', 'browser.view.close'] as const).map(async actionId => ({ actionId,
+            boundary: await createExternalActionAccountHttpBoundary({ serverUrl: 'https://browser-control-home.example.test',
+                serverIdentityId: 'srv_browser_fresh', accountId: 'account-a', machineId, actionId, tokenEpoch: 1,
+                requesterInvocation: 'none', execute: input => {
+                    const command = BrowserCommandV1Schema.parse(input);
+                    const reply = { v: 1, commandId: command.commandId, adapterKind: 'userBrowserExtension' };
+                    if (command.kind === 'openView') return { ...reply, status: 'dispatched', events: [], cleanupFailure: {
+                        viewId: 'view_old_tab', error: { code: 'tab_still_open', message: 'raw browser refusal' } } };
+                    closeAttempts += 1;
+                    return closeRefusal
+                        ? { ...reply, status: 'failed', completion: 'known', error: { code: closeRefusal, message: 'raw browser refusal' } }
+                        : { ...reply, status: 'dispatched', events: [{ kind: 'viewClosed', eventId: 'event_closed', browserSessionId, viewId, occurredAt: 1_003 }] };
+                } }) })));
+        actionRequest = async (input, init) => {
+            const url = new URL(String(input));
+            return (boundaries.find(({ actionId }) => url.pathname === `/v1/actions/${actionId}`) ?? boundaries[0]!).boundary.handle(url, init);
+        };
+        const tab = createBrowserViewDetailsTab({ browserSessionId, viewId, target: pageTarget });
+        const paneRef: { current?: AppPaneScopeApi } = {};
+        function Workspace() {
+            const pane = useAppPaneScope('session:kept-browser-close');
+            paneRef.current = pane;
+            return <DetailsSplitWorkspace pane={pane} testIds={{ tabClose: () => 'kept-browser-close-tab' }}
+                renderTabContent={() => <BrowserSurfaceHost browserSessionId={browserSessionId} platform="desktop"
+                    initialBrowserState={initialBrowserState} pluginBrowserActionContext={{ machineId, sessionId: 'session-kept' }}
+                    policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false,
+                        contextEnabled: false, automationEnabled: false, recordingEnabled: false }}
+                    testID="browser-surface" onCloseTab={() => pane.closeDetailsTab(tab.key)} />} />;
+        }
+        retirePresentationNotice();
+        const screen = await renderScreen(<AppPaneProvider><Workspace /></AppPaneProvider>);
+        await act(async () => { paneRef.current!.openDetailsTab(tab, { intent: 'pinned' }); });
+        await flushHookEffects();
+        const messages = () => readPresentationNotices().map(notice => notice.message);
+        const openTabs = () => paneRef.current!.scopeState?.details.tabs.map(item => item.key);
+        const pressClose = () => act(async () => { screen.findByTestId('kept-browser-close-tab')!.props.onPress({}); });
+        // Resolves with the answer, once the host has handled it.
+        const closeAnswered = () => act(async () => screen.findByType(BrowserShell).props.onCommand({
+            kind: 'closeView', commandId: `command_close_${closeAttempts}`, browserSessionId, viewId }));
+
+        // The replacement opened, and the tab it replaced stayed.
+        await act(async () => {
+            await screen.findByType(BrowserShell).props.onNavigateInPlace?.({ kind: 'externalUrl', targetId: 'external_next',
+                url: 'https://browser.example.test/next' }, { platform: 'desktop', engineOverride: 'userBrowser' });
+        });
+        expect(messages()).toEqual(['browserPresence.replacedTabKept']);
+        retirePresentationNotice();
+
+        // Another refusal keeps the page and says nothing here.
+        expect(await closeAnswered()).toMatchObject({ ok: false, errorCode: 'permission_denied' });
+        expect(messages()).toEqual([]);
+        expect(openTabs()).toEqual([tab.key]);
+
+        // Closing again while the browser still refuses leaves one notice and the page.
+        closeRefusal = 'tab_still_open';
+        await pressClose();
+        await vi.waitFor(() => expect(messages()).toEqual(['browserPresence.closeRefused']), { timeout: 5_000 });
+        await closeAnswered();
+        expect(messages()).toEqual(['browserPresence.closeRefused']);
+        expect(openTabs()).toEqual([tab.key]);
+
+        closeRefusal = null;
+        await pressClose();
+        await vi.waitFor(() => expect(openTabs()).toEqual([]), { timeout: 5_000 });
+        await flushHookEffects();
+        expect(messages()).toEqual([]);
+        expect(closeAttempts).toBe(4);
+        await screen.unmount();
+    });
 });

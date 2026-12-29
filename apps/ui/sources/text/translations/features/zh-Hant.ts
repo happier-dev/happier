@@ -5287,6 +5287,8 @@ const browserPresenceTranslations = { 'zh-Hant': {
         youHaveControl: '由你控制',
         stopUnconfirmed: '無法確認已停止',
         closedUnanswered: '分頁已關閉。其所在機器沒有回應，頁面可能仍在那裡開啟。',
+        closeRefused: '你的瀏覽器保留了此分頁。如果頁面在那裡詢問什麼，請先回應，然後再次關閉分頁。',
+        replacedTabKept: '新頁面已開啟，但你的瀏覽器保留了舊分頁。你可以在那裡關閉它。',
         checkAgain: '再次檢查',
         pausedUntilHandBack: ({ agent }) => `在你交還控制之前，${agent} 會暫停`,
         handBackFailed: '未能交還控制',

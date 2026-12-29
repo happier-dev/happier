@@ -5326,6 +5326,8 @@ const browserPresenceTranslations = { ja: {
         youHaveControl: 'あなたが操作中',
         stopUnconfirmed: '停止を確認できませんでした',
         closedUnanswered: 'タブを閉じました。マシンから応答がなかったため、ページはまだそこで開いている可能性があります。',
+        closeRefused: 'お使いのブラウザーでこのタブは開いたままです。ページに確認が表示されている場合は、応答してからもう一度タブを閉じてください。',
+        replacedTabKept: '新しいページは開きましたが、お使いのブラウザーに元のタブが残っています。ブラウザーで閉じることができます。',
         checkAgain: 'もう一度確認',
         pausedUntilHandBack: ({ agent }) => `操作を戻すまで ${agent} は一時停止します`,
         handBackFailed: '操作を戻せませんでした',

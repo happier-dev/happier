@@ -5379,6 +5379,8 @@ const browserPresenceTranslations = { de: {
         youHaveControl: 'Du hast die Steuerung',
         stopUnconfirmed: 'Stopp nicht bestätigt',
         closedUnanswered: 'Tab geschlossen. Der zugehörige Rechner hat nicht geantwortet, die Seite ist dort möglicherweise noch geöffnet.',
+        closeRefused: 'Dein Browser hat diesen Tab offen gelassen. Falls die Seite dort etwas fragt, beantworte es und schließe den Tab dann noch einmal.',
+        replacedTabKept: 'Die neue Seite ist geöffnet, aber dein Browser hat den alten Tab behalten. Du kannst ihn dort schließen.',
         checkAgain: 'Erneut prüfen',
         pausedUntilHandBack: ({ agent }) => `${agent} pausiert, bis du zurückgibst`,
         handBackFailed: 'Zurückgeben hat nicht geklappt',

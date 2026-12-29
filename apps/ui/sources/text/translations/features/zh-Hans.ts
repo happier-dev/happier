@@ -5266,6 +5266,8 @@ const browserPresenceTranslations = { 'zh-Hans': {
         youHaveControl: '你正在控制',
         stopUnconfirmed: '无法确认已停止',
         closedUnanswered: '标签页已关闭。其所在机器没有响应，页面可能仍在那里打开。',
+        closeRefused: '你的浏览器保留了此标签页。如果页面在那里询问什么，请先回应，然后再次关闭标签页。',
+        replacedTabKept: '新页面已打开，但你的浏览器保留了旧标签页。你可以在那里关闭它。',
         checkAgain: '再次检查',
         pausedUntilHandBack: ({ agent }) => `在你交还控制之前，${agent} 会暂停`,
         handBackFailed: '未能交还控制',

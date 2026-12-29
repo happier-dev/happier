@@ -5262,6 +5262,8 @@ const browserPresenceTranslations = { es: {
         youHaveControl: 'Tienes el control',
         stopUnconfirmed: 'No se pudo confirmar la parada',
         closedUnanswered: 'Pestaña cerrada. Su máquina no respondió, así que la página puede seguir abierta allí.',
+        closeRefused: 'Tu navegador mantuvo abierta esta pestaña. Si la página pregunta algo allí, responde y vuelve a cerrar la pestaña.',
+        replacedTabKept: 'La página nueva está abierta, pero tu navegador conservó la pestaña anterior. Puedes cerrarla allí.',
         checkAgain: 'Volver a comprobar',
         pausedUntilHandBack: ({ agent }) => `${agent} está en pausa hasta que le devuelvas el control`,
         handBackFailed: 'No se pudo devolver el control',

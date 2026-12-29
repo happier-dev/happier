@@ -41,6 +41,10 @@ export type BrowserPresenceTranslations = Readonly<{
     stopUnconfirmed: string;
     /** The person closed a page whose Machine never answered: the tab is gone here, the page may not be. */
     closedUnanswered: string;
+    /** The person's own browser refused to close the tab (a page question, a drag): the page stays and can be closed again. */
+    closeRefused: string;
+    /** The replacement page opened, but the person's own browser kept the tab it replaced. */
+    replacedTabKept: string;
     checkAgain: string;
     pausedUntilHandBack: (params: AgentParams) => string;
     handBackFailed: string;
@@ -202,6 +206,8 @@ export const browserPresenceTranslationsEnglish = { en: {
         youHaveControl: 'You have control',
         stopUnconfirmed: 'Couldn’t confirm the stop',
         closedUnanswered: 'Tab closed. Its machine didn’t answer, so the page may still be open there.',
+        closeRefused: 'Your browser kept this tab open. If the page is asking something there, answer it, then close the tab again.',
+        replacedTabKept: 'The new page is open, but your browser kept the old tab. You can close it there.',
         checkAgain: 'Check again',
         pausedUntilHandBack: ({ agent }) => `${agent} is paused until you hand back`,
         handBackFailed: 'Couldn’t hand back',
