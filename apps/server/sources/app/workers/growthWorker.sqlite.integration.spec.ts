@@ -1680,6 +1680,7 @@ describe('Growth worker SQLite execution', () => {
         { failure: 'final row write', manual: true },
         { failure: 'activation', manual: true },
         { failure: 'edit before admission', manual: true },
+        { failure: 'second staged press', manual: true },
         { failure: 'group moved without this post', manual: true },
     ] as const)(
         'checks the Cloud Social copy across $failure (manual: $manual)', async ({ failure, manual }) => {
@@ -1720,6 +1721,7 @@ describe('Growth worker SQLite execution', () => {
 
             let refuseActivation = failure === 'activation';
             let beforeManualAdmission: (() => Promise<unknown>) | undefined;
+            let beforeEditActivation: (() => Promise<unknown>) | undefined;
             const local = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id }).collection;
             const readAutomation = () => db.automation.findUniqueOrThrow({ where: { id: automation.id }, include: { triggers: true } });
             // The requester port connects the real Action host to Home's SQLite owners in-process.
@@ -1779,6 +1781,7 @@ describe('Growth worker SQLite execution', () => {
                     }
                     if (action === 'workflow.trigger.update') {
                         const { expectedRevision, patch, triggerId } = WorkflowTriggerUpdateRequestV1Schema.parse(raw);
+                        await beforeEditActivation?.();
                         const invalidated = refuseActivation;
                         refuseActivation = false;
                         try {
@@ -1803,7 +1806,8 @@ describe('Growth worker SQLite execution', () => {
             const update = (patch: Record<string, import('@happier-dev/plugin-sdk').JsonValue>) =>
                 host.invokeAction('scheduled-update', { scheduledPostId: id, account: ref, ...patch }, context);
             try {
-                if (failure === 'edit before admission' || failure === 'group moved without this post') {
+                if (failure === 'edit before admission' || failure === 'group moved without this post'
+                    || failure === 'second staged press') {
                     await worker.stop();
                     const sent: string[] = [];
                     vi.spyOn(globalThis, 'fetch').mockImplementation(async (_request, init) => {
@@ -1819,6 +1823,26 @@ describe('Growth worker SQLite execution', () => {
                             where: { id: runId }, select: { state: true, errorCode: true },
                         })).toEqual({ state: 'succeeded', errorCode: null }), { timeout: 3_000 });
                     };
+                    if (failure === 'second staged press') {
+                        let firstRunId: string | undefined;
+                        beforeEditActivation = async () => { firstRunId = (await publish('Original copy')).runId; };
+                        await expect(update({ parts: [{ text: 'New copy' }], scheduledAt: firstEditTime })).rejects.toBeDefined();
+                        expect((await readAutomation()).triggers[0]?.scheduledAt?.getTime()).toBe(firstEditTime);
+                        expect(firstRunId).toBeDefined();
+                        await withAuthenticatedTestApp(automationRoutes, async app => {
+                            const result = await app.inject({
+                                method: 'POST', url: '/v3/automations/' + automation.id + '/run-now',
+                                headers: { 'x-test-user-id': owner.id, 'idempotency-key': randomUUID() },
+                                payload: { scheduledSocialPostId: id },
+                            });
+                            expect.soft(result.statusCode, result.body).toBe(409);
+                            expect.soft(result.json()).toMatchObject({ error: 'currentness_conflict' });
+                        });
+                        expect.soft(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
+                        await waitForSend(firstRunId!);
+                        expect(sent).toEqual(['Original copy']);
+                        return;
+                    }
                     if (failure === 'group moved without this post') {
                         await update({ parts: [{ text: 'New copy' }], scheduledAt: firstEditTime });
                         await db.automationTrigger.updateMany({ where: { automationId: automation.id }, data: { revision: { increment: 1 } } });

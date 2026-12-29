@@ -142,14 +142,18 @@ describe('Automation HTTP transport', () => {
     ['credential_scope_denied', 403, 'credential_action_admission'],
     ['invalid_token', 401, 'principal'],
     ['present_user_required', 403, undefined],
+    ['currentness_conflict', 409, undefined],
   ] as const)('reports a signed Home %s refusal when running a trigger now', async (errorCode, status, authorizationRefusal) => {
     const server = Fastify();
     const token = 'execution-proof';
+    const socialTarget = errorCode === 'currentness_conflict'
+      ? { scheduledSocialPostId: 'scheduled-post', scheduledSocialDraftRevision: 7 } : {};
     server.get('/v3/automations/:id', async (_request, reply) => reply.code(404).send());
     server.post('/v3/automations/:id/run-now', async (request, reply) => {
       if (request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] !== token) {
         return reply.code(500).send();
       }
+      if (errorCode === 'currentness_conflict') expect(request.body).toEqual(socialTarget);
       return reply.code(status).send({ error: errorCode, ...(authorizationRefusal ? { authorizationRefusal } : {}) });
     });
     const address = await server.listen({ host: '127.0.0.1', port: 0 });
@@ -159,7 +163,7 @@ describe('Automation HTTP transport', () => {
         v: 1, token, binding: {
           serverIdentityId: 'home', accountId, principalId: 'principal', credentialId: 'credential',
           grant: API_TOKEN_FULL_GRANT_V1, machineId: 'machine', actionId: WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID,
-          automationId: 'trigger-set', requestId: 'request', custodianAccountId: 'installed-account',
+          automationId: 'trigger-set', ...socialTarget, requestId: 'request', custodianAccountId: 'installed-account',
           installationId: 'installation', requestEnvelopeDigest: 'd'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
         },
         requesterHttpProjection: {
@@ -187,13 +191,20 @@ describe('Automation HTTP transport', () => {
           definitions, triggers: actions, isWorkflowFeatureEnabled: () => true, runs: { execute: unexpectedPersistence },
         }),
       });
-      const result = await executor.execute(WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, { automationId: 'trigger-set' }, {
+      const result = await executor.execute(WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, { automationId: 'trigger-set', ...socialTarget }, {
         serverId: 'home', surface: 'cli', externalActionExecutionAuthorization: authorization,
       });
 
-      expect(result).toMatchObject({ ok: false, errorCode, effectAttempted: false, failureCause: { httpStatus: status } });
+      expect(result).toMatchObject({ ok: false, errorCode, failureCause: { httpStatus: status } });
+      if (status !== 409) expect(result).toMatchObject({ effectAttempted: false });
       if (errorCode === 'action_forbidden' || errorCode === 'credential_scope_denied') {
         expect(result).toMatchObject({ error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.access_denied.text });
+      }
+      if (errorCode === 'currentness_conflict') {
+        expect(result).toMatchObject({
+          error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.currentness_conflict.text,
+          failureCause: { phase: WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, errorCode, httpStatus: 409 },
+        });
       }
     } finally { await server.close(); }
   });

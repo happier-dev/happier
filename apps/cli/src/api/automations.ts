@@ -53,8 +53,9 @@ function automationHttpError(status: number, body: unknown) {
   if (code === 'automation_disabled' || code === 'automation_not_found') return createHttpStatusError(status, message, code);
   const semanticFailure = code ? normalizeWorkflowActionThrownError(Object.assign(new Error(message), { code })) : null;
   if (semanticFailure && (semanticFailure.errorCode !== 'storage_unavailable' || code === 'storage_unavailable')) {
-    // Keep the validated refusal for the Action diagnostic alongside the HTTP status.
-    return Object.assign(createHttpStatusError(status, message, semanticFailure.errorCode), {
+    // Let the Workflow presenter explain a conflict while keeping its typed HTTP evidence.
+    const semanticMessage = semanticFailure.errorCode === 'currentness_conflict' ? semanticFailure.errorCode : message;
+    return Object.assign(createHttpStatusError(status, semanticMessage, semanticFailure.errorCode), {
       cause: semanticFailure,
       ...('details' in semanticFailure ? { details: semanticFailure.details } : {}),
     });
