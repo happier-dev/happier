@@ -110,10 +110,10 @@ describe('native Caddy Domain placement owner', () => {
             upstreams: { kind: 'privateOrigins', endpoints: ['app-web-1:3000'] } });
         native.server.routes.unshift(original.route, provider.route);
         native.server.errors.routes.push(original.fallbackRoute);
-        const grow = ['app-web-1', 'app-web-2', 'app-web-3'];
+        const grow = ['app-web-1', 'app-web-2', 'app-web-3'] as const;
         const renew = (names: readonly string[]) => renewNativeCaddyLocalCopies({ exchange: native.exchange,
-            servers: [placement.nativeServer], knownNames: new Set(grow), servingNames: names });
-        for (const names of [grow, grow.slice(0, 1)]) {
+            servers: [placement.nativeServer], knownNames: new Set<string>(grow), servingNames: names });
+        for (const names of [grow, [grow[0]]] as const) {
             await renew(names);
             expect(native.server.routes).toEqual([
                 materializeCaddyDomainRouteV1({ ...route, upstreams: { kind: 'replicas', containerNames: names } }).route,
