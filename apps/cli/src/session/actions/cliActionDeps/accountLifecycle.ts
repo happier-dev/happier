@@ -15,6 +15,7 @@ import { qualifiedConnectedAccountMayHoldOauthGrantV4 } from '@happier-dev/proto
 import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchAccountProfile } from '@/api/accountProfile';
+import { isProvenPreDispatchConnectionFailure } from '@/api/client/classifyServerEndpointError';
 import { fetchAccountMachineReplacements } from '@/api/machine/fetchAccountMachineReplacements';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { hasStoredSessionCredentialProvenance, type StoredCredentials } from '@/persistence';
@@ -118,8 +119,9 @@ export function createCliAccountLifecycleAction(params: Readonly<{
         headers: { Authorization: `Bearer ${params.credentials.token}` },
         validateStatus: () => true,
         ...(context.signal ? { signal: context.signal } : {}),
-      }).catch(() => null);
+      }).catch((error: unknown) => isProvenPreDispatchConnectionFailure(error) ? refused('server_unreachable') : null);
     if (!response) return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
+    if ('errorCode' in response) return response;
     if (response.status < 200 || response.status >= 300) {
       // The Home refuses before retirement; review refusals need the app's dispositions.
       const failure = AccountErasureErrorV1Schema.safeParse(response.data);

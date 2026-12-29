@@ -143,6 +143,26 @@ describe('CLI Account self-deletion', () => {
       .resolves.toEqual({ ok: true, result: { status: 'deleted_cleanup_pending', unconfirmedExternalSteps: ['billing'] } });
   });
 
+  it.each([
+    { failure: 'refused before it was sent', code: 'ECONNREFUSED', expected: { ok: false, errorCode: 'server_unreachable', effectAttempted: false } },
+    { failure: 'lost after it was sent', code: 'ECONNRESET', expected: { ok: false, errorCode: 'outcome_unknown' } },
+  ])('tells a deletion the Home never got from one it may have carried out ($failure)', async ({ code, expected }) => {
+    const { serverId, retireLocalSignIn, action } = await setup();
+    const { default: axios } = await import('axios');
+    const answer = axios.defaults.adapter as (config: { method?: string }) => Promise<never>;
+    axios.defaults.adapter = (async (config: { method?: string }) => {
+      if (config.method === 'post') throw new axios.AxiosError('connection failed', code);
+      return await answer(config);
+    }) as never;
+    try {
+      const result = await action({ actionId: 'account.delete', input: { serverId, accountId: 'owner' }, context: terminal });
+      expect(result).toMatchObject(expected);
+      expect(retireLocalSignIn).not.toHaveBeenCalled();
+    } finally {
+      axios.defaults.adapter = answer as never;
+    }
+  });
+
   it('reports retained local sign-in after a confirmed deletion as cleanup pending', async () => {
     const { serverId, action } = await setup({ retire: async () => { throw new Error('daemon stop incomplete'); } });
     await expect(action({ actionId: 'account.delete', input: { serverId, accountId: 'owner' }, context: terminal }))
