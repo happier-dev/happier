@@ -14554,7 +14554,6 @@ const machineDetailPageTranslations = { ru: translated({
             appsPartial: ({ updates }) => `${updates}, часть не проверена`,
             appsLastKnown: ({ updates }) => `Последние данные: ${updates}`,
             checkedAsOf: ({ time }: { time: string }) => `На ${time}`,
-            offline: "Не в сети · сейчас не проверена",
             offlineCount: ({ count }: { count: number }) => `не в сети: ${count}`,
             notChecked: "Ещё не проверена",
             notCheckedHint: "Откройте машину, чтобы проверить её обновления.",

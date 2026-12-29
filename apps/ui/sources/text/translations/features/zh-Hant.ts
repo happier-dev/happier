@@ -14426,7 +14426,6 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             appsPartial: ({ updates }) => `${updates}，部分未檢查`,
             appsLastKnown: ({ updates }) => `上次已知：${updates}`,
             checkedAsOf: ({ time }: { time: string }) => `截至 ${time}`,
-            offline: "離線 · 暫未檢查",
             offlineCount: ({ count }: { count: number }) => `離線 ${count}`,
             notChecked: "尚未檢查",
             notCheckedHint: "開啟一台機器以檢查其更新。",

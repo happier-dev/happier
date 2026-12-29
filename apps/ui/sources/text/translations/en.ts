@@ -9289,6 +9289,11 @@ const enErrors = {
   machineComposeDockerToolUnavailable: "To list Compose services, install Docker on this Machine and make it available on the Happier daemon’s PATH.",
   machineSystemdToolUnavailable: "If this Machine uses systemd, make systemctl available on the Happier daemon’s PATH.",
   machineNativeCheckUnsupported: "A native prerequisite is unsupported on this machine. Review its setup diagnostics and choose a supported setup before retrying.",
+  nativePluginStartFailed: "A plugin couldn’t start.",
+  nativePluginUnavailable: "A plugin is unavailable on this machine.",
+  nativePluginUnsupported: "A plugin doesn’t support this operation.",
+  nativePluginRetired: "A plugin is no longer available. Try again.",
+  nativePluginResponseMismatch: "A plugin returned information that didn’t match the request.",
   machineNativeEffectFailed: "The elevated native operation failed. Review this machine’s setup diagnostics, resolve the reported failure, then retry.",
   permissionDeniedReadOnlyMode:
     'Denied by Read Only mode (write actions are denied).',

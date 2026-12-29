@@ -14465,7 +14465,6 @@ const machineDetailPageTranslations = { ja: translated({
             appsPartial: ({ updates }) => `${updates}（一部未確認）`,
             appsLastKnown: ({ updates }) => `前回確認時: ${updates}`,
             checkedAsOf: ({ time }: { time: string }) => `${time} 時点`,
-            offline: "オフライン · 現在未確認",
             offlineCount: ({ count }: { count: number }) => `オフライン ${count}`,
             notChecked: "まだ確認されていません",
             notCheckedHint: "マシンを開くと更新を確認します。",

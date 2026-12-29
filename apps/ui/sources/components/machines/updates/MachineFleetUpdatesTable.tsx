@@ -2,6 +2,7 @@ import * as React from 'react';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   Collection,
+  CollectionCellText,
   Status,
   useHappierCollection,
   type CollectionAnatomy,
@@ -40,6 +41,19 @@ function describeAppsAndTools(row: FleetUpdatesRow): string | null {
   return row.online === true ? updates : t(`${s}.appsLastKnown`, { updates });
 }
 
+function describeAppsAndToolsInSummary(
+  row: FleetUpdatesRow,
+  systemStatusShown: boolean,
+  title: string,
+): string | null {
+  const summary = row.appsAndTools;
+  if (summary?.count === 0 && summary.partial && (row.online === false || (systemStatusShown && !known(row)))) {
+    return null;
+  }
+  const value = describeAppsAndTools(row);
+  return value === null ? null : `${title}: ${value}`;
+}
+
 function describeHolds(row: FleetUpdatesRow): string | null {
   return row.held ? t('machineDetailPage.security.heldPackageCount', { count: row.held }) : null;
 }
@@ -55,7 +69,7 @@ function known(row: FleetUpdatesRow): boolean {
  * row then says only that it's offline.
  */
 function describeFacts(row: FleetUpdatesRow, fleetChecked: boolean): string | null {
-  if (row.online === false) return fleetChecked ? t(`${s}.offline`) : t('machineDetailPage.offline');
+  if (row.online === false) return t('machineDetailPage.offline');
   if (!known(row)) return fleetChecked ? t(`${s}.notChecked`) : null;
   return [
     row.security === null ? null : t(`${s}.security`, { count: row.security }),
@@ -147,14 +161,15 @@ export function MachineFleetUpdatesTable(
         render: (row) => <CheckedCell row={row} />,
       },
     ] : [];
+    const appsAndToolsTitle = t(`${s}.columnAppsAndTools`);
     if (showAppsAndTools) fields.push({
       key: 'appsAndTools',
-      title: t(`${s}.columnAppsAndTools`),
+      title: appsAndToolsTitle,
       minWidth: APPS_AND_TOOLS_COLUMN_WIDTH_PX,
       priority: 4,
       listColumn: true,
       align: 'end',
-      render: (row) => <Text style={styles.quiet}>{describeAppsAndTools(row)}</Text>,
+      render: (row) => <Text style={[styles.quiet, styles.alignEnd]}>{describeAppsAndTools(row)}</Text>,
     });
     return {
       glyph: (row) => (
@@ -170,15 +185,24 @@ export function MachineFleetUpdatesTable(
       title: (row) => row.name,
       // The Machines list's row: the name alone, then what the Machine runs beneath it. Where the columns don't fit (a
       // phone, lab fUpd · 390) that line also says their facts, and the check time stands at the row's end.
-      byline: (row, layout) => [
-        formatOSPlatform(row.platform),
-        layout?.fieldColumns && fleetChecked ? describeHolds(row) : describeFacts(row, fleetChecked),
-        layout?.shownColumnKeys?.has('appsAndTools') ? null : describeAppsAndTools(row),
-      ].filter(Boolean).join(' · ') || null,
+      byline: (row, layout) => {
+        const systemStatusShown = !layout?.fieldColumns && fleetChecked;
+        const line = [
+          formatOSPlatform(row.platform),
+          layout?.fieldColumns && fleetChecked ? describeHolds(row) : describeFacts(row, fleetChecked),
+          layout?.shownColumnKeys?.has('appsAndTools') ? null : describeAppsAndToolsInSummary(row, systemStatusShown, appsAndToolsTitle),
+        ].filter(Boolean).join(' · ');
+        return !line || layout?.fieldColumns ? line || null : <CollectionCellText numberOfLines={0}>{line}</CollectionCellText>;
+      },
       ...(phone || !fleetChecked ? { titleMeta: (row: FleetUpdatesRow) => row.checkedAt === null ? null : <CheckedCell row={row} /> } : {}),
       fields,
       accessibilityLabel: (row) =>
-        [row.name, formatOSPlatform(row.platform), describeFacts(row, true), describeAppsAndTools(row)]
+        [
+          row.name,
+          formatOSPlatform(row.platform),
+          describeFacts(row, fleetChecked),
+          describeAppsAndToolsInSummary(row, fleetChecked, appsAndToolsTitle),
+        ]
           .filter(Boolean)
           .join(', '),
       testID: (row) => `machines.updates.row.${row.machineId}`,
@@ -249,6 +273,7 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.tabular(),
     color: theme.colors.text.primary,
   },
+  alignEnd: { textAlign: 'right' },
   quiet: {
     ...Typography.variant('meta'),
     color: theme.colors.text.secondary,

@@ -1930,6 +1930,8 @@ describe('MachineServicesTab rendered production wiring', () => {
         await vi.waitFor(() => expect(screen.findHostByTestId('machine-services-empty')).not.toBeNull());
         await screen.pressByTestIdAsync('machine-services-watch');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('errors.machineNativeCheckUnavailable')));
+        expect(screen.getTextContent().split(t('errors.machineNativeCheckUnavailable'))).toHaveLength(2);
+        expect(screen.findHostByTestId('machine-services-watch-confirm')).not.toBeNull();
         expect(screen.getTextContent()).not.toContain(t('machineServices.watch.none', { machine: machineName }));
         expect(screen.getTextContent()).not.toContain('foreign diagnostic prose');
     });

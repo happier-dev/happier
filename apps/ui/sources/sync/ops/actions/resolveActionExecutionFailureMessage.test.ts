@@ -1184,3 +1184,17 @@ describe('Action failure presentation', () => {
             .toBe('This plugin destination can’t open temporarily.');
     });
 });
+
+it.each([
+    'native_adapter_activation_failed',
+    'native_adapter_unavailable',
+    'native_adapter_unsupported',
+    'native_adapter_retired',
+    'native_adapter_reference_mismatch',
+])('explains native plugin failure %s without foreign prose', errorCode => {
+    const failure = presentActionExecutionFailure({ ok: false, errorCode, error: 'foreign diagnostic prose' },
+        t('common.requestFailed'), { closedCodesOnly: true });
+    expect(failure.reason).toMatch(/plugin/i);
+    expect(failure.reason).not.toContain('foreign diagnostic prose');
+    expect(failure.technicalDetails).toContainEqual(expect.objectContaining({ key: 'code', value: errorCode }));
+});

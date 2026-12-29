@@ -14518,7 +14518,6 @@ const machineDetailPageTranslations = { it: translated({
             appsPartial: ({ updates }) => `${updates}, alcuni non verificati`,
             appsLastKnown: ({ updates }) => `Ultimo dato noto: ${updates}`,
             checkedAsOf: ({ time }: { time: string }) => `Al ${time}`,
-            offline: "Offline · non verificata ora",
             offlineCount: ({ count }: { count: number }) => `${count} offline`,
             notChecked: "Non ancora verificata",
             notCheckedHint: "Apri una macchina per controllarne gli aggiornamenti.",

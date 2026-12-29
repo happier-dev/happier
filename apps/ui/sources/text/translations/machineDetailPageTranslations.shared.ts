@@ -2681,7 +2681,6 @@ export const english = {
         appsPartial: ({ updates }: { updates: string }) => `${updates}, some not checked`,
         appsLastKnown: ({ updates }: { updates: string }) => `Last known: ${updates}`,
         checkedAsOf: ({ time }: { time: string }) => `As of ${time}`,
-        offline: "Offline · not checked now",
         offlineCount: ({ count }: { count: number }) => `${count} offline`,
         notChecked: "Not checked yet",
         // Machines check only when asked; opening one (its Security tab) runs the check.

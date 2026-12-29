@@ -14510,7 +14510,6 @@ const machineDetailPageTranslations = { ca: translated({
             appsPartial: ({ updates }) => `${updates}, algunes sense comprovar`,
             appsLastKnown: ({ updates }) => `Darrera informació: ${updates}`,
             checkedAsOf: ({ time }: { time: string }) => `A les ${time}`,
-            offline: "Fora de línia · no comprovada ara",
             offlineCount: ({ count }: { count: number }) => `${count} fora de línia`,
             notChecked: "Encara no comprovada",
             notCheckedHint: "Obre una màquina per comprovar-ne les actualitzacions.",

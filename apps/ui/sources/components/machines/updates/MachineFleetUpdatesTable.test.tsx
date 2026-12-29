@@ -133,8 +133,22 @@ it('says "Not checked yet" once: a narrow row says it only while other Machines 
   // An offline Machine in a fleet nobody has checked: the row says it's offline, and not "not checked" again.
   const offline = await renderNarrow([row('away', { online: false })]);
   expect(offline.getTextContent()).toContain(`Linux · ${t('machineDetailPage.offline')}`);
-  expect(offline.getTextContent()).not.toContain(t('machineFleetUpdates.offline'));
   await offline.unmount();
+
+  const mixed = await renderNarrow([
+    row('away', { online: false, appsAndTools: { count: 0, partial: true } }),
+    row('busy', { security: 2, all: 30, restartNeeded: true, appsAndTools: { count: 0, partial: true } }),
+  ]);
+  const away = mixed.findHostByTestId('machines.updates.row.away');
+  const busy = mixed.findHostByTestId('machines.updates.row.busy');
+  expect(textOf(away ?? undefined)).toContain(`Linux · ${t('machineDetailPage.offline')}`);
+  expect(textOf(away ?? undefined)).not.toContain(t('machineFleetUpdates.appsNotChecked'));
+  expect(away?.props.accessibilityLabel).not.toContain(t('machineFleetUpdates.appsNotChecked'));
+  expect(textOf(busy ?? undefined)).toContain(t('machineFleetUpdates.restartNeeded'));
+  const uncheckedApps = `${t('machineFleetUpdates.columnAppsAndTools')}: ${t('machineFleetUpdates.appsNotChecked')}`;
+  expect(textOf(busy ?? undefined)).toContain(uncheckedApps);
+  expect(busy?.props.accessibilityLabel).toContain(uncheckedApps);
+  await mixed.unmount();
 });
 
 it('draws no fact columns while no Machine of the fleet has answered: the count line says "Not checked yet" once', async () => {
@@ -175,12 +189,22 @@ it('shows placed apps and tools without an operating-system answer and marks off
         nativeEvent: { layout: { x: 0, y: 0, width, height: 600 } },
       });
     });
-    if (width === 1100) expect(screen.getTextContent()).toContain('Apps & tools');
-    expect(screen.getTextContent()).toContain('2 updates, some not checked');
-    expect(screen.getTextContent()).toContain('Last known');
-    expect(screen.getTextContent()).toContain('Up to date');
-    const rowNode = screen.tree.findAll(node => node.props.testID === 'machines.updates.row.build');
-    expect(rowNode.some(node => node.props.accessibilityLabel?.includes('Last known: 2 updates, some not checked'))).toBe(true);
+    const title = t('machineFleetUpdates.columnAppsAndTools');
+    const lastKnown = t('machineFleetUpdates.appsLastKnown', {
+      updates: t('machineFleetUpdates.appsPartial', { updates: t('machineFleetUpdates.appsCount', { count: 2 }) }),
+    });
+    const text = screen.getTextContent();
+    if (width === 1100) {
+      expect(text).toContain(title);
+      expect(text).toContain(lastKnown);
+      expect(text).not.toContain(`${title}: ${lastKnown}`);
+    } else {
+      expect(text).toContain(`${title}: ${lastKnown}`);
+    }
+    expect(text).toContain(t('machineFleetUpdates.upToDate'));
+    expect(text).toContain(`Linux · ${t('machineDetailPage.offline')}`);
+    const build = screen.findHostByTestId('machines.updates.row.build');
+    expect(build?.props.accessibilityLabel).toContain(`${title}: ${lastKnown}`);
   }
   await screen.unmount();
 });
