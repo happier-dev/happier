@@ -20,13 +20,26 @@ export async function maybeFailOnOpenCodeRetryStatus(params: Readonly<{
   if (!retryError || !params.state.activeTurnId) return false;
 
   const endpointUnreachable = retryError.code === 'provider_endpoint_unreachable';
-  // The refusal can name when the allowance returns; OpenCode's own next attempt says nothing about it.
-  const named = parseProviderResetAt({ body: { message: retryError.message }, nowMs: Date.now() });
-  const limit = projectOpenCodeLimitEvidence({ code: retryError.allowanceCode, message: retryError.message },
-    named.resetAtMs === null ? { resetAtMs: null, retryAfterMs: retryError.retryAfterMs ?? null } : named);
-  const isUsageLimitRetry = limit.usageLimit?.limitCategory === 'usage_limit';
-  const genericRetryWaitMs = retryError.retryAfterMs ?? 0;
-  if (!endpointUnreachable && !isUsageLimitRetry && genericRetryWaitMs < 120_000) {
+  const retryAfterMs = retryError.retryAfterMs ?? null;
+  const isLongRetry = (retryAfterMs ?? 0) >= 120_000;
+  // OpenCode 1.19.6 flattens provider refusals into retry.message. Its five
+  // fallback delays are all shorter than the cutoff, even with retry jitter.
+  const message = retryError.message;
+  const actionlessLongRetry = isLongRetry && !retryError.allowanceCode;
+  const status = actionlessLongRetry
+    ? /(?:^|\b(?:http(?: status)?|status(?: code)?)\s*[:=]?\s*)([45]\d{2})\b/iu.exec(message)?.[1]
+    : undefined;
+  const timing = actionlessLongRetry
+    ? { resetAtMs: retryError.nextRetryAtMs ?? null, retryAfterMs }
+    : parseProviderResetAt({ body: { message }, nowMs: Date.now() });
+  const limit = projectOpenCodeLimitEvidence(
+    { code: retryError.allowanceCode, message, ...(status ? { status: Number(status) } : {}) },
+    timing.resetAtMs === null ? { resetAtMs: null, retryAfterMs } : timing,
+  );
+  const usageLimit = limit.usageLimit;
+  const isUsageLimitRetry = usageLimit?.limitCategory === 'usage_limit'
+    || (actionlessLongRetry && usageLimit?.limitCategory === 'rate_limit');
+  if (!endpointUnreachable && !isUsageLimitRetry && !isLongRetry) {
     return false;
   }
 
@@ -43,7 +56,7 @@ export async function maybeFailOnOpenCodeRetryStatus(params: Readonly<{
       phase: 'turn', failureReason: 'usage_limit',
       ...(retryError.allowanceCode ? { providerErrorCode: retryError.allowanceCode } : {}),
     } : { phase: 'turn', failureReason: 'unclassified_provider_error' }, retryError.message),
-    ...(isUsageLimitRetry ? limit : {}),
+    ...(isUsageLimitRetry && usageLimit ? { ...limit, usageLimit: { ...usageLimit, limitCategory: 'usage_limit' } } : {}),
     ...(isUsageLimitRetry && retryError.providerId ? { nativeProviderFailure: { providerId: retryError.providerId } } : {}),
   });
   const turnId = claimOpenCodeActiveTurnForTerminalEvent(params.state);

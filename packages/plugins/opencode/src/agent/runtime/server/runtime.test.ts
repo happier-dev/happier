@@ -7740,14 +7740,15 @@ describe('createOpenCodeServerRuntime', () => {
     await runtime.resetOrDisposeRuntime();
   });
 
-  it('publishes the Provider reason when ending a long V2 scheduled retry', async () => {
+  it('publishes the Provider reason and deadline when handing off a long V2 rate limit retry', async () => {
     const message = "This request would exceed your account's rate limit. Please try again later.";
     const { ctx, harness, runtimeEvents } = createContextFixture();
     const client = createClientFixture();
     const runtime = await createStartedRuntime({ ctx, harness, client });
     runtime.beginTurnLifecycle('v2-long-retry-turn');
+    const retryAt = Date.now() + 899_999;
     const scheduled = normalizeOpenCodeV2Event('session.retry.scheduled', {
-      sessionID: 'ses-1', assistantMessageID: 'msg-a', attempt: 2, at: Date.now() + 899_999,
+      sessionID: 'ses-1', assistantMessageID: 'msg-a', attempt: 2, at: retryAt,
       error: {
         type: 'provider.rate-limit', message, status: 429, retryAfterMs: 7_200_000,
         response: { body: JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message }, request_id: 'req_x' }) },
@@ -7758,8 +7759,9 @@ describe('createOpenCodeServerRuntime', () => {
       kind: 'turn-failed',
       turnId: 'v2-long-retry-turn',
       issue: expect.objectContaining({
-        code: 'opencode_session_retry', source: 'agent_status_error',
-        failureCause: expect.objectContaining({ phase: 'turn', providerErrorMessage: message }),
+        code: 'opencode_session_retry', source: 'usage_limit',
+        failureCause: expect.objectContaining({ phase: 'turn', failureReason: 'usage_limit', providerErrorMessage: message }),
+        usageLimit: expect.objectContaining({ limitCategory: 'usage_limit', resetAtMs: retryAt }),
       }),
     }));
     expect(client.sessionAbort).toHaveBeenCalledWith({ sessionId: 'ses-1' });
@@ -7767,7 +7769,7 @@ describe('createOpenCodeServerRuntime', () => {
   });
 
   it.each([
-    { label: 'long retry', message: "This request would exceed your account's rate limit. Please try again later.",
+    { label: 'long retry', message: 'Provider is overloaded. Please try again later.',
       code: 'opencode_session_retry', source: 'agent_status_error' },
     { label: 'endpoint refusal', message: 'Cannot connect to API: Unable to connect. Is the computer able to access the url?',
       code: 'provider_endpoint_unreachable', source: 'agent_status_error' },
@@ -8972,6 +8974,75 @@ describe('createOpenCodeServerRuntime', () => {
 
     expect(runtimeEvents.filter((event) => event.kind === 'turn-failed')).toHaveLength(0);
     expect(client.sessionAbort).not.toHaveBeenCalled();
+  });
+
+  describe.each(['session', 'execution run'] as const)('native retry status for a %s', scope => {
+    it.each([
+      // OpenRouter standard 429 body: https://openrouter.ai/docs/api_reference/limits
+      { message: 'Rate limit exceeded', waitMs: 297_073, expected: 'usage_limit' },
+      { message: 'HTTP 429: Rate limit exceeded', waitMs: 209_999, expected: 'usage_limit',
+        quotaScope: 'unknown', evidence: undefined },
+      // OpenRouter daily account cap captured in https://github.com/can1357/oh-my-pi/issues/4832
+      { message: '429 Rate limit exceeded: free-models-per-day', waitMs: 209_999, expected: 'usage_limit',
+        quotaScope: 'account', evidence: 'terminal_text' },
+      { message: 'Please try again later.', waitMs: 210_000, expected: 'unclassified_provider_error' },
+      { message: 'Provider is overloaded', waitMs: 210_000, expected: 'unclassified_provider_error' },
+      { message: 'Service Unavailable: HTTP 503. Rate limit status unknown.', waitMs: 210_000,
+        expected: 'unclassified_provider_error' },
+      { message: 'Too Many Requests. Retry in 4 minutes.', waitMs: 210_000, expected: 'usage_limit' },
+      { message: 'Too Many Requests', waitMs: 120_000, expected: 'usage_limit' },
+      { message: 'Too Many Requests', waitMs: 119_999, expected: null },
+      { message: 'Cannot connect to API: Unable to connect. Is the computer able to access the url?', waitMs: 2_000,
+        expected: 'unclassified_provider_error', code: 'provider_endpoint_unreachable' },
+      { message: 'Too Many Requests', waitMs: 40_000, expected: null },
+      { message: 'Quota exceeded. Check your plan and billing details.', waitMs: null, expected: 'usage_limit' },
+    ])('projects $message with $waitMs ms as $expected', async ({ message, waitMs, expected, code, quotaScope, evidence }) => {
+      const { ctx, harness, runtimeEvents } = createContextFixture();
+      const client = createClientFixture();
+      const runtime = await createStartedRuntime({
+        ctx, client, harness, ...(scope === 'execution run' ? { executionRunId: 'limit-run' } : {}),
+      });
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      runtime.beginTurnLifecycle('test-turn');
+      try {
+        const handle = runtime.handleProviderEvent({ type: 'session.status', properties: {
+          sessionID: 'ses-1', status: { type: 'retry', attempt: 1, message,
+            ...(waitMs === null ? {} : { next: now + waitMs }) },
+        } });
+        const failure = () => runtimeEvents.find(event => event.kind === 'turn-failed');
+        if (expected === null) {
+          await expect(handle).resolves.toBeUndefined();
+          expect(failure()).toBeUndefined();
+          expect(client.sessionAbort).not.toHaveBeenCalled();
+          return;
+        }
+
+        await expect(handle).rejects.toThrow(expect.objectContaining({ name: 'OpenCodeRetryStatusError' }));
+        expect(client.sessionAbort).toHaveBeenCalledOnce();
+        expect(failure()).toMatchObject({
+          ...(scope === 'session' ? { sessionId: 'happy-session-1' } : { executionRunId: 'limit-run' }),
+          turnId: 'test-turn',
+          issue: {
+            code: code ?? 'opencode_session_retry',
+            failureCause: { failureReason: expected },
+            ...(expected === 'usage_limit' ? {
+              source: 'usage_limit',
+              usageLimit: { limitCategory: 'usage_limit', retryAfterMs: waitMs,
+                resetAtMs: waitMs === null ? null : now + waitMs },
+            } : {}),
+          },
+        });
+        if (quotaScope) {
+          expect(failure()?.issue.usageLimit?.quotaScope).toBe(quotaScope);
+          expect(failure()?.issue.usageLimitEvidence).toBe(evidence);
+        }
+        if (expected !== 'usage_limit') expect(failure()?.issue.usageLimit).toBeUndefined();
+      } finally {
+        clock.mockRestore();
+        await runtime.resetOrDisposeRuntime();
+      }
+    });
   });
 
   // OpenCode 1.19.6 session/retry.ts emits these two allowance statuses. The Free
