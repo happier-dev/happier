@@ -753,10 +753,9 @@ export function describePluginCollectionWriterRefusal(params: Readonly<{
 }
 
 /**
- * One honest sentence for a plugin that Administration found on a Machine but could not use, and
- * whether the way forward is the plugin's own page. `machine` is the one Machine that refused, or
- * `undefined` when several did. Returns `null` when nothing is installed (the caller leads to installing)
- * so "install it" is only ever said when it is true.
+ * Explains why Administration could not use a Machine and whether to open the plugin's own page.
+ * A named Machine may lack the plugin. With no named Machine and no installation, the caller
+ * supplies the install recovery.
  */
 export function describePluginExecutionOriginRefusal(params: Readonly<{
     reasons: readonly (PluginMachineOriginRejectionReasonV1 | 'no_materialization')[];
@@ -766,6 +765,9 @@ export function describePluginExecutionOriginRefusal(params: Readonly<{
     machineShared?: boolean;
     machineUnavailableSentence?: string;
 }>): Readonly<{ sentence: string; manage: boolean }> | null {
+    if (params.machine !== undefined && params.reasons.length > 0 && params.reasons.every(reason => reason === 'missing')) {
+        return { sentence: t('settingsPlugins.detailMissingTitle'), manage: true };
+    }
     const reasons = params.reasons.filter((reason): reason is PluginMachineOriginRejectionReasonV1 => reason !== 'no_materialization' && reason !== 'missing');
     if (reasons.length === 0) return null;
     const groupOf = (reason: PluginMachineOriginRejectionReasonV1) => {

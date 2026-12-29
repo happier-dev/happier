@@ -399,12 +399,17 @@ type DeclarativeComposerApplyBinding = Readonly<{
     transaction: ComposerTransactionV1;
 }>;
 
-function readActionBinding(node: RecordValue, occurrenceId: string | null): DeclarativeActionBinding | null {
+function readActionBinding(
+    node: RecordValue,
+    occurrenceId: string | null,
+    bindPortableActions: boolean | undefined,
+): DeclarativeActionBinding | null {
     const input = Object.prototype.hasOwnProperty.call(node, 'input')
         ? PluginUiJsonValueV1Schema.safeParse(node.input)
         : null;
-    if (!occurrenceId || (input !== null && !input.success)) return null;
+    if (input !== null && !input.success) return null;
     if (node.hostAction !== undefined) {
+        if (!occurrenceId) return null;
         const hostAction = ActionIdSchema.safeParse(node.hostAction);
         if (!hostAction.success || node.action !== undefined || node.effect !== undefined) return null;
         return {
@@ -413,17 +418,14 @@ function readActionBinding(node: RecordValue, occurrenceId: string | null): Decl
             ...(input === null ? {} : { input: input.data }),
         };
     }
-    const action = record(node.action);
-    const identity = PluginContributionIdentityV1Schema.safeParse(action?.identity);
-    if (
-        !identity.success
-        || action?.occurrenceId !== occurrenceId
-        || action.qualifiedId !== buildQualifiedPluginContributionKey(identity.data)
-    ) {
-        return null;
-    }
+    const action = readDeclarativeQualifiedReference({
+        value: node.action,
+        occurrenceId,
+        allowUnbound: bindPortableActions,
+    });
+    if (!action) return null;
     return {
-        identity: identity.data,
+        identity: action.identity,
         qualifiedActionId: action.qualifiedId,
         ...(input === null ? {} : { input: input.data }),
     };
@@ -468,23 +470,23 @@ function readNonemptyString(value: unknown): string | null {
 }
 
 /**
- * Reattaches a pre-normalized qualified target to this exact static model
- * occurrenceId. It deliberately does not accept a plugin-local author reference
- * or manufacture a qualified id from a label.
+ * Resolves a projected reference within its static model. Portable Action
+ * references have no occurrence until the mounted host resolves their target.
  */
 function readDeclarativeQualifiedReference(input: Readonly<{
     value: unknown;
     pluginId?: string;
     occurrenceId: string | null;
+    allowUnbound?: boolean;
 }>): DeclarativeQualifiedReference | null {
     const value = record(input.value);
     const identity = PluginContributionIdentityV1Schema.safeParse(value?.identity);
-    const qualifiedId = readNonemptyString(value?.qualifiedId);
+    const qualifiedId = value?.qualifiedId;
     if (
-        !input.occurrenceId
+        (!input.occurrenceId && !input.allowUnbound)
         || !identity.success
         || (input.pluginId !== undefined && identity.data.pluginId !== input.pluginId)
-        || value?.occurrenceId !== input.occurrenceId
+        || value?.occurrenceId !== (input.occurrenceId ?? undefined)
         || qualifiedId !== buildQualifiedPluginContributionKey(identity.data)
     ) {
         return null;
@@ -496,6 +498,7 @@ function readDeclarativeCollectionRowCommand(input: Readonly<{
     value: unknown;
     pluginId: string;
     occurrenceId: string | null;
+    bindPortableActions?: boolean;
 }>): DeclarativeCollectionRowCommand | null {
     const command = record(input.value);
     if (command?.kind === 'action') {
@@ -503,6 +506,7 @@ function readDeclarativeCollectionRowCommand(input: Readonly<{
             value: command.action,
             pluginId: input.pluginId,
             occurrenceId: input.occurrenceId,
+            allowUnbound: input.bindPortableActions,
         });
         return action ? Object.freeze({ kind: 'action', action }) : null;
     }
@@ -564,6 +568,7 @@ function readCollectionRowCommandPendingState(input: Readonly<{
     context: DeclarativeCollectionRowCommandContext;
     pluginId: string;
     occurrenceId: string | null;
+    bindPortableActions?: boolean;
     actions: ReadonlyMap<string, DeclarativeActionCatalogEntry>;
     pendingActions: ReadonlySet<string>;
 }>): string | null {
@@ -577,6 +582,7 @@ function readCollectionRowCommandPendingState(input: Readonly<{
             value: commandValue,
             pluginId: input.pluginId,
             occurrenceId: input.occurrenceId,
+            bindPortableActions: input.bindPortableActions,
         });
         if (command?.kind !== 'action') continue;
         const action = input.actions.get(command.action.qualifiedId);
@@ -690,6 +696,8 @@ export function DeclarativePluginSurface(props: Readonly<{
     dispatchAction: BoundPluginSurfaceController['dispatchAction'];
     /** The same scoped Action publication captured by the mounted controller. */
     resolveContributedAction?: PluginUiProjectedActionResolver;
+    /** A portable Account declaration gets its Action availability from the mounted publication. */
+    bindPortableActions?: boolean;
     /** Its factual installation result, after capability/origin/currentness admission. */
     actionAvailable: boolean;
     actionsReadOnly?: boolean;
@@ -949,13 +957,15 @@ export function DeclarativePluginSurface(props: Readonly<{
     ) => {
         if (!props.actionAvailable) return false;
         const projected = typeof identity === 'string' ? null : props.resolveContributedAction?.(identity);
-        if (projected && projected.execution.target !== 'daemon') {
-            return props.interactionEnabled
-                && isPluginProjectedActionExecutable(projected)
-                && projected.surfaces.includes('ui');
+        if (projected && (props.bindPortableActions || projected.execution.target !== 'daemon')) {
+            const interactionEnabled = projected.execution.target === 'daemon'
+                ? props.daemonInteractionEnabled
+                : props.interactionEnabled;
+            return interactionEnabled && isPluginProjectedActionExecutable(projected) && projected.surfaces.includes('ui');
         }
-        return declaredEnabled && props.daemonInteractionEnabled;
-    }, [props.actionAvailable, props.daemonInteractionEnabled, props.interactionEnabled, props.resolveContributedAction]);
+        return !props.bindPortableActions && declaredEnabled && props.daemonInteractionEnabled;
+    }, [props.actionAvailable, props.bindPortableActions, props.daemonInteractionEnabled,
+        props.interactionEnabled, props.resolveContributedAction]);
 
     const runAction = React.useCallback((
         binding: DeclarativeActionBinding,
@@ -1032,7 +1042,7 @@ export function DeclarativePluginSurface(props: Readonly<{
             };
         }
         if (props.actionsReadOnly) return null;
-        const binding = readActionBinding(node, occurrenceId);
+        const binding = readActionBinding(node, occurrenceId, props.bindPortableActions);
         const key = binding?.qualifiedActionId ?? `invalid:${String(node.path)}`;
         const busy = binding !== null && pendingActions.has(binding.qualifiedActionId);
         const enabled = binding !== null && canInvokeAction(binding.identity, node.enabled === true);
@@ -1047,6 +1057,7 @@ export function DeclarativePluginSurface(props: Readonly<{
         occurrenceId,
         pendingActions,
         props.actionsReadOnly,
+        props.bindPortableActions,
         props.applyComposer,
         props.composerApplyAvailable,
         props.composerRef,
@@ -1072,6 +1083,7 @@ export function DeclarativePluginSurface(props: Readonly<{
                 value: commandValue,
                 pluginId: props.pluginId,
                 occurrenceId,
+                bindPortableActions: props.bindPortableActions,
             });
             if (!command) return null;
 
@@ -1148,6 +1160,7 @@ export function DeclarativePluginSurface(props: Readonly<{
         collectionCommandCatalog.destinations,
         occurrenceId,
         props.actionsReadOnly,
+        props.bindPortableActions,
         props.openSurface,
         props.openSurfaceAvailable,
         props.pluginId,
@@ -1165,9 +1178,10 @@ export function DeclarativePluginSurface(props: Readonly<{
         context,
         pluginId: props.pluginId,
         occurrenceId,
+        bindPortableActions: props.bindPortableActions,
         actions: collectionCommandCatalog.actions,
         pendingActions,
-    }), [collectionCommandCatalog.actions, occurrenceId, pendingActions, props.pluginId]);
+    }), [collectionCommandCatalog.actions, occurrenceId, pendingActions, props.bindPortableActions, props.pluginId]);
 
     const renderField = (node: RecordValue): React.ReactNode => {
         const nodePath = typeof node.path === 'string' ? node.path : 'field';

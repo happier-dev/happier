@@ -2380,7 +2380,9 @@ function PluginSurfaceHostMount(props: Readonly<(
         enabled: needsMachineExecution,
     });
     const serverIdentityId = origin?.serverIdentityId ?? (serverId ? resolvePortableServerIdentityForRoutingId(serverId) : null);
-    const refusingMachineShared = useServerScopedMachine(serverId, refusingMachineIds.length === 1 ? refusingMachineIds[0] : null,
+    const refusingMachineShared = useServerScopedMachine(serverId,
+        executionSelectionState?.kind === 'unavailable' && executionSelectionState.storedTarget
+            ? executionSelectionState.storedTarget.machineId : refusingMachineIds.length === 1 ? refusingMachineIds[0] : null,
         machine => machine?.isShared === true);
     const installationTarget = executionOrigin ? getPluginMachineExecutionRouting(executionOrigin)
         : (needsMachineExecution ? pluginExecution.selection.storedTarget ?? pluginExecution.selection.projectionTarget : null)
@@ -3155,11 +3157,12 @@ function PluginSurfaceHostMount(props: Readonly<(
         machinePresentationOrigin: needsMachineExecution ? pluginExecution.machinePresentationOrigin : null,
         ...(renderer.kind === 'reactNative' || renderer.kind === 'hostedWeb' ? { rendererKind: renderer.kind } as const : {}),
         executionOriginSelectionKind: needsMachineExecution ? pluginExecution.selection.state.kind : undefined,
-        ...(executionSelectionState?.kind === 'unavailable' && executionSelectionState.candidates.length > 0
+        ...(executionSelectionState?.kind === 'unavailable' && (executionSelectionState.storedTarget || executionSelectionState.candidates.length > 0)
             ? { executionOriginRefusal: Object.freeze({
                 reasons: executionSelectionState.reasons,
-                ...(refusingMachineIds.length === 1 ? { machineDisplayName: machineDisplayNamesById[refusingMachineIds[0]!] ?? null,
-                    machineShared: refusingMachineShared } : {}),
+                ...(executionSelectionState.storedTarget ? { machineDisplayName, machineShared: refusingMachineShared }
+                    : refusingMachineIds.length === 1 ? { machineDisplayName: machineDisplayNamesById[refusingMachineIds[0]!] ?? null,
+                        machineShared: refusingMachineShared } : {}),
             }) }
             : {}),
         isDaemonConnectionPending: () => machinePrerequisitesPending && !homeMachineOutage,
@@ -4183,6 +4186,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             return renderUnavailable('declarative_model_unavailable');
         }
         const model = admittedModel.model;
+        const bindPortableActions = accountExecutionOrigin !== null && admittedModel.occurrenceId === undefined;
         const renderStaticModel = () => (
             <DeclarativePluginSurface
                 environment={declarativePresentationEnvironment}
@@ -4201,6 +4205,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                 resolveContributedAction={resolveContributedAction}
                 actionAvailable={controller.installedMethods.includes('executeAction')}
                 actionsReadOnly={controller.actionsReadOnly}
+                bindPortableActions={bindPortableActions}
                 {...(composerBinding ? { composerRef: composerBinding.mount.composer } : {})}
                 applyComposer={controller.applyComposer}
                 composerApplyAvailable={controller.installedMethods.includes('applyComposer')}
@@ -4286,7 +4291,15 @@ function PluginSurfaceHostMount(props: Readonly<(
                 />
             );
         }
-        return renderWithTargetedSurfaceBoundary(renderStaticModel());
+        const actionRecovery = bindPortableActions && needsMachineExecution
+            ? (insideWidgetFrame ? undefined : readMachineResourceRecovery())
+                ?? (controller.actionsReadOnly ? { description: t('errors.permissionDenied'), action: undefined } : undefined)
+            : undefined;
+        return renderWithTargetedSurfaceBoundary(<>
+            {actionRecovery ? <SurfaceStateCard kind="unavailable" size="line" title={actionRecovery.description}
+                accessibilitySemantics="status" testID="plugin-surface-machine-required" action={actionRecovery.action} /> : null}
+            {renderStaticModel()}
+        </>);
     };
 
     const resolveRendererArtifact = (
