@@ -24,6 +24,9 @@ function admitPath(path: string): string {
   }
   return path;
 }
+function resolveItemPath(source: RegistrySourceV1, itemId: string): string {
+  return admitPath([source.path, itemId].filter(Boolean).join('/'));
+}
 function registryGitOutput(result: Awaited<ReturnType<typeof runScmCommand>>): string {
   if (!result.success) throw new RegistryFetchErrorV1({
     state: result.errorCode === SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED ? 'auth_failed' : 'unreachable',
@@ -202,7 +205,8 @@ export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSign
       async read(_ctx, req) {
         return withRepository(req.source, req.version, async repository => {
           const { commit, run } = repository;
-          const path = admitPath([req.source.path, req.itemId].filter(Boolean).join('/')); const prefix = path ? path + '/' : '';
+          const path = resolveItemPath(req.source, req.itemId);
+          const prefix = path ? path + '/' : '';
           const entries = await tree(repository, path);
           if (!entries.some(entry => entry.path === prefix + 'SKILL.md')) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
           const unsupported = entries.find(entry => entry.mode === '120000' || entry.mode === '160000');
@@ -243,18 +247,22 @@ export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSign
           }));
           const commit = pin ?? references.get(ref) ?? references.get(`refs/heads/${ref}`) ?? references.get(`refs/tags/${ref}^{}`) ?? references.get(`refs/tags/${ref}`);
           if (!commit) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
-          const changed = group.filter(item => item.ref.kind === 'gitTree' && item.ref.commit !== commit);
-          for (const item of group) if (item.ref.kind === 'gitTree' && item.ref.commit === commit) result.set(item.itemId, item.ref);
+          const changed: { itemId: string; path: string }[] = [];
+          for (const { itemId, ref } of group) {
+            if (ref.kind !== 'gitTree') continue;
+            const path = options ? resolveItemPath(source, itemId) : admitPath(ref.path);
+            if (ref.commit === commit && ref.path === path) result.set(itemId, ref);
+            else changed.push({ itemId, path });
+          }
           if (!changed.length) continue;
           await withRepository(source, commit, async repository => {
             const { commit: resolved, run } = repository;
             const entries = await tree(repository);
-            for (const item of changed) {
-              if (item.ref.kind !== 'gitTree') continue;
-              const path = admitPath(item.ref.path), skillPath = path ? `${path}/SKILL.md` : 'SKILL.md';
-              if (!entries.some(entry => entry.path === skillPath && entry.type === 'blob')) { result.set(item.itemId, 'removed'); continue; }
+            for (const { itemId, path } of changed) {
+              const skillPath = path ? `${path}/SKILL.md` : 'SKILL.md';
+              if (!entries.some(entry => entry.path === skillPath && entry.type === 'blob')) { result.set(itemId, 'removed'); continue; }
               const subtree = (await run(['rev-parse', path ? `${resolved}:${path}` : `${resolved}^{tree}`])).trim();
-              result.set(item.itemId, { kind: 'gitTree', repo: source.url, path, commit: resolved, treeSha: subtree });
+              result.set(itemId, { kind: 'gitTree', repo: source.url, path, commit: resolved, treeSha: subtree });
             }
           });
         }
