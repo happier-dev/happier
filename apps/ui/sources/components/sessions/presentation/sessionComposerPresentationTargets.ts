@@ -2011,28 +2011,38 @@ export function applySessionDraftComposerTransaction(request: ComposerPresentati
     });
 }
 
-/** Appends admitted host content through the same revisioned composer as text and plugin attachments. */
+/** Writes admitted host content through the same revisioned composer as text and plugin attachments. */
 export function appendHostComposerAttachment(input: Readonly<{
     ref: ComposerRefV1;
     scope: ServerAccountScope;
     attachment: PortableComposerAttachmentV1;
     sessionBinding?: SessionComposerDocumentBinding;
+    replaceExisting?: boolean;
 }>): ComposerTransactionResultV1 {
     const target = readTarget(input.ref, input.scope, input.sessionBinding);
     if (!isCommittableComposerPresentationTarget(target)) return { status: 'composerUnavailable' };
     const snapshot = target.readSnapshot();
     if (!snapshot.state.editable) return { status: 'notEditable' };
     if (!snapshot.capabilities.attachments) return { status: 'composerUnavailable' };
-    if (snapshot.attachments.some(attachment =>
+    const existingIndex = snapshot.attachments.findIndex(attachment =>
         equalContributionIdentity(attachment.attachment, input.attachment.attachment) && attachment.key === input.attachment.key
-    )) return { status: 'applied', revision: snapshot.revision };
-    const limit = composerAttachmentLimit(snapshot.attachments.length + 1);
-    if (limit) return limit;
+    );
+    const attachments = [...snapshot.attachments];
+    const existing = attachments[existingIndex];
+    const incoming: ComposerAttachmentViewV1 = { ...input.attachment, availability: { status: 'ready' } };
+    if (existing) {
+        if (!input.replaceExisting) return { status: 'applied', revision: snapshot.revision };
+        attachments[existingIndex] = { ...incoming, instanceId: existing.instanceId };
+    } else {
+        const limit = composerAttachmentLimit(attachments.length + 1);
+        if (limit) return limit;
+        attachments.push(incoming);
+    }
     const result = target.commitDocument({ expectedRevision: snapshot.revision, mutation: {
         text: snapshot.text,
         selection: snapshot.selection,
         references: snapshot.references,
-        attachments: [...snapshot.attachments, { ...input.attachment, availability: { status: 'ready' } }],
+        attachments,
     } });
     if (result.status === 'applied' && target.commitDocumentEmitsChange !== true) emit(input.ref);
     return result;

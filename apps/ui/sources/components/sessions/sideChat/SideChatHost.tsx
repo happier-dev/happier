@@ -999,6 +999,7 @@ function OpenSideChatSwitcher(props: Readonly<{
                 const key = computeCanonicalDomainSeparatedDigest('happier.composer.current-screen.record.v1', [kind, id]);
                 appendHostComposerAttachment({
                     scope, ref: { kind: 'session', sessionId: target.sessionId }, attachment: { ...attachment, key },
+                    replaceExisting: true,
                 });
             }
         }

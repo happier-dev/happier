@@ -880,14 +880,14 @@ async function mountSeedLifecycle(accountId: string, synced: boolean, showWorkfl
   };
   const record = lifecycleRecord;
   const editor = () => container.querySelector<HTMLButtonElement>('[data-testid="lifecycle-send"]');
-  const open = async () => {
+  const open = async (seed = lifecycleSeed) => {
     const pluginId = 'happier.design';
     const contributionLocalId = 'studio';
     await act(async () => {
       expect(await createPluginOpenSideChatHostApiHandler({
         sideChat: context!, accountLifetime: captureActiveServerAccountScopeLifetime()!,
         pluginId, contributionLocalId, isCurrent: () => true, readRecordRef: () => record,
-      })({ version: 1, method: 'openSideChat', payload: { kind: 'seed', seed: lifecycleSeed, record },
+      })({ version: 1, method: 'openSideChat', payload: { kind: 'seed', seed, record },
         requestId: 'release-design-14',
         surface: { pluginId, contributionId: contributionLocalId, surfaceId: 'design-studio',
           placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] },
@@ -1442,6 +1442,28 @@ it.each(['Design', 'Workflow', 'refused', 'viewer', 'plain'] as const)(
         await chooseRecent();
         await vi.waitFor(() => expect(document.querySelector('[data-testid="side-chat-switcher-recent-existing-chat"]')).toBeNull());
         expect(owner.read().document.composerAttachments).toEqual(saved.composerAttachments);
+
+        if (scenario === 'Design') {
+          await h.closeSideChat(session.sessionId);
+          const updated = {
+            ...lifecycleSeed.currentUiContext,
+            navigation: { ...lifecycleSeed.currentUiContext.navigation, title: 'Release · revision 15' },
+            detail: { revision: 15 },
+          };
+          await h.open({ ...lifecycleSeed, currentUiContext: updated });
+          await chooseRecent();
+          const transferred = await vi.waitFor(() => {
+            const document = owner.read().document;
+            expect(document.composerAttachments[1]?.value).toMatchObject({
+              navigation: { title: updated.navigation.title }, detail: { revision: 15 },
+            });
+            return document;
+          });
+          expect(transferred.composerAttachments).toHaveLength(2);
+          expect(transferred.composerAttachments[0]).toEqual(previousAttachment);
+          expect(transferred.text).toBe(previousText);
+          expect(transferred.structuredInputMentions).toEqual(beforeSwitch.structuredInputMentions);
+        }
       }
     }, scenario === 'Workflow');
   },
