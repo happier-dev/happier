@@ -5725,6 +5725,8 @@ export const zhHans: TranslationStructure = {
       httpQuotaUnauthorized: "配额端点拒绝了访问。请检查此账号的持有者令牌或已保存的密钥。",
       httpQuotaTemporarilyUnavailable: "配额端点暂时不可用。",
       httpQuotaHttpFailure: "配额端点返回了 HTTP 错误。",
+      neonNoOrganization: "此密钥无法访问任何 Neon 组织。请在要使用的组织中创建密钥。",
+      neonOrganizationSelectionRequired: ({ organizations }: { organizations: string }) => `此密钥可访问多个 Neon 组织：${organizations}。请输入要使用的组织的 ID。`,
       quotaOwnershipUnproven: ({ accounts }: { accounts?: string }) => accounts ? `无法验证 ${accounts} 的归属，因此暂不显示限额和切换顺序。` : '无法验证账号归属，因此暂不显示限额和切换顺序。',
       quotaRefreshRetryAt: ({ error, time }: { error: string; time: string }) => `${error} 请在 ${time} 之后重试。`,
       requestFailedWithStatus: ({ status }: { status: number }) => `已连接账号的请求失败（${status}）。请刷新后重试。`,

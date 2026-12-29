@@ -1,6 +1,6 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
-import { neonConnectedAccountRuntime, neonPortableRuntime } from './connectedAccounts/runtime.js';
+import { neonConnectedAccountRuntime, neonPortableRuntime, organizationIdTitle } from './connectedAccounts/runtime.js';
 import { accountExecution, dataActions } from './data/actions.js';
 import { dataResource } from './data/resources.js';
 import { dataInputResources, dataInputTypes } from './data/inputs.js';
@@ -32,14 +32,16 @@ export const plugin = definePlugin({
         browserReachability: 'unreachable',
         setup: {
           url: 'https://console.neon.tech',
-          checklist: [{ key: 'bundledPlugins.deploymentNeon.text.openApiKeysInYourNeonAccount', fallback: 'Open API keys in your Neon account settings or the selected organization settings and create a management API key.' }, { key: 'bundledPlugins.deploymentNeon.text.chooseAccessForTheOrganizationOrProject', fallback: 'Choose access for the organization or project you want to manage.' }, { key: 'bundledPlugins.deploymentNeon.text.copyTheKeyWhenItIsShown', fallback: 'Copy the key when it is shown and enter the matching organization ID and optional project ID here.' }],
+          checklist: [{ key: 'bundledPlugins.deploymentNeon.text.openApiKeysInYourNeonAccount', fallback: 'Open API keys in your Neon account settings or the selected organization settings and create a management API key.' }, { key: 'bundledPlugins.deploymentNeon.text.chooseAccessForTheOrganizationOrProject', fallback: 'Choose access for the organization or project you want to manage.' }, { key: 'bundledPlugins.deploymentNeon.text.copyTheKeyWhenItIsShown', fallback: 'Copy the key when it is shown. For a project-scoped key, enter the project ID.' }],
           createKeyTitle: { key: 'bundledPlugins.deploymentNeon.text.openNeonConsole', fallback: 'Open Neon Console' },
         },
         credentialOrigin: 'authentication', outcomeReconciliation: 'none', directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
         credentialFieldKeys: { token: 'token' },
         fields: [{ id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, secret: true, schema: { type: 'string', minLength: 1 } }],
         configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
-          { id: 'organizationId', title: { key: 'bundledPlugins.shared.organizationId', fallback: 'Organization ID' }, required: true, secret: false, schema: { type: 'string', minLength: 1 } },
+          { id: 'organizationId', title: organizationIdTitle,
+            description: { key: 'bundledPlugins.deploymentNeon.text.organizationDiscovery', fallback: 'Leave it empty and Happier finds it from the key. Only a key that reaches several organizations needs it.' },
+            required: false, secret: false, schema: { type: 'string', minLength: 1 } },
           { id: 'projectId', title: { key: 'bundledPlugins.shared.projectId', fallback: 'Project ID' }, description: { key: 'bundledPlugins.deploymentNeon.text.optionalExactProjectForAProjectScoped', fallback: 'Optional exact project for a project-scoped key.' }, required: false, secret: false, schema: { type: 'string', minLength: 1 } },
         ] },
       }] } }, runtime: neonConnectedAccountRuntime, accountRuntime: neonPortableRuntime,

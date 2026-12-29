@@ -134,7 +134,18 @@ function readAuthenticationCauseMessage(errorLike: ErrorLike): string | null {
     const actionDiagnostic = PluginDiagnosticDataV1Schema.safeParse(details && typeof details === 'object' && 'diagnostic' in details ? details.diagnostic : undefined);
     if (!actionDiagnostic.success && errorLike.status !== 'rejected' && errorLike.status !== 'unavailable') return null;
     const diagnostic = actionDiagnostic.success ? actionDiagnostic.data : errorLike.diagnostic;
-    if (diagnostic === null || typeof diagnostic !== 'object' || !('message' in diagnostic) || typeof diagnostic.message !== 'string') return null;
+    if (diagnostic === null || typeof diagnostic !== 'object') return null;
+    if ('code' in diagnostic) {
+        if (diagnostic.code === 'neon_no_organization') return t('connectedServices.errors.neonNoOrganization');
+        if (diagnostic.code === 'neon_organization_selection_required') {
+            const organizations = 'details' in diagnostic && diagnostic.details && typeof diagnostic.details === 'object'
+                && 'organizations' in diagnostic.details ? diagnostic.details.organizations : undefined;
+            if (typeof organizations === 'string' && organizations.trim()) {
+                return t('connectedServices.errors.neonOrganizationSelectionRequired', { organizations });
+            }
+        }
+    }
+    if (!('message' in diagnostic) || typeof diagnostic.message !== 'string') return null;
     const message = diagnostic.message.trim();
     if (!message || 'code' in diagnostic && message === diagnostic.code) return null;
     // The host's own failures use the connected_account_ namespace; their message is an internal

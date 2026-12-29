@@ -5395,6 +5395,8 @@ const enConnectedServices = {
     httpQuotaUnauthorized: "The quota endpoint refused access. Check this account’s bearer token or Saved Secret.",
     httpQuotaTemporarilyUnavailable: "The quota endpoint is temporarily unavailable.",
     httpQuotaHttpFailure: "The quota endpoint returned an HTTP error.",
+    neonNoOrganization: "This key reaches no Neon organization. Create the key in the organization you want to use.",
+    neonOrganizationSelectionRequired: ({ organizations }: { organizations: string }) => `This key reaches several Neon organizations: ${organizations}. Enter the ID of the one to use.`,
     quotaOwnershipUnproven: ({ accounts }: { accounts?: string }) => accounts ? `Couldn't confirm ownership of ${accounts}, so their limits and switching order are held back.` : 'Couldn’t confirm account ownership, so limits and the switching order are held back.',
     quotaRefreshRetryAt: ({ error, time }: { error: string; time: string }) => `${error} Try again after ${time}.`,
     requestFailedWithStatus: ({ status }: { status: number }) =>

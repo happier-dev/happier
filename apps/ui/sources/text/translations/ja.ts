@@ -6295,6 +6295,8 @@ localTailscale: {
       httpQuotaUnauthorized: "使用量取得先がアクセスを拒否しました。このアカウントのベアラートークンか保存済みシークレットを確認してください。",
       httpQuotaTemporarilyUnavailable: "使用量取得先は一時的に利用できません。",
       httpQuotaHttpFailure: "使用量取得先から HTTP エラーが返されました。",
+      neonNoOrganization: "このキーでアクセスできる Neon 組織がありません。使用する組織でキーを作成してください。",
+      neonOrganizationSelectionRequired: ({ organizations }: { organizations: string }) => `このキーは複数の Neon 組織にアクセスできます：${organizations}。使用する組織の ID を入力してください。`,
       quotaOwnershipUnproven: ({ accounts }: { accounts?: string }) => accounts ? `${accounts}の所有者を確認できなかったため、上限と切り替え順序を保留しています。` : 'アカウントの所有者を確認できなかったため、上限と切り替え順序を保留しています。',
       quotaRefreshRetryAt: ({ error, time }: { error: string; time: string }) => `${error} ${time}以降にもう一度お試しください。`,
       requestFailedWithStatus: ({ status }: { status: number }) => `接続済みアカウントのリクエストに失敗しました（${status}）。更新してもう一度お試しください。`,

@@ -3933,6 +3933,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             httpQuotaUnauthorized: "配額端點拒絕存取。請檢查此帳號的持有者權杖或已儲存的密鑰。",
             httpQuotaTemporarilyUnavailable: "配額端點暫時無法使用。",
             httpQuotaHttpFailure: "配額端點傳回了 HTTP 錯誤。",
+            neonNoOrganization: "這把金鑰無法存取任何 Neon 組織。請在要使用的組織中建立金鑰。",
+            neonOrganizationSelectionRequired: ({ organizations }: { organizations: string }) => `這把金鑰可存取多個 Neon 組織：${organizations}。請輸入要使用的組織 ID。`,
             quotaOwnershipUnproven: ({ accounts }: { accounts?: string }) => accounts ? `無法驗證 ${accounts} 的歸屬，因此暫不顯示限額和切換順序。` : '無法驗證帳號歸屬，因此暫不顯示限額和切換順序。',
             quotaRefreshRetryAt: ({ error, time }: { error: string; time: string }) => `${error} 請在 ${time} 之後重試。`,
             requestFailedWithStatus: ({ status }: { status: number }) => `已連結帳號的請求失敗（${status}）。請重新整理後再試一次。`,

@@ -13,10 +13,13 @@ import {
     QualifiedConnectedAccountCredentialMutationV4Schema,
     QualifiedConnectedAccountCredentialSnapshotV4Schema,
 } from '@happier-dev/protocol';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { createConnectedAccountAttemptTransactionApiBoundary } from '@/testkit/connectedAccountAttemptTransactionApi';
 
+import { neonConnectedAccountRuntime } from '../../../../../packages/plugins/deployment-neon/src/connectedAccounts/runtime';
+import { PLUGIN_MANIFEST as neonManifest } from '../../../../../packages/plugins/deployment-neon/src/manifest';
 import { supabaseOAuthMode } from '../../../../../packages/plugins/deployment-supabase/src/connectedAccounts/oauth';
 import { PLUGIN_MANIFEST as supabaseManifest } from '../../../../../packages/plugins/deployment-supabase/src/manifest';
 import { githubPortableAuthentication } from '../../../../../packages/plugins/scm-github/src/auth/authentication';
@@ -27,12 +30,14 @@ import { createQualifiedConnectedAccountDaemonPersistence } from './qualifiedCon
 const home = 'https://home.example.test';
 const now = () => 1_000;
 const configurationRevision = 'configuration-1';
+const selectedNeonSecret = { ref: formatSharedSavedSecretRefV1('11111111-2222-4333-8444-555555555555'), resourceRevision: 1 };
+const neonToken = 'fixture-neon-token';
 const firstGrantRevision = 'csr_0000000000000000000001';
 const nextGrantRevision = 'csr_0000000000000000000002';
 const configurationRefusal = { status: 'unavailable', code: 'connected_account_settlement_configuration_invalid' };
 
 function fixture(
-    manifest: typeof supabaseManifest | typeof githubManifest,
+    manifest: typeof neonManifest | typeof supabaseManifest | typeof githubManifest,
     modeId: string,
     mode: ConnectedAccountAuthenticationModeRuntime,
     http = createUnavailablePluginServices().http,
@@ -96,6 +101,10 @@ function fixture(
         readHomeWebappUrl: async () => home,
         accounts: persistence.attempts.accounts, configuration, attemptAddresses: transactions.address, oauth: transactions.oauth,
         settlement: persistence.attempts.settlement,
+        async readSelectedSecrets(selections) {
+            expect(selections).toEqual({ token: selectedNeonSecret });
+            return { token: neonToken };
+        },
         runtime: {
             admit: async () => ({ service, descriptor, occurrenceId: 'generation-1',
                 sourceCustody: { kind: 'managed', immutableGenerationId: 'fixture', installSource: 'archive' } }),
@@ -111,6 +120,7 @@ function fixture(
     });
     async function beginFirstConnection() {
         const begin = await owner.beginConnect({ service, modeId });
+        if (begin.status === 'awaitingManual') return begin;
         if (begin.status !== 'configurationRequired') {
             throw new Error(`Expected draft configuration, received ${begin.status}`);
         }
@@ -121,10 +131,57 @@ function fixture(
         if (saved.status !== 'committed') throw new Error(`Could not save fixture draft: ${saved.status}`);
         return owner.continueConnect({ attemptId: begin.attemptId, expectedConfigurationRevision: saved.snapshot.revision });
     }
-    return { account, owner, beginFirstConnection, readGrant: () => grant, readConfiguration: () => config };
+    return { account, owner, configuration, beginFirstConnection, readGrant: () => grant, readConfiguration: () => config };
 }
 
 describe('discovered Account configuration settlement', () => {
+    it.each(['one organization', 'organization choice'] as const)('settles a Neon key with %s and pins it on reconnect', async scenario => {
+        const first = { id: 'org-first', name: 'First' };
+        const selected = { id: 'org-selected', name: 'Selected' };
+        const organizations = scenario === 'one organization' ? [selected] : [first, selected];
+        const http = { ...createUnavailablePluginServices().http, async request(
+            request: Parameters<ReturnType<typeof createUnavailablePluginServices>['http']['request']>[0],
+        ) {
+            expect(request.headers?.authorization).toBe(`Bearer ${neonToken}`);
+            const path = new URL(request.url).pathname;
+            const body = path === '/api/v2/users/me/organizations' ? { organizations }
+                : path === '/api/v2/organizations/org-selected' ? selected : null;
+            if (!body) throw new Error(`Unexpected fixture endpoint: ${path}`);
+            return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)), finalUrl: request.url };
+        } };
+        const mode = neonConnectedAccountRuntime.authentication.modes.token;
+        if (!mode) throw new Error('Missing Neon token mode');
+        const h = fixture(neonManifest, 'token', mode, http);
+        const submittedKey = { fields: {}, selectedSecrets: { token: selectedNeonSecret } };
+        try {
+            const begin = await h.beginFirstConnection();
+            if (begin.status !== 'awaitingManual') throw new Error(`Expected Neon token input, received ${begin.status}`);
+            let result = await h.owner.submitManual({ attemptId: begin.attemptId, ...submittedKey });
+            if (scenario === 'organization choice') {
+                expect(result).toMatchObject({ status: 'configurationRequired', missingFieldIds: ['organizationId'] });
+                expect(h.readGrant()).toBeNull();
+                expect(h.readConfiguration()).toBeNull();
+                const basis = await h.owner.resolveConfigurationControlTarget({ attemptId: begin.attemptId });
+                if (!basis) throw new Error('Missing Neon organization choice');
+                const previous = await h.configuration.inspect(basis);
+                const saved = await h.configuration.replaceForControl({ ...basis, expectedRevision: previous.revision,
+                    values: { organizationId: selected.id }, secretValues: {} });
+                if (saved.status !== 'committed') throw new Error(`Could not save chosen organization: ${saved.status}`);
+                result = await h.owner.continueConnect({ attemptId: begin.attemptId, expectedConfigurationRevision: saved.snapshot.revision });
+            }
+            expect(result, JSON.stringify(result)).toMatchObject({ status: 'connected', account: h.account });
+            expect(h.readGrant()?.metadata.providerIdentity?.organizationId).toBe(selected.id);
+            expect(h.readConfiguration()?.configurationContent)
+                .toMatchObject({ t: 'plain', v: { values: { organizationId: selected.id } } });
+            organizations.push({ id: 'org-new', name: 'New membership' });
+            const reconnect = await h.owner.beginReconnect({ account: h.account });
+            if (reconnect.status !== 'awaitingManual') throw new Error(`Expected Neon reconnect, received ${reconnect.status}`);
+            const reconnected = await h.owner.submitManual({ attemptId: reconnect.attemptId, ...submittedKey });
+            expect(reconnected, JSON.stringify(reconnected)).toMatchObject({ status: 'connected', account: h.account });
+            expect(h.readGrant()?.metadata.providerIdentity?.organizationId).toBe(selected.id);
+        } finally { await h.owner.dispose(); }
+    });
+
     it.each(['unchanged', 'changed secret'] as const)('settles Supabase OAuth with %s configuration', async scenario => {
         let registrationCount = 0;
         let grants = 0;

@@ -5674,6 +5674,8 @@ export const ru: TranslationStructure = {
       httpQuotaUnauthorized: "Источник квот отказал в доступе. Проверьте токен доступа или сохранённый секрет этой учётной записи.",
       httpQuotaTemporarilyUnavailable: "Источник квот временно недоступен.",
       httpQuotaHttpFailure: "Источник квот вернул ошибку HTTP.",
+      neonNoOrganization: "Этот ключ не даёт доступа ни к одной организации Neon. Создайте ключ в организации, которую хотите использовать.",
+      neonOrganizationSelectionRequired: ({ organizations }: { organizations: string }) => `Этот ключ даёт доступ к нескольким организациям Neon: ${organizations}. Введите идентификатор нужной организации.`,
       quotaOwnershipUnproven: ({ accounts }: { accounts?: string }) => accounts ? `Не удалось подтвердить, кому принадлежит ${accounts}, поэтому лимиты и порядок переключения не показаны.` : 'Не удалось подтвердить, кому принадлежит аккаунт, поэтому лимиты и порядок переключения не показаны.',
       quotaRefreshRetryAt: ({ error, time }: { error: string; time: string }) => `${error} Повторите попытку после ${time}.`,
       requestFailedWithStatus: ({ status }: { status: number }) => `Запрос к подключённому сервису не удался (${status}). Обновите страницу и повторите попытку.`,
