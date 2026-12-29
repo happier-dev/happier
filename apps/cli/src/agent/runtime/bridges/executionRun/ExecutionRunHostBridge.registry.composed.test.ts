@@ -224,6 +224,11 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
     { name: 'bare JSON', answer: (json: string) => json },
     { name: 'prose around an unfenced object', answer: (json: string) => `Here is the change analysis.\n${json}\nThat covers the tracked change.` },
     { name: 'plain prose on regeneration', answer: () => 'The change updates the unit conversion.', regenerates: true },
+    { name: 'unknown change reference on regeneration', answer: (json: string) => {
+      const output = JSON.parse(json);
+      output.walkthrough.otherChangeRefs = ['outside-comparison'];
+      return JSON.stringify(output);
+    }, regenerates: true },
   ])('publishes the text model’s saved Walkthrough and proposal: $name', async ({ answer, regenerates }) => {
     const repo = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'text-analysis' });
     try {
