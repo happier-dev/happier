@@ -86,7 +86,8 @@ describe('Memory daemon/indexer boundary', () => {
     const worker = await startMemoryWorker({ credentials, machineId: 'machine_1', sessionLaunchActivity,
       deps: { fetchDecryptedTranscriptPageAfterSeq: async () => [], connectIndexer } });
     workers.push(worker);
-    return { worker, requests, publish, readExternalSources: (signal: AbortSignal) => host.readExternalSources(false, signal),
+    return { worker, requests, publish, commitHint: (...args: Parameters<MemoryIndexerHost['commitHint']>) => host.commitHint(...args),
+      readExternalSources: (signal: AbortSignal) => host.readExternalSources(false, signal),
       observeSessions: (ids: readonly string[]) => host.observeSessions(ids), settled: () => host.settled?.(), enable: async (changes: Partial<MemorySettingsV1> = {}) => {
       await writeMemorySettingsToDisk({ ...saved, ...changes, enabled: true });
       await worker.reloadSettings();
@@ -115,6 +116,43 @@ describe('Memory daemon/indexer boundary', () => {
       } finally { db.close(); }
     }
   }
+
+  it('refuses to commit a summary when the Session mode conflicts with sealed owner metadata', async () => {
+    const { createEncryptedSessionContentFixture, createSessionRecordFixture } = await import('@/testkit/backends/sessionFixtures');
+    const machineKey = new Uint8Array(32).fill(8);
+    const contentRoot = new Uint8Array(32).fill(9);
+    const sessionId = 'summary-session';
+    const encrypted = createEncryptedSessionContentFixture({
+      sessionId, metadata: { path: '/workspace', host: 'test' }, machineKey, contentRoot, keyMadeByAccount: true,
+    });
+    const credentials: StoredCredentials = { token: 'fixture', encryption: {
+      type: 'dataKey', machineKey, contentRoot, publicKey: protocolNacl.box.keyPair.fromSecretKey(machineKey).publicKey,
+    } };
+    const axios = (await import('axios')).default;
+    let ownerMetadata = encrypted.ownerMetadata;
+    vi.mocked(axios.get).mockImplementation(async url => {
+      expect(new URL(String(url)).pathname).toBe('/v2/sessions/' + sessionId);
+      return { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, encryptionMode: 'plain', dataEncryptionKey: null,
+        metadataLayoutVersion: 1, metadata: '{}', share: null, ownerMetadata,
+      }) } };
+    });
+    const write = vi.spyOn(axios, 'put').mockImplementation(async (_url, body) => {
+      const fields = body as Record<string, unknown>;
+      return { status: 200, data: { record: { ...fields, id: 'i', sessionId,
+        createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' } } };
+    });
+    const { worker, commitHint } = await setup({}, undefined, credentials);
+    await worker.embedQuery?.('initialize transport');
+    const request = { sessionId, shardPayload: { v: 1 as const, seqFrom: 1, seqTo: 1,
+      createdAtFromMs: 1, createdAtToMs: 1, summary: 'Session summary', keywords: [], entities: [], decisions: [] },
+      synopsisPayload: null };
+    await expect(commitHint(request, new AbortController().signal)).rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
+    expect(write).not.toHaveBeenCalled();
+    ownerMetadata = undefined;
+    await expect(commitHint(request, new AbortController().signal)).resolves.toBeUndefined();
+    expect(write.mock.calls[0]?.[1]).toMatchObject({ content: { t: 'plain' } });
+  });
 
   it('retains completed tick and inventory timestamps when a fresh child reports only its own work', async () => {
     const { worker, publish } = await setup();

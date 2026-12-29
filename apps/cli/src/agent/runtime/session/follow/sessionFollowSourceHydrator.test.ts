@@ -163,7 +163,7 @@ describe('Session Follow source hydrator', () => {
     const key = new Uint8Array(32).fill(21);
     const ctx = { encryptionKey: key, encryptionVariant: 'dataKey' as const };
     const material = createSessionFollowSourceMaterialResolver();
-    material.installPreparedDataKey({ sourceSessionId: 'source', dataKey: key });
+    if (mode === 'e2ee') material.installPreparedDataKey({ sourceSessionId: 'source', dataKey: key });
     try {
       for (const status of ['completed', 'failed', 'cancelled'] as const) {
         const finalText = 'Exact historical final answer é😀'.repeat(400);
@@ -502,6 +502,33 @@ describe('Session Follow source hydrator', () => {
       ...wireEnvelope
     } = envelope!;
     expect(() => SessionFollowUpdateEnvelopeV1Schema.parse(wireEnvelope)).not.toThrow();
+  });
+
+  it('shows a restricted source as unavailable when its stored mode conflicts with a prepared key', async () => {
+    const material = createSessionFollowSourceMaterialResolver();
+    const projection = SessionFollowSourceProjectionResponseV1Schema.parse({
+      v: 1,
+      source: {
+        id: 'source', encryptionMode: 'plain', metadata: JSON.stringify({ path: '/source', host: 'test' }),
+        archivedAt: null, createdAt: 1, updatedAt: 1, active: true, activeAt: 1, thinking: false, thinkingAt: null,
+        latestTurnStatus: null, latestTurnId: null, latestTurnStatusObservedAt: null,
+        latestReadyEventSeq: null, latestReadyEventAt: null, meaningfulActivityAt: null, agentStateVersion: 0,
+      },
+      messages: [{ seq: 2, localId: null, createdAt: 2, content: {
+        t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Recent update' } },
+      } }],
+      hasMore: false,
+    });
+    const hydrate = createSessionFollowSourceHydrator({
+      session: destinationSession, credentials: { token: 'runner-token', encryption: null },
+      sourceMaterialResolver: material, deps: { fetchRunnerSourceProjection: async () => projection },
+    });
+    const request = { observation, signal: new AbortController().signal };
+    try {
+      expect((await hydrate(request))?.recentMessages).toEqual([expect.objectContaining({ text: 'Recent update' })]);
+      material.installPreparedDataKey({ sourceSessionId: 'source', dataKey: new Uint8Array(32).fill(17) });
+      expect(await hydrate(request)).toMatchObject({ reason: 'source_unavailable', recentMessages: [] });
+    } finally { material.dispose(); }
   });
 
   it('hydrates an awareness-only frontier without requiring a transcript page', async () => {

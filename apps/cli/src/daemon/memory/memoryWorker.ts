@@ -289,7 +289,7 @@ export async function prepareMemoryWorker(params: Readonly<{
       const raw = await fetchSessionById({ reason: 'memory-change', projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, token: params.credentials.token, sessionId: request.sessionId, signal });
       signal?.throwIfAborted();
       if (!raw) return;
-      const mode = resolveSessionStoredContentEncryptionMode(raw, false, null);
+      const mode = resolveSessionStoredContentEncryptionMode(raw, false, { credentials: params.credentials });
       let ctx = mode === 'plain' ? null : resolveSessionEncryptionContextFromCredentials(params.credentials, raw);
       if (mode === 'e2ee' && !ctx) {
         const refreshed = await resolveSessionTransportContext({

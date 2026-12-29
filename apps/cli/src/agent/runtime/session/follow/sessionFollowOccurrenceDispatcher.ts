@@ -451,7 +451,7 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
         if ('sourceRequests' in occurrence && source.ownerAccountId === input.accountId
           && source.agentStateVersion !== undefined && source.agentStateVersion >= occurrence.sourceRequests.agentStateVersion
           && typeof source.agentState === 'string') {
-          const mode = resolveSessionStoredContentEncryptionMode(source, false, null);
+          const mode = sourceTransport?.mode ?? resolveSessionStoredContentEncryptionMode(source, false, { credentials: input.credentials });
           const ctx = mode === 'plain' ? null : resolveSessionEncryptionContextFromCredentials(input.credentials, source);
           const state = await openSessionStateValue(mode === 'plain' ? { mode: 'plain' } : {
             mode: 'e2ee', encryption: ctx ? {

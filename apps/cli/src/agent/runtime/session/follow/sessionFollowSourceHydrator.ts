@@ -33,6 +33,8 @@ import { resolveFollowDeliveryV1 } from '@happier-dev/protocol/sessions/follow/s
 import { readSessionFollowSemanticSourceEvent } from './sessionFollowRuleSourceEvidence';
 import { SessionFollowSourceMessageV1Schema, SessionFollowSourceRequestsV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
 
+import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
+
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { StoredCredentials } from '@/persistence';
 import { classifyHomeReadPreparationError } from '@/agent/prompts/library/homeReadPreparationError';
@@ -473,12 +475,16 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
         })
       : null;
 
+    const resolveProjectionMode = (source: SessionFollowSourceProjectionResponseV1['source']) =>
+      resolveSessionStoredContentEncryptionMode(source,
+        sourceMaterialResolver?.hasPreparedDataKey?.(observation.sourceSessionId) === true,
+        { credentials: input.credentials });
     let transport: Awaited<ReturnType<typeof resolveSessionTransportContext>> | null = null;
 
     try {
       if (useRunnerProjection) {
         if (!runnerProjection || runnerProjection.source.id !== observation.sourceSessionId) return null;
-        const mode = resolveSessionStoredContentEncryptionMode(runnerProjection.source, false, null);
+        const mode = resolveProjectionMode(runnerProjection.source);
         transport = {
           ok: true,
           sessionId: observation.sourceSessionId,
@@ -498,6 +504,11 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
         });
       }
     } catch (error) {
+      if (runnerProjection && isAccountModeDowngradeUnverifiedError(error)) {
+        const row = runnerProjection.source as Parameters<typeof projectCliSessionAwarenessV1>[0]['row'];
+        const awareness = projectCliSessionAwarenessUnavailableMaterialV1({ row, nowMs: Date.now() });
+        return { ...buildUnavailableEnvelope({ observation, awareness }), sourceRecencyMs: readSourceRecencyMs(row) };
+      }
       if ('kind' in observation) {
         const preparationError = classifyHomeReadPreparationError(error);
         if (preparationError !== error) throw preparationError;
@@ -516,7 +527,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
     const { ownerAccountId } = transport.rawSession;
     const ownSource = ownerAccountId !== undefined && ownerAccountId === readAccountIdFromToken(input.credentials.token)
       ? { isOwnSource: true as const } : {};
-    const mode = resolveSessionStoredContentEncryptionMode(transport.rawSession as { encryptionMode?: unknown }, false, null);
+    const { mode } = transport;
     const preparedMaterial = input.sourceMaterialResolver && mode === 'e2ee'
       ? input.sourceMaterialResolver.resolveForHydration({ sourceSessionId: observation.sourceSessionId, signal })
       : null;
@@ -687,10 +698,10 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
       const requestContext = ctx;
       let questionOffers: SessionFollowUpdateEnvelopeV1['questionOffers'];
       const readLiveRequests = async (source: Readonly<{
-          agentState?: string | null; agentStateVersion?: number; encryptionMode?: unknown;
-        }>, minimumVersion: number) => {
+          agentState?: string | null; agentStateVersion?: number;
+        }>, minimumVersion: number, sourceMode: typeof mode) => {
           if (typeof source.agentStateVersion !== 'number' || !Number.isSafeInteger(source.agentStateVersion) || source.agentStateVersion < minimumVersion
-            || typeof source.agentState !== 'string' || resolveSessionStoredContentEncryptionMode(source, false, null) !== mode) return null;
+            || typeof source.agentState !== 'string' || sourceMode !== mode) return null;
           const opened = await openSessionStateValue(mode === 'plain' ? { mode: 'plain' } : {
             mode: 'e2ee', encryption: requestContext ? {
               encryptRaw: async payload => encryptSessionPayload({ ctx: requestContext, payload }),
@@ -704,8 +715,8 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
       if ('kind' in observation && 'sourceRequests' in observation.delivery.original) {
         const original = observation.delivery.original.sourceRequests;
         let withdrawn = false;
-        const readCurrentOriginalRequests = async (source: Parameters<typeof readLiveRequests>[0]) => {
-          const active = await readLiveRequests(source, original.agentStateVersion);
+        const readCurrentOriginalRequests = async (source: Parameters<typeof readLiveRequests>[0], sourceMode: typeof mode) => {
+          const active = await readLiveRequests(source, original.agentStateVersion, sourceMode);
           const live = active !== null && original.requests.every(request => active.some(([requestId, current]) => requestId === request.requestId
             && current.createdAt === request.createdAt && current.turnId === request.turnId
             && (!request.currentHandler || request.currentHandler.kind === 'session'
@@ -723,20 +734,20 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
             if (useRunnerProjection) {
               const current = await fetchRunnerPage(observation.delivered.transcriptSeq, requestSignal);
               return !requestSignal.aborted && current?.source.id === observation.sourceSessionId
-                && (await readCurrentOriginalRequests(current.source)) !== null;
+                && (await readCurrentOriginalRequests(current.source, resolveProjectionMode(current.source))) !== null;
             }
             const current = await input.session.runSessionFollowSourceRequest({ credentials: input.credentials,
               request: () => resolveTransport({ reason: 'follow-source-hydration', usage: 'owner-read', credentials: input.credentials, idOrPrefix: observation.sourceSessionId,
                 signal: requestSignal }) });
             return !requestSignal.aborted && current.ok && current.sessionId === observation.sourceSessionId
-              && (await readCurrentOriginalRequests(current.rawSession)) !== null;
+              && (await readCurrentOriginalRequests(current.rawSession, current.mode)) !== null;
           } catch (error) {
             const preparationError = classifyHomeReadPreparationError(error);
             if (preparationError !== error) throw preparationError;
             return false;
           }
         } };
-        const active = await readCurrentOriginalRequests(transport.rawSession);
+        const active = await readCurrentOriginalRequests(transport.rawSession, mode);
         if (active === null) {
           return { ...buildUnavailableEnvelope({ observation, awareness }), sourceRecencyMs, ...workerAdmission };
         }
@@ -763,7 +774,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
       const selectedVoiceRequests = selectsVoiceOriginals && observation.policy !== undefined
         && observation.observed.agentStateVersion > observation.delivered.agentStateVersion
         && transport.rawSession.agentStateVersion === observation.observed.agentStateVersion
-        ? (await readLiveRequests(transport.rawSession, observation.observed.agentStateVersion) ?? []).filter(([requestId, request]) => {
+        ? (await readLiveRequests(transport.rawSession, observation.observed.agentStateVersion, mode) ?? []).filter(([requestId, request]) => {
             if (!SessionFollowSourceRequestsV1Schema.safeParse({ agentStateVersion: observation.observed.agentStateVersion,
               requests: [{ requestId, createdAt: request.createdAt, ...(request.turnId ? { turnId: request.turnId } : {}) }] }).success) return false;
             const event = readForegroundAgentRequestFollowEvent(request);
@@ -776,7 +787,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
               request: () => resolveTransport({ reason: 'follow-source-hydration', usage: 'owner-read', credentials: input.credentials, idOrPrefix: observation.sourceSessionId,
                 signal: requestSignal }) });
             if (requestSignal.aborted || !current.ok || current.sessionId !== observation.sourceSessionId) return false;
-            const active = await readLiveRequests(current.rawSession, observation.observed.agentStateVersion);
+            const active = await readLiveRequests(current.rawSession, observation.observed.agentStateVersion, current.mode);
             return active !== null && selectedVoiceRequests.every(([id, original]) => active.some(([requestId, request]) =>
               requestId === id && request.createdAt === original.createdAt && request.turnId === original.turnId
               && JSON.stringify(readForegroundAgentRequestFollowEvent(request)) === JSON.stringify(readForegroundAgentRequestFollowEvent(original))));
