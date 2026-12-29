@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from 'node:util';
 import type { ArtifactSharedFolderCreateInputV1, ArtifactSharedFolderFailureV1, ArtifactSharedFolderGrantsV1, ArtifactSharedFolderKeyPreparationV1, ArtifactSharedFolderListQueryV1, ArtifactSharedFolderListResponseV1, ArtifactSharedFolderPersonV1, ArtifactSharedFolderPlacementV1, ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, decodeArtifactKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { withdrawBoundApiTokenGrantsForProfilesInTx } from '@/app/auth/apiTokenProfileBindings';
@@ -14,8 +13,9 @@ import { mayAdmitReviewExternalGrantsInTx } from '@/app/reviews/reviewCreationPo
 import { readRefusedTeamCredentialsInTx, type SessionAccessAuthentication, type TeamCredentialRefusal } from '@/app/session/access/sessionAccessAuthentication';
 import { notifyHumanPresenceAccessChanged } from '@/app/session/humanPresence/sessionHumanPresenceAccessChanges';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
-import { mayManageResourceGrants, projectResourceGrantRows, resourceGrantCallerTeams,
-    resolveResourceGrantAudienceFromFacts, resolveResourceGrantAudienceLevelsFromFacts, validateResourceGrantPrincipalInTx, type ResourceGrantAccess } from '@/app/teams/resourceGrantAccess';
+import { isResourceAccessLevelIncrease, mayManageResourceGrants, projectResourceGrantRows, resourceGrantCallerTeams,
+    resolveResourceGrantAudienceFromFacts, resolveResourceGrantAudienceLevelsFromFacts, validateResourceGrantPrincipalInTx,
+    type ResourceGrantAccess, type ResourceGrantAccessFacts } from '@/app/teams/resourceGrantAccess';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
@@ -23,7 +23,7 @@ import { acquireArtifactPublicationLocksInTx, mayInspectArtifactAudience, type A
 import { artifactOrdinarySqlPredicate, artifactVisibleWhere } from './artifactClassification';
 import { artifactKindAllowsFolderInheritance } from './artifactFolderKindPolicy';
 import { artifactAccessFactsSelect, artifactAccessSqlPredicate, artifactFactsAllowForeignWrites, artifactGrantFacts, qualifyArtifactTeamOwnerRowsInTx, resolveArtifactAccessFromFacts, resolveArtifactInheritedAudienceAccessFromFacts, resolveArtifactOwnerFromFacts, withArtifactAccessFactsInTx, type ArtifactAccessFacts } from './artifactGrantStorageAdapter';
-import { ARTIFACT_FOLDER_OWNER_INHERITED_LEVEL, artifactFolderDescendantIdsSql, artifactSharedFolderGrantFacts, capFolderInheritance, readableArtifactSharedFoldersInPath,
+import { ARTIFACT_FOLDER_OWNER_INHERITED_LEVEL, artifactFolderDescendantIdsSql, artifactFolderInheritedGrants, artifactSharedFolderGrantFacts, capFolderInheritance, readableArtifactSharedFoldersInPath,
     readArtifactSharedFolderPathsInTx, readReadableArtifactFolderIdsInTx, resolveArtifactSharedFolderAccess, withoutRefusedFolderGrants,
     type ArtifactSharedFolderPath } from './artifactSharedFolderStorage';
 
@@ -276,6 +276,47 @@ const pathPrincipals = (path: readonly ArtifactSharedFolderPath[number][]): Prin
     ...grantPrincipals(path.flatMap(folder => folder.grants)),
 ];
 
+function grantLevelsById<Grant extends { accessLevel: ResourceContributedAccessLevelV1 }>(
+    grants: readonly Grant[], idOf: (grant: Grant) => string | undefined,
+) {
+    const levels = new Map<string, ResourceContributedAccessLevelV1>();
+    for (const grant of grants) {
+        const id = idOf(grant);
+        if (id !== undefined && isResourceAccessLevelIncrease(levels.get(id) ?? null, grant.accessLevel)) {
+            levels.set(id, grant.accessLevel);
+        }
+    }
+    return levels;
+}
+
+function widenedFolderMovePrincipals(
+    before: ResourceGrantAccessFacts, destination: readonly ArtifactSharedFolderPath[number][],
+): PrincipalRefV1[] {
+    if (destination.length === 0) return [];
+    const inherited = artifactFolderInheritedGrants(destination);
+    const beforeAccounts = grantLevelsById(before.accountGrants, grant => grant.accountId);
+    // Team and Group grants retain their audience as membership changes.
+    const beforeTeams = grantLevelsById(before.teamGrants, grant => grant.teamId);
+    const beforeGroups = grantLevelsById(before.groupGrants, grant => grant.teamGroupId);
+    const principals: PrincipalRefV1[] = [];
+    for (const { accountId, accessLevel } of inherited.accountGrants) {
+        if (accountId !== before.ownerAccountId && isResourceAccessLevelIncrease(beforeAccounts.get(accountId) ?? null, accessLevel)) {
+            principals.push({ kind: 'account', accountId });
+        }
+    }
+    for (const { teamId, accessLevel } of inherited.teamGrants) {
+        if (isResourceAccessLevelIncrease(beforeTeams.get(teamId) ?? null, accessLevel)) {
+            principals.push({ kind: 'team', teamId });
+        }
+    }
+    for (const { teamGroupId, teamGroup, accessLevel } of inherited.groupGrants) {
+        if (isResourceAccessLevelIncrease(beforeGroups.get(teamGroupId) ?? null, accessLevel)) {
+            principals.push({ kind: 'group', teamId: teamGroup.teamId, groupId: teamGroupId });
+        }
+    }
+    return principals;
+}
+
 /** Source-owned Reviews and deployment Links retain their existing grant authority. */
 async function mayChangeFolderItemGrantsInTx(tx: Tx, input: FolderActor & Readonly<{
     items: readonly Pick<ArtifactAccessFacts, 'id' | 'kind' | 'accountId'>[]; principals: readonly PrincipalRefV1[];
@@ -340,8 +381,7 @@ async function admitArtifactSharedFolderMoveInTx(tx: Tx, input: FolderMove): Pro
     }
     if (source[0].parentId === input.parentId) return { ok: true, value: { source: openSource, next: openSource, access, destination, fullSource: source } };
     const next: ArtifactSharedFolderPath = [{ ...openSource[0], parentId: input.parentId }, ...(openDestination ?? [])];
-    const oldParents = pathPrincipals(source.slice(1));
-    const principals = pathPrincipals(destination ?? []).filter(principal => !oldParents.some(old => isDeepStrictEqual(old, principal)));
+    const principals = widenedFolderMovePrincipals(artifactSharedFolderGrantFacts(source), destination ?? []);
     const items = principals.length > 0 ? await readFolderItemsInTx(tx, input.folderId) : undefined;
     if (items && !await mayChangeFolderItemGrantsInTx(tx, { ...input, items, principals })) {
         return { ok: false, error: 'artifact_folder_access_forbidden' };
@@ -582,11 +622,13 @@ async function admitArtifactPlacementInTx(tx: Tx, input: FolderActor & Readonly<
         if (!destination) return { ok: false, error: 'artifact_folder_not_found' };
         if (!hasResourceAccessLevelV1(destination.level, 'edit')) return { ok: false, error: 'artifact_folder_access_forbidden' };
     }
-    const principals = artifactKindAllowsFolderInheritance(row.kind) ? pathPrincipals(folderPath ?? []) : [];
-    if (row.sharedFolderId !== input.folderId && !await mayChangeFolderItemGrantsInTx(tx, { ...input, items: [row], principals })) {
-        return { ok: false, error: 'artifact_folder_access_forbidden' };
-    }
     const before: PlacementFacts = { ...row, accountId: row.accountId };
+    if (row.sharedFolderId !== input.folderId && folderPath && artifactKindAllowsFolderInheritance(row.kind)) {
+        const principals = widenedFolderMovePrincipals(artifactGrantFacts({ ...before, sourceReaderAccounts: [] }), folderPath);
+        if (!await mayChangeFolderItemGrantsInTx(tx, { ...input, items: [row], principals })) {
+            return { ok: false, error: 'artifact_folder_access_forbidden' };
+        }
+    }
     return { ok: true, value: { access, before, after: { ...before, sharedFolderId: input.folderId, folderPath,
         teamCredentialsRefused: new Map([...before.teamCredentialsRefused, ...refused]) } } };
 }

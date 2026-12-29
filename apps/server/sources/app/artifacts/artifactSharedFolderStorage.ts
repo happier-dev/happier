@@ -68,7 +68,7 @@ export function capFolderInheritance(level: ResourceContributedAccessLevelV1): R
 
 export const ARTIFACT_FOLDER_OWNER_INHERITED_LEVEL = 'edit' as const;
 
-export function artifactFolderInheritedGrants(path: readonly ArtifactSharedFolderFactsRow[] = []): Pick<ResourceGrantAccessFacts, 'accountGrants' | 'teamGrants' | 'groupGrants'> {
+export function artifactFolderInheritedGrants(path: readonly ArtifactSharedFolderFactsRow[] = []) {
     const withCap = <Grant extends { accessLevel: ResourceContributedAccessLevelV1 }>(grant: Grant) => ({
         ...grant, accessLevel: capFolderInheritance(grant.accessLevel),
     });
