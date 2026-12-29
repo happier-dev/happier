@@ -16,6 +16,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { tLoose } from '@/text';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
+import { toWorkflowRunDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import { isWorkflowTriggerProject, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import type { WorkflowTestStepRequest, WorkflowTestStepSource } from '../editor/stepIo/WorkflowStepIoOverlay';
 import { projectWorkflowTestStepCut } from '../editor/stepIo/workflowStepOccurrence';
@@ -183,7 +184,7 @@ export function useWorkflowComposerStart(params: Readonly<{
     }, [clearRefusal, directory, params.accountLifetime, params.intentKey, params.onComplete, params.origin, params.originSession, params.prepareOrigin, params.project, params.subject, params.testRun, runNow]);
 
     const startStep = React.useCallback((selection: Omit<InlineStartSelection, 'source'>, request: WorkflowTestStepRequest) =>
-        start({ ...selection, source: { kind: 'inline', definition: selection.definition, testStep: projectWorkflowTestStepCut(request) } },
+        start({ ...selection, source: { kind: 'inline', definition: toWorkflowRunDefinition(selection.definition), testStep: projectWorkflowTestStepCut(request) } },
             { testStep: request }), [start]);
 
     const cancel = React.useCallback(() => {
