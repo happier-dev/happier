@@ -20,7 +20,7 @@ import { extractDesignEvidence } from '../sources/extractDesignEvidence.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
-import { openInsertPanel } from '../testkit/insertPanel.js';
+import { insertChoice, openInsertPanel } from '../testkit/insertPanel.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 import { createDesignMixFixture, parentMessageRef, revision, selection } from '../../testkit/designMixFixture.js';
@@ -1960,6 +1960,42 @@ it('never shows schema or runtime text for a deleted system or a file the browse
         throw new DOMException('A requested file or directory could not be found at the time an operation was processed.', 'NotFoundError');
     });
     await vi.waitFor(() => expect(moved.root.querySelector('[role=alert]')?.textContent).toBe('The Figma file could not be imported.'));
+});
+
+it('retries a failed Projects read inside the Studio asset import sheet', async () => {
+    const { root, context, artifact, discussions } = studioFixture(1440);
+    const checkout = { serverId: 'home', workspaceId: 'workspace', machineId: 'machine', rootPath: '/repo' };
+    const readProjects = vi.fn()
+        .mockRejectedValueOnce(new Error('Projects could not be reached.'))
+        .mockResolvedValue({ coverage: 'complete', truncated: false, items: [{
+            machineId: checkout.machineId, rootPath: checkout.rootPath, serverId: checkout.serverId,
+            workspaceAddress: checkout, project: { serverId: 'home', projectKey: 'project' },
+            projectKey: { serverId: 'home', id: 'workspace' },
+            hidden: false, pinned: false, listed: true, reachable: true, worktrees: null,
+        }] });
+    await act(() => mountDesignPageFixture({ ...context, hostApi: {
+        async executeAction(id: string) {
+            if (id === 'artifact.get') return { artifact };
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            if (id === 'discussion.list') return discussions;
+            if (id === 'projects.list') return readProjects();
+            throw new Error(id);
+        },
+        selectActionInput: async () => ({ kind: 'projectCheckout', checkout }),
+    } }));
+    const panel = await openInsertPanel(root, 'uploads');
+    await act(async () => insertChoice(panel, 'Import assets').click());
+    const sheet = () => root.querySelector('[role=dialog][aria-label="Import assets"]')!;
+    const alert = () => sheet().querySelector('[role=alert]');
+    const button = (parent: ParentNode, name: string) => [...parent.querySelectorAll('button')]
+        .find(item => item.textContent?.trim() === name);
+    expect(readProjects).toHaveBeenCalledOnce();
+    expect(alert()?.textContent).toBe('Projects could not be reached.');
+    await act(async () => button(sheet(), 'Try again')!.click());
+    expect(readProjects).toHaveBeenCalledTimes(2);
+    expect(alert()).toBeNull();
+    await act(async () => button(sheet(), 'Choose checkout')!.click());
+    expect(sheet().querySelector('input[name=folder]')).not.toBeNull();
 });
 
 it('routes figma and assets starters to their respective intake views instead of the DESIGN.md importer', async () => {

@@ -2720,7 +2720,8 @@ function DesignAssetImportFolder({ onImport, chooseImport, hasCheckout, onClose 
   hasCheckout?: DesignCanvasEditorProps['hasRepoFolderCheckout'];
   onClose(): void;
 }>) {
-  const [available, setAvailable] = useState(false);
+  const [checkout, setCheckout] = useState<boolean | { error: string }>(false);
+  const [readAttempt, setReadAttempt] = useState(0);
   const [chosenImport, setChosenImport] = useState<typeof onImport>();
   const [choosing, setChoosing] = useState(false);
   const [error, setError] = useState<string>();
@@ -2729,16 +2730,26 @@ function DesignAssetImportFolder({ onImport, chooseImport, hasCheckout, onClose 
     const controller = new AbortController();
     lifetime.current = controller;
     void hasCheckout?.(controller.signal).then(result => {
-      if (!controller.signal.aborted) setAvailable(result);
-    }, () => {});
+      if (!controller.signal.aborted) setCheckout(result);
+    }, reason => {
+      if (!controller.signal.aborted) setCheckout({ error: errorMessage(reason,
+        say('plugins.design.ui.projectsCouldNotBeListed', 'Projects could not be listed.')) });
+    });
     return () => controller.abort();
-  }, [hasCheckout]);
+  }, [hasCheckout, readAttempt]);
   const importer = onImport ?? chosenImport;
   if (importer) return <DesignAssetImportForm onImport={importer} onClose={onClose} />;
   return <div className="dce-libsave-body">
-    {available && chooseImport ? <p className="dce-lbl">{say('plugins.design.ui.repoFolder', 'Repo folder')}</p> : null}
+    {checkout === true && chooseImport ? <p className="dce-lbl">{say('plugins.design.ui.repoFolder', 'Repo folder')}</p> : null}
+    {typeof checkout === 'object' ? <>
+      <p role="alert">{checkout.error}</p>
+      <button type="button" className="dce-btn secondary" onClick={() => {
+        setCheckout(false);
+        setReadAttempt(attempt => attempt + 1);
+      }}>{say('plugins.design.ui.tryAgain2', 'Try again')}</button>
+    </> : null}
     {error ? <p role="alert">{error}</p> : null}
-    {available && chooseImport ? <button type="button" className="dce-btn secondary" disabled={choosing} onClick={() => {
+    {checkout === true && chooseImport ? <button type="button" className="dce-btn secondary" disabled={choosing} onClick={() => {
       const signal = lifetime.current?.signal;
       if (!signal || signal.aborted) return;
       setChoosing(true);
