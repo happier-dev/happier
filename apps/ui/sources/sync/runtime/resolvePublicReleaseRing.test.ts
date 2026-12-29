@@ -33,6 +33,17 @@ describe('public release ring resolution', () => {
             id: 'publicdev',
         },
         {
+            name: 'names the alpha channel of a hosted App, whose image is built as production',
+            input: { releaseChannel: 'alpha', identityVariant: 'production', variant: 'production', envAppEnv: 'production' },
+            id: 'alpha',
+            label: 'alpha',
+        },
+        {
+            name: 'keeps the App identity when the build names no channel',
+            input: { releaseChannel: '', identityVariant: 'publicdev', variant: 'preview' },
+            id: 'publicdev',
+        },
+        {
             name: 'falls back to preview in non-production app variants',
             input: { variant: null, envAppEnv: 'development', envExpoPublicAppEnv: 'development' },
             id: 'preview',
