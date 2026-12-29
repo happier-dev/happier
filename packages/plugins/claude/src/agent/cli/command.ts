@@ -1,4 +1,4 @@
-import { CLAUDE_CLI_DIRECTORY_FLAGS, countClaudeCliOptionValues } from '@happier-dev/plugin-sdk/agents';
+import { CLAUDE_CLI_DIRECTORY_FLAGS } from '@happier-dev/plugin-sdk/agents';
 
 export type ClaudeCliSessionParsedArgs = Readonly<{
   startingMode?: string;
@@ -27,8 +27,6 @@ export const claudeCliSessionCommandConfig = {
 } as const;
 
 export const claudeCliNativeOptions = {
-  countValues: (args: readonly string[], index: number, terminalPrompt?: boolean) =>
-    countClaudeCliOptionValues(args, index, terminalPrompt ? 'terminalPositionalPrompt' : 'cli'),
   isInitialPromptFlag: (flag: string) => flag === '-p' || flag === '--print',
   refusal(flag: string): string | undefined {
     switch (flag) {
