@@ -10394,6 +10394,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.failure.unsupportedKind": "Aquest canvi no està disponible per a aquesta tasca.",
   "plugins.triage.failure.unsupportedOperation": "Aquest canvi no està disponible per a aquesta tasca.",
   "plugins.triage.failure.unsupportedTransition": "Aquest canvi no està disponible per a aquesta tasca.",
+  "plugins.triage.internal.contentWithheld": "El contingut d’aquesta entrada no està disponible en aquest ordinador.",
   "plugins.triage.internal.description": "Desa la feina personal al teu compte de Happier.",
   "plugins.triage.internal.encryptedUnavailable": "Aquesta tasca està xifrada d’extrem a extrem i aquest compte encara no la pot obrir. Si s’acaba de compartir amb tu o amb el teu equip, la podràs obrir quan la persona que l’ha compartida torni a obrir Happier",
   "plugins.triage.internal.existing": "Les tasques existents i les sessions enllaçades apareixen a Tasques.",

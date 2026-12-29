@@ -4698,7 +4698,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `draft.summary` (text, required): Summary
 - `draft.includeDiagnostics` (text, required): Include diagnostics
 - `draft.diagnosticsKinds` (multiselect): Diagnostics
-- `draft.acceptedPrivacyNotice` (text, required): Privacy notice acknowledged
 - `pastedCliDoctorSnapshotJson` (secret): Pasted diagnostics
 - `destination` (json, required): Goes to
 - `draft.reporterGithubUsername` (text): Reporter github username
@@ -4709,6 +4708,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `draft.frequency` (select): Frequency
 - `draft.severity` (select): Severity
 - `draft.environment` (json, required): Environment
+- `draft.acceptedPrivacyNotice` (boolean, required): Accepted privacy notice
 - `preparedDiagnostics` (json): Prepared diagnostics
 - `clientId` (text): Client id
 
@@ -24640,6 +24640,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `status` (select): Status
 - `tokenBudget` (text): Token budget
 - `resumeInactiveWithInitialGoal` (boolean): Resume inactive session with goal
+- `expectedRevision` (json): Expected revision
+- `expectedContinuation` (json): Expected continuation
 
 ## `session.handoff`
 
@@ -31145,7 +31147,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `ui.voice_global.watch.start`
 
-**Tell me when it finishes or changes** — Tell the person aloud when something ends or changes during this call. Use target.kind "session" when a Session finishes its work (sessionId from listSessions), "run" when one Run ends (runId and sessionId from listExecutionRuns), "browser" for changing text in the shared Browser tab, or "marked_region" for a change in the shared Computer picture. For "browser", read the tab with browser.automation.semanticSnapshot and use a stable locator for the element whose text changes, preferably its selector from that read. Do not locate it by the changing text. For "marked_region", use the marked part or the whole picture if no part was marked. Never draw a mark or invent an id. For either visual target, use "once" (the default) for "tell me when" or "continuous" for "keep telling me". For a Session or Run notification after the call, set target.afterCall to "finished" or "needs_you". For a watch in this call, omit target.afterCall; once started, confirm and let Voice report by itself.
+**Tell me when it finishes or changes** — Tell the person aloud when something ends or changes during this call. Use target.kind "session" when a Session finishes its work (sessionId from listSessions), "run" when one Run ends (runId and sessionId from listExecutionRuns), "browser" for changing text in the shared Browser tab, or "marked_region" for a change in the shared Computer picture. For "browser", read the tab with browser.automation.semanticSnapshot and use a stable locator for the element whose text changes, preferably its selector from that read. Do not locate it by the changing text. For "marked_region", use the marked part or the whole picture if no part was marked. Never draw a mark or invent an id. For either visual target, use "once" for "tell me when" or "continuous" for "keep telling me". For a Session or Run notification after the call, set target.afterCall to "finished" or "needs_you". For a watch in this call, omit target.afterCall; once started, confirm and let Voice report by itself.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -33374,6 +33376,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `automationId` (text, required): Saved Workflow trigger set — Use automationId from workflow.trigger.list; this identifies the saved trigger set, not a Workflow Run.
 - `triggerId` (text): Child trigger to remove — Supply a child trigger id to remove only it. Omit to delete the entire Account trigger set and its saved recipe. Past runs stay for 30 days or forever according to your history setting, unless your Home has a shorter limit.
 - `mayStillStart` (boolean): Delete it even though the service that runs it can’t be told — Set true only after the person was told that its private Broker can’t be told, for a Workflow signed for one that this device can no longer open.
+- `expectedRevision` (integer): Expected revision
 
 ## `workflow.trigger.run_now`
 

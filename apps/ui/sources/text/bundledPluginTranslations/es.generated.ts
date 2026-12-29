@@ -10394,6 +10394,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.failure.unsupportedKind": "Este cambio no está disponible para esta tarea.",
   "plugins.triage.failure.unsupportedOperation": "Este cambio no está disponible para esta tarea.",
   "plugins.triage.failure.unsupportedTransition": "Este cambio no está disponible para esta tarea.",
+  "plugins.triage.internal.contentWithheld": "El contenido de esta entrada no está disponible en este ordenador.",
   "plugins.triage.internal.description": "Guarda tu trabajo personal en tu cuenta de Happier.",
   "plugins.triage.internal.encryptedUnavailable": "Esta tarea está cifrada de extremo a extremo y esta cuenta aún no puede abrirla. Si se acaba de compartir contigo o con tu equipo, podrás abrirla cuando la persona que la compartió vuelva a abrir Happier",
   "plugins.triage.internal.existing": "Tus tareas existentes y sesiones vinculadas aparecen en Tareas.",

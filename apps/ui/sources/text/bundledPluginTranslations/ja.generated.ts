@@ -10394,6 +10394,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.failure.unsupportedKind": "このタスクではこの変更を利用できません。",
   "plugins.triage.failure.unsupportedOperation": "このタスクではこの変更を利用できません。",
   "plugins.triage.failure.unsupportedTransition": "このタスクではこの変更を利用できません。",
+  "plugins.triage.internal.contentWithheld": "この項目の内容は、このコンピューターでは表示できません。",
   "plugins.triage.internal.description": "個人の作業を Happier アカウントに保存します。",
   "plugins.triage.internal.encryptedUnavailable": "このタスクはエンドツーエンドで暗号化されており、このアカウントではまだ開けません。あなたやチームに共有されたばかりの場合は、共有した人が Happier を再び開くと開けるようになります",
   "plugins.triage.internal.existing": "既存のタスクとリンク済みセッションがタスクに表示されます。",

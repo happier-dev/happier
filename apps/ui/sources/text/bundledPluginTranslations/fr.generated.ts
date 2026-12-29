@@ -10394,6 +10394,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.failure.unsupportedKind": "Cette modification est indisponible pour cette tâche.",
   "plugins.triage.failure.unsupportedOperation": "Cette modification est indisponible pour cette tâche.",
   "plugins.triage.failure.unsupportedTransition": "Cette modification est indisponible pour cette tâche.",
+  "plugins.triage.internal.contentWithheld": "Le contenu de cette entrée n’est pas disponible sur cet ordinateur.",
   "plugins.triage.internal.description": "Gardez vos tâches personnelles dans votre compte Happier.",
   "plugins.triage.internal.encryptedUnavailable": "Cette tâche est chiffrée de bout en bout et ce compte ne peut pas encore l’ouvrir. Si elle vient d’être partagée avec vous ou votre équipe, vous pourrez l’ouvrir quand la personne qui l’a partagée rouvrira Happier",
   "plugins.triage.internal.existing": "Vos tâches existantes et sessions liées apparaissent dans Tâches.",

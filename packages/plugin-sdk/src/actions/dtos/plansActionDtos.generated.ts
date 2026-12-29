@@ -251,6 +251,15 @@ export type PlansActionResultById = {
     };
     readonly "machines.repair.get": {
         state: 'authentication_failed' | 'host_key_changed' | 'off' | 'pending' | 'ready';
+        broker?: undefined | {
+            installationId: string;
+            target?: undefined | {
+                address: string;
+                port: number;
+                hostKey: string;
+                publicKey: string;
+            };
+        };
         awaiting?: 'reboot' | 'service' | undefined;
         serviceFailureConfirmed?: true | undefined;
         dueAt?: number | undefined;

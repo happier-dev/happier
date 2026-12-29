@@ -254,6 +254,12 @@ export type SessionControlActionInputById = {
         sessionId: SessionTargetV1<true>;
         objective?: string | undefined;
         status?: 'active' | 'blocked' | 'cancelled' | 'complete' | 'paused' | 'pending' | 'unknown' | undefined;
+        expectedRevision?: null | string | undefined;
+        expectedContinuation?: undefined | {
+            automationId: string;
+            triggerId: string;
+            expectedRevision: number;
+        };
         tokenBudget?: null | number | undefined;
         resumeInactiveWithInitialGoal?: boolean | undefined;
     };

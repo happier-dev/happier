@@ -10394,6 +10394,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.failure.unsupportedKind": "Это изменение недоступно для задачи.",
   "plugins.triage.failure.unsupportedOperation": "Это изменение недоступно для задачи.",
   "plugins.triage.failure.unsupportedTransition": "Это изменение недоступно для задачи.",
+  "plugins.triage.internal.contentWithheld": "Содержимое этой записи недоступно на этом компьютере.",
   "plugins.triage.internal.description": "Храните личные задачи в своём аккаунте Happier.",
   "plugins.triage.internal.encryptedUnavailable": "Эта задача зашифрована сквозным шифрованием, и этот аккаунт пока не может её открыть. Если задачей только что поделились с вами или вашей командой, вы сможете открыть её, когда поделившийся ею человек снова откроет Happier",
   "plugins.triage.internal.existing": "Существующие задачи и связанные сеансы появятся в разделе задач.",
