@@ -36,7 +36,7 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { AutomationExecutionRunLifecycleSourcesResponseSchema } from './automationRunLifecycle.js';
 import { AutomationRunStateV3Schema } from './automationRunStateV3.js';
 import { WorkflowRunStateV1Schema } from '../workflows/workflowRunStateV1.js';
-import { WorkflowRunSummaryV1Schema } from '../workflows/workflowProgressV1.js';
+import { WorkflowRunStoredEnvelopeStringSchema, WorkflowRunSummaryV1Schema } from '../workflows/workflowProgressV1.js';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '../workflows/workflowRunKeyV1.js';
 import { AutomationOccurrenceKeyV1Schema } from './automationOccurrenceV1.js';
 import { AutomationTriggerInstallationOccurrenceV1Schema } from './automationEventTriggerEvidence.js';
@@ -1287,10 +1287,6 @@ const AutomationRunExecutionInputEnvelopeSchema = lazyZodSchema(() => z.string()
       });
     }
   })));
-
-// These bytes belong to an already-admitted Workflow, not an Automation input.
-// The Workflow stored-content codec owns their envelope; transport adds no cap.
-const WorkflowRunStoredEnvelopeStringSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
 
 /** Exact physical provenance shape retained only inside the released V2 frozen-input adapter. */
 const AutomationRunExecutionInputV1OriginSchema = lazyZodSchema(() => z.union([

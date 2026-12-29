@@ -250,9 +250,12 @@ export const WorkflowRunDestinationProgressV1Schema = lazyZodSchema(() => (<T ex
 })));
 export type WorkflowRunDestinationProgressV1 = z.infer<typeof WorkflowRunDestinationProgressV1Schema>;
 
+// Serialized Workflow Run content uses the enclosing HTTP request's body limit.
+export const WorkflowRunStoredEnvelopeStringSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
+
 export const WorkflowRunDestinationWriteV1Schema = lazyZodSchema(() => z.strictObject({
   ordinal: z.number().check(z.int(), z.nonnegative()),
-  contentEnvelope: z.string().check(z.minLength(1)),
+  contentEnvelope: WorkflowRunStoredEnvelopeStringSchema,
 }));
 export type WorkflowRunDestinationWriteV1 = z.infer<typeof WorkflowRunDestinationWriteV1Schema>;
 

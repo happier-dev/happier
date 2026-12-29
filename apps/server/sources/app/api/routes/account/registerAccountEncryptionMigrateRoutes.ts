@@ -195,8 +195,11 @@ type VerifiedMigrationKeyProof = Readonly<{
 /** Names the failed place without its message, which may quote stored content. */
 function logMigrationFailure(request: Readonly<{ method: string; routeOptions?: Readonly<{ url?: string }> }>, error: unknown): void {
     const frames = error instanceof Error ? (error.stack ?? "").split("\n").filter(line => /^\s+at /.test(line)).slice(0, 6) : [];
+    const issues = error instanceof z.core.$ZodError
+        ? error.issues.map(({ path, code }) => ({ path, code }))
+        : undefined;
     log({ module: "account-encryption", level: "error", route: `${request.method} ${request.routeOptions?.url ?? ""}`,
-        errorName: error instanceof Error ? error.name : typeof error, frames }, "Account encryption change failed");
+        errorName: error instanceof Error ? error.name : typeof error, frames, issues }, "Account encryption change failed");
 }
 
 /** Log fixed check names without including content, keys or IDs. */

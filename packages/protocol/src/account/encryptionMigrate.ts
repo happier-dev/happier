@@ -104,6 +104,7 @@ import {
 import {
   WorkflowRunDestinationWriteV1Schema,
   WorkflowRunInvocationIndexV1Schema,
+  WorkflowRunStoredEnvelopeStringSchema,
 } from '../workflows/workflowProgressV1.js';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
@@ -388,23 +389,38 @@ const WorkflowDestinationMigrationEnvelopesSchema = lazyZodSchema(() =>
  * Account coordinator owns mode activation.
  */
 export const AccountEncryptionMigrateWorkflowRunDirectiveSchema = lazyZodSchema(() => z.strictObject({
-  sourceAcceptedSnapshotEnvelope: ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope,
-  acceptedSnapshotEnvelope: ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope,
-  sourceCheckpointEnvelope: z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope),
-  checkpointEnvelope: z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope),
+  sourceAcceptedSnapshotEnvelope: WorkflowRunStoredEnvelopeStringSchema,
+  acceptedSnapshotEnvelope: WorkflowRunStoredEnvelopeStringSchema,
+  sourceCheckpointEnvelope: z.nullable(WorkflowRunStoredEnvelopeStringSchema),
+  checkpointEnvelope: z.nullable(WorkflowRunStoredEnvelopeStringSchema),
   expectedDataEncryptionKey: zMini.nullable(SessionDataKeyEnvelopeBytesV1Schema),
   recipientKeyEnvelopes: WorkflowRunRecipientKeyEnvelopesV1Schema,
   invocations: z.array(z.strictObject({
     id: WorkflowInvocationRecordIdSchema,
     expectedContentRevision: WorkflowRunInvocationIndexV1Schema.shape.contentRevision,
-    sourceContentEnvelope: ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope,
-    contentEnvelope: ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope,
+    sourceContentEnvelope: WorkflowRunStoredEnvelopeStringSchema,
+    contentEnvelope: WorkflowRunStoredEnvelopeStringSchema,
     destinationEnvelopes: z.optional(WorkflowDestinationMigrationEnvelopesSchema),
   })),
 }));
 export type AccountEncryptionMigrateWorkflowRunDirective = z.infer<typeof AccountEncryptionMigrateWorkflowRunDirectiveSchema>;
 
-const AutomationRunMigrationItemSchema = lazyZodSchema(() => z.strictObject({
+// The result column serves both Run kinds. Workflow Runs reuse their storage
+// schema while other Automation Runs retain the existing result budget.
+const checkAutomationMigrationRunResult = z.superRefine<{
+  resultEnvelope: string | null;
+  workflow?: unknown;
+}>((row, context) => {
+  if (row.workflow !== undefined || row.resultEnvelope === null) return;
+  const result = ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope.safeParse(row.resultEnvelope);
+  if (!result.success) {
+    for (const issue of result.error.issues) {
+      context.addIssue({ ...issue, path: ['resultEnvelope', ...issue.path] });
+    }
+  }
+});
+
+const AutomationRunMigrationItemShape = {
     runId: z.string().check(z.minLength(1), z.maxLength(256)),
     expectedRunRevision: NonNegativeSafeIntegerSchema,
     triggerDefinitionEnvelope: z.optional(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.triggerDefinitionEnvelope),
@@ -415,13 +431,17 @@ const AutomationRunMigrationItemSchema = lazyZodSchema(() => z.strictObject({
     executionInputEnvelope:
       z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.executionInputEnvelope),
     resultEnvelope:
-      z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope),
+      z.nullable(WorkflowRunStoredEnvelopeStringSchema),
     replyContextEnvelope:
       z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.replyContextEnvelope),
     failureDetailEnvelope:
       z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.failureDetailEnvelope),
+} as const;
+
+const AutomationRunMigrationItemSchema = lazyZodSchema(() => z.strictObject({
+    ...AutomationRunMigrationItemShape,
     workflow: z.optional(AccountEncryptionMigrateWorkflowRunDirectiveSchema),
-  }));
+  }).check(checkAutomationMigrationRunResult));
 
 export const AccountEncryptionMigrateAutomationsDirectiveSchema =
   lazyZodSchema(() => z.discriminatedUnion('action', [
@@ -446,22 +466,23 @@ export type AccountEncryptionMigrateAutomationsDirectiveInput = z.input<
 >;
 
 const AutomationRunMigrationInventoryItemSchema = lazyZodSchema(() =>
-  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(AutomationRunMigrationItemSchema, { workflow: true }), {
+  z.strictObject({
+    ...AutomationRunMigrationItemShape,
     automationId: z.nullable(z.string().check(z.minLength(1))),
     occurrenceKey: z.nullable(z.string().check(z.minLength(1))),
     triggerId: z.nullable(z.string().check(z.minLength(1))),
     summaryCiphertext: z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.summaryCiphertext),
     workflow: z.optional(z.strictObject({
-      acceptedSnapshotEnvelope: ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope,
-      checkpointEnvelope: z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope),
+      acceptedSnapshotEnvelope: WorkflowRunStoredEnvelopeStringSchema,
+      checkpointEnvelope: z.nullable(WorkflowRunStoredEnvelopeStringSchema),
       keyCensus: WorkflowRunRecipientCensusResponseV1Schema,
       invocations: z.array(z.strictObject({
         index: WorkflowRunInvocationIndexV1Schema,
-        contentEnvelope: ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope,
+        contentEnvelope: WorkflowRunStoredEnvelopeStringSchema,
         destinationEnvelopes: z.optional(WorkflowDestinationMigrationEnvelopesSchema),
       })),
     })),
-  })));
+  }).check(checkAutomationMigrationRunResult));
 
 export const AccountEncryptionMigrateAutomationsInventoryResponseSchema = lazyZodSchema(() => z.strictObject({
   templates: z.array(AutomationsMigrationItemSchema),

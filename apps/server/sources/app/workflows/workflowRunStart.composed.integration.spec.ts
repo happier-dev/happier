@@ -18,6 +18,9 @@ import { StrictJsonValueSchema } from "@happier-dev/protocol/json/strictJsonValu
 import { WorkflowDefinitionArtifactBodyV1Schema, WorkflowDefinitionArtifactHeaderV1Schema } from "@happier-dev/protocol/workflows/workflowDefinitionV1";
 import { WorkflowActionOutputSchemasV1 } from "@happier-dev/protocol/workflows/actionsV1";
 import { validateWorkflowDefinition } from "@happier-dev/protocol/workflows/workflowValidationV1";
+import { AccountEncryptionMigrateAutomationsInventoryResponseSchema, AccountEncryptionMigrateWorkflowRunDirectiveSchema } from "@happier-dev/protocol/account/encryptionMigrate";
+import { convertWorkflowRunAccountEncryptionV1 } from "@happier-dev/protocol/workflows/workflowRunAccountEncryptionV1";
+import { readAutomationAccountEncryptionMigrationInventoryInTx } from "@/app/automations/automationCrudService";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from "@happier-dev/protocol/plugins/installations/manifests";
 
@@ -904,6 +907,19 @@ describe("composed saved Workflow start admission", () => {
                         return;
                     }
                     expect(result, JSON.stringify({ result, stepMintResponses })).toMatchObject({ state: 'succeeded' });
+                    const migration = AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(
+                        await inTx(tx => readAutomationAccountEncryptionMigrationInventoryInTx({ tx, accountId: account.id })));
+                    const migrationRun = migration.runs.find(run => run.runId === runId);
+                    expect(migrationRun?.workflow?.invocations.length).toBeGreaterThan(1);
+                    if (mode === 'e2ee') {
+                        const converted = await convertWorkflowRunAccountEncryptionV1({
+                            accountId: account.id, homeId: serverId, run: migrationRun!, sourceEncryption: encryption,
+                            targetEncryption: { kind: 'available', witness: { mode: 'plain', version: witness.version + 1, contentKeyFingerprint: null } },
+                            randomBytes: tweetnacl.randomBytes,
+                        });
+                        expect(AccountEncryptionMigrateWorkflowRunDirectiveSchema.parse(converted.workflow).invocations)
+                            .toHaveLength(migrationRun!.workflow!.invocations.length);
+                    }
                     expect(stepMintResponses).toEqual([
                         { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, lifecycle: 'pending', status: 200 },
                         { actionId: WORKFLOW_TRIGGER_LIST_ACTION_ID, lifecycle: 'admitting', status: 200 },
