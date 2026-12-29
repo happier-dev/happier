@@ -17,6 +17,8 @@ import { WORKFLOW_TRIGGER_EVENT_CATALOG_SECTIONS } from '@/sync/domains/plugins/
 
 import { useWorkflowCatalogProjection, type WorkflowCatalogScope } from '../presentation/useWorkflowCatalogProjection';
 import { formatDeclaredEventSentenceTitle } from './formatTriggerSummary';
+import { usePresetMachine } from '@/components/settings/machines/managed/usePresetMachine';
+import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowTriggerEventOption } from './workflowTriggerStarts';
 
 type EventCatalogFailure = Readonly<{ code: string; reason: string; details?: unknown }>;
@@ -24,6 +26,14 @@ type EventCatalogFailure = Readonly<{ code: string; reason: string; details?: un
 type CatalogEventOption = WorkflowTriggerEventOption & Readonly<{ watcherMaterialization?: PluginMachineMaterializationRefV1 }>;
 
 const NO_EVENTS: readonly CatalogEventOption[] = Object.freeze([]);
+
+/** The computer whose plugins name a Workflow's events: its own, or the one a saved cloud computer became. */
+export function useWorkflowTriggerEventMachine(serverId: string | null, target: WorkflowRunsOnTargetV1 | null, demanded: boolean) {
+  const presetId = target?.machineId === undefined && target?.sessionPlacement?.kind === 'preset' ? target.sessionPlacement.presetId : null;
+  const presetMachine = usePresetMachine(serverId, demanded ? presetId : null);
+  const eventMachineId = target?.machineId ?? (presetMachine?.kind === 'machine' ? presetMachine.machineId : null);
+  return { presetId, presetMachine, eventMachineId };
+}
 
 /**
  * The plugin-declared Events a trigger can start on, read from the Machine's trigger-event catalog

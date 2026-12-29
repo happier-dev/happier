@@ -1,6 +1,8 @@
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { WorkflowActionValueReferenceV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
+import type { WorkflowTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowReferenceScope, WorkflowStepFailureReferenceV1, WorkflowTriggerEventIdentityV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
@@ -12,7 +14,10 @@ import { t } from '@/text';
 import { en } from '@/text/translations/en';
 import { readOfflineTriggerEventName } from '@/components/workflows/triggers/readOfflineTriggerEventName';
 
-export type WorkflowValuePresentationContext = Pick<WorkflowDefinitionV1, 'blocks'>;
+export type WorkflowValueEventDeclaration = WorkflowTriggerEventDeclarationV1 & Readonly<{ title?: string }>;
+export type WorkflowValuePresentationContext = Pick<WorkflowDefinitionV1, 'blocks'> & Readonly<{
+    triggerEvents?: readonly WorkflowValueEventDeclaration[];
+}>;
 
 export const metricSeriesSeasonalityLabels = {
     none: 'workflows.condition.anomalyNoSeasonality',
@@ -44,9 +49,11 @@ export function formatWorkflowReferenceScopeLabel(scope: WorkflowReferenceScope)
  * Omitted names preserve the condition category caller's existing wording until it supplies its loaded title. */
 export function formatWorkflowTriggerEventLabel(event: WorkflowTriggerEventIdentityV1, name?: string | null): string {
     if ('kind' in event) return humanizeIdentifier(`${event.phase}Action`);
+    const title = name?.trim();
+    if (title) return title;
     return name === undefined ? humanizeIdentifier(event.localId)
-        : readOfflineTriggerEventName(event) ?? (name?.trim() || t(event.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1
-            ? 'workflows.events.mcpEvent' : 'automations.detail.runMeta.cause.pluginEvent'));
+        : readOfflineTriggerEventName(event) ?? t(event.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1
+            ? 'workflows.events.mcpEvent' : 'automations.detail.runMeta.cause.pluginEvent');
 }
 
 /** A step's workspace field in words: its folder, or the project folder its checkout starts at. */
@@ -81,8 +88,10 @@ export function formatWorkflowValueReference(draft: WorkflowValuePresentationCon
             return formatWorkflowExecutionLiteral(reference.value, fieldName) ?? formatWorkflowLiteralValue(reference.value);
         case 'input':
             return withPath(t('workflows.input.workflowInput', { name: formatWorkflowFieldLabel(reference.name) }), reference.path);
-        case 'trigger_event':
-            return withPath(formatWorkflowTriggerEventLabel(reference.event, null), reference.path);
+        case 'trigger_event': {
+            const declaration = draft.triggerEvents?.find(candidate => sameStrictJsonValue(candidate.event, reference.event));
+            return withPath(formatWorkflowTriggerEventLabel(reference.event, declaration?.title ?? null), reference.path);
+        }
         case 'result':
             // A field reads as its step and field ("Check the fix · Fixed", lab E1); the whole result keeps its noun.
             return reference.path.length === 0

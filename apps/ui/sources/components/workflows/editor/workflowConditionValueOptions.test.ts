@@ -3,6 +3,8 @@ import type { WorkflowCodeLeafV1, WorkflowStep } from '@happier-dev/protocol/wor
 import { buildWorkflowResultFieldsContract } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { WorkflowValueReferenceSchema, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { createWorkflowActionTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { formatWorkflowValueReference } from '../presentation/workflowValuePresentation';
 import { workflowConditionWithValue } from '../presentation/workflowConditionRules';
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { formatWorkflowValueOptionLabel, listWorkflowConditionValueOptions, resolveWorkflowConditionValueFacts } from './workflowConditionValueOptions';
@@ -79,6 +81,20 @@ describe('workflow prompt reference scope', () => {
         expect(failureOptions('update')).toEqual([]);
         expect(failureOptions('publish')).toEqual([]);
         expect(failureOptions('final-explanation')).toEqual([]);
+    });
+
+    it('distinguishes the same field on two events by their declaration titles', () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'distinct-events', blocks: [step('notify')] });
+        const payloadSchema = { type: 'object', properties: { state: { type: 'string' } } } as const;
+        const triggerEvents = [
+            { event: { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: 'event_3f14' }, title: 'Desk ticket was reopened', payloadSchema },
+            { event: { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: 'event_39a1' }, title: 'Desk ticket was assigned', payloadSchema },
+        ];
+        const options = listWorkflowConditionValueOptions(draft, 'notify', undefined, { triggerEvents })
+            .filter(option => option.reference.kind === 'trigger_event');
+        expect(options.map(option => option.category)).toEqual(triggerEvents.map(event => event.title));
+        expect(options.map(option => formatWorkflowValueReference({ ...draft, triggerEvents }, option.reference)))
+            .toEqual(triggerEvents.map(event => `${event.title} · State`));
     });
 
     it('offers only declared Event scalar leaves and keeps qualified Event identities distinct', () => {

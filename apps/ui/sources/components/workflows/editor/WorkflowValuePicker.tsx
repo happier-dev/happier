@@ -118,7 +118,7 @@ export function WorkflowValuePicker(props: Readonly<{
     const fixed = reference?.kind === 'literal' && props.onChooseFixedValue !== undefined;
     const selectedId = reference === null ? null : fixed ? FIXED_VALUE : JSON.stringify(reference);
     const label = reference === null ? t('workflows.condition.chooseValue')
-        : fixed ? t('workflows.condition.fixedValue') : formatWorkflowValueReference(draft, reference);
+        : fixed ? t('workflows.condition.fixedValue') : formatWorkflowValueReference({ ...draft, triggerEvents: valueContext?.triggerEvents }, reference);
     const token = reference !== null && !fixed;
     const pathReference = reference !== null && (reference.kind === 'result' || reference.kind === 'input')
         && (pathOpen || (reference.path?.length ?? 0) > 0 || (reference.kind === 'input' && draft.inputs.find((input) => input.name === reference.name)?.valueType === 'json'))

@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { FOLDER_FILE_ARRIVED_EVENT_REF_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationRunCauseSchema, AutomationV3RunDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
@@ -146,9 +147,22 @@ it('names MCP rows by their kind and the Workflow they started, without private 
     return createWorkflowRunSummaryFixture({ id: `mcp-run-${index}`, state: 'succeeded',
       origin: { kind: 'automation', automationId: pluginFact.automationId, cause } });
   });
+  const githubTriggerId = AutomationTriggerIdSchema.parse('github-push');
+  const github = buildAutomationPluginEventOccurrenceEvidenceV1({
+    eventRef: { pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 },
+    sourceSelectorId: '11111111-1111-4111-8111-111111111111', occurredAt: 1_000, occurrenceId: 'github-push-1',
+    payload: { ref: 'refs/heads/main' },
+  });
+  const githubCause = AutomationRunCauseSchema.parse({
+    kind: 'trigger', triggerKind: 'pluginEvent', triggerRevision: 1, triggerId: githubTriggerId,
+    occurredAt: github.occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: githubTriggerId, evidence: github }),
+    evidence: { eventRef: github.eventRef, sourceSelectorId: github.sourceSelectorId },
+  });
+  const githubRun = createWorkflowRunSummaryFixture({ id: 'github-run', state: 'succeeded',
+    origin: { kind: 'automation', automationId: pluginFact.automationId, cause: githubCause } });
   workflowResponse = async actionId => actionId === 'workflow.trigger.list'
     ? { ok: true, result: { sets: [] } }
-    : { ok: true, result: { runs: summaries, metadataByRunId: {}, projection: 'activity' } };
+    : { ok: true, result: { runs: [...summaries, githubRun], metadataByRunId: {}, projection: 'activity' } };
   const definitions = AutomationDefinitionListResponseSchema.parse({ automations: [{ id: pluginFact.automationId, name: 'Incident intake',
     description: null, enabled: true, targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null,
     createdAt: 1, updatedAt: 1, assignments: [], triggers: [] }], nextCursor: null });
@@ -161,11 +175,12 @@ it('names MCP rows by their kind and the Workflow they started, without private 
       surface="plane" active testID="source-produced-events" />;
   }
   const screen = await renderScreen(<Events />);
-  await expect.poll(() => screen.findAllByType(CollectionNavigationRow).map(row => row.props.subtitle))
+  const rows = () => screen.findAllByType(CollectionNavigationRow);
+  await expect.poll(() => rows().filter(row => row.props.title === t('workflows.events.mcpEvent')).map(row => row.props.subtitle))
     .toEqual(['Incident intake', 'Incident intake', 'Incident intake']);
-  for (const row of screen.findAllByType(CollectionNavigationRow)) {
-    expect(row.props.title).toBe(t('workflows.events.mcpEvent'));
-  }
+  const githubRow = rows().find(row => row.props.title !== t('workflows.events.mcpEvent'));
+  expect(githubRow?.props.subtitle).toContain('GitHub');
+  expect(githubRow?.props.subtitle).toContain('Incident intake');
   for (const fixture of fixtures) expect(screen.getTextContent()).not.toContain(fixture.eventRef.localId);
   expect(sourceReads).not.toHaveBeenCalled();
   await screen.unmount();

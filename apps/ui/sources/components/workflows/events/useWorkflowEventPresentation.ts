@@ -5,6 +5,8 @@ import { buildDeploymentEnvironmentHref } from '@/components/projects/deployment
 import { resolveExecutionRunTitle } from '@/components/sessions/runs/resolveExecutionRunTitle';
 import { useExecutionRunHeaders } from '@/hooks/session/useExecutionRunHeaders';
 import { resolvePluginTriggerGlyph, TRIGGER_LIFECYCLE_GLYPHS } from '@/components/workflows/triggers/triggerEventGroups';
+import { readBundledPluginName } from '@/sync/domains/plugins/ui/installedPluginText';
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { formatWorkflowTriggerEventLabel } from '@/components/workflows/presentation/workflowValuePresentation';
 import { formatWorkflowRunStateLabel } from '@/components/workflows/run/workflowRunDetailPresentation';
 import {
@@ -196,14 +198,17 @@ export function useWorkflowEventPresentation(
     const runsStarted = retainedRuns === undefined ? NO_RUNS : readWorkflowEventStartedRuns(fact, retainedRuns);
     switch (fact.kind) {
       case 'pluginEvent': {
-        const kindTitle = formatWorkflowTriggerEventLabel(fact.cause.evidence.eventRef, eventName);
+        const eventRef = fact.cause.evidence.eventRef;
+        const kindTitle = formatWorkflowTriggerEventLabel(eventRef, eventName);
+        const provider = isFolderFileArrivedEventRefV1(eventRef) || eventRef.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1
+          ? null : readBundledPluginName(eventRef.pluginId);
         const locked = arrival?.kind === 'locked' ? t('workflows.events.contentLocked') : null;
         return {
           fact, runsStarted, agentId: null, rowTitle: null, needsYou: false, kindTitle,
           glyph: resolvePluginTriggerGlyph(fact.cause.evidence.eventRef) ?? 'lightning',
           title: arrival?.kind === 'opened' ? t('workflows.events.fileArrived', { file: arrival.name }) : kindTitle,
           subtitle: showDetails ? pluginSource.kind === 'ready' ? pluginSource.label : null
-            : joinHappierFacts(locked, workflowName) || null,
+            : joinHappierFacts(locked, provider, workflowName) || null,
           lines: showDetails ? [
             ...(arrival === null ? [] : [{ key: 'file', label: t('workflows.events.eventFile'),
               value: arrival.kind === 'opened' ? arrival.file

@@ -14,7 +14,6 @@ import { formatAutomationSourceRemoval } from '@/components/automations/list/aut
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Text } from '@/components/ui/text/Text';
-import { usePresetMachine } from '@/components/settings/machines/managed/usePresetMachine';
 import { useWaitingMachine } from '@/components/settings/machines/managed/useWaitingMachine';
 import { WorkflowSentenceWhereStatusPlace } from '@/components/workflows/sentence/workflowSentenceWhereStatus';
 import { Typography } from '@/constants/Typography';
@@ -69,7 +68,7 @@ import { resolveTriggerEditorHref } from './triggerEditorDestination';
 import { WorkflowTriggerBlock } from './WorkflowTriggerBlock';
 import { ScheduledQueryEstimateRows } from './ScheduledQueryEstimateRows';
 import type { WorkflowTriggerEditing, WorkflowTriggerScheduleModes } from './useWorkflowTriggerEditing';
-import { useWorkflowTriggerEventOptions } from './useWorkflowTriggerEventOptions';
+import { useWorkflowTriggerEventMachine, useWorkflowTriggerEventOptions } from './useWorkflowTriggerEventOptions';
 import { createWorkflowEditorReadable, useWorkflowEditorSelector } from '../editor/workflowEditorDraftStore';
 import { formatWorkflowMachineEventTitle } from '../events/workflowEventFacts';
 import { describeLegacyTriggerSet } from './sessionTriggerGroups';
@@ -79,6 +78,7 @@ import { useWorkflowRunVisibility } from '../run/useWorkflowRunVisibility';
 import {
     editWorkflowTriggerDraft,
     hasNoAssignedComputer,
+    readWorkflowTriggerRunsOn,
     isSameWorkflowTriggerPlace,
     isWorkflowTriggerDraftDirty,
     projectWorkflowTriggerRows,
@@ -393,9 +393,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const deploymentEnvironment = props.set?.deploymentEnvironment;
     // The editor's Where never reaches a saved set by itself, so a set without a computer asks for one.
     const needsComputer = props.draft.context?.project === undefined && hasNoAssignedComputer(props.set);
-    const runsOn = deploymentEnvironment
-        ? props.set?.project ?? null
-        : props.draft.context?.project ?? props.set?.project ?? (needsComputer ? null : props.whereTarget);
+    const runsOn = readWorkflowTriggerRunsOn(props.set, props.draft, props.whereTarget);
     const runsOnDiffers = props.set?.executionPlacement === 'cloud' || needsComputer || (runsOn !== null
         && (props.whereTarget === null || !isSameWorkflowTriggerPlace(runsOn, props.whereTarget)));
     const custody = useTriggerPresetCustody({
@@ -426,9 +424,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             || ('reachesOthers' in row.trigger && row.trigger.reachesOthers === true));
     const catalogNeeded = catalogDemanded || showsEvent;
     // Where the Workflow names a saved cloud computer alone, that preset's own computer has the plugins.
-    const presetId = runsOn?.machineId === undefined && runsOn?.sessionPlacement?.kind === 'preset' ? runsOn.sessionPlacement.presetId : null;
-    const presetMachine = usePresetMachine(serverId, catalogNeeded ? presetId : null);
-    const eventMachineId = placement.machineId ?? (presetMachine?.kind === 'machine' ? presetMachine.machineId : null);
+    const { presetId, presetMachine, eventMachineId } = useWorkflowTriggerEventMachine(serverId, runsOn, catalogNeeded);
     const waitingMachine = useWaitingMachine(serverId, catalogNeeded ? eventMachineId : null);
     const catalog = useWorkflowTriggerEventOptions({ serverId, machineId: eventMachineId, accountLifetime: props.accountLifetime, enabled: catalogNeeded });
     const startOptions = React.useMemo(() => buildWorkflowTriggerStartOptions(catalog.events, undefined, props.startContext),

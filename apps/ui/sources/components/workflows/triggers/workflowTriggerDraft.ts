@@ -144,6 +144,12 @@ export function hasNoAssignedComputer(set: WorkflowTriggerSetV1 | null): boolean
         && workspace !== undefined && workspace.sessionPlacement === undefined && set.context?.presetTarget === undefined;
 }
 
+export function readWorkflowTriggerRunsOn(set: WorkflowTriggerSetV1 | null, draft: WorkflowTriggerDraft,
+    where: WorkflowRunsOnTargetV1 | null): WorkflowRunsOnTargetV1 | null {
+    if (set?.deploymentEnvironment) return set.project ?? null;
+    return draft.context?.project ?? set?.project ?? (hasNoAssignedComputer(set) ? null : where);
+}
+
 function readTriggerPlace(project: WorkflowRunsOnTargetV1) {
     const { machineId = null, directory, sessionPlacement } = resolveWorkflowProjectTargetMachineV1(project);
     // A plain Machine choice says no more than the Machine id beside it.

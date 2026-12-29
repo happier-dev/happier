@@ -1,5 +1,7 @@
 import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { WorkflowTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import type { WorkflowValueEventDeclaration } from '../presentation/workflowValuePresentation';
+import { arePluginContributionIdentitiesEqual } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
+import { useWorkflowTriggerEventMachine, useWorkflowTriggerEventOptions } from './useWorkflowTriggerEventOptions';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowIntendedTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import * as React from 'react';
@@ -38,6 +40,7 @@ import {
     isWorkflowTriggerDraftDirty,
     projectWorkflowTriggerRows,
     projectWorkflowTriggerEvents,
+    readWorkflowTriggerRunsOn,
     moveWorkflowTriggersWithWhere,
     restoreWorkflowTriggerSnapshot,
     saveWorkflowTriggerDraft,
@@ -87,7 +90,7 @@ export type WorkflowTriggerEditing = Readonly<{
     lifetimeSession: Readonly<{ sessionId: string }> | undefined;
     draft: WorkflowTriggerDraft;
     readDraft: () => WorkflowTriggerDraft;
-    triggerEvents: readonly WorkflowTriggerEventDeclarationV1[] | undefined;
+    triggerEvents: readonly WorkflowValueEventDeclaration[] | undefined;
     /** An Event or Action trigger on screen is not set up yet, so the values it will give are not declared. */
     valuesNeedSetup: boolean;
     intendedTriggers: readonly WorkflowIntendedTriggerV1[] | undefined;
@@ -212,6 +215,18 @@ export function useWorkflowTriggerEditing(params: Readonly<{
     const starting = React.useMemo(() => ({ draft: startDraft, incomplete: startIncomplete }), [startDraft, startIncomplete]);
     const eventProjection = React.useMemo(() => params.definitionId !== null && status !== 'ready'
         ? undefined : projectWorkflowTriggerEvents(set, draft), [params.definitionId, status, set, draft]);
+    const hasEventValues = eventProjection?.triggerEvents.some(({ event }) => !('kind' in event)) === true;
+    const eventServerId = scope?.serverId ?? null;
+    const { eventMachineId } = useWorkflowTriggerEventMachine(eventServerId, readWorkflowTriggerRunsOn(set, draft, params.projectTarget), hasEventValues);
+    const { events: eventOptions } = useWorkflowTriggerEventOptions({
+        machineId: eventMachineId, serverId: eventServerId, accountLifetime: params.accountLifetime, enabled: hasEventValues,
+    });
+    const triggerEvents = React.useMemo(() => eventProjection?.triggerEvents.map(declaration => {
+        const { event } = declaration;
+        if ('kind' in event) return declaration;
+        const title = eventOptions.find(option => arePluginContributionIdentitiesEqual(option.eventRef, event))?.title;
+        return title === undefined ? declaration : { ...declaration, title };
+    }), [eventProjection, eventOptions]);
     const mounted = React.useRef(true);
     React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
     const stateRef = React.useRef({ identity, set, draft, projectTarget: params.projectTarget, lifetimeSession });
@@ -471,7 +486,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
     const valuesNeedSetup = [...incomplete.pending.map((row) => row.when), ...Object.values(incomplete.edits)]
         .some((when) => when.kind === 'pluginEvent' || when.kind === 'action');
     const complete = incomplete.pending.length === 0 && Object.keys(incomplete.edits).length === 0;
-    return { set, acceptedRevision: accepted ? accepted.set?.revision ?? null : undefined, lifetimeSession, draft, scheduleModes, readDraft, triggerEvents: eventProjection?.triggerEvents, valuesNeedSetup, intendedTriggers: eventProjection?.intendedTriggers, setDraft, startWith, starting, isEdited, captureSnapshot, restoreSnapshot, followWhere, status, retry,
+    return { set, acceptedRevision: accepted ? accepted.set?.revision ?? null : undefined, lifetimeSession, draft, scheduleModes, readDraft, triggerEvents, valuesNeedSetup, intendedTriggers: eventProjection?.intendedTriggers, setDraft, startWith, starting, isEdited, captureSnapshot, restoreSnapshot, followWhere, status, retry,
         inputText, hasInvalidInputText, dirty: inputTextInvalid || !complete || isWorkflowTriggerDraftDirty(draft), incomplete, complete,
         updateIncomplete, summary, hasTriggerRow, hasExpiredOnceTime, save };
 }

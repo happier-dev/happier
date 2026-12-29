@@ -7,7 +7,7 @@ import {
   type WorkflowResultField,
 } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { canWorkflowBlockProduceWorkspaceV1, workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { collectWorkflowTriggerEventReferencesV1, readWorkflowTriggerEventValueV1, type WorkflowTriggerEventValueV1, type WorkflowTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import { collectWorkflowTriggerEventReferencesV1, readWorkflowTriggerEventValueV1, type WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { resolveAutomationEventFilterScalarLeafV1 } from '@happier-dev/protocol/automations/automationEventV1';
@@ -18,7 +18,7 @@ import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEdito
 import { t } from '@/text';
 
 import type { WorkflowConditionValueFacts } from '../presentation/workflowConditionRules';
-import { formatWorkflowFieldLabel, formatWorkflowReferenceScopeLabel, formatWorkflowResultFieldType, formatWorkflowStepFailureField, formatWorkflowTriggerEventLabel, formatWorkflowWorkspaceFieldLabel, workflowResultFieldText } from '../presentation/workflowValuePresentation';
+import { formatWorkflowFieldLabel, formatWorkflowReferenceScopeLabel, formatWorkflowResultFieldType, formatWorkflowStepFailureField, formatWorkflowTriggerEventLabel, formatWorkflowWorkspaceFieldLabel, workflowResultFieldText, type WorkflowValueEventDeclaration } from '../presentation/workflowValuePresentation';
 
 export type WorkflowConditionValueOption = Readonly<{
   id: string;
@@ -50,7 +50,7 @@ const UNKNOWN: WorkflowConditionValueFacts = { type: 'unknown' };
 const TEXT: WorkflowConditionValueFacts = { type: 'text' };
 const NUMBER: WorkflowConditionValueFacts = { type: 'number' };
 
-export type WorkflowValueContext = Readonly<{ triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[] }>;
+export type WorkflowValueContext = Readonly<{ triggerEvents?: readonly WorkflowValueEventDeclaration[] }>;
 
 type EventFieldEntry = Readonly<{ path: string[]; schema: PluginJsonSchemaV2 }>;
 type IndexedEventFields = Readonly<{ list: readonly EventFieldEntry[]; byPathKey: ReadonlyMap<string, EventFieldEntry> }>;
@@ -314,11 +314,11 @@ export function listWorkflowConditionValueOptions(
   const stepResults = t('workflows.input.stepResults');
   const eventIds = new Set<string>();
   const pushEvent = (reference: Extract<WorkflowValueReference, { kind: 'trigger_event' }>, title: string,
-    facts: WorkflowConditionValueFacts, typeLabel: string | null): void => {
+    facts: WorkflowConditionValueFacts, typeLabel: string | null, eventTitle?: string): void => {
     const id = JSON.stringify(reference);
     if (eventIds.has(id)) return;
     eventIds.add(id);
-    events.push({ id, title, category: formatWorkflowTriggerEventLabel(reference.event),
+    events.push({ id, title, category: formatWorkflowTriggerEventLabel(reference.event, eventTitle ?? null),
       group: t('workflows.tabs.events'), reference, facts, typeLabel });
   };
   const recordedEvents = presentation?.recordedTriggerEvents;
@@ -331,7 +331,7 @@ export function listWorkflowConditionValueOptions(
   } else {
     for (const declaration of presentation?.triggerEvents ?? []) {
       for (const field of listWorkflowEventPayloadFields(declaration.payloadSchema)) {
-        pushEvent({ kind: 'trigger_event', event: declaration.event, path: field.path }, field.title, field.facts, field.typeLabel);
+        pushEvent({ kind: 'trigger_event', event: declaration.event, path: field.path }, field.title, field.facts, field.typeLabel, declaration.title);
       }
     }
   }
@@ -509,6 +509,7 @@ export function listWorkflowConditionValueOptions(
 
 /** An option's name in the one list: a result names its step ("Check the fix · Reply"); anything else its own title. */
 export function formatWorkflowValueOptionLabel(option: WorkflowConditionValueOption): string {
+  if (option.reference.kind === 'trigger_event') return `${option.category} · ${option.title}`;
   if (option.reference.kind !== 'result') return option.title;
   return option.opensPath !== true && (option.unavailableReason !== undefined || option.reference.path.length === 0)
     ? option.category : `${option.category} · ${option.title}`;
