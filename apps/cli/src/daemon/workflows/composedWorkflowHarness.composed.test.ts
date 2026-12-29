@@ -5887,6 +5887,115 @@ it.each([
   expect(progress.reason?.code).toBe(state === 'failed' ? 'browser_check_not_met' : undefined);
 });
 
+it('starts the unassigned locator repair in a fresh Codex Session for the Run requester', async () => {
+  const { WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1,
+    WORKFLOW_RUN_START_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+  const { ExternalActionTargetV1Schema } = await import('@happier-dev/protocol/actions/externalActionTargetV1');
+  const { workflowLocatorRepairSearchRunIdV1 } = await import('@happier-dev/protocol/workflows/workflowLocatorRepairV1');
+  const directory = await projectDirectory();
+  const runId = randomUUID();
+  const searchId = workflowLocatorRepairSearchRunIdV1(runId);
+  const definitionId = randomUUID();
+  const testId = randomUUID();
+  const revision = { headerVersion: 1, bodyVersion: 1 };
+  const request = { v: 1, automationRequestId: 'old-save', browserSessionId: 'ledger', viewId: 'ledger',
+    navigationGeneration: 1, requestedBy: 'agent', requesterRef: { kind: 'workflow', id: runId },
+    actionKind: 'click', timeoutMs: 1000, payload: { locator: { kind: 'css', selector: '#save' } } };
+  const test: WorkflowDefinitionV1 = { version: 1, purpose: 'test', inputs: [], defaults: {}, blocks: [{
+    kind: 'action', id: 'save', actionId: 'browser.automation.click',
+    input: Object.fromEntries(Object.entries(request).map(([field, value]) => [field, { kind: 'literal', value }])),
+  }] };
+  const definition: WorkflowDefinitionV1 = { ...test, purpose: 'suite', blocks: [
+    { kind: 'workflow', id: 'test', workflowRef: testId, input: {} },
+  ] };
+  const saved = { definitionId, revision, definition, metadata: { title: 'Ledger' }, access: 'owner' as const };
+  const project = { machineId, directory };
+  const requester = { serverId: 'home', accountId: 'ledger-requester' };
+  const context = { surface: 'ui' as const, authority: 'present_user' as const, bypassApprovals: true,
+    runtimeAccountId: requester.accountId,
+    callerPermissionMode: 'safe-yolo' as const, externalActionTarget: { kind: 'machine' as const, machineId, project },
+    actionRequestAttributionV1: { requestRef: 'ledger-repair', requester, persona: { serverId: 'home', sessionId: 'author-session' }, origin: null } };
+  const codex = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+  const red = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
+  const search = createWorkflowRunStorageTestkit({ runId: searchId, machineId, origin: { kind: 'direct' } });
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId,
+    storage: { execute: async (operation, options) => {
+      const id = operation.operation === 'list' ? operation.request.runId : 'runId' in operation ? operation.runId : undefined;
+      return (id === searchId ? search : red).execute(operation, options);
+    } },
+    definitions: { get: async () => saved },
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async ({ context: startContext }) => ({ effects: {
+      resolveTargetAvailability: async () => true,
+      readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === testId
+        ? { definition: test, sourceKey: testId } : null,
+      readScheduledRoleManagedDefaults: async () => ({
+        personalProjectDefaults: { defaultAgentTarget:
+          startContext.actionRequestAttributionV1?.requester?.accountId === requester.accountId ? codex : agentTarget },
+      }),
+      readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+    } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { ...project, checkoutRootPath: directory } } }),
+  });
+  const actions = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions: unexpectedWorkflowDefinitions(), runs: owner });
+  const executor = createActionExecutor({
+    ...createUnavailableActionTransportDeps(),
+    workflowAction: actions,
+    executeOrdinaryChildAction: async ({ actionId, input, context: childContext }) => {
+      ExternalActionTargetV1Schema.parse(childContext.externalActionTarget);
+      if (actionId === WORKFLOW_DEFINITION_GET_ACTION_ID_V1) {
+        return { ok: true, result: input.definitionId === testId ? { ...saved, definitionId: testId, definition: test } : saved };
+      }
+      if (actionId !== WORKFLOW_RUN_START_ACTION_ID_V1) throw new Error('Unexpected repair Action');
+      return { ok: true, result: await owner.execute({ actionId, input: WorkflowRunStartRequestV1Schema.parse(input), context: childContext }) };
+    },
+    runtimeActionExecute: async () => ({
+      v: 1, automationRequestId: request.automationRequestId, status: 'failed', errorCode: 'selector_not_found', durationMs: 1,
+      adapterKind: 'chromiumSidecar', fidelity: 'cdp', trustedInput: false,
+      navigationGenerationBefore: 1, navigationGenerationAfter: 1, controlEpochBefore: 0, controlEpochAfter: 0,
+    }),
+  });
+  const claim = (storage: WorkflowRunStorageTestkit) => ({ runId: storage.run().id, attempt: 0,
+    expectedRevision: storage.run().revision, accountCurrentness: currentness, acceptedEnvelope: storage.acceptedEnvelope()! });
+  await owner.execute({ actionId: WORKFLOW_RUN_START_ACTION_ID_V1, context,
+    input: { runId, source: { kind: 'saved', definitionId, revision }, executionTarget: { kind: 'session' } } })
+    .catch(error => { throw new Error(JSON.stringify(error)); });
+  await expect(workflowDaemonProcess({ directory, storage: red, action: { executor,
+    buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
+    observeRun: async () => { throw new Error('The Browser click does not start a Run'); },
+  } })(claim(red))).resolves.toMatchObject({ state: 'failed' });
+  const occurrence = rowFor(red, 'save')!;
+  expect(openRowProgress(red, occurrence).reason?.code).toBe('selector_not_found');
+  const input = { runId, occurrences: [occurrence.id] };
+  await expect(executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, input, {
+    ...context, runtimeAccountId: accountId,
+    actionRequestAttributionV1: { ...context.actionRequestAttributionV1, requester: { ...requester, accountId } },
+  })).resolves.toMatchObject({ ok: false, errorCode: 'run_access_denied' });
+  const started = await executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, input, context);
+  if (!started.ok) throw new Error(JSON.stringify(started));
+  expect(started.result).toMatchObject({ run: { id: searchId } });
+
+  const launch = vi.fn(raw => SpawnDaemonSessionRequestSchema.parse(raw));
+  freshSessionBoundary = raw => {
+    launch(raw);
+    return { type: 'success', sessionId: 'codex-search', sessionCreationOutcome: {
+      disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] },
+    } };
+  };
+  const searchInput = sessionInputBoundary({}, { sessionId: 'codex-search' });
+  searchInput.observe.mockImplementation(async request => {
+    await request.onInputMaterialized?.(Date.now());
+    return { ok: true, sessionId: request.sessionId, localId: request.localId,
+      result: { kind: 'final_text', text: JSON.stringify({ repairs: [{ occurrence: occurrence.id, noRepair: 'No replacement.' }] }) } };
+  });
+  await expect(workflowDaemonProcess({ directory, storage: search, sessionInput: searchInput })(claim(search)))
+    .resolves.toMatchObject({ state: 'succeeded' });
+  expect(launch.mock.results.map(result => result.value)).toEqual([
+    expect.objectContaining({ backendTarget: expect.objectContaining({ backendId: 'codex' }), permissionMode: 'read-only' }),
+  ]);
+});
+
 it.each([
   ['failed', 'selector_not_found', false],
   ['failed', 'selector_ambiguous', true],

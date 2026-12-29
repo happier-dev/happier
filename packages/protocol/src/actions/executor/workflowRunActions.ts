@@ -48,7 +48,8 @@ import { z as zodMiniCore0 } from '../../zodRuntimePolicy.js';
 import { WorkflowAcceptedSnapshotV1Schema, WorkflowApprovedOperationV1Schema, type WorkflowApprovedOperationV1, type WorkflowRunExecutionSeedV1,
   type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowRunAcceptedContentV1, type WorkflowDefinitionSavedByV1, type WorkflowRunDisplaySummaryV1, readWorkflowRunRequesterStartV1, workflowRunStepNameKeyV1 } from '../../workflows/workflowDefinitionV1.js';
 import { deriveWorkflowDestinationsV1, WorkflowDiscussionOriginV1Schema, type WorkflowDiscussionOriginV1 } from '../../workflows/workflowDestinationsV1.js';
-import { listWorkflowAcceptedLeafSelectionsV1, resolveWorkflowAcceptedStepSelectionV1 } from '../../workflows/workflowStepSelectionV1.js';
+import { listWorkflowAcceptedLeafSelectionsV1, resolveWorkflowAcceptedStepSelectionV1, resolveWorkflowStepSelectionV1,
+  workflowSelectionChoosesEngineV1 } from '../../workflows/workflowStepSelectionV1.js';
 import { workflowBlockOrdinalV1 } from '../../workflows/workflowStepLabel.js';
 import { walkWorkflowBlocks } from '../../workflows/workflowDefinitionEditV1.js';
 import { isWorkflowDecisionPromptStatic, workflowChildLists, workflowDefinitionInvocationBlocksV1, workflowWaitAsksForAnswerV1 } from '../../workflows/workflowV1.js';
@@ -4632,7 +4633,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ? fingerprintWorkflowLocatorRepairLeafV1(target.leaf)
         : accepted.materializedLeaves.find(leaf => leaf.sourceKey === target.definitionRef && leaf.blockId === target.leafId)
           ?.authoredLocatorLeafFingerprint;
-      return { occurrence, definitionRef, target, request, authoredFingerprint };
+      return { occurrence, definitionRef, target, request, authoredFingerprint, row };
     }));
 
     const readDefinition = async (request: typeof targets[number]['request']) => {
@@ -4671,7 +4672,50 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         return { occurrence: item.occurrence, definitionRef: item.definitionRef, leafId: target.leafId, oldLocator: target.locator,
           ...(digest !== undefined ? { digest } : { revision }) };
       }));
-      const definition = workflowLocatorRepairDefinitionV1(repairInput, captured, targets.map(({ target }) => target.definition));
+      const readChoice = async (definition: WorkflowDefinitionV1, sourceKey: string,
+        readInputs: () => Promise<typeof accepted.inputs>, occurrenceBlockId?: string) => {
+        const defaults = definition.defaults;
+        if (defaults.agentTarget || defaults.engine?.kind === 'input' || defaults.roleId) {
+          if (!defaults.roleId) {
+            const { selection } = resolveWorkflowStepSelectionV1({ defaults,
+              ...(defaults.engine?.kind === 'input' ? { inputs: await readInputs() } : {}) });
+            if (selection.agentTarget) return selection;
+          } else {
+            const inherited = accepted.materializedLeaves.find(leaf => leaf.sourceKey === sourceKey && leaf.role?.roleId === defaults.roleId
+              && leaf.selection.agentTarget);
+            if (inherited) return inherited.selection;
+          }
+        }
+        for (const block of walkWorkflowBlocks(definition.blocks)) {
+          if ((block.kind !== 'step' && block.id !== occurrenceBlockId) || !('execution' in block)
+            || !workflowSelectionChoosesEngineV1(block.execution)) continue;
+          const leaf = accepted.materializedLeaves.find(entry => entry.sourceKey === sourceKey && entry.blockId === block.id);
+          if (!leaf || leaf.engineBindings?.reference.kind === 'item') continue;
+          const { selection } = leaf.engineBindings ? resolveWorkflowAcceptedStepSelectionV1(leaf, undefined, await readInputs()) : leaf;
+          if (selection.agentTarget) return selection;
+        }
+        return undefined;
+      };
+      const rootInputs = async () => accepted.inputs;
+      let selection = await readChoice(accepted.authoredDefinition, '$root', rootInputs);
+      for (const { target, row } of targets) {
+        if (selection) break;
+        if (target.definitionRef === null) {
+          selection = await readChoice(target.definition, '$root', rootInputs, target.leafId);
+        } else {
+          const scope = row.progress.invocationPath.scope.find(entry => entry.kind === 'workflow');
+          selection = await readChoice(accepted.authoredDefinition, '$root', rootInputs, scope?.blockId)
+            ?? await readChoice(target.definition, target.definitionRef, async () => {
+              const structure = await resolveWorkflowInvocationStructureV1({ definition: accepted.definition,
+                frozenChildren: accepted.frozenChildren, invocation: row, inputs: accepted.inputs,
+                keyOfInvocation: invocation => invocation.index.id,
+                readInvocation: id => readPriorProgress(runId, id, opened, context.signal) });
+              if (!structure) throw workflowError('content_unavailable');
+              return structure.inputs;
+            }, target.leafId);
+        }
+      }
+      const definition = workflowLocatorRepairDefinitionV1(repairInput, captured, targets.map(({ target }) => target.definition), selection);
       const started = await child(WORKFLOW_RUN_START_ACTION_ID_V1, {
         runId: searchId, source: { kind: 'inline', definition }, inputs: { repair: repairInput },
         executionTarget: { kind: 'session' },

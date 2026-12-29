@@ -1,7 +1,5 @@
 import { computeCanonicalDomainSeparatedHexDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { DEFAULT_AGENT_ID } from '../agents/defaultAgent.js';
-import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES_V1 } from '../generated/agents/bundledAgentIdentitiesV1.js';
 import { WorkflowArtifactRevisionV1Schema } from './workflowIdsV1.js';
 import { WorkflowRepositoryDigestV1Schema } from './workflowDefinitionRefV1.js';
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '../actions/actionIdsBrowser.js';
@@ -13,9 +11,11 @@ import { deriveWorkflowReplacementId } from './workflowInvocationIdentityV1.js';
 import { readBrowserVoiceActionBindingV1 } from '../actions/actionIdsBrowser.js';
 import { normalizeBrowserAutomationLocator } from '../browser/automation/locators.js';
 import { isJsonObject, projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonObject, type JsonValue } from '../json/strictJsonValue.js';
+import { readAuthoredSessionModelSelection } from '../teams/credentials/sessionBindingIntentV1.js';
 import { createWorkflowAuthoredOccurrenceLocatorV1 } from './workflowInvocationStructureV1.js';
 import type { WorkflowInvocationPathV1 } from './workflowProgressV1.js';
 import type { WorkflowBlock, WorkflowDefinitionV1 } from './workflowV1.js';
+import type { WorkflowResolvedStepSelectionV1 } from './workflowStepSelectionV1.js';
 
 type Locator = string | JsonObject;
 type ActionLeaf = Extract<WorkflowBlock, { kind: 'action' }>;
@@ -168,7 +168,9 @@ export function workflowLocatorRepairDefinitionV1(
   search: z.infer<typeof WorkflowLocatorRepairSearchV1Schema>,
   targets: readonly unknown[],
   tests: readonly WorkflowDefinitionV1[],
+  selection?: Pick<WorkflowResolvedStepSelectionV1, 'agentTarget' | 'modelSelection' | 'connectedServices' | 'teamCredentialBindings'>,
 ): WorkflowDefinitionV1 {
+  const modelSelection = selection && readAuthoredSessionModelSelection(selection);
   const marker = WorkflowLocatorRepairStepV1Schema.parse({ kind: 'locator_repair.v1', ...search, targets });
   const instructions = targets.map((_, index) => {
     const target = marker.targets[index];
@@ -178,7 +180,9 @@ export function workflowLocatorRepairDefinitionV1(
   return { version: 1, inputs: [{ name: 'repair', valueType: 'json', required: true }], defaults: {}, blocks: [{
     kind: 'step', id: WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1, name: 'Find replacement locators',
     execution: {
-      agentTarget: { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES_V1[DEFAULT_AGENT_ID] },
+      ...(selection?.agentTarget !== undefined ? { agentTarget: selection.agentTarget } : {}),
+      ...(modelSelection !== undefined ? { modelSelection } : {}),
+      ...(selection?.connectedServices !== undefined ? { connectedServices: selection.connectedServices } : {}),
       conversation: { kind: 'fresh' },
       permissionMode: 'read-only',
     },

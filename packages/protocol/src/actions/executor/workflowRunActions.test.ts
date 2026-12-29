@@ -396,7 +396,7 @@ it('refuses locator repair search by another person', async () => {
   }, { surface: 'cli', authority: 'present_user' })).toMatchObject({ ok: false, errorCode: 'run_access_denied' });
 });
 
-it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conflict' }, { mode: 'e2ee', scenario: 'accept' }, { mode: 'plain', scenario: 'group_conflict' }, { mode: 'plain', scenario: 'start_throws' }, { mode: 'plain', scenario: 'changed_child' }, { mode: 'plain', scenario: 'duplicate_leaf' }, { mode: 'plain', scenario: 'child_only' }, { mode: 'plain', scenario: 'removed_child_execution' }, { mode: 'plain', scenario: 'already_updated_changed_leaf' }] as const)(
+it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conflict' }, { mode: 'e2ee', scenario: 'accept' }, { mode: 'plain', scenario: 'group_conflict' }, { mode: 'plain', scenario: 'start_throws' }, { mode: 'plain', scenario: 'changed_child' }, { mode: 'plain', scenario: 'duplicate_leaf' }, { mode: 'plain', scenario: 'child_only' }, { mode: 'plain', scenario: 'removed_child_execution' }, { mode: 'plain', scenario: 'already_updated_changed_leaf' }, { mode: 'plain', scenario: 'suite_engine' }, { mode: 'plain', scenario: 'input_engine' }, { mode: 'plain', scenario: 'child_engine' }, { mode: 'plain', scenario: 'agent_unavailable' }] as const)(
   'reopens the $mode search for repair $scenario', async ({ mode, scenario }) => {
   const occurrence = '22222222-2222-4222-8222-222222222222';
   const stepId = '33333333-3333-4333-8333-333333333333';
@@ -406,7 +406,8 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   const duplicateLeaf = scenario === 'duplicate_leaf';
   const childOnly = scenario === 'child_only';
   const changedChild = scenario === 'changed_child' || scenario === 'removed_child_execution';
-  const hasChild = scenario === 'group_conflict' || changedChild || childOnly || scenario === 'already_updated_changed_leaf';
+  const hasChild = scenario === 'group_conflict' || changedChild || childOnly || scenario === 'already_updated_changed_leaf'
+    || scenario === 'suite_engine' || scenario === 'child_engine';
   const grouped = hasChild || duplicateLeaf;
   const requestId = 'repair-search-request';
   const searchId = workflowLocatorRepairSearchRunIdV1(runId);
@@ -418,19 +419,34 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
       viewId: 'ledger', navigationGeneration: 0, requestedBy: 'user', requesterRef: { kind: 'user', id: 'account-1' },
       actionKind }).map(([name, value]) => [name, { kind: 'literal', value }]));
   }
-  const childAuthored = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [
+  const codexTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+  const codexChoice = { agentTarget: codexTarget, modelSelection: { v: 1, updatedAt: 4,
+    ref: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'chosen-model', providerConnectionId: 'chosen-account' } } };
+  const legacySuiteChoice = { agentTarget: codexTarget, modelSelection: null, teamCredentialBindings: [{
+    v: 1, slot: { kind: 'provider_model' }, teamId: 'team-a', resourceId: 'resource-a', expectedResourceRevision: 1,
+    deliveryMode: 'brokered',
+    providerModelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'chosen-model' },
+  }] };
+  const childChoice = scenario === 'suite_engine'
+    ? { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } }
+    : scenario === 'child_engine' || scenario === 'agent_unavailable' ? codexChoice : undefined;
+  const childAuthored = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: childChoice, blocks: [
     { kind: 'action', id: 'save-filter', actionId: 'browser.automation.click',
       execution: { workspace: { kind: 'inherit' } },
       input: { ...browserInput('click'), payload: { kind: 'literal', value: { locator: oldLocator, button: 'left' } } } },
     { kind: 'action', id: 'verify-filter', actionId: 'browser.automation.check',
       input: { ...browserInput('check'), payload: { kind: 'literal', value: { locator: oldLocator, expect: { kind: 'visible' } } } } },
   ] });
-  const authored = duplicateLeaf
+  const root = duplicateLeaf
     ? WorkflowDefinitionV1Schema.parse({ ...childAuthored, blocks: [{ kind: 'loop', id: 'repeat',
       repetition: { kind: 'items', items: { kind: 'literal', value: [1, 2] }, execution: 'sequential', failurePolicy: 'collect_outcomes' },
       body: childAuthored.blocks }] })
-    : hasChild ? WorkflowDefinitionV1Schema.parse({ ...childAuthored, blocks: [...childAuthored.blocks,
-    { kind: 'workflow', id: 'child-test', workflowRef: childId, input: {} }] }) : childAuthored;
+    : hasChild ? WorkflowDefinitionV1Schema.parse({ ...childAuthored, defaults: scenario === 'suite_engine' ? legacySuiteChoice : {},
+    blocks: [...childAuthored.blocks, { kind: 'workflow', id: 'child-test', workflowRef: childId, input: {} }] }) : childAuthored;
+  const authored = scenario === 'input_engine' ? WorkflowDefinitionV1Schema.parse({ ...root,
+    inputs: [{ name: 'engine', valueType: 'json', required: true }],
+    blocks: [{ kind: 'step', id: 'choose-agent', execution: { engine: { kind: 'input', name: 'engine' } },
+      document: { text: 'Prepare the test.', references: [], attachments: [] } }, ...root.blocks] }) : root;
   const workspaceTarget = { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } };
   const initialRevision = { headerVersion: 1, bodyVersion: 1 };
   let saved = { definitionId, revision: initialRevision, definition: authored, metadata: { title: 'Ledger' }, access: 'owner' as const };
@@ -445,11 +461,17 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
     const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: request.source.kind === 'inline' ? request.source.definition : saved.definition,
       context: { source, inputs: request.inputs ?? {}, machineId: 'machine-a', executionTarget: { kind: 'session' }, workspaceTarget,
         origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
-      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
+      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async ({ selection }) => {
+        if (scenario !== 'agent_unavailable' || id !== searchId) return true;
+        expect(selection.agentTarget).toEqual(codexTarget);
+        return { code: 'target_unavailable', reason: 'agent_not_installed', agentId: 'codex' };
+      },
+        readScheduledRoleAgentInventory: async () => [{ target: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, title: 'Codex' }],
         readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === childId ? { definition: savedChild.definition, sourceKey: childId } : null,
         readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))) },
     });
-    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    if (!accepted.ok) throw createActionExecuteFailureError({ ok: false, errorCode: accepted.error.code,
+      error: accepted.error.code, details: accepted.error, effectAttempted: false });
     const keyCensus = { ...census, runId: id };
     const key = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, census: keyCensus, randomBytes });
     keys.set(id, key);
@@ -472,7 +494,8 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
         recordId: rowId, sequence: '1', parentRecordId: null, memberOrdinal: '0', attempt: '0' }, progress,
     })) };
   };
-  await recordRun(runId, WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'saved', definitionId, revision: initialRevision } }), 'failed');
+  await recordRun(runId, WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'saved', definitionId, revision: initialRevision },
+    ...(scenario === 'input_engine' ? { inputs: { engine: codexChoice } } : {}) }), 'failed');
   const redProgress = recordProgress(runId, occurrence, { blockKind: 'action',
     invocationPath: { blockId: 'save-filter', scope: duplicateLeaf ? [{ kind: 'iteration', blockId: 'repeat', index: 0 }] : [] },
     reason: { code: 'selector_not_found' } }, 'failed');
@@ -554,6 +577,12 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   }
   const input = { runId, occurrences };
   const admitted = await executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, input, { surface: 'cli', authority: 'present_user' });
+  if (scenario === 'agent_unavailable') {
+    expect(admitted).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+      details: { reason: 'agent_not_installed', agentId: 'codex' } });
+    expect(snapshots.has(searchId)).toBe(false);
+    return;
+  }
   if (!admitted.ok) throw new Error(JSON.stringify(admitted));
   expect(admitted).toMatchObject({
     ok: true, result: { run: { id: searchId } },
@@ -581,6 +610,17 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   }
   const searchStep = observed.searchStep;
   if (!searchStep) throw new Error('expected_search_step');
+  if (scenario === 'suite_engine') {
+    expect(searchStep.step.execution).toEqual({ agentTarget: codexTarget, modelSelection: { v: 2, updatedAt: 0, ref: {
+      source: 'team_resource', teamId: 'team-a', resourceId: 'resource-a', expectedResourceRevision: 1,
+      deliveryMode: 'brokered', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'chosen-model',
+    } }, conversation: { kind: 'fresh' }, permissionMode: 'read-only' });
+    return;
+  }
+  if (scenario === 'input_engine' || scenario === 'child_engine') {
+    expect(searchStep.step.execution).toEqual({ ...codexChoice, conversation: { kind: 'fresh' }, permissionMode: 'read-only' });
+    return;
+  }
   // The Session materializer owns the Browser fact join. Transport it through the ordinary stored progress envelope.
   searchProgress = recordProgress(searchId, stepId, {
     blockKind: 'step', invocationPath: { blockId: searchStep.step.id, scope: [] },

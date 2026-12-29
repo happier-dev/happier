@@ -7,6 +7,7 @@ import { findActionSpec, hasRegisteredActionOptionsSourceId } from '../actions/a
 import { resolveWorkflowActionInputV1 } from '../actions/actionCatalog.js';
 import { resolveEffectiveActionInputFields } from '../actions/actionInputHintsRuntime.js';
 import { readInputPath } from '../inputs/inputPredicates.js';
+import { readWorkflowLocatorRepairSearchStepV1 } from './workflowLocatorRepairV1.js';
 
 import {
   WorkflowBlockSchema,
@@ -783,7 +784,8 @@ function validateStepExecution(state: WalkState, step: Exclude<WorkflowLeafV1, {
     if (step.kind !== 'step') state.issues.push(issue('invalid_input', joinPath(path, 'execution', 'conversation'),
       'Bind Action or Workflow inputs directly; a Session conversation belongs to an Agent step.', step.id));
   }
-  if (step.kind === 'step' && effective.agentTarget == null && effective.profileId == null && !engine && !participant && !boundConversation) {
+  if (step.kind === 'step' && effective.agentTarget == null && effective.profileId == null && !engine && !participant && !boundConversation
+    && (execution?.permissionMode !== 'read-only' || readWorkflowLocatorRepairSearchStepV1(state.definition)?.step !== step)) {
     state.issues.push(issue(
       'target_unavailable',
       joinPath(path, 'execution', 'agentTarget'),

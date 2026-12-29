@@ -38,7 +38,7 @@ import { WorkflowAcceptedStepExecutionSelectionV1Schema, WORKFLOW_AGENT_STEP_ONL
   type WorkflowActionValueReferenceV1, type WorkflowActionFieldBindingV1,
   type WorkflowValidationIssue } from './workflowV1.js';
 import type { WorkflowAcceptedWorkspaceTargetV1 } from './workflowWorkspaceV1.js';
-import { fingerprintWorkflowLocatorRepairLeafV1 } from './workflowLocatorRepairV1.js';
+import { fingerprintWorkflowLocatorRepairLeafV1, readWorkflowLocatorRepairSearchStepV1 } from './workflowLocatorRepairV1.js';
 import { workflowRetryNeedsConsentV1, type WorkflowActionAdmissionContractV1 } from './workflowRetryV1.js';
 import { readWorkflowValuePathV1 } from './workflowReferenceV1.js';
 import { createWorkflowAuthoredOccurrenceLocatorV1, resolveWorkflowExecutionSeedTargetV1 } from './workflowInvocationStructureV1.js';
@@ -834,6 +834,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   const normalized = input.definitionValidation ?? validateWorkflowDefinition(input.definition, { context: input.ingressContext });
   if (!normalized.valid || !normalized.normalizedDefinition) return invalidDefinition(normalized.issues);
   const root = normalized.normalizedDefinition;
+  const locatorRepairStep = purpose === 'run' && !replay ? readWorkflowLocatorRepairSearchStepV1(root)?.step : undefined;
   // One finite admission observes each consumed source once; a later operation
   // opens it afresh. Unchanged frozen replay never opens the mutable catalog.
   const roleSelections = new Map<string | undefined, Promise<NonNullable<MaterializeWorkflowAcceptedSnapshotV1Input['roleSelection']>>>();
@@ -943,17 +944,21 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   const scheduledClaim = input.admission.kind === 'trigger' && triggerCaller?.kind === 'automationRun'
     && triggerCaller.cause.kind === 'trigger' && triggerCaller.cause.triggerKind === 'schedule';
   const useScheduledRoleAgentDefaults = !replay && (scheduledClaim || input.useScheduledRoleAgentDefaults === true);
-  let scheduledRoleAgent: Promise<Readonly<{ engine?: RoleEngineV1; installedAgents?: string[] }>> | undefined;
-  const readScheduledRoleAgent = () => scheduledRoleAgent ??= (async () => {
+  const resolveDefaultSessionStart = async () => {
     const managed = await input.effects.readScheduledRoleManagedDefaults?.(input.context.workspaceTarget.project) ?? {};
     const start = prepareSessionStartV1({ composer: {}, account: {}, managed, deferredRouting: true, routingFor: () => undefined });
-    if (!start.ok) return {};
+    if (!start.ok) return { completed: start };
     const inventory = start.agentTarget ? undefined : await input.effects.readScheduledRoleAgentInventory?.();
     const completed = start.complete(start.agentTarget
       ? { selectedTarget: { target: start.agentTarget, key: buildBackendTargetKeyV2(start.agentTarget) } }
       : { installedAgentTargets: inventory?.map(({ target }) => target) ?? [] });
+    return { completed, installedAgents: inventory?.map(({ title }) => title) };
+  };
+  let scheduledRoleAgent: Promise<Readonly<{ engine?: RoleEngineV1; installedAgents?: string[] }>> | undefined;
+  const readScheduledRoleAgent = () => scheduledRoleAgent ??= (async () => {
+    const { completed, installedAgents } = await resolveDefaultSessionStart();
     return completed.ok ? { engine: { agentTargetKey: buildBackendTargetKeyV2(completed.fields.agentTarget),
-      ...roleEngineModelFieldsV1(completed.fields.modelSelection?.ref) } } : { installedAgents: inventory?.map(({ title }) => title) };
+      ...roleEngineModelFieldsV1(completed.fields.modelSelection?.ref) } } : { installedAgents };
   })();
   const readRoleStepSelection = async (roleId: string, step: Pick<RoleStepSelection, 'workflowRoles' | 'runOverrides'> = {},
     scheduledFreshStart = false, profileId?: string | null): Promise<RoleStepSelection> => {
@@ -1610,6 +1615,12 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           path: `/blocks/${leaf.id}/imageInputs`, message: 'Image inputs require a detached Run step', severity: 'error' }]);
       }
       let selection = resolved.selection;
+      if (sourceKey === '$root' && leaf.id === locatorRepairStep?.id && !selection.agentTarget && !selection.profileId) {
+        const { completed } = await resolveDefaultSessionStart();
+        if (!completed.ok) return { ok: false, error: { ...completed.refusal, blockId: leaf.id } };
+        const { agentTarget, modelSelection } = completed.fields;
+        selection = { ...selection, agentTarget, ...(modelSelection === undefined ? {} : { modelSelection }) };
+      }
       let selectedRole = resolved.role;
       let admittedPresetSecretBindingsV1 = frozen?.admittedPresetSecretBindingsV1;
       let initialTriggers = frozen?.initialTriggers;
