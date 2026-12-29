@@ -5,6 +5,9 @@ import { decidePickedReviewToolWritesV1, resolveExecutionRunImplicitRoleIdV1 } f
 import { compileReviewTryItStep, isReviewTryItStep, withoutReviewTesterTargets, type ReviewDraftStep } from '@/components/reviews/start/reviewTryItDraft';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import { joinList } from '@/utils/text/joinList';
+import { readInitialDetachedReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
+import { readBackgroundRunAgentTargetV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { readBackgroundRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import {
     ReviewEngineReviewerSelectionV1Schema,
@@ -115,6 +118,17 @@ export function readReviewLauncherSteps(input: Record<string, unknown>): readonl
 function readReviewLauncherChoiceForEngine(choices: readonly ExecutionRunLauncherBackendChoice[], engineId: string) {
     const matchesEngine = matchReviewEngineInventoryIdV1(engineId);
     return choices.find(item => matchesEngine({ engineId: item.reviewEngineId ?? item.backendId, value: item.targetKey }));
+}
+
+/** A direct Review with a selected Provider can go straight to start admission if inventory cannot take Account sign-in. */
+export function canStartReviewWithoutAccountInventory(input: Record<string, unknown>, instructions: string): boolean {
+    const compiled = compileReviewLauncherInput({ ...input, target: { kind: 'detached' } }, instructions, null);
+    const [reviewer] = readReviewLauncherReviewers(compiled);
+    if (reviewer?.kind !== 'engine' || reviewer.profileId !== undefined || reviewer.runnerAgentTarget !== undefined
+        || compiled.narrator !== undefined || (Array.isArray(compiled.outputs) && compiled.outputs.includes('walkthrough'))) return false;
+    const selection = readInitialDetachedReviewEngineRunSelectionV1(compiled)?.selection;
+    return !!selection && !!readBackgroundRunAgentTargetV1(selection)
+        && (selection.teamCredentialModel !== undefined || readBackgroundRunSignInNeedsV1(selection).providerConnectionIds.size > 0);
 }
 
 /** An explicit Profile resolves through the selected rows of the same inventory read. */

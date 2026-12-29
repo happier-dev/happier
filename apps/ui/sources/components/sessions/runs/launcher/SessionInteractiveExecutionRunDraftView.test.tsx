@@ -29,6 +29,8 @@ import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjec
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowReadResponseV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { REVIEW_ENGINES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -2579,6 +2581,52 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await act(async () => report(false));
         await waitFor(() => expect(reads()).toBe(offlineReads + 2));
         expect(screen.getTextContent()).toContain(t('common.retry'));
+    });
+
+    it.each([
+        { provider: 'named Provider', providerConnectionId: 'guest-provider' },
+        { provider: 'Machine sign-in', providerConnectionId: null },
+    ])('settles a guest’s detached Review with $provider when the Restricted Machine rejoins', async ({ providerConnectionId }) => {
+        const scope = { serverId, accountId: 'account_1' };
+        const custodianAccountId = 'ada';
+        const machineId = 'machine_1';
+        let activeAt = Date.now();
+        await publishMachineInventoryForTest(scope, [createMachineFixture({
+            id: machineId, activeAt, presenceProtocolVersion: 1, storageMode: 'plain', accessClass: 'restricted', isShared: true,
+            access: { custodian: { accountId: custodianAccountId, displayName: 'Ada' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+        })]);
+        const report = (active: boolean) => getStorage().getState().applyMachineActivityUpdates(
+            [{ id: machineId, active, activeAt: ++activeAt }], { sourceServerId: serverId, sourceAccountId: scope.accountId });
+        const inventoryRefusal = readRestrictedRequesterAccountRefusalV1({
+            actionId: REVIEW_ENGINES_LIST_ACTION_ID_V1, accountId: scope.accountId, custodianAccountId, restrictedTarget: true,
+        }, 'account_credentials');
+        reviewInventoryBoundary = async request => Response.json(ExternalActionResponseEnvelopeV1Schema.parse({
+            v: 1, actionId: REVIEW_ENGINES_LIST_ACTION_ID_V1, requestId: record(request.body).requestId, execution: inventoryRefusal,
+        }));
+        const modelSelection = { agentTargetKey: canonicalTargetKey('claude'), providerConnectionId, modelId: 'guest-model' };
+        await mount({ sessionId: null, intent: 'review', workspace: { machineId, cwd: '/repo' },
+            initialActionInput: { target: { kind: 'detached' }, reviewers: [{ kind: 'engine', engineId: 'claude', modelSelection }] } });
+        const reads = () => home.requests.filter(request => request.path === `/v1/actions/${REVIEW_ENGINES_LIST_ACTION_ID_V1}`).length;
+        await waitFor(() => expect(reads()).toBeGreaterThan(0));
+        if (providerConnectionId) await waitFor(() => expect(composer().isSendDisabled).toBe(false));
+        await type('Keep these Review instructions');
+        await act(async () => report(false));
+        await waitFor(() => expect(composer().isSendDisabled).toBe(true));
+        const offlineReads = reads();
+        await act(async () => report(true));
+        await waitFor(() => expect(reads()).toBeGreaterThan(offlineReads));
+        if (!providerConnectionId) {
+            await waitFor(() => expect(screen.getTextContent()).toContain(t('common.retry')));
+            expect(composer().isSendDisabled).toBe(true);
+            expect(relayedReviewStarts).toHaveLength(0);
+            return;
+        }
+        await waitFor(() => expect(composer().isSendDisabled).toBe(false));
+        expect(input().props.value).toBe('Keep these Review instructions');
+        await send('Keep these Review instructions');
+        expect(relayedReviewStarts.at(-1)).toMatchObject({
+            instructions: 'Keep these Review instructions', reviewers: [{ modelSelection }],
+        });
     });
 
     it('A2: retains comparison-bound placement on a detached Start', async () => {
