@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -59,6 +59,22 @@ describe('folder deployment review from the Machine filesystem', () => {
                     ],
                 },
             });
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it.skipIf(process.platform === 'win32')('reviews a Git checkout with a linked ignore file and an empty directory', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'deploy-folder-linked-ignore-'));
+        try {
+            execFileSync('git', ['init', '--quiet'], { cwd: root });
+            await mkdir(join(root, 'empty'));
+            await writeFile(join(root, 'compose.yaml'), 'services: {}\n');
+            await writeFile(join(root, '.git', 'linked-rules'), 'compose.yaml\n');
+            await symlink(join('.git', 'linked-rules'), join(root, '.gitignore'));
+            const { sourceIntent, paths } = await reviewFolder(root);
+            expect(paths).toContain('compose.yaml');
+            expect(projectDeploymentReviewRevisionV1(sourceIntent).includedPaths).toContain('compose.yaml');
         } finally {
             await rm(root, { recursive: true, force: true });
         }

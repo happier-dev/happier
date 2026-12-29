@@ -13,6 +13,7 @@ import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/acti
 import { bindWorkflowApprovedOperationSteps, WorkflowApprovedOperationStepV1Schema } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { materializeWorkflowTriggerActionDefinition } from '@happier-dev/protocol/actions/executor/workflowTriggerConsent';
 import { readTriggerApprovedOperationForRun } from '@/daemon/workflows/workflowApprovedOperation';
+import { evaluateWorkflowCondition, WorkflowInputResolutionError } from '@/daemon/workflows/input';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -859,23 +860,40 @@ it.each(['plain', 'e2ee'] as const)('removes only the preview whose content name
 it('stops watching pull requests when the last preview closes after previews were turned off', async () => {
     const f = await savedPreviewClaim('plain');
     f.addChild('genuine', f.provenance);
+    f.addChild('sibling', f.provenance);
     f.listAsPreviews();
     const savedTrigger = f.readSavedTrigger();
     const close = async () => {
         const { accepted, outcome } = await f.claim(f.savedEnvelope, 'closed');
         const last = accepted.at(-1);
         if (last?.kind !== 'action') throw new Error(JSON.stringify(outcome));
-        return last;
+        return { last, accepted };
     };
     const deletes = { actionId: 'deployments.environments.delete' };
-    expect(await close(), 'previews are still on').toMatchObject(deletes);
+    expect((await close()).last, 'previews are still on').toMatchObject(deletes);
     f.template.content.previewTemplate!.enabled = false;
     f.store(f.template);
-    const last = await close();
-    expect(last).toMatchObject({ actionId: 'workflow.trigger.update',
-        onlyWhen: { conditions: [{ kind: 'exists', value: { producer: { blockId: 'delete-close-1' } } }] }, input: {
+    const { last, accepted } = await close();
+    expect(last).toMatchObject({ actionId: 'workflow.trigger.update', input: {
         automationId: { kind: 'literal', value: savedTrigger.id }, triggerId: { kind: 'literal', value: savedTrigger.triggers[0]!.id },
         expectedRevision: { kind: 'literal', value: savedTrigger.templateVersion }, patch: { kind: 'literal', value: { enabled: false } } } });
+    if (!last.onlyWhen) throw new Error('Expected the watch to depend on closing the previews');
+    const condition = last.onlyWhen;
+    const teardown = accepted.filter(block => block.kind === 'action' && block.actionId === 'deployments.teardown');
+    const deletion = accepted.filter(block => block.kind === 'action' && block.actionId === deletes.actionId);
+    expect(teardown).toHaveLength(2);
+    expect(deletion).toHaveLength(2);
+    const removed = { revision: 2, nothingDeployed: true, environmentRemoved: true };
+    const deleted = { environmentId: 'fixture' };
+    const evaluate = (results: Record<string, typeof removed | typeof deleted | { revision: number; nothingDeployed: true }>) =>
+        evaluateWorkflowCondition(condition, { inputs: {}, async resolveResult({ blockId }) {
+            const result = results[blockId];
+            if (result === undefined) throw new WorkflowInputResolutionError('referenced_step_did_not_run');
+            return result;
+        }, async resolveWorkspace() { throw new Error('Unexpected workspace reference'); } });
+    await expect(evaluate({ [deletion[0]!.id]: deleted, [deletion[1]!.id]: deleted })).resolves.toBe(true);
+    await expect(evaluate({ [teardown[0]!.id]: removed, [teardown[1]!.id]: { revision: 2, nothingDeployed: true } })).resolves.toBe(false);
+    await expect(evaluate({ [teardown[0]!.id]: removed, [deletion[1]!.id]: deleted })).resolves.toBe(true);
     // The Home write is the boundary: the trigger owner accepts exactly what the last step carries.
     const reconcile = vi.fn(async (_id: string, _request: AutomationDefinitionReconcileRequest) => savedTrigger);
     const unavailable = async (): Promise<never> => { throw new Error('Unexpected Automation storage operation'); };
@@ -1118,7 +1136,8 @@ it.each([
     const f = await fixture(false, true);
     const transport = previewStatusTransport(options);
     const execute = transport.context.services.actions.execute;
-    const { credentials, rows } = createPlainAccountArtifactHttpBoundary();
+    const previewOwnerAccountId = 'preview-owner';
+    const { credentials, rows } = createPlainAccountArtifactHttpBoundary(previewOwnerAccountId);
     for (const [id, defaults] of [
         ['preview-child-content', createDeploymentEnvironmentDetailV1().content],
         ['preview-template-content', f.environment.content],
@@ -1128,7 +1147,7 @@ it.each([
         const response = readRecord(await execute('artifact.get', { artifactId: id }));
         const artifact = readRecord(response.artifact);
         const content = id === 'preview-template-content' ? defaults : { ...defaults, ...readRecord(JSON.parse(String(artifact.body))) };
-        rows.set(id, { id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+        rows.set(id, { id, ownerAccountId: artifact.ownerAccountId, access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
             dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(artifact.header),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(content) }), headerVersion: 1, bodyVersion: 1,
             seq: 1, createdAt: 1, updatedAt: 1 });
@@ -1137,7 +1156,7 @@ it.each([
     vi.mocked(axios.get).mockImplementation(async url => {
         if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200,
             data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
-        if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'owner' } };
+        if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: previewOwnerAccountId } };
         return artifactGet(url);
     });
     vi.spyOn(axios, 'request').mockImplementation(async request => {
@@ -1154,7 +1173,7 @@ it.each([
         throw new Error(`Unexpected native Deployment read: ${path}`);
     });
     const identity = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'srv_preview',
-        resolveHostIdentity: async () => ({ machineId: 'preview-controller', installationId: 'installation', custodianAccountId: 'owner' }) });
+        resolveHostIdentity: async () => ({ machineId: 'preview-controller', installationId: 'installation', custodianAccountId: previewOwnerAccountId }) });
     const native = createDaemonDeploymentActionDeps({ credentials, serverId: 'srv_preview', serverHttpBaseUrl: 'https://preview.test',
         machineId: 'preview-controller', resolveRequesterIdentity: async context => {
             const requester = await identity.resolveActionRequester!(context);
@@ -1168,7 +1187,7 @@ it.each([
     const pluginContext: ActionExecutorContext = { surface: 'plugin', serverId: 'srv_preview', serverIdentityId: 'srv_preview',
         authority: 'account_automation', actionCaller: { kind: 'plugin', pluginId: PLUGIN_MANIFEST.id },
         verifyMachineAdmissionCurrent: async () => true, machineAdmission: {
-            actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'preview-controller',
+            actorAccountId: previewOwnerAccountId, custodianAccountId: previewOwnerAccountId, machineId: 'preview-controller',
             installationId: 'installation', role: 'manage', encryptionMode: 'plain' } };
     const guardedExecute = (async (actionId: Parameters<typeof artifactExecutor.execute>[0] | Parameters<typeof execute>[0], input: unknown, options?: unknown) => {
         if (actionId !== 'artifact.get' &&

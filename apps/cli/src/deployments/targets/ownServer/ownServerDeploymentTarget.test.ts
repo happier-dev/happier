@@ -1072,16 +1072,19 @@ describe('own-server target at the Action host boundary', () => {
                         privateKey: new Uint8Array(64), async exchange(request) {
                             request.signal?.throwIfAborted();
                             const etag = JSON.stringify(server);
-                            if (request.method === 'GET') return { status: 200, etag,
-                                value: structuredClone(request.path.endsWith('_http') ? http : request.path === '/config/apps/tls'
-                                    ? { certificates: { load_pem: [] }, automation: { policies: [] } } : server) };
+                            if (request.method === 'GET') {
+                                if (scenario === 'candidate_start_first_unknown' && routeWrites.length > 0) return { status: 503 };
+                                return { status: 200, etag,
+                                    value: structuredClone(request.path.endsWith('_http') ? http : request.path === '/config/apps/tls'
+                                        ? { certificates: { load_pem: [] }, automation: { policies: [] } } : server) };
+                            }
                             if (request.method !== 'PATCH' || request.etag !== etag) return { status: 412 };
                             const before = await docker.readInvocations();
                             if (!replaceRoute) expect(before.filter(call => call.args[0] === 'container' && call.args[1] === 'stop')).toHaveLength(routeWrites.length);
                             expect(before.filter(call => call.args.includes('up'))).toHaveLength(2 + routeWrites.length + networkAttempts - Number(networkAttempts > 0));
                             if (!replace(server, decodeURIComponent(request.path.slice('/id/'.length)), request.value)) return { status: 404 };
                             routeWrites.push(before.length);
-                            if (scenario === 'candidate_start_first_unknown' || scenario === 'stop_first_route_unknown'
+                            if (scenario === 'stop_first_route_unknown'
                                 || scenario === 'candidate_start_first_restore_unknown' && routeWrites.length === 2)
                                 throw new Error('Native Caddy reply lost after write');
                             return { status: 200 };
@@ -5671,9 +5674,15 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                 expect(up[0]!.args).toContain('--wait');
                 expect(up[0]!.args[up[0]!.args.indexOf('--project-name') + 1]).toMatch(/^happier-g-/u);
                 if (scenario === 'candidate_start_first_unknown') {
-                    expect(result).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
                     expect(stop).toBe(-1);
                     expect(native.some(call => call.args[0] === 'container' && call.args[1] === 'rm')).toBe(false);
+                    const survivingIds = await docker.readContainerIds();
+                    expect(survivingIds).toEqual(expect.arrayContaining(incumbentNativeIds));
+                    expect(survivingIds.length).toBeGreaterThan(incumbentNativeIds.length);
+                    expect(result).toMatchObject({ ok: false, errorCode: 'outcome_unknown',
+                        details: { requiredFact: 'caddyAdminConfig' },
+                        failureCause: { phase: 'deployment.domain.caddy.admin.read', errorCode: 'HTTP_503', httpStatus: 503 },
+                    });
                 } else {
                     assertOwnStopsExpected();
                     expect(stop).toBeGreaterThanOrEqual(0);

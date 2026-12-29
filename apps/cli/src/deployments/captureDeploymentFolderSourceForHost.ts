@@ -78,7 +78,8 @@ export async function captureDeploymentFolderSourceForHost(input: Readonly<{
     const readRules = async (absolutePath: string) => {
         const relativePath = relative(root, absolutePath).split(sep).join('/');
         const acquired = await acquire(relativePath, entry => entry.kind === 'file');
-        if (acquired.expectation.kind === 'missing') return undefined;
+        // Git ignores a linked .gitignore.
+        if (acquired.expectation.kind === 'missing' || acquired.expectation.kind === 'symlink') return undefined;
         if (!acquired.materialPath) return refuseSource();
         return await readFile(acquired.materialPath, 'utf8');
     };

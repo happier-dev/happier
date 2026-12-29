@@ -94,8 +94,8 @@ function refuse(reason: string | ActionExecuteFailure): never {
 const failure = projectDeploymentFailure;
 /** Only `unknown` leaves the address in doubt; every other answer means it still points where it did. */
 function refuseRouteSwitch({ kind, reason, details, failureCause }: Exclude<NativeComposeRouteSwitchResult, { kind: 'switched' }>): never {
-    if (kind === 'unknown') return refuse('outcome_unknown');
-    throw createActionExecuteFailureError({ ok: false, errorCode: reason, error: reason,
+    const code = kind === 'unknown' ? 'outcome_unknown' : reason;
+    throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code,
         ...(details === undefined ? {} : { details }), ...(failureCause ? { failureCause } : {}) });
 }
 
