@@ -104,8 +104,11 @@ async function discussion(f: Fixture) {
 /** Post-refactor characterization using the private host or native sibling issuer and real CLI signatures. */
 export function registerAccountChildAuthorizationComposedTests(): void {
     it('exports Team credential usage through its native query sibling and refuses a freshly signed Account read', async () => {
-        // Export builds its CSV on the client. A scoped API token exercises the signed sibling without claiming a person-originated Account root.
-        const f = await createReviewedChildAuthorizationFixture({ allowedActionIds: ['teams.credentials.usage.export'] });
+        // Export builds its CSV on the client and reads Team usage under an Account-wide target grant.
+        const f = await createReviewedChildAuthorizationFixture({
+            allowedActionIds: ['teams.credentials.usage.export'],
+            accountScopedToken: true,
+        });
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         registerTeamCredentialResourceRoutes(app);
         await app.ready();

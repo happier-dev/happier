@@ -249,11 +249,18 @@ it.skipIf(process.platform !== 'linux')('finishes a person\'s MCP and CI deploym
             grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, create: null,
                 targets: { sessions: [], machines: [home.machineId] },
                 oauth: { resource: `${resource}/mcp`, scope: 'mcp:tools' } }) });
-        const outOfReach = await askApproval(limited.token, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, { ...elsewhere, requestKey: randomUUID(), reason: 'manual' });
         const beforeOutOfReach = childCalls();
-        const outOfReachAnswer = await approve(outOfReach);
-        expect.soft(childCalls(), JSON.stringify(outOfReachAnswer)).toBe(beforeOutOfReach);
-        expect.soft(await receipts(elsewhere.environmentId)).not.toContainEqual(succeeded('teardown'));
+        const receiptsBeforeOutOfReach = await receipts(elsewhere.environmentId);
+        const teardownInput = { ...elsewhere, reason: 'manual' };
+        const targetDenied = { errorCode: 'credential_scope_denied', details: { reason: 'target_not_granted' } };
+        expect(await ask(limited.token, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, {
+            ...teardownInput, requestKey: randomUUID(), machines: [other.machineId],
+        })).toMatchObject(targetDenied);
+        expect(await ask(limited.token, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, {
+            ...teardownInput, requestKey: randomUUID(),
+        })).toMatchObject(targetDenied);
+        expect(childCalls()).toBe(beforeOutOfReach);
+        expect(await receipts(elsewhere.environmentId)).toEqual(receiptsBeforeOutOfReach);
 
         const teardown = await askApproval(client, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, { ...elsewhere, requestKey: randomUUID(), reason: 'manual' });
         const beforeTeardown = childCalls();
