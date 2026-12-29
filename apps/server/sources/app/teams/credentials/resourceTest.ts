@@ -90,7 +90,7 @@ export async function authorizeTeamCredentialResourceTestInTx(
     tx: Tx,
     input: Readonly<{
         actorAccountId: string;
-        teamId: string;
+        teamId: string | null;
         resourceId: string;
         authentication: TeamOperationAuthenticationContext;
     }>,
@@ -110,7 +110,7 @@ export async function authorizeTeamCredentialResourceTestInTx(
             brokerPoolId: true,
         },
     });
-    if (!resource || resource.teamId !== input.teamId) {
+    if (!resource || resource.teamId === null || resource.teamId !== input.teamId) {
         return { ok: false as const, error: "not_found_or_not_visible" as const };
     }
     const actorAuthorization = await authorizeTeamCredentialResourceTestActorInTx(tx, {

@@ -429,13 +429,12 @@ export function registerTeamCredentialResourceRoutes(
         [TEAM_CREDENTIAL_DIRECT_MATERIAL_HTTP_PATH_V1, TeamCredentialDirectMaterialRouteParamsV1Schema],
         [ACCOUNT_CREDENTIAL_DIRECT_MATERIAL_HTTP_PATH_V1, AccountCredentialDirectMaterialRouteParamsV1Schema],
     ] as const;
+    const accountDirectMaterialScopeSchema = z.pipe(AccountCredentialDirectMaterialRouteParamsV1Schema,
+        z.transform(params => ({ resourceId: params.resourceId, teamId: null })));
     function parseDirectMaterialParams(schema: typeof directMaterialRoutes[number][1], input: unknown) {
-        const params = schema.safeParse(input);
-        if (!params.success) return params;
-        return { success: true as const, data: {
-            resourceId: params.data.resourceId,
-            teamId: 'teamId' in params.data ? params.data.teamId : null,
-        } };
+        return schema === TeamCredentialDirectMaterialRouteParamsV1Schema
+            ? TeamCredentialDirectMaterialRouteParamsV1Schema.safeParse(input)
+            : accountDirectMaterialScopeSchema.safeParse(input);
     }
     for (const [directMaterialPath, directMaterialParamsSchema] of directMaterialRoutes) routes.delete(directMaterialPath, {
         preHandler: app.authenticate,

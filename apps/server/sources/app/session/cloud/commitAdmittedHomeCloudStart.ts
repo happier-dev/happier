@@ -47,9 +47,10 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
             ? 'default' : parseAgentPermissionIntentV1Alias(String(savedPermissionMode ?? '')) ?? undefined);
     const input = { ...authored, permissionMode };
     const identity = resolveSessionSpawnCreationIdentity(input, projectHomeCloudActionContext(requester, context));
-    const firstInput = input.initialInput;
+    const firstInputText = input.initialInput?.text;
     const uploadIds = input.homePictureUploadIds;
-    if (!identity || !firstInput || !hasSessionInputContentV1({ text: firstInput.text, attachmentCount: uploadIds?.length ?? 0 })) {
+    if (!identity || firstInputText === undefined
+        || !hasSessionInputContentV1({ text: firstInputText, attachmentCount: uploadIds?.length ?? 0 })) {
         throw new PluginError({ code: 'invalid_parameters', effectAttempted: false });
     }
     const origin = requester.sessionActionOrigin;
@@ -104,7 +105,7 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
         });
         if (birth.kind === 'rejected') return birth;
         const initialInput = {
-            text: firstInput.text ?? '', localId: buildSessionSpawnInitialInputLocalIdV1(identity),
+            text: firstInputText, localId: buildSessionSpawnInitialInputLocalIdV1(identity),
             pictures: uploadIds && pictureLimits ? { scope, uploadIds, maxFileBytes: pictureLimits.maxFileBytes } : undefined,
         };
         if (birth.kind === 'rejoined' || !prepared) {

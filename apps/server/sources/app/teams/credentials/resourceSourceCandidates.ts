@@ -14,6 +14,7 @@ import {
 } from "@/app/api/routes/connect/qualifiedConnectedAccounts/groupRepository";
 import { resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from "../actorContext";
 import { resolveTeamCredentialCapabilities } from "../capabilities";
+import { admitAccountCredentialResourceCustodianInTx } from "./resourceAccess";
 import { qualifyTeamCredentialOperationInTx } from "./resourceRead";
 
 /**
@@ -44,7 +45,7 @@ export type ListTeamCredentialSourceCandidatesResult =
     | Readonly<{ ok: false; error: "not_found_or_not_visible" | "forbidden" | "team_authentication_required" | "team_authentication_policy_unavailable" }>;
 
 /**
- * Every source the authenticated Account may offer to one Team, each carrying
+ * Every source the authenticated Account may offer, each carrying
  * the exact lifetime a resource would pin.
  *
  * The pin is the point. A resource stores the owning credential row for an
@@ -62,21 +63,22 @@ export type ListTeamCredentialSourceCandidatesResult =
  */
 export async function listTeamCredentialSourceCandidatesInTx(
     tx: Tx,
-    input: Readonly<{ actorAccountId: string; teamId: string; authentication: TeamOperationAuthenticationContext }>,
+    input: Readonly<{ actorAccountId: string; teamId: string | null; authentication: TeamOperationAuthenticationContext }>,
 ): Promise<ListTeamCredentialSourceCandidatesResult> {
-    const actor = await resolveTeamActorContextInTx(tx, {
-        teamId: input.teamId,
-        actorAccountId: input.actorAccountId,
-    });
-    if (!actor) return { ok: false, error: "not_found_or_not_visible" };
-    // Offering is its own capability: a Team manager administers other people's
-    // resources but does not thereby gain the right to offer a source, and a
-    // suspended membership or archived Team withdraws the right entirely.
-    if (!resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).offerOwnCredential) {
-        return { ok: false, error: "forbidden" };
+    const { actorAccountId, teamId } = input;
+    if (teamId === null) {
+        if (!await admitAccountCredentialResourceCustodianInTx(tx, { actorAccountId, custodianAccountId: actorAccountId })) {
+            return { ok: false, error: "forbidden" };
+        }
+    } else {
+        const actor = await resolveTeamActorContextInTx(tx, { teamId, actorAccountId });
+        if (!actor) return { ok: false, error: "not_found_or_not_visible" };
+        if (!resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).offerOwnCredential) {
+            return { ok: false, error: "forbidden" };
+        }
+        const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication);
+        if (!qualification.ok) return qualification;
     }
-    const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication);
-    if (!qualification.ok) return qualification;
 
     // Unpaged on purpose: these are the actor's own hand-created Pools and this
     // Team's own resources, both authored one at a time in Settings, so the
@@ -100,7 +102,7 @@ export async function listTeamCredentialSourceCandidatesInTx(
         orderBy: [{ servicePluginId: "asc" }, { serviceLocalId: "asc" }, { groupId: "asc" }],
     });
     const existing = await tx.teamCredentialResource.findMany({
-        where: { teamId: input.teamId },
+        where: teamId === null ? { teamId, custodianAccountId: actorAccountId } : { teamId },
         select: { id: true, custodianAccountId: true, sourceBindingJson: true },
     });
 
@@ -208,7 +210,8 @@ export async function listTeamCredentialSourceCandidatesInTx(
         const { directExportFailure: _historicalFailure, ...offer } = candidate;
         return offer;
     });
-    return { ok: true, candidates: shareCandidates, supportedKinds: SUPPORTED_KINDS, unencryptedMembers: await listUnencryptedMembersInTx(tx, input) };
+    const unencryptedMembers = teamId === null ? [] : await listUnencryptedMembersInTx(tx, { actorAccountId, teamId });
+    return { ok: true, candidates: shareCandidates, supportedKinds: SUPPORTED_KINDS, unencryptedMembers };
 }
 
 /** The members an encrypted sharer must be told about before allowing direct delivery to them. */

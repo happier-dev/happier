@@ -1,7 +1,7 @@
 import * as z from 'zod/mini';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { RunnerCredentialSelectionBindingV1Schema } from "@happier-dev/protocol/ephemeralRunner/review";
-import { RunnerCredentialSelectionResolutionRequestV1Schema, type RunnerCredentialSelectionResolutionRequestV1, type RunnerCredentialSelectionResolutionResponseV1 } from '@happier-dev/protocol/teams';
+import type { RunnerCredentialSelectionResolutionResponseV1 } from '@happier-dev/protocol/teams';
 import { TeamCredentialRequestPolicyV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { readTeamCredentialSourceBinding } from '@/app/teams/credentials/sourceBindingRead';
@@ -30,6 +30,8 @@ import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { readRunnerCreatorCurrentnessInTx, reconcileRunnerActivationCurrentnessInTx } from "./activationCurrentness";
 import {
     StoredRunnerCredentialSelectionV1Schema,
+    TeamRunnerCredentialSelectionRequestSchema,
+    type TeamRunnerCredentialSelectionRequest,
     type StoredRunnerCredentialSelectionV1,
 } from "./credentialSelectionRecord";
 import { readRunnerActivationAuthentication } from "./activationAuthentication";
@@ -40,7 +42,7 @@ type ProviderProjectionInput = Readonly<{
     custodianAccountId: string;
     brokerMachineId: string;
     source: TeamCredentialSourceBindingV1;
-    request: RunnerCredentialSelectionResolutionRequestV1;
+    request: TeamRunnerCredentialSelectionRequest;
 }>;
 
 type CurrentSelection = Readonly<{
@@ -95,7 +97,7 @@ type FrozenSelectionRead =
 async function readFrozenSelection(input: Readonly<{
     activationId: string;
     creatorAccountId: string;
-    request: RunnerCredentialSelectionResolutionRequestV1;
+    request: TeamRunnerCredentialSelectionRequest;
     authentication: SessionAccessAuthentication;
 }>): Promise<FrozenSelectionRead> {
     try {
@@ -195,7 +197,7 @@ async function readFrozenSelection(input: Readonly<{
 async function freezeSelection(input: Readonly<{
     activationId: string;
     creatorAccountId: string;
-    request: RunnerCredentialSelectionResolutionRequestV1;
+    request: TeamRunnerCredentialSelectionRequest;
     authentication: SessionAccessAuthentication;
     binding: StoredRunnerCredentialSelectionV1["binding"];
 }>): Promise<RunnerCredentialSelectionResolutionResponseV1> {
@@ -318,7 +320,7 @@ type RunnerBrokerMachineSelection =
  */
 async function selectRunnerBrokerMachine(input: Readonly<{
     activationId: string;
-    request: RunnerCredentialSelectionResolutionRequestV1;
+    request: TeamRunnerCredentialSelectionRequest;
     readCurrentPresence: RunnerBrokerPresenceReader;
     readPoolSourceEligibility: TeamCredentialPoolSourceEligibilityReader;
     signal: AbortSignal;
@@ -403,7 +405,7 @@ async function selectRunnerBrokerMachine(input: Readonly<{
 async function readCurrentSelection(input: Readonly<{
     activationId: string;
     creatorAccountId: string;
-    request: RunnerCredentialSelectionResolutionRequestV1;
+    request: TeamRunnerCredentialSelectionRequest;
     authentication: SessionAccessAuthentication;
     selectedBrokerMachineId?: string;
 }>): Promise<SelectionPhase> {
@@ -492,7 +494,7 @@ export async function resolveRunnerCredentialSelection(input: Readonly<{
     readPoolSourceEligibility: TeamCredentialPoolSourceEligibilityReader;
     signal: AbortSignal;
 }>): Promise<RunnerCredentialSelectionResolutionResponseV1> {
-    const request = RunnerCredentialSelectionResolutionRequestV1Schema.safeParse(input.request);
+    const request = TeamRunnerCredentialSelectionRequestSchema.safeParse(input.request);
     if (!request.success) return { v: 1, status: "unavailable", reason: "invalid_input" };
     const frozen = await readFrozenSelection({ ...input, request: request.data });
     if (frozen.status === "unavailable") return { v: 1, status: "unavailable", reason: frozen.reason };

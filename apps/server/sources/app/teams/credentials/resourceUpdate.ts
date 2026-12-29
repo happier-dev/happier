@@ -125,7 +125,7 @@ async function resolveTeamCredentialUpdateAuthorityInTx(
     const requireCustodianConsent = (): Promise<TeamCredentialAuthorityResult> => consent ??= !isActiveCustodian
         ? Promise.resolve({ ok: false, error: "resource_forbidden" })
         : authorizeTeamCredentialCustodianConsentInTx(tx, {
-            teamId: input.resource.teamId,
+            teamId,
             actorAccountId: input.actorAccountId,
             authentication: input.authentication,
             actor,

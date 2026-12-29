@@ -47,7 +47,8 @@ type Source = Exclude<TeamCredentialSourceBindingV1, { kind: 'provider_connectio
 const QUOTA_RESOURCE_SELECT = {
     ...TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT,
     brokerMachineId: true, brokerPoolId: true,
-    quotaVisible: true, sourceBindingJson: true, custodianAccount: { select: { encryptionMode: true } },
+    quotaVisible: true, sourceBindingJson: true,
+    custodianAccount: { select: { ...TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT.custodianAccount.select, encryptionMode: true } },
 } as const;
 
 /** Load the addressed shares and decide the recipient's current entitlement to each. */
