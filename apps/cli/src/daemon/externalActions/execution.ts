@@ -920,10 +920,11 @@ resolveServerFeaturesSnapshot?: () =>
           && sameStoredCredentials(custodyCredentials, runtime.credentials) && await runtime.isCurrent?.());
       };
       const observeRecordedApprovalExecution = (args: RecordedApprovalExecutionObservationArgs): Promise<ActionExecuteResult> => executor.observeRecordedApprovalExecution(args);
-      const invocationApprovalCurrentness = requesterAccountContext
+      const invocationApprovalCurrentness = requesterAccountContext || (requesterRuntime && executionContext?.requesterApprovalDecision)
         ? createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
             credentials, machineId: params.machineId, serverId: params.serverId,
-            serverApiUrl: requesterAccountContext.serverHttpBaseUrl, isSessionCallerCurrent,
+            serverApiUrl: requesterAccountContext?.serverHttpBaseUrl ?? requesterRuntime?.bootstrap.serverHttpBaseUrl ?? params.serverBaseUrl,
+            isSessionCallerCurrent,
             ...(params.resolveServerFeaturesSnapshot
               ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot } : {}),
           })
@@ -983,7 +984,9 @@ resolveServerFeaturesSnapshot?: () =>
       // The deciding requester's own App carried this one Ask's key inside the call sealed to this installation.
       const openedAsk = actionId === 'approval.request.decide' && requesterAccountContext?.accountEncryptionCurrentness.mode === 'e2ee'
         ? readCarriedOpenedAsk(input) : undefined;
-      const decisionApprovalStore = actionId === 'approval.request.decide'
+      const retainedApprovalStore = !requesterAccountContext
+        ? await requesterRuntime?.bootstrap.readOwnApprovalStore?.(params.resolveServerFeaturesSnapshot) : undefined;
+      const decisionApprovalStore = retainedApprovalStore ?? (actionId === 'approval.request.decide'
         && (requesterAccountContext || externalActionContributedApprovalReplay)
         ? createCliApprovalsArtifactStore({ credentials, serverId: params.serverId,
             ...(openedAsk ? { openedAsk } : {}),
@@ -991,7 +994,7 @@ resolveServerFeaturesSnapshot?: () =>
             serverHttpBaseUrl: requesterAccountContext?.serverHttpBaseUrl ?? params.serverBaseUrl,
             operationContext: requesterAccountContext?.savedSecretOperationContext,
             resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
-            retainTargetDecisionBasis: true }) : undefined;
+            retainTargetDecisionBasis: true }) : undefined);
       const invocationContributedApprovalReplay = requesterAccountContext || externalActionContributedApprovalReplay
         ? createDaemonExternalActionContributedApprovalReplay({ credentials,
             ...(decisionApprovalStore ? { targetActionApprovals: decisionApprovalStore } : {}),
@@ -1391,6 +1394,8 @@ resolveServerFeaturesSnapshot?: () =>
         usageHistoryPort,
         consumeConnectedServiceRecoveryCredit,
         readHostedSessionMetadata,
+        ...(requesterRuntime?.resolveExactSessionEncryptionMaterial
+          ? { resolveExactSessionEncryptionMaterial: requesterRuntime.resolveExactSessionEncryptionMaterial } : {}),
         ...(observeGuardApprovalActivity ? { observeHostActionExecution: observeGuardApprovalActivity } : {}),
         ...(decisionApprovalStore ? { decisionApprovalStore } : {}),
         readRequesterWorkspaceScope: async () => {

@@ -22,7 +22,7 @@ import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/ac
 import { MANAGED_MACHINE_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { ACTION_INVOKE_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, readSessionActionOriginalTargetFramingV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, MACHINES_COMMAND_RUN_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, readSessionActionOriginalTargetFramingV1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveExternalActionTargetFromInputV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
 import { readAgentMachineDriveActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { projectExternalActionRequesterInvocationContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -130,11 +130,12 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
     // final publication retain their independent, fresh isCurrent fences.
     if (!await isCallerCurrent()) return refused('preparation', 'active_session_action');
     // An encrypted person's Session on somebody else's computer: their sign-in is here, their Account key isn't.
-    // This computer seals such a request to itself, for the person's own turn only.
     const ownRequester = requesterRuntime && !isUnapprovedWorkForAnotherPersonV1({ actionCaller: sessionActionOrigin.caller,
         actionRequestAttributionV1: sessionActionOrigin.actionRequestAttributionV1,
         runtimeAccountId: requesterRuntime.bootstrap.attribution.accountId });
-    const keyless = ownRequester && requesterRuntime.bootstrap.accountEncryptionMode === 'e2ee' && credentials.encryption === null;
+    // A command in this Session can use the same local-only authorization for a collaborator's admitted turn.
+    const keyless = requesterRuntime && (ownRequester || operation.actionId === MACHINES_COMMAND_RUN_ACTION_ID_V1)
+      && requesterRuntime.bootstrap.accountEncryptionMode === 'e2ee' && credentials.encryption === null;
     const [profile, encryption] = await runWithServerHttpBaseUrl(
       serverHttpBaseUrl,
       () => Promise.all([

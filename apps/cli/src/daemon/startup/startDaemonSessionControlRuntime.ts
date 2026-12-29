@@ -13858,6 +13858,8 @@ export async function startDaemonSessionControlRuntime(
           // its credentialed executor at the request boundary so every native
           // adapter belongs to the current Machine lifecycle.
           executor: externalActionIngressExecutor,
+          createSessionApprovalExecutor: (runtime, isCurrent) =>
+            createExternalActionExecutor(runtime.bootstrap.credentials, undefined, isCurrent, undefined, runtime),
           ...(externalActionInstallationIdentity
             ? {
                 externalActionMachineRequestPrivateKey:

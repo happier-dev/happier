@@ -171,7 +171,7 @@ import { randomBytes } from 'node:crypto';
 import { USAGE_SOURCES_INVALIDATION_EVENT_V1, type UsageSourcesInvalidationV1 } from '@happier-dev/protocol/usage/usageSources';
 import { LOCAL_SERVICE_TEMPORARY_PREVIEW_STOPPED_EVENT_V1, type LocalServiceTemporaryPreviewStoppedV1 } from '@happier-dev/protocol/local/services/public/v1';
 import { readAccountIdFromToken, readCredentialEpochFromToken } from '@/cloud/decodeJwtPayload';
-import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterWorkspaceSyncRows, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterWorkspaceSyncRows, settleRequesterActionCleanup, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readHostAdmittedReviewedChildRoleV1, readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
@@ -2257,6 +2257,13 @@ export class ApiMachineClient {
             });
             const isCurrent = () => !signal.aborted && !this.projectionSchedulingClosed
                 && configuration.activeServerId === machineRuntimeServerId;
+            // The retained runner owns this Session's codec when Account keys were withheld.
+            if (birth?.accountEncryptionMode === 'e2ee' && !credentials.encryption) {
+                const live = await readLive();
+                if (!isCurrent()) return null;
+                if (live === 'not_local') return 'session_not_running';
+                return live?.mode === 'e2ee' ? live : null;
+            }
             let transport;
             try {
                 transport = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveSessionTransportContext({
@@ -2280,53 +2287,65 @@ export class ApiMachineClient {
             if (live === 'not_local') return 'session_not_running';
             return live ?? null;
         };
+        const openSessionRpcContext = async (sessionId: string, signal: AbortSignal) => {
+            const isMachineCurrent = () => !signal.aborted && !this.projectionSchedulingClosed
+                && configuration.activeServerId === machineRuntimeServerId;
+            if (!isMachineCurrent()) return null;
+            const requester = await this.resolveSessionRequester(sessionId, signal);
+            const release = async () => {
+                if (requester) await settleRequesterActionCleanup('RPC Session custody', requester.dispose);
+            };
+            let opened = false;
+            try {
+                const birth = requester?.bootstrap;
+                const credentials = birth?.credentials ?? await readStoredCredentialsForServerId(machineRuntimeServerId).catch(() => null);
+                if (!credentials || (!birth && credentials.token !== this.token)) return null;
+                const isCurrent = async () => isMachineCurrent() && (!requester || await requester.runtime.isCurrent(signal));
+                if (!await isCurrent()) return null;
+                const encryption = await resolveMachineSessionRpcEncryption({
+                    sessionId, credentials, serverHttpBaseUrl: birth?.serverHttpBaseUrl ?? readMachineRuntimeServerHttpBaseUrl(),
+                    signal, ...(birth ? { birth } : {}),
+                });
+                if (encryption === 'session_not_running') return { errorCode: encryption } as const;
+                if (!encryption) return null;
+                opened = true;
+                return { encryption, requester, isCurrent, release };
+            } finally {
+                if (!opened) await release();
+            }
+        };
         // Socket and signed direct ingress share the same installed Machine boundary.
         this.rpcHandlerManager = new RpcHandlerManager({
             scopePrefix: this.machine.id,
             localMachineId: this.machine.id,
             ...rpcTransportConfig,
             resolveSessionDecisionContext: async ({ authorization, signal }) => {
-                const credentials = await readStoredCredentialsForServerId(machineRuntimeServerId).catch(() => null);
-                const accountId = readAccountIdFromToken(this.token);
                 const installation = readInstallationIdentityIfExistsSync();
-                if (!credentials || credentials.token !== this.token || !accountId || !installation
-                    || installation.installationId !== this.machineRuntimeInstallationId
-                    || !authorization.authentication || signal.aborted
-                    || this.projectionSchedulingClosed || configuration.activeServerId !== machineRuntimeServerId) return null;
-                // Home admitted this decision request (its approver and Session) before relaying it over
-                // the authenticated Machine socket; the daemon keeps only its own binding facts here.
-                const isCurrent = async () => !signal.aborted && !this.projectionSchedulingClosed
-                    && configuration.activeServerId === machineRuntimeServerId;
-                const encryption = await resolveMachineSessionRpcEncryption({
-                    sessionId: authorization.sessionId, credentials, serverHttpBaseUrl: readMachineRuntimeServerHttpBaseUrl(),
-                    signal,
-                });
-                if (encryption === 'session_not_running') return { errorCode: encryption };
-                return encryption && { content: resolveSessionRpcContent(encryption), isCurrent };
+                if (!authorization.authentication || !installation
+                    || installation.installationId !== this.machineRuntimeInstallationId) return null;
+                const session = await openSessionRpcContext(authorization.sessionId, signal);
+                if (!session || 'errorCode' in session) return session;
+                const executor = session.requester && this.externalActionIngressOwner?.createSessionApprovalExecutor?.(
+                    { ...session.requester.runtime, resolveExactSessionEncryptionMaterial: sessionId => {
+                        const { encryption } = session;
+                        if (sessionId !== authorization.sessionId || encryption.mode !== 'e2ee' || encryption.ctx.encryptionVariant !== 'dataKey') return null;
+                        return { mode: 'e2ee', dataEncryptionKey: encryption.ctx.encryptionKey };
+                    } }, session.isCurrent);
+                if (session.requester && !executor) {
+                    await session.release();
+                    return null;
+                }
+                return { content: resolveSessionRpcContent(session.encryption), isCurrent: session.isCurrent,
+                    release: session.release, ...(executor ? { executor } : {}) };
             },
             resolveSessionBrowserContent: async ({ authorization, signal }) => {
-                if (signal.aborted || this.projectionSchedulingClosed) return null;
-                const requesterOwner = this.lifecycleDependencies.requesterSessionRuntime;
-                const requester = requesterOwner?.serverId === machineRuntimeServerId
-                    ? await requesterOwner.resolve(authorization.sessionId, undefined, signal) : null;
+                const session = await openSessionRpcContext(authorization.sessionId, signal);
+                if (!session || 'errorCode' in session) return session;
                 try {
-                    const birth = requester?.bootstrap;
-                    if (birth && (birth.getBoundSessionId() !== authorization.sessionId
-                        || birth.attribution.serverId !== machineRuntimeServerId
-                        || birth.attribution.machineId !== this.machine.id
-                        || birth.attribution.installationId !== this.machineRuntimeInstallationId
-                        || birth.serverHttpBaseUrl !== readMachineRuntimeServerHttpBaseUrl())) return null;
-                    const credentials = birth?.credentials ?? await readStoredCredentialsForServerId(machineRuntimeServerId).catch(() => null);
-                    if (!credentials || !birth && credentials.token !== this.token) return null;
-                    const encryption = await resolveMachineSessionRpcEncryption({
-                        sessionId: authorization.sessionId, credentials,
-                        serverHttpBaseUrl: birth?.serverHttpBaseUrl ?? readMachineRuntimeServerHttpBaseUrl(),
-                        signal, ...(birth ? { birth } : {}),
-                    });
-                    if (encryption === 'session_not_running') return { errorCode: encryption };
-                    return encryption && createMachineContentCodec(encryption.mode === 'plain' ? { encryptionMode: 'plain' } : encryption.ctx);
+                    const { encryption } = session;
+                    return createMachineContentCodec(encryption.mode === 'plain' ? { encryptionMode: 'plain' } : encryption.ctx);
                 } finally {
-                    if (requester) await requesterOwner!.release(requester);
+                    await session.release();
                 }
             },
             resolveProjectOpenCopyTarget: authorization => {
@@ -7401,10 +7420,11 @@ export class ApiMachineClient {
         const runtime = await owner.resolve(sessionId, undefined, signal);
         if (!runtime) return null;
         const birth = runtime.bootstrap;
-        if (birth.getBoundSessionId() !== sessionId || birth.attribution.machineId !== this.machine.id
-            || birth.attribution.installationId !== this.machineRuntimeInstallationId
+        if (birth.getBoundSessionId() !== sessionId || birth.attribution.serverId !== this.machineRuntimeServerId
+            || birth.attribution.machineId !== this.machine.id || birth.attribution.installationId !== this.machineRuntimeInstallationId
+            || birth.serverHttpBaseUrl !== this.readMachineRuntimeServerHttpBaseUrl()
             || signal?.aborted) { await owner.release(runtime); return null; }
-        return { bootstrap: birth, dispose: () => owner.release(runtime) };
+        return { bootstrap: birth, runtime, dispose: () => owner.release(runtime) };
     }
 
     private getDaemonTerminalSessionMutationOutbox(

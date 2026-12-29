@@ -1016,6 +1016,7 @@ export class RpcHandlerManager {
         armDeadline();
         let handlerExecutionId: number | null = null;
         let disposeRequesterAccountContext: (() => Promise<void>) | undefined;
+        let releaseSessionDecisionContext: (() => Promise<void>) | undefined;
         let phase = 'request_admission';
         let phaseStartedAtMs = this.nowMs();
         const phaseDurationsMs: Record<string, number> = {};
@@ -1081,6 +1082,7 @@ export class RpcHandlerManager {
                 && (request.method !== `${this.scopePrefix}:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`
                     || sessionDecisionAuthorization?.kind === 'session.permission.respond');
             let requesterApprovalDecision: RpcHandlerContext['requesterApprovalDecision'];
+            let requesterApprovalExecutor: RpcHandlerContext['requesterApprovalExecutor'];
             if (isSessionDecisionRoute) {
                 if (request.callerAuthority !== 'present_user' || sessionDecisionAuthorization?.kind !== 'session.permission.respond'
                     || !sessionDecisionAuthorization.authentication
@@ -1092,6 +1094,8 @@ export class RpcHandlerManager {
                     ok: false, errorCode: admitted.errorCode, effectAttempted: false,
                     error: 'If the Session has stopped, resume it and answer the Ask again.',
                 });
+                releaseSessionDecisionContext = admitted.release;
+                requesterApprovalExecutor = admitted.executor;
                 rpcContent = admitted.content;
                 requesterApprovalDecision = { sessionId: sessionDecisionAuthorization.sessionId,
                     actor: sessionDecisionAuthorization.actor,
@@ -1653,6 +1657,7 @@ export class RpcHandlerManager {
                 ...(operationPresentationRequestId?.success ? { operationPresentationRequestId: operationPresentationRequestId.data } : {}),
                 ...(request.authorization ? { authorization: request.authorization } : {}),
                 ...(requesterApprovalDecision ? { requesterApprovalDecision } : {}),
+                ...(requesterApprovalExecutor ? { requesterApprovalExecutor } : {}),
                 // Finite managed-installation requests have no Machine receipt.
                 // Both forms were admitted above; finite work retains only local cancellation.
                 ...(machineAdmission?.success || isServerOriginRequest && serverOriginFamily?.bindsManagedInstallation ? {
@@ -1752,6 +1757,7 @@ export class RpcHandlerManager {
                     await settleRequesterActionCleanup('RPC continuation', () => operationContinuation?.dispose());
                 }
                 nextPhase('requester_cleanup');
+                if (releaseSessionDecisionContext) await releaseSessionDecisionContext();
                 const disposeAccountContext = disposeRequesterAccountContext;
                 if (disposeAccountContext) {
                     await settleRequesterActionCleanup('RPC Account custody', () =>

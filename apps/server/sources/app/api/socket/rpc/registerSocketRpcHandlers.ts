@@ -1523,6 +1523,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 machineId: string;
                 sessionId: string;
                 accountId: string;
+                machineOwnerAccountId: string;
                 routingProof: Readonly<{ kind: 'committed'; target: SessionInputMachineTargetV1 }> | Readonly<{ kind: 'publisher' }>;
             }> | null = null;
             let sessionActionOrigin: SessionActionRpcOriginV1 | undefined;
@@ -2269,7 +2270,10 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         const machineId = committed?.accountId === session.accountId
                             ? committed.machineId : publisherMachineId;
                         if (!machineId) { callback?.(buildForbiddenRpcResponse()); return; }
+                        const machine = await db.machine.findUnique({ where: { id: machineId }, select: { accountId: true } });
+                        if (!machine) { callback?.(buildForbiddenRpcResponse()); return; }
                         requesterApprovalMachine = { machineId, sessionId, accountId: session.accountId,
+                            machineOwnerAccountId: machine.accountId,
                             routingProof: committed?.accountId === session.accountId
                                 ? { kind: 'committed', target: committed }
                                 : { kind: 'publisher' } };
@@ -2753,7 +2757,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 return;
             }
             if (machineAdmission && structuredMessageRouting) machineAdmission = { ...machineAdmission, structuredMessageRouting };
-            const targetUserId = sessionWriteTargetUserId ?? machineAdmission?.custodianAccountId ?? actorAccountId;
+            const targetUserId = requesterApprovalMachine?.machineOwnerAccountId ?? sessionWriteTargetUserId
+                ?? machineAdmission?.custodianAccountId ?? actorAccountId;
             const admittedMethod = method;
             const callerInputActionId = methodSessionAuthorization?.method === SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND
                 || methodSessionAuthorization?.method === RPC_METHODS.SESSION_USER_ACTION_ANSWER

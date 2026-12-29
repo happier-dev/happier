@@ -1,4 +1,5 @@
 import { hasUnsupportedParticipantTeamMessageContentV1, readParticipantRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
+import { readHostExactSessionMaterial } from '@/session/transport/cliActionTransport';
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
 import type { ObservedEarlierBlockedPendingMessage } from '@/session/services/sendSessionMessage';
 import { openSessionInputWaitDeadline } from './sessionInputWaitDeadline';
@@ -111,12 +112,6 @@ function projectSessionMessageSendActionResult(
   if (result.ok) return { status: 'accepted', localId: result.localId };
   return null;
 }
-/** A host without Account keys opens and seals with the key it holds for its one Session. */
-function readHostExactSessionMaterial(params: CliActionDepsParams, sessionId: string) {
-  const material = params.credentials?.encryption ? null : params.resolveExactSessionEncryptionMaterial?.(sessionId);
-  return material ? { sessionId, material } : undefined;
-}
-
 export function createCliMessageActionDeps(
   params: CliActionDepsParams,
   { assertProjectRequesterCurrent, callSessionActionRpc, callSessionRpcForTransport, dispatchSessionLifecycleHookEvent, projectAccountAdmission, readServerFeaturesSnapshot, reopenRunForTerminalMessage, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport, withProjectHome }: Readonly<{

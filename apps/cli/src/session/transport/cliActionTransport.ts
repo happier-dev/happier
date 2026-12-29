@@ -110,6 +110,12 @@ export type CliSessionActionTransport = Readonly<{
   }>) => Promise<void>;
   callResolvedSessionRpc: (sessionId: string, method: string, request: unknown, signal?: AbortSignal) => Promise<unknown>;
 }>;
+/** A host without Account keys opens and seals with the key it holds for its one Session. */
+export function readHostExactSessionMaterial(params: CliActionDepsParams, sessionId: string) {
+  const material = params.credentials?.encryption ? null : params.resolveExactSessionEncryptionMaterial?.(sessionId);
+  return material ? { sessionId, material } : undefined;
+}
+
 export function createCliSessionActionTransport(
   params: CliActionDepsParams,
   { callMachineAction, normalizeStringValue, readCurrentSessionMetadata, readServerFeaturesSnapshot, resolveCurrentSessionValue, resolveServerRequestHeaders, withProjectHome }: Readonly<{
@@ -192,10 +198,13 @@ export function createCliSessionActionTransport(
       ?? (binding?.target.kind === 'session' && binding.actionId === caller?.actionId && readSignedSessionActionRpcV1(binding.actionId)
         ? { sessionId: binding.target.sessionId, serverId: binding.serverIdentityId } : undefined);
     const { resolveSessionTransportContext } = await import('@/session/services/resolveSessionTransportContext');
+    const exactSessionMaterial = credentials.token === params.credentials?.token
+      ? readHostExactSessionMaterial(params, normalized) : undefined;
     const read = () => resolveSessionTransportContext({
       reason: 'session-action',
       credentials,
       idOrPrefix: normalized,
+      ...(exactSessionMaterial ? { exactSessionMaterial } : {}),
       ...(exactSessionAddress ? { expectedSessionAddress: exactSessionAddress } : {}),
       ...(caller?.context.actionRequestId ? { actionRequestId: caller.context.actionRequestId } : {}),
       ...(signal ? { signal } : {}),

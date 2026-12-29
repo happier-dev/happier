@@ -124,6 +124,8 @@ export type RpcHandlerContext = Readonly<{
     reportSessionEffect?: (effect: Readonly<{ sessionId: string; actionId: string }>) => void;
     /** Exact present-person decision admitted by the installed Session transport owner. */
     requesterApprovalDecision?: ActionExecutorContext['requesterApprovalDecision'];
+    /** Native executor bound to the retained Session sign-in by authenticated Home ingress. */
+    requesterApprovalExecutor?: import('@/rpc/handlers/_actionDispatchAdapter').RpcActionExecutor;
     signal: AbortSignal;
     /** The issuing App's live Handoff request: it commits the captured endpoint pair and returns the settled selection. */
     settleHandoffWorkspaceEndpoints?: (handback: import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').SessionHandoffWorkspaceEndpointsHandbackV1)
@@ -274,13 +276,15 @@ type RpcHandlerCommonConfig = {
     scopeKind?: 'session';
     /** Actual local runtime Machine, independently of Session metadata. */
     localMachineId?: string | null;
-    /** Opens only the owner Session's existing codec after live Home admission. */
+    /** Opens the owner Session's existing codec and any retained execution context after live Home admission. */
     resolveSessionDecisionContext?: (input: Readonly<{
         authorization: import('@happier-dev/protocol/socketRpc').SocketRpcSessionPermissionRespondAuthorizationContext;
         signal: AbortSignal;
     }>) => Promise<Readonly<{
         content: import('@happier-dev/sync-client').SocketRpcContent;
         isCurrent: () => Promise<boolean>;
+        executor?: RpcHandlerContext['requesterApprovalExecutor'];
+        release?: () => Promise<void>;
     }> | Readonly<{ errorCode: 'session_not_running' }> | null>;
     /** Select the existing Session key once for this Home-admitted Browser call. */
     resolveSessionBrowserContent?: (input: Readonly<{

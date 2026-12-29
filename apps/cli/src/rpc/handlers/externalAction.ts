@@ -69,7 +69,12 @@ export type ExternalActionIngressOwner = Readonly<Pick<
   | 'resolveAccountPluginExecutionSelection'
   | 'invokeResource'
   | 'approvalAcknowledgement'
->>;
+> & {
+  createSessionApprovalExecutor?: (
+    runtime: import('@/daemon/sessionEncryption/requesterSessionCredentials').RequesterSessionRuntimeContext,
+    isCurrent: () => Promise<boolean>,
+  ) => import('./_actionDispatchAdapter').RpcActionExecutor;
+}>;
 
 function forbidden() {
   return {

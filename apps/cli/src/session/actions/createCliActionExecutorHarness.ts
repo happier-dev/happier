@@ -394,7 +394,11 @@ export function createCliActionExecutorHarness(
       // Token-only requesters cannot seal an Ask on this Machine.
       throw requesterSignInRequiredForApproval();
     }
-    const store = createCliApprovalsArtifactStore({
+    const retained = params.requesterSessionBootstrap;
+    const store = retained?.readOwnApprovalStore && retained.credentials.token === requester.credentials.token
+      && retained.attribution.accountId === binding.accountId && retained.attribution.installationId === binding.installationId
+      ? params.decisionApprovalStore : undefined;
+    const scopedStore = store ?? createCliApprovalsArtifactStore({
       credentials: requester.credentials, serverId: params.serverId,
       serverIdentityId: requester.authorization.binding.serverIdentityId,
       serverHttpBaseUrl: requester.serverHttpBaseUrl,
@@ -403,11 +407,11 @@ export function createCliActionExecutorHarness(
       ...(mode ? { getAccountEncryptionMode: async () => mode } : {}),
     });
     return {
-      ...store,
-      approvalsCreate: (args: ApprovalCreateArgs) => runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => store.approvalsCreate(args)),
-      approvalsReadContinuation: (args: Parameters<typeof store.approvalsReadContinuation>[0]) =>
-        runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => store.approvalsReadContinuation(args)),
-      approvalsUpdate: (args: ApprovalUpdateArgs) => runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => store.approvalsUpdate(args)),
+      ...scopedStore,
+      approvalsCreate: (args: ApprovalCreateArgs) => runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => scopedStore.approvalsCreate(args)),
+      approvalsReadContinuation: (args: Parameters<typeof scopedStore.approvalsReadContinuation>[0]) =>
+        runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => scopedStore.approvalsReadContinuation(args)),
+      approvalsUpdate: (args: ApprovalUpdateArgs) => runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => scopedStore.approvalsUpdate(args)),
     };
   };
   const signedApprovalStoreForRequest = (args: ApprovalCreateArgs | ApprovalUpdateArgs) => {

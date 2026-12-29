@@ -765,10 +765,12 @@ export function isSessionClientControlActionId(value: string): boolean {
   return value === SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1 || value === SESSION_TARGET_TRACKED_SET_ACTION_ID_V1;
 }
 
+export const MACHINES_COMMAND_RUN_ACTION_ID_V1 = 'machines.command.run' as const;
+
 /** What a Workflow's own steps work through beside its Action steps: an Agent step starts or writes to an Agent, a Code step is a command. */
 export const WORKFLOW_STEP_ACTION_IDS_V1 = {
   step: [SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1],
-  code: ['machines.command.run'],
+  code: [MACHINES_COMMAND_RUN_ACTION_ID_V1],
 } as const satisfies Readonly<Record<string, readonly ActionId[]>>;
 
 /** Ordered host Actions promoted in the Workflow step picker. */

@@ -3869,8 +3869,9 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         });
     });
 
-    it("routes a requester approval decision to the retained Session machine while its Bot is stopped", async () => {
+    it("routes a requester approval decision to the retained Session computer’s owner while its Bot is stopped", async () => {
         const homeId = `srv_${'a'.repeat(32)}`;
+        const machineOwnerId = 'computer-owner';
         const retainedTarget = {
             accountId: 'user-1',
             sessionId: 'cm5bqxqsp0001r0w9an0py3pr',
@@ -3916,6 +3917,8 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         machineFindFirstMock.mockImplementation(async args => {
             const query = args as Readonly<{ where?: Readonly<{ id?: string }> }> | undefined;
             return query?.where?.id === retainedTarget.sessionId ? null : {
+                accountId: machineOwnerId,
+                grants: [machineAccountGrantFixture(retainedTarget.accountId, 'admin')],
                 revokedAt: null,
                 replacedByMachineId: null,
                 installationId: retainedTarget.installationId,
@@ -3945,7 +3948,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         };
         const method = `cm5bqxqsp0001r0w9an0py3pr:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`;
         const { io } = createTargetRoutingIo({
-            [`rpc:${retainedTarget.accountId}:${retainedTarget.machineId}:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`]: [target],
+            [`rpc:${machineOwnerId}:${retainedTarget.machineId}:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`]: [target],
             [target.id]: [target],
         });
         const socket = createFakeSocket({

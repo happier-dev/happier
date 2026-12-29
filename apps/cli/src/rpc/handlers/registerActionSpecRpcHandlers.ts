@@ -252,6 +252,9 @@ async function resolveActionExecutor<TActionId extends ActionId>(
     request: Parameters<NonNullable<ActionSpecRpcHandlerParams<TActionId>['resolveActionExecutor']>>[0],
     usesSessionSelection: boolean,
 ): Promise<RpcActionExecutor<TActionId>> {
+    if (request.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && request.ingress?.requesterApprovalExecutor) {
+        return request.ingress.requesterApprovalExecutor;
+    }
     const requester = usesSessionSelection ? undefined : readRequesterAccountRpcActionExecutor({ actionId: request.actionId,
         requesterApprovalDecision: request.ingress?.requesterApprovalDecision,
         callerInputAuthorization: request.ingress?.callerInputAuthorization,
