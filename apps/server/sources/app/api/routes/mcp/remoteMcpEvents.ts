@@ -285,9 +285,12 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
         }
         const { sessionId } = occurrence;
         const target = { kind: "session", sessionId } as const;
+        const requestCreatedAt = occurrence.name === "session.needs_you"
+            ? occurrence.requestCreatedAt ?? occurrence.askedAt
+            : undefined;
         const pendingRequest = occurrence.name === "session.needs_you" ? {
             requestId: occurrence.requestId, turnId: occurrence.turnId,
-            ...(occurrence.requestCreatedAt === undefined ? {} : { requestCreatedAt: occurrence.requestCreatedAt }),
+            ...(requestCreatedAt === undefined ? {} : { requestCreatedAt }),
         } : undefined;
         const [status, transcript] = await Promise.all([
             read(principal, "session.status.get", { sessionId, ...(pendingRequest ? { pendingRequest } : {}) }, target),

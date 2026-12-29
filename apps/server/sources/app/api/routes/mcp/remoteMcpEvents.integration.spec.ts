@@ -310,7 +310,7 @@ describe("events a connected assistant subscribes to", () => {
         }
     });
 
-    it("keeps a replacement question with the same request and turn out of the original notice", async () => {
+    it.each(["wait", undefined] as const)("keeps a replacement question out of the original notice in mode %s", async (mode) => {
         const session = await createSession(owner.accountId);
         await owner.subscribe("session.needs_you", { sessionId: session.id });
         const stream = await openStream(await app.listen({ port: 0, host: "127.0.0.1" }), session.id, "session.needs_you");
@@ -328,7 +328,7 @@ describe("events a connected assistant subscribes to", () => {
                 sessionId: session.id, pendingRequest: { requestId: "ask", turnId: "t1", requestCreatedAt: 200 },
             }) ? replacement : undefined;
         };
-        const notice = { followEvent: { kind: "needs_you", type: "decision", mode: "wait", handling: "person" } };
+        const notice = { followEvent: { kind: "needs_you", type: "decision", mode, handling: "person" } };
         try {
             await session.turn("begin", "t1");
             await session.ask("t1", { ...notice, occurredAt: 100 });
@@ -343,8 +343,13 @@ describe("events a connected assistant subscribes to", () => {
                 expect(pushed()).toHaveLength(2);
             });
             for (const events of [deliveries.map(({ json }) => json), pushed()]) {
-                expect.soft(events.find(({ data }) => data.requestCreatedAt === 100)?.data.status.pendingRequests).toEqual([]);
-                expect.soft(events.find(({ data }) => data.requestCreatedAt === 200)?.data.status.pendingRequests).toEqual([replacement]);
+                expect(new Set(events.map(event => event.eventId)).size).toBe(2);
+                for (const [index, time] of [100, 200].entries()) {
+                    const { data } = events[index]!;
+                    expect.soft(data.requestCreatedAt).toBe(mode === "wait" ? time : undefined);
+                    expect.soft(data).not.toHaveProperty("askedAt");
+                    expect.soft(data.status.pendingRequests).toEqual(time === 100 ? [] : [replacement]);
+                }
             }
         } finally {
             release.resolve();
