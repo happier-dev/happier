@@ -255,7 +255,7 @@ describe('provider error presentation', () => {
     });
 
     it.each([
-        ['machine_offline', 'settingsProviders.errors.machineOfflineTitle', 'settingsProviders.errors.machineOfflineDescription', 'retry'],
+        ['machine_offline', 'settingsProviders.errors.machineOfflineTitle', 'errors.machineNotAnswering', 'retry'],
         ['agent_unavailable', 'settingsProviders.errors.machineUnavailableTitle', 'settingsProviders.errors.machineUnavailableDescription', 'review_connection'],
         ['agent_timeout', 'settingsProviders.errors.machineTimeoutTitle', 'settingsProviders.errors.machineTimeoutDescription', 'retry'],
         ['agent_error', 'settingsProviders.errors.genericTitle', 'settingsProviders.errors.genericDescription', 'review_connection'],

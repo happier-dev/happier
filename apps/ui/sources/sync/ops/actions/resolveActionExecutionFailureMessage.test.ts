@@ -1,5 +1,5 @@
 import { GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS, GUEST_CLI_LIBATOMIC_MISSING, formatGuestCliLibatomicFailure } from '@happier-dev/protocol/ssh/commandFailure';
-import { createProviderErrorV1, createSavedSecretProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, createSavedSecretProviderErrorV1, providerErrorFromRpcFailure } from '@happier-dev/protocol/providers/errors';
 import { describeProviderRefusalV1, describeUnreadableConnectionKeyV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, AccountModeDowngradeUnverifiedError, admitReportedSessionMode } from '@happier-dev/sync-client';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
@@ -599,6 +599,21 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionFailureMessage({ ...failure,
             details: { error: 'team_forbidden', details: { reason: 'disabled' }, httpStatus: 403 },
         }, fallback)).toBe(t('teams.directory.createOff'));
+    });
+
+    it('localizes a Session launch refusal when its computer is offline', async () => {
+        await preloadTranslations('de');
+        const previous = getPreferredLanguage();
+        const providerError = providerErrorFromRpcFailure(new Error('Socket not connected'));
+        const failure = completeSpawnActionResult({ type: 'error', code: 'spawn_failed', retryable: true, providerError });
+
+        try {
+            setPreferredLanguageFromSettings('de');
+            expect(failure).toMatchObject({ ok: false, details: { providerError: { code: 'machine_offline' } } });
+            expect(resolveActionExecutionFailureMessage(failure, 'Fallback')).toContain(t('errors.machineNotAnswering'));
+        } finally {
+            setPreferredLanguageFromSettings(previous);
+        }
     });
 
     it('shows the typed spawn cause from the canonical terminal Action failure', () => {

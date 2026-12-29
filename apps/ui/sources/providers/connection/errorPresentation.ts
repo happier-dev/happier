@@ -155,7 +155,7 @@ const PRESENTATIONS = Object.freeze({
     },
     machine_offline: {
         titleKey: 'settingsProviders.errors.machineOfflineTitle',
-        descriptionKey: 'settingsProviders.errors.machineOfflineDescription',
+        descriptionKey: 'errors.machineNotAnswering',
     },
     agent_unavailable: {
         titleKey: 'settingsProviders.errors.machineUnavailableTitle',

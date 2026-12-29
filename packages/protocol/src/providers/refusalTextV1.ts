@@ -71,7 +71,7 @@ const ERROR_SUMMARIES = {
   runner_entrypoint_unavailable: 'Happier could not verify the foreground runner executable.',
   provider_managed_requires_daemon: 'This managed Provider must be launched through the Happier daemon.',
   provider_machine_unavailable: 'The selected machine is unavailable.',
-  machine_offline: 'The selected machine is offline or unreachable.',
+  machine_offline: 'This computer is offline.',
   agent_unavailable: 'The selected machine daemon does not support this Provider operation.',
   agent_timeout: 'The selected machine daemon timed out while handling the Provider operation.',
   agent_error: 'The selected machine daemon failed while handling the Provider operation.',
@@ -131,6 +131,8 @@ export function summarizeProviderRefusalV1(error: ProviderErrorV1): readonly [su
         ? 'Choose one of your own computers with Full access.'
       : error.code === 'runner_entrypoint_unavailable'
         ? 'Check the Happier installation on this machine, then reopen the Session.'
+      : error.code === 'machine_offline'
+        ? 'Try again once it’s back online.'
       : error.code === 'provider_endpoint_rate_limited'
         ? 'Try again shortly.'
       : error.code === 'provider_account_scope_required'
