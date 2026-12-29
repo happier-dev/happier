@@ -21,7 +21,7 @@ export async function createGuestFollowPair() {
     const keys = nacl.sign.keyPair();
     const publicRecipient = installationRecipientAnswerFixture(keys, randomUUID());
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: custodian.id,
-        installationId: publicRecipient.installationId, installationPublicKey: keys.publicKey,
+        installationId: publicRecipient.installationId, installationPublicKey: Uint8Array.from(keys.publicKey),
         installationXWingPublicKey: decodeBase64(publicRecipient.installationXWingPublicKey, 'base64url'),
         installationXWingKeySignature: decodeBase64(publicRecipient.installationXWingKeySignature!, 'base64url'),
         metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'fixture',

@@ -231,6 +231,10 @@ async function admitSessionFollowSourceForRunnerInTx(
     if (input.principal.kind === 'ephemeral_session_runner' && !await verifyCurrentMaterializedRunnerPrincipalInTx(tx, input.principal)) return null;
     const accountId = input.principal.kind === 'destination_runtime'
         ? input.principal.destinationRuntimeAccountId : input.principal.accountId;
+    // On another person's computer a Session reads only a source its person follows from it.
+    const { guestRuntime } = input;
+    if (guestRuntime && (input.request.relation !== 'follower' || input.request.localInputId
+        || guestRuntime.accountId !== accountId)) return null;
     const readMuted = createDeliveryMuteReaderInTx(tx, { accountId,
         receiver: { kind: 'session', sessionId: input.destinationSessionId } });
     const custody = input.request.localInputId ? await readAdmittedSessionFollowInputInTx(tx, {
@@ -242,15 +246,13 @@ async function admitSessionFollowSourceForRunnerInTx(
     const rule = input.request.relation === 'rule' ? (await readStalledSessionFollowRulesInTx(tx, {
         accountId, destinationSessionId: input.destinationSessionId, sourceSessionId: input.request.sourceSessionId, readMuted,
     }))[0] ?? null : null;
-    const readsGuestKey = input.guestRuntime !== undefined && !input.request.localInputId
-        && input.request.relation === 'follower';
     const edge = input.request.localInputId || input.request.relation === 'rule' ? null : readSessionEdge(await tx.sessionFollowEdge.findUnique({
         where: { destinationSessionId_sourceSessionId_relation: {
             destinationSessionId: input.destinationSessionId,
             sourceSessionId: input.request.sourceSessionId,
             relation: input.request.relation ?? 'follower',
         } },
-        select: { ...EDGE_SELECT, guestSourceKey: readsGuestKey },
+        select: { ...EDGE_SELECT, guestSourceKey: guestRuntime !== undefined },
     }));
     if (!input.request.localInputId && !edge && !rule) return null;
     if (edge?.relation === 'manager' && edge.attachedAt.getTime() !== input.request.attachedAt) return null;
@@ -260,8 +262,13 @@ async function admitSessionFollowSourceForRunnerInTx(
         edge: { sourceSessionId: input.request.sourceSessionId, destinationSessionId: input.destinationSessionId },
     });
     if (!sourceRead.ok) return null;
-    const destination = await loadSession(tx, input.destinationSessionId, { placement: readsGuestKey });
+    const destination = await loadSession(tx, input.destinationSessionId, { placement: guestRuntime !== undefined });
     if (!destination || destination.accountId !== accountId || destination.archivedAt !== null) return null;
+    if (guestRuntime) {
+        const target = readStoredSessionMachineBinding(destination);
+        if (!target || target.machineId !== guestRuntime.machineId || target.homeId !== guestRuntime.homeId
+            || target.installationId !== guestRuntime.installationId) return null;
+    }
     const accountActive = await isActingAccountActive(tx, accountId);
     if (!accountActive) return null;
     const authentication = await resolveSessionFollowRuntimePrincipalAuthenticationInTx(tx, input.principal);
@@ -289,13 +296,10 @@ async function admitSessionFollowSourceForRunnerInTx(
     if (!source || source.archivedAt !== null || (source.encryptionMode !== "plain" && source.encryptionMode !== "e2ee")) return null;
     // A warm guest cannot use cached key material through an edge which no longer has a carrier for this installation.
     let guestSourceKey: SessionFollowGuestSourceKeyValueV1 | undefined;
-    if (input.guestRuntime && source.encryptionMode === 'e2ee') {
-        if (!readsGuestKey || !edge || source.accountId !== accountId || input.guestRuntime.accountId !== accountId) return null;
-        const stored = readCurrentGuestSourceKey(edge.guestSourceKey, input.guestRuntime.installationId, edge.attachedAt.getTime());
+    if (guestRuntime && (!edge || source.accountId !== accountId)) return null;
+    if (guestRuntime && edge && source.encryptionMode === 'e2ee') {
+        const stored = readCurrentGuestSourceKey(edge.guestSourceKey, guestRuntime.installationId, edge.attachedAt.getTime());
         if (!stored) return null;
-        const target = readStoredSessionMachineBinding(destination);
-        if (!target || target.machineId !== input.guestRuntime.machineId || target.homeId !== input.guestRuntime.homeId
-            || target.installationId !== input.guestRuntime.installationId) return null;
         if (input.request.includeGuestSourceKey === true) guestSourceKey = stored;
     }
     const publication = projectSessionTranscriptPublicationPreview(source, source);
@@ -1796,7 +1800,7 @@ async function observePendingSessionFollowEdgesInTx(tx: Tx, input: Readonly<{
     const edges = rows.flatMap(row => { const edge = readSessionEdge(row); return edge ? [edge] : []; });
     const ruleSelections = await readStalledSessionFollowRulesInTx(tx, { accountId: input.destinationRuntimeAccountId,
         destinationSessionId: input.destinationSessionId, readMuted: readDeliveryMuted });
-    const sources = new Map<string, NonNullable<Awaited<ReturnType<typeof loadSession>>>>();
+    const sources = new Map<string, SessionRow>();
     const sourceIds = [...new Set(edges.map(edge => edge.sourceSessionId))];
     for (const ids of portableQueryChunks({ values: sourceIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         for (const source of await tx.session.findMany({ where: { id: { in: [...ids] } }, select: withSessionContentSelect(SESSION_SELECT) }).then(decodeSessionStoredContent)) {

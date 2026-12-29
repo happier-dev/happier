@@ -2635,6 +2635,18 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         if (!wakes) expect(await intake.prepare('wake')).toBeNull();
         const prepared = await intake.prepare(wakes ? 'wake' : 'natural');
         expect(prepared?.workerUpdates).toMatchObject([{ ownerState: 'stalled', workerId: f.source.id }]);
+        const byRule = (await f.observe()).observations.find(row => row.relation === 'rule')!;
+        const readByRule = (guestRuntime?: Parameters<typeof projectSessionFollowSourceForRunnerInTx>[1]['guestRuntime']) =>
+            inTx(tx => projectSessionFollowSourceForRunnerInTx(tx, {
+                principal: { kind: 'destination_runtime', destinationRuntimeAccountId: f.account.id, authentication: f.authentication },
+                destinationSessionId: f.destination.id, ...(guestRuntime ? { guestRuntime } : {}),
+                request: { v: 1, sourceSessionId: f.source.id, relation: 'rule', afterTranscriptSeq: byRule.delivered.transcriptSeq,
+                    observedTranscriptSeq: byRule.observed.transcriptSeq, limit: 1 } }));
+        const guestRuntime = { homeId, accountId: f.account.id, machineId: randomUUID(), installationId: randomUUID(), start: { id: f.destination.id } };
+        await db.session.update({ where: { id: f.destination.id }, data: { runtimeMachineTarget: { homeId, accountId: f.account.id,
+            sessionId: f.destination.id, machineId: guestRuntime.machineId, installationId: guestRuntime.installationId } } });
+        expect(await readByRule()).toMatchObject({ source: { id: f.source.id } });
+        expect(await readByRule(guestRuntime)).toBeNull();
         if (wakes) expect(prepared?.workerUpdateEvents).toHaveLength(1);
         expect(JSON.stringify(prepared?.workerUpdateEvents ?? [])).not.toContain(ruleId);
         expect(await db.sessionFollowEdge.count({ where: { sourceSessionId: f.source.id } })).toBe(overlap === 'both' ? 2 : overlap === 'follower' ? 1 : 0);

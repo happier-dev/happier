@@ -61,10 +61,11 @@ async function createPublishedMachine(accountId: string) {
         }), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
 }
 
-async function buildApp(accountId: string, forwardRpcForUser?: AppFastify['forwardRpcForUser']) {
+async function buildApp(accountId: string, forwardRpcForUser?: AppFastify['forwardRpcForUser'], custodianAccountId?: string) {
     const app = createAuthenticatedTestApp();
     if (forwardRpcForUser) app.decorate('forwardRpcForUser', forwardRpcForUser);
-    app.addHook('onRequest', async (request: FastifyRequest) => { request.headers['x-test-user-id'] = accountId; });
+    app.addHook('onRequest', async (request: FastifyRequest) => { request.headers['x-test-user-id'] = accountId;
+        if (custodianAccountId) request.externalActionExecutionCustodianAccountId = custodianAccountId; });
     registerSessionFollowSourceRoutes(app);
     registerSessionFollowRoutes(app);
     registerPublicShareReadRoutes(app);
@@ -1298,7 +1299,7 @@ describe('Session Follow source routes', () => {
         const keys = nacl.sign.keyPair();
         const recipient = installationRecipientAnswerFixture(keys, machine.installationId);
         await db.machine.update({ where: { id: machine.id }, data: {
-            installationPublicKey: keys.publicKey,
+            installationPublicKey: Uint8Array.from(keys.publicKey),
             installationXWingPublicKey: decodeBase64(recipient.installationXWingPublicKey, 'base64url'),
             installationXWingKeySignature: decodeBase64(recipient.installationXWingKeySignature!, 'base64url'),
         } });
@@ -1311,6 +1312,7 @@ describe('Session Follow source routes', () => {
         } } });
         const app = await buildApp(owner.id);
         const custodianApp = await buildApp(custodian.id);
+        const stepApp = await buildApp(owner.id, undefined, custodian.id);
         const url = `/v2/sessions/${destination.id}/follows/${source.id}/guest-source-key`;
         try {
             const set = await app.inject({ method: 'PUT', url: `/v2/sessions/${destination.id}/follows/sessions/${source.id}`,
@@ -1330,15 +1332,19 @@ describe('Session Follow source routes', () => {
             expect(prepared).toEqual({ kind: 'prepared' });
             const reread = await app.inject({ method: 'GET', url });
             expect(reread.json()).toEqual({ v: 1, outcome: 'installed' });
-            const viewer = await app.inject({ method: 'POST', url: `/v2/sessions/${destination.id}/follows/source-projection`,
+            const projection = { method: 'POST' as const, url: `/v2/sessions/${destination.id}/follows/source-projection`,
                 payload: { v: 1, sourceSessionId: source.id, relation: 'follower', includeGuestSourceKey: true,
-                    afterTranscriptSeq: 0, observedTranscriptSeq: 0, limit: 1 } });
+                    afterTranscriptSeq: 0, observedTranscriptSeq: 0, limit: 1 } };
+            const viewer = await app.inject(projection);
             expect(viewer.statusCode, viewer.body).toBe(200);
             expect(viewer.json()).not.toHaveProperty('guestSourceKey');
+            // A signed call from the other person's computer that is not the running guest Session.
+            const fromOthersComputer = await stepApp.inject(projection);
+            expect(fromOthersComputer.statusCode, fromOthersComputer.body).toBe(404);
             const forbidden = await custodianApp.inject({ method: 'GET', url });
             expect(forbidden.statusCode, forbidden.body).toBe(403);
             expect(forbidden.json()).not.toHaveProperty('installationRecipient');
-        } finally { await Promise.all([app.close(), custodianApp.close()]); }
+        } finally { await Promise.all([app.close(), custodianApp.close(), stepApp.close()]); }
     });
 
     it('admits Follow source metadata through the recipient projection', async () => {

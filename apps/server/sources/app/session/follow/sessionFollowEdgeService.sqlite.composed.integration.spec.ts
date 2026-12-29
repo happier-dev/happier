@@ -174,6 +174,48 @@ const SEEDED_SOURCE = {
 describe('SessionFollowEdge service', () => {
     let harness: LightSqliteHarness;
 
+    it('gives a guest Session an unencrypted source only while its person follows it', async () => {
+        const { accountId, sourceSessionId, destinationSessionId, homeId, machine, publicRecipient } = await createGuestFollowPair();
+        const edge = { accountId, sourceSessionId, destinationSessionId, authentication };
+        const target = { homeId, machineId: machine.id, accountId, installationId: publicRecipient.installationId,
+            start: { id: destinationSessionId } };
+        await db.session.update({ where: { id: sourceSessionId }, data: { encryptionMode: 'plain', metadata: '{}' } });
+        type SourceRequest = Partial<Parameters<typeof projectSessionFollowSourceForRunnerInTx>[1]['request']>;
+        const project = (request: SourceRequest, guestRuntime?: typeof target) => inTx(tx => projectSessionFollowSourceForRunnerInTx(tx, {
+            principal: runtimePrincipal(accountId), destinationSessionId, ...(guestRuntime ? { guestRuntime } : {}),
+            request: { v: 1, relation: 'follower', sourceSessionId, afterTranscriptSeq: 0, observedTranscriptSeq: 0, limit: 1, ...request },
+        }));
+        const readable = { source: { id: sourceSessionId, encryptionMode: 'plain' } };
+
+        expect(await setSessionManager({ accountId, sessionId: sourceSessionId, managerSessionId: destinationSessionId,
+            expectedManagerSessionId: null, authentication })).toMatchObject({ ok: true });
+        const manager = await db.sessionFollowEdge.findUniqueOrThrow({ where: { managerSourceSessionId: sourceSessionId } });
+        const byManager = { relation: 'manager' as const, attachedAt: manager.attachedAt.getTime() };
+        expect(await project(byManager)).toMatchObject(readable);
+        expect(await project(byManager, target)).toBeNull();
+
+        const original = { sourceSessionId, sourceTurn: { id: 'reported-turn', status: 'failed' as const } };
+        await db.sessionTurn.create({ data: { sessionId: sourceSessionId, turnId: 'reported-turn', status: 'failed',
+            startedAt: 1n, updatedAt: 1n, terminalAt: 1n } });
+        const localInputId = deriveSessionFollowInputLocalIdV1({ destinationSessionId, original });
+        await db.sessionMessage.create({ data: { sessionId: destinationSessionId, seq: 1, localId: localInputId, messageRole: 'user',
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Original failed Turn' } } },
+            inputAdmissionReceipt: SessionInputAdmissionReceiptV1Schema.parse({
+                ...buildSessionInputAdmissionReceipt({ issuer: 'authenticatedMachine', admittedTarget: { homeId, accountId,
+                    sessionId: destinationSessionId, machineId: machine.id, installationId: publicRecipient.installationId } }),
+                followDeliveryV1: SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake', event: { kind: 'failed_or_stopped' }, original }),
+                followRelations: [{ relation: 'manager', attachedAt: byManager.attachedAt }],
+            }) } });
+        expect(await project({ localInputId })).toMatchObject(readable);
+        expect(await project({ localInputId }, target)).toBeNull();
+
+        expect(await setSessionFollowSource({ ...edge, policy: { preset: 'everything' } })).toMatchObject({ ok: true });
+        expect(await project({}, target)).toMatchObject(readable);
+        expect(await project({}, { ...target, installationId: randomUUID() })).toBeNull();
+        expect(await removeSessionFollowSource(edge)).toMatchObject({ ok: true });
+        expect(await project({}, target)).toBeNull();
+    });
+
     it('authenticates the cold guest carrier and requires a prepared edge even on a warm projection', async () => {
         const { accountId, sourceSessionId, destinationSessionId, homeId, machine, keys, publicRecipient, custodian } = await createGuestFollowPair();
         const input = { accountId, sourceSessionId, destinationSessionId, authentication };

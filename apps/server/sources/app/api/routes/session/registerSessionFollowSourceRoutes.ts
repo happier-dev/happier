@@ -382,15 +382,18 @@ export function registerSessionFollowSourceRoutes(app: Fastify) {
         if (!params.success || !body.success) {
             return reply.code(404).send({ error: "session_follow_source_unavailable" });
         }
+        // Another person's computer reads a source only as the running guest Session itself.
+        const onOthersComputer = request.externalActionExecutionCustodianAccountId !== undefined
+            && request.externalActionExecutionCustodianAccountId !== request.userId;
+        const admission = request.restrictedMachineSessionAdmission;
+        const guestRuntime = onOthersComputer && admission?.kind === 'runtime-call' ? admission : undefined;
+        if (onOthersComputer && !guestRuntime) return reply.code(404).send({ error: "session_follow_source_unavailable" });
         const projection = await projectSessionFollowSourceForRunner({
             principal: request.sessionRuntimePrincipal ?? { kind: 'destination_runtime', destinationRuntimeAccountId: request.userId,
                 authentication: readSessionAccessAuthenticationFromRequest(request) },
             destinationSessionId: params.data.sessionId,
             request: body.data,
-            ...(request.restrictedMachineSessionAdmission?.kind === 'runtime-call'
-                && request.externalActionExecutionCustodianAccountId !== undefined
-                && request.externalActionExecutionCustodianAccountId !== request.userId
-                ? { guestRuntime: request.restrictedMachineSessionAdmission } : {}),
+            ...(guestRuntime ? { guestRuntime } : {}),
         });
         if (!projection) return reply.code(404).send({ error: "session_follow_source_unavailable" });
         return reply.send(projection);
