@@ -10,6 +10,7 @@ import type { TaskResourceEncryption } from '@/sync/encryption/taskResourceCrypt
 /** Reuses Todo's released envelope and authoritative Account-mode admission. */
 export function createTodoAccountKvTransport(args: Readonly<{
   credentials: AuthCredentials; request: ServerFetch; requireCurrent: () => void;
+  onMutationIssued?: () => void;
   serverId?: string; signal?: AbortSignal; resolveEncryption?: () => Promise<TaskResourceEncryption | null>;
 }>): AccountJsonKvCollectionPort {
   const context = async (usage: 'identity' | 'fresh-authority') => {
@@ -80,7 +81,9 @@ export function createTodoAccountKvTransport(args: Readonly<{
         }
       }));
       args.requireCurrent();
-      const result = await kvMutate(args.credentials, encoded, { request: args.request, retry: 'none' });
+      const result = await kvMutate(args.credentials, encoded, {
+        request: args.request, retry: 'none', onIssued: args.onMutationIssued,
+      });
       if (result.success) return result;
       args.requireCurrent();
       return { success: false, errors: await Promise.all(result.errors.map(async row => {

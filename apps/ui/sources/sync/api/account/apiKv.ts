@@ -6,7 +6,7 @@ import { backoff } from '@/utils/timing/time';
 import { HappyError } from '@/utils/errors/errors';
 import { createNotAuthenticatedError, isAuthenticationResponseStatus } from '@/sync/runtime/connectivity/authErrors';
 import { RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
-import { createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
+import { createServerFetchForActiveServer, type ServerFetch, type ServerFetchOptions } from '@/sync/http/client';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
@@ -211,7 +211,7 @@ export async function kvBulkGet(
 export async function kvMutate(
     credentials: AuthCredentials,
     mutations: KvMutation[],
-    options: Pick<KvListParams, 'request' | 'retry'> = {},
+    options: Pick<ServerFetchOptions, 'retry' | 'onIssued'> & Pick<KvListParams, 'request'> = {},
 ): Promise<KvMutateResponse> {
     if (mutations.length === 0) {
         return { success: true, results: [] };
@@ -230,7 +230,8 @@ export async function kvMutate(
                 'Content-Type': 'application/json'
             },
             body: JSON.stringify({ mutations })
-        }, { includeAuth: false, ...(options.retry ? { retry: options.retry } : {}) });
+        }, { includeAuth: false, ...(options.retry ? { retry: options.retry } : {}),
+            ...(options.onIssued ? { onIssued: options.onIssued } : {}) });
 
         if (response.status === 409) {
             const data = await response.json() as KvMutateErrorResponse | { error: string };

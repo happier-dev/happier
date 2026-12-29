@@ -136,6 +136,7 @@ describe('Todo reads through Account currentness', () => {
             ['todo.index', { key: 'todo.index', version: 7, value: plain({ undoneOrder: ['a', 'b', 'c', 'd'], completedOrder: ['done'] }) }],
         ]);
         const writes: Array<{ key: string; version: number; value: string | null }> = [];
+        let disconnectAt: 'bulk_read' | 'write_reply' | undefined;
         connection = await restoreServerAccountForTest({
             serverUrl, accountId, credentials,
             configureSocket: configureConnectedServerSocketBoundary,
@@ -161,9 +162,11 @@ describe('Todo reads through Account currentness', () => {
                         rows.set(row.key, { key: row.key, version, value: row.value! });
                         return { key: row.key, version };
                     });
+                    if (disconnectAt === 'write_reply') throw new TypeError('Connection closed');
                     return Response.json({ success: true, results });
                 }
                 if (path === '/v1/kv/bulk') {
+                    if (disconnectAt === 'bulk_read') throw new TypeError('Connection closed');
                     const { keys } = JSON.parse(String(init?.body)) as { keys: string[] };
                     return Response.json({ values: keys.flatMap(key => rows.has(key) ? [rows.get(key)] : []) });
                 }
@@ -176,14 +179,21 @@ describe('Todo reads through Account currentness', () => {
         // Only the legacy Zen todo list demands `todosLoaded`; the plugin Tasks surface never mounts it.
         expect(storage.getState().todosLoaded).toBe(false);
         const { executeListReorderAction } = await import('@/sync/ops/actions/listReorderAction');
-        await expect(executeListReorderAction({ actionId: 'tasks.internal.reorder',
-            input: { scope: { serverId: connection.serverId, accountId }, sourceId: 'd', position: { anchorId: 'a', placement: 'before' } } }))
-            .resolves.toEqual({ status: 'applied' });
+        const move = (sourceId: string, anchorId: string) => executeListReorderAction({ actionId: 'tasks.internal.reorder',
+            input: { scope: { serverId: connection!.serverId, accountId }, sourceId, position: { anchorId, placement: 'before' } } });
+        disconnectAt = 'bulk_read';
+        await expect(move('d', 'a')).resolves.toMatchObject({ status: 'refused' });
+        expect(writes).toHaveLength(0);
+        disconnectAt = undefined;
+        await expect(move('d', 'a')).resolves.toEqual({ status: 'applied' });
         // One CAS write on the authoritative index, built from the KV read: every task survives.
         expect(writes).toHaveLength(1);
         expect(writes[0]).toMatchObject({ key: 'todo.index', version: 7 });
         const envelope = decodeBase64StoredJsonContentEnvelope(writes[0]!.value!);
         expect(envelope).toEqual({ t: 'plain', v: { undoneOrder: ['d', 'a', 'b', 'c'], completedOrder: ['done'] } });
+        disconnectAt = 'write_reply';
+        await expect(move('a', 'd')).resolves.toMatchObject({ status: 'unknown' });
+        expect(writes).toHaveLength(2);
         // The unloaded Zen store was neither the source of the order nor populated by the write.
         expect(storage.getState().todosLoaded).toBe(false);
     });
