@@ -94,11 +94,11 @@ export type SettingsDomain = {
     /** Server-produced status for the accepted Settings version; never persisted as a preference. */
     settingsRemoteAlertPolicyStatus: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status'] | null;
     localSettings: LocalSettings;
-    applySettingsLocal: (delta: Partial<Settings>, pendingOnDevice?: boolean) => void;
+    /** `pendingSettings`: this App's unsaved choices, kept when a newer saved document is carried forward. */
+    applySettingsLocal: (delta: Partial<Settings>, pendingOnDevice?: boolean, pendingSettings?: Partial<Settings>) => void;
     applySettings: (settings: Settings, version: number, remoteAlertPolicyStatus?: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status']) => void;
     activateSettingsScope: (scope: AccountSettingsScope, legacyScopes?: readonly AccountSettingsScope[]) => Promise<void>;
     clearSettingsScope: () => void;
-    /** `pendingSettings`: this App's unsaved choices, kept when a newer saved document is carried forward. */
     applySettingsForScope: (scope: AccountSettingsScope, settings: Settings, version: number, remoteAlertPolicyStatus?: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status'], pendingSettings?: Partial<Settings>) => void;
     /**
      * `persist: false` applies a runtime-only value (the embed's text scale): the store changes, the
@@ -229,6 +229,13 @@ function loadParsedAccountSettings(scope: AccountSettingsScope): { settings: Set
     };
 }
 
+/** Another tab may have saved a newer version than the one this App knows; its document wins, with this App's own unsaved choices. */
+function readNewerSavedSettings(scope: AccountSettingsScope, knownVersion: number, pendingSettings: Partial<Settings> = {},
+    saved = loadAccountSettings(scope)): { settings: Settings; version: number } | null {
+    return saved.version != null && saved.version > knownVersion
+        ? { settings: applySettings(settingsParse(saved.settings), pendingSettings), version: saved.version } : null;
+}
+
 export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDependencies>({
     set,
     get,
@@ -320,20 +327,23 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
         settingsScope: null,
         settingsRemoteAlertPolicyStatus: null,
         localSettings,
-        applySettingsLocal: (delta, pendingOnDevice) =>
+        applySettingsLocal: (delta, pendingOnDevice, pendingSettings) =>
             set((state) => {
-                const newSettings = applySettings(state.settings, delta);
+                const newer = state.settingsScope
+                    ? readNewerSavedSettings(state.settingsScope, state.settingsVersion ?? 0, pendingSettings) : null;
+                const settingsVersion = newer?.version ?? state.settingsVersion;
+                const newSettings = applySettings(newer?.settings ?? state.settings, delta);
                 const reconciledSettings = reconcileSettingsReferences(state.settings, newSettings);
-                if (reconciledSettings === state.settings) {
+                if (reconciledSettings === state.settings && !newer) {
                     return state;
                 }
                 if (state.settingsScope) {
                     const persist = pendingOnDevice ? cacheAccountSettings : saveAccountSettings;
-                    persist(state.settingsScope, reconciledSettings, state.settingsVersion ?? 0);
+                    persist(state.settingsScope, reconciledSettings, settingsVersion ?? 0);
                 } else {
                     saveSettings(reconciledSettings, state.settingsVersion ?? 0);
                 }
-                return projectSettings(state, reconciledSettings, state.settingsVersion, state.settingsScope);
+                return projectSettings(state, reconciledSettings, settingsVersion, state.settingsScope);
             }),
         applySettings: (nextSettings, nextVersion, remoteAlertPolicyStatus) =>
             set((state) => {
@@ -384,9 +394,8 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
                 }
                 if (!isActiveScope) return state;
                 // Another tab may have saved this version already, or a newer one that a late update must not undo.
-                if (saved.version != null && saved.version > nextVersion) {
-                    return projectSettings(state, applySettings(settingsParse(saved.settings), pendingSettings ?? {}), saved.version, scope);
-                }
+                const newer = readNewerSavedSettings(scope, nextVersion, pendingSettings, saved);
+                if (newer) return projectSettings(state, newer.settings, newer.version, scope);
                 return projectSettings(state, nextSettings, nextVersion, scope, remoteAlertPolicyStatus);
             }),
         applyLocalSettings: (delta, options) =>

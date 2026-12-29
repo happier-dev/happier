@@ -67,6 +67,13 @@ it('honors the next telemetry events after a contiguous Account settings push', 
         });
     }
 
+    function changeHere(delta: Partial<Settings>) {
+        applySettingsLocalDelta({
+            expectedSettingsScope: active, delta, settingsSecretsKey: null, getPendingSettings: () => pending,
+            setPendingSettings: next => { pending = next; }, schedulePendingSettingsFlush: () => {},
+        });
+    }
+
     async function report(label: string) {
         tracking?.screen(label);
         tracking?.capture('message_sent');
@@ -113,25 +120,36 @@ it('honors the next telemetry events after a contiguous Account settings push', 
         expect({ events, crashes: sentry.captureException.mock.calls }).toEqual({ events: [], crashes: [] });
         await push(15, 15, true);
 
-        saveAccountSettings(active, settingsParse({}), 17);
-        await push(16, 16, true);
+        // The same newer choice also survives a change made in this App before its push arrives.
+        await push(16, 16, false);
+        saveAccountSettings(active, settingsParse({ analyticsOptOut: true, crashReportsOptOut: true }), 18);
+        changeHere({ preferredLanguage: 'fr' });
+        expect(loadAccountSettings(active)).toMatchObject({
+            version: 18, settings: { analyticsOptOut: true, crashReportsOptOut: true, preferredLanguage: 'fr' },
+        });
+        await push(17, 17, false);
+        expect(storage.getState().settings.preferredLanguage).toBe('fr');
+        await report('after a change here behind the saved opt-out');
+        expect({ events, crashes: sentry.captureException.mock.calls }).toEqual({ events: [], crashes: [] });
+        pending = {};
+        await push(18, 18, true);
+
+        saveAccountSettings(active, settingsParse({}), 20);
+        await push(19, 19, true);
         await report('after a late push behind the saved opt-in');
         expect(events.splice(0)).toEqual(['$screen', 'message_sent']);
         expect(sentry.captureException).toHaveBeenCalledTimes(1);
         sentry.captureException.mockClear();
 
-        applySettingsLocalDelta({
-            expectedSettingsScope: active, delta: { analyticsOptOut: true, crashReportsOptOut: true },
-            settingsSecretsKey: null, getPendingSettings: () => pending,
-            setPendingSettings: next => { pending = next; }, schedulePendingSettingsFlush: () => {},
-        });
+        changeHere({ analyticsOptOut: true, crashReportsOptOut: true });
         expect(pending).toMatchObject({ analyticsOptOut: true, crashReportsOptOut: true });
-        await push(18, 18, false);
+        await push(21, 21, false);
         await report('while local opt-out is pending');
         expect({ events, crashes: sentry.captureException.mock.calls }).toEqual({ events: [], crashes: [] });
 
-        saveAccountSettings(active, settingsParse({}), 20);
-        await push(19, 19, false);
+        saveAccountSettings(active, settingsParse({}), 23);
+        changeHere({ preferredLanguage: 'de' });
+        await push(22, 22, false);
         await report('while local opt-out is pending behind another tab');
         expect({ events, crashes: sentry.captureException.mock.calls }).toEqual({ events: [], crashes: [] });
     } finally {

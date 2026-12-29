@@ -1414,7 +1414,7 @@ export function applySettingsLocalDelta(params: {
     const nextPending = Object.keys(deltaForServer).length > 0 ? { ...getPendingSettings(), ...deltaForServer } : null;
     const trySave = params.trySavePendingSettings;
     if (nextPending && trySave && !trySave(nextPending)) return false;
-    storage.getState().applySettingsLocal(delta, Boolean(nextPending && trySave));
+    storage.getState().applySettingsLocal(delta, Boolean(nextPending && trySave), getPendingSettings());
     // A settings change is reportable only if analytics was allowed before and after the edit.
     if (!currentSettings.analyticsOptOut) {
         emitAccountSettingChangedEvents({
