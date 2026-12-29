@@ -141,10 +141,12 @@ describe('Plugin Account Availability reader', () => {
         const bundles = ['seo', 'social'].map(packageId => {
             const manifest = PluginPortableReleaseManifestV1Schema.parse(readIndexedBundledDeclarationManifest(
                 resolve('../../apps/cli/assets/bundled-plugin-manifests', `${packageId}.json`)));
-            const artifactGraphs = manifest.contributes.ui.renderers.filter(renderer => renderer.kind === 'reactNative').map(renderer =>
-                PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: renderer.artifact, tier: 'reactNative',
-                    entry: `react-native/${renderer.artifact}/entry.cjs.bundle`, digest: artifactDigest,
-                    files: [{ relativePath: `react-native/${renderer.artifact}/entry.cjs.bundle`, digest: artifactDigest, byteSize: 1 }],
+            const artifactIds = new Set(manifest.contributes.ui.renderers.flatMap(renderer =>
+                renderer.kind === 'reactNative' ? [renderer.artifact] : []));
+            const artifactGraphs = Array.from(artifactIds, artifactId =>
+                PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId, tier: 'reactNative',
+                    entry: `react-native/${artifactId}/entry.cjs.bundle`, digest: artifactDigest,
+                    files: [{ relativePath: `react-native/${artifactId}/entry.cjs.bundle`, digest: artifactDigest, byteSize: 1 }],
                     builtWith: { bundler: 'esbuild', version: '0.27.2' }, executable: { exports: ['renderSurface'] },
                     hostUiApiRange: '^1.0.0' }));
             return { pluginId: manifest.id, pluginVersion: manifest.version, packageName: `@happier-dev/plugins-${packageId}`,
