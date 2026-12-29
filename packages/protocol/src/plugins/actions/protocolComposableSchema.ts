@@ -669,6 +669,10 @@ function embedAdmittedProtocolProjection(projection: PluginJsonSchemaV2, path: r
 }
 
 function protocolComposableProjection(schema: ProtocolComposableSchema<unknown, unknown>, path: readonly (string | number)[]): PluginJsonSchemaV2 {
+  const owned = readProtocolSchemaLifetime(schema);
+  // An owned parser already has an admitted fragment. Its standalone document
+  // would only add a dialect marker that the parent immediately removes.
+  if (owned) return embedAdmittedProtocolProjection(owned.readProjection(), path);
   const { $schema: _dialect, ...projection } = normalizePluginJsonSchema(schema.jsonSchema);
   return embedAdmittedProtocolProjection(projection, path);
 }

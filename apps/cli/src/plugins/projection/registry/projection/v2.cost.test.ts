@@ -9,6 +9,10 @@ import {
   type PluginDiagnosticRecordV1,
   type PluginMachineExecutionOriginV1,
 } from '@happier-dev/protocol';
+import { PLUGIN_CONTRIBUTION_CATALOG_V2 } from '@happier-dev/protocol/plugins/contributions/catalog';
+import { collectManifestContributionIntrospectionCandidates } from '@/plugins/projection/introspection/manifest';
+import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
+import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createResolvedContributionRegistry } from '../createResolvedContributionRegistry';
 import { createPluginRuntimeOccurrenceId, type PluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
@@ -188,6 +192,26 @@ describe('plugin projection v2 and built-in manifest cost contracts', () => {
     expect(contributionReads).toBeLessThan(diagnosticCount * 10);
   });
 
+  it('projects the admitted Voice platform list without parsing the Voice descriptor again', () => {
+    const voice = PLUGIN_CONTRIBUTION_CATALOG_V2.find(entry => entry.manifestKey === 'voiceProviders')!;
+    const provider = {
+      id: 'browser-only', title: 'Browser only', kind: 'conversation',
+      roles: ['conversation_stt', 'conversation_tts', 'realtime_conversation', 'turn_control'],
+      platforms: ['web'],
+      capabilities: { turn: { cancelResponse: true, bargeIn: true } },
+      client: { artifactId: 'voice-runtime-web', exportName: 'activate' },
+    };
+    const manifest = normalizePluginManifestV2(createPluginManifestV2Fixture({
+      id: 'happier.voice.fixture', contributes: { voiceProviders: [provider] },
+    }));
+    const parse = vi.spyOn(voice.schema, 'safeParse');
+    const projected = collectManifestContributionIntrospectionCandidates({ manifest, source: 'bundled' });
+    expect(projected.find(entry => entry.family === 'voiceProviders')?.platforms).toEqual(['web']);
+    expect(parse).not.toHaveBeenCalled();
+    expect(voice.projectIntrospection(provider).platforms).toEqual(['web']);
+    expect(parse).toHaveBeenCalledOnce();
+  });
+
   it('avoids per-property Object.getOwnPropertyDescriptor probing in shareRepeatedJsonSubtrees when reading bundled manifests', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-manifest-cost-'));
     tempDirs.add(dir);
@@ -197,7 +221,7 @@ describe('plugin projection v2 and built-in manifest cost contracts', () => {
       additionalProperties: false,
       properties: Object.fromEntries(
         Array.from({ length: 12 }, (_, i) => [
-          `field${i}`,
+          `field:#,"${i}`,
           { type: 'object', properties: { id: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } } } },
         ]),
       ),
@@ -226,6 +250,7 @@ describe('plugin projection v2 and built-in manifest cost contracts', () => {
     await writeFile(manifestPath, indexedBytes, 'utf8');
 
     const descriptorSpy = vi.spyOn(Object, 'getOwnPropertyDescriptor');
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
     const loaded = readBundledPluginManifest({ manifestRelativePath: 'fixture.json' }, dir) as {
       id: string;
       contributes: { actions: Array<{ inputSchema: unknown }> };
@@ -238,6 +263,11 @@ describe('plugin projection v2 and built-in manifest cost contracts', () => {
     const secondInputSchema = loaded.contributes.actions[1]!.inputSchema;
     const schemaDescriptorCalls = descriptorSpy.mock.calls.length;
 
+    const encodedPropertyNames = stringifySpy.mock.calls.filter(([value]) => (
+      typeof value === 'string' && value.startsWith('field')
+    )).length;
+    stringifySpy.mockRestore();
+    expect(encodedPropertyNames).toBe(0);
     expect(loaded.id).toBe('happier.perf-fixture');
     // Structural subtree sharing must remain intact.
     expect(firstInputSchema).toBe(secondInputSchema);

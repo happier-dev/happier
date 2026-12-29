@@ -63,7 +63,7 @@ export function* readPluginSemanticContributions(
         || !selected.has(buildQualifiedPluginContributionKey(createPluginContributionIdentity({ pluginId: plugin.pluginId, localId: raw.id }))))) continue;
       const definition = canonicalize(entry, raw, plugin.pluginId, plugin.sourceSpec);
       if (!isRecord(definition)) continue;
-      const introspection = entry.projectIntrospection(definition);
+      const introspection = entry.projectIntrospection(definition, undefined, { admittedDeclaration: true });
       yield Object.freeze({
         pluginId: plugin.pluginId,
         pluginVersion: plugin.manifest.version,

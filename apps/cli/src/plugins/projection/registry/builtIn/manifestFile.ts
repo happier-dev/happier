@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { attachPrecomputedDeclarationFields, defineDeferredDeclarationField } from '@happier-dev/protocol/plugins/contributions/deferredDeclarationFields';
+import { attachPrecomputedDeclarationFields, defineDeferredDeclarationField, readPrecomputedDeclarationField } from '@happier-dev/protocol/plugins/contributions/deferredDeclarationFields';
 import { PluginIdJsonSchema } from '@happier-dev/protocol/plugins/pluginId';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
@@ -99,7 +99,7 @@ function shareRepeatedJsonSubtrees(root: unknown, deferredGetterHolders?: Readon
             const original = record[property];
             const child = visit(original);
             if (child !== original) record[property] = child;
-            key += `${JSON.stringify(property)}:${child !== null && typeof child === 'object' ? `#${idOf.get(child)}` : encodePrimitiveKey(child)},`;
+            key += `${property.length}:${property}:${child !== null && typeof child === 'object' ? `#${idOf.get(child)}` : encodePrimitiveKey(child)},`;
         }
         const existing = canonicalByKey.get(key);
         if (existing) {
@@ -191,7 +191,10 @@ export function readBundledPluginManifest(locator: BundledManifestLocator, runti
         const deferredGetterHolders = new Set<object>();
         const manifest = shareRepeatedJsonSubtrees(deferSummaryActions(manifestPath, summary, deferredGetterHolders), deferredGetterHolders);
         if (manifest && typeof manifest === 'object') {
-            attachPrecomputedDeclarationFields(manifest, { canonicalDeclarationDigest: summary.canonicalDeclarationDigest });
+            attachPrecomputedDeclarationFields(manifest, {
+                canonicalDeclarationDigest: summary.canonicalDeclarationDigest,
+                bundledActivationManifestPath: resolve(manifestPath),
+            });
             const definitions = summary.workflowDefinitionsById;
             if (definitions) {
                 for (const workflow of (manifest as CanonicalPluginManifest).contributes.workflows ?? []) {
@@ -271,6 +274,20 @@ function parseBundledPluginActivationHeader(rawManifest: unknown): BundledPlugin
     const daemonEntrypoint = rawDaemon.trim();
     if (daemonEntrypoint.length === 0) return null;
     return Object.freeze({ id: rawId, daemonEntrypoint });
+}
+
+/**
+ * Reuse the read attached to this exact build-admitted summary. Call only
+ * after establishing immutable runtime custody and checking disk containment.
+ */
+export function readAdmittedBundledPluginActivationHeader(
+    manifest: CanonicalPluginManifest | undefined,
+    containedManifestPath: string,
+): BundledPluginActivationHeader | null {
+    if (!manifest || readPrecomputedDeclarationField(manifest, 'bundledActivationManifestPath')?.value !== containedManifestPath) {
+        return null;
+    }
+    return parseBundledPluginActivationHeader(manifest);
 }
 
 /**

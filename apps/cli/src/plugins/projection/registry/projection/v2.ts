@@ -867,8 +867,13 @@ export function buildResourcesById(
     const resourcesById: PluginProjectionV2['resourcesById'] = {};
     const validatedExecutionOrigins = caches?.validatedExecutionOrigins ?? new Map();
     const purposeScopesByKey = caches?.purposeScopesByKey ?? indexPurposeScopes(purposeScopes);
-    const compiledAccountResources = new Set(registry.pluginDeclarations?.flatMap(plugin =>
-        plugin.compiledAccountResourceIds?.map(id => qualifiedProjectionKey(plugin.pluginId, id)) ?? []));
+    const requestedAccountPlugins = new Set(registry.resources.flatMap(resource =>
+        resource.pluginId && resource.definition.execution?.target === 'account' ? [resource.pluginId] : []));
+    const compiledAccountResources = new Set(registry.pluginDeclarations?.flatMap(plugin => {
+        if (!requestedAccountPlugins.has(plugin.pluginId)) return [];
+        const ids = plugin.compiledAccountResourceIds ?? plugin.readCompiledAccountResourceIds?.();
+        return ids?.map(id => qualifiedProjectionKey(plugin.pluginId, id)) ?? [];
+    }));
     for (const resource of registry.resources) {
         if (!resource.pluginId) {
             continue;

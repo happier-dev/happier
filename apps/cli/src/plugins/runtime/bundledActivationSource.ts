@@ -12,6 +12,7 @@ import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
 import { readBundledPluginManifest, loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
 import {
     ingestBundledPluginManifest,
+    readAdmittedBundledPluginActivationHeader,
     readBundledPluginActivationHeader,
     resolveContainedBundledPluginManifestPath,
     type BundledPluginActivationHeader,
@@ -171,6 +172,7 @@ export function resolvePackagedBundledActivationPaths(params: Readonly<{
     activationTargets: readonly BundledExecutablePluginTarget[];
     metadata: readonly BundledPackagedPluginMetadata[];
     locators: readonly BundledPackagedPluginLocator[];
+    bundledDeclarations?: readonly LoadedPlugin[];
     packagedRuntime?: AuthoritativePackagedRuntimeCustody | null;
 }>): Readonly<{
     entryPathsByPackageName: ReadonlyMap<string, string>;
@@ -198,6 +200,10 @@ export function resolvePackagedBundledActivationPaths(params: Readonly<{
         canonicalRuntimeRoot,
         params.packagedRuntime,
     );
+    const admittedBundledById = new Map(immutableRootIdentity
+        ? params.bundledDeclarations?.filter(declaration => declaration.sourceSpec.kind === 'bundled')
+            .map(declaration => [declaration.pluginId, declaration] as const)
+        : undefined);
     let cachedHeadersByManifestPath = immutableRootIdentity
         ? immutablePackagedActivationHeadersByRootIdentity.get(immutableRootIdentity)
         : undefined;
@@ -222,12 +228,15 @@ export function resolvePackagedBundledActivationPaths(params: Readonly<{
                 daemonEntrypoint = manifest?.entrypoints?.daemon ?? null;
             } else {
                 const cachedHeader = cachedHeadersByManifestPath?.get(locator.manifestRelativePath) ?? null;
+                const admitted = admittedBundledById.get(target.pluginId);
+                const admittedManifest = admitted?.sourceSpec.locator === metadata?.packageName ? admitted?.manifest : undefined;
                 let header: BundledPluginActivationHeader | null;
-                if (cachedHeader) {
+                if (cachedHeader || admittedManifest) {
                     // Enforce manifest disk containment on every lookup, including warm
                     // hits from an immutable packaged runtime root header cache.
-                    resolveContainedBundledPluginManifestPath(locator, runtimeRoot);
-                    header = cachedHeader;
+                    const containedManifestPath = resolveContainedBundledPluginManifestPath(locator, runtimeRoot);
+                    header = cachedHeader ?? readAdmittedBundledPluginActivationHeader(admittedManifest, containedManifestPath);
+                    if (!header) header = readBundledPluginActivationHeader(locator, runtimeRoot);
                 } else {
                     header = readBundledPluginActivationHeader(locator, runtimeRoot);
                     if (header) {
@@ -466,6 +475,7 @@ export function createRuntimeBundledActivationSourceResolver(params: Readonly<{
     const paths = runtime ? resolvePackagedBundledActivationPaths({
         runtimeRoot: runtime.root, packagedRuntime: runtime, activationTargets: params.activationTargets,
         metadata: BUNDLED_FIRST_PARTY_PLUGIN_METADATA, locators: BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS,
+        bundledDeclarations: params.bundledDeclarations,
     }) : null;
     return createBundledActivationSourceResolver({
         bundledPackageNames: BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES,
