@@ -58,6 +58,33 @@ const homeSessions = {
 };
 
 describe('Design system sources and the run', () => {
+    it('finishes reading the first window before starting another on its source Session', async () => {
+        const pending = Promise.withResolvers<void>();
+        const captures: number[] = [];
+        const executeAction: ExecuteDesignAction = async (id, input) => {
+            if (id === 'session.list') return homeSessions;
+            if (id === DESIGN_ACTION_IDS.extract) {
+                const { windowId } = input as { windowId: number };
+                captures.push(windowId);
+                if (windowId === 1) await pending.promise;
+                return { evidence: siteEvidence };
+            }
+            if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+            throw new Error(id);
+        };
+        const references = [1, 2].map(windowId => ({ id: String(windowId), kind: 'window' as const, name: String(windowId), detail: 'Window',
+            input: { kind: 'window', machineId: 'machine', displayId: 'display', pid: 7, windowId } }));
+        const view = render(<DesignSystemCreate serverId="home" executeAction={executeAction} signal={new AbortController().signal}
+            initialReferences={references} phone={false} onClose={() => undefined} onBlended={() => undefined} />);
+        try {
+            await view.render();
+            await act(async () => view.button('Extract').click());
+            expect(captures).toEqual([1]);
+            await act(async () => pending.resolve());
+            expect(captures).toEqual([1, 2]);
+        } finally { pending.resolve(); await view.unmount(); }
+    });
+
     it('binds a website reference from Home to a Session on the same Home', async () => {
         const reads: unknown[] = [];
         const row = (id: string, serverId: string) => ({ id, serverId, title: id, active: true, presence: null, updatedAt: 1 });

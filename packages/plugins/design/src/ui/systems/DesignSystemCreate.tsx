@@ -289,6 +289,7 @@ type SourceRun = {
     references: readonly DesignReference[];
     reads: Readonly<Record<string, DesignReadState>>;
     sessionAddress?: ActionSessionAddressV1;
+    windowReads: Map<string, Promise<DesignEvidenceV1>>;
     order: number;
     synthesis: 'waiting' | 'running' | 'done' | 'blocked';
 };
@@ -429,14 +430,29 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
             finishReads(active);
             return;
         }
-        publish({ status: 'running' });
         try {
             const address = reference.kind === 'window' ? reference.sourceSession ?? active.sessionAddress
                 : reference.kind === 'website' ? active.sessionAddress : undefined;
             const input = address ? { ...reference.input, sessionId: address.sessionId } : reference.input;
-            const evidence = await readDesignSourceEvidence(executeAction, input, {
-                signal: active.signal, ...(address ? { sessionAddress: address } : {}),
-            });
+            const read = () => {
+                active.signal.throwIfAborted();
+                publish({ status: 'running' });
+                return readDesignSourceEvidence(executeAction, input, {
+                    signal: active.signal, ...(address ? { sessionAddress: address } : {}),
+                });
+            };
+            let pending: Promise<DesignEvidenceV1>;
+            if (reference.kind === 'window' && address) {
+                // Capture and style queries use the selected target on this Session.
+                const key = JSON.stringify([address.serverId, address.sessionId]);
+                const previous = active.windowReads.get(key);
+                if (previous) publish({ status: 'pending' });
+                pending = previous ? previous.catch(() => undefined).then(read) : read();
+                active.windowReads.set(key, pending);
+            } else {
+                pending = read();
+            }
+            const evidence = await pending;
             if (active.signal.aborted) return;
             publish({ status: 'done', evidence, order: ++active.order });
         } catch (error) {
@@ -452,7 +468,7 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
         if (signal.aborted || (needsSession && !chosenSession)) return;
         run.current?.controller.abort();
         const controller = new AbortController();
-        const active: SourceRun = { controller, signal: AbortSignal.any([signal, controller.signal]), references, reads: {}, order: 0, synthesis: 'waiting',
+        const active: SourceRun = { controller, signal: AbortSignal.any([signal, controller.signal]), references, reads: {}, windowReads: new Map(), order: 0, synthesis: 'waiting',
             ...(chosenSession ? { sessionAddress: chosenSession } : {}) };
         run.current = active;
         setReads(active.reads);
