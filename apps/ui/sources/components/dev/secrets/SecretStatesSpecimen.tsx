@@ -110,6 +110,7 @@ function RequiredSecret() {
         defaultSecretId: null,
         defaultSecretIdByEnvVarName: null,
         allowManage: true,
+        accountScope: null,
         allowSessionOnly: false,
         onResolve: noop,
       },
