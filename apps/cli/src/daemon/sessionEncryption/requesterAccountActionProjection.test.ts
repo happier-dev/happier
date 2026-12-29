@@ -1922,7 +1922,7 @@ describe('admitted requester Action projection', () => {
     } finally { await prepared.dispose(); }
   });
 
-  it.each(['guest', 'later'] as const)('opens a guest Run key at its installation when Home names the %s key', async named => {
+  it.each(['guest', 'later'] as const)('accepts repeated delivery of a keyless Workflow start when Home names the %s key', async named => {
     const { createArtifactOwnerRecipientFixture } = await import('@/api/artifacts/accountArtifactStore.testkit');
     const { createWorkflowRequesterCustody, acquireWorkflowRequesterCredentials } = await import('@/daemon/workflows/requesterCustody');
     const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
@@ -1995,6 +1995,7 @@ describe('admitted requester Action projection', () => {
         await acquired?.release();
         return acquired;
       };
+      await custody.retain({ scopeId: runId, machineId: 'machine' });
       await custody.retain({ scopeId: runId, machineId: 'machine' });
       await custody.retain({ scopeId: 'saved-trigger', machineId: 'machine', automationId: 'automation' });
       expect((await acquire(runId))?.credentials.heldWorkflowRun).toEqual({ runId, birth: workflowRunBirth });

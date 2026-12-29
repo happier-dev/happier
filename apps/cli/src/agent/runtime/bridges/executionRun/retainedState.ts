@@ -120,6 +120,7 @@ export const RetainedExecutionRunRecordSchema = z.strictObject({
   requesterWorkAttributionV1: z.optional(RequesterWorkAttributionV1Schema),
   /** Original signed admission for requester hints after host loss; sealed with the private record. */
   executionAuthorizationToken: z.optional(z.string().check(z.minLength(1))),
+  guestWorkKey: z.optional(z.string().check(z.base64())),
   state: RetainedRunStateSchema,
   /** Stable identity for redelivery if recovery is interrupted after the loss commit. */
   terminalEventId: z.optional(z.string().check(z.minLength(1))),
@@ -130,7 +131,7 @@ export function projectRetainedExecutionRunState(run: ExecutionRunState): Retain
   // Materialized auth, transient registrations, Account settings and turn authority
   // are deliberately not restart inputs. Resume re-resolves current material.
   const { runtimeSettings: _settings, requesterWorkAttributionV1: _attribution, projectSetup: _setup,
-    executionAuthorization: _authorization, scmComparisonOperations: _comparisonOperations,
+    executionAuthorization: _authorization, guestWorkKey: _guestWorkKey, scmComparisonOperations: _comparisonOperations,
     actionInvocation: _invocation, requesterReviewPorts: _reviewPorts, workflowUsage: _workflowUsage,
     broughtStartContent, launch, ...state } = run;
   const { connectedServicesRegistration: _registration, connectedServicesSelectionAgent: _agent, ...selection } = launch ?? {};

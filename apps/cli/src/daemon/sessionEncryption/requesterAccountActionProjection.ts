@@ -2037,10 +2037,14 @@ async function prepareRequesterAccountActionContextWithCustody(
         : null;
     if (!credentials) return refused('requester_credentials_open');
     const workflowRunId = root.data.binding.workflowRequesterConfirmation?.runId;
-    if (encoded?.workflowRunBirth && workflowRunId) bindHeldWorkflowRun(credentials, { runId: workflowRunId, birth: encoded.workflowRunBirth,
-      ...(encoded.workflowRunSources ? { savedSources: encoded.workflowRunSources } : {}),
-      ...(encoded.machineSetupPreset ? { machineSetupPreset: encoded.machineSetupPreset } : {}),
-      ...(encoded.workflowReplaySourceKey ? { replaySourceKey: encoded.workflowReplaySourceKey } : {}) });
+    if (encoded?.workflowRunBirth && workflowRunId) {
+      const { guestWorkKey: _storedKey, ...birth } = encoded.workflowRunBirth;
+      bindHeldWorkflowRun(credentials, {
+        runId: workflowRunId, birth: { ...birth, ...(encoded.guestWorkKey ? { guestWorkKey: encoded.guestWorkKey } : {}) },
+        ...(encoded.workflowRunSources ? { savedSources: encoded.workflowRunSources } : {}),
+        ...(encoded.machineSetupPreset ? { machineSetupPreset: encoded.machineSetupPreset } : {}),
+        ...(encoded.workflowReplaySourceKey ? { replaySourceKey: encoded.workflowReplaySourceKey } : {}) });
+    }
     // Home verifies the signed root and the ordinary bearer independently.
     // Only borrow identity from custody for the exact bearer opened above.
     const resolveAuthenticatedAccountId = !hasBox && sessionCustody
@@ -2161,6 +2165,8 @@ async function prepareRequesterAccountActionContextWithCustody(
           }));
       return { ...prepared, dispose: admitted.dispose, resolveEncryption: admitted.resolveEncryption,
         ...(accountKeyProofChecked ? { accountKeyProofChecked } : {}),
+        ...(encoded?.guestWorkKey ? { guestWorkKey: encoded.guestWorkKey } : {}),
+        ...(encoded?.guestWorkProof ? { guestWorkProof: encoded.guestWorkProof } : {}),
         ...(recipientTransport ? { recipientTransport: {
           machineId: input.machineId, installationId: input.installationId, serverIdentityId: input.serverIdentityId,
           installationPrivateKey: input.installationPrivateKey, isCurrent: admitted.isCurrent,

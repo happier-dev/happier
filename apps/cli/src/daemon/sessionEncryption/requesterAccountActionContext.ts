@@ -347,8 +347,7 @@ export function rebindRequesterAccountActionContext(
   const sameRoot = (verifiedRequester || approvedData || pressedMaterial) && authorization.token === previous.token
     && sameStrictJsonValue(authorization.binding, previous.binding);
   const bound = verifiedRequester && sameRoot
-    ? retainVerifiedExternalActionRequester({ authorization: carrier, isCurrent: verifiedRequester.isCurrent,
-      ...(verifiedRequester.ownerShareUnlisted ? { ownerShareUnlisted: true } : {}) })
+    ? retainVerifiedExternalActionRequester({ ...verifiedRequester, authorization: carrier })
     : carrier;
   if (approvedData && sameRoot) approvedAskPluginData.set(bound, approvedData);
   if (pressedMaterial && sameRoot) retainPressedWorkflowMaterial(bound, pressedMaterial);

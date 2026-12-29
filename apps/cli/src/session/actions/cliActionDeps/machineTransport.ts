@@ -45,6 +45,8 @@ import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAtt
 import { isPressedMachineSetupStepV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 
+import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isScopedDetachedRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+
 export { executionRunAuthorityCeiling } from '@/session/transport/rpc/machineRpc';
 
 /** A fresh Workflow native child is observed only after its signed ingress. */
@@ -107,6 +109,7 @@ export type CliOriginalAccountMachineActionDispatch = (input: Readonly<{
     /** `run_content`: only a Run whose Discussion key or account goes along to somebody else's computer. */
     foreignTargetOnly?: true | 'run_content';
     runResumeReceipt?: string;
+    detachedWorkObservation?: Parameters<typeof dispatchOriginalAccountAction>[0]['detachedWorkObservation'];
     withMachineDelivery?: Parameters<typeof dispatchOriginalAccountAction>[0]['withMachineDelivery'];
     /** Signed Session routes already resolved the linked Machine for transport placement. */
     sessionTarget?: Readonly<{ kind: 'session'; sessionId: string }>;
@@ -290,13 +293,25 @@ export function createCliMachineActionTransport(
     const context = input.context;
     if (!params.credentials || context.externalActionExecutionAuthorization || context.externalActionCredential
       || context.rpcSessionAuthorization || context.causalPermissionAuthority) return null;
-    // The original-Account invocation contract carries host and Plugin callers only.
     const caller = context.actionCaller ?? { kind: 'host' as const };
-    if (caller.kind !== 'host' && caller.kind !== 'plugin') return null;
+    const installedMachineId = params.machineActionDirectTargetTransport?.machineId;
+    const accountId = readAccountIdFromToken(params.credentials.token);
+    const workflowRunControl = caller.kind === 'workflowRun' && caller.authorization.principal.kind === 'host'
+      && !params.credentials.heldWorkflowRun && !params.credentials.pressedWorkflowRun
+      && (!context.expectedAccountId || context.expectedAccountId === accountId)
+      && input.foreignTargetOnly === 'run_content' && !input.sessionTarget
+      && installedMachineId !== undefined && installedMachineId !== input.machineId
+      && isScopedDetachedRunActionIdV1(input.actionId) && input.actionId !== EXECUTION_RUN_START_ACTION_ID_V1
+      && input.actionId !== EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1;
+    if (!workflowRunControl && caller.kind !== 'host' && caller.kind !== 'plugin') return null;
+    // The local Workflow already admitted this step. The remote Account route
+    // receives it under the automation ceiling used by that step.
+    const invocationContext = workflowRunControl
+      ? { ...context, actionCaller: { kind: 'host' as const }, authority: 'account_automation' as const }
+      : { ...context, actionCaller: caller };
     const reviewRun = projectReviewNewRoundRunInvocationV1(input.actionId, input.input, context);
     if (reviewRun) input = { ...input, ...reviewRun };
     const target = input.sessionTarget ?? { kind: 'machine' as const, machineId: input.machineId };
-    const accountId = readAccountIdFromToken(params.credentials.token);
     const serverId = context.serverId ?? params.serverId;
     const serverIdentityId = context.serverIdentityId ?? params.serverIdentityId;
     const provenance = readAuthTokenProvenance(decodeJwtPayload(params.credentials.token), { allowLegacyHome: true });
@@ -304,7 +319,7 @@ export function createCliMachineActionTransport(
     if (input.foreignTargetOnly && !isMachineCliSignIn(params.credentials)) return null;
     const invocation = accountId && serverId && (authentication === 'account' || authentication === 'terminal')
       ? projectExternalActionRequesterInvocationV1({ actionId: input.actionId,
-        context: { ...context, actionCaller: caller },
+        context: invocationContext,
         account: { accountId, serverId, ...(serverIdentityId ? { serverIdentityId } : {}) }, target,
         authentication: { kind: authentication } }) : null;
     if (!invocation || !context.actionRequestId) {
@@ -317,6 +332,7 @@ export function createCliMachineActionTransport(
       ...(serverIdentityId ? { serverIdentityId } : {}), authority: invocation.authority, invocation,
       ...(input.foreignTargetOnly ? { foreignTargetOnly: input.foreignTargetOnly } : {}),
       ...(input.runResumeReceipt ? { runResumeReceipt: input.runResumeReceipt } : {}),
+      ...(input.detachedWorkObservation ? { detachedWorkObservation: input.detachedWorkObservation } : {}),
       ...(input.withMachineDelivery ? { withMachineDelivery: input.withMachineDelivery } : {}),
       ...(input.signal ? { signal: input.signal } : {}) });
   };

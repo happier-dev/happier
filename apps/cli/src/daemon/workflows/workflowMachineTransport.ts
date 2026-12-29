@@ -251,10 +251,16 @@ export function createWorkflowRunMachineTransport(input: Readonly<{
           && machineAdmission?.role === 'manage'
           && machineAdmission.actorAccountId === machineAdmission.custodianAccountId
           && isDetachedComparisonCapture(request, input.transport.machineId);
+        // Only this transport holds the active local claim validated by prepare.
+        // The Run owner still selects records for the admitted requester and scope.
+        const admittedDetachedRun = method.startsWith('execution.run.') && machineAdmission
+          && !options?.rpcContext?.sessionActionOrigin;
         // The Run's captured Home admission is the receiving Machine admission
         // native owners require, as Home's stamp is for the same direct Action.
         return await input.transport.invoke(method, request, { ...options,
-          ...(admittedComparison ? { admissionResult: { ok: true as const, admittedHostWorkflowRequester: machineAdmission } } : {}),
+          ...(admittedDetachedRun ? { localActionContext: { ...options?.localActionContext, ...local } } : {}),
+          ...(admittedComparison || admittedDetachedRun
+            ? { admissionResult: { ok: true as const, admittedHostWorkflowRequester: machineAdmission } } : {}),
           rpcContext: { requesterSessionBootstrap: prepared.admitted, callerAuthority: 'account_automation',
             machineAdmission, verifyMachineAdmissionCurrent: input.isCurrent } });
       },

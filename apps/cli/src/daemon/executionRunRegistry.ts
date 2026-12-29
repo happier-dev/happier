@@ -623,12 +623,14 @@ async function writeRetainedExecutionRunCheckpoint(state: ExecutionRunState, own
     const current = await readRetainedExecutionRunRecord(state.runId);
     const attribution = requesterWorkAttributionV1 ?? state.requesterWorkAttributionV1 ?? current?.requesterWorkAttributionV1;
     const executionAuthorizationToken = state.executionAuthorization?.token ?? current?.executionAuthorizationToken;
+    const guestWorkKey = state.guestWorkKey ?? current?.guestWorkKey;
     const pendingEventId = terminalWorkerUpdate ? state.terminalOccurrenceId : state.status !== 'running'
       && current?.state.finishedAtMs === state.finishedAtMs ? current?.terminalEventId : undefined;
     const record: RetainedExecutionRunRecord = {
       ownerPid,
       ...(attribution ? { requesterWorkAttributionV1: RequesterWorkAttributionV1Schema.parse(attribution) } : {}),
       ...(executionAuthorizationToken ? { executionAuthorizationToken } : {}),
+      ...(guestWorkKey ? { guestWorkKey } : {}),
       ...(ownerProcessStartTimeMs !== undefined ? { ownerProcessStartTimeMs } : {}),
       state: projectRetainedExecutionRunState({
         ...state, ownedVendorSessionId: state.ownedVendorSessionId ?? current?.state.ownedVendorSessionId,

@@ -264,7 +264,7 @@ it('keeps the Session sign-in and the colleague starter when an attached Run reo
                 sessionOptions.parentConnectedServices = bindings('owner-other-sign-in');
                 const reopened = await fixture.restartRunHost();
                 hosted = admittedRunActions({ ...fixture, bridge: reopened });
-                expect(await reopened.getForRequest(runId, sessionId, fixture.requesterWorkAttributionV1)).toMatchObject({
+                expect(await reopened.getForRequest(runId, sessionId, fixture.requesterWorkAttributionV1, { scopedWorkProof: undefined })).toMatchObject({
                     admittedAccountId: fixture.requesterWorkAttributionV1.accountId,
                     launch: { actionRequestAttributionV1: starter, connectedServicesSelection: bindings('owner-session-sign-in') },
                 });

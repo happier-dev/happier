@@ -1,12 +1,14 @@
+import { deriveScopedWorkProofKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { WorkflowAcceptedAuthorizationV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { createWorkflowRunMachineTransport } from '@/daemon/workflows/workflowMachineTransport';
 import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { sealEncryptedDataKeyEnvelopeV1, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { sealExternalActionRequestV2, openExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -37,7 +39,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import axios from 'axios';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
-import { ActionsSettingsV1Schema, MACHINE_PLAIN_DATA_KEY_MARKER, projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
+import { ActionsSettingsV1Schema, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, MACHINE_PLAIN_DATA_KEY_MARKER, projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import { createActionExecutor, computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { projectExternalActionRequesterInvocationV1, sealManagedControllerActionCodecV1, sealExternalActionRequesterAccountContextV1, sealRestrictedReviewBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -51,6 +53,7 @@ import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testki
 import { decodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -87,7 +90,7 @@ import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/re
 import { ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewCommentMutationBatchRequestV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
 import { deriveAdmittedDetachedReviewIdV1, ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
-import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { deriveExecutionRunIdFromActionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { openRunStartChoicesReceiptV1, sealRunStartChoicesReceiptV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
@@ -163,6 +166,8 @@ type ReviewRequest = Readonly<{
   checkOtherTarget?: boolean;
   repeatReviewerFromRunRead?: boolean;
   tryApp?: boolean;
+  checkRunProofRequired?: boolean;
+  checkClaimedWorkflow?: boolean;
   /** Runs inside the admitted request, with the context the real ingress produced. */
   afterStart?: (execute: ReturnType<typeof createCliActionExecutorFromCredentials>['execute'],
     context: ActionExecutorContext) => Promise<void>;
@@ -301,6 +306,11 @@ async function startReview(request: ReviewRequest = {}) {
         ...(request.restricted || request.restrictedInstallation ? { restrictedTarget: true } : {}),
         restrictedReviewStartCodec: true, admittedMachineRole: 'manage' } },
       material: invocationMaterial!, restrictedReviewBirth, invocation,
+      ...((request.checkRunProofRequired || request.checkClaimedWorkflow) && material?.contentRoot ? {
+        guestWorkKey: deriveScopedWorkProofKeyV1(material.contentRoot, {
+          homeId, accountId: requesterId, installationId: installation.installationId,
+        }),
+      } : {}),
       ...(request.detachedEngine && !request.restricted && !request.newRoundOf && !request.agentSession
         && (custodianAccountId !== requesterId || request.restrictedInstallation) ? {
           runSignIns: { ...request.provider?.signIns, ...(reviewChoicesReceipt ? { reviewChoicesReceipt } : {}),
@@ -358,7 +368,10 @@ async function startReview(request: ReviewRequest = {}) {
         const dataEncryptionKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'machine',
           dataKey: randomBytes(32), contentRoot: material.contentRoot, randomBytes })).toString('base64');
         return { status: 200, data: { machine: { id: machineId, installationId: installation.installationId,
-          installationPublicKey: installationKey.toString('base64'), dataEncryptionKey, storageMode: mode } } };
+          installationPublicKey: installationKey.toString('base64'), dataEncryptionKey, storageMode: mode,
+          managedMachineRef: null, metadata: null, metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
+          access: { custodian: { accountId: custodianAccountId, displayName: 'Machine custodian' },
+            role: machineAdmission.role, resourceMode: mode, accessState: 'ready' } } } };
       }
       if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId,
         installationId: installation.installationId, installationPublicKey: installationKey.toString('base64'),
@@ -379,7 +392,9 @@ async function startReview(request: ReviewRequest = {}) {
     const findingPrepares: unknown[] = [];
     vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
       const path = new URL(String(url)).pathname;
-      if (path === `/v1/actions/${actionId}/execution-authorization/verify`) {
+      if (path === `/v1/actions/${actionId}/execution-authorization/verify`
+        || request.checkRunProofRequired && [EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1]
+          .some(id => path === `/v1/actions/${id}/execution-authorization/verify`)) {
         homeVerifications[verificationPhase]++;
         const resolvedTarget = decodeExternalActionResolvedTargetV1(String(config?.headers?.[EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]));
         if (resolvedTarget?.kind === 'session' && resolvedTarget.sessionId === otherSessionId) {
@@ -676,6 +691,126 @@ async function startReview(request: ReviewRequest = {}) {
       const proof = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(item!.principalHeader!, 'base64url').toString('utf8')));
       expect(proof).toMatchObject({ actor: { kind: 'executionRun', runId }, proof: { machineId, installationId: installation.installationId } });
     }
+    if (request.checkRunProofRequired) {
+      const firstRun = runs[0];
+      if (!runRpc || !firstRun || !material?.contentRoot) throw new Error('Expected the guest’s detached Run');
+      expect.soft(Boolean(executionRuns?.get(firstRun.runId)?.guestWorkKey), 'kept Run has a proof key').toBe(true);
+      const person = { rpcContext: { machineAdmission }, verifiedPeerAuthority: 'present_user' as const };
+      for (const method of [SESSION_RPC_METHODS.EXECUTION_RUN_GET, SESSION_RPC_METHODS.EXECUTION_RUN_WAIT,
+        SESSION_RPC_METHODS.EXECUTION_RUN_STOP, SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1,
+        SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START]) {
+        expect.soft(await runRpc.invokeLocal(method, { sessionId: null, runId: firstRun.runId }, person), method)
+          .toMatchObject({ errorCode: 'account_key_proof_required' });
+      }
+      expect(await runRpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, { sessionId: null }, person))
+        .toMatchObject({ runs: [], runsOmittedForProof: 1 });
+      const guestWorkKey = deriveScopedWorkProofKeyV1(material.contentRoot, {
+        homeId, accountId: requesterId, installationId: installation.installationId,
+      });
+      const deviceReads = [
+        { actionId: EXECUTION_RUN_GET_ACTION_ID_V1, input: { sessionId: null, runId: firstRun.runId },
+          result: { run: { runId: firstRun.runId } } },
+        { actionId: EXECUTION_RUN_LIST_ACTION_ID_V1, input: { sessionId: null },
+          result: { runs: [{ runId: firstRun.runId }] } },
+      ];
+      for (const read of deviceReads) {
+        const readBinding = { ...binding, actionId: read.actionId, requestId: read.actionId };
+        const material = { type: 'dataKey' as const, machineKey: randomBytes(32) };
+        const envelope = sealExternalActionRequestV2({ writePolicy: 'invocation',
+          projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: readBinding, material, input: read.input, randomBytes });
+        const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(envelope);
+        const executionAuthorization = sealManagedControllerActionCodecV1({
+          authorization: { v: 1, token: read.actionId, binding: {
+            ...rootAuthorization.binding, ...readBinding, admittedMachineRole: 'manage', requestEnvelopeDigest,
+          } }, material, guestWorkProofKeys: [guestWorkKey], ...recipient, randomBytes,
+        });
+        const raw = await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!({
+          actionId: read.actionId, envelope, executionAuthorization,
+          principal: { accountId: requesterId, authority: 'present_user', authentication }, placement: { machineId, target },
+        }, { authorization: ACTION_API_SERVER_ORIGIN, signal: new AbortController().signal, machineAdmission });
+        const delivery = parseExternalActionDaemonDispatchResult(raw);
+        const response = delivery?.kind === 'response' ? delivery.prepared.response : undefined;
+        expect(response?.v).toBe(2);
+        if (response?.v !== 2) throw new Error('Expected the protected Run response');
+        const execution = openExternalActionResponseV2({ envelope: response, request: envelope,
+          binding: { ...readBinding, requestEnvelopeDigest }, material });
+        expect(execution, JSON.stringify(execution)).toMatchObject({ ok: true, result: read.result });
+      }
+    }
+    if (request.checkClaimedWorkflow) {
+      const firstRun = runs[0];
+      if (!runRpc || !firstRun?.requester) throw new Error('Expected the guest’s detached Run');
+      await seedTestServerProfile({ id: firstRun.requester.serverId, serverUrl: homeUrl, homeId });
+      const signal = new AbortController().signal;
+      const makeWorkflow = (workflowCredentials: typeof credentials) => createWorkflowRunMachineTransport({
+        runId: 'claimed-workflow', credentials: workflowCredentials, requesterWorkAttributionV1: firstRun.requester, machineAdmission,
+        boundary: { serverId: firstRun.requester.serverId, serverHttpBaseUrl: homeUrl, happyHomeDir: homeDir,
+          getObservedServerIdentityId: () => homeId },
+        isCurrent: async () => true, signal,
+        transport: { machineId, invoke: (method, input, options) => runRpc.invokeLocal(method, input, { ...options, signal }) },
+      });
+      const key = executionRuns?.get(firstRun.runId)?.guestWorkKey;
+      if (!key || !material?.contentRoot) throw new Error('Expected the guest’s encryption material');
+      const contentRoot = material.contentRoot;
+      const { bindHeldWorkflowRun } = await import('@/persistence');
+      const claimWorkflow = (guestWorkKey?: string) => {
+        const runDataKey = randomBytes(32);
+        const workflow = makeWorkflow(bindHeldWorkflowRun({ ...credentials, encryption: null }, {
+          runId: 'claimed-workflow', birth: {
+            runDataKey: encodeBase64(runDataKey),
+            dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+              purpose: 'workflow-run', contentRoot, dataKey: runDataKey, randomBytes,
+            })),
+            ...(guestWorkKey ? { guestWorkKey } : {}),
+            launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+              workDepthLimit: 4, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
+          },
+        }));
+        onTestFinished(() => workflow.dispose());
+        return workflow;
+      };
+      const workflow = claimWorkflow(key);
+      const invoke = (claim: typeof workflow, method: string, input: object) => claim.transport.invoke(method, { sessionId: null, ...input }, {
+        localActionContext: { surface: 'agent', authority: 'account_automation',
+          executionRunWorkflowRunId: 'claimed-workflow', requesterWorkAttributionV1: firstRun.requester,
+          actionRequestId: claim === workflow ? 'guest-workflow-step' : 'legacy-workflow-step', agentStartWorkDepth: 1,
+          actionCaller: { kind: 'workflowRun', runId: 'claimed-workflow',
+            authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } },
+      });
+      // Open the protected Run through the captured Workflow, without a device request.
+      expect(await workflow.transport.invoke(SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+        { sessionId: null, runId: firstRun.runId })).toMatchObject({ run: { runId: firstRun.runId } });
+      reviewTurn = undefined;
+      const childInput = {
+        cwd, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'opencode' },
+        instructions: 'Summarize the result.', permissionMode: 'read_only',
+        retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+      };
+      const child = await invoke(workflow, SESSION_RPC_METHODS.EXECUTION_RUN_START, childInput);
+      expect(child).toMatchObject({ runId: expect.any(String) });
+      const { runId } = child as { runId: string };
+      expect(await invoke(workflow, SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, { runId }))
+        .toMatchObject({ result: { run: { runId, status: 'succeeded' } } });
+      expect(await invoke(workflow, SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId }))
+        .toMatchObject({ run: { runId, status: 'succeeded' } });
+      expect(executionRuns?.get(runId)?.requesterWorkAttributionV1).toEqual(firstRun.requester);
+      expect(executionRuns?.get(runId)?.guestWorkKey === key).toBe(true);
+      const legacy = claimWorkflow();
+      const target = { sessionId: null, runId };
+      expect.soft(await legacy.transport.invoke(SESSION_RPC_METHODS.EXECUTION_RUN_SEND,
+        { ...target, message: 'Continue the task.' })).toMatchObject({ errorCode: 'account_key_proof_required' });
+      expect.soft(await legacy.transport.invoke(SESSION_RPC_METHODS.EXECUTION_RUN_GET, target))
+        .toMatchObject({ errorCode: 'account_key_proof_required' });
+      const legacyChild = await invoke(legacy, SESSION_RPC_METHODS.EXECUTION_RUN_START, childInput);
+      expect(legacyChild).toMatchObject({ runId: expect.any(String) });
+      const legacyRunId = (legacyChild as { runId: string }).runId;
+      expect(legacyRunId).not.toBe(runId);
+      expect(await invoke(legacy, SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, { runId: legacyRunId }))
+        .toMatchObject({ result: { run: { runId: legacyRunId, status: 'succeeded' } } });
+      expect(await invoke(legacy, SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: legacyRunId }))
+        .toMatchObject({ run: { runId: legacyRunId, status: 'succeeded' } });
+      expect(executionRuns?.get(legacyRunId)?.guestWorkKey).toBeUndefined();
+    }
     if (request.repeatReviewerFromRunRead) {
       const firstRun = runs[0];
       if (!runRpc || !firstRun || !material?.contentRoot || !reviewer) throw new Error('Expected the guest’s first detached Run');
@@ -713,7 +848,7 @@ let runtimeFixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture
 beforeAll(async () => {
   // Use the installed catalog and real Git owner for the detached Run subject.
   runtimeFixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-    runtimeOptions: { pluginIds: ['happier.agent.codex', 'happier.review.roborev', 'happier.scm.backend.git'] } });
+    runtimeOptions: { pluginIds: ['happier.agent.codex', 'happier.agent.opencode', 'happier.review.roborev', 'happier.scm.backend.git'] } });
 });
 afterAll(async () => { await runtimeFixture?.dispose(); });
 afterEach(() => { reviewRuntimeOptions.length = 0; reviewTurn = undefined; vi.restoreAllMocks(); resetServerFeaturesClientForTests(); });
@@ -826,6 +961,15 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     });
     expect(review.runs).toEqual([{ runId: expect.any(String),
       requester: expect.objectContaining({ accountId: requesterId, machineId, serverId: homeId }) }]);
+  });
+
+  it('requires a device proof to open an encrypted guest’s detached Run', async () => {
+    await startReview({ detachedEngine: true, encrypted: true, installedAccountId: 'machine-custodian', checkRunProofRequired: true });
+  });
+
+  it.each(['full', 'restricted'] as const)('requires the claimed Workflow key to send to or read a finished Run (%s)', async accessClass => {
+    await startReview({ detachedEngine: true, encrypted: true, installedAccountId: 'machine-custodian',
+      restrictedInstallation: accessClass === 'restricted', checkClaimedWorkflow: true });
   });
 
   it('carries the reviewer from the first detached Run read into New round', async () => {

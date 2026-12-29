@@ -156,6 +156,17 @@ export function deriveSessionGitIdentitySeedV1(input: Readonly<{ installationPri
     encodeUtf8(JSON.stringify(['happier:session-git-identity:v1', input.homeId, input.sessionId])), 32);
 }
 
+export function deriveScopedWorkProofKeyV1(contentRoot: Uint8Array, scope: Readonly<{
+  homeId: string; accountId: string; installationId: string;
+}>): Uint8Array {
+  const root = deriveContentRootChild(contentRoot, 'happier:guest-work-proof:v1');
+  try {
+    return deriveKey(root, 'Happier scoped work proof', [scope.homeId, scope.accountId, scope.installationId]);
+  } finally {
+    root.fill(0);
+  }
+}
+
 type ArmedWorkflowRunScopeV1 = Readonly<{
   homeId: string; accountId: string; automationId: string;
 }>;

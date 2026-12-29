@@ -1243,7 +1243,7 @@ describe('createHappierMcpServer real host admission', () => {
         });
         // Only the daemon knows this Machine's installed engines. The Review start itself never leaves the Session host.
         expect(daemonActionIds).toEqual(['review.engines.list']);
-        expect(manager?.listPublicForRequest({}, sessionId)).toEqual([]);
+        expect(manager?.listPublicForRequest({}, sessionId, undefined, undefined, undefined)?.runs).toEqual([]);
       } finally {
         await client.close(); await bridge.happierMcpServer.stop(); await authority.close();
         registration.dispose(); await manager?.dispose(); await catalogs.close();
@@ -1321,7 +1321,7 @@ describe('createHappierMcpServer real host admission', () => {
         { code: 'invalid_value', path: ['ioMode'], acceptedValues: ['streaming'] },
       ]);
       expect(content.text).not.toContain(request.instructions);
-      expect(manager?.listPublicForRequest({}, sessionId)).toEqual([]);
+      expect(manager?.listPublicForRequest({}, sessionId, undefined, undefined, undefined)?.runs).toEqual([]);
       const discovery = CallToolResultSchema.parse(await client.callTool(resolveOptions({ actionId: 'execution.run.start', fieldPath: 'intent' })));
       expect(discovery.isError ?? false, JSON.stringify(discovery)).toBe(false);
       const optionContent = discovery.content.find(item => item.type === 'text');

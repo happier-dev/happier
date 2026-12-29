@@ -2,6 +2,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { basename, join } from 'node:path';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createScopedWorkProofsV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The publication fixture imports fs; load it before replacing that OS boundary.
@@ -85,6 +87,32 @@ function bridge(options?: Partial<ExecutionRunHostBridgeOptions>) {
 }
 
 describe('execution lifecycle restart recovery', () => {
+  it('opens both generations of retained detached Runs after recovery', async () => {
+    const requester = { serverId: 'home', accountId: 'person', machineId: 'machine', installationId: 'installation' };
+    const keys = [new Uint8Array(32).fill(22), new Uint8Array(32).fill(17)];
+    const items = ['current', 'earlier', 'without-key'];
+    for (const [index, runId] of items.entries()) {
+      const key = keys[index];
+      const run = { ...state(null, 'resumable'), runId, status: 'succeeded' as const, finishedAtMs: 2,
+        requesterWorkAttributionV1: requester, ...(key ? { guestWorkKey: encodeBase64(key) } : {}) };
+      await retainExecutionRunState(run);
+    }
+
+    const reopened = bridge({ runtimeAccountId: 'installed' });
+    await reopened.recoverRetainedRuns();
+    await expect(reopened.getForRequest('earlier', null, requester, { scopedWorkProof: null }))
+      .rejects.toMatchObject({ errorCode: 'account_key_proof_required' });
+    const request = { requestId: 'list-after-recovery' };
+    const proof = (held: readonly Uint8Array[]) => ({ request, proofs: createScopedWorkProofsV1(request, held) });
+    const list = (held: readonly Uint8Array[]) => reopened.listPublicForRequest({}, null, requester, undefined, proof(held));
+    expect(list(keys)?.runs.map(run => run.runId).sort()).toEqual([...items].sort());
+    expect(list([keys[0]!])?.runs.map(run => run.runId).sort()).toEqual(['current', 'without-key']);
+    expect(list([])?.runs.map(run => run.runId)).toEqual(['without-key']);
+    expect(list([keys[0]!])?.runsOmittedForProof).toBe(1);
+    expect(list(keys)?.runsOmittedForProof).toBeUndefined();
+    expect(list(keys)?.runs.every(run => !('guestWorkKey' in run))).toBe(true);
+  });
+
   it('keeps the cold Run refusal when retained requester cleanup fails', async () => {
     const run = { ...state(null, 'resumable'), requesterWorkAttributionV1: {
       serverId: 'home', accountId: 'requester', machineId: 'machine', installationId: 'installation',
@@ -257,7 +285,7 @@ describe('execution lifecycle restart recovery', () => {
     });
     expect(restarted.getPublic(run.runId)?.lifecycle).toEqual({ v: 1, state: 'recoverable' });
     expect(JSON.stringify(restarted.get(run.runId))).not.toContain('future');
-    expect(restarted.listPublicForRequest({}, sessionId, run.requesterWorkAttributionV1)?.map((item) => item.runId)).toEqual([run.runId]);
+    expect(restarted.listPublicForRequest({}, sessionId, run.requesterWorkAttributionV1, undefined, undefined)?.runs.map((item) => item.runId)).toEqual([run.runId]);
     const restored = restarted.get(run.runId);
     if (!restored) throw new Error('Expected restored control state');
     let resumedThread: string | undefined;

@@ -338,6 +338,12 @@ waiting has no proof, gets nothing and is replaced by the computer on its next c
 delivery it left unopened can't be used, and that computer has to be paired again. Released
 0.2 clients never send or read this request, and their stored credentials don't change.
 
+## Guest background Runs and encrypted Workflow starts (unreleased 0.3)
+
+Guests using a new 0.3 App or CLI need a receiving computer on the matching
+0.3 build for background Runs and encrypted Workflow starts. Update the
+receiving computers first, then the App and CLI.
+
 ## Saved Secrets after a recovery-key replacement (unreleased 0.3)
 
 The Home returns the Saved Secret recipient envelope stored for the admitted Account.

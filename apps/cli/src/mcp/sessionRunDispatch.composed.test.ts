@@ -458,7 +458,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       expect.soft(daemonOutcomes.slice(completedReads)).toMatchObject([
         { actionId: REVIEW_ENGINES_LIST_ACTION_ID_V1, ok: false, code: 'invalid_token' },
       ]);
-      expect(manager?.listPublicForRequest({}, h.sessionId) ?? []).toEqual([]);
+      expect(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs ?? []).toEqual([]);
       return;
     }
     const request = { intent: 'task', backendTarget: { kind: 'agent', identity }, instructions: 'Reply only.', modelId: 'fixture-model',
@@ -515,7 +515,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       const refused = await start(input);
       expect.soft(refused, JSON.stringify({ refused, daemonOutcomes })).toMatchObject({ ok: false, errorCode,
         details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
-      expect.soft(manager?.listPublicForRequest({}, h.sessionId) ?? []).toHaveLength(0);
+      expect.soft(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs ?? []).toHaveLength(0);
     };
     if (scenario === 'account_depth') {
       await refusePolicy({ workDepthLimit: 0 }, request, 'work_depth_exceeded');
@@ -542,7 +542,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       expect.soft(refused).toMatchObject(scenario === 'guest_policy_unavailable'
         ? { ok: false, errorCode: guestRefusal.errorCode, error: guestRefusal.error }
         : { ok: false, errorCode: 'native_agent_privileged_effect_authority_unavailable' });
-      expect.soft(manager?.listPublicForRequest({}, h.sessionId) ?? []).toHaveLength(0);
+      expect.soft(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs ?? []).toHaveLength(0);
       return;
     }
     const result = await start(request);
@@ -557,7 +557,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
     const accepted = z.object({ result: z.object({ runId: z.string() }) }).parse(result);
     expect(manager?.get(accepted.result.runId)).toMatchObject({ sessionId: h.sessionId, depth: 1,
       backendId: h.retainedAgent.agentId, permissionMode: 'read_only' });
-    expect(manager?.listPublicForRequest({}, h.sessionId)).toHaveLength(1);
+    expect(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs).toHaveLength(1);
     if (protectedGuest) {
       const { runId } = accepted.result;
       expect(manager?.get(runId)?.requesterWorkAttributionV1).toEqual(guest);
@@ -632,7 +632,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       const refused = await start(input);
       expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode,
         details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
-      expect(manager?.listPublicForRequest({}, h.sessionId)).toHaveLength(1);
+      expect(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs).toHaveLength(1);
     };
     if (scenario === 'ordinary_run_authority') {
       selectionAvailable = false;
@@ -649,24 +649,24 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       // A read-only Agent is refused at its tool's entrance, before anything of a Run exists.
       expect(await start({ ...request, intent: 'delegate', permissionMode: 'workspace_write' }))
         .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
-      expect(manager?.listPublicForRequest({}, h.sessionId)).toHaveLength(1);
+      expect(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs).toHaveLength(1);
       permission = 'yolo';
       const unknownAgent = await start({ ...request, backendTarget: { kind: 'agent',
         identity: { pluginId: 'acme.unadmitted', localId: 'agent' } } });
       expect(unknownAgent, JSON.stringify(unknownAgent)).toMatchObject({ ok: false,
         details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
-      expect(manager?.listPublicForRequest({}, h.sessionId)).toHaveLength(1);
+      expect(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs).toHaveLength(1);
       return;
     }
     foreignAccount = true;
     const recipient = await start(request);
     expect(recipient, JSON.stringify(recipient)).toMatchObject({ ok: false });
-    expect(manager?.listPublicForRequest({}, h.sessionId)).toHaveLength(1);
+    expect(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs).toHaveLength(1);
     foreignAccount = false;
     h.f.retire();
     const retiredMachine = await start(request);
     expect(retiredMachine, JSON.stringify(retiredMachine)).toMatchObject({ ok: false });
-    expect(manager?.listPublicForRequest({}, h.sessionId)).toHaveLength(1);
+    expect(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs).toHaveLength(1);
   } finally {
     try { await client.close(); await runtime.mcp.close(); }
     finally {

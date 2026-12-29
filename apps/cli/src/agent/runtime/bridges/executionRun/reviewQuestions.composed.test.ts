@@ -209,8 +209,8 @@ describe('native Run clarification through the Run and Action owners', () => {
             const requestId = readPendingIds(started.runId)[0]!;
             if (standalone) {
                 expect(manager.getPublic(started.runId)?.attention).toMatchObject({ kind: 'user_action_required' });
-                await expect(manager.getForRequest(started.runId, null, requester)).resolves.toMatchObject({ runId: started.runId });
-                await expect(manager.getForRequest(started.runId, null, { ...requester, accountId: 'account' })).resolves.toBeNull();
+                await expect(manager.getForRequest(started.runId, null, requester, { scopedWorkProof: undefined })).resolves.toMatchObject({ runId: started.runId });
+                await expect(manager.getForRequest(started.runId, null, { ...requester, accountId: 'account' }, { scopedWorkProof: undefined })).resolves.toBeNull();
             }
             const readOfferedAnswer = async (): Promise<ExecutionRunPermissionRespondActionInput> => {
                 const { executionRunGet, executionRunList } = createExecutionRunRpcActionDeps({

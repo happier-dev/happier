@@ -16,6 +16,68 @@ import { createPluginInstallationReviewFixture } from '../testing/pluginInstalla
 import { createActionAutomationPortV1 } from './executor/actionAutomationAdmission.js';
 
 describe('Machine approval replay composition', () => {
+  it.each([
+    {
+      description: 'keeps the asking Run when replaying an approved detached start',
+      actionId: 'execution.run.start',
+      input: { sessionId: null, cwd: '/workspace', intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        instructions: 'Run the child task', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+        runClass: 'bounded', ioMode: 'request_response' },
+      expectedCaller: 'asking-run',
+    },
+    {
+      description: 'omits the caller when an approved stop names the asking Run',
+      actionId: 'execution.run.stop',
+      input: { sessionId: null, runId: 'asking-run' },
+      expectedCaller: undefined,
+    },
+  ] as const)('$description', async ({ actionId, input, expectedCaller }) => {
+    const settings = ActionsSettingsV1Schema.parse({ v: 1 });
+    const context: ActionExecutorContext = {
+      surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' },
+      runtimeAccountId: 'owner', serverId: 'home', serverIdentityId: 'srv_home',
+      actionRequestId: 'run-action-request', defaultSessionMachineId: 'controller', runtimeRunId: 'asking-run',
+      callerPermissionMode: 'read-only',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+    };
+    let stored = ApprovalRequestV2Schema.parse({ v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2,
+      createdBy: { surface: 'agent' }, requestedSurface: 'agent', summary: 'Act on a Run', actionId, actionArgs: input,
+      decision: { kind: 'approve', decidedAtMs: 2 },
+      executionOriginV1: buildApprovalExecutionOriginV1({ actionId, input, context, targetSessionId: null }),
+    });
+    let runtimeRunId: string | null | undefined = null;
+    const executor = createActionExecutor({
+      actionAutomations: createActionAutomationPortV1({ accountId: 'owner',
+        seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      resolveAgentStartContext: async () => ({
+        caller: { kind: 'originless', runId: 'asking-run', runDepth: 0 },
+        baseline: { machineId: 'controller', directory: '/workspace' },
+        ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'read-only',
+      }),
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'controller' }),
+      executionRunStart: async (sessionId, request, options) => {
+        expect(sessionId).toBeNull();
+        expect(request).toMatchObject({ instructions: 'Run the child task' });
+        runtimeRunId = options?.runtimeAccountContext?.runtimeRunId;
+        return { runId: 'child-run', callId: 'child-call', sidechainId: 'child-call' };
+      },
+      executionRunStop: async (_sessionId, request, options) => {
+        expect(request).toMatchObject({ runId: 'asking-run' });
+        runtimeRunId = options?.runtimeAccountContext?.runtimeRunId;
+        return { ok: true, status: 'cancelled' };
+      },
+    });
+    const result = await executor.replayApprovedApprovalRequest({ artifactId: 'run-action-approval',
+      callerAuthority: 'present_user', currentAccount: { accountId: 'owner', serverId: 'home',
+        serverIdentityId: 'srv_home', actionsSettings: settings },
+    });
+    expect(result, JSON.stringify(stored.execution)).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(runtimeRunId).toBe(expectedCaller);
+  });
+
   // The other person's computer cannot read the guest's Settings, so its own list has every change Off for an Agent.
   it.each([
     { carried: 'the decision for this Action', runs: true },

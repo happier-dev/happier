@@ -1,10 +1,13 @@
+import { withStoredCredentialRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
+import { EXECUTION_RUN_ACTION_ACTION_ID_V1, EXECUTION_RUN_CANCEL_TURN_ACTION_ID_V1, EXECUTION_RUN_STREAM_CANCEL_ACTION_ID_V1, EXECUTION_RUN_STREAM_READ_ACTION_ID_V1, EXECUTION_RUN_STREAM_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { projectRetainedRunWaitSnapshot } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { readExecutionRunInputRefusal } from '@/agent/runtime/bridges/executionRun/resolveExecutionRunLifecycle';
 import type { ExecutionRunActionTransportOptions } from './types';
 import type { CliActionDepsParams, CurrentMachineControlIdentity, ExecutionRunProtocolV2Requirement, ResolvedSessionTransport } from './types';
 import { executionRunAuthorityCeiling } from './machineTransport';
 import { resolveLocalSessionRpcRoute, type LocalSessionRpcActionContext } from '@/session/transport/rpc/localSessionRpcChannel';
-import { EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, isKeptRunContinuationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_STOP_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, isKeptRunContinuationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { randomUUID } from 'node:crypto';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { withExecutionRunStartFailureDetails, ExecutionRunGetResponseSchema, ExecutionRunGetRequestSchema, ExecutionRunWaitResultSchema, type ExecutionRunStartTargetUnavailableReason } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -25,8 +28,10 @@ import { refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTE
 import { isOriginalAccountActionCustody, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import { usesManagedControllerExternalActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readCliActionBoundSessionId } from '../cliActionBoundSession';
 import type { SessionResumeRequestV1 } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
+import { hasResourceContentRoot } from '@/api/encryption/resourceDataKey';
 import type { cancelExecutionRunStream, ensureExecutionRun, ensureOrStartExecutionRun, executeExecutionRunAction, getExecutionRun, listExecutionRuns, readExecutionRunStream, startExecutionRun, startExecutionRunStream, stopExecutionRun, waitForExecutionRun } from '@/session/services/executionRuns';
 import type { normalizeExecutionRunWaitTimeoutMs } from '@/session/services/executionRunWaitTiming';
 import type { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -422,18 +427,21 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
   };
 
   /** Only a signed request can carry a Discussion's key or the person's account to somebody else's computer. Null: this request needs none. */
-  const sendRunWithItsContent = async (actionId: 'execution.run.start' | 'execution.run.action', machineId: string | null,
-    sessionId: string | null, request: object, opts?: ExecutionRunActionTransportOptions) => {
+  const sendRunWithItsContent = async (actionId: ActionId, machineId: string | null,
+    sessionId: string | null, request: object, opts?: ExecutionRunActionTransportOptions, detachedWorkObservation?: { includeHistory: boolean }) => {
     // Launch provenance belongs to the receiving computer.
-    const { launchOrigin: _launchOrigin, ...input } = { launchOrigin: undefined, ...request, sessionId };
+    const { launchOrigin: _launchOrigin, ...input } = { launchOrigin: undefined, ...request,
+      ...(actionId === SESSION_DELETE_ACTION_ID_V1 ? {} : { sessionId }) };
     const context = opts?.runtimeAccountContext;
     const review = readReviewRunRequestV1(actionId, input);
     const carriesReview = review?.kind === 'follow_up' ? takeNamedReviewV1(actionId, input).reviewDiscussionId : review;
+    const carriesDetachedWork = sessionId === null && params.credentials
+      && hasResourceContentRoot(params.credentials.encryption);
     if (!context || !machineId || machineId === params.machineActionDirectTargetTransport?.machineId
-      || !carriesReview && !startsSessionRunOnPersonsAccountV1(actionId, input)
+      || !carriesDetachedWork && !carriesReview && !startsSessionRunOnPersonsAccountV1(actionId, input)
         && !(isAttachedExecutionRunStartV1(actionId, input) && context.surface === 'cli' && isPresentUserHostInvocation(context))) return null;
     const sent = await host.dispatchOriginalAccountMachineAction({ actionId, machineId, input, context,
-      foreignTargetOnly: 'run_content', ...(opts?.signal ? { signal: opts.signal } : {}) });
+      foreignTargetOnly: 'run_content', detachedWorkObservation, ...(opts?.signal ? { signal: opts.signal } : {}) });
     if (!sent) return null;
     if (sent.ok) return { result: sent.result };
     const refusal = projectExecutionRunMachineAdmissionFailure(sent);
@@ -481,9 +489,22 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     opts?: ExecutionRunActionTransportOptions,
     /** The request as the person's device wrote it; only the signed road reads the Review it names. */
     authored: object = readRecord(request),
+    detachedWorkObservation?: { includeHistory: boolean },
   ): Promise<unknown> => {
     const isStart = method === SESSION_RPC_METHODS.EXECUTION_RUN_START;
     const isSend = method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND;
+    const requesterActionId = method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST ? EXECUTION_RUN_LIST_ACTION_ID_V1
+      : method === SESSION_RPC_METHODS.EXECUTION_RUN_GET ? EXECUTION_RUN_GET_ACTION_ID_V1
+      : method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT ? EXECUTION_RUN_WAIT_ACTION_ID_V1
+      : method === RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND ? EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1
+      : method === SESSION_RPC_METHODS.EXECUTION_RUN_ACTION ? EXECUTION_RUN_ACTION_ACTION_ID_V1
+      : method === SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1 ? EXECUTION_RUN_CANCEL_TURN_ACTION_ID_V1
+      : method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START ? EXECUTION_RUN_STREAM_START_ACTION_ID_V1
+      : method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ ? EXECUTION_RUN_STREAM_READ_ACTION_ID_V1
+      : method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_CANCEL ? EXECUTION_RUN_STREAM_CANCEL_ACTION_ID_V1
+      : method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND ? EXECUTION_RUN_SEND_ACTION_ID_V1
+      : method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP ? EXECUTION_RUN_STOP_ACTION_ID_V1
+      : method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE ? EXECUTION_RUN_ENSURE_ACTION_ID_V1 : undefined;
     const isPassiveRead = method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST
       || method === SESSION_RPC_METHODS.EXECUTION_RUN_GET || method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT;
     const failure = (code: string, runCreation: 'noRunCreated' | 'outcomeUnknown', message?: string,
@@ -503,7 +524,11 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       : undefined;
     const verifiedBinding = verifiedAuthorization?.binding;
     const scopedReview = verifiedBinding && isScopedReviewStartBindingV1(verifiedBinding);
-    const scopedRequester = verifiedBinding && (isScopedDetachedRunBindingV1(verifiedBinding) || scopedReview);
+    const managedDetachedRequester = verifiedBinding?.target.kind === 'machine'
+      && verifiedBinding.target.machineId === verifiedBinding.machineId
+      && verifiedBinding.actionId === requesterActionId
+      && usesManagedControllerExternalActionCodecV1(verifiedBinding);
+    const scopedRequester = verifiedBinding && (isScopedDetachedRunBindingV1(verifiedBinding) || scopedReview || managedDetachedRequester);
     if (scopedRequester && (verifiedBinding.machineId !== direct?.machineId
       || verifiedBinding.installationId !== params.externalActionMachineInstallationId)) {
       return failure('execution_run_target_unavailable', 'noRunCreated', undefined, undefined, 'direct_machine_mismatch');
@@ -530,9 +555,18 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       return failure('execution_run_target_unavailable', 'noRunCreated', undefined, undefined, 'direct_machine_mismatch');
     }
     const isAction = method === SESSION_RPC_METHODS.EXECUTION_RUN_ACTION;
-    const signed = isStart || isAction ? await sendRunWithItsContent(isStart ? 'execution.run.start' : 'execution.run.action',
-      target.machineId, sessionId, authored, opts) : null;
-    if (signed) return signed.result;
+    const ensuredRunId = method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START
+      ? normalizeStringValue(readRecord(request).runId) : null;
+    const signedActionId = isStart ? EXECUTION_RUN_START_ACTION_ID_V1 : isAction ? EXECUTION_RUN_ACTION_ACTION_ID_V1
+      : sessionId !== null ? undefined : requesterActionId ?? (ensuredRunId ? EXECUTION_RUN_ENSURE_ACTION_ID_V1 : undefined);
+    const signed = signedActionId ? await sendRunWithItsContent(signedActionId, target.machineId, sessionId, authored, opts, detachedWorkObservation) : null;
+    if (signed) {
+      const result = signed.result;
+      if (ensuredRunId && result && typeof result === 'object' && (!('ok' in result) || result.ok === true)) {
+        return { ...result, runId: ensuredRunId, created: false };
+      }
+      return result;
+    }
     let ownAdmission: ActionExecutorContext['machineAdmission'];
     let ownRequester: Awaited<ReturnType<NonNullable<NonNullable<typeof direct>['acquireInstalledRequester']>>> = null;
     if (credentials && !admittedScopedRequester && opts?.runtimeAccountContext && direct?.machineId === target.machineId) {
@@ -581,11 +615,6 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           && binding.installationId === params.externalActionMachineInstallationId;
         const hasWorkflowCustody = opts?.workflowRunId && direct.workflowRunId === opts.workflowRunId;
         // Carry the verified requester for these admitted Run calls. A native permission reply also reads its Run.
-        const requesterActionId = method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST ? EXECUTION_RUN_LIST_ACTION_ID_V1
-          : method === SESSION_RPC_METHODS.EXECUTION_RUN_GET ? EXECUTION_RUN_GET_ACTION_ID_V1
-          : method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT ? EXECUTION_RUN_WAIT_ACTION_ID_V1
-          : method === RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND ? EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1
-          : undefined;
         const oauthAuthorization = requesterActionId && opts?.externalActionCredential?.grant.oauth
           ? readRetainedVerifiedExternalActionRequester(opts.externalActionExecutionAuthorization)?.authorization
           : undefined;
@@ -625,6 +654,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
             : {}),
           localActionContext: {
             ...localActionContext,
+            ...(directBackgroundRun && opts?.runtimeAccountContext?.runtimeRunId
+              ? { runtimeRunId: opts.runtimeAccountContext.runtimeRunId } : {}),
             // What the caller's token allows holds for the Run too, also when its Workflow asks.
             ...(callerInputConstraints ? { callerInputConstraints } : {}),
             // The admitting host already decided this one call, by an Ask where its profile wants one.
@@ -838,14 +869,20 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
   };
 
   const actionDeps: CliExecutionRunActionDeps = {
-    detachedSessionDelete: async ({ input, context }) => readMachineActionRpcResult(await callMachineAction({
-      machineId: input.machineId, method: SESSION_RPC_METHODS.SESSION_DELETE, request: input,
-      effectActionId: 'session.delete', exactMachine: true, context,
-      ...(context.authority ? { authority: context.authority } : {}),
-      ...(context.serverId ? { serverId: context.serverId } : {}),
-      ...(context.signal ? { signal: context.signal } : {}),
-      ...(context.actionRequestId ? { requestId: context.actionRequestId } : {}),
-    })),
+    detachedSessionDelete: async ({ input, context }) => {
+      const signed = await sendRunWithItsContent(SESSION_DELETE_ACTION_ID_V1, input.machineId, null, input, {
+        runtimeAccountContext: context, signal: context.signal,
+      });
+      if (signed) return signed.result;
+      return readMachineActionRpcResult(await callMachineAction({
+        machineId: input.machineId, method: SESSION_RPC_METHODS.SESSION_DELETE, request: input,
+        effectActionId: SESSION_DELETE_ACTION_ID_V1, exactMachine: true, context,
+        ...(context.authority ? { authority: context.authority } : {}),
+        ...(context.serverId ? { serverId: context.serverId } : {}),
+        ...(context.signal ? { signal: context.signal } : {}),
+        ...(context.actionRequestId ? { requestId: context.actionRequestId } : {}),
+      }));
+    },
     executionRunCheckProtocolV2: async (sessionId, requirement, opts) => {
       if (
         !requirement.detachedScope
@@ -1116,7 +1153,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     },
     executionRunEnsureOrStart: async (sessionId, request, opts) => {
       if (sessionId === null) {
-        if (!request.runId && params.machineActionDirectTargetTransport) {
+        if (!request.runId && (params.machineActionDirectTargetTransport
+          || params.credentials && hasResourceContentRoot(params.credentials.encryption))) {
           return await ensureOrStartThroughStart(actionDeps.executionRunStart, sessionId, request.start, opts);
         }
         return await callDetachedExecutionRunRpc(
@@ -1302,7 +1340,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       }
       // Signed answers use the same requester's native transport as the other detached Run calls.
       const binding = context.externalActionExecutionAuthorization?.binding;
-      if (context.externalActionCredential || binding && isScopedDetachedRunBindingV1(binding)) {
+      if (context.externalActionCredential || binding && isScopedDetachedRunBindingV1(binding)
+        || params.credentials && hasResourceContentRoot(params.credentials.encryption)) {
         return await callDetachedExecutionRunRpc(null, RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND, request,
           buildExecutionRunCallOptions(context.authority, context.serverId ?? null, context.signal, context.defaultSessionId,
             context.executionRunTargetMachineId, undefined, undefined, context));
@@ -1322,6 +1361,10 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
             executionRunTargetMachineId: context.executionRunTargetMachineId ?? undefined },
         }));
       }
+      const signed = await sendRunWithItsContent(EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, target.machineId, null, request, {
+        runtimeAccountContext: context, signal: context.signal,
+      });
+      if (signed) return readMachineActionRpcResult(signed.result);
       if (!params.credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       const { callExactMachineRpc } = await import("@/session/transport/rpc/machineRpc");
       return readMachineActionRpcResult(await callExactMachineRpc({
@@ -1340,7 +1383,9 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         const target = await resolveExecutionRunMachineTarget(sessionId, opts);
         if (!target.ok) return { ok: false, code: target.errorCode, message: describeExecutionRunTransportNextStep(target.errorCode) };
         const [{ waitForExecutionRun }, { normalizeExecutionRunWaitTimeoutMs }] = await Promise.all([import("@/session/services/executionRuns"), import("@/session/services/executionRunWaitTiming")]);
-        return await waitForExecutionRun({ credentials: params.credentials, machineId: target.machineId,
+        const credentials = params.credentials;
+        const detachedWorkObservation = { includeHistory: false };
+        return await withStoredCredentialRecoveryHistory(credentials, () => waitForExecutionRun({ credentials, machineId: target.machineId,
           serverUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
           ...executionRunAuthorityCeiling(opts), runId: request.runId,
           timeoutMs: normalizeExecutionRunWaitTimeoutMs(request.timeoutSeconds),
@@ -1349,10 +1394,11 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           ...(opts?.onSnapshot ? { onSnapshot: opts.onSnapshot } : {}),
           ...(opts?.signal ? { signal: opts.signal } : {}),
           ...(params.machineActionDirectTargetTransport?.machineId === target.machineId || requiresDirectExecutionRunTransport(opts)
+            || hasResourceContentRoot(credentials.encryption)
             ? { invokeWait: (request: unknown, signal?: AbortSignal) =>
             callDetachedExecutionRunRpc(null, SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, request,
-              { ...opts, exactMachineId: target.machineId, ...(signal ? { signal } : {}) }) } : {}),
-        });
+              { ...opts, exactMachineId: target.machineId, ...(signal ? { signal } : {}) }, readRecord(request), detachedWorkObservation) } : {}),
+        }));
       }
       const scope = admittedRetainedRunScope(sessionId, opts);
       if (scope) {

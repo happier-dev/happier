@@ -1,6 +1,10 @@
+import { EXECUTION_RUN_ACTION_ACTION_ID_V1, EXECUTION_RUN_CANCEL_TURN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { isExecutionRunDraftLaunchOriginV1 } from '@happier-dev/protocol/execution/runs/startRequest';
-import { isReviewRunStartActionIdV1, REVIEW_FOLLOW_UP_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1,
+    EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, EXECUTION_RUN_STOP_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1,
+    isReviewRunStartActionIdV1, REVIEW_FOLLOW_UP_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { bringsPersonSignInToFullMachineV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -211,8 +215,12 @@ export function createUiExecutionRunActionDeps(
             credential: account.credentialAuthorityKind, authority: opts.authority, caller: opts.actionCaller, surface: opts.surface }))
             && await bringsReviewKey(sessionId, opts);
     };
+    type DetachedRequestAction = typeof EXECUTION_RUN_GET_ACTION_ID_V1 | typeof EXECUTION_RUN_LIST_ACTION_ID_V1
+        | typeof EXECUTION_RUN_WAIT_ACTION_ID_V1 | typeof EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1
+        | typeof EXECUTION_RUN_STOP_ACTION_ID_V1;
     const requesterRunAction = async (
-        actionId: 'execution.run.start' | 'execution.run.send' | 'execution.run.ensure' | 'execution.run.stop' | 'execution.run.cancel_turn' | 'execution.run.action',
+        actionId: 'execution.run.start' | 'execution.run.send' | 'execution.run.ensure' | 'execution.run.stop' | typeof EXECUTION_RUN_CANCEL_TURN_ACTION_ID_V1 | typeof EXECUTION_RUN_ACTION_ACTION_ID_V1
+            | typeof SESSION_DELETE_ACTION_ID_V1 | DetachedRequestAction,
         input: unknown,
         opts: NonNullable<ExecutionRunOptions>,
         runResumeReceipt?: ExecutionRunGetResponse['startEnvironmentReceipt'],
@@ -266,13 +274,29 @@ export function createUiExecutionRunActionDeps(
         if (actionId === 'execution.run.start' && !issued) return markRunStartNotIssued(result);
         return result;
     };
+    const holdsDetachedWorkKey = async (opts: NonNullable<ExecutionRunOptions>) => {
+        if (!account || !targetsForeignReviewMachine(account, null, opts)) return false;
+        const { accountMode, encryption } = await account.resolveAccountEncryption(opts.signal);
+        if (accountMode !== 'e2ee') return false;
+        const root = await encryption?.copyCurrentAccountContentRoot();
+        root?.fill(0);
+        return root !== undefined;
+    };
+    const openDetachedRun = async (actionId: DetachedRequestAction, method: string, request: object,
+        opts: NonNullable<ExecutionRunOptions>) => await holdsDetachedWorkKey(opts)
+        ? await requesterRunAction(actionId, { ...request, sessionId: null }, opts)
+        : await callDetachedExecutionRunRpc(method, request, opts);
     return {
         detachedSessionDelete: ({ input, context }) => withActionAccountRequestSignal(account, context.signal,
-            signal => machineRpcWithServerScope({
-                machineId: input.machineId, method: SESSION_RPC_METHODS.SESSION_DELETE, payload: input,
-                serverId: context.serverId, accountId: context.runtimeAccountId, preferScoped: true,
-                signal, onIssued: context.onTransportIssued,
-            })),
+            async signal => {
+                const opts = { ...context, targetMachineId: input.machineId, signal };
+                if (await holdsDetachedWorkKey(opts)) return await requesterRunAction(SESSION_DELETE_ACTION_ID_V1, input, opts);
+                return await machineRpcWithServerScope({
+                    machineId: input.machineId, method: SESSION_RPC_METHODS.SESSION_DELETE, payload: input,
+                    serverId: context.serverId, accountId: context.runtimeAccountId, preferScoped: true,
+                    signal, onIssued: context.onTransportIssued,
+                });
+            }),
         executionRunCheckProtocolV2: (sessionId, requirement, options) => withRunRequestSignal(options, async opts => {
             if (
                 !requirement.detachedScope
@@ -337,17 +361,17 @@ export function createUiExecutionRunActionDeps(
             return issued ? result : markRunStartNotIssued(result);
         }),
         executionRunList: (sessionId, request, options) => withRunRequestSignal(options, async opts => sessionId === null
-            ? await callDetachedExecutionRunRpc(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, request, opts)
+            ? await openDetachedRun(EXECUTION_RUN_LIST_ACTION_ID_V1, SESSION_RPC_METHODS.EXECUTION_RUN_LIST, request, opts)
             : await sessionExecutionRunList(sessionId, request, readOptions(opts))),
         executionRunGet: (sessionId, request, options) => withRunRequestSignal(options, async opts => sessionId === null
-            ? await callDetachedExecutionRunRpc(SESSION_RPC_METHODS.EXECUTION_RUN_GET, request, opts)
+            ? await openDetachedRun(EXECUTION_RUN_GET_ACTION_ID_V1, SESSION_RPC_METHODS.EXECUTION_RUN_GET, request, opts)
             : await sessionExecutionRunGet(sessionId, request, readOptions(opts))),
         detachedExecutionRunSend: (sessionId, request, options) => withRunRequestSignal(options, async opts => {
             if (request.resume === true && opts.workDepth === undefined && isPresentUserHostInvocation(opts)
                 && await bringsReviewKey(sessionId, opts)) {
                 const read = { runId: request.runId, includeLatestToolResult: false };
                 const result = sessionId === null
-                    ? await callDetachedExecutionRunRpc(SESSION_RPC_METHODS.EXECUTION_RUN_GET, read, opts)
+                    ? await openDetachedRun(EXECUTION_RUN_GET_ACTION_ID_V1, SESSION_RPC_METHODS.EXECUTION_RUN_GET, read, opts)
                     : await sessionExecutionRunGet(sessionId, read, readOptions(opts));
                 const receipt = ExecutionRunGetResponseSchema.safeParse(result).data?.startEnvironmentReceipt;
                 if (receipt) return await requesterRunAction('execution.run.send', { ...request, sessionId }, opts, receipt);
@@ -359,14 +383,14 @@ export function createUiExecutionRunActionDeps(
         executionRunStop: (sessionId, request, options) => withRunRequestSignal(options, async opts => request.sideQuestion === true
             ? await requesterRunAction('execution.run.stop', { ...request, sessionId }, opts)
             : sessionId === null
-                ? await callDetachedExecutionRunRpc(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, request, opts)
+                ? await openDetachedRun(EXECUTION_RUN_STOP_ACTION_ID_V1, SESSION_RPC_METHODS.EXECUTION_RUN_STOP, request, opts)
                 : await sessionExecutionRunStop(sessionId, request, { serverId: opts?.serverId, ...(scope ? { scope } : {}),
                 ...(opts?.onTransportIssued ? { onIssued: opts.onTransportIssued } : {}),
                 ...(opts?.signal ? { signal: opts.signal } : {}) })),
         executionRunCancelTurn: (sessionId, request, options) => withRunRequestSignal(options, async opts => {
             const { sideQuestion, ...turn } = request;
-            if (sideQuestion === true) {
-                return await requesterRunAction('execution.run.cancel_turn', { ...turn, sessionId, sideQuestion }, opts);
+            if (sideQuestion === true || sessionId === null && await holdsDetachedWorkKey(opts)) {
+                return await requesterRunAction(EXECUTION_RUN_CANCEL_TURN_ACTION_ID_V1, { ...turn, sessionId, sideQuestion }, opts);
             }
             return sessionId === null
                 ? await callDetachedExecutionRunRpc(SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1, turn, opts)
@@ -387,8 +411,9 @@ export function createUiExecutionRunActionDeps(
                     accessClass: resolveMachineForActiveServerFromState(storage.getState(), machineId, account)?.accessClass,
                     credential: account.credentialAuthorityKind, authority: opts.authority, caller: opts.actionCaller, surface: opts.surface });
             if (original.actionId === SIDE_QUESTION_PROMOTE_ACTION_ID || (sessionId === null && isReviewRunStartActionIdV1(original.actionId))
-                || guestFollowUp || (newRound && sessionId !== null && await bringsReviewKey(sessionId, opts))) {
-                return await requesterRunAction('execution.run.action', { ...original, sessionId }, opts);
+                || guestFollowUp || (newRound && sessionId !== null && await bringsReviewKey(sessionId, opts))
+                || (sessionId === null && await holdsDetachedWorkKey(opts))) {
+                return await requesterRunAction(EXECUTION_RUN_ACTION_ACTION_ID_V1, { ...original, sessionId }, opts);
             }
             const request = named.input === original ? original : { ...original, input: readRecord(named.input).input };
             return sessionId === null
@@ -404,6 +429,10 @@ export function createUiExecutionRunActionDeps(
                 serverId: context.serverId,
             });
             if (!machineId) return executionRunFailure('execution_run_target_not_selected');
+            const opts = { ...context, targetMachineId: machineId, originSessionId: context.defaultSessionId };
+            if (await holdsDetachedWorkKey(opts)) {
+                return await requesterRunAction(EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, request, opts);
+            }
             return await withActionAccountRequestSignal(account, context.signal, signal => machineRpcWithServerScope({
                 machineId,
                 method: RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND,
@@ -416,7 +445,7 @@ export function createUiExecutionRunActionDeps(
             }));
         },
         executionRunWait: (sessionId, request, options) => withRunRequestSignal(options, async opts => sessionId === null
-            ? await callDetachedExecutionRunRpc(SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, request, opts)
+            ? await openDetachedRun(EXECUTION_RUN_WAIT_ACTION_ID_V1, SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, request, opts)
             : await sessionExecutionRunWait(sessionId, request, readOptions(opts))),
     };
 }

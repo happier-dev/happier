@@ -80,7 +80,7 @@ import { projectExternalActionRequesterHttpAuthorization, readReviewedExternalAc
   resolveExternalActionRootInvocationAuthority, withScopedExternalActionAuthorizationVerification } from '@/api/externalActionExecutionAuthorization';
 import { admitExternalActionRequesterInvocationAttributionV1, isDeploymentReadOnlyCarrierAdmissionV1, isRestrictedDeploymentCarrierCodecV1, usesManagedControllerExternalActionCodecV1, openManagedCreationActionCodecV1,
   savedProviderDescribeTargetV1, type ExternalActionRequesterAccountContextPurposeV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { ManagedMachinePolicyRequest } from '../startup/managedMachineActionAdapter';
 import { readRequestPluginChangesV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
@@ -211,6 +211,8 @@ export type PrepareExternalActionRequesterAccountContext = (input: Readonly<{
   /** Private codec for this request, when the prepared custody includes encryption material. */
   resolveEncryption?: ResolveExternalActionEncryption;
   accountKeyProofChecked?: true;
+  guestWorkProof?: NonNullable<Awaited<ReturnType<typeof openInstalledControllerCodec>>>['guestWorkProof'];
+  guestWorkKey?: string;
   /** Only the original request and its response use this installation-sealed material. */
   recipientTransport?: Parameters<typeof readReviewedExternalActionInput>[1];
   /** Admitted policy from this requester holder for reviewed-child approval replay. */
@@ -483,6 +485,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     && (executionAuthorization.data.providerDescribeCodec || usesManagedControllerExternalActionCodecV1(executionAuthorization.data.binding));
   let envelopeCodecMaterial: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }> | null = null;
   let openedCodec: Parameters<typeof admitOwnAccountAction>[0]['openedCodec'];
+  let scopedWorkProof: NonNullable<Awaited<ReturnType<typeof openInstalledControllerCodec>>>['guestWorkProof'];
+  let guestWorkKey: string | undefined;
   let controllerInvocation: import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').ExternalActionRequesterInvocationV1 | undefined;
   let restrictedWorkflowBirth: Parameters<typeof retainPressedWorkflowMaterial>[1]['birth'];
   let restrictedReviewBirth: import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').RestrictedReviewBirthV1 | undefined;
@@ -511,10 +515,27 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         ? decodeBase64(input.externalActionMachineRequestPrivateKey, 'base64url') : input.externalActionMachineRequestPrivateKey!,
     }) : null;
     envelopeCodecMaterial = opened?.material ?? null;
-    if (opened) openedCodec = { provenRequest: opened.provenRequest };
+    if (opened) {
+      const workflowBirth = opened.restrictedWorkflowBirth;
+      if (workflowBirth) {
+        const { guestWorkKey: _storedKey, ...birth } = workflowBirth.birth;
+        restrictedWorkflowBirth = { ...workflowBirth, birth: {
+          ...birth,
+          ...(pressedWorkflowStart && opened.guestWorkKey ? { guestWorkKey: encodeBase64(opened.guestWorkKey) } : {}),
+        } };
+      }
+      openedCodec = { provenRequest: opened.provenRequest };
+      scopedWorkProof = opened.guestWorkProof;
+      if (opened.guestWorkKey) {
+        if (authorization.binding.target.kind === 'machine'
+          && (actionId.data === EXECUTION_RUN_START_ACTION_ID_V1 || actionId.data === REVIEW_START_ACTION_ID_V1)) {
+          guestWorkKey = encodeBase64(opened.guestWorkKey);
+        }
+        opened.guestWorkKey.fill(0);
+      }
+    }
     controllerInvocation = opened?.invocation;
     restrictedReviewBirth = opened?.restrictedReviewBirth;
-    restrictedWorkflowBirth = opened?.restrictedWorkflowBirth;
     if (opened && pressedWorkflowStart && !restrictedWorkflowBirth) {
       return refuseExternalActionEnvelope(envelope.data, 'managed_controller_codec_unopenable');
     }
@@ -622,6 +643,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         ...(input.signal ? { signal: input.signal } : {}) }), input.signal), input.signal);
     trace('requester_prepare.end');
     requesterContext = preparedRequester.ok ? preparedRequester.value : null;
+    if (requesterContext?.guestWorkProof) scopedWorkProof = requesterContext.guestWorkProof;
+    if (requesterContext?.guestWorkKey && authorization.binding.target.kind === 'machine'
+      && (authorization.binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+        || authorization.binding.actionId === REVIEW_START_ACTION_ID_V1)) guestWorkKey = requesterContext.guestWorkKey;
     // A Run hosted on another Machine leaves no custody here: the leaf stays
     // codec-only, and a member's own opaque copy refuses typed at its opener.
     if (!requesterContext && !(workflowSetupRequester && !preparedRequester.ok && !preparedRequester.executionFailure)) {
@@ -1522,6 +1547,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   if (admittedAuthorization && originalRootCurrentness) admittedAuthorization = retainVerifiedExternalActionRequester({
     authorization: admittedAuthorization, isCurrent: originalRootCurrentness,
     ...(retainedSessionKey ? { retainedSessionKeyOpened: true } : {}),
+    ...(scopedWorkProof ? { scopedWorkProof } : {}),
+    ...(guestWorkKey ? { guestWorkKey } : {}),
     ...(input.ownerShareUnlisted && isRequesterOperationActionIdV1(actionId.data) ? { ownerShareUnlisted: true } : {}),
     ...(tokenStopAddress?.success ? { openedOperationCancelAddress: tokenStopAddress.data } : {}),
     ...(keepsOpenedTokenDeploymentRoot(admittedAuthorization.binding) ? { openedCiDeploymentRoot: structuredClone(decodedInput) } : {}),

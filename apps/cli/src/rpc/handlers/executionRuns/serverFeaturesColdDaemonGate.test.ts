@@ -46,7 +46,7 @@ function createUnusedExecutionRunBridge(): ExecutionRunHostBridgeContract {
     rebindWorkflowInputPermissionRequestStore: () => unusedBridgeMethod(),
     getPublic: () => null,
     listPublic: () => [],
-    listPublicForRequest: () => [],
+    listPublicForRequest: () => ({ runs: [] }),
     getDepthByRunId: () => null,
     getDepthByCallId: () => null,
     start: async () => unusedBridgeMethod(),

@@ -30,7 +30,7 @@ import { ExecutionRunGetRequestSchema, ExecutionRunListRequestSchema, isExecutio
 import { ExecutionRunLaunchOriginSchema, ExecutionRunStartAdmissionRequestSchema, isExecutionRunDraftLaunchOriginV1, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { canSaveOwnTokenReview, canUseLocalRuntimeReviewAccount, carriesNonLocalRequesterAuthority, projectRpcRequesterWorkAttribution, readAdmittedActionRequesterAccountId, withoutSessionOwnerReceipt } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
-import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import { readClaimedWorkflowWorkProof, readDetachedWorkProof, readRetainedVerifiedExternalActionRequester, readScopedWorkIngress } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterReviewKey, readRunRequesterAuthorization, readScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createPullRequestComparisonPageReader } from '@/scm/comparisons/readPullRequestComparisonPage';
 import { executeScmSourceReadForRequester } from '@/scm/hostingProviders/resolveRefForHost';
@@ -248,7 +248,7 @@ type ExecutionRunRpcActionContext = Pick<ExecutionRunRpcHandlerContext, 'machine
   attachedRequesterAuthorization?: ActionExecutorContext['externalActionExecutionAuthorization'];
   /** Replay summary uses the containing Run's admission, before it has a Run ID. */
   admittedReplayRequester?: Pick<Parameters<ExecutionRunHostBridgeContract['start']>[0],
-    'admittedAccountId' | 'admittedWithoutAccount' | 'requesterWorkAttributionV1' | 'nativeRequester'>;
+    'admittedAccountId' | 'admittedWithoutAccount' | 'requesterWorkAttributionV1' | 'nativeRequester' | 'guestWorkKey'>;
   readRequesterNativeOfferedModel?: ExecutionRunRpcHandlerContext['readRequesterNativeOfferedModel'];
   readRequesterWorkAttributionV1?: () => Promise<import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1 | null>;
   /** Session access owner for a Run's consented Team visibility requirement. */
@@ -605,10 +605,12 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
     sessionId: string | null,
     opts: Parameters<NonNullable<ActionExecutorDeps['executionRunGet']>>[2],
     refreshRetained = true,
+    checkProof = false,
   ) {
     const protectedObservationAccountId = readProtectedObservationAccountId(sessionId, opts?.runtimeAccountContext);
     return params.manager.getForRequest(runId, sessionId, opts?.requesterWorkAttributionV1,
-      { refreshRetained, protectedObservationAccountId });
+      { refreshRetained, protectedObservationAccountId,
+        scopedWorkProof: checkProof ? readDetachedWorkProof(sessionId, opts?.runtimeAccountContext, runId) : undefined });
   }
 
   function isAuthoritativeScope(sessionId: string | null): boolean {
@@ -763,16 +765,21 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       }
       // Qualify the admitted requester once, before any Session effect.
       const caller: (RpcActionExecutorContext & RunInvocationContext) | undefined = actionOptions?.runtimeAccountContext;
-      const callingRunId = actionOptions?.agentStartContext?.caller.kind === 'session'
-        && actionOptions.agentStartContext.caller.sessionId === sessionId
-        ? actionOptions.agentStartContext.attachedCallerRunId : undefined;
-      const callingRunRequester = callingRunId
-        ? readCallingRunRequester(await params.manager.getForRequest(callingRunId, sessionId, actionOptions?.requesterWorkAttributionV1),
-          caller, params.context.runtimeAccountId) : undefined;
+      const agentStart = actionOptions?.agentStartContext;
+      const callingRunId = sessionId === null && caller?.authority === 'account_automation'
+        ? caller.runtimeRunId
+        : agentStart?.caller.kind === 'session' && agentStart.caller.sessionId === sessionId
+          ? agentStart.attachedCallerRunId : undefined;
+      const requesterScope = actionOptions?.requesterWorkAttributionV1;
+      const callingRun = callingRunId && (sessionId !== null || requesterScope)
+        ? await params.manager.getForRequest(callingRunId, sessionId, requesterScope, { scopedWorkProof: undefined }) : null;
+      const callingRunRequester = sessionId !== null || callingRun?.guestWorkKey
+        ? readCallingRunRequester(callingRun, caller, params.context.runtimeAccountId) : undefined;
       const admittedRequester = params.context.admittedReplayRequester ?? callingRunRequester;
       const attachedRequesterAuthorization = sessionId === null || invocation?.appliedSessionSelection ? undefined : params.context.attachedRequesterAuthorization
         ?? (callingRunRequester ? callingRunRequester.executionAuthorization : actionOptions?.externalActionExecutionAuthorization);
       const starterAccountId = callingRunRequester ? callingRunRequester.personStarterAccountId : caller?.[personRunStarterAccountId];
+      const claimedWorkflow = readClaimedWorkflowWorkProof(caller);
       const admittedWorkflowRun = caller && readActionWorkflowOriginRunIdV1(caller);
       const openedRequester = readRequesterAccountActionTransportContext(attachedRequesterAuthorization);
       const qualification = sessionId === null || admittedRequester ? undefined
@@ -1000,8 +1007,11 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           : {}),
         ...(workflowObservationSink ? { workflowObservationSink } : {}),
         // Explicitly replace any passthrough request field with host-only proof.
-        workerUpdateParentRunId: callingRunId,
-        workflowRunId: actionOptions?.workflowRunId,
+        guestWorkKey: sessionId === null
+          ? claimedWorkflow ? claimedWorkflow.key : admittedRequester?.guestWorkKey ?? readScopedWorkIngress(caller)?.guestWorkKey
+          : undefined,
+        workerUpdateParentRunId: sessionId !== null ? callingRunId : undefined,
+        workflowRunId: (claimedWorkflow ? caller?.executionRunWorkflowRunId : undefined) ?? actionOptions?.workflowRunId,
         ...(sessionId === null && parsed.data.intent === 'agent' && admittedWorkflowRun && workflowOwnsRunFailure
           && caller?.admittedWorkflowStepStart === EXECUTION_RUN_START_ACTION_ID_V1
           ? { workflowRunId: admittedWorkflowRun, workflowOwnsRunFailure: true as const } : {}),
@@ -1155,16 +1165,17 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
       await params.manager.recoverRetainedRuns();
       const listRequest = ExecutionRunListRequestSchema.parse(request);
-      const runs = params.manager.listPublicForRequest(listRequest, sessionId, opts?.requesterWorkAttributionV1,
-        readProtectedObservationAccountId(sessionId, opts?.runtimeAccountContext));
-      return runs ? { runs } : executionRunNotFound();
+      const list = params.manager.listPublicForRequest(listRequest, sessionId, opts?.requesterWorkAttributionV1,
+        readProtectedObservationAccountId(sessionId, opts?.runtimeAccountContext),
+        readDetachedWorkProof(sessionId, opts?.runtimeAccountContext));
+      return list ?? executionRunNotFound();
     },
     executionRunGet: async (sessionId, request, opts) => {
       const disabled = ensureEnabled();
       if (disabled) return disabled;
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
       const parsed = ExecutionRunGetRequestSchema.parse(request);
-      const admittedRun = await readObservedRun(parsed.runId, sessionId, opts);
+      const admittedRun = await readObservedRun(parsed.runId, sessionId, opts, true, true);
       if (!admittedRun) return executionRunNotFound();
       opts?.signal?.throwIfAborted();
       if (parsed.waitForInputId && opts?.permissionRequestStore !== undefined) {
@@ -1235,7 +1246,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (disabled) return disabled;
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
       const parsed = ExecutionRunSendRequestSchema.parse(request);
-      const run = await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true });
+      const run = await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true, scopedWorkProof: undefined });
       if (!run) return executionRunNotFound();
       if (sessionId !== null) {
         // Ordinary attached input uses Session Pending. Exact recovery takes
@@ -1313,7 +1324,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (disabled) return disabled;
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
       const parsed = ExecutionRunEnsureRequestSchema.parse(request);
-      const admittedRun = await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true });
+      const admittedRun = await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true, scopedWorkProof: undefined });
       if (!admittedRun) return executionRunNotFound();
       const refusal = refuseExecutionRunOutsideCallerLimits(admittedRun, actionOptions?.runtimeAccountContext);
       if (refusal) return refusal;
@@ -1352,7 +1363,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const parsed = admitted.data;
       const runId = typeof parsed.runId === 'string' ? parsed.runId.trim() : '';
       if (runId) {
-        const admittedRun = await params.manager.getForRequest(runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true });
+        const admittedRun = await params.manager.getForRequest(runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true, scopedWorkProof: undefined });
         if (!admittedRun) return executionRunNotFound();
         const refusal = refuseExecutionRunOutsideCallerLimits(admittedRun, actionOptions?.runtimeAccountContext);
         if (refusal) return refusal;
@@ -1390,7 +1401,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (disabled) return disabled;
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
       const parsed = ExecutionRunTurnStreamStartRequestSchema.parse(request);
-      const run = await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true });
+      const run = await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true, scopedWorkProof: undefined });
       if (!run) return executionRunNotFound();
       const refusal = admitExecutionRunCallerTurn(run, actionOptions?.authority, actionOptions?.runtimeAccountContext);
       if (refusal) return refusal;
@@ -1417,7 +1428,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (disabled) return disabled;
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
       const parsed = ExecutionRunTurnStreamReadRequestSchema.parse(request);
-      if (!await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true })) return executionRunNotFound();
+      if (!await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true, scopedWorkProof: undefined })) return executionRunNotFound();
       const read = await params.manager.readTurnStream(parsed.runId, {
         streamId: parsed.streamId,
         cursor: parsed.cursor,
@@ -1436,7 +1447,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (disabled) return disabled;
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
       const parsed = ExecutionRunTurnStreamCancelRequestSchema.parse(request);
-      if (!await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true })) return executionRunNotFound();
+      if (!await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true, scopedWorkProof: undefined })) return executionRunNotFound();
       const cancelled = await params.manager.cancelTurnStream(parsed.runId, { streamId: parsed.streamId });
       if (!cancelled.ok) {
         return { ok: false, error: cancelled.error, errorCode: cancelled.errorCode };
@@ -1449,7 +1460,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
       const { sideQuestion: _sideQuestion, ...turn } = request;
       const parsed = ExecutionRunCancelTurnRequestSchema.parse(turn);
-      const run = await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true });
+      const run = await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true, scopedWorkProof: undefined });
       if (!run) return executionRunNotFound();
       const caller: RpcActionExecutorContext | undefined = actionOptions?.runtimeAccountContext;
       const signedSideQuestion = sessionId !== null && caller?.callerInputAuthorization?.binding.actionId === 'execution.run.cancel_turn';
@@ -1465,7 +1476,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const parsed = ExecutionRunGetRequestSchema.parse(request);
       const run = await (isBoundAgentRunCaller(sessionId, actionOptions?.runtimeAccountContext)
         ? readObservedRun(parsed.runId, sessionId, actionOptions)
-        : params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true }));
+        : params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true, scopedWorkProof: undefined }));
       if (!run) return executionRunNotFound();
       if ((run.intent === 'side_question' || request.sideQuestion === true)
         && !canControlSideQuestion(run, sessionId, actionOptions?.runtimeAccountContext)) {
@@ -1486,7 +1497,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (disabled) return disabled;
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
       const parsed = ExecutionRunActionRequestSchema.parse(request);
-      const runState = await params.manager.getForRequest(parsed.runId, sessionId, opts?.requesterWorkAttributionV1, { refreshRetained: true });
+      const runState = await params.manager.getForRequest(parsed.runId, sessionId, opts?.requesterWorkAttributionV1, { refreshRetained: true, scopedWorkProof: undefined });
       // Triage may outlive its Run, but never reaches a Run attached to another Session.
       if (!runState && (parsed.actionId !== 'review.triage'
         || (sessionId !== null && params.manager.hasAttachedRun(parsed.runId)))) return executionRunNotFound();
@@ -1559,7 +1570,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ?? (agentStart?.caller.kind === 'session' && agentStart.caller.sessionId === sessionId
           ? agentStart.attachedCallerRunId : undefined);
       const callingRunRequester = callingRunId && sessionId !== null
-        ? readCallingRunRequester(await params.manager.getForRequest(callingRunId, sessionId, opts?.requesterWorkAttributionV1),
+        ? readCallingRunRequester(await params.manager.getForRequest(callingRunId, sessionId, opts?.requesterWorkAttributionV1, { scopedWorkProof: undefined }),
           reviewContext, params.context.runtimeAccountId) : undefined;
       let reviewRoundCustody: ExecutionRunReviewRoundCustody | undefined;
       let canUseInstalledAccount = false;
@@ -2036,7 +2047,15 @@ export function createExecutionRunRpcActionExecutor(
           requesterServerId) : undefined);
       // Get admits the exact Run in its read owner, then uses that record for the response.
       if (detachedRunAction && retainedRunId && actionId !== EXECUTION_RUN_GET_ACTION_ID_V1) {
-        if (!await params.manager.getForRequest(retainedRunId, null, requesterAttribution)) return executionRunNotFound();
+        try {
+          if (!await params.manager.getForRequest(retainedRunId, null, requesterAttribution, {
+            scopedWorkProof: readDetachedWorkProof(null, context, retainedRunId),
+          })) return executionRunNotFound();
+        } catch (error) {
+          const refusal = parseActionExecuteFailure(error);
+          if (refusal) return refusal;
+          throw error;
+        }
       }
       if (detachedRunAction && requesterAttribution && context) {
         // Derive once from admitted ingress for both start stamping and list selection.

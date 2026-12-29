@@ -87,7 +87,7 @@ function createUnusedExecutionRunBridge(
     waitForOutput: async () => unusedBridgeMethod(),
     getPublic: () => null,
     listPublic: () => [],
-    listPublicForRequest: () => [],
+    listPublicForRequest: () => ({ runs: [] }),
     getDepthByRunId: () => null,
     getDepthByCallId: () => null,
     start: async () => unusedBridgeMethod(),
@@ -373,7 +373,7 @@ describe('execution-run RPC Action settings provider', () => {
 
   it('uses scoped runtime enablement when the endpoint environment permits the Action', async () => {
     vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify({ v: 1, actions: {} }));
-    const listPublicForRequest = vi.fn(() => []);
+    const listPublicForRequest = vi.fn(() => ({ runs: [] }));
     const params = {
       manager: createExecutionRunBridgeWithRun({ listPublicForRequest }),
       context: { sessionId: 'sess_1', cwd: '/workspace' },
@@ -408,7 +408,7 @@ describe('execution-run RPC Action settings provider', () => {
       actions: {},
       approvalWaivedSurfaces: { 'execution.run.list': ['agent'] },
     }));
-    const listPublicForRequest = vi.fn(() => []);
+    const listPublicForRequest = vi.fn(() => ({ runs: [] }));
     const approvalsCreate = vi.fn<NonNullable<ExecutionRunRpcApprovalDeps['approvalsCreate']>>(
       async () => ({ artifactId: 'approval_execution_run_list' }),
     );
@@ -491,7 +491,7 @@ describe('execution-run RPC Action settings provider', () => {
       v: 1,
       actions: { 'execution.run.list': { enabled: false } },
     }));
-    const listPublicForRequest = vi.fn(() => []);
+    const listPublicForRequest = vi.fn(() => ({ runs: [] }));
     const params = {
       manager: createExecutionRunBridgeWithRun({ listPublicForRequest }),
       context: { sessionId: 'sess_1', cwd: '/workspace' },
@@ -605,6 +605,31 @@ describe('createExecutionRunRpcActionExecutor', () => {
       localInputId: 'workflow-input-1',
       workflowObservationSink,
     }), undefined);
+  });
+
+  it('keeps the detached parent’s access key when its admitted caller starts a child', async () => {
+    const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
+      runId: 'run_child', callId: 'call_child', sidechainId: 'sidechain_child',
+    }));
+    const requester = { accountId: 'guest', serverId: 'home', machineId: 'machine', installationId: 'installation' };
+    const parent = createExecutionRunBridgeWithRun().get('run_1')!;
+    const guestWorkKey = Buffer.alloc(32, 7).toString('base64');
+    const deps = createExecutionRunRpcActionDeps({
+      manager: createUnusedExecutionRunBridge({ start,
+        getForRequest: async (id, sessionId, scope) => id === parent.runId && sessionId === null && scope?.accountId === requester.accountId
+          ? { ...parent, sessionId: null, admittedAccountId: requester.accountId, requesterWorkAttributionV1: requester, guestWorkKey }
+          : null,
+      }),
+      context: { sessionId: null, cwd: '/workspace', serverId: 'home', runtimeAccountId: 'owner' },
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      isExecutionRunsEnabled: () => true,
+    });
+
+    await expect(deps.executionRunStart?.(null, { ...AGENT_EXECUTION_RUN_START_REQUEST, sessionId: null }, {
+      requesterWorkAttributionV1: requester,
+      runtimeAccountContext: { surface: 'agent', authority: 'account_automation', runtimeRunId: parent.runId },
+    })).resolves.toMatchObject({ runId: 'run_child' });
+    expect(start.mock.calls[0]?.[0]).toMatchObject({ admittedAccountId: 'guest', requesterWorkAttributionV1: requester, guestWorkKey });
   });
 
   it('returns a protocol-valid refusal when a private detached send lost its original authority', async () => {

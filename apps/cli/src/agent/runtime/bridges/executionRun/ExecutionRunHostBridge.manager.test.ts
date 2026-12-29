@@ -2156,7 +2156,7 @@ describe('ExecutionRunManager (review intent)', () => {
       await manager.waitForTerminal(runId);
       expect(manager.get(runId)?.status, JSON.stringify(manager.getStructuredMeta(runId))).toBe('succeeded');
       await vi.waitFor(async () => {
-        const settled = await manager.getForRequest(runId, sessionId, attribution);
+        const settled = await manager.getForRequest(runId, sessionId, attribution, { scopedWorkProof: undefined });
         expect(settled?.status).toBe('succeeded');
         expect(settled?.requesterReviewPorts).toBeUndefined();
       });
@@ -4295,10 +4295,10 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       });
 
       expect(before?.ownerPid).toBe(process.pid);
-      await expect(successor.getForRequest(runId, sessionId, attribution)).resolves.toBeNull();
+      await expect(successor.getForRequest(runId, sessionId, attribution, { scopedWorkProof: undefined })).resolves.toBeNull();
       await manager.dispose('host_shutdown');
 
-      await expect(successor.getForRequest(runId, sessionId, attribution)).resolves.toMatchObject({
+      await expect(successor.getForRequest(runId, sessionId, attribution, { scopedWorkProof: undefined })).resolves.toMatchObject({
         runId, sessionId, status: 'running', latestToolResult: before?.state.latestToolResult,
         inputTurns: before?.state.inputTurns,
       });
@@ -5427,7 +5427,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
         .toMatchObject({ status: 'failed', error: { code: 'VOICE_AGENT_START_FAILED' } });
       expect(disposed).toBe(true);
       expect(rpc.getInFlightRequestCount()).toBe(0);
-      expect(captured.manager?.listPublicForRequest({}, sessionId)?.some(run => run.status === 'running')).toBe(false);
+      expect(captured.manager?.listPublicForRequest({}, sessionId, undefined, undefined, undefined)?.runs.some(run => run.status === 'running')).toBe(false);
     } finally {
       await native?.dispose();
       await captured.manager?.dispose();

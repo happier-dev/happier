@@ -1,3 +1,5 @@
+import { ACCOUNT_KEY_PROOF_REQUIRED } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { ExecutionRunListResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { t } from '@/text';
 import { TELEMETRY_COLLECTOR_OWNER_OPEN_REQUIRED_V1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { createUiRunStartContentPorts, createUiStartToolServerReader, prepareUiWorkflowStartContent, readUiStartGitIdentity } from '@/sync/ops/actions/readUiStartContentOmissions';
@@ -17,7 +19,8 @@ import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient';
 import { createScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/createScopedSocketConnectParams';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import { AGENT_MODELS_LIST_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isScopedDetachedRunActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_LIST_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isScopedDetachedRunActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import type { HomeCloudModelsListSelection } from '@happier-dev/protocol/actions/specs/agentCatalog';
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
@@ -909,7 +912,19 @@ export async function executeOriginalAccountActionTransport(params: OriginalAcco
 async function executeAndSaveOnDevice(params: OriginalAccountActionTransportParams,
     admitted?: Parameters<typeof executeOriginalAccountActionTransportWithAdmission>[1]): Promise<ActionExecuteResult> {
     const pluginData: RequestPluginDataExchange = { sent: [], changes: [] };
-    const result = await saveOpenedProjects(params, await executeOriginalAccountActionTransportWithAdmission(params, admitted, pluginData));
+    const workProof = { includedCurrentKey: false, includeHistory: false };
+    let attempted = await executeOriginalAccountActionTransportWithAdmission(params, admitted, pluginData, workProof);
+    const list = attempted.ok && params.binding.actionId === EXECUTION_RUN_LIST_ACTION_ID_V1
+        ? ExecutionRunListResponseSchema.safeParse(attempted.result) : null;
+    if (workProof.includedCurrentKey && (attempted.ok
+        ? list?.success && list.data.runsOmittedForProof !== undefined
+        : attempted.errorCode === ACCOUNT_KEY_PROOF_REQUIRED)) {
+        workProof.includeHistory = true;
+        attempted = await executeOriginalAccountActionTransportWithAdmission({
+            ...params, binding: { ...params.binding, requestId: randomUUID() },
+        }, admitted, pluginData, workProof);
+    }
+    const result = await saveOpenedProjects(params, attempted);
     if (!pluginData.changes.length) return result;
     const { saveRequestPluginChanges } = await import('@/sync/api/plugins/data/requestPluginData');
     // The work is done there: this save outlives the screen that asked, never the Account.
@@ -1346,7 +1361,9 @@ export async function executeAccountHomeCloudAction(params: Readonly<{
 
 function isExactDetachedRunOrReview(actionId: string, input: unknown, target: ExternalActionEncryptionBindingV2['target'], machineId: string | undefined) {
     return target.kind === 'machine' && target.machineId === machineId
-        && (isScopedDetachedRunActionIdV1(actionId) || actionId === REVIEW_START_ACTION_ID_V1)
+        && (isScopedDetachedRunActionIdV1(actionId) || actionId === REVIEW_START_ACTION_ID_V1
+            || actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && readRecord(readRecord(input).target).kind === 'detached'
+            || actionId === SESSION_DELETE_ACTION_ID_V1 && typeof readRecord(input).runId === 'string')
         && !isActionAboutSessionV1({ actionId, input, target });
 }
 
@@ -1384,9 +1401,9 @@ async function readRetainedSessionTranscriptKey(account: LazyActionAccountContex
 }
 
 async function executeOriginalAccountActionTransportWithAdmission(params: OriginalAccountActionTransportParams,
-    admitted?: Readonly<{ spawnInput?: SessionSpawnNewActionAuthoringInputV2; machine?: MachinePublishedRowV1;
-        foregroundCreationSetup?: ManagedMachinePrivateCreationSetupV1 }>,
-    pluginData?: RequestPluginDataExchange): Promise<ActionExecuteResult> {
+    admitted: Readonly<{ spawnInput?: SessionSpawnNewActionAuthoringInputV2; machine?: MachinePublishedRowV1;
+        foregroundCreationSetup?: ManagedMachinePrivateCreationSetupV1 }> | undefined,
+    pluginData: RequestPluginDataExchange, workProof: { includedCurrentKey: boolean; includeHistory: boolean }): Promise<ActionExecuteResult> {
     const { account, binding } = params;
     if (params.onHostResourceFrame && binding.target.kind === 'machine') {
         const local = dispatchDemoRpc<ActionExecuteResult>({ target: { kind: 'machine', id: binding.target.machineId },
@@ -2499,6 +2516,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 : isDelegatedPresetStartV1(root) ? { type: 'dataKey' as const, machineKey: getRandomBytes(32) } : undefined);
         const installedControllerSession = readSessionTargetForInstalledControllerCodecV1(root) !== undefined;
         const managedControllerCodec = usesManagedControllerExternalActionCodecV1(root);
+        const detachedWork = signedForeign && root.accountEncryptionMode === 'e2ee' && root.target.kind === 'machine'
+            && isExactDetachedRunOrReview(root.actionId, params.input, root.target, root.machineId);
         if (managedControllerCodec !== Boolean(controllerCodecMaterial)) return failure('admission_unavailable');
         if (managedControllerCodec && controllerCodecMaterial) {
             if (!wake && !startRecipient && !installationRecipient) {
@@ -2510,7 +2529,18 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const refused = await attachRequesterPolicy(true, restrictedDeploymentCarrier);
                 if (refused) return refused;
             }
+            const startsScopedWork = detachedWork && root.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+                || encryptedReviewStart && readRecord(readRecord(params.input).target).kind === 'detached'
+                || restrictedWorkflowBirth !== undefined;
+            let scopedWorkKeys: Uint8Array[] = [];
             try {
+                if ((startsScopedWork || detachedWork)
+                    && root.accountEncryptionMode === 'e2ee' && signedForeign && root.target.kind === 'machine') {
+                    const { encryption } = await account.resolveAccountEncryption(params.signal);
+                    scopedWorkKeys = await encryption?.readScopedWorkProofKeys({ homeId: root.serverIdentityId,
+                        accountId: root.accountId, installationId: root.installationId }, params.signal, !startsScopedWork && workProof.includeHistory) ?? [];
+                    if (!startsScopedWork) workProof.includedCurrentKey = scopedWorkKeys.length > 0;
+                }
                 // The sealing owner compares the admitted installation to the reader’s private Environment or Link pin.
                 const requiresPin = telemetryRead && isTelemetryCollectorKeyPinRequiredV1(root);
                 const collectorKeyPins = requiresPin && 'telemetryCollector' in telemetryRead
@@ -2523,6 +2553,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 account.assertCurrent();
                 executionAuthorization = sealManagedControllerActionCodecV1({ authorization: executionAuthorization,
                     material: controllerCodecMaterial, ...recipient, randomBytes: getRandomBytes,
+                    ...(startsScopedWork ? { guestWorkKey: scopedWorkKeys[0] } : { guestWorkProofKeys: scopedWorkKeys }),
                     ...(!installedControllerSession ? { accountProofKeys: resolveAccountProofKeys(account.credentials) } : {}),
                     ...await prepareSyncRows(signedForeign),
                     executorKeyPin: restrictedDeploymentCarrier && !signedForeign
@@ -2545,6 +2576,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 }
                 if (refused) return refused;
                 throw error;
+            } finally {
+                for (const key of scopedWorkKeys) key.fill(0);
             }
         } else if (retainedSessionTranscript) {
             if (!readForeignRetainedSessionTranscriptTargetV1(root)) return failure('admission_unavailable');
@@ -2649,7 +2682,16 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         ? await readMachineSetupRequesterPreset(account, binding.actionId, params.input, params.signal) : undefined;
                     if (machineSetupPreset && 'ok' in machineSetupPreset) return machineSetupPreset;
                     const syncRows = await prepareSyncRows(signedForeign || Boolean(sharedCopySource));
-                    executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
+                    const startsScopedWork = detachedWork && root.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+                        || workflowRunBirth !== undefined;
+                    const scopedWorkEncryption = (startsScopedWork || detachedWork) && signedForeign
+                        ? (await account.resolveAccountEncryption(params.signal)).encryption : null;
+                    const scopedWorkKeys = await scopedWorkEncryption?.readScopedWorkProofKeys({ homeId: root.serverIdentityId,
+                        accountId: root.accountId, installationId: root.installationId }, params.signal, !startsScopedWork && workProof.includeHistory) ?? [];
+                    if (!startsScopedWork) workProof.includedCurrentKey = scopedWorkKeys.length > 0;
+                    try {
+                        executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
+                        ...(startsScopedWork ? { guestWorkKey: scopedWorkKeys[0] } : { guestWorkProofKeys: scopedWorkKeys }),
                         credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
                         ...syncRows,
                         ...(machineSetupPreset ? { machineSetupPreset } : {}),
@@ -2664,6 +2706,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                             custody.accountMode === 'plain' && isEncryptedSessionHere(account, spawnInput?.sourceContext?.sourceSessionId)
                                 ? 'historical' : 'active') }),
                         ...(params.invocation ? { invocation: params.invocation } : {}) });
+                    } finally {
+                        for (const key of scopedWorkKeys) key.fill(0);
+                    }
                 }
                 if (wake?.target.controller) {
                     const controllerMachineId = wake.target.controller.machineId;

@@ -47,6 +47,8 @@ export type ExecutionRunNativeOfferedModelReader = (request: Readonly<{
 }>, signal?: AbortSignal) => Promise<AgentProbeModel | undefined>;
 
 export type ExecutionRunManagerStartParams = Readonly<{
+  /** Opened at detached Run admission and kept only by the Run owner. */
+  guestWorkKey?: string;
   /** Scope already admitted by the Review round owner for this start only. */
   preparedReviewScmScope?: import('@happier-dev/protocol').ReviewScmScopeV1;
   reviewVerification?: import('@happier-dev/protocol/reviews/reviewRoundBindingV1').ReviewVerificationScopeV1;
@@ -253,6 +255,7 @@ export type ExecutionRunRuntimeSettings = Readonly<{
 }>;
 
 export type ExecutionRunState = Readonly<{
+  guestWorkKey?: string;
   /** The live Run owner keeps the opened selection across its backend occurrences. */
   broughtStartContent?: import('@/agent/executionRuns/registry/executionRunBackendTypes').ExecutionRunBackendStartContext['broughtContent'];
   startContentOmissions?: ExecutionRunPublicState['startContentOmissions'];

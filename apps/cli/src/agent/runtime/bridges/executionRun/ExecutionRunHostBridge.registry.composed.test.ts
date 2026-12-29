@@ -579,7 +579,7 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
           const errorCode = AGENT_TURN_OUTPUT_LIMIT;
           native.complete(`{"findings":[${JSON.stringify(finding)}`, undefined, { code: 'codex_output_limit', severity: 'error' });
           await bridge.waitForTerminal(runId);
-          const run = await bridge.getForRequest(runId, sessionId, requester, { refreshRetained: true });
+          const run = await bridge.getForRequest(runId, sessionId, requester, { refreshRetained: true, scopedWorkProof: undefined });
           if (!run) throw new Error('Missing finished reviewer Run');
           const snapshot = await projectExecutionRunGetResponse(run, { includeStructured: true }, bridge);
           expect(snapshot).toMatchObject({ run: { error: { code: errorCode } },
@@ -980,7 +980,7 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
         // A Workflow's Action step starts its Runs without a step sink: the Run itself says what it used.
         // Read as Get and Wait do: a finished Run comes back from its stored record.
         const readRun = async (runId: string) => projectExecutionRunGetResponse(
-          (await bridge.getForRequest(runId, null, fixture.requesterWorkAttributionV1, { refreshRetained: true }))!, {}, bridge);
+          (await bridge.getForRequest(runId, null, fixture.requesterWorkAttributionV1, { refreshRetained: true, scopedWorkProof: undefined }))!, {}, bridge);
         const actionChild = await fixture.start({ ...launch, workflowRunId: 'fixture-workflow' });
         await bridge.waitForTerminal(actionChild.runId);
         expect(await readRun(actionChild.runId)).toMatchObject({ run: { status: 'succeeded' }, usage: { inputTokens: 8, outputTokens: 4 } });

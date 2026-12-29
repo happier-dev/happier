@@ -424,7 +424,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
         await expect(manager.stop(retainedRunId)).resolves.toMatchObject({ ok: true });
         // The Run is gone while the Workflow's admitted provider witness
         // survives. Send must get a real not-found before the Workflow resumes it.
-        await expect(manager.deleteForRequest(retainedRunId, requester)).resolves.toEqual({ success: true });
+        await expect(manager.deleteForRequest(retainedRunId, requester, undefined)).resolves.toEqual({ success: true });
       }
       await expect(runStep('third', 'Use the third attachment', [third])).resolves.toEqual({ kind: 'completed', result: { turn: 3 }, resultEncoding: 'typed' });
       expect(sent.map(({ input }) => input.structuredInput)).toEqual([

@@ -519,12 +519,19 @@ it.each([
   if (!executionAuthorization) throw new Error('Expected the delivered Workflow authorization');
   const opener = { authorization: executionAuthorization, includeInvocation: true, installationXWing: receiver.opener,
     machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId };
-  const birth = accessClass === 'restricted'
-    ? (await openManagedControllerActionCodecV1(opener))?.restrictedWorkflowBirth?.birth
-    : (await openExternalActionRequesterAccountContextV1({ ...opener, purpose: { kind: 'external_action' } }))?.workflowRunBirth;
+  const restricted = accessClass === 'restricted' ? await openManagedControllerActionCodecV1(opener) : undefined;
+  const full = accessClass === 'full'
+    ? await openExternalActionRequesterAccountContextV1({ ...opener, purpose: { kind: 'external_action' } }) : undefined;
+  const birth = restricted?.restrictedWorkflowBirth?.birth ?? full?.workflowRunBirth;
   expect(birth).toMatchObject({
     runDataKey: expect.any(String), dataEncryptionKey: expect.any(String), questionKey: expect.any(String),
   });
+  const { deriveScopedWorkProofKeyV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+  const key = deriveScopedWorkProofKeyV1(deriveAccountContentRootV2(secret), {
+    homeId: homeIdentityId, accountId: 'bob', installationId: 'alice-installation',
+  });
+  const carriedKey = restricted?.guestWorkKey ? encodeBase64(restricted.guestWorkKey) : full?.guestWorkKey;
+  expect(carriedKey).toBe(encodeBase64(key));
 });
 
 it.each([
@@ -1319,6 +1326,134 @@ it.each([
     rows: [{ connection: { id: 'pc_saved', displayName: 'Requester connection' } }] } });
   if (supplied) expect(policy).toEqual(supplied.requesterPolicy);
   expect(JSON.stringify(policy)).not.toContain('pc_other');
+});
+
+it.each(['current', 'retry', 'history unavailable'] as const)('opens a detached Run list after recovery (%s)', async (variant) => {
+  const { EXECUTION_RUN_LIST_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/actions/actionIds');
+  const { deriveScopedWorkProofKeyV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+  const { verifyScopedWorkProofsV1 } = await import('@happier-dev/protocol/crypto/accountKeyProofV1');
+  const { bindStoredCredentialRecoveryHistory } = await import('@/api/client/storedCredentialRecoveryHistory');
+  const { createRotatedRecoveryAccountFixture } = await import('../../../ui/sources/dev/testkit/fixtures/rotatedRecoveryAccount');
+  const accountId = 'bob';
+  const previousSecret = new Uint8Array(32).fill(20);
+  const currentSecret = new Uint8Array(32).fill(23);
+  const recovery = await createRotatedRecoveryAccountFixture({ homeId: homeIdentityId, accountId, previousSecret, currentSecret });
+  const currentRoot = deriveAccountContentRootV2(currentSecret);
+  const previousRoot = deriveAccountContentRootV2(previousSecret);
+  const input = { sessionId: null };
+  const run = { runId: 'current-run', callId: 'call', sidechainId: 'sidechain', intent: 'agent',
+    backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'default', status: 'succeeded',
+    retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', startedAtMs: 1 };
+  const result = { runs: [run, { ...run, runId: 'predecessor-run' }] };
+  const first = variant === 'current' ? { runs: [run] } : { runs: [run], runsOmittedForProof: 1 };
+  const replies: ActionExecuteResult[] = [{ ok: true, result: first }, { ok: true, result }];
+  const target = await home('e2ee', [], { originalOwnAction: actionId, switchedRequesterInput: input,
+    switchedRequesterFingerprint: recovery.currentness.contentKeyFingerprint,
+    rotatedRequesterFingerprint: recovery.currentness.rotatedContentKeyFingerprint,
+    requesterAccountScopedWriteV2At: 1, ownExecution: () => replies.shift()! });
+  const credentials = { token: token(), credentialProvenance: 'stored_session' as const,
+    encryption: { type: 'rotatedContent' as const, contentRoot: currentRoot, recoveryLocator: recovery.locator } };
+  const loadHistory = vi.fn(async () => {
+    if (variant === 'history unavailable') throw new Error('Recovery history is offline');
+    return { legacyContentKey: deriveAccountMachineKeyFromRecoverySecret(previousSecret), predecessorContentRoots: [previousRoot.slice()] };
+  });
+  bindStoredCredentialRecoveryHistory(credentials, async () => homeIdentityId, loadHistory);
+  const outcome = await dispatchOriginalAccountAction({ actionId, input, requestId: 'request-1',
+    target: { kind: 'machine', machineId: 'alice-machine' }, credentials,
+    serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user' });
+  expect(loadHistory).toHaveBeenCalledTimes(variant === 'current' ? 0 : 1);
+  if (variant === 'history unavailable') {
+    expect(outcome).toMatchObject({ ok: false, error: 'Recovery history is offline', effectAttempted: false });
+    expect(replies).toHaveLength(1);
+    return;
+  }
+  expect(outcome).toEqual({ ok: true, result: variant === 'current' ? first : result });
+  const { executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+  const installationId = 'alice-installation';
+  const recipient = { authorization: executionAuthorization, includeInvocation: true as const,
+    machineId: 'alice-machine', installationId, serverIdentityId: homeIdentityId,
+    installationXWing: installationXWingFixture(target.privateKey) };
+  const managed = openManagedControllerActionCodecV1(recipient);
+  const opened = managed ?? openExternalActionRequesterAccountContextV1({ ...recipient, purpose: { kind: 'external_action' } });
+  expect(opened).not.toBeNull();
+  const proof = opened?.guestWorkProof;
+  expect(proof?.proofs, JSON.stringify({
+    managed: Boolean(managed), responseBound: Boolean(executionAuthorization?.invocationTransportKey),
+    target: executionAuthorization?.binding.target.kind, mode: executionAuthorization?.binding.accountEncryptionMode,
+    foreign: executionAuthorization?.binding.accountId !== executionAuthorization?.binding.custodianAccountId,
+  })).toHaveLength(variant === 'current' ? 1 : 2);
+  if (!proof) throw new Error('Expected the sealed Run proofs');
+  const scope = { homeId: homeIdentityId, accountId, installationId };
+  const roots = variant === 'current' ? [currentRoot] : [currentRoot, previousRoot];
+  expect(roots.map((root, index) => verifyScopedWorkProofsV1({
+    request: proof.request, proofs: [proof.proofs[index]!], key: deriveScopedWorkProofKeyV1(root, scope),
+  }))).toEqual(roots.map(() => true));
+});
+
+it('lets an own Workflow read, send to and stop its keyed Run on another Account’s computer', async () => {
+  const { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_STOP_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+  const { deriveScopedWorkProofKeyV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+  const { ExecutionRunHostBridge } = await import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge');
+  const { createRetainedRunRestartState } = await import('@/agent/runtime/bridges/executionRun/testkit/retainedRunRestartState.testkit');
+  type ExecutionRunState = import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState;
+  const { createCliMachineActionTransport } = await import('@/session/actions/cliActionDeps/machineTransport');
+  const input = { sessionId: null, runId: 'workflow-guest-run' };
+  const secret = new Uint8Array(32).fill(23);
+  const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session',
+    encryption: { type: 'legacy', secret } };
+  const key = deriveScopedWorkProofKeyV1(deriveAccountContentRootV2(secret), {
+    homeId: homeIdentityId, accountId: 'bob', installationId: 'alice-installation',
+  });
+  const manager = new ExecutionRunHostBridge({ parentProvider: 'test.agent', cwd: process.cwd(), sendAcp: async () => {},
+    runtimeAccountId: 'alice' });
+  onTestFinished(async () => { await manager.dispose(); });
+  const requester = { serverId: 'home', accountId: 'bob', machineId: 'alice-machine', installationId: 'alice-installation' };
+  const run = { ...createRetainedRunRestartState(process.cwd(), null, 'ephemeral'), runId: input.runId,
+    requesterWorkAttributionV1: requester, guestWorkKey: encodeBase64(key) };
+  (manager as unknown as { runs: Map<string, ExecutionRunState> }).runs.set(run.runId, run);
+  for (const actionId of [EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_STOP_ACTION_ID_V1]) {
+    const actionInput = actionId === EXECUTION_RUN_SEND_ACTION_ID_V1 ? { ...input, message: 'Continue the task.' } : input;
+    const receiver = await createSignedFixtureInstallation();
+    const target = await home('e2ee', [], {
+      originalOwnAction: actionId, custodianAccountId: 'alice',
+      machineAccessClass: 'restricted', publishedMachineContent: true, sessionsWithoutSignIn: true,
+      switchedRequesterInput: actionInput,
+      switchedRequesterFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint,
+      scopedInstallation: { installation: { ...receiver.installation, accessClass: 'restricted' }, opener: receiver.opener },
+      ownExecution: async () => {
+        const { executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+        expect(executionAuthorization?.binding).toMatchObject({ accountId: 'bob', custodianAccountId: 'alice' });
+        const recipient = { authorization: executionAuthorization, includeInvocation: true as const,
+          machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId,
+          installationXWing: receiver.opener };
+        const opened = await openManagedControllerActionCodecV1(recipient);
+        expect(opened?.invocation?.authority).toBe('account_automation');
+        const admittedRun = await manager.getForRequest(input.runId, null, requester, { scopedWorkProof: opened?.guestWorkProof ?? null });
+        if (!admittedRun) return { ok: false, errorCode: 'execution_run_not_found', error: 'Run unavailable' };
+        if (actionId === EXECUTION_RUN_STOP_ACTION_ID_V1) {
+          return { ok: true, result: await manager.stop(input.runId, admittedRun) };
+        }
+        if (typeof actionInput.message === 'string') {
+          return { ok: true, result: await manager.send(input.runId, { message: actionInput.message, admittedRun }) };
+        }
+        return { ok: true, result: { run: { runId: admittedRun.runId, status: admittedRun.status } } };
+      },
+    });
+    const ctx = { surface: 'agent' as const, authority: 'account_automation' as const, actionRequestId: 'request-1',
+      actionCaller: { kind: 'workflowRun' as const, runId: 'own-workflow',
+        authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const } } };
+    const transport = createCliMachineActionTransport({ credentials, serverId: 'home', serverIdentityId: homeIdentityId,
+      serverHttpBaseUrl: target.url, machineActionDirectTargetTransport: { machineId: 'bob-machine',
+        invoke: async () => { throw new Error('Expected the foreign Run route'); } } });
+    const result = await transport.dispatchOriginalAccountMachineAction({ actionId, machineId: 'alice-machine', input: actionInput,
+      context: ctx, foreignTargetOnly: 'run_content' });
+    const expected = actionId === EXECUTION_RUN_GET_ACTION_ID_V1
+      ? { run: { runId: input.runId, status: 'running' } }
+      : actionId === EXECUTION_RUN_SEND_ACTION_ID_V1
+        ? { ok: false, errorCode: 'execution_run_not_allowed' } : { ok: true, status: 'cancelled' };
+    expect(result).toMatchObject({ ok: true, result: expected });
+  }
+  expect(manager.get(input.runId)?.status).toBe('cancelled');
 });
 
 const savedModel = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_saved', modelId: 'model-a' };
@@ -2176,7 +2311,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   teamPick?: Readonly<{ bindings: SessionTeamCredentialBindingIntentListV1; response: 'refused' | 'lost' }>;
   finiteWake?: boolean; accountOwnedFiniteWake?: boolean; finiteAction?: boolean;
   controllerCustodianAccountId?: string; controllerInventoryAbsent?: boolean;
-  originalOwnAction?: ActionId; ownExecution?: ActionExecuteResult; onInventoryRead?: () => void; localDaemon?: boolean;
+  originalOwnAction?: ActionId; ownExecution?: ActionExecuteResult | (() => ActionExecuteResult | Promise<ActionExecuteResult>); onInventoryRead?: () => void; localDaemon?: boolean;
   contributedInvocationDenied?: boolean;
   machineRole?: 'use' | 'manage';
   ownHttpResponse?: Readonly<{ status: number; body: string }>;
@@ -2250,6 +2385,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     encryptionMode: 'plain' as const, metadataLayoutVersion: 1 as const, metadata: stopFields.sharedMetadata.ciphertext,
     ownerMetadata: stopFields.ownerMetadata, agentState: stopFields.agentState } : null;
   let received: unknown;
+  const ownExecution = () => typeof options.ownExecution === 'function' ? options.ownExecution() : options.ownExecution;
   let deliveredRoot: ExternalActionExecutionAuthorizationV1 | undefined;
   const retiredRequests: Array<Readonly<{ path: string; authorization: string | undefined; body?: unknown }>> = [];
   const securityPrincipals: Array<Readonly<{ authority: ReturnType<typeof resolveEffectiveCredentialAuthority>; authorization: string | undefined }>> = [];
@@ -2774,7 +2910,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     }
     const original = ExternalActionRequestEnvelopeSchema.safeParse(body);
     if (options.originalOwnAction && original.success) {
-      const execution = options.ownExecution ?? { ok: true,
+      const execution = await ownExecution() ?? { ok: true,
         result: actionId === 'agents.models.list' ? ownMachineResult : { items: [] } };
       if (original.data.v === 2) {
         const binding = { serverIdentityId: homeIdentityId, accountId: 'bob', authentication: { kind: options.authenticationKind ?? 'account', tokenEpoch: 7 },
@@ -2797,7 +2933,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
           id: 'happier.machine.services/actions/machine-online/setup', title: 'Machine online', description: null,
           safety: 'safe', executionPlacement: 'machine', placements: [], slash: null, bindings: null, examples: null,
           surfaces: { cli: true }, inputHints: null, inputSchema: { type: 'object' } } }) }
-      : options.ownExecution ?? (options.originalOwnAction === 'agents.models.list'
+      : await ownExecution() ?? (options.originalOwnAction === 'agents.models.list'
       ? { ok: true, result: ownMachineResult }
       : { ok: false, errorCode: 'fixture_receipt', error: 'fixture_receipt' });
     if (options.switchedRequesterFingerprint && dispatched.data.envelope.v === 2) {

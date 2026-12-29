@@ -811,8 +811,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
       if (retainedRequester) {
         if (projected.token !== originalAuthorization.token
           || !sameStrictJsonValue(projected.binding, originalAuthorization.binding)) return null;
-        authorization = retainVerifiedExternalActionRequester({ authorization: projected, isCurrent: retainedRequester.isCurrent,
-          ...(retainedRequester.ownerShareUnlisted ? { ownerShareUnlisted: true } : {}) });
+        authorization = retainVerifiedExternalActionRequester({ ...retainedRequester, authorization: projected });
       }
       copyAdmittedStart(originalAuthorization, authorization);
       const workspaceSyncRows = readRequesterWorkspaceSyncRows(originalAuthorization);

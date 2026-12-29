@@ -353,7 +353,7 @@ it('applies editor controls to the admitted Session Run only', { timeout: 90_000
             await retainExecutionRunState({ ...active, ...foreign, callId: foreign.runId, sidechainId: foreign.runId,
                 status: 'succeeded', finishedAtMs: active.startedAtMs + 1,
                 requesterWorkAttributionV1: fixture.requesterWorkAttributionV1 });
-            expect(await bridge.getForRequest(foreign.runId, foreign.sessionId, fixture.requesterWorkAttributionV1), foreign.runId).not.toBeNull();
+            expect(await bridge.getForRequest(foreign.runId, foreign.sessionId, fixture.requesterWorkAttributionV1, { scopedWorkProof: undefined }), foreign.runId).not.toBeNull();
             expect(await call(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId: foreign.runId })).toMatchObject({
                 ok: false, errorCode: 'execution_run_not_found',
             });

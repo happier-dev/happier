@@ -989,7 +989,7 @@ export async function startRun(
         await next.dispose();
       }
     },
-    deleteAppRun: () => host.deleteForRequest(runId, attribution),
+    deleteAppRun: () => host.deleteForRequest(runId, attribution, undefined),
     takeParentWorkerUpdate: () => session ? host.takeWorkerUpdate(session.sessionId, new AbortController().signal) : null,
     sendAppRun: (message: string, resume?: true, busy?: Pick<ExecutionRunSendRequest, 'delivery' | 'structuredInput'>) =>
       app.detachedExecutionRunSend!(appScope, { runId, message, ...(busy ?? { localInputId: nextInput() }), ...(resume ? { resume } : {}) }, appOptions),

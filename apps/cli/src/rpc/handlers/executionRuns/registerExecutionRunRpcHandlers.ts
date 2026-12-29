@@ -1,3 +1,5 @@
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readDetachedWorkProof } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { ReviewCommentActionExecutor } from '@/agent/reviews/comments/executor';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
@@ -312,11 +314,30 @@ export function registerExecutionRunRpcHandlers(
     },
   };
 
+  const openRunForRequest = async (runId: string, context: Parameters<RpcHandler>[1]) => {
+    try {
+      return await manager.getForRequest(runId, ctx.sessionId, projectRpcRequesterWorkAttribution(context, ctx.serverId), {
+        refreshRetained: true, scopedWorkProof: readDetachedWorkProof(ctx.sessionId, context, runId),
+      });
+    } catch (error) {
+      const refusal = parseActionExecuteFailure(error);
+      if (refusal) return refusal;
+      throw error;
+    }
+  };
+
   if (ctx.sessionId === null) rpc.registerHandler(SESSION_RPC_METHODS.SESSION_DELETE,
     async (request: unknown, rpcContext) => {
       const parsed = getActionSpec('session.delete').inputSchema.safeParse(request);
       if (parsed.success && 'runId' in parsed.data) {
-        return manager.deleteForRequest(parsed.data.runId, projectRpcRequesterWorkAttribution(rpcContext, ctx.serverId));
+        try {
+          return await manager.deleteForRequest(parsed.data.runId, projectRpcRequesterWorkAttribution(rpcContext, ctx.serverId),
+            readDetachedWorkProof(null, rpcContext, parsed.data.runId));
+        } catch (error) {
+          const refusal = parseActionExecuteFailure(error);
+          if (refusal) return refusal;
+          throw error;
+        }
       }
       if (ctx.sessionDelete) return ctx.sessionDelete(request, rpcContext);
       return { ok: false, errorCode: 'invalid_parameters', error: 'Invalid params' };
@@ -379,8 +400,8 @@ export function registerExecutionRunRpcHandlers(
       }
       const parsed = ExecutionRunTurnStreamStartV2RequestSchema.safeParse(request);
       if (!parsed.success) return invalidParams();
-      const run = await manager.getForRequest(parsed.data.runId, ctx.sessionId,
-        projectRpcRequesterWorkAttribution(rpcContext, ctx.serverId), { refreshRetained: true });
+      const run = await openRunForRequest(parsed.data.runId, rpcContext);
+      if (run && 'ok' in run) return run;
       if (!run) {
         return { ok: false, error: 'Execution run not found', errorCode: 'execution_run_not_found' };
       }
@@ -412,8 +433,8 @@ export function registerExecutionRunRpcHandlers(
       }
       const parsed = ExecutionRunUserTranscriptCommitRequestSchema.safeParse(request);
       if (!parsed.success) return invalidParams();
-      const run = await manager.getForRequest(parsed.data.runId, ctx.sessionId,
-        projectRpcRequesterWorkAttribution(rpcContext, ctx.serverId), { refreshRetained: true });
+      const run = await openRunForRequest(parsed.data.runId, rpcContext);
+      if (run && 'ok' in run) return run;
       if (!run) {
         return { ok: false, error: 'Execution run not found', errorCode: 'execution_run_not_found' };
       }

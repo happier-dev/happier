@@ -25,6 +25,7 @@ export const RequesterAccountKeyProofV1Schema = lazyZodSchema(() => z.union([
     z.strictObject({ contentRoot: proofSchema() }),
     z.strictObject({ contentKey: proofSchema() }),
 ]));
+export const ScopedWorkProofsV1Schema = lazyZodSchema(() => z.array(proofSchema()));
 export type RequesterAccountKeyProofV1 = z.infer<typeof RequesterAccountKeyProofV1Schema>;
 export type AccountProofKeysV1 = Readonly<
     | { contentRoot: Uint8Array; contentKey?: never }
@@ -50,6 +51,11 @@ export function createRequesterAccountKeyProofV1(request: unknown, keys: Account
     if (keys.contentRoot) return { contentRoot: createAccountKeyProofV1(domains.contentRoot, encodeRequest(request), keys.contentRoot) };
     if (keys.contentKey) return { contentKey: createAccountKeyProofV1(domains.contentKey, encodeRequest(request), keys.contentKey) };
     return undefined;
+}
+
+export function createScopedWorkProofsV1(request: unknown, keys: readonly Uint8Array[]): string[] {
+    const message = encodeRequest(request);
+    return keys.map(key => createAccountKeyProofV1(domains.contentRoot, message, key));
 }
 
 /** Bind the proof to the raw Machine RPC and its actual destination. */

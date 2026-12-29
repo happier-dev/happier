@@ -10,7 +10,7 @@ import { REGISTRY_ITEMS_READ_ACTION_ID_V1, REGISTRY_UPDATES_CHECK_ACTION_ID_V1 }
 import { readStoreArtifactCopyLineageV1 } from '../registries/registryCopyLineageV1.js';
 import { isRegistryVersionUpdateV1 } from '../registries/registryUpstreamV1.js';
 import { ACTION_ID_FAMILIES_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SCM_CHANGE_DISCARD_ACTION_ID_V1, STORE_ADOPT_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from './actionIds.js';
-import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, MANAGED_SESSION_HOOKS_ACTION_ID_V1, PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SERVERS_LIST_ACTION_ID_V1, isCrewRowRunActionV1 } from './actionIds.js';
+import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, MANAGED_SESSION_HOOKS_ACTION_ID_V1, PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SERVERS_LIST_ACTION_ID_V1, isCrewRowRunActionV1, isScopedDetachedRunActionIdV1 } from './actionIds.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from '../usage/usageSourcesActionIdsV1.js';
 import { isModelRefGrantedByConstraintsV1 } from '../auth/apiTokenGrant.js';
@@ -3156,7 +3156,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           defaultSessionMachineId: origin.data.machineId,
           executionRunTargetMachineId: origin.data.machineId,
         } : {}),
-        ...(origin.data.runId ? { runtimeRunId: origin.data.runId } : {}),
+        // Replay keeps the asking Run's context without granting self-access to the approved target.
+        ...(origin.data.runId && !(actionId !== null && isScopedDetachedRunActionIdV1(actionId)
+          && origin.data.runId === readRecord(request.actionArgs).runId)
+          ? { runtimeRunId: origin.data.runId } : {}),
         ...(origin.data.runOccurrenceId ? { runtimeRunOccurrenceId: origin.data.runOccurrenceId } : {}),
         ...(origin.data.sessionAgentSpawnPolicyV1 !== undefined ? { sessionAgentSpawnPolicyV1: origin.data.sessionAgentSpawnPolicyV1 } : {}),
         ...(origin.data.causalPermissionAuthority !== undefined ? { causalPermissionAuthority: origin.data.causalPermissionAuthority } : {}),

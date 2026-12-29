@@ -519,8 +519,10 @@ export function isExecutionRunActive(run: Readonly<{
 
 export const ExecutionRunListResponseSchema: z.ZodMiniObject<{
     runs: z.ZodMiniArray<typeof ExecutionRunPublicStateSchema>;
+    runsOmittedForProof: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
 }, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   runs: z.array(ExecutionRunPublicStateSchema),
+  runsOmittedForProof: z.optional(z.number().check(z.int(), z.minimum(1))),
 }));
 export type ExecutionRunListResponse = z.infer<typeof ExecutionRunListResponseSchema>;
 

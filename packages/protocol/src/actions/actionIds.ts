@@ -23,6 +23,11 @@ export const SCM_COMMIT_CREATE_ACTION_ID_V1 = 'scm.commit.create' as const;
 export const SCM_CHANGE_DISCARD_ACTION_ID_V1 = 'scm.change.discard' as const;
 export const FRIENDS_REMOVE_ACTION_ID_V1 = 'friends.remove' as const;
 export const SESSION_HANDOFF_ACTION_ID_V1 = 'session.handoff' as const;
+export const EXECUTION_RUN_STREAM_START_ACTION_ID_V1 = 'execution.run.stream.start' as const;
+export const EXECUTION_RUN_STREAM_READ_ACTION_ID_V1 = 'execution.run.stream.read' as const;
+export const EXECUTION_RUN_STREAM_CANCEL_ACTION_ID_V1 = 'execution.run.stream.cancel' as const;
+export const EXECUTION_RUN_CANCEL_TURN_ACTION_ID_V1 = 'execution.run.cancel_turn' as const;
+export const EXECUTION_RUN_ACTION_ACTION_ID_V1 = 'execution.run.action' as const;
 export const EXECUTION_RUN_START_ACTION_ID_V1 = 'execution.run.start' as const;
 export const EXECUTION_RUN_SEND_ACTION_ID_V1 = 'execution.run.send' as const;
 export const EXECUTION_RUN_STOP_ACTION_ID_V1 = 'execution.run.stop' as const;
@@ -198,7 +203,11 @@ export function isBackgroundRunRequestV1(actionId: string): boolean {
 export function isScopedDetachedRunActionIdV1(actionId: string): boolean {
   return actionId === EXECUTION_RUN_START_ACTION_ID_V1 || isKeptRunContinuationActionIdV1(actionId)
     || actionId === EXECUTION_RUN_STOP_ACTION_ID_V1 || actionId === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1
-    || isExecutionRunObservationActionIdV1(actionId);
+    || isExecutionRunObservationActionIdV1(actionId)
+    || actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1
+    || actionId === EXECUTION_RUN_STREAM_START_ACTION_ID_V1 || actionId === EXECUTION_RUN_STREAM_READ_ACTION_ID_V1
+    || actionId === EXECUTION_RUN_STREAM_CANCEL_ACTION_ID_V1 || actionId === EXECUTION_RUN_CANCEL_TURN_ACTION_ID_V1
+    || actionId === EXECUTION_RUN_ACTION_ACTION_ID_V1;
 }
 
 export function isKeptRunContinuationActionIdV1(actionId: string): actionId is
@@ -1186,12 +1195,12 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     EXECUTION_RUN_SEND_ACTION_ID_V1,
     'execution.run.ensure',
     EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1,
-    'execution.run.stream.start',
-    'execution.run.stream.read',
-    'execution.run.stream.cancel',
+    EXECUTION_RUN_STREAM_START_ACTION_ID_V1,
+    EXECUTION_RUN_STREAM_READ_ACTION_ID_V1,
+    EXECUTION_RUN_STREAM_CANCEL_ACTION_ID_V1,
     EXECUTION_RUN_STOP_ACTION_ID_V1,
-    'execution.run.cancel_turn',
-    'execution.run.action',
+    EXECUTION_RUN_CANCEL_TURN_ACTION_ID_V1,
+    EXECUTION_RUN_ACTION_ACTION_ID_V1,
     EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1,
     EXECUTION_RUN_WAIT_ACTION_ID_V1,
   ],

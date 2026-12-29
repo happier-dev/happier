@@ -4,7 +4,7 @@ import { AccountEncryptionMaterialUnavailableError } from './accountEncryptionMa
 import type { PublicShareReviewEncryptedEmailV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { borrowRecoveryHistoryReader, type ScopedRecoveryHistoryReader, type SessionRecoveryHistoryRead } from './readScopedRecoveryHistory';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveSavedSecretOwnerKeyV1, deriveDataKeySelfWrappingKeyV1,
-    type DataKeySelfBindingV1, type ResourceDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
+    deriveScopedWorkProofKeyV1, type DataKeySelfBindingV1, type ResourceDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
 import type { isWorkflowQuestionConfirmedV1 } from '@happier-dev/protocol/workflows/workflowQuestionKeyV1';
 import { deriveKey } from "@/encryption/deriveKey";
 import {
@@ -522,16 +522,28 @@ export class Encryption {
     }
 
     async readSavedSecretOwnerKeys(signal?: AbortSignal, includeHistory = true): Promise<Uint8Array[]> {
+        return this.readContentRootChildren(deriveSavedSecretOwnerKeyV1, signal, includeHistory);
+    }
+
+    async readScopedWorkProofKeys(
+        scope: Parameters<typeof deriveScopedWorkProofKeyV1>[1], signal?: AbortSignal, includeHistory = true,
+    ): Promise<Uint8Array[]> {
+        return this.readContentRootChildren(root => deriveScopedWorkProofKeyV1(root, scope), signal, includeHistory, true);
+    }
+
+    private async readContentRootChildren(
+        derive: (root: Uint8Array) => Uint8Array, signal: AbortSignal | undefined, includeHistory: boolean, requireHistory = false,
+    ): Promise<Uint8Array[]> {
         const root = await this.copyCurrentAccountContentRoot();
         if (!root) return [];
-        const keys = [deriveSavedSecretOwnerKeyV1(root)];
+        const keys = [derive(root)];
         root.fill(0);
         const readHistory = includeHistory && this.createAccountContentHistoryReader(signal);
         try {
-            const history = readHistory ? await readHistory().catch(() => null) : null;
+            const history = readHistory ? await (requireHistory ? readHistory() : readHistory().catch(() => null)) : null;
             try {
                 for (const predecessor of history?.predecessorContentRoots ?? []) {
-                    keys.push(deriveSavedSecretOwnerKeyV1(predecessor));
+                    keys.push(derive(predecessor));
                 }
                 signal?.throwIfAborted();
                 if (!this.isAccountMaterialCurrent()) throw new DataKeyOpeningCancelledError();

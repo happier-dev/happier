@@ -1,3 +1,5 @@
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readDetachedWorkProof } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { createExecutionRunNativeOperationOwner } from '@/daemon/agentRuntime/executionRunNativeOperation';
 import { randomUUID } from 'node:crypto';
@@ -751,8 +753,15 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
       return { ok: false, errorCode: 'execution_run_target_unavailable', error: 'Execution-run target unavailable' };
     }
     const requester = projectRpcRequesterWorkAttribution(context, params.deps?.currentServerId ?? configuration.activeServerId);
-    const run = await detachedExecutionRunManager.getForRequest(runId, null, requester);
-    if (!run) return { ok: false, errorCode: 'execution_run_not_found', error: 'Execution run not found' };
+    try {
+      if (!await detachedExecutionRunManager.getForRequest(runId, null, requester, { scopedWorkProof: readDetachedWorkProof(null, context, runId) })) {
+        return { ok: false, errorCode: 'execution_run_not_found', error: 'Execution run not found' };
+      }
+    } catch (error) {
+      const refusal = parseActionExecuteFailure(error);
+      if (refusal) return refusal;
+      throw error;
+    }
     const authority = context?.localActionContext?.authority ?? context?.callerAuthority;
     const actor = authority === 'present_user' && requester
       ? { kind: 'accountUser' as const, relationship: 'owner' as const, accountId: requester.accountId }

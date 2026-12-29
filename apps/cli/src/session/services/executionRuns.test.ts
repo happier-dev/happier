@@ -263,7 +263,7 @@ describe('listExecutionRuns', () => {
         readRawSessionHistoryRows.mockResolvedValue([]);
         for (const limit of [1, 2]) {
             const request = { limit };
-            callSessionRpc.mockImplementationOnce(async () => ({ runs: bridge.listPublicForRequest(request, sessionId) }));
+            callSessionRpc.mockImplementationOnce(async () => ({ runs: bridge.listPublicForRequest(request, sessionId, undefined, undefined, undefined)?.runs }));
             const options = { token: 'token', sessionId, mode: 'plain' as const, ctx: null, request };
             const expected = { ok: true, data: { runs: ['later', 'earlier'].slice(0, limit).map(runId => expect.objectContaining({ runId })) } };
             expect.soft(await listExecutionRuns(options)).toMatchObject(expected);

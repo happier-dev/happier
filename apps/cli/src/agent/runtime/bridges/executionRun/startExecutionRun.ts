@@ -278,8 +278,9 @@ type ExecuteBoundedRun = (args: {
 export function omitExecutionRunRoleCompositionContext(
   params: ExecutionRunManagerStartParams,
 ): Omit<ExecutionRunManagerStartParams,
-  'signal' | 'resolvedRole' | 'workflowRolePrompt' | 'roleSessionMetadata' | 'promptCredentials' | 'requesterWorkAttributionV1' | 'admittedAccountId' | 'admittedWithoutAccount' | 'nativeRequester' | 'retainedProjectContext'> {
+  'guestWorkKey' | 'signal' | 'resolvedRole' | 'workflowRolePrompt' | 'roleSessionMetadata' | 'promptCredentials' | 'requesterWorkAttributionV1' | 'admittedAccountId' | 'admittedWithoutAccount' | 'nativeRequester' | 'retainedProjectContext'> {
   const {
+    guestWorkKey: _guestWorkKey,
     signal: _signal,
     resolvedRole: _resolvedRole,
     workflowRolePrompt: _workflowRolePrompt,
@@ -1016,6 +1017,7 @@ async function startAdmittedExecutionRunInWorkspace(
   try {
     args.runs.set(runId, {
       runId,
+      ...(args.params.guestWorkKey ? { guestWorkKey: args.params.guestWorkKey } : {}),
       ...(args.params.actionInvocation ? { actionInvocation: args.params.actionInvocation } : {}),
       ...(executionAuthorization ? { executionAuthorization } : {}),
       ...(args.params.nativeRequester !== undefined ? { nativeRequester: args.params.nativeRequester } : {}),

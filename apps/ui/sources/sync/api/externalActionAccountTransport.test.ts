@@ -3795,6 +3795,10 @@ describe('captured Account Action response decoding', () => {
             installationXWing: installationXWingFixture(installation.secretKey), purpose: { kind: 'external_action' as const }, includeInvocation: true as const };
         const opened = openExternalActionRequesterAccountContextV1(address);
         if (!opened?.workflowRunBirth) throw new Error('Expected the Run key');
+        const { deriveScopedWorkProofKeyV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        expect(opened.guestWorkKey === encodeBase64(deriveScopedWorkProofKeyV1(deriveAccountContentRootV2(secret), {
+            homeId: root.serverIdentityId, accountId: root.accountId, installationId,
+        }))).toBe(true);
         if (exactTestStep) {
             expect(homes.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(1);
             expect(opened.workflowReplaySourceKey?.runId).toBe(sourceRunId);
@@ -7011,6 +7015,76 @@ it('reports the Account-only step before sending a Workflow to a Full computer s
         error: 'Workflow step "list-sections" needs your Account. Choose your own computer with Full access.',
         details: { blockId: 'list-sections', actionId: 'session.folders.list' } });
     expect(homes.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1(actionId))).toHaveLength(0);
+});
+
+it.each([false, true])('reads recovery history only when a detached Run list omits Runs (%s)', async retry => {
+    const { EXECUTION_RUN_LIST_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/actions/actionIds');
+    const { deriveAccountContentRootV2, deriveScopedWorkProofKeyV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const { verifyScopedWorkProofsV1 } = await import('@happier-dev/protocol/crypto/accountKeyProofV1');
+    const { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } = await import('@happier-dev/protocol/auth/accountRecoveryRotation');
+    const { createRotatedRecoveryAccountFixture } = await import('@/dev/testkit/fixtures/rotatedRecoveryAccount');
+    const { serverIdentityId: homeId, accountId } = binding;
+    const previousSecret = new Uint8Array(32).fill(40);
+    const currentSecret = new Uint8Array(32).fill(41);
+    const currentRoot = deriveAccountContentRootV2(currentSecret);
+    const recovery = await createRotatedRecoveryAccountFixture({ homeId, accountId, previousSecret, currentSecret });
+    const captured = await captureEncryptedActionHome(previousSecret, 1, {
+        contentRoot: currentRoot, recoveryLocator: recovery.locator,
+        signingKeyFingerprint: recovery.currentness.signingKeyFingerprint,
+        fingerprint: recovery.currentness.rotatedContentKeyFingerprint,
+    });
+    if (!captured) throw new Error('Expected the recovered Account');
+    homes.answer(serverId, `POST ${ACCOUNT_RECOVERY_HISTORY_PATH_V1}`, { body: recovery.historyResponse });
+    const machineId = 'machine-1';
+    const installationId = 'run-custodian-installation';
+    const custodian = { accountId: 'custodian' };
+    const installedEd = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+    const recipient = installationRecipientAnswerFixture(installedEd, installationId);
+    const root = { ...binding, actionId, requestId: 'list-detached-runs' };
+    homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: raw => {
+        const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
+        return { body: { v: 1, token: 'home-run-list', installationRecipient: { ...recipient, accessClass: 'full' },
+            binding: { ...root, requestId: envelope.requestId, machineId, installationId, admittedMachineRole: 'use', accountEncryptionMode: 'e2ee',
+                custodianAccountId: custodian.accountId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
+        } };
+    } });
+    const actionPath = `/v1/actions/${actionId}`;
+    const scope = { homeId, accountId, installationId };
+    const roots = [currentRoot, deriveAccountContentRootV2(previousSecret)];
+    const run = { runId: 'current-run', callId: 'call', sidechainId: 'sidechain', intent: 'agent',
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'default', status: 'succeeded',
+        retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', startedAtMs: 1 };
+    const selected = retry ? [run, { ...run, runId: 'predecessor-run' }] : [run];
+    homes.answer(serverId, actionPath, { select: raw => {
+        const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
+        const request = ExternalActionRequestEnvelopeV2Schema.parse(envelope);
+        const opener = { authorization: executionAuthorization, includeInvocation: true as const,
+            machineId, installationId, serverIdentityId: homeId, installationXWing: installationXWingFixture(installedEd.secretKey) };
+        const managed = openManagedControllerActionCodecV1(opener);
+        const material = managed?.material ?? openExternalActionInvocationTransportKeyV1(opener);
+        const opened = managed
+            ?? openExternalActionRequesterAccountContextV1({ ...opener, purpose: { kind: 'external_action' } });
+        const proof = opened?.guestWorkProof;
+        if (!material || !proof) throw new Error('Expected the sealed Run proofs');
+        const expected = request.requestId === root.requestId ? [roots[0]!] : roots;
+        expect(proof.proofs).toHaveLength(expected.length);
+        for (const [index, keyRoot] of expected.entries()) {
+            expect(verifyScopedWorkProofsV1({ request: proof.request, proofs: [proof.proofs[index]!],
+                key: deriveScopedWorkProofKeyV1(keyRoot, scope) })).toBe(true);
+        }
+        const result = expected.length === 1 && retry ? { runs: [run], runsOmittedForProof: 1 } : { runs: selected };
+        if (!executionAuthorization) throw new Error('Expected the signed Run list request');
+        return { body: prepareExternalActionResponseV2({ request, binding: projectExternalActionEncryptionBindingV2(executionAuthorization.binding),
+            executedMachineId: machineId, material, randomBytes: getRandomBytes, execution: { ok: true, result } }).response };
+    } });
+    const outcome = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
+        binding: root, input: { sessionId: null }, authority: 'present_user',
+        machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installedEd.publicKey, custodian },
+    });
+    expect(outcome).toMatchObject({ ok: true, result: { runs: selected } });
+    expect(homes.requestsFor(actionPath)).toHaveLength(retry ? 2 : 1);
+    expect(homes.requestsFor(ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(retry ? 1 : 0);
 });
 
 it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay'] as const)(

@@ -50,12 +50,16 @@ import { buildBackendTargetKey } from '@happier-dev/protocol/backends/targets/ba
 import { parseBackendTargetKeyV2, readBackendTargetRefV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ExecutionRunApprovalProfileSetInputSchema, ExecutionRunScmDiffSummaryInputV1Schema, SessionTitleTaskInputV1Schema, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { verifyScopedWorkProofsV1, matchesAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import type { DetachedWorkProof } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import { decodeBase64 as decodeWorkProofKey } from '@happier-dev/protocol/crypto/base64';
+import { createAccountKeyProofRequiredFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseExecutionRunStartOutsideCallerGrantV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { EXECUTION_RUN_PARENT_SELECTION_UNAVAILABLE_MESSAGE, crewRowNamesOwnSelection,
   executionRunChildSelectionNeedsAppliedParent, isExecutionRunNativeAutomaticModelSelection, readExecutionRunAppliedParentModelId, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ExecutionRunAppliedParentSelection, type ExecutionRunAppliedParentSelectionReader, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
-import type { AcpConfigOptionOverridesV1, BackendTargetRefV1, ConnectedServiceBindingsV2, ExecutionRunConnectedServicesLaunchV1, ExecutionRunUserTranscriptDirective, ExecutionRunBridgeLifecycleHookEventIdV1, ExecutionRunListRequest, ExecutionRunPublicState, ExecutionRunStartRequest, ExecutionRunResultContractV1, TeamCredentialProviderModelSelectionV1, SessionRunPromptReadActionIdV1, SessionRunPromptContextV1, SessionInputCausalPermissionAuthorityV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
+import type { AcpConfigOptionOverridesV1, BackendTargetRefV1, ConnectedServiceBindingsV2, ExecutionRunConnectedServicesLaunchV1, ExecutionRunUserTranscriptDirective, ExecutionRunBridgeLifecycleHookEventIdV1, ExecutionRunListRequest, ExecutionRunListResponse, ExecutionRunPublicState, ExecutionRunStartRequest, ExecutionRunResultContractV1, TeamCredentialProviderModelSelectionV1, SessionRunPromptReadActionIdV1, SessionRunPromptContextV1, SessionInputCausalPermissionAuthorityV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
 import { SessionRunPromptContextV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import {
   buildTrustedHostSessionInputAdmissionV1,
@@ -2305,6 +2309,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
               admittedWithoutAccount: current.admittedWithoutAccount,
               requesterWorkAttributionV1: current.requesterWorkAttributionV1,
               nativeRequester: current.nativeRequester,
+              guestWorkKey: current.guestWorkKey,
             },
             ...(outsideSession && current.projectLaunchContext
               ? { resolveProjectLaunchContext: async () => current.projectLaunchContext ?? null } : {}),
@@ -3032,14 +3037,35 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     runId: string,
     scopeSessionId: string | null,
     requester: ExecutionRunState['requesterWorkAttributionV1'],
-    options?: Parameters<ExecutionRunHostBridgeContract['getForRequest']>[3],
+    options: Parameters<ExecutionRunHostBridgeContract['getForRequest']>[3],
   ): Promise<ExecutionRunState | null> {
-    if (options?.refreshRetained || !this.runs.has(runId)) await this.recoverRetainedRun(runId);
+    if (options.refreshRetained || !this.runs.has(runId)) await this.recoverRetainedRun(runId);
     const run = this.runs.get(runId);
     if (!run || !this.isRunInRequestScope(run, scopeSessionId, requester)) return null;
-    const accountId = options?.protectedObservationAccountId;
+    const accountId = options.protectedObservationAccountId;
     if (accountId !== undefined && !isExecutionRunInRequesterAccountScope(run, accountId ?? undefined)) return null;
+    if (!this.matchesScopedWorkProof(run, options.scopedWorkProof)) {
+      throw createActionExecuteFailureError({ ...createAccountKeyProofRequiredFailure(), error: "This Run needs your own sign-in." });
+    }
     return run;
+  }
+
+  private matchesScopedWorkProof(run: ExecutionRunState, proof: DetachedWorkProof | null | undefined,
+    checkedKeys?: Map<string, boolean>): boolean {
+    const key = run.guestWorkKey;
+    if (!key || proof === undefined) return true;
+    if (!proof) return false;
+    if ('key' in proof) return proof.key !== undefined && matchesAccountKeyProofV1(proof.key, key);
+    const checked = checkedKeys?.get(key);
+    if (checked !== undefined) return checked;
+    const bytes = decodeWorkProofKey(key);
+    try {
+      const match = verifyScopedWorkProofsV1({ ...proof, key: bytes });
+      checkedKeys?.set(key, match);
+      return match;
+    } finally {
+      bytes.fill(0);
+    }
   }
 
   readAdmittedDetachedTranscript(
@@ -3053,8 +3079,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return readRetainedExecutionRunTranscript(run.runId, beforeSeq);
   }
 
-  async deleteForRequest(runId: string, requester: ExecutionRunState['requesterWorkAttributionV1']): Promise<ExecutionRunHistoryDeleteResult> {
-    const run = await this.getForRequest(runId, null, requester);
+  async deleteForRequest(
+    runId: string, requester: ExecutionRunState['requesterWorkAttributionV1'], scopedWorkProof: DetachedWorkProof | null | undefined,
+  ): Promise<ExecutionRunHistoryDeleteResult> {
+    const run = await this.getForRequest(runId, null, requester, { scopedWorkProof });
     if (!run) return { ok: false, errorCode: 'session_absent', error: 'Session not found or not owned by user' };
     if (run.status === 'running') return { ok: false, errorCode: 'session_active', error: 'Session is active' };
     // Join existing terminal/checkpoint writes before removing their retained
@@ -3181,6 +3209,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     this.runs.set(runId, { ...record.state, ...(projectSetup ? { projectSetup } : {}), ...(workflowUsage ? { workflowUsage } : {}),
       ...(broughtStartContent ? { broughtStartContent, startContentOmissions: known?.startContentOmissions } : {}),
       ...(record.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: record.requesterWorkAttributionV1 } : {}),
+      ...(record.guestWorkKey ? { guestWorkKey: record.guestWorkKey } : {}),
     });
     if (!known || known.status === 'running') this.settleLostReviewRound(this.runs.get(runId)!);
   }
@@ -3523,11 +3552,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   listPublicForRequest(
     request: ExecutionRunListRequest,
     scopeSessionId: string | null,
-    requester?: ExecutionRunState['requesterWorkAttributionV1'],
-    protectedObservationAccountId?: string | null,
-  ): readonly ExecutionRunPublicState[] | null {
+    requester: ExecutionRunState['requesterWorkAttributionV1'],
+    protectedObservationAccountId: string | null | undefined,
+    scopedWorkProof: DetachedWorkProof | null | undefined,
+  ): ExecutionRunListResponse | null {
     if (scopeSessionId === null && !requester) return null;
     const selected: ExecutionRunState[] = [];
+    const checkedKeys = scopedWorkProof ? new Map<string, boolean>() : undefined;
     for (const run of this.runs.values()) {
       if (!this.isRunInRequestScope(run, scopeSessionId, requester)) {
         continue;
@@ -3539,7 +3570,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       selected.push(run);
     }
 
-    return applyExecutionRunListRequest(selected, request).map((run) => {
+    let runsOmittedForProof = 0;
+    const visible = applyExecutionRunListRequest(selected, request, run => {
+      if (this.matchesScopedWorkProof(run, scopedWorkProof, checkedKeys)) return true;
+      runsOmittedForProof++;
+      return false;
+    });
+    const runs = visible.map((run) => {
       const state = this.projectPublicState(run);
       if (request.forRunnerReplacement === RUNNER_REPLACEMENT_RUN_LIST_REQUEST.forRunnerReplacement
         && state.turnInFlight === false && this.hasUnsettledRunInput(run.runId)) {
@@ -3547,6 +3584,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       }
       return state;
     });
+    return { runs, ...(runsOmittedForProof > 0 ? { runsOmittedForProof } : {}) };
   }
 
   getDepthByRunId(runId: string): number | null {

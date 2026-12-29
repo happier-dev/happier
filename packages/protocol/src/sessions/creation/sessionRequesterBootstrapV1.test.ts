@@ -12,7 +12,7 @@ import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnve
 import { ManagedMachineActionInputSchemasV1, readMachineSetupPlanChildInputV1 } from '../../machines/managed/actionsV1.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
-import { verifyRequesterAccountKeyProofV1, type AccountProofKeysV1 } from '../../crypto/accountKeyProofV1.js';
+import { verifyScopedWorkProofsV1, verifyRequesterAccountKeyProofV1, type AccountProofKeysV1 } from '../../crypto/accountKeyProofV1.js';
 import { ed25519 } from '@noble/curves/ed25519';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../../actions/externalActionExecutionAuthorization.js';
 import { joinExternalActionInvocationContentV1, sealExternalActionRequestV2, splitExternalActionInvocationContentV1, openExternalActionRequestV2, openExternalActionResponseV2, prepareExternalActionResponseV2 } from '../../actions/externalActionEncryption.js';
@@ -569,6 +569,32 @@ describe('requester bootstrap installation confidentiality', () => {
     const genericWorkflow = { ...authorization, binding: { ...authorization.binding, workflowActionOrigin: undefined } };
     expect(() => bootstrap.sealManagedControllerActionCodecV1({ authorization: genericWorkflow, material,
       ...installationRecipientFixture(receiver), randomBytes: tweetnacl.randomBytes })).toThrow();
+  });
+
+  it('opens a detached Run request with proofs for the current and preceding roots', () => {
+    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const target = { kind: 'machine' as const, machineId: 'runner' };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'run-list', binding: {
+      accountId: 'person', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: target.machineId, installationId: 'installation', accountEncryptionMode: 'e2ee',
+      actionId: 'execution.run.list', requestId: 'read-runs', requestEnvelopeDigest: 'a'.repeat(43), target,
+      admittedMachineRole: 'use',
+    } });
+    const opener = { machineId: target.machineId, installationId: 'installation', serverIdentityId: 'home',
+      installationXWing: installationXWingFixture(receiver.secretKey), includeInvocation: true as const };
+    const keys = [new Uint8Array(32).fill(21), new Uint8Array(32).fill(19)];
+    const send = (byte: number, guestWorkProofKeys?: readonly Uint8Array[]) => bootstrap.sealManagedControllerActionCodecV1({
+      authorization, material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(byte) },
+      ...installationRecipientFixture(receiver), guestWorkProofKeys, randomBytes: tweetnacl.randomBytes,
+    });
+    const original = bootstrap.openManagedControllerActionCodecV1({ ...opener, authorization: send(22, keys) });
+    expect(original?.guestWorkProof?.proofs).toHaveLength(2);
+    const changed = bootstrap.openManagedControllerActionCodecV1({ ...opener, authorization: send(23) });
+    const proof = original?.guestWorkProof;
+    expect(proof && keys.every(key => verifyScopedWorkProofsV1({ ...proof, key }))).toBe(true);
+    expect(proof && changed && verifyScopedWorkProofsV1({
+      proofs: proof.proofs, request: { ...proof.request, codec: { machineKey: encodeBase64(changed.material.machineKey) } }, key: keys[0]!,
+    })).toBe(false);
   });
 
   it('carries the Account proof of an own reviewed Setup leaf', () => {

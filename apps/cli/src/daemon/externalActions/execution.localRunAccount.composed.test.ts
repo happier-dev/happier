@@ -106,7 +106,7 @@ it.each(['execution.run.get', 'execution.run.stop'] as const)(
         manager = recovered;
         for (const runId of ['owner-run', 'foreign-run']) {
           // Recovery is per Run; load each one through its owner before reviving it.
-          await manager.getForRequest(runId, null, undefined);
+          await manager.getForRequest(runId, null, undefined, { scopedWorkProof: undefined });
           const live = manager.get(runId);
           if (!live) throw new Error('Missing recovered Run');
           live.status = 'running';

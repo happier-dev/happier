@@ -36,7 +36,15 @@ export async function openClaimedRestrictedWorkflowBirth(input: Omit<Parameters<
   return await withInstallationXWingSeed(loadInstallationXWingSeed, installationXWing => {
     const opened = openManagedControllerActionCodecV1({ ...opening, includeInvocation: true, installationXWing });
     opened?.material.machineKey.fill(0);
-    return opened?.restrictedWorkflowBirth ?? null;
+    const birth = opened?.restrictedWorkflowBirth;
+    const key = opened?.guestWorkKey;
+    try {
+      if (!birth) return null;
+      const { guestWorkKey: _storedKey, ...runBirth } = birth.birth;
+      return { ...birth, birth: { ...runBirth, ...(key ? { guestWorkKey: encodeBase64(key) } : {}) } };
+    } finally {
+      key?.fill(0);
+    }
   });
 }
 

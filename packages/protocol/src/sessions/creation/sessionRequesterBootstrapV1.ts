@@ -37,7 +37,7 @@ import { deriveAccountXWingDraft11PublicKey } from '../../crypto/xWingDraft11.js
 import { ContentPublicKeyFingerprintSchema } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import type { AccountEncryptionCurrentnessResponse } from '../../account/encryptionMode.js';
 import { requireAccountSealCurrentnessProofV1, requireOwnAccountSealRecipientV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
-import { createRequesterAccountKeyProofV1, RequesterAccountKeyProofV1Schema, type AccountProofKeysV1, type RequesterAccountKeyProofV1 } from '../../crypto/accountKeyProofV1.js';
+import { createRequesterAccountKeyProofV1, createScopedWorkProofsV1, RequesterAccountKeyProofV1Schema, ScopedWorkProofsV1Schema, type AccountProofKeysV1, type RequesterAccountKeyProofV1 } from '../../crypto/accountKeyProofV1.js';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { isValidEd25519PublicKey } from '../../crypto/ed25519.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
@@ -520,6 +520,8 @@ export const WorkflowRunBirthV1Schema = lazyZodSchema(() => z.strictObject({
   /** The Run key sealed to the guest's own Account; the Home stores it with the Run. */
   dataEncryptionKey: z.string().check(z.refine(value => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG)),
   runDataKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)),
+  /** Carried into already sealed workflow custody after opening the guest's start. */
+  guestWorkKey: z.optional(z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32))),
   /** The guest's start limits, read on their own device; the other computer can't open their Settings. */
   launchFacts: WorkflowMaterializationLaunchFactsSchema,
   signIns: z.optional(WorkflowRunSignInsV1Schema.check(z.refine(signIns =>
@@ -612,6 +614,8 @@ const RequesterAccountContextPlaintextV1Schema = lazyZodSchema(() => z.strictObj
   purpose: RequesterAccountContextPurposeV1Schema, credentials: SessionRequesterBootstrapCredentialsV1Schema,
   invocation: z.optional(ExternalActionRequesterInvocationV1Schema),
   accountKeyProof: z.optional(RequesterAccountKeyProofV1Schema),
+  guestWorkKey: z.optional(z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32))),
+  guestWorkProofs: z.optional(ScopedWorkProofsV1Schema),
   workflowRunBirth: z.optional(WorkflowRunBirthV1Schema),
   /** The owner's device opens this one source Run for the signed rerun. Custody keeps only the new Run's birth. */
   workflowReplaySourceKey: z.optional(WorkflowReplaySourceKeyV1Schema),
@@ -716,6 +720,8 @@ const ManagedControllerCodecPlaintextV1Schema = lazyZodSchema(() => z.strictObje
   ...installationContextRootShape(), purpose: z.strictObject({ kind: z.literal('managed_controller_codec') }),
   codec: z.strictObject({ machineKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)) }),
   accountKeyProof: z.optional(RequesterAccountKeyProofV1Schema),
+  guestWorkProofs: z.optional(ScopedWorkProofsV1Schema),
+  guestWorkKey: z.optional(z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32))),
   invocation: z.optional(ExternalActionRequesterInvocationV1Schema),
   machineSetupAppBlockIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
   telemetryEnvironmentContentKey: z.optional(z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32))),
@@ -1272,9 +1278,13 @@ export function sealManagedControllerActionCodecV1(input: InstallationRecipientV
   savedHealthWatcherPin?: SavedHealthWatcherKeyPinV1;
   executorKeyPin?: InstallationKeyPinV1 | null;
   accountProofKeys?: AccountProofKeysV1;
+  guestWorkProofKeys?: readonly Uint8Array[];
+  guestWorkKey?: Uint8Array;
   randomBytes(length: number): Uint8Array;
 }>): ExternalActionExecutionAuthorizationV1 {
   const authorization = parseSentAuthorization(input.authorization);
+  const scopedWork = authorization.binding.accountEncryptionMode === 'e2ee'
+    && authorization.binding.accountId !== authorization.binding.custodianAccountId;
   const providerDescribeCodec = isForeignProviderDescribeBindingV1(authorization.binding);
   if (authorization.binding.actionId === PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1) {
     const refusal = readRestrictedRequesterAccountRefusalV1(authorization.binding, 'account_credentials');
@@ -1308,13 +1318,16 @@ export function sealManagedControllerActionCodecV1(input: InstallationRecipientV
     ...(input.reviewRoles ? { reviewRoles: input.reviewRoles } : {}),
     ...(input.startValues ? { startValues: input.startValues } : {}),
     ...(input.workspaceSyncRows ? { workspaceSyncRows: input.workspaceSyncRows } : {}),
+    ...(scopedWork && input.guestWorkKey ? { guestWorkKey: encodeBase64(input.guestWorkKey) } : {}),
     ...(input.invocation ? { invocation: input.invocation } : {}) });
+  const guestWorkProofs = scopedWork && input.guestWorkProofKeys?.length
+    ? createScopedWorkProofsV1(plaintext, input.guestWorkProofKeys) : undefined;
   const accountKeyProof = authorization.binding.accountEncryptionMode === 'e2ee'
     && authorization.binding.accountId === authorization.binding.custodianAccountId && input.accountProofKeys
     ? createRequesterAccountKeyProofV1(plaintext, input.accountProofKeys) : undefined;
   return { ...authorization, ...(providerDescribeCodec ? { providerDescribeCodec: true as const } : {}),
     requesterAccountContext: sealInstallationContext({ ...input, context: authorizationBoxContextV1(authorization),
-    plaintext: accountKeyProof ? { ...plaintext, accountKeyProof } : plaintext,
+    plaintext: { ...plaintext, ...(accountKeyProof ? { accountKeyProof } : {}), ...(guestWorkProofs ? { guestWorkProofs } : {}) },
     pinnedByEnvironment: isTelemetryCollectorKeyPinRequiredV1(authorization.binding),
     installationId: authorization.binding.installationId, machineId: authorization.binding.machineId,
     accountEncryptionMode: authorization.binding.accountEncryptionMode }) };
@@ -1434,6 +1447,8 @@ export function sealExternalActionRequesterAccountContextV1(input: InstallationR
   /** The sender's own Account keys. They stay here; an own encrypted request carries only a proof made with them.
    * A Plain Account passes the keys it kept only to continue an older encrypted Session. */
   accountProofKeys?: AccountProofKeysV1;
+  guestWorkKey?: Uint8Array;
+  guestWorkProofKeys?: readonly Uint8Array[];
   /** The recipient Machine's key pin from content this Account opened. */
   executorKeyPin?: InstallationKeyPinV1 | null;
   randomBytes(length: number): Uint8Array;
@@ -1510,12 +1525,6 @@ export function sealExternalActionRequesterAccountContextV1(input: InstallationR
   if (ownRequest && !accountKeyProof) throw createActionExecuteFailureError({
     ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable', effectAttempted: false,
   });
-  const sealed = sealInstallationContext({ ...input, context: authorizationBoxContextV1(authorization),
-    plaintext: accountKeyProof ? { ...plaintext, accountKeyProof } : plaintext,
-    installationId: moveRecipient?.installationId ?? preparation?.controller.installationId ?? wake?.target.controller?.installationId ?? authorization.binding.installationId,
-    machineId: moveRecipient?.machineId ?? preparation?.controller.machineId ?? wake?.target.controller?.machineId ?? authorization.binding.machineId,
-    accountEncryptionMode: mode,
-  });
   const invocationTransportKey = input.transportMaterial ? (() => {
     const binding = readInvocationTransportKeyBinding(authorization);
     if (binding?.kind !== 'external_action_invocation_key' || input.purpose.kind !== 'external_action') {
@@ -1523,6 +1532,20 @@ export function sealExternalActionRequesterAccountContextV1(input: InstallationR
     }
     return sealInvocationTransportKey({ ...input, transportBinding: binding, invocationSecret: input.transportMaterial.machineKey });
   })() : undefined;
+  const responseKey = invocationTransportKey ?? authorization.invocationTransportKey;
+  const scopedWork = mode === 'e2ee' && input.purpose.kind === 'external_action' && responseKey
+    && authorization.binding.accountId !== authorization.binding.custodianAccountId;
+  const guestWorkKey = scopedWork && input.guestWorkKey ? encodeBase64(input.guestWorkKey) : undefined;
+  const guestWorkProofs = scopedWork && input.guestWorkProofKeys?.length
+    ? createScopedWorkProofsV1({ ...plaintext, ...(guestWorkKey ? { guestWorkKey } : {}), responseKey }, input.guestWorkProofKeys)
+    : undefined;
+  const sealed = sealInstallationContext({ ...input, context: authorizationBoxContextV1(authorization),
+    plaintext: { ...plaintext, ...(accountKeyProof ? { accountKeyProof } : {}),
+      ...(guestWorkKey ? { guestWorkKey } : {}), ...(guestWorkProofs ? { guestWorkProofs } : {}) },
+    installationId: moveRecipient?.installationId ?? preparation?.controller.installationId ?? wake?.target.controller?.installationId ?? authorization.binding.installationId,
+    machineId: moveRecipient?.machineId ?? preparation?.controller.machineId ?? wake?.target.controller?.machineId ?? authorization.binding.machineId,
+    accountEncryptionMode: mode,
+  });
   return wake ? { ...authorization, managedFiniteWake: { ...wake, requesterAccountContext: sealed } }
     : { ...authorization, requesterAccountContext: sealed, ...(invocationTransportKey ? { invocationTransportKey } : {}) };
 }
@@ -1544,6 +1567,7 @@ export function openExternalActionRequesterAccountContextV1(input: OpenRequester
     runSignIns?: WorkflowRunSignInsV1; reviewRunKey?: ReviewRunKeyV1; reviewRoles?: RequesterRolesV1;
     machineSetupPreset?: MachineSetupRequesterPresetV1;
     workspaceSyncRows?: WorkspaceSyncRequestRowsV1; secretAnswer?: RequestedSecretAnswerV1;
+    guestWorkKey?: string; guestWorkProof?: ManagedControllerOpenedActionCodec['guestWorkProof'];
   }> | null;
 export function openExternalActionRequesterAccountContextV1(input: OpenRequesterAccountContextInput): z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema> | null;
 export function openExternalActionRequesterAccountContextV1(input: OpenRequesterAccountContextInput & Readonly<{ includeInvocation?: boolean }>):
@@ -1552,7 +1576,8 @@ export function openExternalActionRequesterAccountContextV1(input: OpenRequester
     workflowReplaySourceKey?: WorkflowReplaySourceKeyV1;
     machineSetupPreset?: MachineSetupRequesterPresetV1;
     workflowRunSources?: readonly WorkflowRunSavedSourceV1[]; runSignIns?: WorkflowRunSignInsV1; workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
-    reviewRunKey?: ReviewRunKeyV1; reviewRoles?: RequesterRolesV1; secretAnswer?: RequestedSecretAnswerV1 }> | null {
+    reviewRunKey?: ReviewRunKeyV1; reviewRoles?: RequesterRolesV1; secretAnswer?: RequestedSecretAnswerV1;
+    guestWorkKey?: string; guestWorkProof?: ManagedControllerOpenedActionCodec['guestWorkProof'] }> | null {
   const plaintext = openInstallationContext(input);
   if (!plaintext || !('credentials' in plaintext)) return null;
   const syncOpen = input.purpose.kind === 'workspace_sync_prepare'
@@ -1564,11 +1589,17 @@ export function openExternalActionRequesterAccountContextV1(input: OpenRequester
     || plaintext.authorization.binding.workspaceSyncAdmission?.source.custodianAccountId !== plaintext.authorization.binding.accountId
     || !isWorkspaceSyncPreparationRoot(plaintext.authorization, originalOpen))) return null;
   if (!input.includeInvocation) return plaintext.credentials;
-  const { accountKeyProof, ...context } = plaintext;
+  const { accountKeyProof, guestWorkKey, guestWorkProofs, ...context } = plaintext;
+  const scopedWork = input.purpose.kind === 'external_action' && plaintext.authorization.binding.accountEncryptionMode === 'e2ee'
+    && plaintext.authorization.binding.accountId !== plaintext.authorization.binding.custodianAccountId;
+  const responseKey = scopedWork ? ExternalActionExecutionAuthorizationV1Schema.parse(input.authorization).invocationTransportKey : undefined;
   const openInput = syncOpen?.request ?? originalOpen;
   const request = openInput
     ? workspaceSyncOpenProofRequest(plaintext.authorization.binding, openInput, plaintext.workspaceSyncRows) : context;
   return { credentials: plaintext.credentials, provenRequest: { request, ...(accountKeyProof ? { proof: accountKeyProof } : {}) },
+    ...(responseKey && guestWorkKey ? { guestWorkKey } : {}),
+    ...(responseKey && guestWorkProofs
+      ? { guestWorkProof: { request: { ...context, ...(guestWorkKey ? { guestWorkKey } : {}), responseKey }, proofs: guestWorkProofs } } : {}),
     ...(plaintext.workflowRunBirth ? { workflowRunBirth: plaintext.workflowRunBirth } : {}),
     ...(plaintext.workflowReplaySourceKey ? { workflowReplaySourceKey: plaintext.workflowReplaySourceKey } : {}),
     ...(plaintext.workflowRunSources ? { workflowRunSources: plaintext.workflowRunSources } : {}),
@@ -1694,6 +1725,8 @@ type ManagedControllerCodecMaterial = Readonly<{ type: 'dataKey'; machineKey: Ui
 export type ManagedControllerOpenedActionCodec = Readonly<{
   material: ManagedControllerCodecMaterial;
   provenRequest?: ProvenRequesterRequestV1;
+  guestWorkProof?: Readonly<{ request: Readonly<Record<string, unknown>>; proofs: readonly string[] }>;
+  guestWorkKey?: Uint8Array;
   invocation?: ExternalActionRequesterInvocationV1;
   machineSetupAppBlockIds?: string[];
   telemetryEnvironmentContentKey?: Uint8Array;
@@ -1715,9 +1748,13 @@ export function openManagedControllerActionCodecV1(input: OpenManagedControllerA
   const plaintext = openInstallationContext({ ...input, purpose: { kind: 'managed_controller_codec' } });
   if (!plaintext || !hasManagedCodecPurpose(plaintext, 'managed_controller_codec')) return null;
   const material: ManagedControllerCodecMaterial = { type: 'dataKey', machineKey: decodeBase64(plaintext.codec.machineKey) };
-  const { accountKeyProof, ...request } = plaintext;
+  const { accountKeyProof, guestWorkProofs, ...request } = plaintext;
+  const scopedWork = plaintext.authorization.binding.accountEncryptionMode === 'e2ee'
+    && plaintext.authorization.binding.accountId !== plaintext.authorization.binding.custodianAccountId;
   return input.includeInvocation ? { material,
     ...(accountKeyProof ? { provenRequest: { request, proof: accountKeyProof } } : {}),
+    ...(scopedWork && guestWorkProofs ? { guestWorkProof: { request, proofs: guestWorkProofs } } : {}),
+    ...(scopedWork && plaintext.guestWorkKey ? { guestWorkKey: decodeBase64(plaintext.guestWorkKey) } : {}),
     ...(plaintext.telemetryEnvironmentContentKey ? { telemetryEnvironmentContentKey: decodeBase64(plaintext.telemetryEnvironmentContentKey) } : {}),
     ...(plaintext.machineSetupAppBlockIds ? { machineSetupAppBlockIds: plaintext.machineSetupAppBlockIds } : {}),
     ...(plaintext.restrictedSessionBirth ? { restrictedSessionBirth: plaintext.restrictedSessionBirth } : {}),

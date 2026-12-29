@@ -193,6 +193,17 @@ export function createCliWorkflowFamily(
   const { roleArtifactStore, readRoleSources, projectHomeId, actionHomeId, callMachineAction, sessionList, sessionRead, approvalsStore, readCurrentSessionMetadata, resolveAgentStartContext, isSameActionHomeId, resolveServerRequestHeaders, resolveCurrentSessionValue, resolveProjectHomeIdentity, readServerFeaturesSnapshot, resolveActionCallerSession, resolveSessionAgentIdentity, invokeSessionPullRequestBinding, resolveTransportForSession, readTransportSessionOwnerMetadata, callSessionRpcForTransport, callDetachedExecutionRunRpc, accountCallerContext, callerSessionResolution, normalizeStringValue, readExecutionRunTransportMachineId } = host;
 
   /** The stored approval carries private origin fields that the settlement's strict public read refuses. */
+  const detachedRunObservationOptions = (machineId: string, context?: ActionExecutorContext,
+    signal = context?.signal): ExecutionRunActionTransportOptions => ({
+    exactMachineId: machineId,
+    targetMachineId: machineId,
+    ...(context ? { actionCaller: context.actionCaller, authority: context.authority,
+      workflowRunId: context.executionRunWorkflowRunId,
+      externalActionExecutionAuthorization: context.externalActionExecutionAuthorization,
+      runtimeAccountContext: { ...context, actionRequestId: randomUUID() } } : {}),
+    ...(signal ? { signal } : {}),
+  });
+
   const readApprovalForObservation = async (artifactId: string): Promise<unknown> => {
     const stored = await approvalsStore?.approvalsGet({ artifactId, serverId: null });
     return stored ? projectApprovalRequestForPublicRead(stored) : null;
@@ -401,7 +412,7 @@ export function createCliWorkflowFamily(
           raw = observed.data;
         } else {
           raw = await callDetachedExecutionRunRpc(null, SESSION_RPC_METHODS.EXECUTION_RUN_GET,
-            { runId: source.runId }, { targetMachineId: source.machineId, ...(caller?.signal ? { signal: caller.signal } : {}) });
+            { runId: source.runId }, detachedRunObservationOptions(source.machineId, caller));
         }
         const result = ExecutionRunGetResponseSchema.safeParse(raw);
         if (!result.success || result.data.run.runId !== source.runId) {
@@ -973,10 +984,15 @@ export function createCliWorkflowFamily(
               request: { operationId: operation.operationId }, exactMachine: true, ...(signal ? { signal } : {}) }),
             getRun: async (request, scope) => {
               if (!scope) return await callDetachedExecutionRunRpc(null, SESSION_RPC_METHODS.EXECUTION_RUN_GET,
-                request, { exactMachineId: run.machineId, ...(signal ? { signal } : {}) });
+                request, detachedRunObservationOptions(run.machineId, context, signal));
               if (!credentials || !accountId || accountId !== expectedAccountId || scope.machineId === null) return;
               const { machineId, sessionId } = scope;
               if (sessionId === null) {
+                if (params.machineActionDirectTargetTransport?.machineId === machineId
+                  || credentials === params.credentials) {
+                  return await callDetachedExecutionRunRpc(null, SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+                    request, detachedRunObservationOptions(machineId, context, signal));
+                }
                 const { callExactMachineRpc } = await import("@/session/transport/rpc/machineRpc");
                 return await callExactMachineRpc({ credentials, machineId, method: SESSION_RPC_METHODS.EXECUTION_RUN_GET,
                   request, ...(signal ? { signal } : {}) });
@@ -1031,8 +1047,7 @@ export function createCliWorkflowFamily(
               },
               nativeActionRuns: {
                 get: async (runId, observationSignal) => await callDetachedExecutionRunRpc(null, SESSION_RPC_METHODS.EXECUTION_RUN_GET,
-                  { runId, includeStructured: true }, { exactMachineId: run.machineId,
-                    ...(observationSignal ? { signal: observationSignal } : {}) }),
+                  { runId, includeStructured: true }, detachedRunObservationOptions(machineId, args.context, observationSignal)),
                 stop: async () => { throw Object.assign(new Error('workflow_observation_only'), { code: 'workflow_observation_only' }); },
                 wait: async () => { throw Object.assign(new Error('workflow_observation_only'), { code: 'workflow_observation_only' }); },
               },
@@ -1050,9 +1065,8 @@ export function createCliWorkflowFamily(
                     request: await readApprovalForObservation(request.artifactId) } };
                 if (actionId !== 'execution.run.get' || !('runId' in request)) return { ok: false, errorCode: 'workflow_observation_only' };
                 const native = await callDetachedExecutionRunRpc(null, SESSION_RPC_METHODS.EXECUTION_RUN_GET,
-                  { runId: request.runId, includeStructured: false }, {
-                    exactMachineId: run.machineId, ...(context.signal ? { signal: context.signal } : {}),
-                  });
+                  { runId: request.runId, includeStructured: false },
+                  detachedRunObservationOptions(machineId, args.context, context.signal));
                 return { ok: true, result: native };
               } },
             });
