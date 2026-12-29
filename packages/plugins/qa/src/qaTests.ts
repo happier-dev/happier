@@ -2,7 +2,7 @@ import {
     collectionConditionValueCountsFromFacts, compileEntityListFilterV1, createEntityFilterConditionCodecV1, defineEntityFilterFieldV1,
     matchEntityFilterKnownV1, matchEntityFilterSetV1, type EntityFilterRegistryV1, type SetSelectionV1,
 } from '@happier-dev/plugin-ui';
-import type { QaOutcome, QaOverview, QaPurpose, QaSavedDefinition } from './overview.js';
+import { repositoryTestKey, savedTestKey, type QaOutcome, type QaOverview, type QaPurpose, type QaSavedDefinition, type QaVerdict, type QaVerdictRun } from './overview.js';
 
 type LastRun = NonNullable<QaSavedDefinition['lastRun']>;
 
@@ -81,13 +81,13 @@ export function listQaTests(overview: QaOverview): readonly QaTest[] {
         const { definitionId } = definition;
         const needs = needsYou.get(definitionId);
         const failedTests = (library?.definitions ?? []).flatMap(({ definitionId: id, metadata, inSuites }) =>
-            inSuites.some(result => result.suiteId === definitionId && result.outcome === 'failed') ? [{ key: `saved:${id}`, title: metadata?.title ?? '' }] : []);
+            inSuites.some(result => result.suiteId === definitionId && result.outcome === 'failed') ? [{ key: savedTestKey(id), title: metadata?.title ?? '' }] : []);
         const result = newestResult(definition);
         // A suite that failed through tests that ask themselves is the same problem, so it doesn't ask again.
         const askedByItsTests = needs?.count === 1 && needs.runId === result.lastRun?.runId && result.status === 'failed' && failedTests.length > 0
             && failedTests.every(({ key }) => needsYou.has(key.slice('saved:'.length)));
         return {
-            key: `saved:${definitionId}`, purpose: definition.purpose, project: null,
+            key: savedTestKey(definitionId), purpose: definition.purpose, project: null,
             title: definition.metadata?.title ?? '',
             open: { kind: 'saved', definitionId },
             runBy: definition.inSuites.map(({ suiteId }) => titles.get(suiteId) ?? '').filter(Boolean),
@@ -103,7 +103,7 @@ export function listQaTests(overview: QaOverview): readonly QaTest[] {
             if (title !== undefined) titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
         }
         return definitions.map(({ workflow, purpose, title, path, consent }): QaTest => ({
-            key: `project:${project.key}:${workflow}`, purpose,
+            key: repositoryTestKey(project.key, workflow), purpose,
             title: title ?? fileTitle(path), path,
             ...(title !== undefined && (titleCounts.get(title) ?? 0) > 1
                 ? { duplicateTitleFile: path.slice(path.lastIndexOf('/') + 1) } : {}),
@@ -120,6 +120,39 @@ export function listQaFailures(tests: readonly QaTest[]): readonly QaTest[] {
     const failed = tests.filter(test => test.status === 'failed');
     const keys = new Set(failed.map(test => test.key));
     return failed.filter(test => !test.failedTests?.some(({ key }) => keys.has(key)));
+}
+
+export type QaNeedsYouRow = Readonly<{
+    /** Every test this one problem stopped. */
+    tests: readonly QaTest[];
+    /** The Runs to open, each at its first failed step; one per test unless a suite ran several. */
+    runs: readonly QaVerdictRun[];
+}> & Pick<QaVerdict, 'outcome' | 'errorCode' | 'failedStepTitle' | 'missingControl'>;
+
+const sortedKeys = (_key: string, value: unknown) => value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => left < right ? -1 : 1)) : value;
+
+/**
+ * The tests whose newest result is red, until a newer Run passes; having looked at one doesn't take it away. Tests of one
+ * Project that miss the same control are one row, and so are those that find it more than once. A suite counts only while
+ * none of its own red tests does. `complete` is false while a red test may be missing here.
+ */
+export function listQaNeedsYou(overview: QaOverview): Readonly<{ rows: readonly QaNeedsYouRow[]; complete: boolean }> {
+    const saved = overview.library?.value?.verdicts;
+    const repository = overview.repositoryVerdicts?.value;
+    const verdictOf = (key: string) => saved?.byKey.get(key) ?? repository?.byKey.get(key);
+    const isRed = (verdict: QaVerdict | undefined): verdict is QaVerdict => verdict?.outcome === 'failed' || verdict?.outcome === 'not_set_up';
+    const rows = new Map<string, QaNeedsYouRow>();
+    for (const test of listQaTests(overview)) {
+        const verdict = verdictOf(test.key);
+        if (!isRed(verdict) || verdict.redTests.some(key => isRed(verdictOf(key)))) continue;
+        const { run, outcome, errorCode, failedStepTitle, missingControl } = verdict;
+        const problem = missingControl ? JSON.stringify([test.project?.key ?? QA_SAVED_GROUP, missingControl], sortedKeys) : test.key;
+        const row = rows.get(problem);
+        rows.set(problem, row ? { ...row, tests: [...row.tests, test], runs: row.runs.some(({ runId }) => runId === run.runId) ? row.runs : [...row.runs, run] }
+            : { tests: [test], runs: [run], outcome, errorCode, failedStepTitle, missingControl });
+    }
+    return { rows: [...rows.values()], complete: saved?.complete === true && overview.projects?.value !== undefined && repository?.complete === true };
 }
 
 /** The page of the Workflow behind a test, on the Home this page is open for. */

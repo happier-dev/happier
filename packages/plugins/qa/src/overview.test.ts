@@ -73,7 +73,7 @@ describe('QA overview', () => {
         });
         expect(executeAction.mock.calls.map(([id, input]) => [id, input]).filter(([id]) => id !== 'projects.list')).toEqual([
             ['workflow.definition.list', {}],
-            ['workflow.run.summaries', { sourceArtifactIds: definitions.map(v => v.definitionId), recent: 1 }],
+            ['workflow.run.summaries', { sourceArtifactIds: definitions.map(v => v.definitionId), recent: 8 }],
             ['workflow.run.summaries', { runIds: ['run-latest'] }],
         ]);
     });
@@ -90,7 +90,7 @@ describe('QA overview', () => {
         ]);
         expect(executeAction.mock.calls.filter(([id]) => id !== 'projects.list').map(([, input]) => input)).toEqual([
             {}, { cursor: 'next' },
-            { sourceArtifactIds: ['first', 'second'], recent: 1 }, { sourceArtifactIds: ['second'], recent: 1 },
+            { sourceArtifactIds: ['first', 'second'], recent: 8 }, { sourceArtifactIds: ['second'], recent: 8 },
             { runIds: ['run-latest'] },
         ]);
     });

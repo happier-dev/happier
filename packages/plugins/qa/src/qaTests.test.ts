@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { nameOf, resultWords } from './qaWords.js';
 import type { QaOverview } from './overview.js';
 import { readQaOverview, type QaHostApi } from './overview.js';
-import { answerQaRead, fileRow, LEDGER_AND_STORE, member, projectRow } from './qaFixtures.testSupport.js';
-import { compileQaTestMatch, listQaTests, qaRunHref, qaTestHref, type QaFilter } from './qaTests.js';
+import { answerQaRead, fileRow, LEDGER_AND_STORE, member, NOW, projectRow, run, savedRow } from './qaFixtures.testSupport.js';
+import { compileQaTestMatch, listQaNeedsYou, listQaTests, qaRunHref, qaTestHref, type QaFilter } from './qaTests.js';
 
 async function overviewOf(fixture: Parameters<typeof answerQaRead>[0]): Promise<QaOverview> {
     let overview: QaOverview | undefined;
@@ -106,6 +106,55 @@ describe('QA tests', () => {
         const untitled = await said({ 'run-signin': { outcome: 'failed' }, ...nightly(member('phone', 'not_set_up', 602)) });
         expect(untitled).toMatchObject({
             'saved:signin': 'Didn’t pass', 'saved:phone': 'Not set up', 'saved:nightly': 'Didn’t pass at “Pay the refund”',
+        });
+    });
+
+    describe('what needs you', () => {
+        const at = (minutesAgo: number) => new Date(NOW - minutesAgo * 60_000).toISOString();
+        const checkout = { locator: { testId: 'checkout' }, ambiguous: false };
+        const red = (minutesAgo: number, more: object = {}) => ({ purpose: 'test', outcome: 'failed', errorCode: 'workflow_tests_failed', failedStepTitle: 'Pay', at: at(minutesAgo), ...more });
+        const rows = async (fixture: Parameters<typeof answerQaRead>[0]) => {
+            const { rows: list, complete } = listQaNeedsYou(await overviewOf(fixture));
+            return { complete, rows: list.map(({ tests, runs, outcome, missingControl }) => ({ tests: tests.map(({ title }) => title), runIds: runs.map(({ runId }) => runId), outcome,
+                ...(missingControl ? { missingControl } : {}) })) };
+        };
+
+        it('keeps a red test through a rerun, a stopped Run and being seen, until a newer Run passes', async () => {
+            const fixture = { projects: [], saved: [savedRow('pay', 'Pay', 'test'), savedRow('setup', 'Set up', 'test')],
+                results: { red: red(60), passed: { purpose: 'test', outcome: 'passed', at: at(5) }, unready: red(50, { outcome: 'not_set_up' }) } };
+            const setup = run('unready', 'failed', 50);
+            const needs = [{ tests: ['Set up'], runIds: ['unready'], outcome: 'not_set_up' }, { tests: ['Pay'], runIds: ['red'], outcome: 'failed' }];
+            expect(await rows({ ...fixture, runs: { setup, pay: [run('again', 'running', 1, { finishedAt: null }), run('stopped', 'cancelled', 2), run('red', 'failed', 60)] } }))
+                .toEqual({ complete: true, rows: needs });
+            expect((await rows({ ...fixture, runs: { setup, pay: [run('passed', 'succeeded', 5), run('red', 'failed', 60)] } })).rows).toEqual(needs.slice(0, 1));
+        });
+
+        it('counts a suite and its own red test once, and takes a test away that passed by itself since', async () => {
+            const suite = { purpose: 'suite', outcome: 'failed', errorCode: 'workflow_tests_failed', at: at(60),
+                memberResults: [{ ...member('pay', 'failed', 60), missingControl: checkout }, member('refund', 'passed', 60)] };
+            const fixture = { projects: [], saved: [savedRow('pay', 'Pay', 'test'), savedRow('refund', 'Refund', 'test'), savedRow('nightly', 'Nightly', 'suite')],
+                results: { nightly: suite, passed: { purpose: 'test', outcome: 'passed', at: at(5) } } };
+            const nightly = run('nightly', 'failed', 60);
+            expect((await rows({ ...fixture, runs: { nightly } })).rows)
+                .toEqual([{ tests: ['Pay'], runIds: ['nightly'], outcome: 'failed', missingControl: checkout }]);
+            // The suite itself is still red until it passes.
+            expect((await rows({ ...fixture, runs: { nightly, pay: run('passed', 'succeeded', 5) } })).rows)
+                .toEqual([{ tests: ['Nightly'], runIds: ['nightly'], outcome: 'failed' }]);
+        });
+
+        it('joins tests of one Project that miss the same control, and only those', async () => {
+            const names = ['cart', 'coupon', 'guest', 'refund', 'search'];
+            const ambiguous = { ...checkout, ambiguous: true };
+            const fixture = { projects: LEDGER_AND_STORE.projects, branches: { '/work/ledger': 'main', '/work/storefront': 'main' },
+                files: { '/work/storefront': names.map(name => fileRow(name, 'test')), '/work/ledger': [fileRow('ledger', 'test')] },
+                fileRuns: Object.fromEntries([...names, 'ledger'].map(name => [`repo:.happier/workflows/${name}.yaml`, name])),
+                results: { cart: red(9, { missingControl: checkout }), coupon: red(8, { missingControl: checkout }), guest: red(7, { missingControl: ambiguous }),
+                    refund: red(6), search: red(5), ledger: red(4, { missingControl: checkout }) } };
+            const { complete, rows: listed } = await rows(fixture);
+            expect(complete).toBe(true);
+            expect(listed.map(({ tests }) => tests).sort()).toEqual([['cart', 'coupon'], ['guest'], ['ledger'], ['refund'], ['search']]);
+            expect(await rows({ ...fixture, branches: { '/work/ledger': 'main' } })).toMatchObject({ complete: false, rows: [{ tests: ['ledger'] }] });
+            expect(await rows({ ...fixture, files: { ...fixture.files, '/work/storefront': new Error('off') } })).toMatchObject({ complete: false, rows: [{ tests: ['ledger'] }] });
         });
     });
 

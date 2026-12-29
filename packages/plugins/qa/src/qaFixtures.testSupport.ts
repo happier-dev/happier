@@ -30,13 +30,20 @@ export function member(workflowRef: string, outcome: string, minutesAgo: number,
         ...(index === undefined ? {} : { row: [{ blockId: 'table', index }] }) };
 }
 
-type Runs = Readonly<Record<string, object | undefined>>;
+type Runs = Readonly<Record<string, object | readonly object[] | undefined>>;
 export type QaHostFixture = Readonly<{
     projects?: readonly object[];
     saved?: readonly object[];
     /** Files per checkout folder; a thrown answer is a computer that is off. */
     files?: Readonly<Record<string, readonly object[] | Error>>;
+    /** The branch of each checkout folder; a missing one is a detached checkout. */
+    branches?: Readonly<Record<string, string>>;
+    /** What a Run records as the Project of a checkout folder; the folder itself without an entry. */
+    projectKeys?: Readonly<Record<string, string>>;
+    /** The newest Runs of saved definitions, newest first. */
     runs?: Runs;
+    /** The newest settled Run of a repository test, by its file. */
+    fileRuns?: Readonly<Record<string, string>>;
     /** The Runs that need the person, by definition. */
     needsYou?: Readonly<Record<string, Readonly<{ runId: string; count: number }>>>;
     /** The verdicts of Runs, by Run. */
@@ -45,20 +52,27 @@ export type QaHostFixture = Readonly<{
 
 /** Answers the reads of the page. Any other Action is the test's own. */
 export function answerQaRead(fixture: QaHostFixture, action: unknown, input: unknown, directory?: string): unknown {
-    const { repositoryOnly, sourceArtifactIds, runIds } = (input ?? {}) as Readonly<{ repositoryOnly?: boolean; sourceArtifactIds?: readonly string[]; runIds?: readonly string[] }>;
+    const { repositoryOnly, sourceArtifactIds, runIds, repositoryWorkflows } = (input ?? {}) as Readonly<{ repositoryOnly?: boolean; sourceArtifactIds?: readonly string[];
+        runIds?: readonly string[]; repositoryWorkflows?: readonly Readonly<{ projectIdentity: string; branch: string | null; normalizedRef: string }>[] }>;
     if (action === 'projects.list') return { items: fixture.projects ?? [], truncated: false, coverage: 'complete' };
     if (action === 'workflow.definition.list' && repositoryOnly) {
         const files = fixture.files?.[directory ?? ''] ?? [];
         if (files instanceof Error) throw files;
-        return { definitions: [], repoWorkflows: files };
+        const branch = fixture.branches?.[directory ?? ''];
+        return { definitions: [], repoWorkflows: files, ...(branch ? { repoSource: { branch, checkout: { projectKey: fixture.projectKeys?.[directory!] ?? directory } } } : {}) };
     }
     if (action === 'workflow.definition.list') return { definitions: fixture.saved ?? [] };
     if (action === 'workflow.run.summaries' && runIds) return { runSummaries: runIds.map(runId => ({ runId, ...fixture.results?.[runId] })) };
+    if (action === 'workflow.run.summaries' && repositoryWorkflows) return { repositoryWorkflowSummaries: repositoryWorkflows.map(source => {
+        const runId = fixture.fileRuns?.[source.normalizedRef];
+        return { ...source, lastRun: runId ? { runId, state: 'failed', errorCode: null } : null };
+    }) };
     if (action === 'workflow.run.summaries') return {
         summaries: (sourceArtifactIds ?? []).map(sourceArtifactId => {
-            const lastRun = fixture.runs?.[sourceArtifactId] ?? null;
+            const recent = [fixture.runs?.[sourceArtifactId] ?? []].flat();
+            const lastRun = recent[0] ?? null;
             const needs = fixture.needsYou?.[sourceArtifactId];
-            return { sourceArtifactId, lastRun, recent: lastRun ? [lastRun] : [], needsYouCount: needs?.count ?? 0, needsYouRunId: needs?.runId ?? null };
+            return { sourceArtifactId, lastRun, recent, needsYouCount: needs?.count ?? 0, needsYouRunId: needs?.runId ?? null };
         }),
         remainingSourceArtifactIds: [],
     };
