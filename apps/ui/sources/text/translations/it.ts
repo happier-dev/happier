@@ -1641,7 +1641,6 @@ export const it: TranslationStructure = {
         openGithub: "Apri GitHub",
         starringAs: ({ login }: { login: string }) => `come @${login} · GitHub CLI`,
         starringAsConnected: ({ login }: { login: string }) => `come @${login} · GitHub`,
-        starWithCount: ({ count }: { count: string }) => `Aggiungi una stella · ${count}`,
         starOnGitHub: "Aggiungi una stella a Happier su GitHub",
         starredOnGitHub: "Stella aggiunta su GitHub. Grazie!",
     },
