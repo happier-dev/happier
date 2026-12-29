@@ -5,7 +5,7 @@ import { userRequestLeaseOwner } from '@/sync/runtime/connectivity/userRequestLe
 
 import { createBufferedTransferDestination } from '../carriers/createBufferedTransferDestination';
 import type { BulkTransferFileDestination } from '../plumbing/bulkTransferFileDestination';
-import { downloadBulkPayloadViaDirectExportToDestination } from '../plumbing/directTransferExportDownload';
+import { downloadBulkPayloadViaDirectExportToDestination, releasePreparedDirectTransferExport } from '../plumbing/directTransferExportDownload';
 import { resolveMachineCarrierRoute } from '../plumbing/machineCarrierHttpLease';
 
 type ComputerRecordingTransfer = Readonly<{
@@ -15,6 +15,12 @@ type ComputerRecordingTransfer = Readonly<{
     signal: AbortSignal;
 }>;
 
+function releaseRecordingExport({ machineId, accountLifetime, capture }: ComputerRecordingTransfer): Promise<void> {
+    return releasePreparedDirectTransferExport({
+        machineId, ...accountLifetime.scope, transferId: capture.prepared.transferId,
+    });
+}
+
 export async function downloadComputerRecordingToDestination(params: ComputerRecordingTransfer & Readonly<{
     destination: BulkTransferFileDestination;
 }>) {
@@ -23,7 +29,10 @@ export async function downloadComputerRecordingToDestination(params: ComputerRec
     const release = userRequestLeaseOwner.acquire();
     try {
         const route = await resolveMachineCarrierRoute(machineId, serverId);
-        if (route.kind === 'unavailable') return { ok: false, errorCode: route.errorCode, error: route.error } as const;
+        if (route.kind === 'unavailable') {
+            await releaseRecordingExport(params);
+            return { ok: false, errorCode: route.errorCode, error: route.error } as const;
+        }
         return await downloadBulkPayloadViaDirectExportToDestination({
             machineId, serverId, accountId, signal, destination,
             preparedExport: capture.prepared, releasePreparedExport: true,
@@ -35,6 +44,7 @@ export async function downloadComputerRecordingToDestination(params: ComputerRec
 export async function downloadComputerRecording(params: ComputerRecordingTransfer & Readonly<{ maxBytes: number }>) {
     const { capture, signal, maxBytes } = params;
     if (capture.prepared.sizeBytes > maxBytes) {
+        await releaseRecordingExport(params);
         return { ok: false, errorCode: 'attachment_too_large', error: 'attachment_too_large' } as const;
     }
     const bytes = createBufferedTransferDestination(maxBytes);

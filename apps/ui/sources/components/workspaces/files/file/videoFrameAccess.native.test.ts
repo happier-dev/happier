@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import type { SkiaMockBoundary } from '@/dev/testkit/mocks/skia';
 
 /** Native has no DOM: Skia's platform video decoder is the boundary; frame choice and drawing stay real. */
@@ -13,7 +14,7 @@ vi.mock('@shopify/react-native-skia', async () => {
   return mock.module;
 });
 
-await import('@shopify/react-native-skia');
+const { Skia } = await import('@shopify/react-native-skia');
 const { readHeldPlayerFrame, withVideoFrameSource } =
   await import('./videoFrameAccess.native');
 const decoder = native.boundary!;
@@ -91,6 +92,30 @@ describe('video frame access (native)', () => {
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     expect(decoder.videos[0]!.disposed).toBe(true);
     expect(decoder.encodes).toBe(0);
+  });
+
+  it('disposes the decoder without seeking when cancellation precedes decoder open', async () => {
+    const gate = createDeferred<void>();
+    const open = Skia.Video.bind(Skia);
+    const opening = vi.spyOn(Skia, 'Video').mockImplementationOnce(async uri => {
+      await gate.promise;
+      return open(uri);
+    });
+    try {
+      const caller = new AbortController();
+      const pending = withVideoFrameSource('file:///clip.mp4', controls =>
+        controls.readFrame({ timeSeconds: 4 }), caller.signal,
+      );
+      caller.abort();
+      gate.resolve();
+
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      expect(decoder.videos).toEqual([
+        { uri: 'file:///clip.mp4', seeks: [], polls: 0, disposed: true },
+      ]);
+    } finally {
+      opening.mockRestore();
+    }
   });
 
   it('reads the held player frame at its current position from the same source', async () => {

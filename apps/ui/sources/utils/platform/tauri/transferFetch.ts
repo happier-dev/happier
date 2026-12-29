@@ -263,10 +263,11 @@ async function desktopHttpFetch(
     const responseBody = NULL_BODY_STATUSES.has(head.status) ? null
         : head.streamed ? streamHostBody(requestId, signal, cancelHost)
         : body;
-    const response = new Response(responseBody as BodyInit | null, { status: head.status, statusText: head.statusText });
-    // url and headers are read-only on a constructed Response.
+    const response = new Response(responseBody as BodyInit | null, {
+        status: head.status, statusText: head.statusText, headers: head.headers,
+    });
+    // ResponseInit has no field for the URL reported by the host.
     Object.defineProperty(response, 'url', { value: head.url });
-    Object.defineProperty(response, 'headers', { value: new Headers(head.headers) });
     return response;
 }
 

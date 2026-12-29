@@ -253,11 +253,8 @@ afterEach(async () => {
 });
 afterAll(async () => { await network.dispose(); });
 
-it.each([
-    { pendingCapabilityRead: 1, retire: true },
-    { pendingCapabilityRead: 2, retire: true },
-    { pendingCapabilityRead: 1, retire: false },
-])('admits the OS media picker only for a current bound opener (capability $pendingCapabilityRead, retire $retire)', async ({ pendingCapabilityRead, retire }) => {
+it.each([{ retire: true }, { retire: false }])(
+    'admits the OS media picker only for a current bound opener (retire $retire)', async ({ retire }) => {
     const home = rpcHomes.get('server-client-action')!;
     const scope = { serverId: home.id, accountId: home.accountId };
     const ref = { kind: 'discussion', discussionId: 'retiring-media-opener' } as const;
@@ -289,18 +286,15 @@ it.each([
     const api = createPluginSurfaceHostApi({ surfaceContext: surface, handlers });
     let finishCapability!: () => void;
     const capabilityReply = new Promise<void>(resolve => { finishCapability = resolve; });
-    let capabilitiesRead = 0;
     daemonRpc.mockImplementation(async (request: { method: string }) => {
         if (request.method !== RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_CAPABILITY_GET_V1) throw new Error('Unexpected media RPC');
-        capabilitiesRead += 1;
-        if (capabilitiesRead === pendingCapabilityRead) await capabilityReply;
+        await capabilityReply;
         return { success: true, available: true, capability: 'composer.mediaContent.v1' };
     });
     openerMediaPicker.getDocumentAsync.mockClear();
     const pending = api.handleRequest({ version: 1, requestId: 'retiring-media', surface,
         method: 'pickComposerMedia', payload: { ref, request: { attachmentLocalId: 'image', kinds: ['image'] } } });
-    await network.waitForRpcRequest((request, all) => request.method === RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_CAPABILITY_GET_V1
-        && all.filter(value => value.method === request.method).length === pendingCapabilityRead);
+    await network.waitForRpcRequest(request => request.method === RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_CAPABILITY_GET_V1);
     if (retire) unregister();
     finishCapability();
     expect(await pending).toMatchObject({ code: 'unavailable' });

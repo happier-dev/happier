@@ -2875,8 +2875,7 @@ export function createComposerPresentationHostHandlers(
 
                     // The document can retire while its containing route stays
                     // mounted. Reuse the registry's push edge to cancel the
-                    // existing picker/transfer pipeline, including its own
-                    // asynchronous capability preflight, without another timer.
+                    // host capability check and the picker/transfer pipeline.
                     const targetRetirement = input.mountedComposer ? new AbortController() : null;
                     const unsubscribeTarget = targetRetirement
                         ? subscribeComposerPresentationTarget(parsed.data.ref, () => {

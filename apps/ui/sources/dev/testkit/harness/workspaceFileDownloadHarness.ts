@@ -8,7 +8,7 @@ import { createTargetedActionRpcRequestV1, TargetedActionRpcRequestV1Schema } fr
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { PreparedTransferRpcRequestV1Schema, PreparedTransferRpcResponseV1Schema, resolvePreparedTransferRpcPhaseV1 } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
-import { ComposerContentHandleV1Schema, ComposerContentInspectRequestV1Schema } from '@happier-dev/protocol/runtime/input/composerContentV1';
+import { COMPOSER_MEDIA_CONTENT_CAPABILITY_V1, ComposerContentHandleV1Schema, ComposerContentInspectRequestV1Schema } from '@happier-dev/protocol/runtime/input/composerContentV1';
 import { isFiniteTransferRecipientPublicKeyBase64 } from '@happier-dev/transfers';
 import { vi } from 'vitest';
 
@@ -59,6 +59,8 @@ function configureWorkspaceDownloadSocketBoundary() {
 
 export async function createWorkspaceFileDownloadHarness(options: Readonly<{
     host?: 'desktop';
+    recordingTransferAvailable?: boolean;
+    composerMediaAvailable?: () => boolean;
     name?: string;
     bytes?: Uint8Array;
     /** Bytes emitted by the daemon when testing a mismatch with the prepared manifest. */
@@ -139,7 +141,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
             protocolVersions: [1], endpointId: 'a'.repeat(64), directAddresses: ['127.0.0.1:41101'],
         } },
         daemonState: MachinePublishedDaemonStateV1Schema.parse({ status: 'running', transfer: {
-            supported: { import: true, export: true },
+            supported: { import: true, export: options.recordingTransferAvailable ?? true },
             listenerClasses: {
                 loopback_http: { enabled: true, configured: true, active: false },
                 tailscale_serve_https: { enabled: false, configured: false, active: false },
@@ -373,7 +375,14 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
                 if (JSON.stringify(handle) !== JSON.stringify(composerHandle)) throw new Error('Wrong Composer stage custody');
                 return { success: true, ...preparePublication(bytes.subarray(offset, offset + maxBytes)) };
             }
-            if (method === RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE && composerHandle) {
+            if (method === RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_CAPABILITY_GET_V1 && options.composerMediaAvailable) {
+                return { success: true, available: options.composerMediaAvailable(), capability: COMPOSER_MEDIA_CONTENT_CAPABILITY_V1 };
+            }
+            if (method === RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE) {
+                const transferId = (payload as { transferId: string }).transferId;
+                const publication = [...publications].find(([, entry]) => entry.transferId === transferId);
+                if (!publication) throw new Error('Unknown prepared export');
+                publications.delete(publication[0]);
                 return { success: true };
             }
             if ([RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK,
@@ -429,7 +438,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
     };
     setRuntimeFetch(request);
     return {
-        scope, composerHandle, request, requests, rpcRequests, nativeTunnelStarts, nativeTunnelStops, uploads,
+        scope, accountScope: { serverId, accountId }, composerHandle, request, requests, rpcRequests, nativeTunnelStarts, nativeTunnelStops, uploads,
         /** Models the provider's accepted publication after real client Action admission. */
         prepareDownloadReceipt(destinationId: string) {
             return { success: true as const, status: 'accepted' as const, operationId: 'provider-download', destinationId,

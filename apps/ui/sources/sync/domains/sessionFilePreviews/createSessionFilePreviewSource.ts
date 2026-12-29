@@ -136,10 +136,7 @@ export async function createPreviewSource(input: Readonly<{
     let nativeSink: NativeCacheFileSink | null = null;
     const shouldCollectChunks = Platform.OS === 'web' || input.retainBytes === true;
 
-    const cleanupNativeSink = async () => {
-        if (!nativeSink) return;
-        const sink = nativeSink;
-        nativeSink = null;
+    const cleanupNativeSink = async (sink: NativeCacheFileSink) => {
         // The native sink reports cleanup failures separately from the preview result.
         await sink.cleanup().catch(() => {});
     };
@@ -172,7 +169,9 @@ export async function createPreviewSource(input: Readonly<{
         cleanup: async () => {
             byteLength = 0;
             chunks.length = 0;
-            await cleanupNativeSink();
+            const sink = nativeSink;
+            nativeSink = null;
+            if (sink) await cleanupNativeSink(sink);
         },
     };
 
@@ -256,9 +255,7 @@ export async function createPreviewSource(input: Readonly<{
                 byteLength,
                 mimeType,
                 ...(retainedBytes ? { bytes: retainedBytes } : {}),
-                delete: async () => {
-                    await completedSink.cleanup();
-                },
+                delete: () => cleanupNativeSink(completedSink),
             },
         };
     } catch (error) {

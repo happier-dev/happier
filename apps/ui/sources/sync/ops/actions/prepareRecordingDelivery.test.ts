@@ -5,7 +5,7 @@ import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageA
 import { createRecordingDocument, reduceRecordingDocument, type RecordingDocument } from '@/components/screenCapture/recording/recordingDocument';
 import { copyCaptureFromUi } from '@/components/screenCapture/window/copyCaptureFromUi';
 import type { NativeCaptureResult, NativeCaptureWindowText, NativePreparedRecording } from '@/desktop/capture/nativeCapture';
-import { prepareNativeRecordingDelivery, prepareRecordingDelivery, readPreparedRecordingDelivery } from './prepareRecordingDelivery';
+import { prepareNativeRecordingDelivery, prepareRecordingDelivery, readPreparedRecordingDelivery, readRecordingDeliveryFrame } from './prepareRecordingDelivery';
 import { readVideoFrame } from '@/components/workspaces/files/file/videoFrameAccess';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -25,6 +25,7 @@ function nativeAndDecoder(recordingDocument?: RecordingDocument) {
     const emitted: unknown[] = [];
     const create = document.createElement.bind(document);
     const videos: HTMLVideoElement[] = [];
+    const decodedTimes: number[] = [];
     vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
         const element = create(tag);
         if (tag === 'video') {
@@ -48,7 +49,7 @@ function nativeAndDecoder(recordingDocument?: RecordingDocument) {
     // Browser decoder/canvas boundary; all selection, disclosure and P2 burn-in logic stays real.
     // DOM/WebGPU add overloads; this browser boundary deliberately supports only the used 2D context.
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(((kind: string) => kind === '2d'
-        ? { drawImage: () => { frameCount++; } } : null) as unknown as HTMLCanvasElement['getContext']);
+        ? { drawImage: (video: HTMLVideoElement) => { frameCount++; decodedTimes.push(video.currentTime); } } : null) as unknown as HTMLCanvasElement['getContext']);
     vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,AQID');
     Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:source') });
     Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
@@ -72,7 +73,7 @@ function nativeAndDecoder(recordingDocument?: RecordingDocument) {
         if (command === 'desktop_capture_read_prepared_png') return args!.captureRef === 'frame-1' ? [9, 8, 7] : [1, 2, 3];
         throw new Error(`Unexpected native command ${command}`);
     } });
-    return { commands, videos, emitted, frameCount: () => frameCount, prepared: () => preparedRecording };
+    return { commands, videos, decodedTimes, emitted, frameCount: () => frameCount, prepared: () => preparedRecording };
 }
 
 describe('recording outgoing preparation', () => {
@@ -260,6 +261,27 @@ describe('recording outgoing preparation', () => {
         expect(boundary.videos).toHaveLength(1);
         expect(boundary.videos[0]!.hasAttribute('src')).toBe(false);
         expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:source');
+    });
+
+    it('copies the held source frame before the trim using a valid delivery timestamp', async () => {
+        const marked = reduceRecordingDocument(createRecordingDocument({ frameDurationMs: 40,
+            sourceCaptureRef: 'source', durationMs: 5000, includeWindowText: false,
+        }), {
+            kind: 'frame.document', sourceTimeMs: 1000, cause: 'edit', document: { v: 1,
+                image: { width: 4, height: 4, scale: 1 }, marks: [{ id: 'blur', kind: 'blur', rect: { x: 0, y: 0, width: 4, height: 4 }, size: 's' }] },
+        });
+        const document = reduceRecordingDocument(marked, { kind: 'trim.set', startMs: 2000, endMs: 4000 });
+        const boundary = nativeAndDecoder(document);
+        const canvas = installImageAnnotationCanvasBoundary({ width: 4, height: 4, pixels: new Uint8ClampedArray(64).fill(255) });
+
+        const delivery = await prepareRecordingDelivery({ result, document }, { imageOnly: true, frameAtMs: 1000 });
+        const addressedFrame = await readRecordingDeliveryFrame('source', 1000);
+
+        expect(boundary.decodedTimes).toEqual([1, 1]);
+        expect(canvas.encodeCount()).toBe(2);
+        expect(boundary.prepared()?.frames.map(frame => frame.timeMs)).toEqual([0]);
+        expect(delivery).toMatchObject({ images: [{ name: 'Frame-0.png' }] });
+        expect(addressedFrame).toMatchObject({ sourceTimeMs: 1000, timeMs: 0 });
     });
 
     it('physically trims an included movie, reads bytes by reference and does no movie work for Copy', async () => {

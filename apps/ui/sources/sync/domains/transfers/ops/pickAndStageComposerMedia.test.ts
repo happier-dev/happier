@@ -6,12 +6,10 @@ const documentPicker = vi.hoisted(() => ({
     getDocumentAsync: vi.fn(),
 }));
 const uploadComposerMediaStageFromReaderSpy = vi.hoisted(() => vi.fn());
-const getComposerMediaContentAvailabilitySpy = vi.hoisted(() => vi.fn());
 const runTransferFinalizeRecoveryMock = vi.hoisted(() => vi.fn());
 
 vi.mock('expo-document-picker', () => documentPicker);
 vi.mock('@/sync/domains/transfers/runtime/transferRuntime/families/composerMediaStageTransfers', () => ({
-    getComposerMediaContentAvailability: (params: unknown) => getComposerMediaContentAvailabilitySpy(params),
     uploadComposerMediaStageFromReader: (params: unknown) => uploadComposerMediaStageFromReaderSpy(params),
 }));
 
@@ -28,25 +26,7 @@ describe('pickAndStageComposerMedia', () => {
     afterEach(() => {
         documentPicker.getDocumentAsync.mockReset();
         uploadComposerMediaStageFromReaderSpy.mockReset();
-        getComposerMediaContentAvailabilitySpy.mockReset();
         runTransferFinalizeRecoveryMock.mockReset();
-    });
-
-    it('does not open the picker when the target daemon does not negotiate Composer media content', async () => {
-        getComposerMediaContentAvailabilitySpy.mockResolvedValueOnce({ available: false });
-
-        await expect(pickAndStageComposerMedia({
-            executionTarget,
-            owner,
-            kinds: ['image'],
-        })).resolves.toBeNull();
-
-        expect(getComposerMediaContentAvailabilitySpy).toHaveBeenCalledWith({
-            executionTarget,
-            signal: null,
-        });
-        expect(documentPicker.getDocumentAsync).not.toHaveBeenCalled();
-        expect(uploadComposerMediaStageFromReaderSpy).not.toHaveBeenCalled();
     });
 
     it('stages exactly one requested image through the transfer carrier with its streamed digest', async () => {
@@ -67,10 +47,6 @@ describe('pickAndStageComposerMedia', () => {
         documentPicker.getDocumentAsync.mockResolvedValueOnce({
             canceled: false,
             assets: [{ file, uri: 'blob:hero', name: 'hero.png', mimeType: 'image/png' }],
-        });
-        getComposerMediaContentAvailabilitySpy.mockResolvedValueOnce({
-            available: true,
-            capability: 'composer.mediaContent.v1',
         });
         uploadComposerMediaStageFromReaderSpy.mockImplementationOnce(async (params: {
             fileReader: Readonly<{
@@ -131,10 +107,6 @@ describe('pickAndStageComposerMedia', () => {
             canceled: false,
             assets: [{ file, uri: 'blob:hero', name: 'hero.png', mimeType: 'image/png' }],
         });
-        getComposerMediaContentAvailabilitySpy.mockResolvedValueOnce({
-            available: true,
-            capability: 'composer.mediaContent.v1',
-        });
         uploadComposerMediaStageFromReaderSpy.mockResolvedValueOnce({
             success: false,
             error: 'Finalize recovery is required',
@@ -159,10 +131,6 @@ describe('pickAndStageComposerMedia', () => {
 
     it('fails closed when the platform returns a non-media MIME despite the requested filter', async () => {
         const file = new File([new Uint8Array([1, 2, 3])], 'notes.pdf', { type: 'application/pdf' });
-        getComposerMediaContentAvailabilitySpy.mockResolvedValueOnce({
-            available: true,
-            capability: 'composer.mediaContent.v1',
-        });
         documentPicker.getDocumentAsync.mockResolvedValueOnce({
             canceled: false,
             assets: [{ file, uri: 'blob:notes', name: 'notes.pdf', mimeType: 'application/pdf' }],
