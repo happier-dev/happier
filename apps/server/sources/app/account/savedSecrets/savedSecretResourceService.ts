@@ -2161,7 +2161,7 @@ async function readHostedWorkerSavedSecretFromRowInTx(
     tx: Tx,
     use: HostedWorkerSecretReadUse,
     row: Prisma.SavedSecretResourceGetPayload<{ select: typeof ownDeploymentSavedSecretSelect }>,
-    home?: AdmittedHomeCloudSecretUse,
+    home?: Pick<AdmittedHomeCloudSecretUse, 'requesterAccountId'> & Partial<Pick<AdmittedHomeCloudSecretUse, 'ref'>>,
 ): Promise<HostedWorkerMaterialResult> {
     const admitted = readHostedWorkerConsentedContent(row, [use]);
     if (!admitted.ok) {

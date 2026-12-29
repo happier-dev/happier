@@ -292,7 +292,7 @@ async function prepareHostedWorkflowWakeCredential(input: Readonly<{
     const reference = formatSharedSavedSecretRefV1(allowed.resourceId);
     const catalog = await readSavedSecretContentsInContext(account, [reference], signal);
     const selected = catalog.ok ? catalog.contents.get(reference) : undefined;
-    if (!selected || selected.entry.relationship !== 'owner' || selected.content.v === 2
+    if (!selected || selected.entry.relationship !== 'owner' || selected.content.v === 2 || selected.content.v === 4
         || !selected.content.hostedWorkerConsents?.some(consent =>
             consent.service === 'always_on' && consent.purpose === 'cloud_machine_wake')) return null;
     // The preset allows this key also after an edit. The arm is held to the revision it is made with, which the Home checks again.
