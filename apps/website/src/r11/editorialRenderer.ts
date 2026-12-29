@@ -641,7 +641,8 @@ function closeHTML(slug: string, F: AnyRec, D: AnyRec) {
 }
 
 export function renderEditorialHtml(slug: string, D: AnyRec): string {
-    const F = (FEATURES as AnyRec)[slug] || { icon: 'apps', label: slug, sky: 'daybreak', palette: 'daybreak' };
+    // A page outside the features catalogue (/security) brings its own name, icon and sky as `feature`.
+    const F = (FEATURES as AnyRec)[slug] || D.feature || { icon: 'apps', label: slug, sky: 'daybreak', palette: 'daybreak' };
     const renderers: Record<string, (s: AnyRec, f: AnyRec) => string> = {
         benefits: benefitsHTML,
         ecosystem: ecosystemHTML,

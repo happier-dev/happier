@@ -51,6 +51,7 @@ const DATA_LOADERS: Record<string, () => Promise<{ default: AnyRec }>> = {
     reviews: () => import('./data/reviews.js'),
     search: () => import('./data/search.js'),
     secrets: () => import('./data/secrets.js'),
+    security: () => import('./data/security.js'),
     'self-hosting': () => import('./data/self-hosting.js'),
     servers: () => import('./data/servers.js'),
     sessions: () => import('./data/sessions.js'),
