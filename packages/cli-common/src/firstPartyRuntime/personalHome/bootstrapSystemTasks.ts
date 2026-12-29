@@ -372,6 +372,7 @@ export async function runPersonalHomeBootstrapFromSystemTasks(input: Readonly<{
     }
 
     let observedIdentityId: string | null = null;
+    let observedSignupPolicy: PersonalHomeSignupPolicyState = 'unknown';
     // Authoritative initial-status facts that make the adapter callbacks below idempotent: an
     // already-classified healthy Personal Home at the exact canonical origin must not be
     // reinstalled or restarted; every read-only verification still runs through the canonical
@@ -379,7 +380,7 @@ export async function runPersonalHomeBootstrapFromSystemTasks(input: Readonly<{
     const classifiedPersonalHomeAtCanonicalOrigin = initialStatus.installed
         && initialStatus.purpose?.kind === 'personal-home'
         && normalizeUrl(initialStatus.purpose.canonicalServerUrl) === selectedCanonicalServerUrl;
-    const managedSignupClosureAlreadyLive = classifiedPersonalHomeAtCanonicalOrigin
+    const managedSignupClosureConfigured = classifiedPersonalHomeAtCanonicalOrigin
         && initialStatus.anonymousSignupEnabled === false
         && !erasedPersonalHomeAwaitingRetry;
 
@@ -492,6 +493,7 @@ export async function runPersonalHomeBootstrapFromSystemTasks(input: Readonly<{
         readPersistedCredentials: async () => {
             const endpoint = await requirePlainEndpoint(input.deps, selectedCanonicalServerUrl);
             observedIdentityId = endpoint.serverIdentityId;
+            observedSignupPolicy = endpoint.anonymousSignup;
             if (recoveryCredentials) return recoveryCredentials;
             return normalizeTokenOnlyCredentials(await input.deps.readCredentials({
                 serverUrl: selectedCanonicalServerUrl,
@@ -543,10 +545,9 @@ export async function runPersonalHomeBootstrapFromSystemTasks(input: Readonly<{
             });
         },
         restartHome: async (desired) => {
-            if (managedSignupClosureAlreadyLive) {
-                // The authoritative initial status proved the managed policy already closed at
-                // this exact origin; a restart would only re-apply an unchanged environment. The
-                // live refusal/policy/listener-origin readbacks below still fail closed.
+            if (managedSignupClosureConfigured && observedSignupPolicy === 'disabled') {
+                // A failed restart can leave the managed policy saved while the running Home
+                // still admits sign-up. Skip reapplying only after observing the effective policy.
                 return;
             }
             // An explicit erase or uninstall may win the incumbent mutation lock after account

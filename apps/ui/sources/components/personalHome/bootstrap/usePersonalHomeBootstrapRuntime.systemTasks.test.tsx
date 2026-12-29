@@ -979,12 +979,17 @@ describe('usePersonalHomeBootstrapRuntime system-task composition', () => {
         expect(readbackIndex).toBeGreaterThan(closureInstallSpecIndex);
         expect(bootstrapSpecs.slice(readbackIndex).every((spec) => spec.kind === 'relay.runtime.status.v1')).toBe(true);
 
-        // 2. Purpose/canonical URL and anonymous signup reached the task specs through the fixed
-        //    Personal Home env map (signup enabled during loopback bootstrap, then disabled).
-        expect(mutations.map((spec) => spec.params.env)).toMatchObject([
-            { AUTH_ANONYMOUS_SIGNUP_ENABLED: '1' },
-            { AUTH_ANONYMOUS_SIGNUP_ENABLED: '0' },
-        ]);
+        // Bootstrap uses the fixed Personal Home settings. Closing signup uses the
+        // relay host's policy-only restart and retains the installed settings.
+        expect(mutations[0]?.params.env).toMatchObject({
+            AUTH_ANONYMOUS_SIGNUP_ENABLED: '1',
+            HAPPIER_SERVER_HOST: '127.0.0.1',
+            PORT: '3005',
+            HAPPIER_CANONICAL_SERVER_URL: harness.CANONICAL_SERVER_URL,
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
+            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
+        });
+        expect(mutations[1]?.params.env).toEqual({ AUTH_ANONYMOUS_SIGNUP_ENABLED: '0' });
         expect(mutations[0]?.params.expectedPersonalHomeState).toEqual({
             installed: false,
             canonicalServerUrl: null,
@@ -1001,13 +1006,6 @@ describe('usePersonalHomeBootstrapRuntime system-task composition', () => {
             expect(spec.params.purpose).toEqual({
                 kind: 'personal-home',
                 canonicalServerUrl: harness.CANONICAL_SERVER_URL,
-            });
-            expect(spec.params.env).toMatchObject({
-                HAPPIER_SERVER_HOST: '127.0.0.1',
-                PORT: '3005',
-                HAPPIER_CANONICAL_SERVER_URL: harness.CANONICAL_SERVER_URL,
-                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
-                HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
             });
             expect(spec.params.env).not.toHaveProperty('HAPPIER_PUBLIC_SERVER_URL');
         }

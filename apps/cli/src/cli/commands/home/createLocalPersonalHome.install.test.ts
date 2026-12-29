@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { createServer, get } from 'node:http';
 import { delimiter, dirname, join } from 'node:path';
@@ -36,7 +36,7 @@ afterEach(() => {
   vi.mocked(prepareFirstPartyComponentPayloadFromGitHubRelease).mockReset();
 });
 
-it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'restart failed', 'uninstalled', 'alpha beside stable'] as const)(
+it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'stop failed', 'definition write failed', 'restart failed', 'uninstalled', 'alpha beside stable'] as const)(
   'signs in and closes signup on the managed Home (%s)',
   async (scenario) => {
     await withTempDir('happier-home-create-install-', async (root) => {
@@ -86,6 +86,8 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'restart f
       let accountPublicKey: string | undefined;
       let interruptFirstAccountResponse = scenario === 'interrupted';
       let failClosedRestart = scenario === 'restart failed';
+      let failClosureStop = scenario === 'stop failed';
+      let failDefinitionWrite = scenario === 'definition write failed';
       const publicSignupReadbacks: boolean[] = [];
       const server = createServer(async (request, response) => {
         const authenticated = request.headers.authorization === `Bearer ${token}`;
@@ -162,9 +164,18 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'restart f
         const unit = args?.find((arg) => arg.endsWith('.service'));
         if (unit === serviceName) {
           if ((args?.includes('stop') || (args?.includes('disable') && args.includes('--now'))) && serviceRunning) {
+            if (createdAccounts === 1 && failClosureStop) {
+              failClosureStop = false;
+              return { status: 1, stdout: '', stderr: 'fixture-stop-failed', pid: 0, output: [], signal: null };
+            }
             server.close();
             server.closeAllConnections();
             serviceRunning = false;
+            if (createdAccounts === 1 && failDefinitionWrite) {
+              failDefinitionWrite = false;
+              renameSync(serviceEnvPath, `${serviceEnvPath}.fixture-backup`);
+              mkdirSync(serviceEnvPath);
+            }
           }
           if (args?.includes('restart') || args?.includes('start') || (args?.includes('enable') && args.includes('--now'))) {
             const env = parseEnvText(readFileSync(serviceEnvPath, 'utf8'));
@@ -255,6 +266,27 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'restart f
           expect(anonymousSignup).toBe(true);
           expect(await probeAccountFromNewConnection()).toBe(200);
           spawnSync('systemctl', ['--user', 'stop', serviceName]);
+          spawnSync('systemctl', ['--user', 'start', serviceName]);
+          expect(anonymousSignup).toBe(true);
+        }
+        if (scenario === 'stop failed') {
+          await expect(createLocalPersonalHome(runtime)).rejects.toThrow();
+          expect(failClosureStop).toBe(false);
+          expect(createdAccounts).toBe(1);
+          expect(serviceRunning).toBe(true);
+          expect(anonymousSignup).toBe(true);
+          expect(migrationSteps).toBe(1);
+        }
+        if (scenario === 'definition write failed') {
+          await expect(createLocalPersonalHome(runtime)).rejects.toThrow();
+          expect(failDefinitionWrite).toBe(false);
+          expect(createdAccounts).toBe(1);
+          expect(serviceRunning).toBe(false);
+          expect(migrationSteps).toBe(1);
+          const canonicalEnv = parseEnvText(await readFile(join(installRoot, 'config', 'server.env'), 'utf8'));
+          expect(canonicalEnv.AUTH_ANONYMOUS_SIGNUP_ENABLED).toBe('0');
+          rmdirSync(serviceEnvPath);
+          renameSync(serviceEnvPath + '.fixture-backup', serviceEnvPath);
           spawnSync('systemctl', ['--user', 'start', serviceName]);
           expect(anonymousSignup).toBe(true);
         }

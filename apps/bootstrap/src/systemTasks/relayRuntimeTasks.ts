@@ -117,34 +117,18 @@ export async function installOrUpdateRelayRuntimeDefault(
       runServiceCommands: options.runLocalServiceCommands !== false,
       skipHealthCheck: options.skipLocalHealthCheck === true,
     },
-    resolveLocalInstallVersion: async () => selected.versionId,
-  }));
-
-  if (params.target.kind === 'ssh') {
-    return await engine.installOrUpdate({
-      ...params,
-      mode,
-      channel,
-    });
-  }
-
-  // Going back runs the version that is already on this computer.
-  const selected = params.selfHostRelayBinaryOverride || params.goBackToPreviousVersion
-    ? { command: params.selfHostRelayBinaryOverride ?? '', versionId: null }
-    : await ensureLocalRelayServerInstallCommand({
+    resolveLocalInstallPayload: async (): ReturnType<typeof ensureLocalRelayServerInstallCommand> =>
+      await ensureLocalRelayServerInstallCommand({
         processEnv: process.env,
         envVarNames: ['HAPPIER_BOOTSTRAP_SELF_HOST_SERVER_PATH'],
         releaseRing,
         mode,
         installedVersion: params.purpose ? undefined : (await engine.readStatus(params)).version,
-      });
+        signal: params.signal,
+      }),
+  }));
 
-  return await engine.installOrUpdate({
-    ...params,
-    mode,
-    channel,
-    selfHostRelayBinaryOverride: selected.command,
-  });
+  return await engine.installOrUpdate({ ...params, mode, channel });
 }
 
 export async function controlRelayRuntimeDefault(
@@ -195,7 +179,7 @@ function buildRelayHostEngineDeps(params: Readonly<{
     signal?: AbortSignal;
   }>) => Promise<Readonly<{ binaryPath: string; versionId: string; source: string | null }>>;
   localInstallPolicy?: RelayHostEngineDeps['localInstallPolicy'];
-  resolveLocalInstallVersion?: RelayHostEngineDeps['resolveLocalInstallVersion'];
+  resolveLocalInstallPayload?: RelayHostEngineDeps['resolveLocalInstallPayload'];
 }> = {}): RelayHostEngineDeps {
   const installRemoteFirstPartyComponent = params.installRemoteFirstPartyComponent
     ?? (async (installParams) => await installRemoteFirstPartyComponentShared(installParams, {
@@ -268,6 +252,6 @@ function buildRelayHostEngineDeps(params: Readonly<{
       };
     },
     localInstallPolicy: { ...params.localInstallPolicy, organizationPolicy },
-    ...(params.resolveLocalInstallVersion ? { resolveLocalInstallVersion: params.resolveLocalInstallVersion } : {}),
+    ...(params.resolveLocalInstallPayload ? { resolveLocalInstallPayload: params.resolveLocalInstallPayload } : {}),
   };
 }

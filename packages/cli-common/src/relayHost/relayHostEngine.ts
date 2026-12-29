@@ -364,6 +364,7 @@ export type RelayHostEngineDeps = Readonly<{
     runServiceCommands?: boolean;
     skipHealthCheck?: boolean;
   }>;
+  resolveLocalInstallPayload?: () => Promise<Readonly<{ command: string; versionId: string | null }>>;
   resolveLocalInstallVersion?: (params: Readonly<{
     channel: PublicReleaseRingId;
     mode: 'user' | 'system';
@@ -1929,15 +1930,19 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
         });
       }
     }
-    const serverBinaryPath = typeof parsed.selfHostRelayBinaryOverride === 'string'
-      ? parsed.selfHostRelayBinaryOverride.trim()
-      : '';
+    const binaryOverride = parsed.selfHostRelayBinaryOverride?.trim() ?? '';
+    const payload = !binaryOverride && !parsed.goBackToPreviousVersion
+      ? await deps.resolveLocalInstallPayload?.()
+      : undefined;
+    const serverBinaryPath = binaryOverride || payload?.command.trim() || '';
     if (!serverBinaryPath && !parsed.goBackToPreviousVersion) {
       throw new Error('Local relay runtime install requires selfHostRelayBinaryOverride.');
     }
-    const version = deps.resolveLocalInstallVersion && !parsed.goBackToPreviousVersion
-      ? await deps.resolveLocalInstallVersion({ channel, mode, serverBinaryPath })
-      : null;
+    const version = payload
+      ? payload.versionId
+      : !parsed.goBackToPreviousVersion
+        ? await deps.resolveLocalInstallVersion?.({ channel, mode, serverBinaryPath }) ?? null
+        : null;
     const policy = deps.localInstallPolicy ?? {};
 
     const cleanupLegacyServiceBeforeInstall = async (): Promise<void> => {
