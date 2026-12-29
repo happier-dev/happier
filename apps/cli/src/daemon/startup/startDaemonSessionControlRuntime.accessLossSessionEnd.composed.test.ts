@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { access } from 'node:fs/promises';
@@ -5,9 +6,13 @@ import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MACHINE_ACCESS_LOSS_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
+import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
+import { sealAdmittedMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
+import { createSessionDataKeyCipher } from '@/api/encryption';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import type { SessionInputLiveWork } from '@/agent/runtime/session/input/_types';
@@ -32,7 +37,11 @@ import { readTrackedSessionRequester } from '../sessionEncryption/requesterSessi
 import { createWorkspaceSyncRelationshipCredentialCustody, type RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import { registerMachineAccessLossReceiver } from '../externalActions/registerMachineAccessLossReceiver';
 import { createDaemonSessionMutationCustody } from '../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
-import { reopenWaitingScopedSessions } from '../sessions/reopenScopedSession';
+import { reopenEndedScopedSession, reopenWaitingScopedSessions, type ScopedReopenRequest } from '../sessions/reopenScopedSession';
+import { readInstallationXWingPublicKey } from '../identity/readInstallationXWingPublicKey';
+import { updateMachineRegistration } from '../machineIdentity/machineRegistrationStore';
+import { readScopedSessionGrants } from '../spawn/readScopedSessionGrants';
+import { sealMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { startDaemonSessionControlRuntime } from './startDaemonSessionControlRuntime';
 import { withProcessOwnerEnvironment } from '@/processes/ownerTag';
 import { registerDaemonProcessesRpcHandlers } from '@/rpc/handlers/daemonProcesses';
@@ -52,6 +61,8 @@ const idle: SessionInputLiveWork = {
   attention: 'settled',
   settledAt: 1,
 };
+// The runner still reports active input when the answer has settled but the Home has queued messages.
+const waitingInput: SessionInputLiveWork = { session: 'settled', input: 'active', agents: 'settled', attention: 'settled' };
 const working: SessionInputLiveWork = {
   ...idle,
   session: 'active',
@@ -86,13 +97,24 @@ it.each([
   // The same when the guest presses Stop; a Stop nobody pressed, such as for a restart, leaves their Resume waiting.
   { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', guestStop: 'pressed' },
   { turn: 'idle', encryptionMode: 'plain', scoped: true, restartedOn: 'full', guestStop: 'for_a_restart' },
+  { turn: 'idle', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'wake' },
+  { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'wake' },
+  { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'auth_failure' },
+  { turn: 'idle', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'wake' },
+  { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'wake' },
+  { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'auth_failure' },
+  ...(process.platform !== 'win32' ? [
+    { turn: 'idle', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'wake', stallsOnStop: true },
+  ] as const : []),
 ] as const)(
-  'ends a withdrawn guest Session ($turn, $encryptionMode Machine, scoped $scoped, restarted on $restartedOn, owner presses $ownerPresses, guest Stop $guestStop) without the guest authority the withdrawal removed',
-  async ({ turn, encryptionMode, scoped = false, restartedOn, ownerPresses, guestStop }: Readonly<{
+  'ends a guest Session ($turn, $encryptionMode Machine, scoped $scoped, restarted on $restartedOn, owner presses $ownerPresses, guest Stop $guestStop, renewal $renewal, stalls on Stop $stallsOnStop) without using their Account sign-in',
+  async ({ turn, encryptionMode, scoped = false, restartedOn, ownerPresses, guestStop, renewal, stallsOnStop }: Readonly<{
     turn: 'idle' | 'running' | 'stopped'; encryptionMode: 'plain' | 'e2ee'; scoped?: boolean; restartedOn?: 'restricted' | 'full';
-    ownerPresses?: 'stop' | 'kill'; guestStop?: 'pressed' | 'for_a_restart' }>) => {
+    ownerPresses?: 'stop' | 'kill'; guestStop?: 'pressed' | 'for_a_restart'; renewal?: 'wake' | 'auth_failure';
+    stallsOnStop?: boolean }>) => {
     await withConfiguredDaemonTestHome(
-      { prefix: 'access-loss-session-end-' },
+      { prefix: 'access-loss-session-end-', ...(stallsOnStop ?
+        { env: { HAPPIER_DAEMON_STOP_SESSION_WAIT_FOR_EXIT_MS: '300' } } : {}) },
       async ({ homeDir }) => {
         const sessions = new Map<SessionTrackingKey, TrackedSession>();
         const installation = await readOrCreateInstallationIdentity();
@@ -100,11 +122,13 @@ it.each([
           token: restartedOn === 'restricted' ? `header.${Buffer.from(JSON.stringify({ sub: 'owner', sid: 'installation-sign-in',
             restrictedMachine: { v: 1, homeId: 'home-identity', machineId: 'machine', installationId: installation.installationId },
             provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' } })).toString('base64url')}.signature`
-            : 'fixture-owner',
+            : renewal ? `header.${Buffer.from(JSON.stringify({ sub: 'owner', sid: 'installation-sign-in' })).toString('base64url')}.signature`
+              : 'fixture-owner',
           encryption: null,
         } satisfies StoredCredentials;
         const custody = createDaemonSessionMutationCustody({ credentials });
         let liveWork: LiveWorkProducerV1 | null = null;
+        let recoverWaitingSessionStart: (sessionId: string, startedFor?: ScopedReopenRequest) => Promise<void> = async () => {};
         const managedActivity = createManagedActivityInventory({ producers: [
           createLiveWorkProducerGroup(() => liveWork ? [liveWork] : null),
         ] });
@@ -113,8 +137,44 @@ it.each([
         const admittedTarget = { homeId: 'home-identity', accountId: 'guest', sessionId, machineId: 'machine',
           installationId: installation.installationId };
         let resume = { requestId: 'before-the-stop', requestedAt: 5, status: 'waiting', admittedTarget };
-        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        const selection = [{ serviceId: 'happier.agent.claude/anthropic', credential: {
+          kind: 'connectedService' as const, service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work',
+        } }];
+        const sessionHome = { token: credentials.token, serverId: configuration.activeServerId, machineId: 'machine',
+          serverHttpBaseUrl: configuration.apiServerUrl };
+        const sessionKey = renewal && encryptionMode === 'e2ee' ? randomBytes(32) : undefined;
+        const sessionCipher = sessionKey ? createSessionDataKeyCipher(sessionKey) : null;
+        const sessionKeyDigest = sessionKey ? digestScopedSessionKey(sessionId, sessionKey) : undefined;
+        const machineEnvelope = sessionKey && await sealAdmittedMachineInstallationDataKeyEnvelopeV1({
+          dataKey: sessionKey, scope: { purpose: 'session', sessionId }, randomBytes,
+          installation: { homeId: 'home-identity', accountId: 'owner', machineId: 'machine', installationId: installation.installationId,
+            installationXWingPk: await readInstallationXWingPublicKey(installation) },
+        });
+        let granted: Awaited<ReturnType<typeof sealMachineSessionSecretGrantV1>> | undefined;
+        const publishGrant = async (version: 1 | 2) => {
+          granted = await sealMachineSessionSecretGrantV1({
+            issuer: { homeId: 'home-identity', accountId: 'guest' }, sessionCipher,
+            subject: { v: 1, kind: 'session', sessionId, machineId: 'machine', installationId: installation.installationId,
+              credential: selection[0]!.credential },
+            installationXWingPublicKey: Buffer.from(await readInstallationXWingPublicKey(installation), 'base64url'),
+            content: { kind: 'connectedService', authenticationModeId: 'api-key',
+              credentialRevision: `csr_${String(version).repeat(22)}`, payload: { v: 1, values: { token: `vendor-${version}` } } },
+            randomBytes,
+          });
+        };
+        let grantReads = 0;
+        if (renewal) {
+          await updateMachineRegistration(current => ({ ...current, accountId: 'owner', machineId: 'machine', confirmedByServer: true }));
+          await publishGrant(1);
+        }
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body, request) => {
           const { pathname } = new URL(String(url));
+          if (renewal && pathname === `/v1/sessions/${sessionId}/machine-secret-grants`) {
+            expect(request?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe('home-signed-spawn');
+            expect(body).toMatchObject({ operation: 'read', sessionId });
+            grantReads++;
+            return { status: 200, data: { ok: true, grants: [granted] } };
+          }
           if (pathname !== `/v2/sessions/${sessionId}/pending/activation/fail`) throw new Error(`Unexpected Home write ${pathname}`);
           expect(body).toMatchObject({ requestId: resume.requestId, requestedAt: resume.requestedAt });
           resume = { ...resume, status: 'failed' };
@@ -122,13 +182,20 @@ it.each([
         });
         vi.spyOn(axios, 'get').mockImplementation(async (url, request) => {
           const path = new URL(String(url)).pathname;
+          if (renewal && path === `/v2/sessions/${sessionId}/pending`) return { status: 200, data: { pending: [
+            { localId: 'earlier-answer', status: 'discarded', createdAt: 4, requestedAction: { v: 1, kind: 'send_now' } },
+            { localId: 'before-the-stop', status: 'queued', createdAt: 5, requestedAction: { v: 1, kind: 'enqueue' } },
+          ] } };
           // Beside the start the Home signed for the guest, it shows this Machine their Session.
-          if ((ownerPresses || guestStop) && restartedOn && request?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] && path === `/v2/sessions/${sessionId}`) return { status: 200, data: {
-            session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 1, share: null,
-              ownerMetadata: { t: 'plain', v: { v: 1 } }, pendingActivationAuthorization: resume as never }),
-            accessKey: { machineEnvelope: null }, restrictedRuntimeAdmission: { v: 1 } } };
+          if ((ownerPresses || guestStop || renewal) && restartedOn && request?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] && path === `/v2/sessions/${sessionId}`) return { status: 200, data: {
+            session: createSessionRecordFixture({ id: sessionId, encryptionMode: renewal ? encryptionMode : 'plain',
+              ...(sessionKey ? { metadataLayoutVersion: 0 } : { metadataLayoutVersion: 1,
+                share: null, ownerMetadata: { t: 'plain', v: { v: 1 } } }),
+              ...(renewal ? {} : { pendingActivationAuthorization: resume as never }) }),
+            accessKey: { machineEnvelope: machineEnvelope ? Buffer.from(machineEnvelope).toString('base64') : null },
+            restrictedRuntimeAdmission: { v: 1 } } };
           // Home never gives a guest's Session to the owner of the computer.
-          if (path.includes('/v2/sessions/') && (ownerPresses || guestStop))
+          if (path.includes('/v2/sessions/') && (ownerPresses || guestStop || renewal))
             throw Object.assign(new Error('Not found'), { isAxiosError: true, response: { status: 404, data: { error: 'Session not found' } } });
           if (path.includes('/v2/sessions/') && raw)
             return { status: 200, data: { session: raw } };
@@ -176,6 +243,7 @@ it.each([
           spawnResultResolverByKey: new Map(),
           spawnWebhookTimeoutByKey: new Map(),
           getApiMachineForSessions: () => null,
+          recoverWaitingSessionStart: (session, startedFor) => recoverWaitingSessionStart(session, startedFor),
           spawnResourceCleanupByKey: new Map(),
           sessionAttachCleanupByKey: new Map(),
           connectedServicesRestartRequestedSessions: new Set(),
@@ -262,11 +330,15 @@ it.each([
           });
         const child = spawn(
           process.execPath,
-          ['-e', "process.send('ready'); setInterval(() => {}, 1000)"],
+          ['-e', stallsOnStop
+            ? "process.on('SIGTERM', () => process.send('graceful')); process.send('ready'); setInterval(() => {}, 1000)"
+            : "process.send('ready'); setInterval(() => {}, 1000)"],
           { stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
             env: withProcessOwnerEnvironment(process.env, { kind: 'session', sessionId }) },
         );
         const exited = once(child, 'exit');
+        let gracefulStopSeen = false;
+        child.on('message', message => { if (message === 'graceful') gracefulStopSeen = true; });
         let revision = 0;
         const push = async (activity: SessionInputLiveWork) => {
           const response = await fetch(
@@ -321,15 +393,21 @@ it.each([
           };
           if (restartedOn) {
             // The start the guest's Home signed, and the marker the daemon that ran it left behind.
-            const scopedSessionRequester = readScopedSessionRequester({ token: credentials.token, options: { spawnActionContext: {
-              externalActionExecutionAuthorization: { v: 1, token: 'home-signed-spawn', binding: {
-                actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+            const start: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'home-signed-spawn', binding: {
+                actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: renewal ? encryptionMode : 'plain',
                 accountId: 'guest', custodianAccountId: 'owner', serverIdentityId: 'home-identity', machineId: 'machine',
                 installationId: installation.installationId, requestId: 'guest-start', requestEnvelopeDigest: 'a'.repeat(43),
                 target: { kind: 'machine', machineId: 'machine' }, restrictedTarget: true,
-              } } } } });
+                ...(sessionKey ? { restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [] } : {}),
+            } };
+            const scopedSessionRequester = sessionKeyDigest
+              ? { homeServerIdentityId: 'home-identity', attribution: { ...requester, serverId: 'home-identity' }, start, sessionKeyDigest }
+              : readScopedSessionRequester({ token: credentials.token, options: {
+                spawnActionContext: { externalActionExecutionAuthorization: start },
+              } });
             await persistAcceptedSpawnMarker({
               trackedSession: { ...tracked, scopedSessionRequester, spawnOptions: { directory: homeDir,
+                ...(renewal ? { resume: 'same-vendor-conversation' } : {}),
                 backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } } },
               deviceLocalSecretStorage: await readOrCreateDeviceLocalSecretStorage({ path: join(homeDir, 'fixture-secret.key') }),
             });
@@ -345,6 +423,12 @@ it.each([
             }).resolve()).toEqual({ kind: 'isolated', separationRequired: true,
               requester: { ...requester, serverId: 'home-identity' } });
           }
+          if (renewal) {
+            const read = await readScopedSessionGrants(sessionHome, sessionId, tracked.scopedSessionRequester!,
+              { connectedSelection: selection });
+            if (!read || !('grants' in read)) throw new Error('The original Session grant did not open');
+            tracked.lentConnectedAccounts = read.grants.connectedServices;
+          }
           sessions.set(tracked.trackingKey, tracked);
           if (!restartedOn) await writeSessionMarker({
             trackingKey: tracked.trackingKey,
@@ -354,12 +438,55 @@ it.each([
             processStartTimeMs: identity.processStartTimeMs,
             processCommandHash: hashProcessCommand(identity.command),
           });
-          await push(turn === 'idle' ? idle : working);
+          await push(turn === 'idle' ? renewal ? waitingInput : idle : working);
           const started: string[] = [];
           // What a new daemon does once it is connected.
           const connect = () => reopenWaitingScopedSessions({ token: credentials.token, serverId: configuration.activeServerId,
             machineId: 'machine', serverHttpBaseUrl: configuration.apiServerUrl, spawnSession: async options => {
               started.push(options.scopedSessionReopen!.waitingMessageId); return { type: 'success', sessionId }; } });
+          if (renewal) {
+            const tokens: (string | undefined)[] = [];
+            recoverWaitingSessionStart = (session, startedFor) => reopenEndedScopedSession({ ...sessionHome,
+              spawnSession: async options => {
+                expect(options.resume).toBe('same-vendor-conversation');
+                const reopen = options.scopedSessionReopen!;
+                const read = await readScopedSessionGrants(sessionHome, session, reopen.requester, { connectedSelection: selection });
+                if (!read || !('grants' in read)) throw new Error('The renewed Session grant did not open');
+                tokens.push(read.grants.connectedServices.get(selection[0]!.serviceId)?.content.payload.values.token);
+                started.push(reopen.waitingMessageId);
+                return { type: 'success', sessionId };
+              },
+            }, session, startedFor);
+            expect(tracked.lentConnectedAccounts!.get(selection[0]!.serviceId)?.content.payload.values.token).toBe('vendor-1');
+            await publishGrant(2);
+            if (renewal === 'wake') {
+              await runtime.onScopedSessionGrantPublished(sessionId);
+            } else {
+              const response = await fetch(`http://127.0.0.1:${runtime.controlPort}/connected-service-runtime-auth/failure`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', 'x-happier-daemon-token': runtime.controlToken },
+                body: JSON.stringify({ sessionId, classification: {
+                  kind: 'auth_expired', groupId: null, profileId: 'work', serviceId: selection[0]!.serviceId,
+                  resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+                } }),
+              });
+              expect(await response.json()).toMatchObject({ ok: true, result: { status: 'not_classified' } });
+            }
+            expect(grantReads).toBeGreaterThanOrEqual(2);
+            if (turn === 'running') {
+              expect(child.exitCode === null && child.signalCode === null).toBe(true);
+              expect(started).toEqual([]);
+              await push(waitingInput);
+            }
+            if (stallsOnStop) await vi.waitFor(() => expect(gracefulStopSeen).toBe(true));
+            await vi.waitFor(() => expect(child.exitCode !== null || child.signalCode !== null).toBe(true));
+            const [, exitSignal] = await exited;
+            if (stallsOnStop) expect(exitSignal).toBe('SIGKILL');
+            expect((await readKeptScopedSession(sessionId))?.personStoppedAt).toBeUndefined();
+            await vi.waitFor(() => expect({ started, tokens }).toEqual({ started: ['before-the-stop'], tokens: ['vendor-2'] }));
+            expect(grantReads).toBe(3);
+            return;
+          }
           if (guestStop) {
             expect(await stopAs('guest', encryptionMode, guestStop === 'pressed' ? { stopIntent: 'explicit_stop' } : {}))
               .toMatchObject({ status: 'stopped' });

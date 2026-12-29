@@ -2984,6 +2984,7 @@ export async function startDaemon(
       executeGuardLeftBehindAction,
       ownerRemainder,
       sessionLiveWorkProducer,
+      onScopedSessionGrantPublished,
       sessionLaunchActivity,
       dispatchSessionFollowOccurrence,
       spawnSession,
@@ -4479,6 +4480,7 @@ export async function startDaemon(
             coverage: 'local',
           };
         },
+        onScopedSessionGrantPublished,
         onMachineControlReadinessChange: machineControlReady => {
           if (admissionDrain.isPublicationQuiescing()) return;
           // Registration may finish before bootstrap begins reading status.

@@ -645,6 +645,8 @@ export type ApiMachineClientLifecycleDependencies = Readonly<{
     onMachineControlReadinessChange?: (ready: boolean) => void;
     /** A committed Workflow original return wakes the incumbent custody reader. */
     onWorkflowReplyReturned?: (workflowRunId: string) => Promise<void>;
+    /** The Session may have renewed a grant accepted by its Home. */
+    onScopedSessionGrantPublished?: (sessionId: string) => Promise<void>;
     /** The daemon's one outside-install copy owner consumes current Prompt Library reads. */
     machineSkillInstalls?: MachineSkillInstallCatalogDemand & Readonly<{
         refresh(input: Readonly<{ signal: AbortSignal; artifactIds?: readonly string[] }>): Promise<void>;
@@ -7933,6 +7935,9 @@ export class ApiMachineClient {
                 for (const listener of this.restrictedSessionBirthPublishedListeners) {
                     listener(birth.data.sessionId);
                 }
+                void this.lifecycleDependencies.onScopedSessionGrantPublished?.(birth.data.sessionId).catch(() => {
+                    logger.warn('[API MACHINE] Scoped Session grant publication handling failed', { sessionId: birth.data.sessionId });
+                });
                 return;
             }
             const receiver = SessionFollowReceiverWakeV1Schema.safeParse(raw);

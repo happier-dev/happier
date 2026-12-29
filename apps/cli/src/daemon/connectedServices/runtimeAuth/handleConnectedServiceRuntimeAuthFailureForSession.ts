@@ -290,9 +290,11 @@ export async function authorizeConnectedServiceRuntimeAuthFailureSource(input: R
   withOrdinarySourceResolvers?: (
     run: (resolvers: OrdinaryRuntimeAuthSourceResolvers) => Promise<RuntimeAuthFailureSourceAuthorization>,
   ) => Promise<RuntimeAuthFailureSourceAuthorization>;
+  onScopedFailure?: (tracked: TrackedSession, failure: ConnectedServiceRuntimeFailureClassification | null) => Promise<void>;
 }>): Promise<RuntimeAuthFailureSourceAuthorization> {
   const tracked = findTrackedSession(input.getChildren(), input.sessionId);
   if (tracked?.scopedSessionRequester) {
+    if (!input.requestedSwitch) await input.onScopedFailure?.(tracked, input.classification);
     return settleScopedRuntimeAuthFailure(tracked, input.classification, input.nowMs ?? Date.now);
   }
   const authorize = (resolvers: OrdinaryRuntimeAuthSourceResolvers) =>

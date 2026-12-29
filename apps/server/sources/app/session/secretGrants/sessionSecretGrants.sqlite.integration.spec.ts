@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { endSignInWithoutFullMachineAccess } from '@/app/machines/machineAccessCustody';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, signMachineInstallationProof } from "@happier-dev/protocol";
 import {
@@ -25,6 +25,7 @@ import { sessionRoutes } from "@/app/api/routes/session/sessionRoutes";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { auth } from "@/app/auth/auth";
+import { getMachineInstallationSocketRoom } from "@/app/api/socketRooms";
 import { machineSecretGrantStorageKey } from "@/app/deployments/environmentSecretGrantRepository";
 import { endAccountSignIn } from '@/app/auth/endAccountSignIn';
 import { captureMachineAccessImpactsInTx, applyMachineAccessImpactsInTx } from '@/app/machines/machineAccessEffects';
@@ -385,10 +386,22 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         const target = f.target(f.sessionA.id);
         const held = f.connectedGrant(f.sessionA.id);
         const renewed = { ...held, sealedContent: "sealed-oauth-renewed" };
+        const otherSessionGrant = f.connectedGrant(f.sessionB.id);
+        const stored = async () => (await db.machineSecretGrant.findUnique({ where: { subjectKey: machineSecretGrantStorageKey(held) } }))?.contentEnvelope;
+        const publications: Array<{ room: string | string[]; payload: unknown; committed: Promise<string | undefined> }> = [];
+        eventRouter.setIo({ to: room => ({
+            emit: (event, payload) => {
+                if (event === "ephemeral" && typeof payload === "object" && payload !== null
+                    && "type" in payload && payload.type === "machine-session-birth-published") {
+                    publications.push({ room, payload, committed: stored() });
+                }
+            },
+            disconnectSockets: () => {},
+        }) });
+        onTestFinished(() => eventRouter.clearIo());
         const token = (accountId: string, kind: "account" | "terminal") =>
             auth.createToken(accountId, undefined, { kind, authority: AUTH_TOKEN_KIND_AUTHORITIES[kind], signIn: "new" });
         const owner = await token(f.account.id, "account");
-        const stored = async () => (await db.machineSecretGrant.findUnique({ where: { subjectKey: machineSecretGrantStorageKey(held) } }))?.contentEnvelope;
         await withAuthenticatedTestApp(sessionRoutes, async app => {
             const renew = async (grants: MachineSessionSecretGrantV1[], bearer = owner) => {
                 const response = await app.inject({ method: "POST", url: `/v1/sessions/${target.sessionId}/machine-secret-grants`,
@@ -399,6 +412,7 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             // Nothing to renew yet: only the signed start gives a Session its first sign-in.
             expect(await renew([renewed])).toEqual(refused);
             await seedGrant(held);
+            await seedGrant(otherSessionGrant);
             const apiToken = await auth.createApiToken({ accountId: f.account.id, tokenId: crypto.randomUUID(),
                 label: await preparePlainAccountApiTokenLabel(f.account.id, "Automation") });
             const byApiToken = await app.inject({ method: "POST", url: `/v1/sessions/${target.sessionId}/machine-secret-grants`,
@@ -418,8 +432,19 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             expect(await renew([renewed, teamAccount])).toEqual(refused);
             expect(await stored()).toBe(held.sealedContent);
 
+            expect(publications).toHaveLength(0);
             expect(await renew([renewed])).toEqual({ ok: true, grants: [renewed] });
             expect(await stored()).toBe(renewed.sealedContent);
+            expect(publications).toMatchObject([{
+                room: getMachineInstallationSocketRoom(f.custodian.id, target.machineId, target.installationId),
+                payload: { type: "machine-session-birth-published", sessionId: target.sessionId },
+            }]);
+            expect(await publications[0]?.committed).toBe(renewed.sealedContent);
+            expect(await f.access(f.signed({ operation: "read", ...target }))).toEqual({ ok: true, grants: [renewed] });
+            expect(await f.access(f.signed({ operation: "read", ...f.target(f.sessionB.id) })))
+                .toEqual({ ok: true, grants: [otherSessionGrant] });
+            expect(await renew([renewed])).toEqual({ ok: true, grants: [renewed] });
+            expect(publications).toHaveLength(1);
 
             // Restricted access renews what the Session has, and still adds nothing. Without access nothing is renewed.
             await shareMachine(f, "restricted");

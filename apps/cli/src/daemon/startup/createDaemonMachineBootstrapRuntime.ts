@@ -197,6 +197,7 @@ export function createDaemonMachineBootstrapRuntime(
     predecessorDaemonPid?: number;
     organizationPolicySummaryV1?: BootstrapRuntime['organizationPolicySummaryV1'];
     onMachineControlReadinessChange?: ApiMachineClientLifecycleDependencies['onMachineControlReadinessChange'];
+    onScopedSessionGrantPublished?: ApiMachineClientLifecycleDependencies['onScopedSessionGrantPublished'];
     credentials: StoredCredentials;
     providerAccountSettings?: BootstrapRuntime['providerAccountSettings'];
     providerAccountUsageStore?: BootstrapRuntime['providerAccountUsageStore'];
@@ -633,6 +634,7 @@ export function createDaemonMachineBootstrapRuntime(
               ),
             } : {}),
             acquireServiceExportForward: params.acquireServiceExportForward,
+            onScopedSessionGrantPublished: params.onScopedSessionGrantPublished,
             onMachineControlReadinessChange: ready => {
               params.onMachineControlReadinessChange?.(ready);
               if (ready) finishHomeCreationFromHome(apiMachine, registeredMachine.id);

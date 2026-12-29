@@ -219,6 +219,7 @@ export type SessionLoopLifecycleParams = Readonly<{
   api: HostSessionRuntimeLoopApi;
   session: ApiSessionClient;
   sessionIsNew?: boolean;
+  scopedRequester?: boolean;
   runtime: RuntimeTurnOperations;
   hookRuntime: HostSessionRuntimeHookRuntime;
   capabilitySelection?: Pick<CapabilitySelectionSynchronizerInput, 'agent' | 'skillsRunner' | 'admittedSkillSelection' | 'readSkillRules' | 'initialSkillRules' | 'readMcpRules' | 'initialMcpRules' | 'subscribeAccountSettings' | 'ownerMetadata'>;
@@ -827,11 +828,17 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         : findCatalogEntry(params.policyAgentId);
       const declaredServiceIds = readDeclaredCatalogConnectedAccountServiceIds(catalogEntry);
       const selections = readConnectedServiceChildSelectionsFromEnv(environment);
-      const parsed = connectedModel ? null : classifySelectedConnectedServiceRuntimeFailure(
+      const brokeredModel = params.hookRuntime.readAppliedTeamCredentialModel?.()?.deliveryMode === 'brokered';
+      const parsed = connectedModel && !params.scopedRequester ? null : classifySelectedConnectedServiceRuntimeFailure(
         event.diagnostic,
         selections?.values() ?? [],
         declaredServiceIds,
+        { allowScopedSignInRefusal: params.scopedRequester === true && !connectedModel && !brokeredModel },
       );
+      // A lent sign-in may have been renewed on the person's device even
+      // when the Agent has no in-place recovery for this refusal.
+      const reportsScopedSignInRefusal = params.scopedRequester && parsed?.groupId === null
+        && (parsed.kind === 'auth_expired' || parsed.kind === 'refresh_failed');
       const isRequestAuthFailure = (issue: SessionRuntimeIssueV1): boolean => {
         const cause = issue.failureCause;
         return issue.source === 'usage_limit' || cause?.failureReason === 'usage_limit'
@@ -863,8 +870,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         const usageLimitContinuation = isContinuationLocalId(inputLocalId);
         // Request-auth evidence can identify an otherwise unclassified terminal failure.
         const requestAuthFailure = isRequestAuthFailure(issue);
-        if (connectedModel && !requestAuthFailure) return;
-        if (connectedModel || (!parsed && requestAuthFailure)) {
+        if (connectedModel && !requestAuthFailure && !reportsScopedSignInRefusal) return;
+        if ((connectedModel && !reportsScopedSignInRefusal) || (!parsed && requestAuthFailure)) {
           try {
             await notifyDaemonConnectedServiceRuntimeAuthFailure({
               reportId: runtimeIssueFingerprint, sessionId: params.session.sessionId, modelSourceFailure: { runtimeIssueFingerprint },
@@ -876,7 +883,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           }
           return;
         }
-        if (!parsed || parsed.connectedServiceRecovery === 'unavailable') return;
+        if (!parsed || (parsed.connectedServiceRecovery === 'unavailable' && !reportsScopedSignInRefusal)) return;
         const classification = { ...parsed, runtimeIssueFingerprint };
         try {
           const report = await reportConnectedServiceRuntimeAuthFailureToDaemon({

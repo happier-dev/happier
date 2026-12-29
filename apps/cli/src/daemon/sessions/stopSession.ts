@@ -82,7 +82,10 @@ export type StopSessionOptions = SessionStopRequestDiagnostics & Readonly<{
   metadataContext?: Pick<Parameters<typeof retireExactTerminalControlServiceability>[0],
     'credentials' | 'currentness' | 'resolveAuthorizationHeaders'>;
   expectedTrackedRunner?: ExactTrackedRunnerStopWitness;
-  beforeSignalExactTrackedRunner?: (tracked: TrackedSession) => void | boolean | Promise<void | boolean>;
+  beforeSignalExactTrackedRunner?: (
+    tracked: TrackedSession,
+    continuesAdmittedStop?: boolean,
+  ) => void | boolean | Promise<void | boolean>;
   /** Nobody asked for this Stop, so what the Session waits for, such as a usage-limit reset, still continues it. */
   keepsAutomaticRecovery?: true;
   /** `explicit_stop`: the caller says it recorded a person's Stop, not a Stop for a restart or cleanup. */
@@ -951,7 +954,9 @@ export function createStopSession(params: Readonly<{
         const claimForceSignalAuthority = async (): Promise<boolean> => {
           const current = currentTrackedForCapturedPid(pid);
           if (!current || !isCapturedTrackedRunnerCurrent(pid)) return false;
-          if (await options?.beforeSignalExactTrackedRunner?.(current) === false) return false;
+          if (await options?.beforeSignalExactTrackedRunner?.(current, signaledPids.includes(pid)) === false) {
+            return false;
+          }
           return isCapturedTrackedRunnerCurrent(pid);
         };
         forceSignaledAny = await forceKillTrackedRunner({

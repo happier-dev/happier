@@ -64,6 +64,8 @@ import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sess
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createDeferred } from '@/testkit/async/deferred';
+import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, serializeConnectedServiceChildSelectionValues } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+
 import { createLifecycleParams, createMetadata, machineMetadata } from './lifecycle.testkit';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { buildRunScopedExecutionPermissionRequestId, createRunScopedExecutionPermissionHandler } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
@@ -71,6 +73,7 @@ import { writeSessionCapabilitySelectionToMetadataV1 } from '@happier-dev/protoc
 import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
+import { createPublicAcpDiagnostic } from '@/agent/acp/runtime/publicSession/diagnostic';
 import { createPublicAcpRuntimeProtocols } from '@/agent/acp/runtime/publicSession/createPublicAcpRuntimeProtocols';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { applyRegisteredSessionStateFieldMutationToMetadata } from '@/api/session/client/transport/mutations/applyRegisteredSessionStateFieldMutation';
@@ -4309,6 +4312,11 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     { connected: false, acceptsFailure: true, recoveryUnavailable: false },
     { connected: false, acceptsFailure: false, recoveryUnavailable: false },
     { connected: false, acceptsFailure: true, recoveryUnavailable: true },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: true, signInRefusal: 'scoped' },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: true, signInRefusal: 'own' },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, signInRefusal: 'scoped', structuredStatus: 401 },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, signInRefusal: 'scoped', structuredStatus: 429 },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, signInRefusal: 'own', structuredStatus: 401 },
     // The refused account sits behind the model source, so the Agent can't name it.
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true, wrappedBilling: true, gateway: true },
@@ -4316,7 +4324,14 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     { connected: true, acceptsFailure: true, recoveryUnavailable: false, waiting: true },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true, gateway: true, waiting: true },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, waiting: true },
-  ])('reports valid quota evidence only after the host accepts its failed turn (%j)', async ({ connected, acceptsFailure, recoveryUnavailable, unnamed, wrappedBilling, gateway, waiting }) => {
+  ])('reports valid quota evidence only after the host accepts its failed turn (%j)', async ({ connected, acceptsFailure, recoveryUnavailable, unnamed, wrappedBilling, gateway, waiting, signInRefusal, structuredStatus }) => {
+    if (structuredStatus) {
+      vi.stubEnv(HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, serializeConnectedServiceChildSelectionValues([{
+        kind: 'profile', serviceId: 'happier.agent.antigravity/antigravity-account',
+        profileId: 'selected-profile', credentialRevision: 'csr_abcdefghijklmnopqrstuv',
+      }]) ?? undefined);
+      onTestFinished(() => { vi.unstubAllEnvs(); });
+    }
     const outboxRoot = await mkdtemp(join(tmpdir(), 'agy-host-recovery-'));
     recoveryBoundary.outboxRoot = outboxRoot;
     try {
@@ -4374,11 +4389,14 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
                   code: 'unclassified_provider_error', phase: 'turn', failureReason: 'unclassified_provider_error',
                   httpStatus: 400, providerErrorCode: 'invalid_request_error',
                 } },
-              } : {
+              } : structuredStatus ? createPublicAcpDiagnostic('acp_prompt_failure', undefined, {
+                failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: structuredStatus },
+              }) : {
                 code: 'provider_usage_limit', severity: 'error', message: 'Usage Limit Reached',
                 details: { v: 1, source: 'usage_limit', ...(unnamed ? {} : { runtimeAuthClassification: {
-                  kind: 'usage_limit', limitCategory: 'usage_limit', serviceId: 'happier.agent.antigravity/antigravity-account',
-                  profileId: connected ? 'selected-profile' : null, groupId: connected ? 'selected-pool' : null,
+                  kind: signInRefusal ? 'auth_expired' : 'usage_limit',
+                  limitCategory: signInRefusal ? 'auth_invalid' : 'usage_limit', serviceId: 'happier.agent.antigravity/antigravity-account',
+                  profileId: connected || signInRefusal ? 'selected-profile' : null, groupId: connected ? 'selected-pool' : null,
                   ...(connected ? { groupGeneration: 7, expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv' } : {}),
                   ...(recoveryUnavailable ? { connectedServiceRecovery: 'unavailable' } : {}),
                   source: 'stable_provider_message', resetsAtMs: null, retryAfterMs: null, quotaScope: 'account', rateLimits: null,
@@ -4416,8 +4434,16 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
           return { ok: true, result: { status: 'recovery_superseded', reason: 'source_tuple_mismatch', serviceId: 'happier.agent.antigravity/antigravity-account' } };
         });
         let terminate: ((event: RunnerTerminationEvent) => void) | undefined;
+        const catalogTemplate = readAgentCatalogSnapshot().catalogEntriesById.codex;
+        if (structuredStatus && !catalogTemplate) throw new Error('Missing fixture Agent catalog entry');
         const run = runSessionLoopLifecycle({
           ...base, runtime, hookRuntime: runtime,
+          // An installed ACP Agent may declare a single direct model account.
+          ...(structuredStatus && catalogTemplate ? { agentCatalogEntry: {
+            ...catalogTemplate,
+            connectedAccountServiceIds: ['happier.agent.antigravity/antigravity-account'],
+          } } : {}),
+          ...(signInRefusal === 'scoped' ? { scopedRequester: true } : {}),
           ...(gateway ? { isActiveModelAccountPooled: () => true, readActiveModelSelection: () => ({
             source: 'connected_account' as const, agentTargetKey: 'happier.agent.claude/claude', modelId: 'fixture-model',
             purpose: { consumer: { pluginId: 'acme.provider', localId: 'gateway' }, purpose: 'upstream' },
@@ -4460,11 +4486,16 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         expect(vi.mocked(base.session.enqueueSessionTurnMutation!).mock.calls.some(([mutation]) => mutation.action === 'fail')).toBe(true);
         expect(failedTurnAccepted).toBe(acceptsFailure);
         // The daemon's request-auth owner can have evidence even when the Agent has no named Account.
+        const expectNamedReport = acceptsFailure && (structuredStatus
+          ? structuredStatus === 401 && signInRefusal === 'scoped'
+          : !recoveryUnavailable || signInRefusal === 'scoped');
         expect(reports).toEqual(unnamed ? [expect.objectContaining({
           sessionId: 'session-1', modelSourceFailure: { runtimeIssueFingerprint: expect.any(String) },
-        })] : acceptsFailure && !recoveryUnavailable ? [expect.objectContaining({ sessionId: 'session-1', classification: expect.objectContaining({
-          serviceId: 'happier.agent.antigravity/antigravity-account', profileId: connected ? 'selected-profile' : null, groupId: connected ? 'selected-pool' : null,
+        })] : expectNamedReport ? [expect.objectContaining({ sessionId: 'session-1', classification: expect.objectContaining({
+          kind: signInRefusal ? 'auth_expired' : 'usage_limit',
+          serviceId: 'happier.agent.antigravity/antigravity-account', profileId: connected || signInRefusal ? 'selected-profile' : null, groupId: connected ? 'selected-pool' : null,
           ...(connected ? { groupGeneration: 7, expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv' } : {}),
+          ...(structuredStatus ? { expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv' } : {}),
         }) })] : []);
       } finally { await lease.release(); }
     } finally {

@@ -229,7 +229,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             select: { subjectKey: true, resourceId: true, name: true, contentEnvelope: true } });
         const projectSlot = issued.some(({ credential }) => credential.kind === 'startProject')
             ? rows.find(row => row.subjectKey === sessionProjectGrantStorageKey(target)) : undefined;
-        const stored = new Set(rows.map(row => row.subjectKey));
+        const stored = new Map(rows.map(row => [row.subjectKey, row.contentEnvelope]));
         const changedSecrets = new Set(rows.filter(isChangedSecret).map(row => row.resourceId));
         // The person's own device renews what this Session already has, or began with: nothing else is added.
         const mayRenew = !signedPublication && actor.presentUserIssuer && issued.length > 0;
@@ -300,6 +300,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         }
 
         const broughtAgain = saved.map(({ resourceId }) => resourceId).filter(resourceId => changedSecrets.has(resourceId));
+        let connectedGrantChanged = false;
         if (broughtAgain.length > 0) {
             await tx.machineSecretGrant.deleteMany({ where: { kind: 'session', ...target, resourceId: { in: broughtAgain }, contentEnvelope: '' } });
         }
@@ -332,6 +333,9 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                     await tx.machineSecretGrant.upsert({ where: { subjectKey }, create: { subjectKey, kind: 'session', ...target, ...content },
                         update: content, select: { subjectKey: true } });
                 } else if (stored.has(subjectKey)) {
+                    if (renews && grant.credential.kind === 'connectedService' && stored.get(subjectKey) !== grant.sealedContent) {
+                        connectedGrantChanged = true;
+                    }
                     toUpdate.push({ subjectKey, contentEnvelope: grant.sealedContent });
                 } else {
                     const { credential } = grant;
@@ -382,7 +386,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                 }
             }
         }
-        if (signedPublication) {
+        if (signedPublication || connectedGrantChanged) {
             afterTx(tx, () => eventRouter.emitRestrictedSessionBirthPublished({ ...target, custodianAccountId: admission.custodianAccountId }));
         }
         if (waitsHere) afterTx(tx, () => {

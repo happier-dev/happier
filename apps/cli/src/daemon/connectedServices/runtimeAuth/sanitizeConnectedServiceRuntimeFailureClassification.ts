@@ -1,7 +1,7 @@
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { readConnectedServiceLimitCategoryV1 } from '@happier-dev/protocol/connect/connected-service-limit-category';
-import { SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readSessionRuntimeFailureCause, SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
 
@@ -239,7 +239,7 @@ export function readConnectedServiceRuntimeFailureFromDiagnostic(
   return sanitizeConnectedServiceRuntimeFailureClassification(providerFailure);
 }
 
-/** Bind terminal usage evidence to the exact account this runtime admitted. */
+/** Bind terminal usage or sign-in evidence to the exact account this runtime admitted. */
 export function classifySelectedConnectedServiceRuntimeFailure(
   diagnostic: unknown,
   selections: Iterable<
@@ -248,6 +248,7 @@ export function classifySelectedConnectedServiceRuntimeFailure(
       & Readonly<{ generation: number | null }>
   >,
   agentServiceIds: readonly ConnectedAccountServiceKey[],
+  options?: Readonly<{ allowScopedSignInRefusal?: boolean }>,
 ): ConnectedServiceRuntimeFailureClassification | null {
   const declared = readConnectedServiceRuntimeFailureFromDiagnostic(diagnostic);
   if (!isRecord(diagnostic) || !isRecord(diagnostic.details)
@@ -255,6 +256,24 @@ export function classifySelectedConnectedServiceRuntimeFailure(
       || declared.connectedServiceRecovery === 'unavailable'))) return declared;
 
   const details = diagnostic.details;
+  if (!declared && options?.allowScopedSignInRefusal && agentServiceIds.length === 1
+    && readSessionRuntimeFailureCause(diagnostic)?.httpStatus === 401) {
+    // A native Agent can report a structured HTTP refusal without naming its
+    // account. Only a single selected model service can identify that account.
+    const [selection, ambiguous] = Array.from(selections).filter(entry => entry.serviceId === agentServiceIds[0]);
+    if (selection?.kind === 'profile' && !ambiguous) {
+      return sanitizeConnectedServiceRuntimeFailureClassification({
+        kind: 'auth_expired',
+        limitCategory: 'auth_invalid',
+        serviceId: selection.serviceId,
+        profileId: selection.profileId,
+        groupId: null,
+        expectedCredentialRevision: selection.credentialRevision,
+        source: 'structured_provider_error',
+      });
+    }
+    return null;
+  }
   const usage = SessionRuntimeUsageLimitDetailsV1Schema.safeParse(details.usageLimit);
   if (!usage.success || usage.data.limitCategory !== 'usage_limit') return declared;
 

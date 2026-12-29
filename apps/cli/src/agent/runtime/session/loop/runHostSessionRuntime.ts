@@ -5034,6 +5034,8 @@ async function runHostedSessionRuntime(
       },
       api,
       session: currentLifecycleSession,
+      scopedRequester: runtimeAuthority.scope === 'session'
+        || protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId,
       sessionIsNew: currentLifecycleSession.sessionId === initialSessionId ? sessionIsNew : false,
       runtime,
       hookRuntime,

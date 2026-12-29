@@ -20,10 +20,19 @@ const readCauseCode = (error: unknown): string => {
 };
 
 /** Whether a runner's reported work leaves nothing that its end would cut off. */
-export function hasFinishedItsWork(items: readonly LiveWorkItemV1[], tracked: TrackedSession): boolean {
+export function hasFinishedItsWork(
+  items: readonly LiveWorkItemV1[],
+  tracked: TrackedSession,
+  options?: Readonly<{ leavesQueuedInput: true }>,
+): boolean {
   const state = (category: LiveWorkItemV1['category']) =>
     items.find(item => item.ownerRef === tracked && item.category === category)?.state;
-  const [agentWork, input] = [state('session'), state('input')];
+  const agentWork = state('session');
+  if (options?.leavesQueuedInput) {
+    // The Session's queue can stay active after the current turn has settled.
+    return agentWork === 'settled' && !tracked.activeTurnId && state('agents') !== 'active';
+  }
+  const input = state('input');
   // An Agent that can't tell whether it works in the background doesn't hold the end; a report that knows nothing does.
   return agentWork !== 'active' && input !== 'active' && state('agents') !== 'active'
     && (agentWork === 'settled' || input === 'settled');

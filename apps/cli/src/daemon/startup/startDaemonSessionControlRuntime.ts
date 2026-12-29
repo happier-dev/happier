@@ -113,7 +113,8 @@ import { waitForSessionSpawnAdmission, type DaemonAdmissionDrain } from '../life
 import { mayStartAgain, neededAccountKey } from '../identity/waitingForAccountKey';
 import { createSessionLiveWorkProducer } from '../lifecycle/sessionLiveWorkProducer';
 import type { SessionLaunchActivity } from '../spawn/spawnRequestCoalescer';
-import { createRequesterSessionAccessLossEnd } from '../sessions/requesterSessionAccessLossEnd';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { createRequesterSessionAccessLossEnd, hasFinishedItsWork } from '../sessions/requesterSessionAccessLossEnd';
 import { createSessionFollowOccurrenceDispatcher } from '@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher';
 import { createObservedAccountRunFollowRoutes } from '@/agent/runtime/session/follow/accountRunFollowRoutes';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
@@ -1625,6 +1626,7 @@ export async function startDaemonSessionControlRuntime(
     guardSources: Required<Pick<import('../guard/readGuardFacts').ReadGuardFactsDependencies, 'readBrowsers' | 'readServices' | 'readServiceTargets'>>
       & Required<Pick<import('../guard/createDaemonGuard').DaemonGuardInput, 'readIdleSessionHost'>>;
     sessionLiveWorkProducer: ReturnType<typeof createSessionLiveWorkProducer>;
+    onScopedSessionGrantPublished: (sessionId: string) => Promise<void>;
     sessionLaunchActivity: SessionLaunchActivity;
     dispatchSessionFollowOccurrence: (request: import('@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher').SessionFollowOccurrenceDispatch) => Promise<import('@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher').SessionFollowReceiverRangeResult | SessionActivityChangedResult | void>;
     processOwnershipRuntime: ReturnType<typeof createProcessOwnershipRuntime>;
@@ -9081,10 +9083,15 @@ export async function startDaemonSessionControlRuntime(
         }
         const trackedStopResult = await stopSessionCore(sessionId, options?.expectedTrackedRunner ? {
           ...stopOptions,
-          beforeSignalExactTrackedRunner: async (tracked) => {
-            if (await options.beforeSignalExactTrackedRunner?.(tracked) === false) return false;
-            sessionRunnerRespawnManager.markStopRequested(sessionId,
-              { reason: 'daemon_stop_session', requestedAtMs: Date.now() });
+          beforeSignalExactTrackedRunner: async (tracked, continuesAdmittedStop) => {
+            if (await options.beforeSignalExactTrackedRunner?.(tracked, continuesAdmittedStop) === false) return false;
+            // The exact scoped runner cannot respawn itself. Its ordinary exit still lets
+            // this person's waiting input reopen it on the start their Home signed.
+            if (!stopOptions?.keepsAutomaticRecovery || !startsOnlyByItsPerson(tracked)
+              || stopOptions.stoppedByPerson || stopOptions.stopIntent === 'explicit_stop') {
+              sessionRunnerRespawnManager.markStopRequested(sessionId,
+                { reason: 'daemon_stop_session', requestedAtMs: Date.now() });
+            }
             return true;
           },
         } : stopOptions);
@@ -14550,6 +14557,91 @@ export async function startDaemonSessionControlRuntime(
     readActivity: tracked => readSessionRunnerLiveWork(tracked, shutdownCancellationDomains.daemonWorkSignal),
   });
   notifySessionLiveWorkChanged = () => sessionLiveWorkProducer.notifyChanged();
+
+  const pendingGrantEnds = new WeakSet<TrackedSession>();
+  const checkScopedSessionGrant = async (
+    sessionId: string,
+    tracked: TrackedSession | undefined,
+    refusal?: ConnectedServiceRuntimeFailureClassification | null,
+  ): Promise<void> => {
+    if (!startsOnlyByItsPerson(tracked) || !tracked.lentConnectedAccounts?.size
+      || tracked.scopedSessionRequester.attribution.accountId === params.externalActionAccountId
+      || pendingGrantEnds.has(tracked) || tracked.stopRequestedAtMs !== undefined) return;
+    if (refusal !== undefined && (!refusal || refusal.groupId !== null
+      || (refusal.kind !== 'auth_expired' && refusal.kind !== 'refresh_failed'))) return;
+
+    const openedWith = Array.from(tracked.lentConnectedAccounts.entries()).filter(([serviceId, grant]) =>
+      !refusal || (refusal.serviceId === serviceId && refusal.profileId === grant.account.accountId
+        && (refusal.expectedCredentialRevision == null
+          || refusal.expectedCredentialRevision === grant.content.credentialRevision)));
+    if (!openedWith.length) return;
+    const signal = shutdownCancellationDomains.daemonWorkSignal;
+    const isCurrent = () => !signal.aborted && !isRuntimePublicationQuiescing()
+      && tracked.stopRequestedAtMs === undefined && isCurrentTrackedSession(params.trackedSessionsByKey, tracked);
+    const warnUnavailable = () => logger.warn('[DAEMON RUN] Scoped Session sign-in renewal could not be checked', { sessionId });
+    if (!isCurrent()) return;
+    const read = await readScopedSessionGrants({
+      token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl,
+    }, sessionId, tracked.scopedSessionRequester, {
+      connectedSelection: openedWith.map(([serviceId, { account }]) => ({
+        serviceId, credential: { kind: 'connectedService', ...account },
+      })),
+    }, signal).catch(() => { if (!signal.aborted) warnUnavailable(); return null; });
+    if (!read || !('grants' in read) || !isCurrent() || pendingGrantEnds.has(tracked)) return;
+    if (!openedWith.some(([serviceId, grant]) => {
+      const current = read.grants.connectedServices.get(serviceId);
+      return current && sameQualifiedConnectedAccountRef(current.account, grant.account)
+        && current.content.credentialRevision !== grant.content.credentialRevision;
+    })) return;
+
+    // End only this process. Its ordinary exit owns the already-queued inputs, including any
+    // input that came in while the runner was ending. The rejected answer is never sent again.
+    pendingGrantEnds.add(tracked);
+    const isIdle = async () => hasFinishedItsWork((await sessionLiveWorkProducer.read('changed')).items, tracked,
+      { leavesQueuedInput: true });
+    let changed = false;
+    let resume: (() => void) | undefined;
+    const wake = () => { changed = true; resume?.(); };
+    const unsubscribe = sessionLiveWorkProducer.subscribe(wake, sessionId);
+    signal.addEventListener('abort', wake, { once: true });
+    const endWhenIdle = async () => {
+      while (isCurrent()) {
+        changed = false;
+        if (await isIdle() && isCurrent()) {
+          let working = false;
+          const result = await stopSession(sessionId, {
+            keepsAutomaticRecovery: true,
+            expectedTrackedRunner: { tracked, sessionRunnerPid: tracked.sessionRunnerPid,
+              processStartTimeMs: tracked.processStartTimeMs, processCommandHash: tracked.processCommandHash },
+            beforeSignalExactTrackedRunner: async (_tracked, continuesAdmittedStop) => {
+              // Stop already signaled this exact runner. Its exit wait owns escalation.
+              if (continuesAdmittedStop) return true;
+              if (!isCurrent()) return false;
+              working = !await isIdle();
+              return !working && isCurrent();
+            },
+          });
+          if (!working) {
+            if (result.status === 'incomplete') logger.warn('[DAEMON RUN] Scoped Session sign-in renewal could not end its runner',
+              { sessionId, reason: result.reason });
+            return;
+          }
+        }
+        if (!changed && isCurrent()) await new Promise<void>(resolve => { resume = resolve; });
+        resume = undefined;
+      }
+    };
+    void endWhenIdle().catch(() => {
+      logger.warn('[DAEMON RUN] Scoped Session sign-in renewal could not end its runner', { sessionId });
+    }).finally(() => {
+      unsubscribe();
+      signal.removeEventListener('abort', wake);
+      pendingGrantEnds.delete(tracked);
+    });
+  };
+
+  const onScopedSessionGrantPublished = (sessionId: string) => checkScopedSessionGrant(
+    sessionId, findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId));
   let sourceFollow: Readonly<{ machine: ApiMachineClient; serverHttpBaseUrl: string; personalSettingsLifetime: number; isCurrent: () => Promise<boolean>;
     dispatcher: ReturnType<typeof createSessionFollowOccurrenceDispatcher> }> | null = null;
   let sourceRunRoutes: Readonly<{ machine: ApiMachineClient; isCurrent: () => Promise<boolean>;
@@ -17649,6 +17741,7 @@ export async function startDaemonSessionControlRuntime(
           sessionId,
           classification,
           ...(requestedSwitch ? { requestedSwitch } : {}),
+          onScopedFailure: (tracked, failure) => checkScopedSessionGrant(sessionId, tracked, failure),
           withOrdinarySourceResolvers: authorize =>
             withSessionAccountContext(sessionId, accountContext =>
               withSessionAccountHome(accountContext, () => authorize({
@@ -18839,6 +18932,7 @@ export async function startDaemonSessionControlRuntime(
     },
     resolveExecutionRunLiveBrokerAuthority,
     sessionLiveWorkProducer,
+    onScopedSessionGrantPublished,
     sessionLaunchActivity: spawnRequestCoalescer,
     dispatchSessionFollowOccurrence,
     processActionOwnerAdapters,
