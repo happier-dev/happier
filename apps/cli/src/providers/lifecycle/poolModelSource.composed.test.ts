@@ -337,6 +337,7 @@ it.each([
   { gateway: 'direct', kind: 'session', alternate: true, third: true, lateMember: true },
   { gateway: 'direct', kind: 'session', alternate: true, third: true, unknown: 'unreadable' },
   { gateway: 'direct', kind: 'session', alternate: true, third: true, reopen: 'cold', unknown: 'unreadable' },
+  { gateway: 'direct', kind: 'session', alternate: true, third: true, reopen: 'cold', unknown: 'stale' },
   { gateway: 'direct', kind: 'session', alternate: true, third: true, unknown: 'empty' },
   { gateway: 'direct', kind: 'session', alternate: true, third: true, unknown: 'stale' },
   { gateway: 'managed', kind: 'session', alternate: false, third: true },
@@ -441,12 +442,13 @@ it.each([
       if (alternate) expect([...catalogReads].sort()).toEqual(lateMember ? ['first', 'second'] : ['first', 'second', 'third']);
       const scope = kind === 'session' ? { kind, sessionId: 'pool-session' } : { kind, executionRunId: 'pool-run' };
       const coldReopen = 'reopen' in scenario && scenario.reopen === 'cold';
+      const storedAdmission = launched.sessionAdmission
+        && ConnectedAccountProviderSessionAdmissionV1Schema.parse(JSON.parse(JSON.stringify(launched.sessionAdmission)));
       const reopen = (stored: boolean) => {
-        const admission = launched.sessionAdmission;
+        const admission = stored ? storedAdmission : launched.sessionAdmission;
         if (!admission) throw new Error('Expected the pool admission');
         return reopenManagedPurposeSession({
-          ...providerContext, admission: stored
-            ? ConnectedAccountProviderSessionAdmissionV1Schema.parse(JSON.parse(JSON.stringify(admission))) : admission,
+          ...providerContext, admission,
           agentId: fixture.agentId, machineId: fixture.machineId, signal: new AbortController().signal,
         })!;
       };
@@ -485,7 +487,7 @@ it.each([
         } });
         return;
       }
-      const running = await (async () => {
+      const start = async () => {
         if (dailyLimit !== 'restored' && !('reopen' in scenario)) {
           const materialized = await launched.materialize(scope);
           if (!materialized.ok) throw new Error(JSON.stringify(materialized.error));
@@ -511,7 +513,8 @@ it.each([
           if (!result.ok) throw new Error(JSON.stringify(result));
           return toManagedServiceResponse(result.response);
         } };
-      })();
+      };
+      const running = await start();
       const { send } = running;
       try {
         const openedReads = [...catalogReads];
@@ -556,6 +559,19 @@ it.each([
           }
           if (unknownList || lateMember) {
             expectNoCatalogReads();
+            if (coldReopen) {
+              catalogState = undefined;
+              vendorKeys.length = 0;
+              const next = await start();
+              try {
+                const answer = await next.send();
+                expect({ status: answer.status, body: await answer.text(), vendorKeys }).toEqual({
+                  status: 200, body: 'answered', vendorKeys: ['Bearer key-second', 'Bearer key-third'],
+                });
+              } finally {
+                await next.cleanup();
+              }
+            }
             return;
           }
           for (let message = 0; message < 3; message += 1) {

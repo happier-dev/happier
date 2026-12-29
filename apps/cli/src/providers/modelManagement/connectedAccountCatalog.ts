@@ -184,6 +184,8 @@ type ConnectedAccountCatalogInput = Readonly<{
   pickPoolAccount?: PickPoolAccount;
   poolModel?: ProviderSourceModelCatalogRequest['poolModel'];
   poolModelExclusions?: Set<string>;
+  /** Called when an account's list could not be read, so whether it offers the model is unknown. */
+  onPoolCatalogUnread?: () => void;
   acquireIfMissing?: ProviderSourceModelCatalogRequest['acquireIfMissing'];
   includeNativeCandidates?: boolean;
   observeModels?: ObserveConnectedAccountModels;
@@ -372,6 +374,7 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
     if (!group) return false;
     if ('error' in group) {
       poolCatalogError ??= group.error;
+      input.onPoolCatalogUnread?.();
       return false;
     }
     if (!group.sourceRevision || (poolModel.sourceRevision && group.sourceRevision !== poolModel.sourceRevision)) return false;
@@ -379,7 +382,9 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
       checkedPoolCatalog ||= group.catalogObserved === true || source.family.staticModels !== undefined;
       const matches = group.rows.some(({ descriptor }) =>
         poolModel.modelId === undefined || descriptor.id === poolModel.modelId || descriptor.aliases?.includes(poolModel.modelId));
-      if (!matches && group.catalogObserved && group.rows.length > 0 && !group.rows.some(row => row.catalog.stale)) {
+      const read = group.catalogObserved && !group.rows.some(row => row.catalog.stale);
+      if (!read) input.onPoolCatalogUnread?.();
+      if (!matches && read && group.rows.length > 0) {
         input.poolModelExclusions?.add(source.selection.resolved.account.accountId);
       }
       return matches;

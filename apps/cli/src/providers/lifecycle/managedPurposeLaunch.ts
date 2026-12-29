@@ -334,15 +334,16 @@ export function reopenManagedPurposeSession(
     ...(binding.target.kind === 'group' && declaration.family.catalogObservation ? {
       async readPoolExclusions() {
         const exclusions = new Set<string>();
+        let complete = true;
         // Collect catalog evidence before selecting against current pool health and quota.
         await readManagedPurposeModelCatalog(input, { registry, provider, purpose: binding.purpose.purpose,
           endpointTemplateId: endpoint.id,
           request: { machineId, agentTargetKey: selection.agentTargetKey, connectedAccountTarget: binding.target },
           pickPoolAccount: async () => null, poolModel: { modelId: admission.model.id },
-          poolModelExclusions: exclusions, resolveSelection, signal,
+          poolModelExclusions: exclusions, onPoolCatalogUnread: () => { complete = false; }, resolveSelection, signal,
         });
         signal.throwIfAborted();
-        return exclusions;
+        return { exclusions, complete };
       },
     } : {}),
     isSourceCurrent: async () => !signal.aborted,
@@ -365,7 +366,7 @@ function createManagedPurposeLaunchEffects(context: Readonly<{
   sourceDeclaration: Pick<import('@/providers/modelManagement/connectedAccountCatalog').ConnectedAccountCatalogSource,
     'provider' | 'family' | 'endpoint' | 'requestAuthUses'>;
   selection?: Awaited<ReturnType<ResolveManagedProviderPurposeBindingIntentSelection>>;
-  readPoolExclusions?(): Promise<ReadonlySet<string>>;
+  readPoolExclusions?(): Promise<Readonly<{ exclusions: ReadonlySet<string>; complete: boolean }>>;
   isSourceCurrent(): Promise<boolean>;
 }>) {
   const { input, machineId, signal, resolveSelection, admission, sourceDeclaration } = context;
@@ -387,7 +388,11 @@ function createManagedPurposeLaunchEffects(context: Readonly<{
   const resolvePoolSelection = async (target: Extract<typeof binding.target, { kind: 'group' }>) => {
     let opening = openingPoolExclusions.get(admission);
     if (!opening && context.readPoolExclusions) {
-      opening = context.readPoolExclusions().catch(error => {
+      opening = context.readPoolExclusions().then(({ exclusions, complete }) => {
+        // The next opening reads again when a list was unavailable this time.
+        if (!complete) openingPoolExclusions.delete(admission);
+        return exclusions;
+      }).catch(error => {
         openingPoolExclusions.delete(admission);
         throw error;
       });
