@@ -1607,9 +1607,10 @@ describe('New Session selected credential launch gate', () => {
                 if (cold.variant !== 'simple') throw new Error('Expected cold simple launcher');
                 expect(cold.simpleProps.canCreate).toBe(false);
                 if (editedLateDraft) {
-                    // No account is the default here, so the status line offers the sign-in and the person picks the account.
-                    expect(cold.simpleProps.connectionStatus?.action?.testID).toBe('new-session-agent-blocker.action');
-                    await pickWorkAccount(cold.simpleProps);
+                    const recovery = cold.simpleProps.connectionStatus?.action;
+                    expect(recovery?.testID).toBe('new-session-agent-blocker.connected');
+                    expect(cold.simpleProps.connectionStatus?.secondaryAction?.testID).toBe('new-session-agent-blocker.action');
+                    await act(async () => { recovery?.onPress(); });
                     await vi.waitFor(() => {
                         const edited = hook.getCurrent();
                         if (edited.variant !== 'simple') throw new Error('Expected edited simple launcher');

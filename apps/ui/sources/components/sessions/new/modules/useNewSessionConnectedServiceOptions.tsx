@@ -35,10 +35,11 @@ const EMPTY_SELECTED_BINDINGS: readonly SelectionBindings[] = [];
 /** The same option classification serves launch summaries and the mounted inventory. */
 export function useNewSessionConnectedServiceOptions(
     input: NewSessionConnectedServiceOptionsInput | null,
-    /** Omitted only in the mounted picker. Closed callers project their selected targets. */
+    /** Omitted only in the mounted picker. Closed callers normally project their selected targets. */
     selectedTargets?: readonly SelectionBindings[],
+    includeSignInOptions = false,
 ) {
-    const selectedBindings = input ? selectedTargets : EMPTY_SELECTED_BINDINGS;
+    const selectedBindings = !input ? EMPTY_SELECTED_BINDINGS : includeSignInOptions ? undefined : selectedTargets;
     const supportedServiceIds = input?.supportedServiceIds ?? EMPTY_SUPPORTED_SERVICE_IDS;
     const connectedAccounts = input?.connectedAccounts ?? EMPTY_CONNECTED_ACCOUNTS;
     const resolveServiceTitle = input?.resolveServiceTitle;
@@ -147,7 +148,7 @@ export function useNewSessionConnectedServiceOptions(
     const labelsByKey = useConnectedMetadataCatalog(
         input ? input.scope : null,
         selectLabels,
-        { enabled: input !== null && selectedBindings === undefined && hasConnectedEntities },
+        { enabled: input !== null && selectedTargets === undefined && hasConnectedEntities },
     );
     const { present } = useConnectedAccountIdentityPrivacy();
     const profileOptionsByServiceId = React.useMemo(() => applyProjectedCredentialKindRestrictions({

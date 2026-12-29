@@ -3,7 +3,7 @@ import type { MachineAgent, MachineAgentConnectedService, MachineAgentSignIn } f
 import { resolveMachineAgentState } from './resolveMachineAgentState';
 import { compareMachineAgentToStableVersionV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
-import type { ConnectedServicesAccountGroupOptionsByServiceId } from '@happier-dev/agents';
+import type { ConnectedServicesAccountGroupOption, ConnectedServicesAccountGroupOptionsByServiceId } from '@happier-dev/agents';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 import { readTeamCredentialDeliveryReadinessV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
 import { isSessionModelRefSourceBound, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
@@ -13,6 +13,15 @@ import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/conne
 import { formatConnectedAccountNameInline, presentConnectedAccountName } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 
 const NATIVE_LOGIN = { login_terminal: 'terminal', status_only: 'statusOnly', manual_only: 'manual', unsupported: 'unsupported' } as const;
+
+export function isSharedPoolMemberAvailable(
+    { teamId, resourceId }: NonNullable<ConnectedServicesAccountGroupOption['activeSharedSource']>,
+    resources: readonly TeamCredentialResourceCatalogEntryV1[] | undefined,
+): boolean {
+    const resource = resources?.find(candidate => candidate.id === resourceId && candidate.teamId === teamId);
+    return resource != null && readTeamCredentialDeliveryReadinessV1(resource.readiness, 'brokered').kind === 'available'
+        && resource.connectedServiceSelections.some(selection => selection.deliveryMode === 'brokered');
+}
 
 export function resolveMachineAgentSignIn(input: Readonly<{
     native: MachineAgentInventoryItem['signIn'];
@@ -41,10 +50,7 @@ export function resolveMachineAgentSignIn(input: Readonly<{
             ? input.groupOptionsByServiceId?.[service.serviceId]?.find(group => group.groupId === binding.groupId)
             : undefined;
         if (group?.activeSharedSource) {
-            const { teamId, resourceId } = group.activeSharedSource;
-            const resource = input.teamCredentialResources?.find(candidate => candidate.id === resourceId && candidate.teamId === teamId);
-            const healthy = resource != null && readTeamCredentialDeliveryReadinessV1(resource.readiness, 'brokered').kind === 'available'
-                && resource.connectedServiceSelections.some(selection => selection.deliveryMode === 'brokered');
+            const healthy = isSharedPoolMemberAvailable(group.activeSharedSource, input.teamCredentialResources);
             return { ...service, connected: true, healthy, profileLabel: group.label };
         }
         const profileId = binding.selection === 'profile' ? binding.profileId : group?.activeProfileId;

@@ -2535,6 +2535,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
             resource.sessionUsePolicy === 'team_visibility_required',
         );
     }, [accessDraftState]);
+    const [composerPickerRequest, setComposerPickerRequest] = React.useState<NewSessionSimplePanelProps['composerPickerRequest']>();
+    const requestAccountPicker = React.useCallback((chipKey: string) => {
+        setComposerPickerRequest({ kind: 'chip', key: randomUUID(), chipKey });
+    }, []);
     const {
         setAgentOptionStateForCurrentAgent,
         connectedServicesAuthChip,
@@ -2554,6 +2558,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         requesterSignInPurposes,
         readProviderIdentity,
     } = useNewSessionConnectedServicesAgentOptions({
+        requestAccountPicker,
         managedSessionDefaults: managedSessionDefaults.read.context,
         sourceSessionAccounts,
         setupConnectedAccounts: preset && 'connectedAccounts' in preset ? preset.connectedAccounts : undefined,
@@ -2632,11 +2637,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
         const selection = buildCloudEnvironmentSelection(cloudEnvironment, cloudEffectiveFields, { choiceId });
         return selection ? { kind: 'environment', selection } : undefined;
     }, [authoredCloudEnvironmentSelection, authoredCloudSelection, cloudEffectiveFields, cloudEnvironment, cloudEnvironmentId]);
-    const [composerPickerRequest, setComposerPickerRequest] = React.useState<NewSessionSimplePanelProps['composerPickerRequest']>();
     const cloudAccountPickerKey = connectedServicesAuthChip?.key;
     const openCloudAccountPicker = React.useCallback(() => {
-        if (cloudAccountPickerKey) setComposerPickerRequest({ kind: 'chip', key: randomUUID(), chipKey: cloudAccountPickerKey });
-    }, [cloudAccountPickerKey]);
+        if (cloudAccountPickerKey) requestAccountPicker(cloudAccountPickerKey);
+    }, [cloudAccountPickerKey, requestAccountPicker]);
     const modelCatalogConnectedServices = connectedServicesBindingsPayload ?? EMPTY_CATALOG_CONNECTED_SERVICES;
     const providerModelProjection = useProviderModelProjection({
         enabled: providersFeatureEnabled && (modelMachineId !== null || readsAccountModelCatalog) && hostDemanded,

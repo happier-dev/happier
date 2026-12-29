@@ -84,6 +84,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
     setBackendNewSessionOptionStateByTargetKey: React.Dispatch<React.SetStateAction<BackendNewSessionOptionStateByTargetKey>>;
     agentOptionState: Record<string, unknown> | null;
     machineAgent?: ConnectedServicesParams['machineAgent'];
+    requestAccountPicker?: ConnectedServicesParams['requestAccountPicker'];
     settings: ConnectedServicesParams['settings'];
     router: ConnectedServicesParams['router'];
 }>): Readonly<{
@@ -154,6 +155,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
         includeNativeAuthOption: params.includeNativeAuthOption,
         agentOptionState: params.agentOptionState,
         machineAgent: params.machineAgent,
+        requestAccountPicker: params.requestAccountPicker,
         settings: params.settings,
         targetServerId: params.targetServerId,
         sourceMachineId: selectedMachineId,

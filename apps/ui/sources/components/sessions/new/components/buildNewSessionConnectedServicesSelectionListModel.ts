@@ -1,4 +1,5 @@
 import { readTeamCredentialDeliveryReadinessV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
+import { isSharedPoolMemberAvailable } from '@/agents/machineAgents/machineAgentModel';
 import { readAccountAgentBrokeredUse, type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
 import type { TeamCredentialResourceStatusByKey } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import type * as React from 'react';
@@ -33,7 +34,7 @@ import type { TranslationParams } from '@/text';
 import { derivePoolUsage, projectPoolUsage, type PoolMemberUsageInput, type PoolQuotaSnapshot, type PoolUsage, type PoolUsageFreshness } from '@/components/settings/connectedServices/pools/derivePoolUsage';
 import { ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER } from '@/components/settings/connectedServices/account/accountBlockFormatters';
 import { formatResetCountdown } from '@/sync/domains/connectedServices/formatResetCountdown';
-import { presentConnectedAccountName } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
+import { formatConnectedAccountNameInline, presentConnectedAccountName } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 
 import type {
     ConnectedServicesAccountGroupOptionsByServiceId,
@@ -41,7 +42,7 @@ import type {
     ConnectedServicesProfileOptionsByServiceId,
 } from '@/components/sessions/new/modules/connectedServicesNewSessionBindings';
 import { isConnectedServiceProfileOptionSelectable } from '@/components/sessions/new/modules/connectedServicesNewSessionBindings';
-import { resolveConnectedServiceSessionSelection } from '@happier-dev/agents';
+import { resolveConnectedServiceSessionSelection, type ConnectedServicesAccountGroupOption } from '@happier-dev/agents';
 
 export type ConnectedServicesSelectionOptionAvailability = Readonly<{
     disabled?: boolean;
@@ -204,14 +205,97 @@ function resolveServiceOptionAccessibilityLabel(params: Readonly<{
     return `${serviceTitle} · ${optionLabel}`;
 }
 
+function readPoolBinding(
+    serviceId: string,
+    group: ConnectedServicesAccountGroupOption,
+    profileOptions: readonly ConnectedServicesProfileOption[],
+) {
+    const binding = { source: 'connected', selection: 'group', groupId: group.groupId.trim() } as const;
+    return resolveConnectedServiceSessionSelection({
+        serviceId, binding,
+        availability: { kind: 'known', accountGroupsEnabled: true, profileOptions, groupOptions: [group] },
+    }).status === 'valid_selection' ? binding : null;
+}
+
+function supportsBrokeredAccounts(agentTargetKey: string | undefined, declarationContext: ProviderDeclarationContext | undefined) {
+    // Native-only Agents have no broker application; Direct and personal material stay native.
+    return !agentTargetKey || readAccountAgentBrokeredUse(agentTargetKey, declarationContext ?? { kind: 'account' }).kind === 'supported';
+}
+
+function readTeamAccountOptions(
+    resource: TeamCredentialResourceCatalogEntryV1,
+    serviceId: string,
+    brokeredSupported: boolean,
+    statuses: TeamCredentialResourceStatusByKey | undefined,
+) {
+    const resourceStatus = statuses?.get(`${resource.teamId}:${resource.id}`);
+    const resourceCurrent = statuses === undefined || resourceStatus?.kind === 'current';
+    const options = new Map<string, {
+        selection: TeamResourceConnectedServiceSelectionV2;
+        readiness: ReturnType<typeof readTeamCredentialDeliveryReadinessV1>;
+        selectable: boolean;
+    }>();
+    for (const selection of resource.connectedServiceSelections) {
+        if (selection.deliveryMode === 'brokered' ? !brokeredSupported
+            : buildQualifiedPluginContributionKey(selection.disclosedMember.service) !== serviceId) continue;
+        const id = createTeamResourceServiceOptionId(selection);
+        if (options.has(id)) continue;
+        const readiness = readTeamCredentialDeliveryReadinessV1(resource.readiness, selection.deliveryMode);
+        options.set(id, { selection, readiness, selectable: resourceCurrent && readiness.kind === 'available' });
+    }
+    return { options, resourceStatus, resourceCurrent };
+}
+
+type ConnectedServiceShortcut = Readonly<{ serviceId: string; binding: ConnectedServiceBindingSelectionV2; label: string }>;
+
+/** Gives the status line the first usable picker option, or hands off to the picker as soon as there are two. */
+export function readConnectedServiceSignInShortcut(
+    params: Pick<BuildNewSessionConnectedServicesSelectionListModelParams,
+        'supportedServiceIds' | 'profileOptionsByServiceId' | 'groupOptionsByServiceId' | 'resolveServiceTitle'
+        | 'teamCredentialResources' | 'teamCredentialDisplayNames' | 'teamCredentialResourceStatusByKey'
+        | 'declarationContext' | 'translate'>
+    & Readonly<{ agentTargetKey?: string }>,
+): ConnectedServiceShortcut | 'choose' | null {
+    let first: ConnectedServiceShortcut | null = null;
+    const brokeredSupported = supportsBrokeredAccounts(params.agentTargetKey, params.declarationContext);
+    for (const serviceId of params.supportedServiceIds) {
+        const profiles = params.profileOptionsByServiceId[serviceId] ?? [];
+        for (const profile of profiles) {
+            const profileId = profile.profileId.trim();
+            if (!profileId || !isConnectedServiceProfileOptionSelectable(profile)) continue;
+            if (first) return 'choose';
+            first = {
+                serviceId, binding: { source: 'connected', selection: 'profile', profileId },
+                label: formatConnectedAccountNameInline(presentProfile(profile, params.resolveServiceTitle(serviceId))),
+            };
+        }
+        for (const group of params.groupOptionsByServiceId[serviceId] ?? []) {
+            const binding = readPoolBinding(serviceId, group, profiles);
+            if (!binding || (group.activeSharedSource && !isSharedPoolMemberAvailable(group.activeSharedSource, params.teamCredentialResources))) continue;
+            if (first) return 'choose';
+            first = { serviceId, binding, label: group.label.trim() || binding.groupId };
+        }
+        for (const resource of params.teamCredentialResources ?? []) {
+            const presentation = resource.sourcePresentation;
+            if (presentation?.kind !== 'connected_service' || buildQualifiedPluginContributionKey(presentation.service) !== serviceId) continue;
+            const { options } = readTeamAccountOptions(resource, serviceId, brokeredSupported, params.teamCredentialResourceStatusByKey);
+            for (const { selection, selectable } of options.values()) {
+                if (!selectable) continue;
+                if (first) return 'choose';
+                first = {
+                    serviceId, binding: selection,
+                    label: params.teamCredentialDisplayNames?.[resource.id] ?? params.translate('common.unavailable'),
+                };
+            }
+        }
+    }
+    return first;
+}
+
 export function buildNewSessionConnectedServicesSelectionListModel(
     params: BuildNewSessionConnectedServicesSelectionListModelParams,
 ): NewSessionConnectedServicesSelectionListModel {
-    // Native-only Agents have no broker application. Use the same declaration
-    // authority as the Provider picker; personal and Direct material stay native.
-    const brokeredSupported = !params.nativeRoute || readAccountAgentBrokeredUse(
-        params.nativeRoute.agentTargetKey, params.declarationContext ?? { kind: 'account' },
-    ).kind === 'supported';
+    const brokeredSupported = supportsBrokeredAccounts(params.nativeRoute?.agentTargetKey, params.declarationContext);
     let firstSelectedOptionId: string | null = null;
     const optionAvailabilityById = new Map<string, ConnectedServicesSelectionOptionAvailabilityFact>();
     const markUnavailable = (optionId: string, unavailableReason: string) => {
@@ -312,22 +396,14 @@ export function buildNewSessionConnectedServicesSelectionListModel(
         let renderedSelectedTeamResource = false;
 
         for (const group of groupOptions) {
-            const groupId = group.groupId.trim();
+            const optionBinding = readPoolBinding(serviceId, group, connectedProfiles);
+            if (!optionBinding) continue;
+            const groupId = optionBinding.groupId;
             const activeProfileId = group.activeProfileId?.trim() ?? '';
-            if (resolveConnectedServiceSessionSelection({
-                serviceId,
-                binding: { source: 'connected', selection: 'group', groupId },
-                availability: { kind: 'known', accountGroupsEnabled: true, profileOptions: connectedProfiles, groupOptions: [group] },
-            }).status !== 'valid_selection') continue;
             const selected = bindingsActive && binding?.source === 'connected'
                 && binding.selection === 'group'
                 && binding.groupId === groupId;
             const optionId = createConnectedServiceGroupOptionId(serviceId, groupId);
-            const optionBinding = {
-                source: 'connected',
-                selection: 'group',
-                groupId,
-            } satisfies ConnectedServiceBindingSelectionV2;
             const availability = resolveAvailability({
                 serviceId,
                 optionId,
@@ -376,12 +452,9 @@ export function buildNewSessionConnectedServicesSelectionListModel(
             // a current selection and leave the person without the Home's
             // recovery instruction. Only the Home's recovery is presented here;
             // repair authority is decided again by the destination it names.
-            const resourceCurrent = params.teamCredentialResourceStatusByKey === undefined
-                || (params.teamCredentialResourceStatusByKey.get(`${resource.teamId}:${resource.id}`)?.kind === 'current');
-            const resourceStatus = params.teamCredentialResourceStatusByKey?.get(`${resource.teamId}:${resource.id}`);
-            const selections = resource.connectedServiceSelections.filter(selection => selection.deliveryMode === 'brokered'
-                ? brokeredSupported
-                : buildQualifiedPluginContributionKey(selection.disclosedMember.service) === serviceId);
+            const { options: teamOptions, resourceCurrent, resourceStatus } = readTeamAccountOptions(
+                resource, serviceId, brokeredSupported, params.teamCredentialResourceStatusByKey,
+            );
             const appliedRoute = params.appliedTeamRoute;
             const appliedMode = appliedRoute?.teamId === resource.teamId && appliedRoute.resourceId === resource.id
                 ? appliedRoute.deliveryMode
@@ -391,16 +464,12 @@ export function buildNewSessionConnectedServicesSelectionListModel(
                 if (binding?.source === 'team_resource' && binding.resourceId === resource.id && binding.deliveryMode === appliedMode) {
                     appliedOptionId = createTeamResourceServiceOptionId(binding);
                 } else {
-                    const routeOptionIds = new Set(selections.filter(selection => selection.deliveryMode === appliedMode)
-                        .map(createTeamResourceServiceOptionId));
-                    if (routeOptionIds.size === 1) appliedOptionId = routeOptionIds.values().next().value;
+                    const routeOptionIds = [...teamOptions].filter(([, option]) => option.selection.deliveryMode === appliedMode);
+                    if (routeOptionIds.length === 1) appliedOptionId = routeOptionIds[0]?.[0];
                 }
             }
 
-            const seenSelectionIds = new Set<string>();
-            for (const selection of selections) {
-                const readiness = readTeamCredentialDeliveryReadinessV1(resource.readiness, selection.deliveryMode);
-                const selectable = resourceCurrent && readiness.kind === 'available';
+            for (const [optionId, { selection, readiness, selectable }] of teamOptions) {
                 const recovery = selectable
                     ? null
                     : resourceCurrent
@@ -408,10 +477,7 @@ export function buildNewSessionConnectedServicesSelectionListModel(
                         : { destination: 'retry' as const, labelKey: 'teams.unavailable.retry' as const };
                 const matchesBinding = binding?.source === 'team_resource'
                     && areTeamResourceConnectedServiceSelectionsEqual(binding, selection);
-                const optionId = createTeamResourceServiceOptionId(selection);
                 const selected = optionId === appliedOptionId || (bindingsActive && matchesBinding);
-                if (seenSelectionIds.has(optionId)) continue;
-                seenSelectionIds.add(optionId);
                 if (selected && firstSelectedOptionId === null) firstSelectedOptionId = optionId;
                 if (selected) usesTeamResource = true;
                 if (matchesBinding) renderedSelectedTeamResource = true;
