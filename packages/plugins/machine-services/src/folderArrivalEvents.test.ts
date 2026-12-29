@@ -84,6 +84,49 @@ function makeDefinition(directoryPath: string, settleMs = 60): PluginCheckpointe
 }
 
 describe('settled machine-local folder file-arrival observer', () => {
+    it.each(['initial scan', 'reconnect'])('retries a folder %s when a listed file cannot be inspected', async phase => {
+        const dir = await makeTempWatchDir();
+        const { context } = createMemoryStorageContext();
+        const definition = makeDefinition(dir);
+        const first = createFolderArrivalEventSourceAdapter();
+        const args = { context, definition, definitions: [definition], source: first.decode(definition)!, isCurrent: async () => true };
+        if (phase === 'reconnect') {
+            const subscription = first.subscribeWake!(async () => {});
+            try {
+                const baseline = await first.observe(args);
+                await first.save({ ...args, checkpoint: baseline.checkpoint! });
+            } finally {
+                subscription.dispose();
+            }
+        }
+
+        const file = join(dir, 'already-present.pdf');
+        await writeFile(file, 'original');
+        const adapter = createFolderArrivalEventSourceAdapter();
+        let wake!: () => void;
+        const woke = new Promise<void>(resolve => { wake = resolve; });
+        const subscription = adapter.subscribeWake!(async () => { wake(); });
+        try {
+            vi.mocked(lstat).mockRejectedValueOnce(Object.assign(new Error('metadata read failed'), { code: 'EIO' }));
+            const failed = await adapter.observe(args);
+            expect(failed.status?.code).toBe('watcher_error');
+            expect(failed.checkpoint).toBeUndefined();
+            expect(failed.observations).toEqual([]);
+
+            const recovered = await adapter.observe(args);
+            expect(recovered.checkpoint?.value.files).toHaveProperty(['already-present.pdf']);
+            expect(recovered.observations).toEqual([]);
+            if (phase === 'reconnect') expect(recovered.status?.code).toBe('observation_gap');
+            await adapter.save({ ...args, checkpoint: recovered.checkpoint! });
+
+            await writeFile(file, 'edited in place');
+            await woke;
+            expect((await adapter.observe(args)).observations).toEqual([]);
+        } finally {
+            subscription.dispose();
+        }
+    });
+
     it('saves an oversized initial baseline without reporting pre-existing files', async () => {
         const dir = await makeTempWatchDir();
         const { context, store } = createMemoryStorageContext();

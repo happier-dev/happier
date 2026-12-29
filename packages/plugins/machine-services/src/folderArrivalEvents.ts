@@ -218,8 +218,11 @@ function checkpointKey(stateKey: string): string {
 const SCAN_STAT_CONCURRENCY = 16;
 
 async function readFolderFileInfo(directoryPath: string, name: string): Promise<BigIntStats | null> {
-    const info = await lstat(join(directoryPath, name), { bigint: true });
-    return info.isFile() ? info : null;
+    const info = await lstat(join(directoryPath, name), { bigint: true }).catch((error: unknown) => {
+        if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return null;
+        throw error;
+    });
+    return info?.isFile() ? info : null;
 }
 
 function readFileSystemIdentity(info: BigIntStats): string | undefined {
@@ -273,19 +276,15 @@ async function scanDirectorySnapshot(directoryPath: string, previousFiles?: Fold
             if (index >= fileEntries.length) return;
             nextIndex = index + 1;
             const entry = fileEntries[index]!;
-            try {
-                const info = await readFolderFileInfo(directoryPath, entry.name);
-                if (info) {
-                    const file = snapshotFile(info);
-                    files[entry.name] = file;
-                    if (previousFiles && isNewFolderFile(
-                        Object.hasOwn(previousFiles, entry.name) ? previousFiles[entry.name] : undefined, file, String(info.ctimeNs),
-                    )) {
-                        arrivals.add(entry.name);
-                    }
+            const info = await readFolderFileInfo(directoryPath, entry.name);
+            if (info) {
+                const file = snapshotFile(info);
+                files[entry.name] = file;
+                if (previousFiles && isNewFolderFile(
+                    Object.hasOwn(previousFiles, entry.name) ? previousFiles[entry.name] : undefined, file, String(info.ctimeNs),
+                )) {
+                    arrivals.add(entry.name);
                 }
-            } catch {
-                // File disappeared before stat; ignore transient entry.
             }
         }
     }));
@@ -374,8 +373,7 @@ export function createFolderArrivalEventSourceAdapter(
                     if (!currentPending()) return;
                     const settled = await readFolderFileInfo(state.directoryPath, filename).then(
                         info => ({ kind: 'entry' as const, info }),
-                        (error: unknown) => error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT'
-                            ? { kind: 'entry' as const, info: null } : { kind: 'gap' as const },
+                        () => ({ kind: 'gap' as const }),
                     );
                     const pending = currentPending();
                     if (!pending) return;
