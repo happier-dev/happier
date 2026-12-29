@@ -91,11 +91,12 @@ function requestHeaders(message: JSONRPCRequest, configured: McpHttpHeaders | un
   return headers;
 }
 
-async function eventStreamDispatcher() {
+async function eventStreamDispatcher(): Promise<RequestInit['dispatcher']> {
   const { Dispatcher1Wrapper, getGlobalDispatcher } = await loadUndici();
   // The Events SDK request, negotiated heartbeat, and cancellation own the stream lifetime.
   return new Dispatcher1Wrapper(getGlobalDispatcher().compose(dispatch => (options, handler) =>
-    dispatch({ ...options, bodyTimeout: 0 }, handler)));
+    // Node types its global fetch against its own copy of undici's types.
+    dispatch({ ...options, bodyTimeout: 0 }, handler))) as unknown as RequestInit['dispatcher'];
 }
 
 function createModernHttpTransport(url: URL, options: HttpOptions) {
