@@ -5,12 +5,16 @@ import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/se
 import { resolveSessionInboxAttentionV1, resolveRequestFollowEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { resolvePersonalFollowOnceAttentionV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { selectOldestPendingRequest } from '@happier-dev/session-core/pending';
+import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, readSessionUsageLimitRecoveryFromMetadata, readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
 import { hasProjectedActiveTurn } from '@/sync/domains/session/attention/runtimePresentation';
 import { getSessionStatus, type SessionStatus } from '@/utils/sessions/sessionUtils';
 import { resolveSessionPersonalAttentionForViewer } from '@/sync/domains/session/readState/sessionViewerAttention';
 import { listPendingSessionRequests } from '@/sync/domains/session/pending/listPendingSessionRequests';
-import { listSessionListPresentationPendingRequests, readSessionListPresentationRuntime, type SessionListPresentationSource } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { listSessionListPresentationPendingRequests, readSessionListPresentationOwnerMetadataField, readSessionListPresentationRuntime, type SessionListPresentationSource } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { isAgentsAtOnceLimitIssue, isUsageLimitedRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { readSessionUsageLimitWorkFacts, type SessionUsageLimitWorkFacts } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitWorkFacts';
 import { t } from '@/text';
 
 import type { WorkStatusInput } from './resolveWorkStatusTone';
@@ -19,7 +23,7 @@ import { createCollectionSessionRequestIdentity } from '@/components/ui/lists/co
 export type SessionWorkStatusFacts = Extract<WorkStatusInput, { kind: 'session' }>['facts'] & Readonly<{
     awareness: SessionStatus['awareness'];
     statusLabelKey?: SessionStatus['statusLabelKey'];
-    usageLimitWaitingUntilMs?: number;
+    usageLimit?: SessionUsageLimitWorkFacts;
 }>;
 
 type SessionReportCounts = Readonly<{ managedSessions?: SessionManagedSessionsV1 | null }>;
@@ -57,13 +61,7 @@ export function readSessionWorkStatusFacts(
     const status = getSessionStatus(session, nowMs, {
         includeTitle: false, disconnectedTextMode: 'offline', presentationSource, ...options,
     });
-    const facts = sessionWorkStatusFactsFromStatus(session, status, { nowMs, presentationSource });
-    if (status.state !== 'usage_limited') return facts;
-    const issue = presentationSource ? readSessionListPresentationRuntime(presentationSource).lastRuntimeIssue : session.lastRuntimeIssue;
-    const resetAtMs = issue?.usageLimit?.resetAtMs;
-    return typeof resetAtMs === 'number' && resetAtMs > nowMs
-        ? { ...facts, usageLimitWaitingUntilMs: resetAtMs }
-        : facts;
+    return sessionWorkStatusFactsFromStatus(session, status, { nowMs, presentationSource });
 }
 
 /**
@@ -105,6 +103,14 @@ export function sessionWorkStatusFactsFromStatus(
     const question = !unknown && !status.awareness.waitsForOwner && status.state === 'action_required' && (requestReason === 'user_action_required'
         || status.awareness.operational.reasons.includes('action_required'));
     const statusLabelKey = question ? SESSION_STATUS_LABEL_KEYS_V1.question : unknown ? undefined : status.statusLabelKey;
+    const source = options.presentationSource;
+    const issue = status.state === 'usage_limited' ? source ? readSessionListPresentationRuntime(source).lastRuntimeIssue : session.lastRuntimeIssue : null;
+    const usageLimit = isUsageLimitedRuntimeIssue(issue) && !isAgentsAtOnceLimitIssue(issue)
+        ? readSessionUsageLimitWorkFacts(issue, (source
+            ? readSessionListPresentationOwnerMetadataField(source, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY)
+            : readSessionUsageLimitRecoveryFromMetadata(readSessionOwnerMetadataView(session)))
+            ?? readSessionUsageLimitWaitFromMetadata(source ? source.metadata : session.metadata))
+        : undefined;
     return withOutstandingReports({
         awareness: status.awareness,
         viewer,
@@ -115,6 +121,7 @@ export function sessionWorkStatusFactsFromStatus(
         ...(requestFollowEvent ? { requestFollowEvent } : {}),
         archiving: status.state === 'archiving',
         ...(statusLabelKey && { statusLabelKey }),
+        ...(usageLimit && { usageLimit }),
         // An unopened identity is still loading. Keep confirmed facts and omit an unhydrated Unknown word.
         word: unknown ? (options.presentationSource ? options.presentationSource.metadata : session.metadata) == null
             ? '' : t('status.unknownState')

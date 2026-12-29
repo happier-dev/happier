@@ -13,7 +13,6 @@ import {
     buildUsageLimitIssueFingerprint,
     isDaemonRetryWaitForIssue,
     isTemporaryThrottleRecoveryFingerprint,
-    isSessionUsageLimitRecoveryForIssue,
     isSessionUsageLimitIssueCurrentV1,
 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 export { readSessionUsageLimitRecoveryFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
@@ -26,6 +25,7 @@ import { connectedServicePoolOutcomeText, connectedServicePoolServiceLabel } fro
 import { t } from '@/text';
 
 import { formatExhaustedAccountPoolWait } from './formatExhaustedAccountPoolWait';
+import { readMatchingSessionUsageLimitRecovery } from './sessionUsageLimitWorkFacts';
 
 export const SESSION_USAGE_LIMIT_RECOVERY_BADGE_KEY = 'usage-limit-recovery';
 
@@ -434,13 +434,14 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
     }
     // A usage limit the daemon is already retrying on its own (a limit not scoped to the account) is
     // presented as that retry: offering an opt-in wait here contradicted the retry already scheduled.
-    if (daemonRetry && isActiveRecoveryStatus(daemonRetry.status)) {
+    const matchedRecovery = readMatchingSessionUsageLimitRecovery(lastRuntimeIssue, params.recoveryState);
+    if (daemonRetry && matchedRecovery && isActiveRecoveryStatus(daemonRetry.status)) {
         if (!isSessionUsageLimitIssueCurrentV1({ issue: lastRuntimeIssue,
             latestTurnStatus: params.latestTurnStatus, hasActivityAfterRuntimeIssue: params.hasActivityAfterRuntimeIssue })) return null;
         return buildDaemonRetryPresentation({ ...params, issue: lastRuntimeIssue, recovery: daemonRetry, usageLimit: true });
     }
-    if (params.recoveryState && !isSessionUsageLimitRecoveryForIssue(lastRuntimeIssue, params.recoveryState)) {
-        params = { ...params, recoveryState: null };
+    if (params.recoveryState !== matchedRecovery) {
+        params = { ...params, recoveryState: matchedRecovery };
     }
     if (!isSessionUsageLimitIssueCurrentV1({ issue: lastRuntimeIssue,
         latestTurnStatus: params.latestTurnStatus,

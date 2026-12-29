@@ -7,7 +7,7 @@ const SHOWN_NAMES = 4;
 
 /** At its provider's limit, with or without a reset time the projection waits for. */
 export function isUsageLimitedWorkItem(item: WorkItem): boolean {
-    return item.waitingUntilMs !== undefined || item.status.state === 'usage_limited';
+    return item.usageLimit !== undefined || item.status.state === 'usage_limited';
 }
 
 /**

@@ -461,6 +461,7 @@ import { selectSessionViewShellSessionForRouteState } from "@/components/session
 import { useSessionRuntimeStatusSource } from "@/components/sessions/shell/useSessionRuntimeStatusSource";
 import { SESSION_USAGE_LIMIT_RECOVERY_BADGE_KEY, buildSessionUsageLimitRecoveryPresentation, resolveSessionUsageLimitRecoveryOperationStatus, isSessionUsageLimitRecoveryCheckNowAction, isSessionUsageLimitRecoveryCheckingOperationAction, readSessionUsageLimitRecoveryFromMetadata, type SessionUsageLimitRecoveryActionKind, type UsageLimitRecoveryOperationStatus, type UsageLimitRecoverySettings } from "@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation";
 import { AgentPickerHelpersNote } from "@/components/sessions/agentPicker/AgentPickerHelpersNote";
+import { UsageLimitAccountFlow } from "@/components/sessions/usageLimitRecovery/UsageLimitAccountFlow";
 import { SessionUsageLimitRecoveryCard } from "@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner";
 import { buildMultiProviderPoolSettingsRoute } from "@/components/settings/connectedServices/collection/connectedServicesCollectionRoutes";
 import { readConversationGoneIssue, resolveSessionStartFailureNotice } from "@/components/sessions/startFailure/sessionStartFailureNotice";
@@ -7931,7 +7932,18 @@ export function useSessionComposerController({
                     />
                 </ComposerAuxiliaryFrame>
             ) : null}
-            {visibleUsageLimitRecoveryPresentation ? (
+            <UsageLimitAccountFlow
+                lead={{ address: { serverId: sessionRouteServerId ?? '', sessionId }, agentId: agentInputAgentType,
+                    limited: usageLimitRecoveryPresentation !== null, interruptedAtMs: session.lastRuntimeIssue?.occurredAt ?? null,
+                    atWork: isRuntimeFreshActiveTurn }}
+                nowMs={usageLimitRecoveryNowMs}
+                resetAtMs={visibleUsageLimitRecoveryPresentation?.banner.resetAtMs ?? null}
+                onChooseOther={connectedServicesAuthRecoveryChip && !usageLimitRecoveryGuest
+                    ? () => { requestComposerActionChipOpen(connectedServicesAuthRecoveryChip.key); } : undefined}
+                onWait={visibleUsageLimitRecoveryPresentation && [visibleUsageLimitRecoveryPresentation.banner.mode,
+                    ...visibleUsageLimitRecoveryPresentation.banner.secondaryActions.map(action => action.kind)].includes('enable')
+                    ? () => { void handleUsageLimitRecoveryAction('enable'); } : undefined}
+            >{onUseAnotherAccount => visibleUsageLimitRecoveryPresentation ? (
                 <ComposerAuxiliaryFrame>
                     <SessionUsageLimitRecoveryCard
                         serverId={sessionRouteServerId}
@@ -7946,9 +7958,7 @@ export function useSessionComposerController({
                                     router.push(buildMultiProviderPoolSettingsRoute(visibleUsageLimitRecoveryPresentation.banner.multiProviderPoolId) as never);
                                 }
                             } : undefined}
-                        onUseAnotherAccount={connectedServicesAuthRecoveryChip && !usageLimitRecoveryGuest
-                            ? () => { requestComposerActionChipOpen(connectedServicesAuthRecoveryChip.key); }
-                            : undefined}
+                        onUseAnotherAccount={onUseAnotherAccount}
                         onSwitchAccountNow={usageLimitRecoveryGuest ? undefined
                             : () => { void handleUsageLimitRecoveryAction('switch_account_now'); }}
                         accountRecoveryIsPrimary={visibleUsageLimitRecoveryPresentation.banner.mode === 'switch_account_now'}
@@ -7984,7 +7994,7 @@ export function useSessionComposerController({
                         ]}
                     />
                 </ComposerAuxiliaryFrame>
-            ) : null}
+            ) : null}</UsageLimitAccountFlow>
             {activeAccountUsageResetWait ? (
                 <ComposerAuxiliaryFrame>
                     <AccountUsageResetWait testID="session-account-usage-reset" onCancel={() => activeAccountUsageResetWait.controller.abort()} />

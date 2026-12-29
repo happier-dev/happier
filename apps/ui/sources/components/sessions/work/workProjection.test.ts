@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { SessionWorkflowRunHeadlineV1Schema, type SessionWorkflowRunHeadlineV1 } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
 
+import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, buildUsageLimitIssueFingerprint, type SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock();
@@ -43,21 +46,35 @@ const needsYouFacts = readSessionWorkStatusFacts(createSessionListRenderableSess
 const settledFacts = readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({ active: true,
     activeAt: fixtureNow, latestTurnStatus: 'completed', latestTurnStatusObservedAt: fixtureNow }), fixtureNow);
 
-it('projects a rate-limited report as Waiting only while its known reset is in the future', () => {
+it('shows a real wait through its reset and first refused probe, and a stopped helper if the wait belongs to another failure', () => {
     const resetAtMs = fixtureNow + 60_000;
-    const session = createSessionListRenderableSessionFixture({
-        active: true, activeAt: fixtureNow, latestTurnStatus: 'failed', latestTurnStatusObservedAt: fixtureNow,
-        lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit',
-            source: 'usage_limit', occurredAt: fixtureNow, usageLimit: { v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'unknown', recoverability: 'wait' } },
-    });
-    const projectAt = (now: number) => projectWork(input({ reportSessions: [
-        report({ sessionId: 'child', managerSessionId: 'lead', statusFacts: readSessionWorkStatusFacts(session, now) }),
-    ] }));
-    const waiting = projectAt(fixtureNow);
-    expect(groupWorkByState(waiting).working).toMatchObject([
-        { key: 'session:child', status: { state: 'waiting' }, waitingUntilMs: resetAtMs },
+    const nextCheckAtMs = resetAtMs + 30_000;
+    const issue: SessionRuntimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit',
+        source: 'usage_limit', occurredAt: fixtureNow, usageLimit: { v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'unknown', recoverability: 'wait' } };
+    const recovery: SessionUsageLimitRecoveryV1 = { v: 1, issueFingerprint: buildUsageLimitIssueFingerprint(issue),
+        status: 'waiting', armedAtMs: fixtureNow, resetAtMs, nextCheckAtMs, attemptCount: 1, maxAttempts: 4,
+        resumePromptMode: 'standard', lastProbeError: 'no_eligible_member', selectedAuth: { kind: 'native' } };
+    const projectAt = (now: number, wait?: SessionUsageLimitRecoveryV1) => {
+        const session = createSessionListRenderableSessionFixture({ active: true, presence: 'online',
+            activeAt: fixtureNow, latestTurnStatus: 'failed', latestTurnStatusObservedAt: fixtureNow,
+            lastRuntimeIssue: issue, metadata: { path: '/work', host: 'local',
+                ...(wait ? { [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: wait } : {}) },
+        });
+        return projectWork(input({ reportSessions: [
+            report({ sessionId: 'child', managerSessionId: 'lead', statusFacts: readSessionWorkStatusFacts(session, now) }),
+        ] }));
+    };
+    expect(projectAt(fixtureNow).sessions[0]).toMatchObject({ status: { state: 'usage_limited' }, usageLimit: { state: 'stopped' } });
+    expect(groupWorkByState(projectAt(resetAtMs, recovery)).working).toMatchObject([
+        { key: 'session:child', status: { state: 'waiting' }, usageLimit: { state: 'waiting', resetAtMs, nextCheckAtMs, lastProbeError: 'no_eligible_member' } },
     ]);
-    expect(projectAt(resetAtMs).sessions[0]?.waitingUntilMs).toBeUndefined();
+    expect(projectAt(resetAtMs, { ...recovery, resetAtMs: null, nextCheckAtMs: null }).sessions[0]).toMatchObject({
+        status: { state: 'waiting' }, usageLimit: { state: 'waiting', resetAtMs: null, nextCheckAtMs: null },
+    });
+    expect(projectAt(fixtureNow, { ...recovery, issueFingerprint: buildUsageLimitIssueFingerprint({ ...issue, occurredAt: fixtureNow - 1 }) })
+        .sessions[0]).toMatchObject({ status: { state: 'usage_limited' }, usageLimit: { state: 'stopped' } });
+    expect(projectAt(fixtureNow, { ...recovery, status: 'paused', nextCheckAtMs: null }).sessions[0])
+        .toMatchObject({ status: { state: 'usage_limited' }, usageLimit: { state: 'stopped' } });
 });
 
 function report(overrides: Partial<WorkReportSessionSource> & Pick<WorkReportSessionSource, 'sessionId' | 'managerSessionId'>): WorkReportSessionSource {

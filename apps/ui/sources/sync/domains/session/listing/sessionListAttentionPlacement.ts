@@ -140,7 +140,6 @@ const rowWorkStatusByRow = new WeakMap<SessionListRenderableSession, CachedRowWo
 function resolveRowWorkStatusValidUntilMs(
     row: SessionListRenderableSession,
     nowMs: number,
-    facts: SessionListRowWorkStatus['facts'],
 ): number | null {
     // Transient resume / usage-limit-recovery / pending-request rows stay exact-clock cached.
     if (
@@ -163,7 +162,6 @@ function resolveRowWorkStatusValidUntilMs(
     for (const expiresAtMs of readSessionPersonalAttentionExpirationsForViewer(row, nowMs)) {
         clamp(expiresAtMs);
     }
-    clamp(facts.usageLimitWaitingUntilMs);
     const resetAtMs = row.lastRuntimeIssue?.usageLimit?.resetAtMs;
     if (typeof resetAtMs === 'number' && Number.isFinite(resetAtMs) && resetAtMs > nowMs) {
         clamp(resetAtMs);
@@ -187,7 +185,7 @@ export function readSessionListRowWorkStatus(row: SessionListRenderableSession, 
     }
     const facts = readSessionWorkStatusFacts(row, nowMs);
     const value = { facts, status: resolveWorkStatusTone({ kind: 'session', facts }) };
-    const validUntilMs = resolveRowWorkStatusValidUntilMs(row, nowMs, facts);
+    const validUntilMs = resolveRowWorkStatusValidUntilMs(row, nowMs);
     rowWorkStatusByRow.set(row, { validFromMs: nowMs, validUntilMs, observation, value });
     return value;
 }

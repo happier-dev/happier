@@ -148,8 +148,8 @@ export type WorkItem = Readonly<{
     facts: readonly string[];
     /** When the work last moved, for the quiet time a settled Recent row ends with; absent when no source dates it. */
     atMs?: number | null;
-    /** A provider-reported quota reset ahead of the projection's read time. */
-    waitingUntilMs?: number;
+    /** The provider's recovery for this Session's interruption. */
+    usageLimit?: SessionWorkStatusFacts['usageLimit'];
     /** The nearest visible item this belongs under (archived Session intermediates are presented separately). */
     parentKey: string | null;
     /** Visible report depth: 0 under the lead, 1 under another visible report, … */
@@ -366,8 +366,8 @@ function projectReportSessions(input: WorkProjectionInput): Readonly<{
                 kind: 'session',
                 facts: withOutstandingReports(source.statusFacts, subtreeOutstanding),
             });
-            const waitingUntilMs = reportedStatus.state === 'usage_limited' ? source.statusFacts.usageLimitWaitingUntilMs : undefined;
-            const status: WorkStatus = waitingUntilMs === undefined ? reportedStatus : {
+            const usageLimit = source.statusFacts.usageLimit;
+            const status: WorkStatus = reportedStatus.state !== 'usage_limited' || usageLimit?.state !== 'waiting' ? reportedStatus : {
                 state: 'waiting', bucket: 'working', tone: 'neutral', attentionType: null,
                 word: t('session.usageLimitRecovery.status.waitingForQuotaReset'),
             };
@@ -379,7 +379,7 @@ function projectReportSessions(input: WorkProjectionInput): Readonly<{
                 agentId: source.agentId,
                 facts: readFacts(source, parentKey ? parentKey.slice('session:'.length) : null),
                 atMs: source.atMs ?? null,
-                ...(waitingUntilMs === undefined ? {} : { waitingUntilMs }),
+                ...(usageLimit ? { usageLimit } : {}),
                 parentKey,
                 level,
                 status,
@@ -593,7 +593,7 @@ function retainWorkItems(next: readonly WorkItem[], previous: readonly WorkItem[
         if (item.kind === old.kind && item.title === old.title && item.agentId === old.agentId
             && item.parentKey === old.parentKey && item.level === old.level && item.operation === old.operation
             && (item.atMs ?? null) === (old.atMs ?? null)
-            && item.waitingUntilMs === old.waitingUntilMs
+            && shallow(item.usageLimit, old.usageLimit)
             && shallow(item.facts, old.facts) && shallow(item.status, old.status) && shallow(item.progress, old.progress)
             && shallow(item.open, old.open) && projectCommands === old.projectCommands) return old;
         return projectCommands === item.projectCommands ? item : { ...item, projectCommands };

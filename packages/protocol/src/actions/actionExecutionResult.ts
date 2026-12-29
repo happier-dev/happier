@@ -306,6 +306,28 @@ export type ActionExecuteResult = Readonly<{
   | Readonly<{ ok: true; result: unknown }>
   | ActionExecuteFailure);
 
+function selectedTargetOutcomeDiagnostics() {
+  return {
+    code: z.optional(z.string()),
+    reason: z.optional(z.string()),
+    failureCause: z.optional(ActionFailureCauseV1Schema),
+  };
+}
+
+/** The result of one selected effect. The target's owner supplies the evidence for completion. */
+export function createSelectedTargetOutcomeSchema<TSchema extends z.core.$ZodType>(target: TSchema) {
+  return z.discriminatedUnion('status', [
+    z.strictObject({ target, status: z.literal('pending'), ...selectedTargetOutcomeDiagnostics() }),
+    z.strictObject({ target, status: z.literal('done') }),
+    z.strictObject({ target, status: z.literal('refused'), ...selectedTargetOutcomeDiagnostics() }),
+    z.strictObject({ target, status: z.literal('unconfirmed'), ...selectedTargetOutcomeDiagnostics() }),
+  ]);
+}
+
+export type SelectedTargetOutcome<TTarget> = Readonly<
+  z.output<ReturnType<typeof createSelectedTargetOutcomeSchema<z.core.$ZodType<TTarget>>>>
+>;
+
 /** The complete public Action settlement, including original operation custody. */
 export function createActionExecuteResultSchema<TSchema extends z.core.$ZodType>(resultSchema: TSchema) {
   return z.union([
