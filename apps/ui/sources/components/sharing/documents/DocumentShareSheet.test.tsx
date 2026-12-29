@@ -2374,9 +2374,18 @@ describe('DocumentShareSheet', () => {
         host.document = { header: { kind, title: 'Garden' }, body: '{}' };
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind={kind} />);
         const audience = t('shareSheet.documents.audience', { people: 2, teams: 1 });
+        const directOnly = t('shareSheet.documents.signedInLink.off');
+        const assertSignedInSubtitle = (sheet: typeof screen, expected: string) => {
+            const row = sheet.findByTestId('document-share-signed-in-link-row');
+            expect(row).not.toBeNull();
+            const text = sheet.getTextContent(row!);
+            expect.soft(text).toContain(expected);
+            if (expected !== directOnly) expect.soft(text).not.toContain(directOnly);
+        };
         try {
             await settle();
             expect(screen.getTextContent()).toContain(audience);
+            assertSignedInSubtitle(screen, directOnly);
             const signedIn = screen.find(node => node.props.testID === 'document-share-signed-in-link'
                 && typeof node.props.onValueChange === 'function');
             await act(async () => { await signedIn.props.onValueChange(true); });
@@ -2393,14 +2402,38 @@ describe('DocumentShareSheet', () => {
             await settle();
             expect(open.getTextContent()).toContain(t('shareSheet.documents.anyoneWithPublicLink'));
             expect(open.getTextContent()).not.toContain(audience);
+            assertSignedInSubtitle(open, t('common.off'));
         } finally { await open.unmount(); }
         // A link that could not be read leaves open who can open it, so the sheet claims nothing.
+        host.publicShare = null;
         host.publicListError = 'public_share_forbidden';
         const unread = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind={kind} />);
         try {
             await settle();
             expect(unread.getTextContent()).not.toContain(audience);
+            assertSignedInSubtitle(unread, t('common.off'));
+
+            await unread.pressByTestIdAsync('document-share-public-link');
+            host.publicListError = null;
+            await unread.pressByTestIdAsync('session-public-link-retry-action');
+            await settle();
+            await unread.pressByTestIdAsync('document-share-tab:people');
+            expect(unread.getTextContent()).toContain(audience);
+            assertSignedInSubtitle(unread, directOnly);
         } finally { await unread.unmount(); }
+
+        host.signedInListError = 'public_share_forbidden';
+        const signedInUnread = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind={kind} />);
+        try {
+            await settle();
+            expect(signedInUnread.findByTestId('document-share-signed-in-link-retry')).not.toBeNull();
+            expect.soft(signedInUnread.getTextContent()).not.toContain(audience);
+            host.signedInListError = null;
+            await signedInUnread.pressByTestIdAsync('document-share-signed-in-link-retry');
+            await settle();
+            expect(signedInUnread.getTextContent()).toContain(audience);
+            assertSignedInSubtitle(signedInUnread, directOnly);
+        } finally { await signedInUnread.unmount(); }
     });
 
     it('shows an expired document link without claiming that anyone with it can open the document', async () => {
@@ -2548,6 +2581,21 @@ describe('DocumentShareSheet', () => {
             disposeDesign = await installDesignForShare();
             const sheet = await renderScreen(<DocumentShareSheet artifactId={sourceId} kind="design_work.v1" />);
             screen = sheet;
+            const expectNeutralSignedInRow = () => {
+                const row = sheet.findByTestId('document-share-signed-in-link-row');
+                expect(row).not.toBeNull();
+                const text = sheet.getTextContent(row!);
+                expect.soft(text).toContain(t('common.off'));
+                expect.soft(text).not.toContain(t('shareSheet.documents.signedInLink.off'));
+            };
+            if (cloud === 'single') {
+                await waitForHomeGovernance(() => {
+                    expect(host.placementReads).toBeGreaterThan(0);
+                    expect(host.signedInRequests.some(request => request.method === 'GET')).toBe(true);
+                });
+                await flushHookEffects();
+                expectNeutralSignedInRow();
+            }
             await sheet.pressByTestIdAsync('document-share-public-link');
             await waitForHomeGovernance(() => {
                 expect(sheet.findByTestId('document-share-link-destination:cloud')).not.toBeNull();
@@ -2573,6 +2621,7 @@ describe('DocumentShareSheet', () => {
                 expect(sheet.findByTestId('session-public-link-turn-off')).toBeNull();
             }
             await sheet.pressByTestIdAsync('document-share-tab:people');
+            expectNeutralSignedInRow();
             if (expected === 'guest') expect(sheet.getTextContent()).toContain(t('shareSheet.documents.guestPreview.emptyBody'));
             else {
                 expect(host.placementReads).toBeGreaterThan(0);
@@ -3872,13 +3921,23 @@ describe('DocumentShareSheet', () => {
             await waitForHomeGovernance(() => expect(Boolean(screen.findByTestId(qr))).toBe(false));
 
             host.siblingPreviewShare = null;
+            host.repositoryStoreRoute = request => request.method === 'GET' && request.path === '/v1/public-shares'
+                && request.url.searchParams.getAll('subjectId').length > 1
+                ? Response.json({ error: 'public_share_failed' }, { status: 503 }) : undefined;
             await screen.pressByTestIdAsync('document-share-public-link-update-preview');
+            const retry = 'session-public-link-retry-action';
             await waitForHomeGovernance(() => {
                 expect(Boolean(screen.findByTestId('document-share-public-link-gone'))).toBe(true);
-                expect(Boolean(screen.findByTestId('session-public-link-turn-off'))).toBe(true);
+                expect(Boolean(screen.findByTestId(retry))).toBe(true);
             });
-            expect(Boolean(screen.findByTestId(qr))).toBe(true);
+            expect.soft(Boolean(screen.findByTestId(qr))).toBe(true);
+            expect.soft(Boolean(screen.findByTestId('session-public-link-turn-off'))).toBe(true);
+            host.repositoryStoreRoute = null;
+            await screen.pressByTestIdAsync(retry);
+            await waitForHomeGovernance(() => expect(Boolean(screen.findByTestId(qr))).toBe(true));
+            expect(Boolean(screen.findByTestId(retry))).toBe(false);
         } finally {
+            host.repositoryStoreRoute = null;
             await screen.unmount();
         }
     });
@@ -4238,6 +4297,60 @@ describe('DocumentShareSheet', () => {
         expect(hook.getCurrent().shareUrl).toBeNull();
         expect(hook.getCurrent().publication).toMatchObject({ id: 'share-1', expiresAt });
         expect(host.artifactRequests.filter(({ method, path }) => method === 'POST' && path === '/v1/artifacts')).toEqual(initialWrites);
+    });
+
+    it.each([
+        { action: 'Update', id: 'document-share-public-link-refresh-workflow' },
+        { action: 'Turn off', id: 'session-public-link-turn-off' },
+        { action: 'Access log', id: 'document-share-public-link-audit' },
+    ])('clears a withdrawn Workflow address after $action even when the next read fails', async ({ id }) => {
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        const addressControls = ['session-public-link-copy', 'session-public-link-qr', 'session-public-link-open'];
+        const turnOff = 'session-public-link-turn-off';
+        const pressAction = async () => {
+            await screen.pressByTestIdAsync(id);
+            if (id === turnOff) await answerNativeReview();
+            await settle();
+        };
+        try {
+            await settle();
+            await screen.pressByTestIdAsync('document-share-public-link');
+            await screen.pressByTestIdAsync('session-public-link-options-create');
+            await settle();
+            const issued = host.publicShare;
+            expect(issued).not.toBeNull();
+            for (const control of [...addressControls, turnOff]) expect(screen.findByTestId(control)).not.toBeNull();
+
+            host.publicListError = 'public_share_failed';
+            await pressAction();
+            expect(screen.findByTestId('document-share-public-link-gone')).toBeNull();
+            for (const control of [...addressControls, turnOff]) expect(screen.findByTestId(control)).not.toBeNull();
+            host.publicListError = null;
+
+            host.publicShare = null; // Another device withdrew the link.
+            let publicationReads = 0;
+            host.repositoryStoreRoute = request => {
+                if (request.method !== 'GET' || request.path !== '/v1/public-shares') return undefined;
+                if (++publicationReads === 1) return undefined; // The action sees the empty list.
+                return Response.json({ error: 'public_share_failed' }, { status: 503 });
+            };
+            await pressAction();
+            expect(screen.findByTestId('document-share-public-link-gone')).not.toBeNull();
+            expect(screen.findByTestId('session-public-link-retry-action')).not.toBeNull();
+            for (const control of [...addressControls, turnOff]) expect.soft(Boolean(screen.findByTestId(control)), control).toBe(false);
+
+            // Retry can find a replacement. Only addresses issued by this sheet are shown.
+            host.repositoryStoreRoute = null;
+            host.publicShare = { ...issued!, id: 'replacement-share' };
+            await screen.pressByTestIdAsync('session-public-link-retry-action');
+            await settle();
+            expect(screen.findByTestId('session-public-link-retry-action')).toBeNull();
+            expect(screen.findByTestId(turnOff)).not.toBeNull();
+            for (const control of addressControls) expect(screen.findByTestId(control)).toBeNull();
+        } finally {
+            host.repositoryStoreRoute = null;
+            await screen.unmount();
+        }
     });
 
     it('shows a Workflow link that was turned off elsewhere as gone when its contents are updated', async () => {

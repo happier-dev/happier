@@ -155,6 +155,19 @@ export function useDocumentPublicLinkController(input: Readonly<{
     }, [isReadCurrent]);
 
     const refreshRef = React.useRef<() => Promise<void>>(async () => {});
+    const discardSelectedPublication = React.useCallback((shareId: string) => {
+        if (!isReadCurrent() || publication.current?.id !== shareId) return false;
+        const activeDesignLinks = state.activeDesignLinks?.filter(row => row.id !== shareId);
+        const sibling = activeDesignLinks?.[0] ?? null;
+        targetArtifact.current = sibling ? { id: sibling.subject.id } : null;
+        apply(sibling, { activeDesignLinks });
+        return true;
+    }, [apply, isReadCurrent, state.activeDesignLinks]);
+    const reconcileWithdrawnPublication = React.useCallback(async (shareId: string) => {
+        if (!discardSelectedPublication(shareId)) return;
+        setGone(true);
+        await refreshRef.current();
+    }, [discardSelectedPublication]);
     const request = React.useCallback(async (actionId: PublicLinkAction, payload: unknown,
         options: Readonly<{ confirmed?: boolean; readOnly?: boolean }> = {},
     ): Promise<unknown | null> => {
@@ -334,10 +347,9 @@ export function useDocumentPublicLinkController(input: Readonly<{
         } catch (error) {
             // Turned off elsewhere: show that instead of the old link.
             if (!current() || !isPublicLinkGone(error)) throw error;
-            setGone(true);
-            await refreshRef.current();
+            await reconcileWithdrawnPublication(active.id);
         }
-    }, [apply, artifactId, isCurrent, request, workflow]);
+    }, [apply, artifactId, isCurrent, reconcileWithdrawnPublication, request, workflow]);
     const remove = React.useCallback(async () => {
         const current = publication.current;
         if (!current) return;
@@ -351,19 +363,11 @@ export function useDocumentPublicLinkController(input: Readonly<{
         } catch (error) {
             // Already off: what the person asked for holds, so show what is current instead of an error.
             if (!isCurrent() || !isPublicLinkGone(error)) throw error;
-            setGone(true);
-            await refreshRef.current();
+            await reconcileWithdrawnPublication(current.id);
             return;
         }
-        if (!isCurrent()) return;
-        if (subject) {
-            targetArtifact.current = null;
-            if (issued.current?.shareId === current.id) issued.current = null;
-            await refreshRef.current();
-            return;
-        }
-        apply(null);
-    }, [apply, audience, cloudDestination, isCurrent, request, subject]);
+        if (isCurrent() && discardSelectedPublication(current.id) && subject) await refreshRef.current();
+    }, [audience, cloudDestination, discardSelectedPublication, isCurrent, reconcileWithdrawnPublication, request, subject]);
     /** Settings change in place: the URL, fragment key and issued bearer stay this sheet's. */
     const updateSettings = React.useCallback(async (settings: PublicShareCommentSettingsV1 | { expiresAt: number | null }) => {
         const active = publication.current;
@@ -383,28 +387,23 @@ export function useDocumentPublicLinkController(input: Readonly<{
             if (!current()) return;
             apply(publicShare);
         } catch (error) {
-            if (current() && isPublicLinkGone(error)) {
-                setGone(true);
-                await refreshRef.current();
-            }
+            if (current() && isPublicLinkGone(error)) await reconcileWithdrawnPublication(active.id);
             throw error;
         }
-    }, [apply, cloudDestination, isCurrent, request]);
+    }, [apply, cloudDestination, isCurrent, reconcileWithdrawnPublication, request]);
     const renew = React.useCallback((days: number | null) =>
         updateSettings({ expiresAt: days === null ? null : publicLinkExpiryDate(days) }), [updateSettings]);
     const listAccessLog = React.useCallback(async () => {
         const current = publication.current;
         if (!current || !isCurrent()) throw new HappyError(t('errors.permissionDenied'), false);
+        const reading = revision.current;
         const result = await request('artifact.public_link.audit', { artifactId: current.subject.id, shareId: current.id }).catch(async (error: unknown) => {
-            if (isPublicLinkGone(error)) {
-                setGone(true);
-                await refreshRef.current();
-            }
+            if (isCurrent() && reading === revision.current && isPublicLinkGone(error)) await reconcileWithdrawnPublication(current.id);
             throw error;
         });
         if (result === null || !isCurrent()) throw new HappyError(t('errors.permissionDenied'), false);
         return ArtifactActionOutputSchemasV1['artifact.public_link.audit'].parse(result);
-    }, [isCurrent, request]);
+    }, [isCurrent, reconcileWithdrawnPublication, request]);
     const presentFailure = React.useCallback((error: unknown,
         detailsAudience: FailurePresentationOptions['detailsAudience'] = 'recipient',
     ): ReturnType<typeof presentSessionAccessFailure> => {
@@ -424,16 +423,8 @@ export function useDocumentPublicLinkController(input: Readonly<{
         }
         return { code: failure.errorCode, message: presentation.reason, retryable: !isPublicLinkGone(error), diagnosticDetail };
     }, [cloudHosted]);
-    const clearPreviewPublication = async (shareId: string) => {
-        if (!isReadCurrent() || publication.current?.id !== shareId) return;
-        setGone(true);
-        targetArtifact.current = null;
-        if (issued.current?.shareId === shareId) issued.current = null;
-        apply(null, { activeDesignLinks: state.activeDesignLinks?.filter(row => row.id !== shareId) });
-        if (subject) await refreshRef.current();
-    };
     const recordPreviewFailure = async (shareId: string, failure: unknown) => {
-        if (cloudHosted && isPublicLinkGone(failure)) await clearPreviewPublication(shareId);
+        if (cloudHosted && isPublicLinkGone(failure)) await reconcileWithdrawnPublication(shareId);
     };
     const recordPreviewRefresh = async (shareId: string, unsplashPhotoDelivery: DesignPreviewPhotoDeliveryV1,
         facts?: Pick<PublicationFacts, 'publishedVersion' | 'frozen'>) => {
@@ -460,7 +451,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
         }
         const current = response.publicShares.find(share => share.id === shareId);
         if (!current) {
-            await clearPreviewPublication(shareId);
+            await reconcileWithdrawnPublication(shareId);
             return;
         }
         apply(current, { unsplashPhotoDelivery,
