@@ -48,12 +48,14 @@ export function StorePetListingController(
   props: Readonly<{
     reference: StorePetListingReference;
     size: SurfaceStateSize;
+    /** What stands in for a pet its catalog no longer has. */
+    removed: React.ReactNode;
   }>,
 ) {
   return props.reference.kind === 'builtIn' ? (
     <BuiltInPetListing petId={props.reference.petId} />
   ) : (
-    <RegistryPetListing {...props.reference} size={props.size} />
+    <RegistryPetListing {...props.reference} size={props.size} removed={props.removed} />
   );
 }
 
@@ -105,6 +107,7 @@ function RegistryPetListing(
     itemId: string;
     version?: string;
     size: SurfaceStateSize;
+    removed: React.ReactNode;
   }>,
 ) {
   const presented = useLayoutPresentationActive();
@@ -169,6 +172,7 @@ function RegistryPetListing(
     [held],
   );
 
+  if (!summary && !read.loading && read.status?.state === 'not_found') return props.removed;
   if (!summary) {
     return read.loading || !read.error ? (
       <SurfaceStateCard

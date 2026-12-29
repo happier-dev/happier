@@ -2135,6 +2135,31 @@ it('names a restricted Community listing and its reason instead of a retryable f
     expect(screen.findByTestId('store.listing.failed')).toBeNull();
 });
 
+it.each(['asset', 'theme'] as const)('says a withdrawn %s listing left the Store, with the way back and no Retry', async kind => {
+    const { t } = await import('@/text');
+    const { serve } = await setup(`${kind}-withdrawn`, kind);
+    let status = 404;
+    serve(async path => path.startsWith('/v1/community-index/listings/hello')
+        ? Response.json({ error: status === 404 ? 'not_found' : 'unavailable' }, { status }) : null);
+    const reference = { type: 'registryItem', kind, sourceId: deriveMarketplaceSourceId(
+        `https://store-parity-${kind}-withdrawn.test/v1/community-index/catalog.json`), itemId: 'hello', version: '2' } as const;
+    const onClose = vi.fn();
+    const listing = () => <StoreListingBody reference={reference} presentation="pane" onClose={onClose} />;
+    const screen = await renderScreen(listing());
+
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.removed')).not.toBeNull());
+    expect(screen.getTextContent()).toContain(t('capabilities.store.listing.removedCopies'));
+    expect(screen.getTextContent()).not.toMatch(/retry/);
+    await screen.pressByTestIdAsync('store.listing.removed-action');
+    expect(onClose).toHaveBeenCalledOnce();
+    await screen.unmount();
+
+    status = 503;
+    const unreachable = await renderScreen(listing());
+    await waitForHomeGovernance(() => expect(unreachable.getTextContent()).toMatch(/retry/));
+    expect(unreachable.findByTestId('store.listing.removed')).toBeNull();
+});
+
 it('reports a live Community listing to its own Home from the listing’s menu', async () => {
     const { answer, sourceId } = await setup('asset-report', 'asset');
     answer('/v1/community-index/listings/hello/versions/2', { body: { fetchedAt: 1,

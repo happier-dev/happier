@@ -508,9 +508,9 @@ export function StoreSoftwareKindListing({ reference, pushed, onClose, children 
 }
 
 export function StorePetKindListing({ reference, size, children }: StoreKindListingProps) {
-    if (reference.type === 'builtInPet') return <StorePetListingController size={size}
+    if (reference.type === 'builtInPet') return <StorePetListingController size={size} removed={null}
         reference={{ kind: 'builtIn', petId: reference.petId }} />;
-    return reference.type === 'registryItem' ? <StorePetListingController size={size}
+    return reference.type === 'registryItem' ? <StorePetListingController size={size} removed={children({ kind: 'removed' })}
         reference={{ kind: 'registry', sourceId: reference.sourceId, itemId: reference.itemId,
             ...(reference.version ? { version: reference.version } : {}) }} /> : children({ kind: 'unavailable' });
 }

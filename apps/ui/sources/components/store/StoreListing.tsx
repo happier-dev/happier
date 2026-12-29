@@ -27,6 +27,7 @@ import { PluginListingRoute } from '@/components/settings/plugins/listing/Plugin
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { PluginListingView } from '@/components/settings/plugins/listing/PluginListingScreen';
 import {
+  buildPluginsHomeRoute,
   buildStoreListingRoute,
   isPluginsHomePathname,
   resolvePluginsSurfaceHost,
@@ -328,7 +329,14 @@ export function StoreListingBody(
   const presented = useIsPresented();
   const size: SurfaceStateSize =
     props.presentation === 'pane' ? 'details' : phone ? 'phone' : 'page';
+  const { onClose, onOpen } = props;
+  // A page may have been opened by its link, with no Store behind it; a pane or dialog stands over the Store.
+  const backToStore = React.useCallback(() => {
+    if (onOpen) onOpen(buildPluginsHomeRoute('app'));
+    else onClose();
+  }, [onClose, onOpen]);
   return (
+    <StoreListingBackContext.Provider value={backToStore}>
     <ListingTitleFocus focused={focused}>
       <StoreListingController reference={props.reference} onClose={props.onClose} onOpen={props.onOpen} continuationId={props.continuationId}
         size={size} pushed={phone && props.presentation === 'page'} presented={presented}>
@@ -343,6 +351,7 @@ export function StoreListingBody(
         )}
       </StoreListingController>
     </ListingTitleFocus>
+    </StoreListingBackContext.Provider>
   );
 }
 
@@ -398,15 +407,7 @@ function ListingContent(
       title={t('common.loading')}
     />
   );
-  const removed = (
-    <ListingState
-      kind="unavailable"
-      size={size}
-      testID="store.listing.removed"
-      title={t('capabilities.store.listing.removed')}
-      body={t('capabilities.store.listing.removedBody')}
-    />
-  );
+  const removed = <StoreListingRemoved size={size} />;
   const catalogFailure = (failures: CapabilityAddModalConfig<unknown>['catalog']['sourceFailures']) =>
     failures?.length ? <RegistrySourcesUnavailable testID="store.listing.failed" size={size === 'line' ? 'line' : 'page'}
       failures={failures.map(failure => ({ key: failure.sourceId, message: failure.message, onRetry: failure.onRetry }))} /> : removed;
@@ -418,6 +419,7 @@ function ListingContent(
   switch (state.kind) {
     case 'theme': return <StoreThemeListing {...state.view} />;
     case 'restricted': return restricted(state.status.reason);
+    case 'removed': return removed;
     case 'starter':
     case 'designTemplate':
     case 'designSystem':
@@ -438,6 +440,7 @@ function ListingContent(
         onClose={props.onClose} pushed={props.pushed} />;
       if (state.resolving) return loading;
       if (state.status?.state === 'restricted') return restricted(state.status.reason);
+      if (state.status?.state === 'not_found') return removed;
       return state.error ? <ListingState kind="error" size={size} testID="store.listing.failed"
         title={t('capabilities.store.listing.failed')} body={state.error} diagnosticCode={state.status?.state}
         action={{ label: t('capabilities.store.retry'), onPress: state.refresh }} /> : removed;
@@ -518,6 +521,16 @@ function ListingContent(
         />
       );
   }
+}
+
+const StoreListingBackContext = React.createContext<() => void>(() => {});
+
+/** The Store no longer has this listing. That is final and never says why: what was added stays, one way on. */
+export function StoreListingRemoved({ size }: Readonly<{ size: SurfaceStateSize }>): React.ReactElement {
+  const backToStore = React.useContext(StoreListingBackContext);
+  return <ListingState kind="unavailable" size={size} testID="store.listing.removed"
+    title={t('capabilities.store.listing.removed')} body={t('capabilities.store.listing.removedCopies')}
+    action={{ label: t('capabilities.store.listing.backToStore'), onPress: backToStore }} />;
 }
 
 /** A listing that cannot show its details holds the pane's or page's own room: one state, centred, no resize. */

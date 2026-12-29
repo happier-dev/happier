@@ -99,6 +99,9 @@ export type StoreTranslation = Readonly<{
   listing: Readonly<{
     removed: string;
     removedBody: string;
+    /** A withdrawn listing is a final state: copies stay, and the Store is the way on. */
+    removedCopies: string;
+    backToStore: string;
     failed: string;
     open: string;
   }>;
@@ -255,8 +258,10 @@ const en: StoreTranslation = {
   listingLabel: 'Listing',
   openAsPage: 'Open as page',
   listing: {
-    removed: 'No longer in this catalog',
+    removed: 'No longer in the Store',
     removedBody: 'It may have moved or been withdrawn. Search the Store to find it again.',
+    removedCopies: 'Anything you already added stays with you.',
+    backToStore: 'Back to the Store',
     failed: 'Couldn\'t load this listing',
     open: 'Open',
   },
@@ -408,8 +413,10 @@ const ca: StoreTranslation = {
   listingLabel: 'Fitxa',
   openAsPage: 'Obre com a pàgina',
   listing: {
-    removed: 'Ja no és en aquest catàleg',
+    removed: 'Ja no és a la botiga',
     removedBody: 'Potser s\'ha mogut o retirat. Cerca a la botiga per tornar-lo a trobar.',
+    removedCopies: 'Tot el que ja has afegit continua sent teu.',
+    backToStore: 'Torna a la botiga',
     failed: 'No s\'ha pogut carregar aquesta fitxa',
     open: 'Obre',
   },
@@ -560,8 +567,10 @@ const de: StoreTranslation = {
   listingLabel: 'Eintrag',
   openAsPage: 'Als Seite öffnen',
   listing: {
-    removed: 'Nicht mehr in diesem Katalog',
+    removed: 'Nicht mehr im Store',
     removedBody: 'Vielleicht wurde es verschoben oder zurückgezogen. Suche im Store, um es wiederzufinden.',
+    removedCopies: 'Was du schon hinzugefügt hast, bleibt dir erhalten.',
+    backToStore: 'Zurück zum Store',
     failed: 'Dieser Eintrag konnte nicht geladen werden',
     open: 'Öffnen',
   },
@@ -712,8 +721,10 @@ const es: StoreTranslation = {
   listingLabel: 'Ficha',
   openAsPage: 'Abrir como página',
   listing: {
-    removed: 'Ya no está en este catálogo',
+    removed: 'Ya no está en la tienda',
     removedBody: 'Puede que se haya movido o retirado. Busca en la tienda para encontrarlo de nuevo.',
+    removedCopies: 'Lo que ya has añadido se queda contigo.',
+    backToStore: 'Volver a la tienda',
     failed: 'No se pudo cargar esta ficha',
     open: 'Abrir',
   },
@@ -865,8 +876,10 @@ const fr: StoreTranslation = {
   listingLabel: 'Fiche',
   openAsPage: 'Ouvrir en page',
   listing: {
-    removed: 'N\'est plus dans ce catalogue',
+    removed: 'N\'est plus dans le Store',
     removedBody: 'Il a peut-être été déplacé ou retiré. Cherchez dans le Store pour le retrouver.',
+    removedCopies: 'Vous gardez ce que vous avez déjà ajouté.',
+    backToStore: 'Retour au Store',
     failed: 'Impossible de charger cette fiche',
     open: 'Ouvrir',
   },
@@ -1017,8 +1030,10 @@ const it: StoreTranslation = {
   listingLabel: 'Scheda',
   openAsPage: 'Apri come pagina',
   listing: {
-    removed: 'Non è più in questo catalogo',
+    removed: 'Non è più nello Store',
     removedBody: 'Potrebbe essere stato spostato o ritirato. Cerca nello Store per ritrovarlo.',
+    removedCopies: 'Ciò che hai già aggiunto resta tuo.',
+    backToStore: 'Torna allo Store',
     failed: 'Impossibile caricare questa scheda',
     open: 'Apri',
   },
@@ -1168,8 +1183,10 @@ const ja: StoreTranslation = {
   listingLabel: '掲載情報',
   openAsPage: 'ページとして開く',
   listing: {
-    removed: 'このカタログにはもうありません',
+    removed: 'ストアにはもうありません',
     removedBody: '移動または取り下げられた可能性があります。ストアで検索して見つけてください。',
+    removedCopies: 'すでに追加したものはそのまま残ります。',
+    backToStore: 'ストアに戻る',
     failed: 'この掲載情報を読み込めませんでした',
     open: '開く',
   },
@@ -1320,8 +1337,10 @@ const pl: StoreTranslation = {
   listingLabel: 'Opis',
   openAsPage: 'Otwórz jako stronę',
   listing: {
-    removed: 'Nie ma go już w tym katalogu',
+    removed: 'Nie ma go już w Sklepie',
     removedBody: 'Mógł zostać przeniesiony lub wycofany. Wyszukaj go w Sklepie.',
+    removedCopies: 'To, co już dodano, zostaje u Ciebie.',
+    backToStore: 'Wróć do Sklepu',
     failed: 'Nie udało się wczytać tej karty',
     open: 'Otwórz',
   },
@@ -1473,8 +1492,10 @@ const pt: StoreTranslation = {
   listingLabel: 'Ficha',
   openAsPage: 'Abrir como página',
   listing: {
-    removed: 'Já não está neste catálogo',
+    removed: 'Já não está na loja',
     removedBody: 'Pode ter sido movido ou retirado. Pesquise na loja para encontrá-lo de novo.',
+    removedCopies: 'O que já adicionou continua consigo.',
+    backToStore: 'Voltar à loja',
     failed: 'Não foi possível carregar esta ficha',
     open: 'Abrir',
   },
@@ -1625,8 +1646,10 @@ const ru: StoreTranslation = {
   listingLabel: 'Описание',
   openAsPage: 'Открыть страницей',
   listing: {
-    removed: 'Больше нет в этом каталоге',
+    removed: 'Больше нет в магазине',
     removedBody: 'Возможно, его перенесли или отозвали. Найдите его через поиск в магазине.',
+    removedCopies: 'То, что вы уже добавили, останется у вас.',
+    backToStore: 'Назад в магазин',
     failed: 'Не удалось загрузить карточку',
     open: 'Открыть',
   },
@@ -1775,8 +1798,10 @@ const zhHans: StoreTranslation = {
   listingLabel: '详情',
   openAsPage: '以页面打开',
   listing: {
-    removed: '已不在此目录中',
+    removed: '已不在商店中',
     removedBody: '它可能已被移动或撤下。在商店中搜索即可再次找到。',
+    removedCopies: '你已添加的内容会保留。',
+    backToStore: '返回商店',
     failed: '无法加载此条目',
     open: '打开',
   },
@@ -1925,8 +1950,10 @@ const zhHant: StoreTranslation = {
   listingLabel: '詳情',
   openAsPage: '以頁面開啟',
   listing: {
-    removed: '已不在此目錄中',
+    removed: '已不在商店中',
     removedBody: '它可能已被移動或撤下。在商店中搜尋即可再次找到。',
+    removedCopies: '你已新增的內容會保留。',
+    backToStore: '返回商店',
     failed: '無法載入此項目',
     open: '開啟',
   },

@@ -35,10 +35,11 @@ import { storePublishDestinationForSource } from '@/sync/api/communityIndex/apiC
 type Opened = ThemeActionOutput<typeof THEME_ACTION_IDS.storeGet>;
 type Listing = Readonly<{ sourceId: string; itemId: string; version?: string }>;
 type ThemeRestriction = Extract<RegistryFailureStatus, { state: 'restricted' }>;
-type AcquisitionFailure = Readonly<{ message: string; restriction?: ThemeRestriction }>;
+type AcquisitionFailure = Readonly<{ message: string; restriction?: ThemeRestriction; gone?: true }>;
 export type StoreRegistryThemeListingState =
     | Readonly<{ kind: 'theme'; view: StoreThemeListingViewProps }>
-    | Readonly<{ kind: 'restricted'; status: ThemeRestriction }>;
+    | Readonly<{ kind: 'restricted'; status: ThemeRestriction }>
+    | Readonly<{ kind: 'removed' }>;
 
 const noInstalledEntries: readonly InstalledStoreThemeEntry[] = [];
 const noRefresh = () => {};
@@ -84,7 +85,7 @@ export function StoreThemeListingController(props: Readonly<{ listing: Listing;
             setSettled(null);
             setFailed({ message: failure.error, restriction: status });
         } else {
-            setFailed({ message: failure.error });
+            setFailed({ message: failure.error, ...(status?.state === 'not_found' ? { gone: true } : {}) });
         }
     }, []);
     const [busy, setBusy] = React.useState<StoreThemeListingViewProps['busy']>(null);
@@ -168,6 +169,7 @@ export function StoreThemeListingController(props: Readonly<{ listing: Listing;
         : opened ? run('install', THEME_ACTION_IDS.install, { listing: opened.listing.pointer }) : undefined;
     const update = () => run('update', THEME_ACTION_IDS.install, { listing: { sourceId, itemId } });
     if (failed?.restriction) return props.children({ kind: 'restricted', status: failed.restriction });
+    if (failed?.gone && !opened) return props.children({ kind: 'removed' });
     return props.children({ kind: 'theme', view: {
         name: opened?.listing.summary.title ?? '', kicker: describeStoreThemeModes(faces?.map(face => face.mode) ?? []),
         byline: opened ? <StoreListingByline summary={opened.listing.summary} creatorProfile={opened.listing.creatorProfile}

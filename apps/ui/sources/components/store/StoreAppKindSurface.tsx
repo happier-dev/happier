@@ -3,7 +3,7 @@ import { t } from '@/text';
 import { StoreAppListing, StoreAppListingController } from './StoreAppListing';
 import { StoreAppListingUnavailable } from './StoreAppListingUnavailable';
 import { StoreKindPage } from './StoreKindPage';
-import { ListingState } from './StoreListing';
+import { ListingState, StoreListingRemoved } from './StoreListing';
 import type { StoreKindSurfaceInput } from './StoreKindSurface';
 
 /** Native App adapter: Registry parsing, preparation, Actions and inventory retain their owners. */
@@ -19,8 +19,7 @@ export default function StoreAppKindSurface(props: Readonly<{ input: StoreKindSu
             if (!listing || listing.kind === 'loading') return <ListingState kind="loading" size={input.size}
                 testID="store.listing.loading" title={t('common.loading')} />;
             if (listing.kind === 'unavailable') return <StoreAppListingUnavailable listing={listing} size={input.size}
-                testID="store.listing.failed" removed={<ListingState kind="unavailable" size={input.size} testID="store.listing.removed"
-                    title={t('capabilities.store.listing.removed')} body={t('capabilities.store.listing.removedBody')} />} />;
+                testID="store.listing.failed" removed={<StoreListingRemoved size={input.size} />} />;
             return null;
         }}
     </StoreAppListingController>;
