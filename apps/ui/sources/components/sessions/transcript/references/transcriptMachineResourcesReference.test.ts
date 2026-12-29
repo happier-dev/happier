@@ -58,8 +58,8 @@ describe('readTranscriptMachineResourcesCall', () => {
       readTranscriptMachineResourcesCall({
         name: toolName('machines.processes.list'),
         state: 'completed',
-        result: { nope: true },
-        input: { machineId: 'm1' },
+        result: { ...createProcessesAnswer(), machineId: undefined },
+        input: {},
       }),
     ).toBeNull();
     expect(
@@ -73,7 +73,7 @@ describe('readTranscriptMachineResourcesCall', () => {
   });
 
     it('renders a completed census as the Processes rows for its machine', () => {
-        const answer = createProcessesAnswer();
+        const answer = createProcessesAnswer({ machineId: 'edge-1' });
         const call = readTranscriptMachineResourcesCall({
             name: toolName('machines.processes.list'), state: 'completed', result: answer, input: { machineId: 'edge-1', serverId: 'home-a' },
         });
@@ -82,5 +82,16 @@ describe('readTranscriptMachineResourcesCall', () => {
             name: 'mcp__happier__action_execute', state: 'completed', result: answer,
             input: { actionId: 'machines.processes.list', input: JSON.stringify({ machineId: 'edge-1', serverId: 'home-a' }) },
         })).toMatchObject({ kind: 'processes', machineId: 'edge-1', serverId: 'home-a' });
+    });
+
+    it('uses the resolved Session Machine in direct and wrapped census results when the call omits it', () => {
+        const answer = createProcessesAnswer({ machineId: 'session-machine' });
+        expect(readTranscriptMachineResourcesCall({
+            name: toolName('machines.processes.list'), state: 'completed', result: answer, input: {},
+        })).toMatchObject({ kind: 'processes', machineId: 'session-machine', serverId: null });
+        expect(readTranscriptMachineResourcesCall({
+            name: 'mcp__happier__action_execute', state: 'completed', result: answer,
+            input: { actionId: 'machines.processes.list', input: JSON.stringify({ serverId: 'home-a' }) },
+        })).toMatchObject({ kind: 'processes', machineId: 'session-machine', serverId: 'home-a' });
     });
 });
