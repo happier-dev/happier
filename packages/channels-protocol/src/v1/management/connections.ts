@@ -216,6 +216,7 @@ export const ConversationCloudEmailConnectionV1Schema = defineProtocolObject({
     mailbox: defineProtocolString({ minLength: 1 }),
     receivingAddress: defineProtocolString({ minLength: 1 }),
 }, { policy: 'closed' });
+export const ConversationCloudEmailConnectionV1JsonSchema: PluginJsonSchema = ConversationCloudEmailConnectionV1Schema.jsonSchema;
 export type ConversationCloudEmailConnectionV1 = ReturnType<typeof ConversationCloudEmailConnectionV1Schema.parse>;
 
 const conversationConnectionTransferResultV1 = defineProtocolUnion([

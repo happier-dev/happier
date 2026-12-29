@@ -188,6 +188,7 @@ export {
     isConversationConnectionCreateSelectableTransportV1,
     isConversationConnectionSelectableTransportV1,
     parseConversationConnectionWebhookSourceInstanceIdV1,
+    ConversationCloudEmailConnectionV1JsonSchema,
     ConversationCloudEmailConnectionV1Schema,
 } from './connections.js';
 export type {
