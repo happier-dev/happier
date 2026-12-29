@@ -1,4 +1,3 @@
-// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { OpenSshExecutionError } from '@happier-dev/cli-common/ssh';

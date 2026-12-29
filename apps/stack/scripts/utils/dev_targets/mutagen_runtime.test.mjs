@@ -1,4 +1,3 @@
-// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';

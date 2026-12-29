@@ -1,3 +1,4 @@
+// needs built packages
 import assert from 'node:assert/strict';
 import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import test from 'node:test';

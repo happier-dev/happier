@@ -1,4 +1,4 @@
-// @happier-test-preparation source-condition
+// needs built packages
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

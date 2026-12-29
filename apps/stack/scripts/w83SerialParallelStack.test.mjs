@@ -1,4 +1,3 @@
-// @happier-test-preparation source-condition
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import * as fsPromisesActual from "node:fs/promises";

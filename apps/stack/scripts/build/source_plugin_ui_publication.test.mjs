@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';

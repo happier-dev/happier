@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 import { sanitizeDefinedEnv } from './test_env.mjs';
 import { runManagedChildCommand } from '../../../../../scripts/testing/process/managedChildLifecycle.mjs';
@@ -43,6 +44,14 @@ export async function runNodeTestFiles(testFiles, {
     // controller death. The managed child owner handles ordinary cancellation.
     spawnOptions: { cwd, env: sanitizeDefinedEnv(invocation.env), stdio, detached: false },
   });
+}
+
+/** Reads the workspace packages from their sources, in the test and in every Node program it starts. */
+export function withPackageSources(env) {
+  const loader = new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url);
+  return { ...env,
+    NODE_OPTIONS: [env.NODE_OPTIONS, '--conditions=happier-source', `--import=${loader.href}`].filter(Boolean).join(' '),
+    TSX_TSCONFIG_PATH: fileURLToPath(new URL('../../../../cli/tsconfig.json', import.meta.url)) };
 }
 
 export async function runStackTestFiles(testFiles, { env, ...options } = {}) {

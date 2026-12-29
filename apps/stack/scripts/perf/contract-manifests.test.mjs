@@ -1,4 +1,3 @@
-// @happier-test-preparation source-condition
 import { renderBundledDeclarationAsset } from '../../../cli/src/plugins/projection/registry/builtIn/declarationAssets.ts';
 import { readIndexedBundledDeclarationManifest } from '../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import assert from 'node:assert/strict';

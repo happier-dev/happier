@@ -1,4 +1,4 @@
-// @happier-test-preparation source
+// needs built packages
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { cp, mkdir, readFile, writeFile, readdir, rm, symlink } from 'node:fs/promises';

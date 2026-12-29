@@ -1,3 +1,4 @@
+// needs built packages
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -10,7 +11,8 @@ import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
   test(`the Stack happier wrapper passes ${signal} to its CLI`, {
     skip: process.platform === 'win32' ? 'POSIX terminal signals' : false,
-    timeout: 30_000,
+    // The first start of the CLI from its sources translates all of them.
+    timeout: 120_000,
   }, async t => {
     const fixture = await createTempFixture(t, { prefix: 'happier-wrapper-signal-' });
     const pidFile = fixture.path('pid');

@@ -1,4 +1,3 @@
-// @happier-test-preparation source-condition
 import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import test from 'node:test';
 import net from 'node:net';

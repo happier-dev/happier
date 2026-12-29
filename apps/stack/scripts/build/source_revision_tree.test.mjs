@@ -1,4 +1,4 @@
-// @happier-test-preparation source-condition
+// needs built packages
 import { readIndexedBundledDeclarationManifest, renderIndexedBundledDeclaration } from '../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';

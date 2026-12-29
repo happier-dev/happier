@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 // The process adapter loads cli-common's checked-out command invocation source.
 import test from 'node:test';
 import assert from 'node:assert/strict';

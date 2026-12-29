@@ -1,4 +1,4 @@
-// @happier-test-preparation source-condition
+// needs built packages
 import assert from 'node:assert/strict';
 import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
