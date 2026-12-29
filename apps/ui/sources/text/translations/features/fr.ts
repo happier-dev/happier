@@ -25066,6 +25066,7 @@ const fr: WorkflowTriggersCopy = {
             actionRan: "Une action a été exécutée",
             reported: "Rapport rendu",
             working: "Toujours en cours",
+            accepted: "Accepté",
             inSession: "À lire dans sa Session",
             healthUnknown: "Pas encore d'état de santé en direct",
             healthChecking: "Vérification de l'état…",

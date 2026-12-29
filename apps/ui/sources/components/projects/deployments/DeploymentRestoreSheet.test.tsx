@@ -622,6 +622,26 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     } finally { view.dispose(); }
   });
 
+  it('explains the Machine upload limit before starting restore', async () => {
+    const file = Object.assign(new Blob(['backup too large']), { name: 'backup.dump' });
+    uploadBoundary.pick.mockResolvedValue({ canceled: false, assets: [{ file }] });
+    uploadBoundary.rpc.mockImplementation(async ({ method }: { method: string }) => {
+      expect(method).toBe(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT);
+      return { success: false, error: 'File exceeds upload size limit', errorCode: 'request_too_large',
+        details: { reason: 'upload_size_limit', maxBytes: 8 } };
+    });
+    const view = await renderRestore(() => { throw new Error('Restore started after upload refusal'); });
+    try {
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      await view.until('project-deployments.restore.upload');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.upload');
+      await view.until('project-deployments.restore.uploadFailed');
+      expect(view.screen.getTextContent()).toMatch(/File is too large \(limit 8\sB\)/);
+      expect(view.observed).toEqual([]);
+    } finally { view.dispose(); }
+  });
+
   it('checks and confirms the new named volume after uploading once for another volume', async () => {
     const { ModalProvider } = await import('@/modal');
     const { t } = await import('@/text');

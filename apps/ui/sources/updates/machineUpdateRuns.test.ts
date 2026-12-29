@@ -266,10 +266,11 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
 
     it('a machine\'s unseen "Updated" belongs to its server: opening Updates on another server keeps it', async () => {
         await observeCliUpdate();
-        runs.markUpdateCompletionsSeen({ serverId: 'server-b', accountId: 'account-a' });
+        const visible = [{ ...remoteCli, updateCompleted: true }];
+        runs.markUpdateCompletionsSeen({ serverId: 'server-b', accountId: 'account-a' }, visible);
         expect(runs.readUnseenUpdateCompletions({ serverId: serverA, accountId: 'account-a' }).get(remoteCli.id)).toBe('pendingRemote');
         expect(runs.readUnseenUpdateCompletions({ serverId: 'server-b', accountId: 'account-a' }).size).toBe(0);
-        runs.markUpdateCompletionsSeen({ serverId: serverA, accountId: 'account-a' });
+        runs.markUpdateCompletionsSeen({ serverId: serverA, accountId: 'account-a' }, visible);
         expect(runs.readUnseenUpdateCompletions({ serverId: serverA, accountId: 'account-a' }).size).toBe(0);
     });
 

@@ -25028,6 +25028,7 @@ const ru: WorkflowTriggersCopy = {
             actionRan: "Действие выполнено",
             reported: "Отчёт готов",
             working: "Ещё работает",
+            accepted: "Принято",
             inSession: "Читайте в его сессии",
             healthUnknown: "Живого состояния пока нет",
             healthChecking: "Проверка состояния…",

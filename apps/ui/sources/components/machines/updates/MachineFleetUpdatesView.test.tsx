@@ -11,6 +11,7 @@ import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/o
 import { MachineSetupEffectPlanV1Schema } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 
 import {
+  createDeferred,
   createMachineFixture,
   findTestInstanceByTypeWithProps,
   renderScreen,
@@ -23,8 +24,10 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { installMachinesSettingsCommonModuleMocks } from '@/components/settings/machines/machinesSettingsTestHelpers';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { t } from '@/text';
+import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 
-installMachinesSettingsCommonModuleMocks();
+const router = createExpoRouterMock();
+installMachinesSettingsCommonModuleMocks({ router: () => router.module });
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
@@ -38,13 +41,15 @@ const { MachineFleetUpdatesView } = await import('./MachineFleetUpdatesView');
 const baseline = storage.getState();
 afterEach(async () => {
   standardCleanup();
+  router.spies.push.mockClear();
   actionOperationStore.reset();
   await homes.reset();
   storage.setState(baseline, true);
 });
 
-it.each(['run now', 'run after an additional review', 'save for later'] as const)('settles a fleet rollout when choosing %s', async (choice) => {
-  const target = choice === 'save for later' ? 'save' : choice === 'run now' ? 'run' : 'review';
+it.each(['run now', 'run after an additional review', 'save for later', 'conflicting save'] as const)('settles a fleet rollout when choosing %s', async (choice) => {
+  const saving = choice === 'save for later' || choice === 'conflicting save';
+  const target = choice === 'conflicting save' ? 'conflict' : choice === 'save for later' ? 'save' : choice === 'run now' ? 'run' : 'review';
   const homeId = `srv_fleet_update_${target}`;
   const accountId = `fleet-${target}-owner`;
   const machineId = 'fleet-machine';
@@ -106,8 +111,17 @@ it.each(['run now', 'run after an additional review', 'save for later'] as const
       return result.ok ? result.result : result;
     },
   });
-  const refuseSave = vi.fn(() => ({ status: 409, body: { error: 'conflict' } }));
-  if (choice === 'save for later') homes.answer(serverId, 'POST /v1/artifacts', { select: refuseSave });
+  const pendingSave = createDeferred<void>();
+  const artifacts = homes.artifacts(serverId);
+  const waitForSave = vi.fn(() => pendingSave.promise);
+  if (choice === 'save for later') {
+    artifacts.afterNextCreate(waitForSave);
+  } else if (choice === 'conflicting save') {
+    homes.answer(serverId, 'POST /v1/artifacts', { select: async () => {
+      await waitForSave();
+      return { status: 409, body: { error: 'conflict' } };
+    } });
+  }
   storage.getState().applyMachines([machine(machineId, true, observation)], true, { sourceServerId: serverId });
   const screen = await renderScreen(<MachineFleetUpdatesView />);
   let rolloutPresses = 0;
@@ -122,11 +136,23 @@ it.each(['run now', 'run after an additional review', 'save for later'] as const
     await press('machines.updates.review');
     await press('machines.updates.prepare');
     await vi.waitFor(() => expect(screen.findByTestId('machines.updates.start'), String(failed()?.diagnosticCode)).toBeTruthy());
-    if (choice === 'save for later') {
+    if (saving) {
       const when = screen.root.findAll(node => node.props.testID === 'machines.updates.when' && typeof node.props.onChange === 'function')[0]!;
       await act(async () => when.props.onChange('later'));
       await press('machines.updates.start');
-      await vi.waitFor(() => expect(refuseSave).toHaveBeenCalled());
+      await vi.waitFor(() => expect(waitForSave).toHaveBeenCalledTimes(1));
+      try {
+        expect(screen.findHostByTestId('machines.updates.cancel')?.props.accessibilityState?.disabled).toBe(true);
+      } finally {
+        await act(async () => pendingSave.resolve());
+      }
+      if (choice === 'save for later') {
+        await vi.waitFor(() => expect(router.spies.push).toHaveBeenCalledTimes(1));
+        expect(artifacts.list()).toHaveLength(1);
+        const id = artifacts.list()[0]?.id;
+        expect(router.spies.push).toHaveBeenCalledWith({ pathname: '/workflows/[id]', params: { id, intent: 'schedule', serverId: homeId } });
+        return;
+      }
       await vi.waitFor(() => expect(failed()).toMatchObject({
         kind: 'error',
         diagnosticCode: 'currentness_conflict',

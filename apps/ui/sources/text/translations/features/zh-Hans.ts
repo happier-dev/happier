@@ -24865,6 +24865,7 @@ const zhHans: WorkflowTriggersCopy = {
             actionRan: "已执行一个操作",
             reported: "已回报",
             working: "仍在进行",
+            accepted: "已受理",
             inSession: "在其会话中查看",
             healthUnknown: "暂无实时健康状态",
             healthChecking: "正在检查健康状态…",

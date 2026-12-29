@@ -15,6 +15,7 @@ export function useDeploymentFolderCompose(input: Readonly<{
     serverId: string | null;
     machineId: string | null;
     folderPath: string | null;
+    folderSelection?: object | null;
     typedPath: string | null;
 }>): Readonly<{ foundPath: string | null; missingFile: string | null }> {
     const relative = input.typedPath === null ? null : normalizeRelativeLocalPath(input.typedPath);
@@ -23,7 +24,7 @@ export function useDeploymentFolderCompose(input: Readonly<{
     const readable = relative === null || (parts.length > 0 && ProjectNativeFilePathV1Schema.safeParse(relative).success);
     const directory = input.folderPath === null || !readable ? null
         : parts.slice(0, -1).reduce(joinMachinePath, input.folderPath);
-    const listing = useMachineFolderListing({ serverId: input.serverId, machineId: input.machineId, path: directory });
+    const listing = useMachineFolderListing({ serverId: input.serverId, machineId: input.machineId, path: directory, selection: input.folderSelection });
     if (!listing || (!listing.ok && !isPathNotFoundErrorMessage(listing.error))) return { foundPath: null, missingFile: null };
     const files = new Set(listing.ok ? listing.entries.filter((entry) => entry.type === 'file').map((entry) => entry.name) : []);
     const wanted = parts.length > 0 ? [parts[parts.length - 1]!] : COMPOSE_FILE_NAMES;

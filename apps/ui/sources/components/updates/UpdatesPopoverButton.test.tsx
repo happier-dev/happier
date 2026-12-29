@@ -244,7 +244,12 @@ describe('UpdatesPopoverButton', () => {
         modal.confirm.mockClear();
         rpc.machineRpc.mockClear();
         seedMachines([updatableStudio()]);
-        const screen = await renderScreen(<UpdatesPopoverButton summary={TWO} variant="pill" testID="pill" />);
+        const { useUpdatesSummary } = await import('@/updates/useUpdatesSummary');
+        function Entry() {
+            return <UpdatesPopoverButton summary={useUpdatesSummary()} variant="pill" testID="pill" />;
+        }
+        const screen = await renderScreen(<Entry />);
+        await vi.waitFor(() => expect(screen.findHostByTestId('pill')).not.toBeNull());
         await act(async () => {
             await screen.findByTestId('pill')?.props.onPress({});
         });
@@ -259,11 +264,26 @@ describe('UpdatesPopoverButton', () => {
         const updates = () => rpc.machineRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE);
         await vi.waitFor(() => expect(updates()).toHaveLength(1));
         expect(updates()[0]![0]).toMatchObject({ machineId: 'studio' });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('updates.row.waitingReconnect'));
         expect(modal.confirm).toHaveBeenCalledTimes(1);
         expect(artifacts.list()).toHaveLength(0);
         expect(screen.findAllByTestId('updates.content.popover').length).toBeGreaterThan(0);
         // "Open Updates" stays the footer link to the full list.
         expect(screen.findAllByTestId('updates.open_full').length).toBeGreaterThan(0);
+        try {
+            await screen.pressByTestIdAsync('pill');
+            expect(screen.findByTestId('updates.content.popover')).toBeNull();
+            const machine = updatableStudio();
+            const metadata = machine.metadata!;
+            await act(async () => seedMachines([{ ...machine, metadata: { ...metadata, happyCliVersion: '0.2.13',
+                cliUpdate: { ...metadata.cliUpdate!, currentVersion: '0.2.13',
+                    lastUpdate: { targetVersion: '0.2.13', outcome: 'pendingReconnect', at: Date.now(), message: null } },
+                } }]));
+            await vi.waitFor(() => expect(screen.findHostByTestId('pill')?.props.accessibilityLabel).toBe('updates.a11y.pillCompleted'));
+            await screen.pressByTestIdAsync('pill');
+            await vi.waitFor(() => expect(screen.findByTestId('updates.machine.machine:studio')).not.toBeNull());
+            await vi.waitFor(() => expect(screen.findHostByTestId('pill')?.props.accessibilityLabel).not.toBe('updates.a11y.pillCompleted'));
+        } finally { await screen.unmount(); }
     });
     it.each([
         { group: false, stop: false },

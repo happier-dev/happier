@@ -25017,6 +25017,7 @@ const pl: WorkflowTriggersCopy = {
             actionRan: "Wykonano akcję",
             reported: "Raport gotowy",
             working: "Nadal pracuje",
+            accepted: "Przyjęto",
             inSession: "Przeczytaj w jego Sesji",
             healthUnknown: "Brak jeszcze stanu na żywo",
             healthChecking: "Sprawdzanie stanu…",

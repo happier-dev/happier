@@ -898,7 +898,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       platformChosenAccount?.targetKey === platformTarget?.key ? platformChosenAccount : null);
     const onPlatform = explicitPlatformTarget !== undefined || platformTarget !== null;
     const folderCompose = useDeploymentFolderCompose({ serverId: props.lifetime?.scope.serverId ?? null, machineId: chosen?.id ?? null,
-      folderPath: definitionKind === 'folder' && !onPlatform ? folderPath : null, typedPath: typedComposePath });
+      folderPath: definitionKind === 'folder' && !onPlatform ? folderPath : null, folderSelection, typedPath: typedComposePath });
     const composePath = typedComposePath ?? folderCompose.foundPath ?? DEFAULT_COMPOSE_PATH;
     const nativeData = !onPlatform && nativeCopySource?.environment.projectSourceId === sourceId
       ? deploymentCopyRestoreDatabases(nativeCopySource) : [];

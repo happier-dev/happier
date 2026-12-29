@@ -24499,6 +24499,7 @@ const de: WorkflowTriggersCopy = {
             actionRan: "Eine Aktion wurde ausgeführt",
             reported: "Bericht liegt vor",
             working: "Läuft noch",
+            accepted: "Angenommen",
             inSession: "In der Session nachlesen",
             healthUnknown: "Noch kein Live-Zustand dafür",
             healthChecking: "Zustand wird geprüft…",

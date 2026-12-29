@@ -183,16 +183,11 @@ function AdoptionBody(props: Props & Partial<Pick<CustomModalInjectedProps, 'set
   const body = state.kind === 'adopted' ? (
     <ItemGroup testID="machine-service-adopt.adopted">
       <Item mode="info" subtitleLines={0} icon={icon('check-circle')}
-        title={t('machineServices.adopt.adoptedTitle', { service: service.name, environment: environmentName.trim() })}
+        title={t('machineServices.adopt.adoptedTitle', { service: service.name, environment: state.environmentName })}
         subtitle={t('machineServices.adopt.adoptedBody')} />
     </ItemGroup>
   ) : currentReview === null ? (
-    state.kind === 'failed' ? (
-      <SurfaceStateCard testID="machine-service-adopt.read-failed" kind="error" size="line"
-        title={t('machineServices.adopt.readFailed', { service: service.name })}
-        reason={failureReason(state.code, service.name, props.machineName, failurePresentation?.reason)} diagnosticCode={failureDiagnostic || state.code}
-        action={{ label: t('machineServices.adopt.readAgain'), onPress: () => { void adoption.review([]); } }} />
-    ) : (
+    state.kind === 'failed' ? null : (
       <SurfaceStateCard testID="machine-service-adopt.reading" kind="loading" size="line"
         title={t('machineServices.adopt.reading', { service: service.name })} />
     )
@@ -307,6 +302,12 @@ function AdoptionBody(props: Props & Partial<Pick<CustomModalInjectedProps, 'set
         <AttentionBanner testID="machine-service-adopt.partial" tone="warning" placement="inline"
           title={t('machineServices.adopt.partialTitle')} description={t('machineServices.adopt.partialBody', { service: service.name })}
           details={[state.errorCode]} />
+      ) : null}
+      {state.kind === 'failed' && state.step === 'review' ? (
+        <SurfaceStateCard testID="machine-service-adopt.read-failed" kind="error" size="line"
+          title={t('machineServices.adopt.readFailed', { service: service.name })}
+          reason={failureReason(state.code, service.name, props.machineName, failurePresentation?.reason)} diagnosticCode={failureDiagnostic || state.code}
+          {...(!currentReview ? { action: { label: t('machineServices.adopt.readAgain'), onPress: () => { void adoption.review([]); } } } : {})} />
       ) : null}
       {state.kind === 'failed' && state.step === 'apply' ? (
         <SurfaceStateCard testID="machine-service-adopt.failed" kind="error" size="line"

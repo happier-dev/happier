@@ -389,7 +389,9 @@ async function mount(options: Readonly<{ online?: boolean; params?: MachinePageT
     const screen = await renderScreen(<AccountNoticeInvestigationBoundary>{pageWidth === undefined ? page
         : <PageFrameWidthsContext.Provider value={{ outer: pageWidth, column: pageWidth }}>{page}</PageFrameWidthsContext.Provider>}</AccountNoticeInvestigationBoundary>);
     await measureMountedCollections(screen, { width: pageWidth ?? 1200 });
-    return { screen, setParams, goOffline: async () => { await act(async () => { setPresence(false); }); } };
+    return { screen, setParams,
+        goOffline: async () => { await act(async () => { setPresence(false); }); },
+        goOnline: async () => { await act(async () => { setPresence(true); }); } };
 }
 
 beforeEach(async () => {
@@ -1323,6 +1325,18 @@ describe('MachineServicesTab rendered production wiring', () => {
         await vi.waitFor(() => expect(Modal.show).toHaveBeenLastCalledWith(expected));
     });
 
+    it('withdraws Deploy from a retained empty list when the Machine goes offline', async () => {
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [] }));
+        const { screen, goOffline, goOnline } = await mount();
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-services-deploy-here')).not.toBeNull());
+        await goOffline();
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-services-stale')).not.toBeNull());
+        expect(screen.findHostByTestId('machine-services-empty')).not.toBeNull();
+        expect(screen.findHostByTestId('machine-services-deploy-here')).toBeNull();
+        await goOnline();
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-services-deploy-here')).not.toBeNull());
+    });
+
     it('retries failed Open discovery on an online Machine and launches only on a fresh press', async () => {
         const port = 3000;
         const row = service('Web', { port });
@@ -1424,7 +1438,7 @@ describe('MachineServicesTab rendered production wiring', () => {
 
     it('offers no Environment link while headers load or when the admitted result omits an unreadable Environment', async () => {
         answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [service('Web', {
-            authority: 'project', lifecyclePurpose: 'deployment', environmentId: 'hidden-environment',
+            authority: 'project', lifecyclePurpose: 'deployment', environmentId: 'hidden-environment', state: 'failed',
         })] }));
         const pending = createDeferred<HomeDomainAnswer>();
         homes.answer(serverId, '/v1/deployments/environments', { select: () => pending.promise });
@@ -1440,9 +1454,11 @@ describe('MachineServicesTab rendered production wiring', () => {
         const expanded = () => disclosure()?.props['aria-expanded'] ?? disclosure()?.props.accessibilityState?.expanded;
         expect(expanded()).toBe(true);
         expect(screen.findHostByTestId('machine-service-web')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('machineServices.state.failed'));
         await screen.pressByTestIdAsync('machine-services-environment-hidden-environment');
         await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-web')).toBeNull());
         expect(expanded()).toBe(false);
+        expect(screen.getTextContent()).not.toContain(t('machineServices.state.failed'));
         expect(router.push).not.toHaveBeenCalled();
     });
 
@@ -1461,7 +1477,7 @@ describe('MachineServicesTab rendered production wiring', () => {
             source: { id: 'shop-source', revision: 1, name: 'Storefront', owner: { kind: 'account', accountId },
                 audience: [], createdByAccountId: accountId } }) });
         answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [service('Web', {
-            authority: 'project', lifecyclePurpose: 'deployment', environmentId: environment.id,
+            authority: 'project', lifecyclePurpose: 'deployment', environmentId: environment.id, state: 'failed',
         })] }));
         const { screen } = await mount();
         // The app is the band (lab dMachineSvc "billing-api · 2 environments · 5 services"); its Environment row says the
@@ -1478,6 +1494,7 @@ describe('MachineServicesTab rendered production wiring', () => {
         await screen.pressByTestIdAsync(`machine-services-environment-${environment.id}`);
         await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-web')).toBeNull());
         expect(disclosure()?.props['aria-expanded'] ?? disclosure()?.props.accessibilityState?.expanded).toBe(false);
+        expect(screen.getTextContent()).toContain(t('machineServices.state.failed'));
         const linkId = `machine-services-environment-${environment.id}:open`;
         expect(screen.findHostByTestId(linkId)?.props.accessibilityLabel)
             .toBe(`${t('machineServices.groups.openEnvironment')}, Production`);

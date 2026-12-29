@@ -462,6 +462,7 @@ export const en = {
             actionRan: "An action ran",
             reported: "Reported back",
             working: "Still working",
+            accepted: "Accepted",
             inSession: "Read it in its Session",
             healthUnknown: "No live health for this yet",
             healthChecking: "Checking health…",

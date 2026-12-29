@@ -9,9 +9,10 @@ export function useMachineFolderListing(input: Readonly<{
     machineId: string | null;
     serverId: string | null;
     path: string | null;
+    selection?: object | null;
 }>): MachineFolderListing | null {
-    const { machineId, serverId, path } = input;
-    const [observed, setObserved] = React.useState<Readonly<{ key: string; listing: MachineFolderListing }> | null>(null);
+    const { machineId, serverId, path, selection } = input;
+    const [observed, setObserved] = React.useState<Readonly<{ key: string; selection: typeof selection; listing: MachineFolderListing }> | null>(null);
     const key = machineId && serverId && path ? `${serverId}\n${machineId}\n${path}` : null;
 
     React.useEffect(() => {
@@ -20,10 +21,10 @@ export function useMachineFolderListing(input: Readonly<{
         void listMachineFileBrowserDirectoryEntries({
             machineId, serverId, directoryPath: path, includeFiles: true, signal: controller.signal,
         }).then((listing) => {
-            if (!controller.signal.aborted) setObserved({ key, listing });
+            if (!controller.signal.aborted) setObserved({ key, selection, listing });
         }, () => undefined);
         return () => controller.abort();
-    }, [key, machineId, path, serverId]);
+    }, [key, machineId, path, selection, serverId]);
 
-    return key && observed?.key === key ? observed.listing : null;
+    return key && observed?.key === key && observed.selection === selection ? observed.listing : null;
 }

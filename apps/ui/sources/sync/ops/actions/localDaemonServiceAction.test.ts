@@ -11,6 +11,7 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { markUpdateCompletionsSeen, readUnseenUpdateCompletions } from '@/updates/updateCompletions';
 import { buildUpdateItemId } from '@/updates/items/updateItem';
+import { buildThisComputerCliUpdateItem } from '@/updates/items/buildMachineUpdateItems';
 import { adoptHomeProfile, getServerProfileById, resolveServerProfileScopeIdForIdentifier, setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { setDesktopLoginStartMode } from '@/components/settings/desktop/desktopLoginStart';
 import { createDeferred, renderHook } from '@/dev/testkit';
@@ -608,13 +609,17 @@ describe('local daemon service Actions through the native task owner', () => {
     it('records local-computer update completion for the initiating Home without attributing another Home machine id', async () => {
         const { serverId, manual, executor, context } = await fixture();
         const initiating = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'alice' };
-        markUpdateCompletionsSeen(initiating);
+        const thisComputer = buildThisComputerCliUpdateItem({
+            machineId: 'this-computer', title: 'Happier CLI', task: { running: false, step: null, errorMessage: null },
+            facts: { currentVersion: '0.2.13', latestVersion: '0.2.13', managed: true, updateCommand: null },
+        })!;
+        markUpdateCompletionsSeen(initiating, [thisComputer]);
         const otherId = await harness.addHome({ name: 'Other Home', serverUrl: 'https://other-service-home.test', accountId: 'bob' });
         storage.setState({ settingsScope: { serverId: otherId, accountId: 'bob' }, profileScope: { serverId: otherId, accountId: 'bob' } });
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
         publishLocalDaemonStatus(manual.runner, { ...status, machineId: 'other-home-machine' });
         const other = { serverId: resolveServerProfileScopeIdForIdentifier(otherId), accountId: 'bob' };
-        markUpdateCompletionsSeen(other);
+        markUpdateCompletionsSeen(other, [thisComputer]);
         const pending = executor.execute('machines.local.service.update', { serverId }, context);
         await vi.waitFor(() => expect(manual.bridge.start.mock.calls[0]?.[0].kind).toBe('cli.update.v1'));
         expect(manual.bridge.start.mock.calls[0]?.[0].params).toMatchObject({ target: { kind: 'local' }, relayUrl: 'https://service-home.test' });

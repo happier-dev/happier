@@ -3,6 +3,7 @@ import * as React from 'react';
 import nacl from 'tweetnacl';
 import { createHash } from 'node:crypto';
 import { act } from 'react-test-renderer';
+import { Platform } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1,
@@ -39,6 +40,16 @@ vi.mock('@legendapp/list/react-native', async () =>
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { MachineServiceLogs } = await import('./MachineServiceLogs');
+const { Modal } = await import('@/modal');
+const native = vi.hoisted(() => ({
+    handoff: vi.fn<(input: { name: string }) => Promise<{ canceled: boolean }>>(),
+    files: null as ReturnType<typeof import('@/dev/testkit/mocks/expoFileSystem').createExpoFileSystemFileMock> | null,
+}));
+vi.mock('expo-file-system', async () => {
+    native.files = (await import('@/dev/testkit/mocks/expoFileSystem')).createExpoFileSystemFileMock();
+    return native.files.module;
+});
+vi.mock('@/sync/runtime/files/nativeFileActions', () => ({ performAndroidFileAction: native.handoff }));
 const { LocalServicesSurfaceHost } = await import('@/components/sessions/localServices/LocalServicesSurfaceHost');
 // Preload the real lazy tab so opening it measures the mounted viewer, including on a cold test worker.
 await import('@/components/sessions/localServices/LocalServiceCaptureView');
@@ -500,6 +511,26 @@ describe('Machine service shared log viewer', () => {
                 expect(screen.findHostByTestId('workspace-services-logs')).not.toBeNull();
             }
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('first [REDACTED]'));
+            if (surface === 'machine') {
+                const platform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+                const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+                Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' });
+                try {
+                    native.handoff.mockRejectedValueOnce(new Error('Save refused'));
+                    await screen.pressByTestIdAsync('machine-service-logs-save');
+                    await vi.waitFor(() => expect(alert).toHaveBeenCalledTimes(1));
+                    expect(native.handoff).toHaveBeenCalledWith(expect.objectContaining({ name: 'Worker.log' }));
+                    alert.mockClear();
+                    native.handoff.mockResolvedValueOnce({ canceled: true });
+                    await screen.pressByTestIdAsync('machine-service-logs-save');
+                    await vi.waitFor(() => expect(native.handoff).toHaveBeenCalledTimes(2));
+                    await vi.waitFor(() => expect(native.files?.files.size).toBe(0));
+                    expect(alert).not.toHaveBeenCalled();
+                } finally {
+                    Object.defineProperty(Platform, 'OS', platform);
+                    alert.mockRestore();
+                }
+            }
             await vi.waitFor(() => expect(watchOpens).toBe(1));
             expect(firstReads).toBe(1);
             const readsBeforeContext = { firstReads, resourceReads, watchOpens };

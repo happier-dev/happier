@@ -12,6 +12,7 @@ import { useMachineServiceFirstLogRead, type MachineServiceFirstLogRead } from '
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { t } from '@/text';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 
 type LogsReference = Extract<PluginUiHostReadReferenceV1, { hostRead: 'machines.services.logs' | 'deployments.logs' }>;
 const RESOURCE_AUTHORITY_WITHDRAWN = Object.freeze({ kind: 'unavailable' as const, reason: 'admission_unavailable' as const });
@@ -217,11 +218,16 @@ export function useNativeLogViewer(input: LogViewerControlsV1 & Readonly<{
         const admitted = current.index;
         const lifetime = current.accountLifetime;
         if (!current.active || !admitted || !lifetime?.isCurrent()) return 'canceled';
-        return exportMachineServiceLogIndex({ index: admitted, fileName: current.fileName, scope: lifetime.scope, isCurrent: () => {
+        const isCurrent = () => {
             const present = latest.current;
             return lifetime.isCurrent() && present.accountLifetime === lifetime && present.active
                 && present.sourceKey === current.sourceKey && present.index?.logId === admitted.logId;
-        } });
+        };
+        const result = await exportMachineServiceLogIndex({ index: admitted, fileName: current.fileName, scope: lifetime.scope, isCurrent });
+        if (result.status === 'failed' && isCurrent()) {
+            alertActionExecutionFailure(result);
+        }
+        return result.status;
     }, []);
     const read = input.read;
     React.useEffect(() => {

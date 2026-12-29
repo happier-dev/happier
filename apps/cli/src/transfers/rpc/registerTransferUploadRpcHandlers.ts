@@ -3,6 +3,7 @@ import { basename } from 'node:path';
 import type { RpcHandlerInvoker, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol';
+import type { FilesystemEffectFailureDetailsV1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { sanitizeAttachmentFileName } from '@happier-dev/protocol/transfers/attachments/attachmentPathV1';
 
 import { TransferSessionStore } from '@happier-dev/transfers/node';
@@ -23,7 +24,7 @@ import { bindWorkspaceSourceRegistrar } from '@/workspaces/source/workspaceSourc
 
 type TransferUploadInitResponse =
   | Readonly<{ success: true; uploadId: string; chunkSizeBytes: number; expiresAt?: number }>
-  | Readonly<{ success: false; error: string; errorCode?: string }>;
+  | Readonly<{ success: false; error: string; errorCode?: string; details?: FilesystemEffectFailureDetailsV1 }>;
 
 type TransferUploadFinalizeResponse =
   | Readonly<{ success: true; path: string; sizeBytes: number; sha256: string; result?: unknown; attachmentHandle?: SessionAttachmentHandleV1 }>
@@ -73,7 +74,7 @@ export function registerTransferUploadRpcHandlers(
           store: deps.store, sessionRpcTransferMaxBytes: deps.sessionRpcTransferMaxBytes });
         return resolved.success ? { kind: 'accepted', target: resolved.target,
           diagnosticContext: { transferKind: 'deployment_restore' } }
-          : { kind: 'rejected', response: { success: false, error: resolved.error } };
+          : { kind: 'rejected', response: resolved };
       }
       const request = data as TransferUploadInitRequest | null;
       if (!request || typeof request !== 'object') {

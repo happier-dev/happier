@@ -251,6 +251,28 @@ describe('desktop app updater (one owner for every surface)', () => {
         expect(checks()).toBe(3);
     });
 
+    it('retains the background answer and exposes Retry when the person checks again', async () => {
+        const invoke = vi.fn(async () => offer('1.2.0'));
+        installDesktop(invoke);
+        store = createDesktopUpdaterStore();
+        const hook = await renderHook(() => useDesktopUpdater(store));
+        await settle();
+        expect(hook.getCurrent()?.phase).toBe('available');
+
+        vi.setSystemTime(Date.now() + 24 * HOUR_MS + 1);
+        invoke.mockRejectedValueOnce(new Error('offline'));
+        await act(async () => { await store.check(); });
+        expect(invoke).toHaveBeenCalledTimes(2);
+        expect(hook.getCurrent()).toMatchObject({ phase: 'available', failure: null, version: '1.2.0' });
+
+        invoke.mockRejectedValueOnce(new Error('offline'));
+        await act(async () => { await store.check({ force: true }); });
+        expect(hook.getCurrent()).toMatchObject({ phase: 'failed', failure: 'check' });
+
+        await act(async () => { await store.retry(); });
+        expect(hook.getCurrent()).toMatchObject({ phase: 'available', failure: null });
+    });
+
     it('keys a skipped version to the version offered, so a newer one is offered again', async () => {
         let version = '1.2.0';
         const invoke = vi.fn(async () => offer(version));

@@ -279,7 +279,10 @@ function MachineServicesList(
         : machineServiceByline(item.row, layout?.fieldColumns === true,
             item.row.environmentId ? environments.headers.get(item.row.environmentId)?.railpack : undefined,
             list.usageFor(item.row.serviceId)),
-      bylineLead: (item) => item.kind === 'environment' ? environmentLead(item.rows) : machineServiceBylineLead(item.row),
+      bylineLead: (item) => {
+        if (item.kind === 'service') return machineServiceBylineLead(item.row);
+        return environments.headers.has(item.environmentId) ? environmentLead(item.rows) : null;
+      },
       // The port it listens on: a mono chip in the row's end column on a phone, the Ports column on a wide page.
       titleMeta: (item) => item.kind === 'service' ? renderMachineServicePort(item.row) : null,
       titleMetaAlign: 'row',
@@ -324,9 +327,10 @@ function MachineServicesList(
   // only repeat it.
   const answeredEmpty = list.rows !== null && list.rows.length === 0 && !stale;
   // Nothing can be deployed to or watched on a Machine that isn't answering (lab `services/offline`).
+  const canAdd = props.online !== false && !recipient;
   const head = answeredEmpty ? null : (
     <ItemGroup surface="none" description={description} testID="machine-services-lede" actionLayout="adaptive"
-      action={props.online === false || recipient ? undefined : (
+      action={!canAdd ? undefined : (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 }}>
           <DeployHereButton onPress={deployHere} />
           <MachineServiceWatchMenu serverId={props.serverId} machineId={machineId} machineName={machineName} rows={rows} />
@@ -349,7 +353,7 @@ function MachineServicesList(
             <SurfaceStateCard testID="machine-services-empty" kind="empty" iconName="hard-drives" scene="nothingListening"
               title={recipient ? t('machineServices.noVisibleServices') : t('machineServices.empty.title', { machine: machineName })}
               reason={recipient ? undefined : t('machineServices.empty.body')}
-              {...(recipient ? {} : { action: { label: t('machineServices.deployHere'), onPress: deployHere, testID: 'machine-services-deploy-here' } })}
+              {...(canAdd ? { action: { label: t('machineServices.deployHere'), onPress: deployHere, testID: 'machine-services-deploy-here' } } : {})}
               // With the sentence gone (answered empty) its two ways to add stand here, so the first Watch starts here too (lab `services/empty`).
               {...(answeredEmpty ? { actionFooter: recipient ? recipientLine
                 : <MachineServiceWatchMenu serverId={props.serverId} machineId={machineId} machineName={machineName} rows={rows} /> } : {})} />

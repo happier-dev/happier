@@ -15,6 +15,8 @@ import {
 import { Switch } from '@/components/ui/forms/Switch';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { uploadDeploymentRestoreSource } from '@/sync/domains/transfers/uploadDeploymentRestoreSource';
+import type { BulkTransferFailureResponse } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/uploadBulkPayloadFromFile';
+import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
 import { MachineProvisionerSnapshotResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { formatProviderPrice, sourceName } from '@/components/ui/presentation/providerCostPresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -110,7 +112,7 @@ type Step =
   | Readonly<{ kind: 'check' }>
   | Readonly<{ kind: 'prepared'; preparation: DeploymentRestorePreparation; input: Extract<DeploymentUiRestoreInput, { mode: 'prepare' }> }>
   | Readonly<{ kind: 'settled'; result: Settled }>;
-type Refusal = Readonly<{ code: string; stale: boolean; failure?: ActionExecuteFailure }>;
+type Refusal = Readonly<{ code: string; stale: boolean; failure?: ActionExecuteFailure; uploadFailure?: BulkTransferFailureResponse }>;
 type RestoreStep = DeploymentRestoreStepV1;
 
 const STEP_ORDER: readonly RestoreStep['id'][] = ['safety', 'stop', 'restore', 'start', 'health'];
@@ -192,7 +194,7 @@ function DeploymentRestoreSheet(
   const [uploadDestinationIndex, setUploadDestinationIndex] = React.useState(0);
   const uploadDestination = uploadTarget?.destinations[uploadDestinationIndex];
   const [uploadDatabase, setUploadDatabase] = React.useState(uploadDestination?.kind === 'database' ? uploadDestination.database ?? '' : '');
-  const [uploaded, setUploaded] = React.useState<Awaited<ReturnType<typeof uploadDeploymentRestoreSource>> | null>(null);
+  const [uploaded, setUploaded] = React.useState<Extract<Awaited<ReturnType<typeof uploadDeploymentRestoreSource>>, { success: true }>['source'] | null>(null);
   const databasePath = uploadDestination?.kind === 'database' ? uploadDestination.databasePath : undefined;
   const database = databasePath ?? uploadDatabase.trim();
   const destinationForUpload = uploadDestination?.kind === 'volume' ? uploadDestination
@@ -294,9 +296,14 @@ function DeploymentRestoreSheet(
       const selected = await (await import('expo-document-picker')).getDocumentAsync({ copyToCacheDirectory: true, multiple: false });
       if (controller.signal.aborted || selected.canceled || !selected.assets[0]) return;
       const file = selected.assets[0];
-      const source = await uploadDeploymentRestoreSource({ ...uploadTarget.scope, ...uploadTarget.operands, signal: controller.signal,
+      const result = await uploadDeploymentRestoreSource({ ...uploadTarget.scope, ...uploadTarget.operands, signal: controller.signal,
         file: file.file ? { kind: 'web', file: file.file } : { kind: 'native', uri: file.uri, sizeBytes: file.size } });
-      setUploaded(source); setStep({ kind: 'check' });
+      if (controller.signal.aborted) return;
+      if (!result.success) {
+        setRefusal({ code: 'restore_upload_unavailable', stale: false, uploadFailure: result });
+        return;
+      }
+      setUploaded(result.source); setStep({ kind: 'check' });
     } catch { if (!controller.signal.aborted) setRefusal({ code: 'restore_upload_unavailable', stale: false }); }
     finally { uploadController.current = null; setBusy(false); }
   };
@@ -324,7 +331,10 @@ function DeploymentRestoreSheet(
         onPress={() => { void pickUpload(); }} />
       {busy && uploadController.current ? <SurfaceStateCard testID="project-deployments.restore.uploading" kind="loading" size="line" title={t('projects.deployments.settingsSections.restoreExtended.uploading')} /> : null}
       {refusal?.code === 'restore_upload_unavailable' ? <SurfaceStateCard testID="project-deployments.restore.uploadFailed" kind="error" size="line"
-        title={t('projects.deployments.restoreRefused')} diagnosticCode={refusal.code} /> : null}
+        title={t('projects.deployments.restoreRefused')}
+        reason={refusal.uploadFailure?.details?.reason === 'upload_size_limit'
+          ? describeUploadFailure('tooLarge', props.machine, refusal.uploadFailure.details) : undefined}
+        diagnosticCode={refusal.uploadFailure?.errorCode ?? refusal.code} /> : null}
       {uploaded ? <Item testID="project-deployments.restore.uploaded" title={t('projects.deployments.settingsSections.restoreExtended.uploaded')} mode="info" /> : null}
     </ItemGroup>
   ) : null;

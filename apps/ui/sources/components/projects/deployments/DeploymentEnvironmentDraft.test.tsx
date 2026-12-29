@@ -2016,6 +2016,44 @@ describe('Environment draft Machine Home', () => {
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 
+  it('re-reads Compose discovery after confirming the same folder', async () => {
+    const { FILESYSTEM_BROWSER_ACTION_IDS_V1 } = await import('@happier-dev/protocol/actions/filesystemActionFamily');
+    const { t } = await import('@/text');
+    const path = '/Users/tester/src/web';
+    const serverId = await homes.addHome({ name: 'Project', serverUrl: 'https://draft-confirm-folder.test', accountId: 'alice',
+      serverIdentityId: `srv_${'j'.repeat(32)}`, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    try {
+      let hasCompose = false;
+      let reads = 0;
+      await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
+        actionId: FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory, tokenEpoch: 0, requesterInvocation: 'optional', execute: input => {
+          expect(input).toMatchObject({ path, includeFiles: true });
+          reads++;
+          return { ok: true, path, truncated: false, entries: hasCompose ? [{ name: 'compose.yaml', path: `${path}/compose.yaml`, type: 'file' }] : [] };
+        } });
+      await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({ id: 'runtime',
+        installationId: 'runtime-installation', activeAt: Date.now() })]);
+      const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app" definitionKind="folder"
+        initialMachineId="runtime" initialFolder={{ machineId: 'runtime', path }}
+        phone={false} actions={createDeploymentActions(account.accountLifetime, 'source-app')}
+        onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />);
+      try {
+        const warning = t('newApp.deploy.folderComposeMissing', { file: 'compose.yaml' });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(warning));
+        expect(reads).toBe(1);
+        hasCompose = true;
+        folderChooser.open.mockResolvedValueOnce(path);
+        await screen.pressByTestIdAsync('project-deployments.draft.folder');
+        await vi.waitFor(() => {
+          expect(reads).toBe(2);
+          expect(screen.getTextContent()).not.toContain(warning);
+        });
+      } finally { await screen.unmount(); }
+    } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
+  });
+
   it('keeps the folder a Project was published from', async () => {
     const serverId = await homes.addHome({ name: 'Project', serverUrl: 'https://draft-initial-folder.test', accountId: 'alice',
       serverIdentityId: `srv_${'f'.repeat(32)}`, currentAccount: true });

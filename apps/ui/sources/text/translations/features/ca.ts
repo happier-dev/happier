@@ -25006,6 +25006,7 @@ const ca: WorkflowTriggersCopy = {
             actionRan: "S'ha executat una acció",
             reported: "Informe lliurat",
             working: "Encara treballant",
+            accepted: "Acceptat",
             inSession: "Llegeix-ho a la seva Sessió",
             healthUnknown: "Encara no hi ha estat en directe",
             healthChecking: "Comprovant l'estat…",

@@ -138,12 +138,11 @@ export function useUpdatesContentModel(options: Readonly<{
     }, [appItem, home, installed.view, installables, machineAgents, machines, only, ownsThisComputer, runs, snapshots, thisComputer.item, thisComputer.machineId, updateScope, reachabilityRevision, presenceNowMs, presence]);
 
     const allItems = React.useMemo(() => groups.flatMap((group) => group.items), [groups]);
-    // Open Updates shows every result, so the pill's "Updated" is seen; a completion that lands
-    // while the surface stays open is seen too (its row says so).
+    // A reconnecting row cannot acknowledge an update until it shows the result.
     const completions = useUnseenUpdateCompletions(updateScope);
     React.useEffect(() => {
-        if (only === null) markUpdateCompletionsSeen(updateScope);
-    }, [completions, only, updateScope]);
+        if (only === null && layoutPresented && screenFocused) markUpdateCompletionsSeen(updateScope, allItems);
+    }, [allItems, completions, layoutPresented, only, screenFocused, updateScope]);
     // The same coverage the always-mounted summary ranks with, so the open header never says
     // "Up to date" while the pill says some tools were not checked.
     const summary = React.useMemo(

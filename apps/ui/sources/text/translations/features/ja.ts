@@ -24925,6 +24925,7 @@ const ja: WorkflowTriggersCopy = {
             actionRan: "操作が実行されました",
             reported: "報告済み",
             working: "作業中",
+            accepted: "受理済み",
             inSession: "セッションで確認できます",
             healthUnknown: "ライブの状態はまだありません",
             healthChecking: "状態を確認中…",
