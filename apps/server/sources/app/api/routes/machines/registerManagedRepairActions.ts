@@ -2,6 +2,7 @@ import { MACHINE_REPAIR_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/man
 import { MachineRepairInputV1Schema,
     MachineRepairRefusalV1Schema } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { z } from 'zod';
 
 import { executeManagedRepairAction } from '@/app/machines/managed/managedRepairActions';
 import type { Fastify } from '../../types';
@@ -14,7 +15,7 @@ export function registerManagedRepairActions(app: Fastify): void {
             config: { allowAdmittedRemoteMcpAction: true },
             schema: {
                 body: MachineRepairInputV1Schema,
-                response: { 403: MachineRepairRefusalV1Schema,
+                response: { 200: z.unknown(), 403: MachineRepairRefusalV1Schema,
                     404: MachineRepairRefusalV1Schema, 409: MachineRepairRefusalV1Schema },
             },
         }, async (request, reply) => {

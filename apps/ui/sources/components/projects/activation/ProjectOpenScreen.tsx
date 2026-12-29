@@ -6,7 +6,7 @@ import type { OpenProjectResultV1 } from '@happier-dev/protocol/projects/openPro
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { SessionDraftAddressV2Schema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { resolveWorkspacePathBasenameV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
-import { isManagedWorkspaceRefV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isManagedWorkspaceRefV2, type MachineWorkspaceRefV1, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { randomUUID } from '@/platform/randomUUID';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { ensureSessionDraftAddressesHydrated, flushSessionDraftLocally, prepareLocalSessionDraftScope } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
@@ -410,7 +410,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
     && !copyMaterialization?.targetManaged
     && resolveWorkspaceSyncDestinationPlacement(machine) === 'source_relationship' ? copySource : null;
   const destinationError = destinationOccupied ? t('projects.open.copyDestinationOccupied') : undefined;
-  const openAddMachine = async (source: WorkspaceRefV1, targetMachineId: string) => {
+  const openAddMachine = async (source: MachineWorkspaceRefV1, targetMachineId: string) => {
     const [{ openWorkspaceSyncAddMachine }, { openWorkspaceSyncRelationshipDetails }] = await Promise.all([
       import('@/components/workspaces/sync/openWorkspaceSyncAddMachine'),
       import('@/components/workspaces/sync/openWorkspaceSyncRelationshipDetails'),
