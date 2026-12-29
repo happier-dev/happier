@@ -100,6 +100,35 @@ describe('SessionRightPanel (terminal tab)', () => {
         expect(screen.findHostByTestId('session-rightpanel-tab:terminal')).toBeNull();
     });
 
+    it('updates desktop Source Control when a managed folder becomes a repository', async () => {
+        const { ScmWorkingSnapshotSchema, createScmCapabilities } = await import('@happier-dev/protocol/scm');
+        const session = storage.getState().sessions.s1;
+        const path = '/managed/sidebar-source-control';
+        storage.getState().applySessions([{ ...session, metadata: {
+            ...session.metadata, path, host: 'host', machineId: 'machine-session', sessionDirectoryV1: { v: 1, kind: 'managed' },
+        } }]);
+        const publishRepository = (isRepo: boolean) => storage.getState().updateSessionProjectScmSnapshot(session.id,
+            ScmWorkingSnapshotSchema.parse({
+                projectKey: path, fetchedAt: 1, repo: isRepo
+                    ? { isRepo: true, rootPath: path, backendId: 'git', mode: '.git' }
+                    : { isRepo: false, rootPath: null, backendId: null, mode: null },
+                capabilities: createScmCapabilities({ readStatus: isRepo }),
+                branch: { head: isRepo ? 'main' : null, upstream: null, ahead: 0, behind: 0, detached: false },
+                hasConflicts: false, entries: [], totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0,
+                    includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 },
+            }), runtime.serverId);
+        publishRepository(false);
+        const screen = await renderPanel();
+        try {
+            const git = () => screen.findHostByTestId('session-rightpanel-tab:git');
+            expect(git()).toBeNull();
+            await act(async () => publishRepository(true));
+            expect(git()).not.toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('offers Terminal on larger devices as a launcher that never becomes a sidebar tab, since it docks in the bottom pane', async () => {
         const screen = await renderPanel();
         const tab = () => screen.findHostByTestId('session-rightpanel-tab:terminal');
