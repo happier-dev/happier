@@ -10,6 +10,7 @@ import { executeInternalTaskAction, executeInternalTaskReorder, type AccountJson
 import { applyTodoSessionLinkV1, TodoSessionLinkInputV1Schema, resolveTodoSessionLinkInputV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { InternalTaskListInputSchema, InternalTaskListOutputSchema, InternalTaskReadInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { INTERNAL_TASK_DESCRIPTOR_V1 } from './contribution.js';
+import { readInternalTaskDetailDataV1 } from './detailData.js';
 import { qualifySourceObservation } from '../corpus/fold/qualify.js';
 import { runTriageScanPass } from '../projection/scanPass.js';
 import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1, TRIAGE_LIST_NO_FILTERS_V1 } from '../projection/listWindow.js';
@@ -119,6 +120,16 @@ describe('registered internal Happier task source', () => {
         { id: 'tasks.internal.list', input: { parent: { ownerAccountId: scope.accountId, taskId: predecessor.id } } },
       ]);
     }, { status: 'ok', scope, todos: [{ ...predecessor, ...detailData }], undoneOrder: [predecessor.id], completedOrder: [] });
+  });
+  it.each([
+    [{ kind: 'session', sessionId: 'work-session' }, { sessionId: 'work-session' }],
+    [{ kind: 'bot', botId: 'work-bot' }, {}],
+    [{ kind: 'person', accountId: 'friend-account' }, undefined],
+  ] as const)('says when a Task is assigned to an Agent rather than a person (%j)', async (assignee, assignedAgent) => {
+    await withSource(async kit => {
+      const result = TriageGetResultV1Schema.parse(await kit.invokeAction('internal/tasks/get-v1', { v: 1, instance, localRef }));
+      expect(result.kind === 'present' && readInternalTaskDetailDataV1(result.detailData)?.assignedAgent).toEqual(assignedAgent);
+    }, { status: 'ok', scope, todos: [{ ...predecessor, state: 'started', assignee }], undoneOrder: [predecessor.id], completedOrder: [] });
   });
   const sortedTasks = [
     { ...predecessor, id: 'delta', state: 'started', createdAt: 20, updatedAt: 30, dueAt: 30 },

@@ -79,7 +79,7 @@
   "plugins.triage.tasks.empty.startTitle": "No tasks yet",
   "plugins.triage.tasks.empty.startDescription": "Create a task to get started. You can also bring tasks from a tracker.",
   "plugins.triage.tasks.column.owner": "Owner",
-  "plugins.triage.tasks.unassigned": "Nobody",
+  "plugins.triage.tasks.unassigned": "Unassigned",
   "plugins.triage.surface.listFailed.pinsAvailable": "Happier could not read this list just now. Your pins are still here.",
   "plugins.triage.comparison.title": "Pull request",
   "plugins.triage.comparison.search": "Search pull requests",

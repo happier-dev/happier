@@ -680,7 +680,7 @@ it('keeps the last Happier task owner picked from the host people directory', as
     ] : [] };
   } });
   expect(requests.every(request => !request.enabled), 'nothing is read before the picker opens').toBe(true);
-  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Nobody' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Unassigned' })); });
   expect(requests.at(-1)).toEqual({ scope: { serverId: 'fixture-home', accountId: 'viewer-account' }, enabled: true });
   expect(document.querySelector('[placeholder="Separate names with commas"]'), 'a person is picked, never typed').toBeNull();
   await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Grace Hopper \u00b7 @grace' })); });
@@ -753,7 +753,7 @@ it.each([false, true])('keeps task notes and clears source-bound selections on c
     await pressButton(name);
   };
   await clickRow('[role="button"]', 'Issue');
-  await pressButton('Assignees, Nobody');
+  await pressButton('Assignees, Unassigned');
   await clickRow(menuRows, 'Grace');
   await pressButton('Assignees, Grace');
   await pickParent('Personal checklist');
@@ -794,7 +794,7 @@ it('keeps an assignee from a continued people page when the picker is reopened',
         : { continuation: { label: 'Load more', loading: false, load: () => setContinued(true) } }),
     };
   } });
-  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Nobody' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Unassigned' })); });
   await typeAssigneeQuery('engineering');
   await act(async () => { await fixture.press(await fixture.getByRole('menuitem', { name: 'Load more' })); });
   await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Grace Hopper \u00b7 @grace' })); });
@@ -817,7 +817,7 @@ it('keeps a picked assignee named when the draft searches for someone else', asy
       ? [{ accountId: 'ann-account', name: 'Ann Lee' }]
       : [{ accountId: 'bob-account', name: 'Bob Jones' }],
   }) });
-  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Nobody' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Unassigned' })); });
   await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Bob Jones' })); });
   await typeAssigneeQuery('ann');
   await expect(fixture.getByRole('menuitemradio', { name: 'Ann Lee' })).resolves.toBeDefined();
@@ -867,13 +867,13 @@ it('loads repository assignees on open and sends the selected ones with create a
   };
   await press('button', 'Docs');
   expect(reads).toEqual([]);
-  await press('button', 'Assignees, Nobody');
+  await press('button', 'Assignees, Unassigned');
   expect(reads).toEqual(['Docs']);
   await press('menuitemcheckbox', 'ada');
   await act(async () => { document.querySelector<HTMLElement>('[aria-label^="Where: "]')!.click(); });
   await press('menuitemradio', 'Mobile');
   expect(reads).toEqual(['Docs']);
-  await press('button', 'Assignees, Nobody');
+  await press('button', 'Assignees, Unassigned');
   expect(reads).toEqual(['Docs', 'Mobile']);
   await press('menuitemcheckbox', 'grace');
   await press('button', 'Create task');
@@ -882,7 +882,7 @@ it('loads repository assignees on open and sends the selected ones with create a
 
 it('never offers a typed assignee field where the source has no people directory for a draft', async () => {
   const { fixture } = await mountAssigneeDraft({ internal: false });
-  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Nobody' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Unassigned' })); });
   expect(document.querySelector('[placeholder="Separate names with commas"]')).toBeNull();
   await expect(fixture.getByRole('menuitem', { name: 'Assign people once the task is created' })).resolves.toBeDefined();
 });
@@ -1226,7 +1226,7 @@ it('replaces a Happier task owner in one edit and clears the replacement', async
   await press('button', 'Assignees, Grace');
   await press('menuitemradio', 'Lee');
   expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: ['lee-account'] }]);
-  await press('menuitem', 'Nobody');
+  await press('menuitem', 'Unassigned');
   expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: ['lee-account'] }, { assigneeIds: [] }]);
 });
 
@@ -1931,8 +1931,8 @@ it('leads a pull request\'s action row with its state, assignee and labels from 
   });
   const words = properties.textContent ?? '';
   expect(words.indexOf('Open')).toBeGreaterThanOrEqual(0);
-  expect(words.indexOf('Nobody')).toBeGreaterThan(words.indexOf('Open'));
-  expect(words.indexOf('bug')).toBeGreaterThan(words.indexOf('Nobody'));
+  expect(words.indexOf('Unassigned')).toBeGreaterThan(words.indexOf('Open'));
+  expect(words.indexOf('bug')).toBeGreaterThan(words.indexOf('Unassigned'));
   // The state leads with the entry's own lifecycle glyph, from the one glyph owner the row and header marks use
   // (an open pull request: change-open), inside the state pill (delta check 31).
   const statePill = properties.querySelector(`[data-testid="${TRIAGE_TASK_PROPERTIES_TEST_ID_V1}.state.value"]`);

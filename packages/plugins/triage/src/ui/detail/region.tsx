@@ -391,6 +391,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   sourceContributions?: TriageEntrySessionStartRequestV1['sourceContributions'];
   reviewPreparation: TriageReviewPreparationV1;
   review?: TriageEntryActionControlsPropsV1['review'];
+  agentAtWork: boolean;
   comparisonRead?: Readonly<{
     operation: PluginUiTargetedContributionOperationV1;
     instance: TriageDetailSurfaceInputV1['instance'];
@@ -706,6 +707,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         viewerIsAuthor={props.viewerIsAuthor}
         reviewPreparation={props.reviewPreparation}
         {...(props.review === undefined ? {} : { review: props.review })}
+        agentAtWork={props.agentAtWork}
         {...(props.workflowSubject !== 'errorIssue' || props.target.kind !== 'entry' ? {} : {
           taskDraft: { title: props.presentation.label, originError: { entryRef: props.target.entryRef,
             display: { title: props.presentation.label, scopeLabel: props.display.scopeLabel } },
@@ -1285,6 +1287,14 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const taskReview = detail?.kind === 'ready' && isInternalTaskReferenceV1(row.entryRef) ? readInternalTaskDetailDataV1(detail.input.detailData) : null;
   const claimRelease = taskReview?.claim === undefined ? null : readTriageTaskClaimReleaseV1(taskReview.claim,
     linkedSessionStates.get(taskReview.claim.attemptBinding.sessionId)?.state?.taskClaimFacts);
+  const assignedAgent = taskReview?.assignedAgent === undefined ? undefined
+    : linkedSessionStates.get(taskReview.assignedAgent.sessionId ?? '')?.state?.agent?.displayName ?? text('plugins.triage.surface.column.agent', 'Agent');
+  // An Agent holds the task, or a linked Session is working or waiting for an answer.
+  const agentAtWork = (taskReview?.claim !== undefined && claimRelease === null)
+    || [...linkedSessionStates.values()].some(({ state }) => {
+      const status = state === null ? null : describeTriageAgentStatusV1(state);
+      return status !== null && ['working', 'permission', 'action', 'input'].includes(status.kind);
+    });
   const liveState = liveSession.state;
   const titledLinkedSessions = React.useMemo(() => header.linkedSessions.map((session) => ({
     ...session,
@@ -1758,6 +1768,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       taskFields={props.exactRead?.taskFields}
       taskVersion={props.exactRead?.taskVersion}
       taskFieldChoices={props.exactRead?.taskFieldChoices}
+      {...(assignedAgent === undefined ? {} : { assignedAgent })}
       row={row} {...(detail?.kind === 'ready' ? { instance: detail.input.instance } : {})}
       linkedSessionIds={linkedSessionIds} relationRows={props.rows} relationRowsLoading={props.rowsLoading === true}
       disabled={detail?.kind !== 'ready'} reading={detail?.kind === 'reading'} onApplied={completePostMutation}>{(task) => {
@@ -1789,6 +1800,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           reviewPreparation={reviewPreparation}
           {...(admittedReview === undefined ? {} : { review: { ...admittedReview,
             ...(snapshot?.reviewRevision?.headSha === undefined ? {} : { observedHead: snapshot.reviewRevision.headSha }) } })}
+          agentAtWork={agentAtWork}
           sourceChangesOpen={sourceChangesOpen}
           actionsNavigation={actionsNavigation}
           {...(sourcePrimaryWrite === null ? {} : { sourcePrimaryWrite })}

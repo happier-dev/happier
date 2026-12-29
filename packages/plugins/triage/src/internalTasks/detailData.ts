@@ -20,6 +20,8 @@ export type InternalTaskDetailDataV1 = Readonly<{
   links?: readonly InternalTaskDetailLinkV1[];
   runLink?: Readonly<{ sessionId: string; runId: string }>;
   sessionLinks?: Exclude<TriageSourceSessionLinksSliceV1, { kind: 'failed' }>;
+  /** The Task's assignee is an Agent, not a person: the Session it works in, when the assignment names one. */
+  assignedAgent?: Readonly<{ sessionId?: string }>;
   /** The attempt still holding the Task; its release is read from that Session's own facts. */
   claim?: Readonly<{ attemptBinding: TodoClaimAttemptBindingV1; claimedAt?: number }>;
 }>;
@@ -61,6 +63,8 @@ export function readInternalTaskDetailDataV1(
           runId: (link as { runId: string }).runId,
         }
       : undefined;
+  const agent = record.assignedAgent !== null && typeof record.assignedAgent === 'object' && !Array.isArray(record.assignedAgent)
+    ? (record.assignedAgent as Record<string, unknown>) : undefined;
   const claim = record.claim !== null && typeof record.claim === 'object' && !Array.isArray(record.claim)
     ? (record.claim as Record<string, unknown>) : undefined;
   const attemptBinding = claim === undefined ? undefined : TodoClaimAttemptBindingV1ProtocolSchema.safeParse(claim.attemptBinding);
@@ -71,6 +75,7 @@ export function readInternalTaskDetailDataV1(
     ...(links === undefined ? {} : { links }),
     ...(runLink === undefined ? {} : { runLink }),
     ...(sessionLinks.success && sessionLinks.data.kind === 'complete' ? { sessionLinks: sessionLinks.data } : {}),
+    ...(agent === undefined ? {} : { assignedAgent: nonEmptyString(agent.sessionId) ? { sessionId: agent.sessionId } : {} }),
     ...(attemptBinding?.success !== true ? {} : { claim: { attemptBinding: attemptBinding.data,
       ...(typeof claim?.claimedAt === 'number' ? { claimedAt: claim.claimedAt } : {}) } }),
   };

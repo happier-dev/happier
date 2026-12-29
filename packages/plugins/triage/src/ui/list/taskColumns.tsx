@@ -11,7 +11,7 @@ function TaskOwner({ item, text }: Readonly<{ item: TriageListItemV1; text: Plug
   const self = useAccountActorName({ kind: 'self' });
   const owner = item.task?.assigneeLabel;
   const label = item.task?.assignedToViewer === true ? self
-    : owner === null ? text('plugins.triage.tasks.unassigned', 'Nobody') : owner;
+    : owner === null ? text('plugins.triage.tasks.unassigned', 'Unassigned') : owner;
   // An owner this read could not say leaves the cell blank, as every empty cell is (Collection, owner 2026-12-01 D12).
   if (label === undefined) return null;
   // Nobody owning a task is the common case, so it stays quieter than a name: the column reads as who, not as a

@@ -291,6 +291,8 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
     ...(task.links === undefined ? {} : { links: task.links }),
     ...(task.runLink === undefined ? {} : { runLink: task.runLink }),
     ...(sessionLinks === undefined ? {} : { sessionLinks }),
+    ...(task.assignee === undefined || task.assignee.kind === 'person' ? {}
+      : { assignedAgent: task.assignee.kind === 'session' ? { sessionId: task.assignee.sessionId } : {} }),
     ...(task.attemptBinding === undefined ? {} : { claim: { attemptBinding: task.attemptBinding,
       ...(task.claimedAt === undefined ? {} : { claimedAt: task.claimedAt }) } }),
   } satisfies InternalTaskDetailDataV1 };

@@ -1016,6 +1016,8 @@ export function TriageEditTaskScope(props: Readonly<{
   taskFields?: TriageTaskFieldsV1;
   /** What assignees and labels can be set to, from the same read, when the source declares a directory. */
   taskFieldChoices?: TriageTaskFieldChoicesV1;
+  /** The Agent this task is assigned to, by name, when its owner says an Agent has it. */
+  assignedAgent?: string;
   /** Canonical detail relationship evidence, not a second relation lookup or store. */
   linkedSessionIds?: readonly string[];
   /** The rows the window already holds: what a parent or blocker can be chosen from, and how they are named. */
@@ -1155,6 +1157,7 @@ export function TriageEditTaskScope(props: Readonly<{
     ...(props.taskFieldChoices === undefined ? {} : { fieldChoices: props.taskFieldChoices }),
     ...(assigneeDirectory === undefined ? {} : { assigneeDirectory }),
     ...(snapshot.assigneeLabel === undefined ? {} : { assigneeLabel: snapshot.assigneeLabel }),
+    ...(props.assignedAgent === undefined ? {} : { assignedAgent: props.assignedAgent }),
     ...(labelTones === null ? {} : { labelTones }),
     action: fieldAction, text, locale: context.locale, busy: write.busy });
   const blockers = editable.includes('blockedBy') && Object.hasOwn(propertyValues, 'blockedBy')

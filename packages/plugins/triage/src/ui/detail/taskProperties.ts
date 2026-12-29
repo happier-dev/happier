@@ -206,6 +206,8 @@ export type TriageTaskPropertyInputV1 = Readonly<{
   assigneeLabels?: ReadonlyMap<string, string | null>;
   /** Readable assignment from the source. Null is explicitly unassigned. */
   assigneeLabel?: string | null;
+  /** The Agent the task is assigned to, by name, while no person is: a task an Agent has is never said to be nobody's. */
+  assignedAgent?: string;
   /** The person owner's mark for one assignee's shown name, drawn before it (lab t1: the avatar, then "You"). */
   assigneeFace?: (name: string) => ReactNode;
   /** The source's own directory for these fields: people and labels are picked from it rather than typed. */
@@ -231,14 +233,14 @@ export function projectTriageTaskPropertiesV1(
     triageTaskFieldTitleV1(text, field);
   const busy = input.busy === true ? { busy: true } : {};
   const items: PropertyListItem[] = [];
-  const nobody = () => text('plugins.triage.tasks.unassigned', 'Nobody');
+  const unassigned = () => text('plugins.triage.tasks.unassigned', 'Unassigned');
   for (const field of TRIAGE_TASK_PROPERTY_FIELDS_V1) {
     if (!input.fields.includes(field) || !Object.hasOwn(values, field)) {
       // What the source says but offers no edit for here (a view-only task, a pull request): read-only, in the same
       // pill as the editable one.
-      if (field === 'assigneeIds' && input.assigneeLabel !== undefined) {
-        items.push({ id: field, label: label(field), value: input.assigneeLabel, clearLabel: nobody(), icon: 'assigned',
-          ...(input.assigneeLabel !== null && input.assigneeFace !== undefined
+      if (field === 'assigneeIds' && (input.assigneeLabel !== undefined || input.assignedAgent !== undefined)) {
+        items.push({ id: field, label: label(field), value: input.assigneeLabel ?? input.assignedAgent ?? null, clearLabel: unassigned(), icon: 'assigned',
+          ...(input.assigneeLabel != null && input.assigneeFace !== undefined
             ? { valueLeading: input.assigneeFace(input.assigneeLabel) } : {}) });
       } else if (field === 'labelIds' && values.labelIds !== undefined) {
         items.push({ id: field, label: label(field), value: values.labelIds.length === 0 ? null : values.labelIds.join(', '), icon: 'tag' });
@@ -272,9 +274,9 @@ export function projectTriageTaskPropertiesV1(
       items.push({
         id: field,
         label: label(field),
-        // Nobody is the unset value's name; people the directory cannot name yet are still someone, never nobody.
-        value: current.length === 0 ? null : shown.length === 0 ? text('plugins.triage.tasks.assignees.unnamed', 'Someone') : shown.join(', '),
-        clearLabel: nobody(),
+        // Unassigned is the unset value's name; people the directory cannot name yet are still someone.
+        value: current.length === 0 ? input.assignedAgent ?? null : shown.length === 0 ? text('plugins.triage.tasks.assignees.unnamed', 'Someone') : shown.join(', '),
+        clearLabel: unassigned(),
         icon: 'assigned',
         ...(shown.length === 1 && input.assigneeFace !== undefined ? { valueLeading: input.assigneeFace(shown[0]!) } : {}),
         ...busy,

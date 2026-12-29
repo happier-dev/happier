@@ -117,6 +117,8 @@ export type TriageEntryActionControlsPropsV1 = Readonly<{
   viewerIsAuthor: boolean;
   /** The pull request's own Review: once it found nothing on the commit shown, Fix no longer leads the row. */
   review?: TriageShownReviewV1;
+  /** An Agent already works on this entry: another start stays possible, but it is not what the entry asks for. */
+  agentAtWork?: boolean;
   /**
    * More things this entry can do that are not the one primary action: the header's More menu lists them after the
    * entry's other actions (a walkthrough, orchestration). Rows of the shared menu, never controls or a form.
@@ -425,7 +427,7 @@ export function TriageEntryActionControls(
   const primaryActionId = readTriagePrimaryActionIdV1(offered, reviewPreparation, { workflowSubject, viewerIsAuthor });
   const primary = readTriageEntryPrimaryActionV1(offered, reviewPreparation, workflowSubject, viewerIsAuthor);
   // The primary keeps its place and press; only its emphasis yields where the fix is not what the entry asks for.
-  const decisionFirst = (reviewWork !== null && reviewWork !== 'fix')
+  const decisionFirst = props.agentAtWork === true || (reviewWork !== null && reviewWork !== 'fix')
     || (nothingFound && primary !== null && readTriageActionIntentV1(primary) === 'fix');
   // Beside the one filled action stays the one quiet question (Ask); every other action is one press behind More.
   const asking = offered.find((action) => action !== primary && readTriageActionIntentV1(action) === 'ask') ?? null;
