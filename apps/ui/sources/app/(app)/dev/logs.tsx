@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, Text, Pressable } from 'react-native';
+import { View, Text } from 'react-native';
 import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
 import type { VirtualizedListRef } from '@/components/ui/lists/virtualized/virtualizedListTypes';
 import { log } from '@/log';
@@ -20,13 +20,6 @@ export default function LogsScreen() {
 
     // Subscribe to log changes
     React.useEffect(() => {
-        // Add some sample logs if empty (for demo purposes)
-        if (log.getCount() === 0) {
-            log.log('Logger initialized');
-            log.log('Sample debug message');
-            log.log('Application started successfully');
-        }
-
         // Initial load
         setLogs(log.getLogs());
 
@@ -73,11 +66,6 @@ export default function LogsScreen() {
         copyFeedback.markCopied('logs');
     };
 
-    const handleAddTestLog = () => {
-        const timestamp = new Date().toLocaleTimeString();
-        log.log(`Test log entry at ${timestamp}`);
-    };
-
     const renderLogItem = ({ item, index }: { item: string; index: number }) => (
         <View style={{
             paddingHorizontal: 16,
@@ -101,12 +89,6 @@ export default function LogsScreen() {
             {/* Header with actions */}
             <ItemList>
                 <ItemGroup title={`Logs (${logs.length})`}>
-                    <Item 
-                        title="Add Test Log"
-                        subtitle="Add a test log entry with timestamp"
-                        icon={<Icon name="plus-circle" size={24} color="#34C759" />}
-                        onPress={handleAddTestLog}
-                    />
                     <Item 
                         title="Copy All Logs"
                         icon={<Icon name="copy" size={24} color="#007AFF" />}
