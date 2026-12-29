@@ -2,7 +2,7 @@ import { PluginError, type JsonValue, type PluginInvocationContext } from '@happ
 import type { ActionContract, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolUnion,
-    growthGscDimensionRowPrefix, growthGscLegacyDimensionRowPrefix, growthGscRowV1Schema, growthGscSyncStateRowId, growthGscWindowEndingAt,
+    growthGscDayRowPrefix, growthGscDimensionRowPrefix, growthGscLegacyDimensionRowPrefix, growthGscRowV1Schema, growthGscSyncStateRowId, growthGscWindowEndingAt,
     growthGscWindowV1Schema, growthPlacementHasCloudHistory, previousGrowthGscWindow,
     type GrowthGscRowV1, type GrowthGscWindow, type GrowthRow } from '@happier-dev/plugin-sdk/protocol';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabase, type DaemonDatabaseReadTransaction, type DaemonDatabaseTransaction } from '@happier-dev/plugin-sdk/storage';
@@ -293,13 +293,17 @@ function transferredDay(item: Awaited<ReturnType<typeof listCloudHistory>>[numbe
     return transferDay.parse(item.value.row);
 }
 
+async function readTransferredDaily(service: CloudHistoryReader, siteId: string, source: Source, property: string,
+    signal: AbortSignal) {
+    const rows = await listCloudHistory(service, siteId, 'seoHistory', signal, transferPrefix('search_daily', siteId, source, property));
+    return rows.map(transferredDay).filter(row => row.site_id === siteId && row.source === source && row.property === property);
+}
+
 export async function readTransferredGscCutoff(service: CloudHistoryReader, siteId: string, property: string,
     signal: AbortSignal): Promise<string | undefined> {
-    const rows = await listCloudHistory(service, siteId, 'seoHistory', signal, transferPrefix('search_daily', siteId, 'gsc', property));
     let cutoff: string | undefined;
-    for (const item of rows) {
-        const row = transferredDay(item);
-        if (row.site_id === siteId && row.source === 'gsc' && row.property === property && (!cutoff || row.date > cutoff)) cutoff = row.date;
+    for (const { date } of await readTransferredDaily(service, siteId, 'gsc', property, signal)) {
+        if (!cutoff || date > cutoff) cutoff = date;
     }
     return cutoff;
 }
@@ -359,17 +363,16 @@ export async function readCloudSearchHistory(
     const property = searchProperty(site, source);
     const includeDimensions = projection !== 'daily';
     const [dayRows, importedDimensions, nativeDays, nativeDimensions] = await Promise.all([
-        listCloudHistory(service, site.id, 'seoHistory', signal, transferPrefix('search_daily', site.id, source)),
+        readTransferredDaily(service, site.id, source, property ?? '', signal),
         includeDimensions ? readTransferredSearchDimensions(service, site.id, source, property ?? '', signal) : [],
-        source === 'gsc' ? listNativeGscRows(service, site.id, 'gscDay', signal) : [],
+        source === 'gsc' && property ? listNativeGscRows(service, site.id, 'gscDay', signal, growthGscDayRowPrefix(property)) : [],
         source === 'gsc' && property && includeDimensions ? readNativeGscDimensions(service, site.id, property, signal, projection) : noNativeDimensions,
     ]);
-    const importedDays = dayRows.map(transferredDay);
-    const storageProperty = source === 'gsc' && !importedDays.some(row => row.property === property)
-        && importedDays.some(row => row.property === '') ? '' : property ?? '';
+    const importedDays = source === 'gsc' && property && !dayRows.length
+        ? await readTransferredDaily(service, site.id, 'gsc', '', signal) : dayRows;
     const daily = new Map<string, Daily>();
-    for (const { site_id, source: rowSource, property: rowProperty, synced_at: _syncedAt, ...row } of importedDays) {
-        if (site_id === site.id && rowSource === source && rowProperty === storageProperty) daily.set(row.date, row);
+    for (const { site_id: _siteId, source: _source, property: _property, synced_at: _syncedAt, ...row } of importedDays) {
+        daily.set(row.date, row);
     }
     const dimensions = mergeCloudSearchDimensions(importedDimensions, nativeDimensions.windows, nativeDimensions.rows, property);
     for (const item of nativeDays) if (item.kind === 'gscDay' && item.value.property === property) {

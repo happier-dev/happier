@@ -323,6 +323,7 @@ export { encodeBase64 } from './encoding.js';
 export { forgeCiRepositoryIdentityV1Schema } from './channelsForgeCi.js';
 export { formatExpressionFallbackV1 } from './discussionContent.js';
 export { formatSharedSavedSecretRefV1 } from './deployment.js';
+export { growthGscDayRowPrefix } from './growth.js';
 export { growthGscDimensionRowPrefix } from './growth.js';
 export { growthGscLegacyDimensionRowPrefix } from './growth.js';
 export { growthGscRowV1Schema } from './growth.js';

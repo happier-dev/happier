@@ -342,7 +342,7 @@ export { DeploymentTargetPreparationBaseV1ProtocolSchema } from '../deploymentTa
 export { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, WorkflowMetricSeriesResultV1ProtocolSchema } from './workflowMetricSeries.js';
 export { HAPPIER_CLOUD_TERMS_VERSION } from './hostedTerms.js';
 export {
-    GROWTH_INDEXNOW_KEY_PATTERN, growthGscDimensionRowPrefix, growthGscLegacyDimensionRowPrefix, growthGscRowV1Schema, growthGscSyncStateRowId,
+    GROWTH_INDEXNOW_KEY_PATTERN, growthGscDayRowPrefix, growthGscDimensionRowPrefix, growthGscLegacyDimensionRowPrefix, growthGscRowV1Schema, growthGscSyncStateRowId,
     growthGscWindowEndingAt, growthGscWindowV1Schema, growthPlacementHasCloudHistory,
     growthRowKindSchema, growthRowSchema, previousGrowthGscWindow,
 } from './growth.js';

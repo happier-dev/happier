@@ -32,7 +32,7 @@ import { plugin } from './manifest.js';
 import { activateAccount } from './accountRuntime.js';
 import { activate as activateBing, bingAccount } from './bing.js';
 import { SEO_ACTION_IDS, SEO_SITES_RESOURCE_ID } from './seoActionIds.js';
-import { crawlMemberPrefix, readAuditSnapshot, transferPrefix } from './crawlRepository.js';
+import { crawlMemberPrefix, readAuditSnapshot, seoHistoryRowId, transferPrefix } from './crawlRepository.js';
 import { exportSiteHistoryPage } from './growthHistoryTransfer.js';
 import { hostedIndexNowReceiptRow } from './indexNowHistory.js';
 import { auditCrawl } from './audit.js';
@@ -430,6 +430,7 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
     siteOptions?: Record<string, JsonValue>; cloudPlacement?: boolean;
     placementUnavailable?: boolean; cloudRows?: readonly JsonValue[]; cloudHistoryMoving?: boolean;
     cloudHistoryReads?: Array<{ kind: GrowthRow['kind']; idPrefix?: string; afterId?: string }>;
+    cloudHistoryPages?: Array<readonly GrowthRow[]>;
     refuseCloudHistoryRead?: (kind: GrowthRow['kind'], idPrefix?: string) => boolean;
     growthPlacementService?: GrowthPlacementService; ambientMachineId?: string;
     mountedActions?: boolean; beforeSearchMigration?: (db: DaemonDatabase) => Promise<void> } = {}) {
@@ -490,10 +491,12 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
                 if (options.refuseCloudHistoryRead?.(kind, page.idPrefix)) {
                     throw new PluginError({ code: 'fixture_search_dimensions_unavailable' });
                 }
-                return (options.cloudRows as readonly GrowthRow[])
+                const rows = (options.cloudRows as readonly GrowthRow[])
                     .filter(row => row.kind === kind && (page.afterId === undefined || row.id > page.afterId)
                         && (page.idPrefix === undefined || row.id.startsWith(page.idPrefix)))
                     .sort((a, b) => a.id.localeCompare(b.id)).slice(0, page.take);
+                options.cloudHistoryPages?.push(rows);
+                return rows;
             },
             async countSiteRows(_siteId: string, kind: GrowthRow['kind'], idPrefix: string) {
                 return (options.cloudRows as readonly GrowthRow[])
@@ -1760,7 +1763,7 @@ it('keeps Bing observation dates source-specific and inspects the exact URL incl
     placementState.cloud = true;
     const execute = vi.fn(async () => { throw new PluginError({ code: 'machine_target_unavailable' }); });
     rows.push(
-        { kind: 'gscDay', id: 'day', value: { property: fixtureOrigin, date: '2026-10-31', clicks: 4, impressions: 8, ctr: 0.5, position: 2 } },
+        { kind: 'gscDay', id: `${fixtureOrigin}:2026-10-31`, value: { property: fixtureOrigin, date: '2026-10-31', clicks: 4, impressions: 8, ctr: 0.5, position: 2 } },
         { kind: 'gscDimension', id: 'page', value: { property: fixtureOrigin, dimension: 'page', key: fixtureOrigin + '/',
             windowStart: '2026-10-24', windowEnd: '2026-10-31', clicks: 4, impressions: 8, ctr: 0.5, position: 2 } },
     );
@@ -3515,6 +3518,39 @@ describe('SEO backend with SQLite and HTTP', () => {
             deployDays: ['2026-11-20'] });
         expect(result.daily).toHaveLength(1);
         expect(result.deployPages).toEqual([expect.objectContaining({ windowStart: '2026-11-20', windowEnd: '2026-11-26' })]);
+    });
+
+    it('reads daily observations for the selected property and retains legacy days as a fallback', async () => {
+        const property = 'https://selected.example/';
+        const cloudRows: GrowthRow[] = [];
+        const cloudHistoryPages: Array<readonly GrowthRow[]> = [];
+        const { site, action } = await hostFixture(property, { cloudPlacement: true, cloudRows, cloudHistoryPages });
+        const day = (property: string, date: string): GrowthRow => ({
+            kind: 'seoHistory', id: seoHistoryRowId('search_daily', site.id, 'gsc', property, date),
+            value: { table: 'search_daily', row: { site_id: site.id, source: 'gsc', property, date,
+                clicks: 1, impressions: 2, ctr: 0.5, position: 3, synced_at: 4 } },
+        });
+        const legacy = day('', '2026-12-01');
+        const selected = day(property, '2026-12-02');
+        const native: GrowthRow = { kind: 'gscDay', id: `${property}:2026-12-03`,
+            value: { property, date: '2026-12-03', clicks: 2, impressions: 4, ctr: 0.5, position: 3 } };
+        cloudRows.push(legacy, native);
+        for (let i = 0; i < 12; i++) {
+            const other = `https://other-${i}.example/`;
+            cloudRows.push(day(other, '2026-12-01'), {
+                kind: 'gscDay', id: `${other}:2026-12-03`, value: { property: other, date: '2026-12-03', clicks: 2, impressions: 4, ctr: 0.5, position: 3 },
+            });
+        }
+        const read = () => action(SEO_ACTION_IDS.gscReport, { siteId: site.id });
+        const dailyRows = () => cloudHistoryPages.flat().filter(row =>
+            row.kind === 'gscDay' || row.kind === 'seoHistory' && row.value.table === 'search_daily');
+        await expect(read()).resolves.toMatchObject({ daily: [{ date: '2026-12-01' }, { date: '2026-12-03' }] });
+        expect(new Set(dailyRows().map(row => row.id))).toEqual(new Set([legacy.id, native.id]));
+
+        cloudHistoryPages.length = 0;
+        cloudRows.push(selected);
+        await expect(read()).resolves.toMatchObject({ daily: [{ date: '2026-12-02' }, { date: '2026-12-03' }] });
+        expect(new Set(dailyRows().map(row => row.id))).toEqual(new Set([selected.id, native.id]));
     });
 
     it('names the last Search sync of a Cloud site and compares deploys across days without observations', async () => {

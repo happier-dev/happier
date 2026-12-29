@@ -17,6 +17,10 @@ export function growthGscSyncStateRowId(property: string): string {
     return `gsc-sync-state:${property}`;
 }
 
+export function growthGscDayRowPrefix(property: string): string {
+    return `${property}:`;
+}
+
 /** Legacy snapshots use property and dimension prefixes without observation dates. */
 export function growthGscLegacyDimensionRowPrefix(property: string, dimension?: 'query' | 'page'): string {
     return JSON.stringify(dimension ? [property, dimension] : [property]).slice(0, -1) + ',';

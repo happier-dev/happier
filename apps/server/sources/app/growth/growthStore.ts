@@ -41,7 +41,7 @@ import {
 import { readReplacedTransferredGscRows } from '@happier-dev/plugins-seo/hosted';
 import { SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
 import {
-    growthGscDimensionRowId, growthGscDimensionRowPrefix, growthGscLegacyDimensionRowPrefix, growthGscRowV1Schema, growthGscSyncStateRowId,
+    growthGscDayRowPrefix, growthGscDimensionRowId, growthGscDimensionRowPrefix, growthGscLegacyDimensionRowPrefix, growthGscRowV1Schema, growthGscSyncStateRowId,
     growthGscWindowV1Schema, previousGrowthGscWindow, type GrowthGscRowV1, type GrowthGscWindow,
 } from '@happier-dev/protocol/growth/gscRowsV1';
 
@@ -872,7 +872,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 kind: 'gscDimension', id: growthGscDimensionRowId(prefix, value.key), value,
             });
             const prepared = daily.map(value => prepareRow(siteId, {
-                kind: 'gscDay', id: `${property}:${value.date}`, value: { ...value, property, syncedAt },
+                kind: 'gscDay', id: growthGscDayRowPrefix(property) + value.date, value: { ...value, property, syncedAt },
             }));
             const existing = new Map<string, GrowthRow>();
             await runBatches(portableQueryChunks({ values: [stateKey, ...prepared.map(({ key }) => key)], bindingsPerValue: 1, fixedBindings: 1 }), async keys => {
