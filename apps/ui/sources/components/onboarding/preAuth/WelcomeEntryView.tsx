@@ -6,7 +6,7 @@ import {
     type HappierRadioChoiceOption,
 } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
-import { Platform, View, type LayoutChangeEvent } from 'react-native';
+import { Platform, View, type LayoutChangeEvent, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { HomeCertificateSignInSource } from '@/auth/flows/homeCertificateSignIn';
@@ -258,9 +258,12 @@ function WelcomeDoors({
                     </View>}
                     {model.trust || model.plainSignUp ? (
                         <View style={styles.trust}>
-                            {model.plainSignUp ? <Text testID="welcome-plain-sign-up" style={styles.trustText}>{model.plainSignUp}</Text> : null}
+                            {model.plainSignUp ? <PlanetCard shown={!model.heading}>
+                                <Text testID="welcome-plain-sign-up" style={styles.trustText}>{model.plainSignUp}</Text>
+                            </PlanetCard> : null}
                             {model.trust ? <Text testID="welcome-trust" style={styles.trustText}>{model.trust}</Text> : null}
-                            {model.retention && !retentionInCorner ? (
+                            {/* The Home's retention line belongs to the greeting, not to a later step's ways. */}
+                            {model.retention && !retentionInCorner && (model.heading || model.trust) ? (
                                 <View style={styles.retention}>
                                     <RelayRetentionDisclosure testID="welcome-retention"
                                         disclosure={{ ...model.retention, retry: interaction?.onRetryRetention }} />
@@ -338,6 +341,17 @@ function PendingPrimaryDoor() {
     );
 }
 
+/** The retention note's card, for quiet words that stand on the planet: a phone's tail, or a later step's long column. */
+function PlanetCard({ shown, style, children }: Readonly<{ shown: boolean; style?: ViewStyle; children: React.ReactNode }>) {
+    const { theme } = useUnistyles();
+    return shown ? (
+        <GlassSurface surfaceGroup="card" nested finishRole={null} solidColor={theme.colors.surface.base}
+            style={[stylesheet.planetCard, { borderColor: theme.colors.border.default }, style]}>
+            {children}
+        </GlassSurface>
+    ) : children;
+}
+
 const WELCOME_NOTICE_LAYER = 'welcome-notices';
 
 function WelcomeNotices({ notices, onAction, placement, compact, motionKey, onMeasure }: Readonly<{
@@ -350,7 +364,6 @@ function WelcomeNotices({ notices, onAction, placement, compact, motionKey, onMe
     onMeasure: (height: number) => void;
 }>) {
     const box = React.useRef<View>(null);
-    const { theme } = useUnistyles();
     const empty = notices.length === 0;
     const lines = notices.map(notice => <WelcomeNotice key={notice.slot} notice={notice} onAction={onAction} />);
     React.useLayoutEffect(() => {
@@ -370,12 +383,7 @@ function WelcomeNotices({ notices, onAction, placement, compact, motionKey, onMe
             <StepMotionLayer layerKey={WELCOME_NOTICE_LAYER} stepKey={motionKey} active={motionKey !== undefined}
                 warmOnMount={false} retainContent style={stylesheet.noticeLines}>
                 {/* On a phone the tail stands on the planet, so its words take the same card as the retention note. */}
-                {placement === 'tail' && compact && !empty ? (
-                    <GlassSurface surfaceGroup="card" nested finishRole={null} solidColor={theme.colors.surface.base}
-                        style={[stylesheet.noticeTailCard, { borderColor: theme.colors.border.default }]}>
-                        {lines}
-                    </GlassSurface>
-                ) : lines}
+                <PlanetCard shown={placement === 'tail' && compact && !empty} style={stylesheet.noticeTailCard}>{lines}</PlanetCard>
             </StepMotionLayer>
         </View>
     );
@@ -501,6 +509,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     noticeTailCard: {
         gap: theme.space.s12,
         marginVertical: -(theme.space.s8 + StyleSheet.hairlineWidth),
+    },
+    planetCard: {
         paddingVertical: theme.space.s8,
         paddingHorizontal: theme.space.s12,
         borderWidth: StyleSheet.hairlineWidth,

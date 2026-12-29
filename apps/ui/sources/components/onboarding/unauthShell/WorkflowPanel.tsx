@@ -95,7 +95,7 @@ export type WorkflowPanelProps = Readonly<{
     transitionKey: string;
     warmStepMotion?: boolean;
     presentation?: WorkflowPanelPresentation;
-    /** `minLimb`, on a computer's Welcome: where the planet's upper edge may start, clear of the column. */
+    /** `minLimb`, on the Welcome: where the planet's upper edge may start, clear of the column's words. */
     onColumnLayout?: (event: LayoutChangeEvent, minLimb?: number) => void;
     /** The same place when the column has moved without a new layout of its own. */
     onWelcomeMinLimb?: (minLimb: number) => void;
@@ -257,8 +257,10 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
     const welcomeColumnHeight = React.useRef<number | null>(null);
     const placeWelcomeColumn = React.useCallback((y: number, height: number) => {
         setHeaderClearance(Math.max(0, Math.floor(y - headerBottom)));
-        return isMobile ? undefined : y + height + planetGap;
-    }, [headerBottom, isMobile, planetGap]);
+        // A phone's column ends with the Home door and, without room above, the notice. Both stand on their own surface
+        // over the planet, so it only stays below the words above that door.
+        return isMobile ? y + height - welcomeOverflow - CORNER_PILL_HEIGHT_PX : y + height + planetGap;
+    }, [headerBottom, isMobile, planetGap, welcomeOverflow]);
     const onWelcomeColumnLayout = React.useCallback((event: LayoutChangeEvent) => {
         const { y, height } = event.nativeEvent.layout;
         welcomeColumnHeight.current = height;

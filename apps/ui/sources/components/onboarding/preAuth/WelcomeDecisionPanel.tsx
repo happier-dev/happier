@@ -46,6 +46,8 @@ export type WelcomeDecisionPanelProps = Readonly<{
     restoreApprovalVisible?: boolean;
     /** The pairing step already presents certificate repair for this Home. */
     pairingCertificateRepairProfileId?: string;
+    /** The Home whose code stands above these ways and says there that its address is not encrypted. */
+    pairingPlainHttpProfileId?: string;
     onLeaveRestore?: () => void;
     onOpenTerminalLink?: () => void;
     /** Marks Approve puts first on the ways row (Back on a computer, the recovery key). */
@@ -260,6 +262,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
         returningGreeting,
         homeCertificate,
         homeCertificateProblem,
+        plainHttpSaid: certificateProfile != null && certificateProfile.id === props.pairingPlainHttpProfileId,
         hasHome,
         isHappierCloud: isHappierCloudHomeOrigin(options.serverUrlForCopy),
         serviceName,

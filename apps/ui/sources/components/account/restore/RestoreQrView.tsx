@@ -73,6 +73,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         width: '100%',
         maxWidth: STEP_DOOR_WIDTH_PX,
     },
+    embeddedPlainHttpNotice: {
+        marginTop: theme.space.s12,
+    },
     noticeCard: {
         borderWidth: 1,
         borderColor: theme.colors.border.default,
@@ -221,6 +224,7 @@ export type RestoreQrViewProps = Readonly<{
         onOpenTerminalLink?: () => void,
         approvalVisible?: boolean,
         pairingCertificateRepairProfileId?: string,
+        pairingPlainHttpProfileId?: string,
     ) => React.ReactNode;
     onOpenScanQr?: () => void;
     onOpenPairingLinkEntry?: () => void;
@@ -418,6 +422,8 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
     const code = pairing.phase === 'ready' ? pairing : approvedCode;
     const visibleTargetLabel = presentation.contextualFacts !== 'none' ? targetLabel : null;
     const hasStatusContent = pendingCode || code !== null || presentation.activity || visibleTargetLabel !== null;
+    const plainHttp = hasStatusContent && targetProfile !== null
+        && isPrivateHttpHomeApplicationUrl(linkedAddress ?? resolveHomeConnectionAddress(targetProfile));
     const openSecretKeyLogin = () => {
         if (embedded && props.onOpenSecretKeyLogin) {
             props.onOpenSecretKeyLogin();
@@ -527,9 +533,14 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                         </GlassSurface>
                     ) : null}
                 </View>}
-                {hasStatusContent && targetProfile
-                    && isPrivateHttpHomeApplicationUrl(linkedAddress ?? resolveHomeConnectionAddress(targetProfile))
-                    ? <StepFieldHelp>{t('errors.privateHomeHttpNotice')}</StepFieldHelp> : null}
+                {!plainHttp ? null : embedded ? (
+                    <View style={[styles.embeddedRequesterNotice, styles.embeddedPlainHttpNotice]}>
+                        <HappierBodyEdgeContext.Provider value>
+                            <SurfaceStateCard testID="restore-home-plain-http" size="line" lineLayout="notice" kind="warning"
+                                title={t('errors.privateHomeHttpNotice')} accessibilitySemantics="status" />
+                        </HappierBodyEdgeContext.Provider>
+                    </View>
+                ) : <StepFieldHelp>{t('errors.privateHomeHttpNotice')}</StepFieldHelp>}
 
                 {showEmbeddedActions ? (
                     // Approved keeps the ways visible during credential adoption and the exit animation.
@@ -571,6 +582,7 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                                     props.onOpenTerminalLink,
                                     approvalVisible,
                                     certificateButton ? targetProfile?.id : undefined,
+                                    plainHttp ? targetProfile?.id : undefined,
                                 );
                             }
                             const openScan = canOpenScanner ? props.onOpenScanQr : undefined;

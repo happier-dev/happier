@@ -277,6 +277,8 @@ export function projectWelcomeEntryViewModel(
         retrying?: boolean;
         homeCertificate?: HomeAuthenticationCertificate | null;
         homeCertificateProblem?: Readonly<{ title: string; body: string }> | null;
+        /** The page around these ways already says that this Home's address is not encrypted. */
+        plainHttpSaid?: boolean;
     }>,
 ): WelcomeEntryViewModel {
     const { options } = input;
@@ -294,7 +296,7 @@ export function projectWelcomeEntryViewModel(
         if (display) (row.emphasis === 'tertiary' ? quietWays : doors).push({ index, display });
     });
     const notices: Notice[] = [];
-    if (input.hasHome && options.homeAddress && isPrivateHttpHomeApplicationUrl(options.homeAddress)) {
+    if (input.hasHome && !input.plainHttpSaid && options.homeAddress && isPrivateHttpHomeApplicationUrl(options.homeAddress)) {
         notices.push({ slot: 'home_transport', testID: 'welcome-home-plain-http', kind: 'warning',
             title: t('errors.privateHomeHttpNotice') });
     }

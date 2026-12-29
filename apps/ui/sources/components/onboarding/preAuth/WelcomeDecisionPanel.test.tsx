@@ -782,7 +782,10 @@ describe('WelcomeDecisionPanel', () => {
             ...baseOptions.authenticationActions!, ...providerOffers('github', [['login', 'keyless'], ['provision', 'keyless']]),
         ] };
         expect((await renderPanel(options).screenPromise).findByTestId('welcome-plain-sign-up')).toBeNull();
-        expect((await renderPanel(options, undefined, true, true).screenPromise).findByTestId('welcome-plain-sign-up')).toBeTruthy();
+        const login = await renderPanel({ ...options, retentionDisclosure: { kind: 'summary', summary: 'Home retention sample' } }, undefined, true, true).screenPromise;
+        expect(login.findByTestId('welcome-plain-sign-up')).toBeTruthy();
+        // The Home's retention line belongs to the Welcome.
+        expect(login.findByTestId('welcome-retention')).toBeNull();
     });
 
     it('puts it in the place of the product line, which would promise end-to-end encryption', async () => {
