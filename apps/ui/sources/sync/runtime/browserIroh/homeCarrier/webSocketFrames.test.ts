@@ -136,7 +136,7 @@ describe('browserIroh/homeCarrier/webSocketFrames server decoding', () => {
             expect(decoder.push(chunk)).toEqual([{ fin: true, opcode: WEB_SOCKET_OPCODE.binary, payload }]);
             expect(buffer.length).toBe(splitAt);
             if (frameCount === 2 || frameCount === 64) {
-                retainedBytes.push(buffer['chunks'].reduce((bytes, entry) => bytes + (entry?.buffer.byteLength ?? 0), 0));
+                retainedBytes.push(buffer['chunks'].reduce((bytes: number, entry: Uint8Array | undefined) => bytes + (entry?.buffer.byteLength ?? 0), 0));
             }
         }
 

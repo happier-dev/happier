@@ -945,8 +945,9 @@ async function runExecutableHomeAuthentication(
                     : {}),
             }),
         }, async response => ({ response, payload: await response.json().catch(() => null) })));
+        const homeTarget = request.authority.target;
         const targetIsCurrent = () => {
-            const currentHome = resolveHomeAuthenticationTarget(request.authority.target);
+            const currentHome = resolveHomeAuthenticationTarget(homeTarget);
             return currentHome?.serverIdentityId === resolvedTarget.serverIdentityId
                 && currentHome.serverId === resolvedTarget.serverId
                 && currentHome.certificateTarget.status === 'ready'
