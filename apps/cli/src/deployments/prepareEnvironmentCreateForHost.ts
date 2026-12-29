@@ -264,7 +264,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
             // Identity borrows the live push-maintained observation for own-Account Bearer reads (0 HTTP);
             // signed Action headers still read fresh HTTP, and Home enforces live authority on publish().
             const storage = await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: host.serverHttpBaseUrl,
-                authorizationHeaders, signal: context.signal, usage: 'identity', predecessor: 'read' });
+                authorizationHeaders: authorizationHeaders ?? undefined, signal: context.signal, usage: 'identity', predecessor: 'read' });
             const { mode, material } = storage;
             if (teamCustodian && (mode === 'e2ee' ? !material : binding?.accountEncryptionMode !== 'plain')) {
                 return { ...projectDeploymentFailure('deployment_create_machine_encryption_unavailable'), effectAttempted: false };

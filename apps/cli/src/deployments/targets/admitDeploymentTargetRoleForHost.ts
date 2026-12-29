@@ -387,7 +387,7 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
             || !isDeepStrictEqual(retained.providerIdentity, input.providerIdentity)
             || !isDeepStrictEqual(retained.providerEnvironment, input.providerEnvironment))) return refuse('target_mismatch');
         if (runCreation) {
-            if (workflowDataCreationTargetsSourceBranch(runCreation, content.providerIdentity)
+            if (!content.providerIdentity || workflowDataCreationTargetsSourceBranch(runCreation, content.providerIdentity)
                 || content.providerIdentity.providerAccountId !== runCreation.result.providerIdentity.providerAccountId
                 || content.providerIdentity.providerResourceId !== runCreation.result.providerIdentity.providerResourceId
                 || !isDeepStrictEqual(input.credentialPrincipal, runCreation.input.credentialPrincipal)) return refuse('target_mismatch');

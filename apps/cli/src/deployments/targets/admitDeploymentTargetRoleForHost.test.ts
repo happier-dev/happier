@@ -190,22 +190,15 @@ describe('deployment role host admission', () => {
             expect(effects).toBe(0);
             return;
         }
-        if (changedReceipt) {
-            expect(first, evidence()).toMatchObject({ ok: false, errorCode: 'target_mismatch', effectAttempted: false });
-            expect(effects).toBe(0);
-            return;
-        }
-        if (rollback) {
-            // Going back to a retained version replaces no data, so one press runs it.
-            expect(first, evidence()).toMatchObject({ ok: true, result: { deploymentId: accepted.id } });
-            expect(reads).toEqual([{ account: requester, role: 'manager', environmentId }, { account: requester, role: 'reader', environmentId }]);
-            expect(effects).toBe(1);
-            return;
-        }
         expect(first, evidence()).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
         if (first.ok || !isRecord(first.details) || typeof first.details.reviewDigest !== 'string') throw new Error('Expected the Controller review');
         expect(effects).toBe(0);
         const confirmed = await execute('page-confirm', first.details.reviewDigest);
+        if (changedReceipt) {
+            expect(confirmed, JSON.stringify({ confirmed, reads })).toMatchObject({ ok: false, errorCode: 'target_mismatch', effectAttempted: false });
+            expect(effects).toBe(0);
+            return;
+        }
         expect(confirmed, JSON.stringify({ confirmed, reads })).toMatchObject({ ok: true, result: { deploymentId: accepted.id } });
         expect(reads).toEqual([{ account: requester, role: 'manager', environmentId },
             { account: requester, role: 'manager', environmentId }, { account: requester, role: 'reader', environmentId }]);
@@ -1162,6 +1155,10 @@ describe('deployment role host admission', () => {
         captured = selection(fixture.input.providerIdentity.providerEnvironment!);
         await expect(admitDeploymentTargetRoleForHost({ ...own, input: { ...request.input, ...captured } }, fixture.host))
             .rejects.toMatchObject({ code: 'target_mismatch' });
+        // A Link that records no provider resource can't prove which source the branch came from.
+        captured = child;
+        row.content = {};
+        await expect(admitDeploymentTargetRoleForHost(own, fixture.host)).rejects.toMatchObject({ code: 'target_mismatch' });
     });
 
     it('refuses branch deletion from a standard Environment even with caller-asserted preview ownership', async () => {
