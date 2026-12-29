@@ -507,6 +507,7 @@ import type { PermissionMode } from './domains/permissions/permissionTypes';
 import { ACCOUNT_SETTINGS_QUIET_FLUSH_DELAY_MS, scheduleDebouncedPendingSettingsFlush } from './engine/pending/pendingSettings';
 import {
     applySettingsLocalDelta,
+    reprojectPendingAccountSettings,
     requireOneShotAccountSettingsMutationApplied,
     syncSettings as syncSettingsEngine,
     type OneShotAccountSettingsPreparedCommitResult,
@@ -2014,7 +2015,7 @@ class Sync {
         });
         // Nothing changed in this tab: what it shows is worked out again with what waits on the whole device.
         subscribeOtherTabsPendingAccountSettings(() => this.pendingSettingsScope,
-            () => storage.getState().applySettingsLocal({}, true, this.pendingSettings));
+            () => reprojectPendingAccountSettings(this.pendingSettings));
         fireAndForget(Promise.resolve().then(() => {
             if (isEmbedWindowContext()) return;
             const pruned = pruneStaleInstanceChangesCursors({

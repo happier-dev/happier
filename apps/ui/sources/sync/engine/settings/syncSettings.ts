@@ -1326,6 +1326,11 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
     // the next deliberate mutation above; a GET must not rewrite another writer's document.
 }
 
+/** Works out what this tab shows again after another tab changed what waits. Nothing changed here, so nothing is saved. */
+export function reprojectPendingAccountSettings(pendingSettings: Partial<Settings>): void {
+    storage.getState().applySettingsLocal({}, true, pendingSettings);
+}
+
 export function applySettingsLocalDelta(params: {
     expectedSettingsScope: AccountSettingsScope | null;
     delta: Partial<Settings>;
