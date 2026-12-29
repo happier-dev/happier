@@ -516,6 +516,7 @@ function InventorySection(
     const presentation = state.presentations.get(row.key);
     const title = presentation?.facts.title ?? row.key;
     const context = presentation?.facts.context;
+    const backupHistoryHref = presentation?.backupHistoryHref;
     const reason = props.providerReasons?.get(row.key);
     const machineId = (presentation && inventoryRowGroupMachine(presentation, section.machineGroupKey)?.machineId)
       ?? props.input.machine?.machineId;
@@ -537,6 +538,9 @@ function InventorySection(
         divider={false}
         action={row.kind === 'software' && row.subject === 'recipe' ? (
           <SoftwareRecipeRemovalAction row={row} name={title} machineId={machineId} testID={`${props.testID}.row.${row.key}`} />
+        ) : backupHistoryHref ? (
+          <SectionActionButton destination title={t('projects.deployments.databaseHistoryTitle')}
+            testID={`${props.testID}.row.${row.key}.backupHistory`} onPress={() => props.go(backupHistoryHref)} />
         ) : undefined}
         onPress={presentation?.home.href ? () => props.go(inventoryRowHomeHref(presentation, section.machineGroupKey)) : undefined}
       />

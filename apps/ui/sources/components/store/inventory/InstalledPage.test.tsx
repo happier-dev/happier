@@ -735,6 +735,62 @@ it('moves the App family by its native pages and keeps each Environment home rea
     expect(page.findByTestId('store.installed.section.app.next')).toBeNull();
 });
 
+it('opens backup history from the configured Team App row while keeping the owning Account row unchanged', async () => {
+    const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
+    const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
+    const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const home = await account.restore({ serverIdentityId: 'srv_installed_shared_backups', machines: [] });
+    const scope = storage.getState().settingsScope!;
+    const shared = createDeploymentEnvironmentHeaderV1({
+        id: 'team-app', contentArtifactId: 'team-app-content', serverId: scope.serverId,
+        owner: { kind: 'team', teamId: 'team' },
+        capabilities: { role: 'reader', read: true, deploy: false, editData: false, manage: false,
+            manageBindings: false, manageTargets: false, delete: false },
+    });
+    const owned = createDeploymentEnvironmentHeaderV1({
+        id: 'own-app', contentArtifactId: 'own-app-content', serverId: scope.serverId,
+        owner: { kind: 'account', accountId: scope.accountId },
+    });
+    const context = await captureLazyActionAccountContext(scope.serverId);
+    onTestFinished(() => context.dispose());
+    for (const environment of [shared, owned]) {
+        const { content } = createDeploymentEnvironmentDetailV1({ environment });
+        await context.createArtifactDocument({ artifactId: environment.contentArtifactId,
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: environment.id },
+            body: JSON.stringify({ ...content, backup: {
+                configRevision: 1, destinationRef: { pluginId: 'example.storage', localId: 'open' },
+                occurrenceId: 'destination', config: {}, credentialBindings: [],
+                sources: [{ kind: 'volume', sourceId: 'files', service: 'app', volume: 'files', consistency: 'stopDuringCopy' }],
+                ownership: { environmentId: environment.id, prefix: 'backups' }, retention: { kind: 'keepEverything' },
+            } }),
+        });
+    }
+    account.home.answer(home.serverId, '/v1/deployments/environments', { body: {
+        ok: true, items: [shared, owned], runtimeTargetLinks: [], coverage: 'complete', nextCursor: null,
+    } });
+    const page = await renderScreen(<PluginSurfaceFocusEligibilityProvider active><InstalledPage /></PluginSurfaceFocusEligibilityProvider>);
+    const rowId = (id: string) => `store.installed.section.app.row.${serverAccountScopedResourceKey(scope, 'app', id)}`;
+    const description = (id: string) => page.findAllByTestId(rowId(id)).find(node => 'description' in node.props)?.props.description;
+    await waitForHomeGovernance(() => expect(page.findHostByTestId(rowId(owned.id))).not.toBeNull());
+    expect(description(shared.id)).toBe('Backup configured');
+    expect(page.getTextContent()).toContain('Backup configured');
+    expect(page.getTextContent()).toContain(t('projects.deployments.databaseHistoryTitle'));
+    expect(description(owned.id)).toBeNull();
+    expect(page.findByTestId(`${rowId(owned.id)}.backupHistory`)).toBeNull();
+    expect(page.findByTestId('store.installed.section.configuredBackup')).toBeNull();
+
+    await page.pressByTestIdAsync(`${rowId(shared.id)}.backupHistory`);
+    expect(routeMock.push).toHaveBeenLastCalledWith(buildDeploymentEnvironmentHref({ serverId: shared.serverId,
+        projectSourceId: shared.projectSourceId, environmentId: shared.id, tab: 'settings', section: 'backups' }));
+    await page.pressByTestIdAsync(rowId(shared.id));
+    expect(routeMock.push).toHaveBeenLastCalledWith(buildDeploymentEnvironmentHref({ serverId: shared.serverId,
+        projectSourceId: shared.projectSourceId, environmentId: shared.id }));
+    await page.pressByTestIdAsync(rowId(owned.id));
+    expect(routeMock.push).toHaveBeenLastCalledWith(buildDeploymentEnvironmentHref({ serverId: owned.serverId,
+        projectSourceId: owned.projectSourceId, environmentId: owned.id }));
+});
+
 it('lists what is installed and leaves saved Checks, Backups and Setups to their own homes', async () => {
     const { AutomationDefinitionDetailSchema, HomeMonitorStoredAutomationDefinitionV1Schema } = await import('@happier-dev/protocol/automations/automationApiV3');
     const { HOME_MONITOR_EVENT_REFS_V1 } = await import('@happier-dev/protocol/deployments/healthCheckV1');

@@ -2016,6 +2016,7 @@ const storeInstalledTranslations = {
     fewer: 'Moins',
     sectionNone: 'Rien pour l’instant.',
     browserProfileEmpty: 'Profil de navigateur, sans extension pour l’instant',
+    backupConfigured: 'Sauvegarde configurée',
     browseKind: 'Parcourir',
     sectionUnavailable: 'Impossible de les charger pour le moment.',
     sectionPartial: 'Une partie n’est pas encore chargée.',

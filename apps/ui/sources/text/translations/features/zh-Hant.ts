@@ -1976,6 +1976,7 @@ const storeInstalledTranslations = {
     fewer: '收合',
     sectionNone: '還沒有。',
     browserProfileEmpty: '瀏覽器設定檔,還沒有擴充功能',
+    backupConfigured: '已設定備份',
     browseKind: '瀏覽',
     sectionUnavailable: '暫時無法載入。',
     sectionPartial: '部分內容尚未載入。',

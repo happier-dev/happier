@@ -1955,6 +1955,7 @@ const storeInstalledTranslations = {
     fewer: '收起',
     sectionNone: '还没有。',
     browserProfileEmpty: '浏览器配置文件,还没有扩展',
+    backupConfigured: '已配置备份',
     browseKind: '浏览',
     sectionUnavailable: '暂时无法加载。',
     sectionPartial: '部分内容尚未加载。',

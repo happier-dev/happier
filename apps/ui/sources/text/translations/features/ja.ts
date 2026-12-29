@@ -1972,6 +1972,7 @@ const storeInstalledTranslations = {
     fewer: '少なく表示',
     sectionNone: 'まだありません。',
     browserProfileEmpty: 'ブラウザプロファイル(拡張機能はまだありません)',
+    backupConfigured: 'バックアップ設定済み',
     browseKind: '見てみる',
     sectionUnavailable: '今は読み込めませんでした。',
     sectionPartial: '一部がまだ読み込まれていません。',

@@ -1984,6 +1984,7 @@ const storeInstalledTranslations = {
     fewer: 'Меньше',
     sectionNone: 'Пока ничего.',
     browserProfileEmpty: 'Профиль браузера, пока без расширений',
+    backupConfigured: 'Резервное копирование настроено',
     browseKind: 'Обзор',
     sectionUnavailable: 'Сейчас не удалось загрузить.',
     sectionPartial: 'Часть ещё не загрузилась.',

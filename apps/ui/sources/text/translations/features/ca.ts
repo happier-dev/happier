@@ -1996,6 +1996,7 @@ const storeInstalledTranslations = {
     fewer: 'Menys',
     sectionNone: 'Encara res.',
     browserProfileEmpty: 'Perfil del navegador, encara sense extensions',
+    backupConfigured: 'Còpia de seguretat configurada',
     browseKind: 'Explora',
     sectionUnavailable: 'No s’han pogut carregar ara.',
     sectionPartial: 'Una part encara no s’ha carregat.',

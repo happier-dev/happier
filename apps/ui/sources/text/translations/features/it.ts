@@ -1993,6 +1993,7 @@ const storeInstalledTranslations = {
     fewer: 'Meno',
     sectionNone: 'Ancora niente.',
     browserProfileEmpty: 'Profilo del browser, ancora senza estensioni',
+    backupConfigured: 'Backup configurato',
     browseKind: 'Sfoglia',
     sectionUnavailable: 'Impossibile caricarli ora.',
     sectionPartial: 'Una parte non è ancora caricata.',
