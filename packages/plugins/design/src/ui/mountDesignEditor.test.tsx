@@ -4072,7 +4072,9 @@ describe('Studio tools on a brand-new Work', () => {
             const seed = opened.seed;
             const expectedBasis = kind === 'repo' ? { ref, repoSaveBasis }
                 : { ref: { serverId: 'home', artifactId: 'selected-work' }, expectedRevision: revision };
-            expect(seed.currentUiContext?.detail).toMatchObject(expectedBasis);
+            expect(seed.currentUiContext?.detail).toMatchObject({
+                ...expectedBasis, frameId, expectedFrameRevision: work.frames[frameId]!.frameRevision, nodeIds: [selected],
+            });
             expect(seed.currentUiContext?.navigation.title).toContain(kind === 'repo' ? repoSaveBasis.manifestHash : 'version 7');
             expect(seed.currentUiContext?.detail).not.toHaveProperty('selection');
             const attachment = seed.attachments?.[0];

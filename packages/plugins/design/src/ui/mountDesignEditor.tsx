@@ -1461,15 +1461,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const frameId = selection?.frameId;
     const frame = typeof frameId === 'string' ? saved?.work.frames[frameId] : undefined;
     if (selection && !frame) throw new Error(say('plugins.design.ui.theSelectedFrameIsNo', 'The selected frame is no longer in the design.'));
-    const selected = selection && frame ? { ...saved?.basis, ...selection, expectedFrameRevision: frame.frameRevision } : undefined;
+    const selected = selection && frame ? { ...selection, expectedFrameRevision: frame.frameRevision } : undefined;
     const contextDetail = { ...saved?.basis, ...(projectKey ? { projectKey } : {}), ...detail,
       ...(linkedLayer && saved?.artifact ? { target: designCanvasNodeRef(saved.work, saved.artifact, linkedLayer) } : {}),
-      ...(typeof frameId === 'string' && frame ? { frameId, expectedFrameRevision: frame.frameRevision } : {}),
+      ...selected,
     };
     const revision = artifact ? artifact.revision.bodyVersion : repo?.basis;
     const request: Parameters<PluginUiHostApi['openSideChat']>[0] = { kind: 'seed', record: refinementRecord, seed: {
       prompt,
-      ...(selected ? { attachments: [designSelectionAttachment(selected)] } : {}),
+      ...(selected ? { attachments: [designSelectionAttachment({ ...saved.basis, ...selected })] } : {}),
       currentUiContext: designUiContext({ title, reference: workRef, ...(revision === undefined ? {} : { revision }), detail: contextDetail }),
     } };
     return input.hostApi?.openSideChat(request);
