@@ -478,7 +478,7 @@ function withHostActionsSettings<Context extends ActionExecutorContext>(
 }
 
 type ExecutionRunRpcInstalledActionDeps = ActionExecutorDeps & Required<Pick<ActionExecutorDeps,
-  'executionRunStart' | 'executionRunGet' | 'executionRunWait' | 'executionRunAction'>>;
+  'executionRunStart' | 'executionRunList' | 'executionRunGet' | 'executionRunWait' | 'executionRunAction'>>;
 
 export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDepsParams): ExecutionRunRpcInstalledActionDeps {
   const actionsSettingsProvider = params.actionsSettingsProvider ?? createActionSettingsProvider();

@@ -56,7 +56,7 @@ import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/prot
 import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { openMachineSessionSecretGrantV1, SessionSecretGrantRequestV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { ExternalActionRequesterInvocationV1Schema, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1, projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewHomeActionInputV2Schema, SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { deriveWorkspaceSyncRelationshipId, projectWorkspaceSyncAdmissionInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { isExternalActionInvocationTransportFrameV2, openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -368,8 +368,20 @@ it('uses current Broker consent before dispatching Cloud Start, Send and Models 
             'happier.agent.cursor/cursor-account': { source: 'connected' as const, selection: 'profile' as const, profileId: ref.accountId },
         } },
     };
-    const start = { ...selection, directory: { kind: 'managed' as const }, sessionPlacement: { kind: 'home' as const },
-        initialInput: { text: 'Start on the Broker' }, creationKey: 'cloud-start-app-test' };
+    const start = SessionSpawnNewHomeActionInputV2Schema.parse({
+        ...selection,
+        directory: { kind: 'managed' },
+        sessionPlacement: { kind: 'home' },
+        configuration: {
+            mode: { value: null, updatedAtMs: 0 },
+            model: { value: null, updatedAtMs: 0 },
+            permissionIntent: { value: null, updatedAtMs: 0 },
+            options: {},
+            providerEnvironment: { selection: { savedEnvironmentId: 'cursor-environment' } },
+        },
+        initialInput: { text: 'Start on the Broker' },
+        creationKey: 'cloud-start-app-test',
+    });
     const sessionId = 'running-cloud-session';
     const message = { sessionId, localId: 'message-cloud-app-test', message: 'Send on the Broker' };
     const owner = createSessionOwnerMetadataV1({ metadata: {
@@ -473,7 +485,7 @@ it('uses current Broker consent before dispatching Cloud Start, Send and Models 
     ]);
     const activeSession = createSessionFixture({
         id: sessionId, serverId: captured.serverId, encryptionMode: 'plain', active: true,
-        runtimePlacement: { kind: 'home', homeId },
+        runtimePlacement: { kind: 'home' },
         [SESSION_OWNER_METADATA_PROJECTION]: {
             kind: 'owner', ownerMetadataEnvelope: { t: 'plain', v: owner.ownerMetadata }, ownerMetadata: owner.ownerMetadata,
         },
