@@ -551,6 +551,21 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
         }
     });
 
+    it('creates a guarded file below a missing parent through the helper and holder', async () => {
+        const source = createHolderWorkspaceSource({ id: 'target:test', rootPath: root, holder, helperPath: helperExecutable! });
+        const directory = await mkdtemp(join(root, 'first-save-'));
+        const destPath = join(directory, '.happier/workflows/first.yaml');
+        try {
+            const write = (value: string) => source.replaceFile({ destPath, expectation: null,
+                source: { kind: 'bytes', bytes: Buffer.from(value) } });
+            await expect(write('first')).resolves.toMatchObject({ success: true });
+            await expect(write('second')).resolves.toMatchObject({ success: false, errorCode: 'expected_file_absent' });
+            await expect(source.readFile(destPath)).resolves.toEqual(Buffer.from('first'));
+        } finally {
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('lists, stats, writes with expectations, renames, deletes and watches through the helper and holder', async () => {
         const source = createHolderWorkspaceSource({ id: 'target:test', rootPath: root, holder, helperPath: helperExecutable! });
         const names = (await source.readdir(root)).map(entry => `${entry.name}:${entry.isDirectory() ? 'd' : entry.isSymbolicLink() ? 'l' : 'f'}`).sort();

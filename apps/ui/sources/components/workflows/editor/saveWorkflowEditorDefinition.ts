@@ -27,7 +27,7 @@ export type WorkflowEditorSavedRevision = Pick<Awaited<ReturnType<typeof createW
 export function saveRepositoryWorkflowEditorDefinition(params: Parameters<typeof updateRepositoryWorkflow>[0]
     & Readonly<{ changed: boolean }>) {
     const { changed, ...update } = params;
-    return changed ? updateRepositoryWorkflow(update) : Promise.resolve(null);
+    return update.expectedHash === null || changed ? updateRepositoryWorkflow(update) : Promise.resolve(null);
 }
 export type PendingWorkflowDefinitionCreate = Readonly<{
     input: Pick<Parameters<typeof createWorkflowDefinition>[0], 'definitionId' | 'metadata' | 'intendedTriggers' | 'owner'> & { definition: WorkflowDefinitionV1 };

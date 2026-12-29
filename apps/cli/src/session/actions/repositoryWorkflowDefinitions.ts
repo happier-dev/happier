@@ -145,7 +145,7 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
     },
     async update(input: WorkflowRepositoryDefinitionUpdateRequestV1) {
       const identity = repositoryIdentity(input.workflow);
-      const current = 'definition' in input && (input.title === undefined || input.description === undefined)
+      const current = input.expectedHash !== null && 'definition' in input && (input.title === undefined || input.description === undefined)
         ? await read(input.workflow).catch((error: unknown) => {
           if (readActionErrorCodeV1(error) === 'ENOENT') {
             return refuse('currentness_conflict', { errorCode: 'expected_file_missing' });
@@ -170,23 +170,24 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
         context.signal?.throwIfAborted();
         return null;
       });
-      if (input.expectedHash && snapshot?.digestsByPath[identity.path] === input.expectedHash
-        && readDigest(bytes) === input.expectedHash) {
-        const currentBytes = await readBytes(identity.path).catch(() => {
+      const expectedHash = input.expectedHash;
+      const unchanged = expectedHash !== null && readDigest(bytes) === expectedHash
+        && await readBytes(identity.path).then(current => readDigest(current) === expectedHash, () => {
           context.signal?.throwIfAborted();
-          return null;
+          return false;
         });
-        if (currentBytes && readDigest(currentBytes) === input.expectedHash) {
-          return { ...identity, digest: input.expectedHash, consent: 'trusted' as const };
-        }
+      let digest: string;
+      if (unchanged) {
+        digest = expectedHash;
+      } else {
+        const written = FilesystemWriteFileOutputSchema.parse(await execute('daemon.filesystem.writeFile', {
+          path: identity.path, expectedHash, content: bytes.toString('base64'),
+        }));
+        if (!written.success) return isFilesystemWriteGuardErrorCode(written.errorCode)
+          ? refuse('currentness_conflict', { errorCode: written.errorCode, ...(written.details ? { filesystem: written.details } : {}) })
+          : refuse(written.errorCode ?? 'source_unavailable', written.details);
+        digest = written.hash;
       }
-      const written = FilesystemWriteFileOutputSchema.parse(await execute('daemon.filesystem.writeFile', {
-        path: identity.path, expectedHash: input.expectedHash, content: bytes.toString('base64'),
-      }));
-      if (!written.success) return isFilesystemWriteGuardErrorCode(written.errorCode)
-        ? refuse('currentness_conflict', { errorCode: written.errorCode, ...(written.details ? { filesystem: written.details } : {}) })
-        : refuse(written.errorCode ?? 'source_unavailable', written.details);
-      const digest = written.hash;
       let consent = resolveWorkflowRepositoryConsentV1(snapshot?.digestsByPath[identity.path], digest);
       if (author && snapshot && consent !== 'trusted') {
         const granted = await params.trust.approveReviewedEffect({ purpose: PROJECT_WORKFLOW_TRUST_PURPOSE_V1, snapshot,

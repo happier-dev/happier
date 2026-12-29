@@ -82,6 +82,70 @@ describe('repository Workflow save', () => {
     ]) });
   });
 
+  it('creates a checkout Workflow without an Account copy, trusts the author and reopens the same definition', async () => {
+    const { action, rootPath } = await fixture();
+    const execute = action('author', person);
+    const source = WorkflowRepositoryDefinitionGetResultV1Schema.parse(await execute({
+      actionId: 'workflow.definition.get', input: { workflow }, context: person,
+    }));
+    await rm(join(rootPath, '.happier'), { recursive: true });
+    const newPath = '.happier/workflows/QA & café.yaml';
+    const reference = `repo:${newPath}`;
+    const input = { workflow: reference, expectedHash: null, definition: source.document.definition, title: 'QA & café' };
+    const saved = await execute({ actionId: 'workflow.definition.update', input, context: person });
+    const file = join(rootPath, newPath);
+    const yaml = await readFile(file, 'utf8');
+    const receipt = { workflow: reference, path: newPath, digest: digest(yaml), consent: 'trusted' };
+    expect(saved).toMatchObject(receipt);
+    const reopen = action('author', person);
+    expect(await reopen({ actionId: 'workflow.definition.get', input: { workflow: reference }, context: person }))
+      .toMatchObject({ ...receipt, document: { title: input.title, definition: input.definition }, yaml });
+    const earlier = new Date('2001-01-01T00:00:00Z');
+    await utimes(file, earlier, earlier);
+    expect(await reopen({ actionId: 'workflow.definition.update', input: { ...input, expectedHash: digest(yaml) }, context: person }))
+      .toMatchObject({ digest: digest(yaml) });
+    expect((await stat(file)).mtime).toEqual(earlier);
+  });
+
+  it('preserves a file that appears before first Save and leaves its trust untouched', async () => {
+    const { action, rootPath, rows } = await fixture();
+    const execute = action('author', person);
+    const newPath = '.happier/workflows/first.yaml';
+    const input = { workflow: `repo:${newPath}`, expectedHash: null, yaml: changed };
+    await writeFile(join(rootPath, newPath), initial);
+    await expect(execute({ actionId: 'workflow.definition.update', input, context: person }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict', details: { errorCode: 'expected_file_absent' } });
+    expect(await readFile(join(rootPath, newPath), 'utf8')).toBe(initial);
+    expect(rows.size).toBe(0);
+  });
+
+  it.each(['folder/test.yaml', 'folder\\test.yaml', 'a:stream.yaml'])('refuses a nonportable repository name %s', async name => {
+    const { action, rows } = await fixture();
+    await expect(action('author', person)({ actionId: 'workflow.definition.update', context: person,
+      input: { workflow: `repo:.happier/workflows/${name}`, expectedHash: null, yaml: changed },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'invalid_input' });
+    expect(rows.size).toBe(0);
+  });
+
+  it('leaves a first Save by an Agent for the existing repository review, even after write approval', async () => {
+    const { action, rootPath, rows } = await fixture();
+    const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation',
+      presentUserApproval: { actionId: 'workflow.definition.update', requestId: 'request', inputDigest: 'verified', decidingAccountId: 'requester' } };
+    const newPath = '.happier/workflows/agent.yaml';
+    const reference = `repo:${newPath}`;
+    const execute = action('requester', context);
+    await expect(execute({ actionId: 'workflow.definition.update', input: { workflow: reference, expectedHash: null, yaml: changed }, context }))
+      .resolves.toMatchObject({ consent: 'review_required', digest: digest(changed) });
+    const file = join(rootPath, newPath);
+    expect(await readFile(file, 'utf8')).toBe(changed);
+    const earlier = new Date('2001-01-01T00:00:00Z');
+    await utimes(file, earlier, earlier);
+    await expect(execute({ actionId: 'workflow.definition.update', input: { workflow: reference, expectedHash: digest(changed), yaml: changed }, context }))
+      .resolves.toMatchObject({ consent: 'review_required', digest: digest(changed) });
+    expect((await stat(file)).mtime).toEqual(earlier);
+    expect(rows.size).toBe(0);
+  });
+
   it('preserves invalid YAML diagnostics through the real Workflow Action executor on open and save', async () => {
     const { action, rootPath } = await fixture();
     const execute = action('author', person);

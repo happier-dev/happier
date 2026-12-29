@@ -93,20 +93,21 @@ export async function commitGuardedFileReplace(input: GuardedFileReplaceOptions 
       unlinkSync(input.destPath);
       return { success: true, hash: null };
     }
-    const destPath = await realpath(input.destPath).catch((error: unknown) => {
+    const createOnly = input.expectation === null;
+    const destPath = createOnly ? input.destPath : await realpath(input.destPath).catch((error: unknown) => {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return input.destPath;
       throw error;
     });
-    checkFileWriteExpectation(destPath, input.expectation);
+    if (!createOnly) checkFileWriteExpectation(destPath, input.expectation);
     // Atomic rename must preserve the existing writer's OS permission refusal;
     // writable parent directories alone do not admit overwriting read-only files.
-    const isNew = await access(destPath, constants.W_OK).then(() => false, (error: unknown) => {
+    const isNew = createOnly || await access(destPath, constants.W_OK).then(() => false, (error: unknown) => {
       if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
       return true;
     });
     const source = input.source;
     const hash = source.kind === 'bytes' ? createHash('sha256').update(source.bytes).digest('hex') : source.sha256;
-    await writeFileAtomically({ path: destPath, mode: 'preserve', fsync: true,
+    const publication = await writeFileAtomically({ path: destPath, mode: 'preserve', fsync: true, ...(createOnly ? { createOnly } : {}),
       writeTemporaryFile: async temporary => {
         if (source.kind === 'bytes') await writeFile(temporary, source.bytes, { mode: isNew && input.projectFile ? 0o666 : 0o600 });
         else {
@@ -116,11 +117,14 @@ export async function commitGuardedFileReplace(input: GuardedFileReplaceOptions 
         }
       },
       beforeCommit: () => {
-        checkFileWriteExpectation(destPath, input.expectation);
+        if (!createOnly) checkFileWriteExpectation(destPath, input.expectation);
         checkOperands();
       },
       prepareCommit: input.prepareCommit,
     });
+    if (publication === 'destination_exists') {
+      throw new FileWriteGuardError('expected_file_absent', 'File already exists but was expected to be new');
+    }
     return { success: true, hash };
   } catch (error) {
     return { success: false, errorCode: error instanceof FileWriteGuardError ? error.code

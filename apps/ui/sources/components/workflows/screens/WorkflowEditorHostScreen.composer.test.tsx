@@ -1526,7 +1526,7 @@ describe('editor workflow composer', () => {
         }
     });
 
-    it.each(['reveals its typed source location', 'keeps unchanged invalid Steps local', 'enables Run after direct Save', 'refuses a real disk change before Save', 'preserves metadata through Steps and YAML', 'removes title and description through Steps Save'] as const)('edits repository source: %s', async scenario => {
+    it.each(['creates a repository Workflow on first Save', 'reveals its typed source location', 'keeps unchanged invalid Steps local', 'enables Run after direct Save', 'refuses a real disk change before Save', 'preserves metadata through Steps and YAML', 'removes title and description through Steps Save'] as const)('edits repository source: %s', async scenario => {
         const { mkdtemp, mkdir, writeFile, readFile, rm } = await import('node:fs/promises');
         const { tmpdir } = await import('node:os');
         const { join } = await import('node:path');
@@ -1649,6 +1649,27 @@ describe('editor workflow composer', () => {
             const editor = () => screen.root.findByType(CodeEditor);
             const body = () => screen.root.findByType(WorkflowEditorBody);
             await waitForHomeGovernance(() => expect(body().props.draftStore.get().name).toBe('Known good control'));
+            if (scenario === 'creates a repository Workflow on first Save') {
+                const { saveRepositoryWorkflowEditorDefinition } = await import('../editor/saveWorkflowEditorDefinition');
+                const destination = '.happier/workflows/first save.yaml';
+                const input = { project, workflow: `repo:${destination}`, accountLifetime: lifetime,
+                    expectedHash: null, changed: false, content: { yaml: repaired } };
+                const saved = await saveRepositoryWorkflowEditorDefinition(input);
+                expect(saved).toMatchObject({ workflow: input.workflow, path: destination, consent: 'trusted' });
+                if (!saved) throw new Error('Expected the repository save receipt');
+                expect(await readFile(join(rootPath, destination), 'utf8')).toBe(repaired);
+                expect(saved.digest).toBe(createHash('sha256').update(repaired).digest('hex'));
+                await expect(saveRepositoryWorkflowEditorDefinition({ ...input, changed: true,
+                    content: { yaml: repaired.replace(document.title, 'Keep this draft') } }))
+                    .rejects.toMatchObject({ code: 'currentness_conflict', rawDetails: { errorCode: 'expected_file_absent' } });
+                expect(await readFile(join(rootPath, destination), 'utf8')).toBe(repaired);
+                await screen.update(<></>);
+                await screen.update(render(saved.workflow));
+                await waitForHomeGovernance(() => expect(body().props.draftStore.get().name).toBe(document.title));
+                await expect(saveRepositoryWorkflowEditorDefinition({ ...input, expectedHash: saved.digest })).resolves.toBeNull();
+                expect(writes).toHaveLength(2);
+                return;
+            }
             if (scenario === 'removes title and description through Steps Save') {
                 const control = await readFile(join(rootPath, controlPath), 'utf8');
                 const yamlAction = body().props.menuActions?.find(action => action.id === 'yaml');

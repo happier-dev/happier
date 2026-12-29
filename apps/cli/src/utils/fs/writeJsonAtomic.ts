@@ -4,7 +4,7 @@
  * Used for replacing durable files so consumers never read partially-written content.
  */
 
-import { mkdir, rename, unlink, writeFile, chmod, open, stat, lstat, readFile } from 'node:fs/promises';
+import { mkdir, link, rename, unlink, writeFile, chmod, open, stat, lstat, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -46,15 +46,17 @@ export async function renameWithWindowsRetries(
 export async function writeFileAtomically(input: Readonly<{
   path: string;
   writeTemporaryFile: (temporaryPath: string) => Promise<void>;
-  /** Synchronous currentness fence immediately before the final rename. */
+  /** Synchronous currentness fence immediately before publication. */
   beforeCommit?: () => void;
   /** Await caller authority after staging, before the synchronous publication fence. */
   prepareCommit?: () => Promise<void>;
   /** Workspace replacements retain permission bits; durable private stores stay 0600. */
   mode?: 'preserve';
+  /** Publish the staged bytes only if the destination has no directory entry. */
+  createOnly?: true;
   /** Flush staged bytes before the currentness fence and publication. */
   fsync?: boolean;
-}>): Promise<void> {
+}>): Promise<'published' | 'destination_exists'> {
   const path = input.path;
   const dir = dirname(path);
   await mkdir(dir, { recursive: true });
@@ -65,7 +67,7 @@ export async function writeFileAtomically(input: Readonly<{
     const staged = input.fsync ? await open(tmpPath, 'r+') : null;
     try {
       if (input.mode === 'preserve') {
-        const destination = await stat(path).catch((error: unknown) => {
+        const destination = input.createOnly ? null : await stat(path).catch((error: unknown) => {
           if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
           throw error;
         });
@@ -77,8 +79,22 @@ export async function writeFileAtomically(input: Readonly<{
     } finally {
       await staged?.close();
     }
-    await renameWithWindowsRetries(tmpPath, path, input.beforeCommit, input.prepareCommit);
+    if (input.createOnly) {
+      await input.prepareCommit?.();
+      input.beforeCommit?.();
+      try {
+        await link(tmpPath, path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error;
+        await unlink(tmpPath).catch(() => {});
+        return 'destination_exists';
+      }
+      await unlink(tmpPath).catch(() => {});
+    } else {
+      await renameWithWindowsRetries(tmpPath, path, input.beforeCommit, input.prepareCommit);
+    }
     if (input.mode !== 'preserve') await bestEffortChmod0600(path);
+    return 'published';
   } catch (error) {
     await unlink(tmpPath).catch(() => {});
     throw error;

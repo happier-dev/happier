@@ -1,5 +1,6 @@
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1,
     WorkflowRepositoryDefinitionGetResultV1Schema, WorkflowRepositoryDefinitionUpdateResultV1Schema,
+    type WorkflowRepositoryDefinitionUpdateRequestV1,
 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowDocumentV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
@@ -54,7 +55,7 @@ export type RepositoryWorkflowDefinition = Awaited<ReturnType<typeof getReposito
 
 export async function updateRepositoryWorkflow({ project, workflow, expectedHash, content, ...operation }: Address & Readonly<{
     workflow: string;
-    expectedHash: string;
+    expectedHash: WorkflowRepositoryDefinitionUpdateRequestV1['expectedHash'];
     content: Readonly<{ yaml: string }> | Omit<WorkflowDocumentV1, 'kind' | 'version'>;
 }>) {
     const saved = await callWorkflowAction({ ...operation, actionId: 'workflow.definition.update',

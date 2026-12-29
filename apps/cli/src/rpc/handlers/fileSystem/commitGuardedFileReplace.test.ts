@@ -46,6 +46,28 @@ describe('commitGuardedFileReplace', () => {
     expect(await readFile(path, 'utf8')).toBe('agent changed this');
   });
 
+  it('publishes only one complete file when two absent-only writes reach publication together', async () => {
+    const { root, path } = await fixture();
+    const prepared = Promise.withResolvers<void>();
+    let ready = 0;
+    const write = (value: string) => commitGuardedFileReplace({
+      destPath: path, expectation: null, source: { kind: 'bytes', bytes: Buffer.from(value) },
+      prepareCommit: async () => {
+        ready += 1;
+        if (ready === 2) prepared.resolve();
+        await prepared.promise;
+      },
+    });
+
+    const values = ['first draft', 'second draft'];
+    const results = await Promise.all(values.map(write));
+    const winner = results.findIndex(result => result.success);
+    expect(results.filter(result => result.success)).toHaveLength(1);
+    expect(results[1 - winner]).toMatchObject({ success: false, errorCode: 'expected_file_absent' });
+    expect(await readFile(path, 'utf8')).toBe(values[winner]);
+    expect(await readdir(root)).toEqual(['file']);
+  });
+
   it.each(['bytes', 'staged'] as const)('checks related file hashes at publication for %s writes', async kind => {
     const { root, path } = await fixture();
     const operand = join(root, 'operand.css');

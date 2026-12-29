@@ -995,7 +995,7 @@ export const WorkflowStoreApplyResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('replaced'), definitionId: WorkflowDefinitionIdV1Schema, version: z.string(), receipt: WorkflowDefinitionUpdateResultV1Schema }),
 ]));
 
-const workflowRepositoryWriteIdentity = () => ({ workflow: WorkflowRepositoryRefV1Schema, expectedHash: WorkflowRepositoryDigestV1Schema });
+const workflowRepositoryWriteIdentity = () => ({ workflow: WorkflowRepositoryRefV1Schema, expectedHash: z.nullable(WorkflowRepositoryDigestV1Schema) });
 export const WorkflowRepositoryDefinitionUpdateRequestV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...workflowRepositoryWriteIdentity(), ...WorkflowDocumentAuthoredDetailsV1Schema.shape, definition: WorkflowIngressCarrierV1Schema }),
   z.strictObject({ ...workflowRepositoryWriteIdentity(), yaml: z.string() }),
