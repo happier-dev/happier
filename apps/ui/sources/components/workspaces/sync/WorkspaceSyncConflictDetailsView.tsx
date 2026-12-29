@@ -437,7 +437,7 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
     const selectedAgentServerId = sourceId ? endpointFor(sourceId)?.workspaceRef?.serverId : null;
     const accountBindings = useServerCredentialAccountScopeBindings([selectedAgentServerId]);
     const accountBinding = accountBindings.values().next().value;
-    const folderNames = React.useMemo(() => nameWorkspaceSyncFoldersApart(summaries), [summaries]);
+    const folderNames = React.useMemo(() => nameWorkspaceSyncFoldersApart(summaries.flatMap(({ alpha, beta }) => [alpha, beta])), [summaries]);
     const onItsMachine = (workspaceRefId: string, folder: string | undefined) => {
         const endpoint = endpointFor(workspaceRefId);
         return endpoint ? [endpoint.machineName ?? endpoint.workspaceRef?.machineId, folder].filter(Boolean).join(' · ')

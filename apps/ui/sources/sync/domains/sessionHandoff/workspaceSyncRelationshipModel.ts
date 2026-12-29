@@ -115,29 +115,45 @@ export function describeWorkspaceSyncEndpoint(
         workspaceRefId,
         workspaceRef,
         label: workspaceRef?.label?.trim() || workspaceRef?.rootPath || workspaceRefId,
-        // Titles name a folder by its own name; its machine tells same-named folders apart. A destructive choice keeps the full `label`.
         name: workspaceRef?.label?.trim() || leafFolderName(workspaceRef?.rootPath) || workspaceRefId,
         machineName: machineName?.trim() || null,
     };
 }
 
 /**
- * How each folder of a link set reads where its sides are compared, by workspace ref id: its own label, else the end
- * of its path that no other folder of the set shares. A label that two folders of one computer share tells nothing.
+ * Names folders by the end of their path when their names collide. Path comparisons also use
+ * path endings for unlabeled folders, even when their leaf names already differ.
  */
 export function nameWorkspaceSyncFoldersApart(
-    summaries: readonly WorkspaceSyncRelationshipSummary[],
+    endpoints: readonly WorkspaceSyncRelationshipEndpoint[],
+    style: 'short' | 'path' = 'path',
 ): ReadonlyMap<string, string> {
-    const endpoints = summaries.flatMap((summary) => [summary.alpha, summary.beta]);
-    const refs = workspaceRefsForSummaries(summaries);
-    const endings = shortenPathsToDistinctEndings(refs.map((ref) => ref.rootPath));
-    return new Map(endpoints.map(({ workspaceRefId, workspaceRef, label }) => {
+    const folders = endpoints.map(({ workspaceRefId, workspaceRef, label }) => {
         const ownLabel = workspaceRef?.label?.trim();
-        const shared = ownLabel && refs.some((ref) => ref.machineId === workspaceRef?.machineId
-            && ref.rootPath !== workspaceRef?.rootPath && ref.label?.trim() === ownLabel);
-        return [workspaceRefId, workspaceRef && (!ownLabel || shared)
-            ? endings.get(workspaceRef.rootPath.trim()) ?? label : label] as const;
+        const name = ownLabel || leafFolderName(workspaceRef?.rootPath) || workspaceRefId;
+        return { workspaceRefId, path: workspaceRef?.rootPath.trim(), label, ownLabel, name };
+    });
+    const endings = shortenPathsToDistinctEndings(folders.flatMap(({ path }) => path ? [path] : []));
+    return new Map(folders.map(({ workspaceRefId, path, label, ownLabel, name }) => {
+        const fallback = style === 'short' ? name : label;
+        const shared = path && folders.some(folder => folder.path !== path && folder.name === name);
+        const distinct = path && (shared || (style === 'path' && !ownLabel)) ? endings.get(path) : undefined;
+        return [workspaceRefId, distinct ?? fallback];
     }));
+}
+
+export function nameWorkspaceSyncRelationshipEndpoints(
+    alpha: WorkspaceSyncRelationshipEndpoint,
+    beta: WorkspaceSyncRelationshipEndpoint,
+): Pick<WorkspaceSyncRelationshipSummary, 'alpha' | 'beta'> {
+    if (alpha.name !== beta.name) return { alpha, beta };
+    const names = nameWorkspaceSyncFoldersApart([alpha, beta], 'short');
+    const named = (endpoint: WorkspaceSyncRelationshipEndpoint): WorkspaceSyncRelationshipEndpoint => ({
+        ...endpoint,
+        name: names.get(endpoint.workspaceRefId) ?? endpoint.name,
+        label: alpha.label === beta.label ? endpoint.workspaceRef?.rootPath ?? endpoint.label : endpoint.label,
+    });
+    return { alpha: named(alpha), beta: named(beta) };
 }
 
 const EMPTY_ENDPOINT_REFS: ReadonlyMap<string, WorkspaceRefV1 | null> = new Map();
@@ -184,8 +200,10 @@ export function projectWorkspaceSyncRelationshipSummaries(input: Readonly<{
         ...(input.serverId ? { serverId: input.serverId } : {}),
         relationshipId: relationship.relationshipId,
         relationship,
-        alpha: describeEndpoint(relationship.alphaWorkspaceRefId),
-        beta: describeEndpoint(relationship.betaWorkspaceRefId),
+        ...nameWorkspaceSyncRelationshipEndpoints(
+            describeEndpoint(relationship.alphaWorkspaceRefId),
+            describeEndpoint(relationship.betaWorkspaceRefId),
+        ),
         status: statusesByRelationshipId.get(relationship.relationshipId) ?? null,
     }));
 }

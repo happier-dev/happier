@@ -65,7 +65,7 @@ import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAc
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { readCurrentProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
-import { describeWorkspaceSyncEndpoint } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
+import { describeWorkspaceSyncEndpoint, nameWorkspaceSyncFoldersApart } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
 import { WorkspaceSyncConflictResolutionV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
@@ -431,9 +431,10 @@ export function readWorkspaceSyncConflictReview(input: Pick<ActionApprovalPresen
         const machine = state && ref?.machineId ? resolveServerScopedMachine(state, ref.serverId, ref.machineId) : null;
         return describeWorkspaceSyncEndpoint(workspaceRefId, ref, readDisplayedMachineName(machine));
     });
-    // Folders on one machine are told apart by their own names.
     const oneMachine = new Set(folders.map(folder => folder.machineName)).size < folders.length;
-    const [from = null, ...to] = folders.map(folder => folder.machineName && (oneMachine ? joinHappierFacts(folder.name, folder.machineName) : folder.machineName));
+    const names = oneMachine ? nameWorkspaceSyncFoldersApart(folders, 'short') : null;
+    const [from = null, ...to] = folders.map(folder => folder.machineName && (names
+        ? joinHappierFacts(names.get(folder.workspaceRefId) ?? folder.name, folder.machineName) : folder.machineName));
     const destinations = to.every(name => name !== null) ? to.join(', ') : null;
     const consequence = source.expected.kind === 'missing'
         ? t('workspaceSync.resolve.approvalRemoval', { targets: destinations })

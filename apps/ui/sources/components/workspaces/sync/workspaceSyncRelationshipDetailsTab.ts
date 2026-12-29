@@ -13,7 +13,7 @@ export function createWorkspaceSyncRelationshipDetailsTab(
     summary: WorkspaceSyncRelationshipSummary,
     localWorkspaceRefId?: string | null,
 ): DetailsTab {
-    const names = nameWorkspaceSyncFoldersApart([summary]);
+    const names = nameWorkspaceSyncFoldersApart([summary.alpha, summary.beta]);
     return {
         ...createWorkspaceSyncConflictDetailsTab(summary, localWorkspaceRefId),
         title: formatWorkspaceSyncRelationshipTitle({

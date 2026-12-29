@@ -5,6 +5,7 @@ import { useActiveServerAccountScope, useMachineDisplayNamesById } from '@/sync/
 import { useServerScopedMachineName } from '@/sync/store/hooks';
 import {
     describeWorkspaceSyncEndpoint,
+    nameWorkspaceSyncRelationshipEndpoints,
     projectWorkspaceSyncRelationships,
     projectWorkspaceSyncRelationshipSummaries,
     resolveWorkspaceSyncEndpointRefs,
@@ -103,8 +104,10 @@ export function useWorkspaceSyncRelationshipSummary(
         ...(serverId ? { serverId } : {}),
         relationshipId: definition.relationshipId,
         relationship: definition,
-        alpha: describeWorkspaceSyncEndpoint(definition.alphaWorkspaceRefId, alpha, alphaName),
-        beta: describeWorkspaceSyncEndpoint(definition.betaWorkspaceRefId, beta, betaName),
+        ...nameWorkspaceSyncRelationshipEndpoints(
+            describeWorkspaceSyncEndpoint(definition.alphaWorkspaceRefId, alpha, alphaName),
+            describeWorkspaceSyncEndpoint(definition.betaWorkspaceRefId, beta, betaName),
+        ),
         status: null,
     };
 }
