@@ -1,6 +1,6 @@
 {
-  "tag": "server-v0.2.29",
-  "commit": "df39da7b459933c370fadf6be91bbacbb441002a",
+  "tag": "server-v0.2.30",
+  "commit": "c239aa8416ee00c0ea564a56f8ab3f8fb9608dab",
   "providers": {
     "postgres": {
       "20250713002718_initial": "afe7b15d5c7580c37fb167a46b53841fe084c16833986be9ac7326a4483e67ff",
