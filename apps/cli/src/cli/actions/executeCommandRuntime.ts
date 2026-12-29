@@ -507,6 +507,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
     const answersHere = answersOwnTerminalQuestion(command.spec, credentials.token);
     const approve = isWorkflowStart ? typedYes : params.confirmedByPerson === true || answersHere && typedYes;
     const { isInteractiveTerminal } = await import('@/terminal/prompts/promptInput');
+    const selectedServerId = fixedServer?.serverId;
     const executorOptions = {
       credentials,
       ...(!json && isSessionListActionId(command.actionId) && callerInput.plain === true
@@ -534,8 +535,8 @@ export async function runParsedActionCliCommand(params: Readonly<{
           ? writeLineAndWaitForStdout(url) : writeFile('/dev/tty', `${url}\n`),
       } : {}),
       ...(serverIdentityId ? { serverIdentityId } : {}),
-      readCredentials: fixedServer
-        ? () => deps.readCredentialsForServerIdFn(fixedServer.serverId)
+      readCredentials: selectedServerId !== undefined
+        ? () => deps.readCredentialsForServerIdFn(selectedServerId)
         : deps.readCredentialsFn,
       resolveServerFeaturesSnapshot,
       ...(machineId !== null ? { machineId } : {}),
