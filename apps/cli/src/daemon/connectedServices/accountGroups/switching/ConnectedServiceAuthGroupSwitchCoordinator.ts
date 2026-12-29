@@ -733,6 +733,20 @@ function applyMemberStateOverrides<TServiceIdentity>(input: Readonly<{
     };
 }
 
+type InstalledRecoveryGeneration = Readonly<{
+    profileId: string;
+    generation: number | null;
+    credentialRevision: string | null;
+}>;
+
+function isInstalledRecoveryGeneration(
+    target: Pick<LeaseCompletion, 'activeProfileId' | 'generation' | 'credentialRevision'>,
+    installed?: InstalledRecoveryGeneration | null,
+): boolean {
+    return installed?.profileId === target.activeProfileId && installed.generation === target.generation
+        && installed.credentialRevision === (target.credentialRevision ?? null);
+}
+
 type ObservedGenerationApplyResult = Extract<
     ConnectedServiceAuthGroupSwitchResult,
     Readonly<{ status: 'observed_generation' | 'superseded_after_apply' | 'generation_apply_failed' | 'predictive_apply_unavailable' }>
@@ -1375,7 +1389,13 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             TServiceIdentity
         >,
         decisionTrace?: ConnectedServiceAuthGroupCandidateDecisionTrace,
+        installed?: InstalledRecoveryGeneration | null,
     ): Promise<ObservedGenerationApplyResult> {
+        if (isInstalledRecoveryGeneration(input, installed)) {
+            return { status: 'observed_generation', activeProfileId: input.activeProfileId,
+                generation: input.generation, credentialRevision: input.credentialRevision ?? null,
+                ...(input.quotaRecovery ? { quotaRecovery: input.quotaRecovery } : {}) };
+        }
         const preflightFailure = await this.preflightPredictiveSessionApply(input);
         if (preflightFailure) {
             return buildGenerationApplyResult({
@@ -1719,24 +1739,32 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         groupId: string;
         observedProfileId: string | null;
         modelId?: string | null;
+        sessionId?: string;
+        installedGeneration?: InstalledRecoveryGeneration | null;
         /** An unregistered recipient may follow a replacement but cannot handle the failed sign-in. */
         replacementOnly?: true;
         failure?: Pick<ConnectedServiceAuthGroupSwitchRequest<TServiceIdentity>,
             'reason' | 'retryAtMs' | 'retryAfterMs' | 'resetsAtMs' | 'replayedFailureObservedAtMs'
             | 'usageLimitRecoveryStartedAtMs' | 'allowUnprovenUsageLimitRetry' | 'limitCategory' | 'quotaScope' | 'providerLimitId' | 'planType'>;
     }>): Promise<ConnectedServiceAuthGroupSwitchResult> {
+        const request = { ...input, ...input.failure, reason: input.failure?.reason ?? 'usage_limit' };
+        const refusedAccount = readRefusedUsageLimitAccount(request);
         const startedAtMs = this.deps.nowMs();
         let initial = await this.deps.loadState(input);
         if (input.replacementOnly) {
             return readReplacementGeneration(initial, input.observedProfileId)
                 ?? { status: 'stale_context', generation: initial.generation };
         }
+        // A Session already on the pool's current generation owns the wait. If
+        // that account is exhausted too, the usual selection includes all members.
+        if (input.sessionId && refusedAccount && !request.allowUnprovenUsageLimitRetry
+            && isInstalledRecoveryGeneration(initial, input.installedGeneration)) {
+            return this.switchSelection({ ...request, allowCurrentProfileRetry: true }, 'classified_failure', input.installedGeneration);
+        }
         if (input.failure && !input.failure.allowUnprovenUsageLimitRetry && input.observedProfileId && this.deps.recordObservedFailureState) {
             await this.deps.recordObservedFailureState({ ...input, ...input.failure, loaded: initial });
             initial = await this.deps.loadState(input);
         }
-        const request = { ...input, ...input.failure, reason: input.failure?.reason ?? 'usage_limit' };
-        const refusedAccount = readRefusedUsageLimitAccount(request);
         const { loaded, probeResult } = !initial.activeProfileId || (refusedAccount && refusedAccount !== initial.activeProfileId)
             ? { loaded: initial, probeResult: undefined }
             : await this.probeQuotaSnapshotsBeforeSelection({
@@ -1801,7 +1829,8 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
 
     private async switchSelection(request: ConnectedServiceAuthGroupSwitchRequest<TServiceIdentity> & Readonly<{
         memberStateOverridesByProfileId?: ReadonlyArray<ConnectedServiceAuthGroupMemberRuntimeStateOverride>;
-    }>, trigger: 'classified_failure' | 'pre_turn'): Promise<ConnectedServiceAuthGroupSwitchResult> {
+    }>, trigger: 'classified_failure' | 'pre_turn',
+    installedGeneration?: InstalledRecoveryGeneration | null): Promise<ConnectedServiceAuthGroupSwitchResult> {
         const startedAtMs = this.deps.nowMs();
         const input = trigger === 'classified_failure' && request.reason === 'usage_limit'
             ? { ...request, usageLimitRecoveryStartedAtMs: request.usageLimitRecoveryStartedAtMs
@@ -1871,7 +1900,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 completion: observed,
                 sessionId: input.sessionId,
                 reason: input.reason,
-            }), observed.decisionTrace);
+            }), observed.decisionTrace, installedGeneration);
             if (observedResult.status === 'generation_apply_failed') {
                 this.emitSwitchResult({
                     request: input,
@@ -2054,7 +2083,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                         completion,
                         sessionId: input.sessionId,
                         reason: input.reason,
-                    }), observedGenerationSelection.decisionTrace);
+                    }), observedGenerationSelection.decisionTrace, installedGeneration);
                     if (applied.status === 'generation_apply_failed' || applied.status === 'observed_generation') {
                         this.emitSwitchResult({
                             request: input,
@@ -2109,8 +2138,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             }
             // Only a retry of the refused account needs a new quota reading. Alternatives
             // use known eligibility and have their credentials prepared before committing.
-            const retryingRefusedAccount = refusedAccount !== null && refusedAccount === selectionActiveProfileId
-                && input.allowCurrentProfileRetry === true;
+            const retryingRefusedAccount = refusedAccount !== null && input.allowCurrentProfileRetry === true;
             if (!didProbeForSelection && !replayingCheckedRequest && (!refusedAccount || retryingRefusedAccount)
                 && !(trigger === 'pre_turn' && input.reason === 'plan' && input.providerLimitId?.trim())) {
                 ({ loaded, probeResult } = await this.probeQuotaSnapshotsBeforeSelection({
@@ -2179,7 +2207,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                     quotaRecovery: recovery.quotaRecovery };
                 lease.complete(completion);
                 const applied = await this.applyObservedGeneration(this.buildSessionApplyInput({ completion,
-                    sessionId: input.sessionId, reason: input.reason }), selected.decisionTrace);
+                    sessionId: input.sessionId, reason: input.reason }), selected.decisionTrace, installedGeneration);
                 this.emitSwitchResult({ request: input, loaded, resultStatus: applied.status,
                     toProfileId: completion.activeProfileId, toGeneration: completion.generation,
                     success: applied.status === 'observed_generation', startedAtMs, decisionTrace: selected.decisionTrace });

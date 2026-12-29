@@ -2135,8 +2135,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
   }
 
   /**
-   * The Session now runs on another account of its pool, for example because the user switched it.
-   * The wait for the failed account is over, so its recovery decides again now.
+   * The Session applied a pool generation. Recheck the settled wait against that generation.
    */
   async wakeAfterPoolSwitch(input: Readonly<{
     sessionId: string;
@@ -2146,7 +2145,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       sessionIds: [input.sessionId],
       reason: 'pool_switched',
       eligible: intent => intent.serviceId === input.target.serviceId
-        && intent.groupId === input.target.groupId && intent.profileId !== input.target.profileId,
+        && intent.groupId === input.target.groupId,
     });
   }
 

@@ -966,6 +966,7 @@ async function continueRuntimeAuthRecoveryOnCurrentGroup(input: Readonly<{
   emitSessionEvent?: ((sessionId: string, event: unknown) => void | Promise<void>) | null;
   switchCoordinator: SwitchCoordinatorLike | null;
   authorizedSource?: RuntimeAuthFailureSourceBinding | null;
+  restartSession?: ((tracked: TrackedSession) => Promise<void> | void) | null;
   replacementGeneration?: RuntimeAuthReplacementGeneration;
   settleSupersedingRuntimeGroupGeneration?: RuntimeAuthSupersedingGenerationSettlement | null;
   continueAfterRuntimeAuthSwitch?: RuntimeAuthSwitchContinuation | null;
@@ -980,6 +981,7 @@ async function continueRuntimeAuthRecoveryOnCurrentGroup(input: Readonly<{
     const modelId = sessionModelId ?? (input.classification.quotaScope === 'model' ? input.classification.providerLimitId : null);
     result = await input.switchCoordinator.observeCurrentGenerationForRecovery({
       serviceId: input.selection.serviceId, groupId: input.selection.groupId,
+      sessionId: input.sessionId, installedGeneration: input.authorizedSource,
       observedProfileId: normalizeNullableProfileId(input.classification.profileId),
       ...(modelId ? { modelId } : {}),
       // Provider capacity/throttle is not evidence against the failed account.
@@ -995,11 +997,12 @@ async function continueRuntimeAuthRecoveryOnCurrentGroup(input: Readonly<{
         } }),
     });
   }
-  if (result.status === 'observed_generation') {
+  if (result.status === 'observed_generation' || result.status === 'superseded_after_apply') {
     const source = input.authorizedSource;
-    const adopted = source?.serviceId === input.selection.serviceId && source.groupId === input.selection.groupId
-      && source.profileId === result.activeProfileId && source.generation === result.generation
-      && source.credentialRevision === (result.credentialRevision ?? null);
+    const adopted = result.status === 'observed_generation'
+      && (result.mode !== undefined || (source?.serviceId === input.selection.serviceId && source.groupId === input.selection.groupId
+        && source.profileId === result.activeProfileId && source.generation === result.generation
+        && source.credentialRevision === (result.credentialRevision ?? null)));
     if (!adopted) {
       if (!input.settleSupersedingRuntimeGroupGeneration) {
         const code = 'connected_service_runtime_auth_current_generation_not_settled';
@@ -1011,6 +1014,7 @@ async function continueRuntimeAuthRecoveryOnCurrentGroup(input: Readonly<{
       result = settledRuntimeGroupRecoveryResult(result, settled);
     }
   }
+  await maybeRestartAfterRuntimeGroupSwitch({ ...input, result });
   await maybeContinueAfterRuntimeGroupGeneration({ ...input, startsEndedSession: true, serviceId: input.selection.serviceId, groupId: input.selection.groupId,
     result, failedProfileId: normalizeNullableProfileId(input.classification.profileId),
     failedCredentialRevision: input.classification.expectedCredentialRevision ?? null,
@@ -1091,7 +1095,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
         selection: { kind: 'group', serviceId: sourceBinding.serviceId, groupId: sourceBinding.groupId,
           activeProfileId: sourceBinding.profileId, fallbackProfileId: sourceBinding.profileId },
         classification: input.classification, switchCoordinator: input.switchCoordinator, authorizedSource: sourceBinding,
-        emitSessionEvent: input.emitSessionEvent,
+        restartSession: input.restartSession, emitSessionEvent: input.emitSessionEvent,
         settleSupersedingRuntimeGroupGeneration: input.settleSupersedingRuntimeGroupGeneration,
         continueAfterRuntimeAuthSwitch: input.continueAfterRuntimeAuthSwitch,
       });
@@ -1246,7 +1250,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
     || (input.recoveryInvocationSource === 'scheduler_retry'
       && isRuntimeFailureForInactiveProfile({ selection: groupSelection, classification })))) {
     return await continueRuntimeAuthRecoveryOnCurrentGroup({ tracked, inactive, sessionId: input.sessionId, selection: groupSelection, classification,
-      replacementGeneration,
+      replacementGeneration, restartSession: input.restartSession,
       switchCoordinator: input.switchCoordinator, emitSessionEvent: input.emitSessionEvent,
       settleSupersedingRuntimeGroupGeneration: input.settleSupersedingRuntimeGroupGeneration,
       continueAfterRuntimeAuthSwitch: input.continueAfterRuntimeAuthSwitch });
