@@ -2591,4 +2591,119 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
             expect(await db.team.findUniqueOrThrow({ where: { id: teamId } })).toMatchObject({ paidSeats: 0 });
         });
     });
+    describe("Concurrent Team checkouts", () => {
+        const open = async (teamId: string, owner: string): Promise<string> => {
+            const response = await post(`/v1/teams/${teamId}/billing/checkout`, owner);
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json().checkoutId;
+        };
+        const settle = async (teamId: string, owner: string, checkoutId: string) => {
+            const response = await post("/v1/billing/refresh", owner, { teamId, checkoutId });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ checkoutReceipt: { status: "settled" } });
+        };
+
+        it.each(["receipt", "delivery"] as const)("keeps the approved increase on one subscription when %s comes first", async first => {
+            const [owner, joining] = await Promise.all([createAccount(), createAccount()]);
+            const teamId = await createTeam("Two paid checkouts", owner, []);
+            const originalCheckout = await open(teamId, owner);
+            const otherCheckout = await open(teamId, owner);
+            const original = polar.pay(originalCheckout);
+            const other = polar.pay(otherCheckout);
+            other.end += DAY_MS;
+            await settle(teamId, owner, originalCheckout);
+            const request = await requestSeat(teamId, owner, joining);
+            const approvedQuote = await quoteApproval(teamId, owner);
+            expect(readTeamSeatPurchaseTermsV1(approvedQuote.purchaseShown)?.subscriptionId).toBe(original.id);
+            expect((await approve(teamId, owner, request, approvedQuote)).json()).toMatchObject({ status: "confirmed" });
+            expect([original.units, other.units]).toEqual([2, 1]);
+
+            polar.reverseSubscriptionList();
+            const checkQuote = async () => {
+                const seats = TeamSeatsV1Schema.parse(await readSeats(teamId, owner));
+                expect.soft(readTeamSeatPurchaseTermsV1(seats.nextSeatPurchase)?.subscriptionId).toBe(original.id);
+                expect.soft(seats.nextBillSeatCount).toBe(2);
+                expect.soft(seats.billingActions?.periodEndsAt).toBe(new Date(original.end).toISOString());
+            };
+            await checkQuote();
+            const attempts = polar.unitChangeAttempts();
+            const reads = { ...polar.teamReads };
+            if (first === "receipt") {
+                await settle(teamId, owner, otherCheckout);
+                await deliver(teamId);
+            } else {
+                await deliver(teamId);
+                await settle(teamId, owner, otherCheckout);
+            }
+            const refresh = await post("/v1/billing/refresh", owner, { teamId });
+            expect(refresh.statusCode, refresh.body).toBe(200);
+            expect.soft(polar.unitChangeAttempts() - attempts).toBe(0);
+            expect.soft(polar.teamReads.subscriptions - reads.subscriptions).toBe(3);
+            expect.soft(polar.teamReads.orders - reads.orders).toBe(3);
+            expect.soft([original.units, other.units, polar.owedOnNextBill(teamId)]).toEqual([2, 1, 0]);
+            expect.soft(polar.charges(teamId).map(charge => charge.reason)).toEqual([
+                "subscription_create", "subscription_create", "subscription_update",
+            ]);
+            expect.soft(await readPlan(joining)).toMatchObject({ via: "team" });
+            await checkQuote();
+            polar.reverseSubscriptionList();
+            await checkQuote();
+        });
+
+        it("reduces the selected subscription and cancels both obligations", async () => {
+            const [owner, joining, keeping] = await Promise.all([createAccount(), createAccount(), createAccount()]);
+            const teamId = await createTeam("Two subscriptions with a removal", owner, []);
+            const originalCheckout = await open(teamId, owner);
+            const otherCheckout = await open(teamId, owner);
+            const original = polar.pay(originalCheckout);
+            const other = polar.pay(otherCheckout);
+            await settle(teamId, owner, originalCheckout);
+            await addMember(teamId, owner, joining);
+
+            polar.reverseSubscriptionList();
+            const membership = await db.teamMembership.findUniqueOrThrow({
+                where: { teamId_accountId: { teamId, accountId: joining } }, select: { id: true },
+            });
+            const removed = await post("/v1/teams/members/remove", owner, { v: 1, teamId, membershipId: membership.id });
+            expect(removed.statusCode, removed.body).toBe(200);
+            await vi.waitFor(() => expect(original.pendingUnits).toBe(1));
+            expect(other.pendingUnits).toBeNull();
+
+            const cancelled = await post("/v1/teams/billing/cancel", owner, { v: 1, teamId });
+            expect(cancelled.json(), cancelled.body).toMatchObject({ status: "scheduled" });
+            expect([original.cancelAtPeriodEnd, other.cancelAtPeriodEnd]).toEqual([true, true]);
+
+            await addMember(teamId, owner, joining);
+            expect([original.cancelAtPeriodEnd, other.cancelAtPeriodEnd]).toEqual([true, true]);
+            const request = await requestSeat(teamId, owner, keeping);
+            const quote = await quoteApproval(teamId, owner);
+            expect(quote.renewalShown).toBe(true);
+            expect(readTeamSeatPurchaseTermsV1(quote.purchaseShown)?.subscriptionId).toBe(original.id);
+            expect((await approve(teamId, owner, request, quote)).json()).toMatchObject({ status: "confirmed" });
+            expect([original.cancelAtPeriodEnd, other.cancelAtPeriodEnd]).toEqual([false, true]);
+            expect([original.units, other.units]).toEqual([3, 1]);
+        });
+
+        it("fits the Team to the replacement checkout without buying seats for it", async () => {
+            const [owner, joining] = await Promise.all([createAccount(), createAccount()]);
+            const teamId = await createTeam("Replacement checkout", owner, []);
+            const originalCheckout = await open(teamId, owner);
+            const otherCheckout = await open(teamId, owner);
+            const original = polar.pay(originalCheckout);
+            await settle(teamId, owner, originalCheckout);
+            await addMember(teamId, owner, joining);
+
+            original.status = "canceled";
+            original.endedAt = Date.now();
+            const replacement = polar.pay(otherCheckout);
+            const attempts = polar.unitChangeAttempts();
+            await settle(teamId, owner, otherCheckout);
+            expect.soft(replacement.units).toBe(1);
+            expect.soft(polar.unitChangeAttempts()).toBe(attempts);
+            expect.soft(await readSeats(teamId, owner)).toMatchObject({
+                paidSeats: 1, activeGuestCount: 1,
+                pendingRequests: [expect.objectContaining({ accountId: joining, status: "pending_approval" })],
+            });
+        });
+    });
 });

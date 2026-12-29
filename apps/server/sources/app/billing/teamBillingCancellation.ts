@@ -1,4 +1,4 @@
-import { writeTeamPlanStateInTx } from "@/app/plans/accountPlanState";
+import { readTeamPlanStateInTx, writeTeamPlanStateInTx, type TeamPlanState } from "@/app/plans/accountPlanState";
 import { acquireTeamMutationLockInTx } from "@/app/teams/actorContext";
 import { acquireTeamMutationAccountAdmissionInTx } from "@/app/teams/memberships/sessionAccessEffects";
 import { db } from "@/storage/db";
@@ -65,16 +65,20 @@ export async function enqueueEndingTeamBillingInTx(
 }
 
 /** End paid access via the same projection writer used by provider reconciliation. */
-export async function endTeamPlanInTx(tx: Tx, teamId: string, now: Date, endedAt: Date | null = null): Promise<void> {
+export async function endTeamPlanInTx(
+    tx: Tx, teamId: string, now: Date, endedAt: Date | null = null,
+    current?: TeamPlanState,
+): Promise<void> {
     await writeSubscriberTermsInTx(tx, "team", teamId, [], { plan: null, endedAt }, now);
-    const team = await tx.team.findUnique({ where: { id: teamId }, select: { paidSeats: true, planEndsAt: true } });
+    const team = current ?? await readTeamPlanStateInTx(tx, teamId);
     if (!team || team.paidSeats === 0) return;
     await writeTeamPlanStateInTx(tx, teamId, {
         paidSeats: team.paidSeats,
         planEndsAt: team.planEndsAt && team.planEndsAt < now ? team.planEndsAt : now,
         planVoiceBillingBlocked: false,
         planCancellationScheduled: true,
-    });
+        planSubscriptionId: null,
+    }, { current: team });
 }
 
 /** Read provider truth before every retry. A lost DELETE response needs no second DELETE. */

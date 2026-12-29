@@ -1,0 +1,1 @@
+ALTER TABLE `Team` ADD COLUMN `planSubscriptionId` VARCHAR(191) NULL;

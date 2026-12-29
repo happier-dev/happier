@@ -39,7 +39,7 @@ import { isWebPlanReturnUrl, parsePlanReturnUrl } from "@/app/plans/planReturnUr
 import { readAccountReferral } from "./accountReferralAttribution";
 import { preparePolarCustomerFirstMonthDiscount, type PolarCustomerFirstMonthClient } from './customerReferralEligibility';
 import { isPolarSubscriptionPastDue } from "./billingFacts";
-import { confirmPendingTeamSeatRequest, readMonthlyTeamPlanSubscriptions, readNextTeamSeatQuote, readTeamSeatConfirmationRefusal } from "./reconcileTeamBilling";
+import { confirmPendingTeamSeatRequest, readMonthlyTeamPlanSubscriptions, readNextTeamSeatQuote, readTeamSeatConfirmationRefusal, selectTeamPlanSubscription } from "./reconcileTeamBilling";
 import { enqueueTeamBillingCancellationInTx, processTeamBillingCancellation, readLivePolarTeamSubscriptions, readPendingTeamBillingCancellation } from "./teamBillingCancellation";
 import { readSubscriberIntakeInTx, TEAM_SUBSCRIBER_OFFER_ID } from "./subscriberIntake";
 import { countActiveTeamSeats, resolveTeamSubscriptionUnits, scheduleReleasedTeamSeatInTx } from "./teamSeats";
@@ -267,6 +267,7 @@ export function registerTeamBillingRoutes(
                 hadPaidSeats: hasPaidTeamSeats(qualified.team),
                 planEndsAt: hasPaidTeamSeats(qualified.team) ? qualified.team.planEndsAt : null,
                 planCancellationScheduled: qualified.team.planCancellationScheduled === true,
+                planSubscriptionId: qualified.team.planSubscriptionId,
                 paymentOverdue: qualified.team.planVoiceBillingBlocked === true,
                 checkoutConfigured: billing.checkoutConfigured,
                 intakeFull: billing.intakeFull,
@@ -292,15 +293,19 @@ export function registerTeamBillingRoutes(
             : subscriptions.every(subscription => subscription.cancel_at_period_end === true));
         const eligibleForCheckout = subscriptions !== null && result.checkoutConfigured && !hasObligation && !result.cancellationPending;
         const { activeMemberCount, activeGuestCount, monthlyPrice } = result.seats;
-        const [subscription] = readMonthlyTeamPlanSubscriptions(subscriptions ?? [], teamId, result.productId);
+        const subscription = selectTeamPlanSubscription(
+            readMonthlyTeamPlanSubscriptions(subscriptions ?? [], teamId, result.productId), result.planSubscriptionId,
+        );
         const nextBillSeatCount = subscription?.pending_update?.units ?? subscription?.units ?? undefined;
         const nextSeatQuote = subscription && monthlyPrice ? readNextTeamSeatQuote(subscription, {
             seated: activeMemberCount - activeGuestCount, price: monthlyPrice, now: new Date(),
         }) : undefined;
-        // Every paid period runs out before the Team loses its plan.
         const periodEnds = (subscriptions ?? []).map(item => Date.parse(item.current_period_end ?? ""));
-        const periodEndsAt = periodEnds.length > 0 ? Math.max(...periodEnds)
-            : subscriptions === null || !result.active ? result.planEndsAt?.getTime() ?? Number.NaN : Number.NaN;
+        const periodEndsAt = subscription ? Date.parse(subscription.current_period_end ?? "")
+            : periodEnds.length > 0 ? Math.max(...periodEnds)
+                : subscriptions === null || !result.active ? result.planEndsAt?.getTime() ?? Number.NaN : Number.NaN;
+        const paymentOverdue = subscription ? isPolarSubscriptionPastDue(subscription)
+            : subscriptions === null ? result.paymentOverdue : subscriptions.some(isPolarSubscriptionPastDue);
         return reply.send({
             ...result.seats,
             ...nextSeatQuote,
@@ -311,10 +316,9 @@ export function registerTeamBillingRoutes(
                 portalAvailable: result.hadPaidSeats || hasObligation,
                 cancellationAvailable: result.cancellationPending || (hasObligation && !scheduled),
                 cancellationPending: result.cancellationPending,
-                cancellationScheduled: scheduled,
+                cancellationScheduled: subscription ? subscription.cancel_at_period_end === true : scheduled,
                 ...(Number.isNaN(periodEndsAt) ? {} : { periodEndsAt: new Date(periodEndsAt).toISOString() }),
-                ...((subscriptions === null ? result.paymentOverdue : subscriptions.some(isPolarSubscriptionPastDue))
-                    ? { paymentOverdue: true as const } : {}),
+                ...(paymentOverdue ? { paymentOverdue: true as const } : {}),
             },
         });
     });

@@ -1187,6 +1187,15 @@ cancellation requests across Team archival and deletion.
 The migration seeds immediate cancellation for Teams already archived with a
 retained paid seat count.
 
+The Team's Home record carries a nullable subscription ID. Apply the additive
+migration before starting the new Home. After upgrade, the first verified
+comparison records the subscription for existing Teams. A verified checkout
+can settle independently of the subscription that funds the Team. If the
+current subscription ends, a replacement starts with the seats it has paid
+for. Existing Apps keep using the same Team Seats fields for the quote, next
+bill and renewal. The selected subscription governs those fields, and the
+cancel action still covers every verified Team subscription.
+
 ## Forward external Session history (unreleased 0.3)
 
 Bundled sources can declare `transcriptPaging: forward` for a linked Viewer

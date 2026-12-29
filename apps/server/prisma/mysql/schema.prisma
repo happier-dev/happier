@@ -395,6 +395,7 @@ model Team {
     paidSeats                   Int                       @default(0)
     autoApproveSeats            Boolean                   @default(false)
     planEndsAt                  DateTime?
+    planSubscriptionId          String?
     planVoiceBillingBlocked     Boolean                   @default(false)
     planCancellationScheduled   Boolean                   @default(false)
     seatRequests TeamSeatRequest[]

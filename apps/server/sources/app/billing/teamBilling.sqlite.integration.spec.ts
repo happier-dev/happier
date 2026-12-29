@@ -1022,7 +1022,7 @@ describe("Team seats and checkout (database integration)", () => {
             });
             expect((await seats()).json()).toMatchObject({
                 paidSeats: 1, checkoutAvailable: false,
-                billingActions: { portalAvailable: true, cancellationAvailable: true, cancellationScheduled: false },
+                billingActions: { portalAvailable: true, cancellationAvailable: true, cancellationScheduled: true },
             });
 
             providerAvailable = false;
