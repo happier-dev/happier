@@ -892,6 +892,7 @@ export function watchMachinePluginSettingsChanges(
         serverIdentityId: string;
         pluginId: string;
         onInvalidated(): void;
+        onTerminated?(): void;
     }>,
 ): MachinePluginSettingsWatch {
     const controller = new AbortController();
@@ -907,7 +908,11 @@ export function watchMachinePluginSettingsChanges(
                 ...(knownRevision === undefined ? {} : { knownRevision }),
                 signal: controller.signal,
             });
-            if (disposed || controller.signal.aborted || !outcome.supported) return;
+            if (disposed || controller.signal.aborted) return;
+            if (!outcome.supported) {
+                if (outcome.reason !== 'not-supported') opts.onTerminated?.();
+                return;
+            }
 
             const previousRevision = knownRevision;
             knownRevision = outcome.result.revision;

@@ -742,6 +742,7 @@ const rawScopedPluginSettingsAdapter: ScopedPluginSettingsAdapter = Object.freez
                 serverIdentityId: input.target.serverIdentityId,
                 pluginId: input.pluginId,
                 onInvalidated: input.onInvalidated,
+                onTerminated: input.onTerminated,
             });
         }
         if (input.scope.kind !== 'account' || input.target.kind !== 'account') {

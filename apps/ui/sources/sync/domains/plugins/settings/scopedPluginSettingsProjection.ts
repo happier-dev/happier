@@ -6,6 +6,7 @@ import { isOptionalJsonObjectText } from '@happier-dev/protocol/json/isOptionalJ
 import type { PluginProjectionEditableSettingField } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readReleasedFlatPluginSettingValue } from '@/sync/domains/settings/releasedFlatPluginSettings';
+import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
 
 import {
     projectSafeScopedPluginSettingsValues,
@@ -864,6 +865,20 @@ function createScopedPluginSettingsRecordStore(params: Readonly<{
         retireCurrentRecord();
     };
 
+    const invalidateRecord = () => {
+        if (!isRecordCurrent()) {
+            retireRecord();
+            return;
+        }
+        // If a notification races a current read, keep one owner-local reread.
+        if (currentRead) {
+            refreshAfterCurrentRead = true;
+            readCancellation?.abort();
+            return;
+        }
+        void refresh();
+    };
+
     const reconcileWatch = () => {
         if (!isRecordCurrent()) {
             retireRecord();
@@ -876,6 +891,7 @@ function createScopedPluginSettingsRecordStore(params: Readonly<{
         if (watch || !params.adapter.watch) return;
         const generation = watchGeneration + 1;
         watchGeneration = generation;
+        const daemonTarget = params.target.kind === 'daemon' ? params.target : null;
         try {
             const registered = params.adapter.watch({
                 pluginId: params.pluginId,
@@ -884,20 +900,25 @@ function createScopedPluginSettingsRecordStore(params: Readonly<{
                 ...(params.target.kind === 'account' && params.accountLifetime ? { accountLifetime: params.accountLifetime } : {}),
                 onInvalidated: () => {
                     if (watchGeneration !== generation || subscribers.size === 0) return;
+                    invalidateRecord();
+                },
+                ...(daemonTarget ? { onTerminated: () => {
+                    if (watchGeneration !== generation || subscribers.size === 0) return;
+                    disposeWatch();
                     if (!isRecordCurrent()) {
                         retireRecord();
                         return;
                     }
-                    // AccountChange is level-triggered. If its notification
-                    // races a current read, retain one owner-local reread
-                    // after that response instead of losing the newer fact.
-                    if (currentRead) {
-                        refreshAfterCurrentRead = true;
-                        readCancellation?.abort();
-                        return;
-                    }
-                    void refresh();
-                },
+                    watch = { dispose: subscribeMachineRpcRecovery({
+                        machineId: daemonTarget.machineId,
+                        serverId: daemonTarget.serverId,
+                        expectedAccountId: params.accountLifetime?.scope.accountId,
+                    }, () => {
+                        disposeWatch();
+                        reconcileWatch();
+                        invalidateRecord();
+                    }) };
+                } } : {}),
             });
             watch = registered ?? null;
         } catch {
