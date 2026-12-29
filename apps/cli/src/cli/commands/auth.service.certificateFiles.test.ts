@@ -20,7 +20,7 @@ import { createCliAccountServiceSessionOwner } from '@/auth/accountService/cliAc
 import { linkCliHomeToAccountService } from '@/auth/accountService/linkCliHomeToAccountService';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { writeStoredCredentialsForServerId } from '@/persistence';
-import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
+import { addServerProfile, adoptServerProfileHomeConnectionDescriptor, getActiveServerProfile, removeServerProfile } from '@/server/serverProfiles';
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -187,6 +187,29 @@ it.each(['login', 'provision'] as const)('uses the saved certificate files for a
     await handleAuthServiceCommand(['use', origin], undefined, { isInteractiveTerminal: () => false });
     expect(output.mock.calls.flat().join('\n')).toContain(`Signed in to ${origin}.`);
     expect(calls.filter(call => call.path === ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1)).toHaveLength(1);
+  });
+}, 60_000);
+
+it('uses saved files for Account Service sign-in after the active Home is removed', async () => {
+  await withCertificateGateway({}, async ({ origin, otherOrigin, homeDir, calls, tlsFailures }) => {
+    expect((await fetchWithConfiguredHomeTransport(`${origin}/probe`)).status).toBe(204);
+    const otherHome = await addServerProfile({
+      name: 'Active Home', serverUrl: otherOrigin, webappUrl: otherOrigin, use: true,
+    });
+    reloadConfiguration();
+    expect((await removeServerProfile(otherHome.id)).active).toBeNull();
+    reloadConfiguration();
+    await expect(getActiveServerProfile({ required: false })).resolves.toBeNull();
+
+    await handleAuthServiceCommand(['use', origin], undefined, {
+      isInteractiveTerminal: () => true, promptInput: async () => '',
+    });
+    const session = createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
+    const selected = await session.readSelection();
+    expect(selected).toMatchObject({ endpoint: origin, serverIdentityId });
+    expect(selected && await session.readCredential(selected)).toMatchObject({ token: access });
+    expect(calls).toContainEqual({ path: '/v1/auth/mtls', body: { credentialKind: 'account_directory' } });
+    expect(tlsFailures()).toBe(0);
   });
 }, 60_000);
 

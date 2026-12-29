@@ -100,10 +100,10 @@ export function createServerSelectionCertificateReader(
   const activeOrigin = association === undefined ? undefined
     : readDeclaredHomeCertificateOrigin(association) ?? readHomeHttpsOrigin(apiServerUrl);
   const savedByOrigin = new Map<string, unknown>();
-  if (persisted && active && useOtherSavedOrigins) {
+  if (persisted && useOtherSavedOrigins) {
     // Resolve the original sign-in address without applying the announced route.
     // Removing that address's certificate must leave it without a personal binding.
-    const signInOrigin = readHomeHttpsOrigin(resolveServerProfileApiUrl({
+    const signInOrigin = active && readHomeHttpsOrigin(resolveServerProfileApiUrl({
       serverUrl: active.pairingServerUrl ?? active.serverUrl,
       localServerUrl: active.localServerUrl,
     }));
