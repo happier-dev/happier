@@ -28,6 +28,7 @@ export function createNativeSessionBoundary(
     /** Claude and Codex report only that their turn was cancelled, whoever asked. */
     reportedCancelCause?: 'providerCancelled',
 ) {
+    type OutputLimit = Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' }>['lengthStop'];
     type Output = { kind: 'message-delta'; text: string }
         /** The Agent names a finished message only now. */
         | { kind: 'transcript-message-committed'; role: 'assistant'; text: string; messageId: string }
@@ -42,7 +43,7 @@ export function createNativeSessionBoundary(
     let readDisposed = () => false;
     let emitCurrent: ((output: Output) => void) | undefined;
     let cancelCurrent: (() => void) | undefined;
-    let completeCurrent: ((text: string | null, modelId?: string) => void) | undefined;
+    let completeCurrent: ((text: string | null, modelId?: string, lengthStop?: OutputLimit) => void) | undefined;
     type TurnFailure = Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>['diagnostic'];
     let failCurrent: ((diagnostic: TurnFailure) => void) | undefined;
     type RuntimeEnd = Pick<Extract<AgentSessionRuntimeEvent, { kind: 'runtime-ended' }>, 'cause' | 'retryable' | 'diagnostic'>;
@@ -80,7 +81,7 @@ export function createNativeSessionBoundary(
                         ? { ...base(), ...output, turnId }
                         : { ...base(), ...output, turnId, channel: 'assistant' });
             };
-            completeCurrent = (text, modelId) => {
+            completeCurrent = (text, modelId, lengthStop) => {
                 if (!currentInput) throw new Error('The external Agent has no admitted input');
                 const turnId = currentInput.delivery.turnId;
                 if (modelId) listener?.({ ...base(), kind: 'usage-observed', turnId,
@@ -88,7 +89,7 @@ export function createNativeSessionBoundary(
                     tokens: { input: 8, output: 4, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
                 });
                 if (text !== null) listener?.({ ...base(), kind: 'message-delta', turnId, channel: 'assistant', text });
-                listener?.({ ...base(), kind: 'turn-complete', turnId });
+                listener?.({ ...base(), kind: 'turn-complete', turnId, ...(lengthStop ? { lengthStop } : {}) });
                 currentInput = null;
             };
             cancelCurrent = () => {
@@ -138,9 +139,9 @@ export function createNativeSessionBoundary(
             emitCurrent(output);
         },
         /** `null` ends the turn without another word. */
-        complete(text: string | null = JSON.stringify({ summary: 'Completed.', deliverables: [] }), modelId?: string) {
+        complete(text: string | null = JSON.stringify({ summary: 'Completed.', deliverables: [] }), modelId?: string, lengthStop?: OutputLimit) {
             if (!completeCurrent) throw new Error('The external Agent has not opened');
-            completeCurrent(text, modelId);
+            completeCurrent(text, modelId, lengthStop);
         },
         cancelled() {
             if (!cancelCurrent) throw new Error('The external Agent has not opened');

@@ -15,10 +15,13 @@ vi.mock('node:fs', async (importOriginal) => {
 
 import { runRequesterAttributionCase, withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
 
-import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
-import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema,
+  ReviewCommentCreateRequestV1Schema, ReviewCommentV1Schema } from '@happier-dev/protocol';
+import { createActionExecutor, freezeActionCompletionContractV1, getActionSpec, prepareActionCompletionV1,
+  readActionCompletionRunObservationV1, resumeActionCompletionV1 } from '@happier-dev/protocol/actions';
 import { EXECUTION_RUN_WAIT_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readBackendTargetRefV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { AGENT_TURN_OUTPUT_LIMIT } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
@@ -44,8 +47,10 @@ import { projectExecutionRunGetResponse } from './publicState';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
+import type { ReviewCommentActionExecutor } from '@/agent/reviews/comments/executor';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { captureScmComparison, readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
+import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import type {
@@ -214,6 +219,103 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
     });
   });
 
+  it.each([
+    { name: 'prose and fenced JSON', answer: (json: string) => `Here is the change analysis.\n\`\`\`json\n${json}\n\`\`\`` },
+    { name: 'bare JSON', answer: (json: string) => json },
+    { name: 'prose around an unfenced object', answer: (json: string) => `Here is the change analysis.\n${json}\nThat covers the tracked change.` },
+    { name: 'plain prose on regeneration', answer: () => 'The change updates the unit conversion.', regenerates: true },
+  ])('publishes the text model’s saved Walkthrough and proposal: $name', async ({ answer, regenerates }) => {
+    const repo = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'text-analysis' });
+    try {
+      await writeFile(join(repo.rootPath, repo.trackedPath), 'updated unit conversion\n');
+      await withAdmittedSessionRun({ directOwner: true, resume: true, machineRunOwner: true, sessionDirectory: repo.rootPath,
+        machineRunAgentIsolation: requester => ({
+          requesterIdentity: { kind: 'isolated', requester, separationRequired: false }, read: () => undefined,
+        }),
+        runtimePluginIds: ['happier.scm.backend.git'], run: async fixture => {
+          const bridge = fixture.bridge!;
+          const inputs: AgentSessionSendRequest['input'][] = [];
+          let complete: ((text: string) => void) | undefined;
+          fixture.nativeDetachedOpen.mockImplementation(async () => {
+            let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+            return {
+              watch(listener) { publish = listener; return { dispose() {} }; },
+              async send(request) {
+                inputs.push(request.input);
+                const { turnId } = request.delivery;
+                publish?.({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
+                publish?.({ kind: 'turn-start', turnId, startedBy: 'host' });
+                complete = text => {
+                  publish?.({ kind: 'message-delta', turnId, channel: 'assistant', text });
+                  publish?.({ kind: 'turn-complete', turnId });
+                };
+                return { status: 'admitted' };
+              },
+              async cancel(request) { return { status: 'notRunning', turnId: request.turnId }; },
+              async dispose() {},
+            };
+          });
+          const requester = fixture.requesterWorkAttributionV1;
+          const inRequesterAccount = <T>(effect: () => T) => runWithScmAccountScope(requester.accountId, effect);
+          const { comparison } = await inRequesterAccount(() => captureScmComparison({
+            cwd: repo.rootPath, source: { kind: 'workingTree' },
+          }));
+          const change = comparison.inventory.files[0]!.occurrences[0]!;
+          const walkthrough = { title: 'Updated units', intro: 'This change updates the unit conversion.',
+            stops: [], otherChangeRefs: [change.alias!] };
+          const group = { id: 'units', message: 'fix: update units', rationale: 'Keep the conversion update together.',
+            changeRefs: [change.alias!] };
+          const json = JSON.stringify({ walkthrough, commitPlan: { groups: [group], leftOutChangeRefs: [] } });
+          const start = (prior?: { resultId: string; expectedRevision: number }) => fixture.start({
+            intent: 'scm_diff_summary', sessionId: null, cwd: repo.rootPath, retentionPolicy: 'resumable', runClass: 'long_lived',
+            ioMode: 'streaming', requesterWorkAttributionV1: requester,
+            localInputId: globalThis.crypto.randomUUID(), modelId: 'text-only',
+            readNativeOfferedModel: async () => ({ id: 'text-only', name: 'Text only' }),
+            intentInput: { cwd: repo.rootPath, source: comparison.source, comparisonId: comparison.id,
+              outputs: ['walkthrough', 'commitPlan'], ...prior },
+          });
+          const readSaved = (resultId: string) => inRequesterAccount(() =>
+            scmDiffSummaryResultStore.read({ cwd: repo.rootPath, resultId }));
+          const first = await start();
+          await vi.waitFor(() => expect(inputs, JSON.stringify(bridge.getPublic(first.runId))).toHaveLength(1));
+          expect(inputs[0]?.outputSchema).toBeUndefined();
+          const prompt = inputs[0]?.text;
+          expect(prompt).toContain('"walkthrough":');
+          expect(prompt).toContain('"otherChangeRefs":');
+          expect(prompt).toContain('"commitPlan":');
+          expect(prompt).toContain('"leftOutChangeRefs":');
+          const provisioned = await projectExecutionRunGetResponse(bridge.get(first.runId)!, { includeStructured: true }, bridge);
+          const payload = provisioned.structuredMeta?.payload;
+          if (!payload || !('resultId' in payload) || typeof payload.resultId !== 'string') throw new Error('Missing saved result ID');
+          const { resultId } = payload;
+          const savedValue = {
+            walkthrough: { ...walkthrough, otherChangeRefs: [change.id] },
+            commitPlan: { groups: [{ ...group, changeRefs: [change.id] }], leftOutChangeRefs: [] },
+          };
+          complete!(regenerates ? json : answer(json));
+          await vi.waitFor(() => expect(bridge.getPublic(first.runId)).toMatchObject({ status: 'running', turnInFlight: false }));
+          await vi.waitFor(async () => expect(await readSaved(resultId)).toMatchObject({ success: true, result: { output: { outputs: {
+            walkthrough: { state: 'complete', value: savedValue.walkthrough },
+            commitPlan: { state: 'complete', value: savedValue.commitPlan },
+          } } } }));
+          if (regenerates) {
+            const saved = await readSaved(resultId);
+            if (!saved.success) throw new Error(saved.error);
+            const next = await start({ resultId, expectedRevision: saved.result.revision });
+            await vi.waitFor(() => expect(inputs, JSON.stringify(bridge.getPublic(next.runId))).toHaveLength(2));
+            complete!(answer(json));
+            await vi.waitFor(() => expect(bridge.getPublic(next.runId)).toMatchObject({ turnInFlight: false }));
+            await vi.waitFor(async () => expect(await readSaved(resultId)).toMatchObject({ success: true, result: { output: { outputs: {
+              walkthrough: { state: 'partial', reasonCode: 'invalid_output', value: savedValue.walkthrough },
+              commitPlan: { state: 'partial', reasonCode: 'invalid_output', value: savedValue.commitPlan },
+            } } } }));
+          }
+        } });
+    } finally {
+      await rm(repo.rootPath, { recursive: true, force: true });
+    }
+  });
+
   it('starts another round and sends a follow-up on the kept Review after the daemon is replaced', async () => {
     const repo = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'kept-review' });
     const records = createInMemoryReviewRecordPortV1();
@@ -352,6 +454,97 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
         expect(await listExecutionRunMarkers()).toEqual([]);
       },
     });
+  });
+
+  it('keeps findings and the model output-limit reason in the saved round and finished Review Action', async () => {
+    const repo = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'limited-review' });
+    const records = createInMemoryReviewRecordPortV1();
+    const workspace = { machineId: 'fixture-machine', path: repo.rootPath };
+    const persisted: Array<ReturnType<typeof ReviewCommentV1Schema.parse>> = [];
+    const executeComments: ReviewCommentActionExecutor = async () => ({ items: persisted, cursor: null });
+    executeComments.createBatch = async items => items.map(({ input, principal }) => {
+      const { eventEnvelope, authorIntent, clientMutationId, appearance, ...fields } = ReviewCommentCreateRequestV1Schema.parse(input);
+      if (!principal) throw new Error('Review finding lacks a principal');
+      const id = `comment-${fields.findingId}`;
+      const comment = ReviewCommentV1Schema.parse({ ...fields, v: 1, id, threadId: id,
+        accountId: 'alice', bodyVersion: 1, author: principal.actor,
+        state: 'proposed', flags: {}, dispositions: {}, edits: [], transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 });
+      persisted.push(comment);
+      return { ok: true, comment, replayed: false };
+    });
+    const reviewComments = createReviewRunCommentService({ cwd: repo.rootPath, scope: { workspace },
+      reviewRecords: records, execute: executeComments });
+    try {
+      await writeFile(join(repo.rootPath, repo.trackedPath), 'updated unit conversion\n');
+      await withAdmittedSessionRun({ directOwner: true, sessionDirectory: repo.rootPath,
+        runtimePluginIds: ['happier.scm.backend.git'], reviewComments, run: async fixture => {
+          const bridge = fixture.bridge!;
+          const native = createNativeSessionBoundary();
+          fixture.nativeOpen.mockImplementation(native.open);
+          const requester = fixture.requesterWorkAttributionV1;
+          const { sessionId } = fixture.session;
+          const engineId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(
+            fixture.admittedRuntime.registry.contributes.agents), fixture.agentIdentity);
+          if (!engineId) throw new Error('Missing admitted Review engine');
+          let startError: unknown;
+          const start = createActionExecutor({
+            reviewRecords: () => records,
+            reviewEnginesList: async () => ({ items: [{ value: engineId, engineId,
+              label: 'Fixture review engine', enabled: true, retentionPolicy: 'ephemeral',
+              capabilities: { structuredNarration: false } }] }),
+            executionRunStart: async (targetSessionId, request) => {
+              try {
+                // The simulated Agent is registered under the fixture's runtime alias.
+                return await fixture.start({ ...request, backendTarget: { kind: 'builtInAgent', agentId: engineId },
+                  sessionId: targetSessionId, cwd: repo.rootPath, requesterWorkAttributionV1: requester });
+              } catch (error) {
+                startError = error;
+                throw error;
+              }
+            },
+            executionRunCheckProtocolV2: async () => ({ ok: true }),
+          });
+          const { comparison } = await runWithScmAccountScope(requester.accountId, () => captureScmComparison({
+            cwd: repo.rootPath, sessionId, source: { kind: 'workingTree' },
+          }));
+          const { reviewRound } = await records.start({ reviewId: 'limited-review', title: 'Review', subjectKind: 'comparison',
+            sourceKind: 'direct', reviewerIds: ['step-1-reviewer-1'], comparisonId: comparison.id, startedAt: 1 });
+          const launch = await start.execute(REVIEW_START_ACTION_ID_V1, {
+            sessionId, cwd: repo.rootPath, scope: 'changes', changeType: 'uncommitted', instructions: 'Review the unit conversion.',
+            comparisonId: comparison.id, reviewRound, reviewers: [{ kind: 'engine', engineId }],
+          }, { surface: 'ui', serverId: requester.serverId, runtimeAccountId: requester.accountId });
+          const declaration = getActionSpec(REVIEW_START_ACTION_ID_V1).completion;
+          const prepared = prepareActionCompletionV1(declaration, launch);
+          if (!declaration || prepared.kind !== 'awaiting' || !prepared.state.awaitedRuns?.length) {
+            throw new Error(`The Review did not start its reviewer: ${JSON.stringify({ launch, daemon: fixture.daemonObservations })}`, { cause: startError });
+          }
+          const [{ runId }] = prepared.state.awaitedRuns;
+          await vi.waitFor(() => expect(native.inputs, JSON.stringify(bridge.getPublic(runId))).toHaveLength(1));
+
+          const finding = { id: 'incorrect-units', title: 'Incorrect units', severity: 'high', category: 'correctness',
+            filePath: repo.trackedPath, startLine: 1, summary: 'The result uses the wrong units.' };
+          const errorCode = AGENT_TURN_OUTPUT_LIMIT;
+          native.complete(`{"findings":[${JSON.stringify(finding)}`, undefined, { code: 'codex_output_limit', severity: 'error' });
+          await bridge.waitForTerminal(runId);
+          const run = await bridge.getForRequest(runId, sessionId, requester, { refreshRetained: true });
+          if (!run) throw new Error('Missing finished reviewer Run');
+          const snapshot = await projectExecutionRunGetResponse(run, { includeStructured: true }, bridge);
+          expect(snapshot).toMatchObject({ run: { error: { code: errorCode } },
+            structuredMeta: { payload: { reviewOutcome: 'partial', findings: [{ title: finding.title }] } } });
+          expect(persisted).toMatchObject([{ finding: { title: finding.title } }]);
+          expect((await records.read(reviewRound.reviewId))?.rounds[0]).toMatchObject({
+            state: 'partial', reviewerOutcomes: [{ runId, outcome: 'partial', reason: { run: 'completed', errorCode } }],
+          });
+          const completed = await resumeActionCompletionV1({ actionId: REVIEW_START_ACTION_ID_V1,
+            completion: freezeActionCompletionContractV1(declaration), state: prepared.state, resolveDeclaration: () => declaration,
+            observeRun: async observed => observed.runId === runId
+              ? readActionCompletionRunObservationV1(snapshot) : { kind: 'outcome_uncertain', code: 'run_not_found' } });
+          expect(completed).toMatchObject({ kind: 'completed', value: { commentIds: [persisted[0]?.id],
+            perEngineOutcome: [{ runId, outcome: 'completed', reviewOutcome: 'partial', errorCode }] } });
+        } });
+    } finally {
+      await rm(repo.rootPath, { recursive: true, force: true });
+    }
   });
 
   it.each([true, false])('completes an attached execution-only Review through the public Action (explicit runner: %s)', async explicitRunner => {

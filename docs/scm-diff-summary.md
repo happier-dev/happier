@@ -669,6 +669,9 @@ creation carries `noRunCreated`; a lost Start reply still cannot prove creation.
 Initial output admission and publication use the Run's existing initial input
 identity, including its host default when no explicit input id was supplied.
 Ordinary later discussion retains an empty output scope.
+If a structured regeneration returns unreadable output, the saved result keeps
+its prior values and records `invalid_output` for the outputs the turn was
+admitted to replace.
 A Machine-custodian request that names a Session derives that Session's backend target from
 its metadata, as the Session route does, so an unset model preference can inherit the attached
 parent there too. When Run start is refused before any Run exists, the failed output's reason carries

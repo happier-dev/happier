@@ -2921,8 +2921,10 @@ definition:
       workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: owner }),
     });
     const result = await executor.execute('review.start', { sessionId: 'origin-1', cwd: '/repo', scope: 'repository',
+      sessionConfigOptionOverrides: { v: 1, updatedAt: 1, overrides: { verbosity: { value: 'low', updatedAt: 1 } } },
       instructions: 'Review without modifying files.', reviewers: [
-        { kind: 'engine', engineId: 'codex', modelId: 'first-model' },
+        { kind: 'engine', engineId: 'codex', modelId: 'first-model',
+          sessionConfigOptionOverrides: { v: 1, updatedAt: 2, overrides: { reasoning_effort: { value: 'high', updatedAt: 2 } } } },
         { kind: 'session', session: { sessionId: 'origin-1', serverId: 'home' } },
       ],
     }, { surface: caller === 'agent' ? 'agent' : 'cli',
@@ -2992,6 +2994,24 @@ definition:
         reviewers: { 'step-1-reviewer-99': { kind: 'engine', engineId: 'opencode' } } }, roundContext))
         .resolves.toMatchObject({ ok: false, errorCode: 'invalid_input' });
       expect(childRunId).toBe(writesBefore);
+      const kept = await executor.execute('review.new_round', { runId: priorRunId,
+        reviewers: { 'step-1-reviewer-1': { kind: 'options', options: {} } } }, roundContext);
+      expect(kept, JSON.stringify(kept)).toMatchObject({ ok: true });
+      const keptRound = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+        envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope),
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: childRunId } });
+      if (keptRound.kind !== 'available') throw new Error('accepted_snapshot_unavailable');
+      const reviewer = keptRound.content.definition.blocks
+        .flatMap(block => block.kind === 'parallel' ? block.branches.flatMap(branch => branch.blocks) : [])
+        .find(block => block.id === 'step-1-reviewer-1');
+      expect(reviewer).toMatchObject({
+        kind: 'action', actionId: 'review.start',
+        input: { reviewers: { kind: 'literal', value: [{
+          engineId: 'codex', sessionConfigOptionOverrides: { overrides: {
+            verbosity: { value: 'low' }, reasoning_effort: { value: 'high' },
+          } },
+        }] } },
+      });
       const changed = await executor.execute('review.new_round', { runId: priorRunId, reviewerIds: ['step-1-reviewer-1'],
         reviewers: { 'step-1-reviewer-1': { kind: 'engine', engineId: 'opencode', modelId: 'second-model' } } }, roundContext);
       expect(changed, JSON.stringify(changed)).toMatchObject({ ok: true });

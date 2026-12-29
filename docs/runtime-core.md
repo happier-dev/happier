@@ -1634,8 +1634,10 @@ Detached Session-primary Runs use `sessions.open(request, context)` with Run
 scope. Opening never submits the initial input. Bounded and long-lived Runs
 keep that conversation through Run settlement. Bounded Runs can admit an
 interrupt replacement or an output repair turn on the same conversation. A
-provider length stop fails the bounded Run. The host checks the Agent's
-declared turn and Run-context capabilities before opening. Reopening retains
+provider length stop fails the bounded Run unless Review recovers usable
+findings. In that case the saved round and finished Review Action report a
+partial reviewer result with the output-limit reason. The host checks the
+Agent's declared turn and Run-context capabilities before opening. Reopening retains
 canonical credential preparation and exact native checkpoint admission.
 
 Native Session and Run openings project the admitted configuration through the

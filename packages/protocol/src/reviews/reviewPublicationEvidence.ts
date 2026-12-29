@@ -90,7 +90,7 @@ export function projectReviewRunReasonV1(
   return {
     errorCode: error.code,
     ...(error.message?.trim() ? { error: error.message } : {}),
-    failureCause: error.failureCause,
+    ...(error.failureCause === undefined ? {} : { failureCause: error.failureCause }),
     ...(error.runtimeIssueV1 ? { runtimeIssueV1: projectSessionRuntimeIssueMetadataV1(error.runtimeIssueV1) } : {}),
   };
 }

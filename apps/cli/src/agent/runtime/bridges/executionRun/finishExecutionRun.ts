@@ -130,6 +130,7 @@ export async function finishExecutionRun(args: Readonly<{
   let toolResult = isRecordOutput(args.toolResult.output) && args.toolResult.output !== existing.latestToolResult
     ? { ...args.toolResult, output: redactTerminalProse(args.toolResult.output) } : args.toolResult;
   let structuredMeta = inputStructuredMeta;
+  let terminalStatus = next.status;
   let terminalizationError: unknown = null;
   let reviewRecordError: unknown;
   let profile: ExecutionRunIntentProfile | undefined;
@@ -145,13 +146,18 @@ export async function finishExecutionRun(args: Readonly<{
         ...(next.error ? { diagnostic: next.error } : {}) });
       if (settled) {
         structuredMeta = settled.structuredMeta;
-        // Recovered findings accompany the terminal envelope, which owns the status and cause.
-        const output = structuredMeta?.kind === 'review_findings.v2' && isRecordOutput(settled.toolResultOutput)
-          && isRecordOutput(toolResult.output)
-          ? { ...settled.toolResultOutput, ...toolResult.output }
-          : settled.toolResultOutput;
-        toolResult = { ...toolResult, output,
-          meta: { ...toolResult.meta, ...(structuredMeta ? { happier: structuredMeta } : {}) } };
+        const meta = { ...toolResult.meta, ...(structuredMeta ? { happier: structuredMeta } : {}) };
+        if (settled.status === 'succeeded') {
+          terminalStatus = settled.status;
+          toolResult = { output: settled.toolResultOutput, meta };
+        } else {
+          // Recovered findings accompany the failed or cancelled envelope and its cause.
+          const output = structuredMeta?.kind === 'review_findings.v2' && isRecordOutput(settled.toolResultOutput)
+            && isRecordOutput(toolResult.output)
+            ? { ...settled.toolResultOutput, ...toolResult.output }
+            : settled.toolResultOutput;
+          toolResult = { ...toolResult, output, meta };
+        }
       }
     }
   } catch (error) { terminalizationError = error; }
@@ -170,7 +176,7 @@ export async function finishExecutionRun(args: Readonly<{
   const projected: Awaited<ReturnType<typeof materializeReviewFindings>> = reusesPublishedResult
     ? { toolResult, structuredMeta }
     : await materializeReviewFindings({ run: existing, toolResult, structuredMeta,
-    expectFindings: next.status === 'succeeded' || (next.status === 'failed'
+    expectFindings: terminalStatus === 'succeeded' || (terminalStatus === 'failed'
       && (inputStructuredMeta?.kind === 'review_findings.v2' || inputStructuredMeta?.kind === 'review_findings.v1'))
       || (structuredMeta !== inputStructuredMeta && structuredMeta?.kind === 'review_findings.v2'),
     reviewComments: args.reviewComments, ...reviewContext });
@@ -193,10 +199,10 @@ export async function finishExecutionRun(args: Readonly<{
     ...(ownedVendorSessionId ? { ownedVendorSessionId } : {}),
     terminalOccurrenceId: terminalEventId,
     ...(inputTurns ? { inputTurns } : {}),
-    status: materializationError && next.status === 'succeeded' ? 'failed' : next.status,
+    status: materializationError && terminalStatus === 'succeeded' ? 'failed' : terminalStatus,
     summary: next.summary ?? existing.summary,
     finishedAtMs: next.finishedAtMs,
-    error: next.status === 'succeeded' && materializationError ? materializationError : next.error ?? materializationError,
+    error: terminalStatus === 'succeeded' && materializationError ? materializationError : next.error ?? materializationError,
     ...(structuredMeta ? { structuredMeta } : {}),
     latestToolResult: toolResult.output,
     ...(existing.retentionPolicy === 'resumable' ? { resumeHandle } : {}),

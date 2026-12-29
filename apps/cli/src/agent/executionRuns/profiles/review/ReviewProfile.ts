@@ -1,4 +1,5 @@
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { AGENT_TURN_OUTPUT_LIMIT } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { REVIEW_SCM_SCOPE_INPUT_KEY } from '@happier-dev/protocol/reviews/reviewStart';
 import { readSavedReviewDocument } from './savedReviewDocument';
 import { SCM_PULL_REQUEST_REVIEW_SCOPE_INPUT_KEY } from '@happier-dev/protocol/reviews/scmPullRequestScope';
@@ -201,6 +202,13 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
     if (meta?.kind !== 'review_findings.v2' || !isRecord(meta.payload) || !Array.isArray(meta.payload.findings)
       || meta.payload.findings.length === 0 || !isRecord(normalized.toolResultOutput)) return null;
     const { error: _documentError, ...output } = normalized.toolResultOutput;
+    if (params.status === 'failed' && params.diagnostic?.code === AGENT_TURN_OUTPUT_LIMIT && normalized.status === 'succeeded') {
+      return {
+        status: 'succeeded',
+        structuredMeta: { ...meta, payload: { ...meta.payload, reviewOutcome: 'partial' } },
+        toolResultOutput: { ...output, reviewOutcome: 'partial', backendTarget: params.start.backendTarget },
+      };
+    }
     return {
       structuredMeta: meta,
       toolResultOutput: { ...output, status: params.status, backendTarget: params.start.backendTarget },

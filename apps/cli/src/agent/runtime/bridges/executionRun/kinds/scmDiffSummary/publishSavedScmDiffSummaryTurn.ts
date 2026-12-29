@@ -151,14 +151,17 @@ export async function publishSavedScmDiffSummaryTurn(params: ExecutionRunProfile
     }
     const hasPriorPublication = params.previousStructuredMeta !== undefined
       && Object.values(saved.result.output.outputs ?? {}).some((output) => output?.state !== 'pending');
-    if (!hasPriorPublication) {
-      const completion = complete(currentParams, parsed);
-      if (completion) {
-        const response = await scmDiffSummaryResultStore.publishProgress({ ...saved.scope, expectedRevision: pending.baseRevision,
-          inputId: pending.inputId, output: ScmDiffSummaryGenerateOutputSchema.parse(completion.toolResultOutput) });
-        await scmDiffSummaryResultStore.abandonInput({ ...saved.scope, inputId: pending.inputId });
-        return publicationNotice(saved.scope, response, saved.result.output, pending.outputs, completion);
-      }
+    const completion = complete(currentParams, parsed);
+    if (completion) {
+      const failure = ScmDiffSummaryGenerateOutputSchema.parse(completion.toolResultOutput);
+      // A retry only changes the outcome of its admitted outputs. Keep the saved work and its evidence.
+      const output = hasPriorPublication ? ScmDiffSummaryGenerateOutputSchema.parse({ ...saved.result.output,
+        outputs: { ...saved.result.output.outputs, ...Object.fromEntries(pending.outputs.map(kind => [kind, failure.outputs?.[kind]])) },
+      }) : failure;
+      const response = await scmDiffSummaryResultStore.publishProgress({ ...saved.scope, expectedRevision: pending.baseRevision,
+        inputId: pending.inputId, output, preserveUndo: hasPriorPublication });
+      await scmDiffSummaryResultStore.abandonInput({ ...saved.scope, inputId: pending.inputId });
+      return publicationNotice(saved.scope, response, saved.result.output, pending.outputs, completion);
     }
     await scmDiffSummaryResultStore.abandonInput({ ...saved.scope, inputId: pending.inputId });
     return null;
