@@ -4,8 +4,11 @@ import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol
 import { createAccountDataKeyRootOpenerV1 } from '@happier-dev/protocol/crypto/accountDataKeyReadV1';
 import { xWingDraft11Kem } from '@happier-dev/protocol/crypto/xWingDraft11Kem';
 
+import { createNodeXWingDraft11Opener, hasNodeXWingDraft11 } from './nodeXWingDraft11Opener';
+
 export function createResourceDataKeyRootOpener() {
-  return createAccountDataKeyRootOpenerV1(xWingDraft11Kem, {
+  const kem = hasNodeXWingDraft11() ? createNodeXWingDraft11Opener() : xWingDraft11Kem;
+  return createAccountDataKeyRootOpenerV1(kem, {
     sha256: message => createHash('sha256').update(message).digest(),
     hmacSha512: (key, message) => createHmac('sha512', key).update(message).digest(),
   });

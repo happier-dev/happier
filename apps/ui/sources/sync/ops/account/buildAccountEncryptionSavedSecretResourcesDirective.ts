@@ -5,7 +5,7 @@ import {
   sealSavedSecretResourceStoredContentV1,
 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { createResourceRecipientVerificationPassV1, sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 import { HOME_READABLE_ITEM_RECIPIENTS_V1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 
@@ -47,6 +47,7 @@ export async function buildAccountEncryptionSavedSecretResourcesDirective(
   if (owned.length === 0) return undefined;
   const items: AccountEncryptionMigrateSavedSecretResourcesDirectiveV1['items'][number][] =
     [];
+  const verifyRecipient = createResourceRecipientVerificationPassV1();
   const sourceOwnerKeys = await params.readSourceOwnerKeys?.() ?? [];
   let targetOwnerKeys: readonly Uint8Array[] = [];
   try {
@@ -112,6 +113,7 @@ export async function buildAccountEncryptionSavedSecretResourcesDirective(
           randomBytes: getRandomBytes,
           purpose: 'saved-secret',
           homeId: params.targetRecipientHomeId,
+          verifyRecipient,
           freshKey: true,
           actor: null,
           admits: HOME_READABLE_ITEM_RECIPIENTS_V1,

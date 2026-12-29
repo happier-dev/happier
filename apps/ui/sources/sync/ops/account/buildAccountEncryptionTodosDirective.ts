@@ -1,7 +1,7 @@
 import type { AccountEncryptionMigrateTodosDirective, AccountEncryptionMigrateTodosInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1, sealAccountRecipientDataKey,
+import { createResourceRecipientVerificationPassV1, AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1, sealAccountRecipientDataKey,
     type AdmittedAccountSealRecipient, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { ResourceRecipientCensusRowV1 } from '@happier-dev/protocol/teams';
 import { emptyItemSharesV1, HOME_READABLE_ITEM_RECIPIENTS_V1, setItemShareAudiencesV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
@@ -45,6 +45,7 @@ export async function buildAccountEncryptionTodosDirective(input: Readonly<{
     const sourceCrypto = createUiTaskResourceCrypto(input.sourceEncryption, input.scope.scope);
     const sourceRawEncryption = input.sourceRawEncryption;
     const targetCrypto = createUiTaskResourceCrypto(input.targetEncryption, input.scope.scope);
+    const verifyRecipient = createResourceRecipientVerificationPassV1();
     for (const row of input.rows) {
         requireCurrent();
         if (!row.resource) {
@@ -82,7 +83,7 @@ export async function buildAccountEncryptionTodosDirective(input: Readonly<{
                 targetDataKey = getRandomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
                 recipientKeyEnvelopes.push(await sealAccountRecipientDataKey({ recipient, purpose: 'task',
                     dataKey: targetDataKey, randomBytes: getRandomBytes }));
-                recipientKeyEnvelopes.push(...await sealResourceRecipientKeyEnvelopesV1({ purpose: 'task', dataKey: targetDataKey,
+                recipientKeyEnvelopes.push(...await sealResourceRecipientKeyEnvelopesV1({ verifyRecipient, purpose: 'task', dataKey: targetDataKey,
                     recipients, randomBytes: getRandomBytes, replaceExisting: true, admits: HOME_READABLE_ITEM_RECIPIENTS_V1,
                     actor: { accountId: input.scope.scope.accountId },
                     homeId: resolvePortableServerIdentityForRoutingId(input.scope.scope.serverId) ?? undefined }));

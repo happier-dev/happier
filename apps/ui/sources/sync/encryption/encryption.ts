@@ -3,8 +3,8 @@ import { clearRecoverySelectedResealHistory, createRecoverySelectedResealHistory
 import { AccountEncryptionMaterialUnavailableError } from './accountEncryptionMaterialUnavailable';
 import type { PublicShareReviewEncryptedEmailV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { borrowRecoveryHistoryReader, type ScopedRecoveryHistoryReader, type SessionRecoveryHistoryRead } from './readScopedRecoveryHistory';
-import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveSavedSecretOwnerKeyV1, deriveDataKeyReadSelfWrappingKeyV1,
-    type DataKeyReadBindingV1, type DataKeySelfBindingV1, type ResourceDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveSavedSecretOwnerKeyV1, deriveDataKeySelfWrappingKeyV1,
+    type DataKeySelfBindingV1, type ResourceDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
 import type { isWorkflowQuestionConfirmedV1 } from '@happier-dev/protocol/workflows/workflowQuestionKeyV1';
 import { deriveKey } from "@/encryption/deriveKey";
 import {
@@ -107,7 +107,7 @@ export type EncryptionScopeInput = Readonly<{
     workClass?: CryptoWorkerWorkClass;
 }>;
 
-type DataKeyOpeningPurpose = DataKeyReadBindingV1<ResourceDataKeyPurpose>['purpose'];
+type DataKeyOpeningPurpose = ResourceDataKeyPurpose;
 type DataKeyOpeningScope = EncryptionScopeInput & Readonly<{
     /** Undefined explicitly restricts the opener to predecessor envelopes. */
     dataKeyPurpose: DataKeyOpeningPurpose | undefined;
@@ -1291,7 +1291,7 @@ export class Encryption {
         publish: (index: number, key: Uint8Array) => void,
     ): Promise<Array<Uint8Array | null>> {
         const purpose = scopeInput.dataKeyPurpose;
-        const library = purpose === 'library-item' || purpose === 'library-item-unbound';
+        const library = purpose === 'library-item';
         const entries = encryptedValues.flatMap((row, index) => {
             const tag = readEncryptedDataKeyEnvelopeV1Base64Tag(row.encoded);
             if (tag === null || (library && tag !== ENCRYPTED_DATA_KEY_SELF_TAG)) return [];
@@ -1332,7 +1332,7 @@ export class Encryption {
                 }));
                 publishCurrent(classic);
             }
-            if (other.length > 0 && purpose && purpose !== 'library-item' && purpose !== 'library-item-unbound') {
+            if (other.length > 0 && purpose && purpose !== 'library-item') {
                 scatter(other, await this.runDataKeyEnvelopeBatch(other.map(({ encoded }) => encoded), batchScope, { kind: 'other', purpose }));
                 publishCurrent(other);
             }
@@ -1373,7 +1373,7 @@ export class Encryption {
                     if (selfMisses.length === 0 && otherMisses.length === 0) break;
                     if (selfMisses.length > 0) {
                         const wrappingKey = purpose === 'library-item' ? undefined
-                            : deriveDataKeyReadSelfWrappingKeyV1(predecessorRoot, { purpose });
+                            : deriveDataKeySelfWrappingKeyV1(predecessorRoot, { purpose });
                         try {
                             for (const { envelope, index, artifactId } of selfMisses) {
                                 opened[index] = purpose === 'library-item'
@@ -1382,7 +1382,7 @@ export class Encryption {
                             }
                         } finally { wrappingKey?.fill(0); }
                     }
-                    if (otherMisses.length > 0 && purpose !== 'library-item' && purpose !== 'library-item-unbound') {
+                    if (otherMisses.length > 0 && purpose !== 'library-item') {
                         scatter(otherMisses, await this.runDataKeyEnvelopeBatch(otherMisses.map(({ encoded }) => encoded), batchScope, {
                             kind: 'other', purpose, history: { root: predecessorRoot, index: historyIndex },
                         }));
@@ -1553,11 +1553,11 @@ export class Encryption {
                 // The worker queue dispatches every borrower of one purpose with its first borrower's
                 // material, so that material never depends on which suites this batch holds.
                 const selfWrappingKey = batch.kind === 'classic' && purpose && purpose !== 'library-item'
-                    ? this.deriveFromContentRoot(root => deriveDataKeyReadSelfWrappingKeyV1(root, { purpose }), rotatedRoot) : undefined;
+                    ? this.deriveFromContentRoot(root => deriveDataKeySelfWrappingKeyV1(root, { purpose }), rotatedRoot) : undefined;
                 const artifactIds = batch.kind === 'classic' ? batch.artifactIds : undefined;
                 const itemWrappingKeys = artifactIds
                     ? this.deriveFromContentRoot(root => artifactIds.map(artifactId =>
-                        deriveDataKeyReadSelfWrappingKeyV1(root, { purpose: 'library-item', artifactId })), rotatedRoot)
+                        deriveDataKeySelfWrappingKeyV1(root, { purpose: 'library-item', artifactId })), rotatedRoot)
                     : undefined;
                 const otherSeed = otherPurpose ? this.deriveFromContentRoot(
                     deriveAccountXWingSeedV1, historicalRecipient?.root ?? rotatedRoot) : undefined;

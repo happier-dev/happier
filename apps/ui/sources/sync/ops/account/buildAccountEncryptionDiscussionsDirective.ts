@@ -5,7 +5,7 @@ import { openDiscussionTaskWrappedKeyV1, sealDiscussionArtifactWrappedKeyV1, sea
 import { DiscussionTitleV1Schema } from '@happier-dev/protocol/discussions/content';
 import { readDiscussionTitleV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { emptyItemSharesV1, HOME_READABLE_ITEM_RECIPIENTS_V1, setItemShareAudiencesV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
-import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { createResourceRecipientVerificationPassV1, AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { openSessionStoredContent, sealSessionStoredContent } from '@happier-dev/sync-client';
@@ -66,6 +66,7 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
 }> & DiscussionMigrationAttachmentTransport): Promise<AccountEncryptionMigrateDiscussionsDirectiveV1> {
     const items: AccountEncryptionMigrateDiscussionsDirectiveV1['items'] = [];
     const taskCrypto = createUiTaskResourceCrypto(null);
+    const verifyRecipient = createResourceRecipientVerificationPassV1();
     for (const row of input.inventory.items) {
         assertAccountEncryptionMigrationScopeCurrent(input.scope);
         const recipients = 'recipients' in row ? row.recipients : null;
@@ -162,7 +163,7 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
         const titleContent = await convertTitle();
         const sharedRecipients = recipients?.recipients.filter(recipient => recipient.recipientAccountId !== recipients.ownerAccountId) ?? [];
         const recipientKeyEnvelopes = targetKey.mode === 'e2ee' && recipients ? await sealResourceRecipientKeyEnvelopesV1({
-            purpose: 'discussion', homeId: resolvePortableServerIdentityForRoutingId(input.scope.scope.serverId) ?? undefined,
+            verifyRecipient, purpose: 'discussion', homeId: resolvePortableServerIdentityForRoutingId(input.scope.scope.serverId) ?? undefined,
             dataKey: targetKey.dataKey, recipients: sharedRecipients, randomBytes: getRandomBytes, replaceExisting: true, admits: HOME_READABLE_ITEM_RECIPIENTS_V1,
             actor: { accountId: input.scope.scope.accountId },
         }) : [];

@@ -14,7 +14,7 @@ import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '../crypto/
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '../crypto/xWingDraft11.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import type { ResourceRecipientCensusRowV1 } from './resourceGrantAccessV1.js';
-import { sealResourceRecipientKeyEnvelopesV1 } from './resourceRecipientKeyPreparationV1.js';
+import { prepareOwedResourceRecipientKeysV1, summarizeResourceRecipientReadinessV1, sealResourceRecipientKeyEnvelopesV1 } from './resourceRecipientKeyPreparationV1.js';
 
 const homeId = 'srv_recipient-preparation';
 const dataKey = new Uint8Array(32).fill(11);
@@ -110,8 +110,11 @@ describe('PQ recipient envelope preparation', () => {
       await expect(seal({ ...params, recipients: [{ ...inconsistent, encryptedDataKey: null }] }))
         .rejects.toMatchObject({ code: 'recipient_key_unavailable', reason: 'encryption_inconsistent' });
       expect(verification).toHaveBeenCalledTimes(1);
-      await expect(seal({ ...params, recipients: [{ ...missing, encryptedDataKey: null }] }))
-        .rejects.toMatchObject({ code: 'recipient_key_unavailable', reason: 'encryption_setup_required' });
+      const owed = [{ ...missing, encryptedDataKey: null }, { ...select(member!), encryptedDataKey: null }];
+      const prepared = await seal({ ...params, recipients: owed });
+      expect(prepared.map(row => row.recipientAccountId)).toEqual([member!.row.recipientAccountId]);
+      expect(member!.open(prepared[0]!.encryptedDataKey, purpose)).toEqual(dataKey);
+      expect(summarizeResourceRecipientReadinessV1('e2ee', owed).unavailableCounts.encryption_setup_required).toBe(1);
     });
 
     it('fully verifies every recipient when replacing current envelopes', async () => {
@@ -127,6 +130,23 @@ describe('PQ recipient envelope preparation', () => {
       expect(possession).toHaveBeenCalledTimes(selected.length);
       expect(incumbent).toHaveBeenCalledTimes(selected.length);
     });
+  });
+
+  it('verifies each proof once across all items in an owed repair pass', async () => {
+    const selected = audience.slice(0, 2);
+    const items = [1, 2, 3].map(value => ({ dataKey: new Uint8Array(32).fill(value),
+      recipients: selected.map(member => ({ ...structuredClone(member.row), encryptedDataKey: null })) }));
+    const incumbent = vi.spyOn(nacl.sign.detached, 'verify');
+    await prepareOwedResourceRecipientKeysV1({
+      readOwedPage: async () => ({ items, nextCursor: null }),
+      prepare: async (item, verifyRecipient) => {
+        const prepared = await sealResourceRecipientKeyEnvelopesV1({ ...item, verifyRecipient, homeId,
+          randomBytes, actor: { accountId: 'owner' }, admits: () => true, purpose: 'discussion' });
+        expect(prepared.map((row, i) => selected[i]!.open(row.encryptedDataKey, 'discussion')))
+          .toEqual(selected.map(() => item.dataKey));
+      },
+    });
+    expect(incumbent).toHaveBeenCalledTimes(2);
   });
 
   it('refreshes an Artifact wrap for a rotated recipient and skips a recipient without a key', async () => {

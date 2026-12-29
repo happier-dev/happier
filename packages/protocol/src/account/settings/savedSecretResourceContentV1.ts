@@ -29,6 +29,7 @@ import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import {
   AccountRecipientKeyUnavailableError,
   resolveResourceSealRecipientV1,
+  type VerifyResourceRecipientV1,
   sealAccountRecipientDataKey,
   type OwnAccountSealActorV1,
 } from '../../teams/resourceRecipientKeyPreparationV1.js';
@@ -92,6 +93,7 @@ export async function sealSavedSecretResourceRecipientEnvelopesV1(params: Readon
   purpose: 'saved-secret' | 'private-label' | 'machine-preset';
   homeId?: string | null;
   freshKey?: boolean;
+  verifyRecipient?: VerifyResourceRecipientV1;
   actor: AccountResourceSealActorV1 | null;
   /** The Home names who is owed a key. This decides who may have it, so an unrecorded recipient stays owed. */
   admits: ItemRecipientAdmissionV1;
@@ -107,7 +109,7 @@ export async function sealSavedSecretResourceRecipientEnvelopesV1(params: Readon
       throw new AccountRecipientKeyUnavailableError(!row.signedXWingRecipient && row.readiness.status === 'unavailable'
         ? row.readiness.reason : 'encryption_setup_required');
     }
-    const recipient = await resolveResourceSealRecipientV1({ ...row, homeId: params.homeId, accountId, actor: params.actor });
+    const recipient = await resolveResourceSealRecipientV1({ ...row, homeId: params.homeId, accountId, actor: params.actor }, params.verifyRecipient);
     if (!recipient) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
     const ownEnvelope = isOwnAccount && params.freshKey && params.purpose === 'machine-preset'
       ? await params.actor?.sealOwnDataKey?.(params.resourceDataKey) : undefined;

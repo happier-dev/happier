@@ -115,7 +115,7 @@ export async function openXWingBoxV1WithPortableKem(input: XWingBoxOpenInput): P
 }
 
 export function openXWingBoxV1(params: XWingBoxOpenInput & Readonly<{
-  kem: XWingDraft11Kem;
+  kem: Pick<XWingDraft11Kem, 'decapsulate'>;
   digest?: XWingBoxDigest;
 }>): Uint8Array | null {
   const { envelope, recipient, kem } = params;

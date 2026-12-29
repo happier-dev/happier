@@ -53,22 +53,13 @@ export async function openCliDiscussionKey(credentials: DiscussionKeyCredentials
       anchor = await readAnchor();
     }
     const artifactId = readDiscussionAnchorArtifactIdV1(anchor);
-    const bindings = artifactDataKeyOpeningPurposesV1(undefined).flatMap(purpose => purpose === 'library-item'
+    const bindings = artifactDataKeyOpeningPurposesV1(undefined).flatMap<ReturnType<typeof artifactDataKeyOpeningBindingV1>>(purpose => purpose === 'library-item'
       ? artifactId === null ? [] : [artifactDataKeyOpeningBindingV1(purpose, artifactId)]
       : [{ purpose }]);
-    // The current key answers for every purpose before the recovery history is asked.
-    const attempts = [undefined, ...(history ? [history] : [])].flatMap(keys =>
-      bindings.map(binding => ({ ...binding, history: keys })));
-    for (const attempt of attempts) {
-      const artifact = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedArtifactKey, ...attempt })
-        .catch((error: unknown) => {
-          if (error instanceof ResourceDataKeyUnavailableError) return null;
-          throw error;
-        });
-      if (artifact?.mode === 'e2ee') return openWrappedKey((wrapped, key, open) => openDiscussionArtifactWrappedKeyV1(row.id, wrapped, key, open),
-        wrappedDiscussionKey, artifact.dataKey, artifact.historical);
-    }
-    throw new ResourceDataKeyUnavailableError();
+    const artifact = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedArtifactKey, bindings, history });
+    if (artifact.mode !== 'e2ee') throw new ResourceDataKeyUnavailableError();
+    return openWrappedKey((wrapped, key, open) => openDiscussionArtifactWrappedKeyV1(row.id, wrapped, key, open),
+      wrappedDiscussionKey, artifact.dataKey, artifact.historical);
   }
   return openResourceDataKey({ credentials, mode: row.encryptionMode, dataEncryptionKey: row.dataEncryptionKey, purpose: 'discussion', history });
 }

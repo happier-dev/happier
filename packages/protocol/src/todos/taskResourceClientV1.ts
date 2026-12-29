@@ -1,6 +1,6 @@
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
-import { AccountRecipientKeyUnavailableError, prepareOwedResourceRecipientKeysV1, refreshOwnResourceKeyCopyV1, requireOwnAccountSealRecipientV1, sealResourceRecipientKeyEnvelopesV1, runResourceRecipientKeyPreparationV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
+import { AccountRecipientKeyUnavailableError, prepareOwedResourceRecipientKeysV1, refreshOwnResourceKeyCopyV1, requireOwnAccountSealRecipientV1, sealResourceRecipientKeyEnvelopesV1, runResourceRecipientKeyPreparationV1, type VerifyResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import type { ItemRecipientAdmissionV1 } from '../teams/itemShareRecordV1.js';
 import type { PrincipalRefV1 } from '../teams/principal.js';
 import type { ResourceAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
@@ -171,7 +171,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     return result;
   };
   const prepareRecipientKeys = async (input: Pick<Parameters<typeof sealResourceRecipientKeyEnvelopesV1>[0],
-    'dataKey' | 'recipients' | 'admits' | 'replaceExisting'>) => {
+    'dataKey' | 'recipients' | 'admits' | 'replaceExisting' | 'verifyRecipient'>) => {
     const homeId = await options.readHomeId?.();
     try {
       return await sealResourceRecipientKeyEnvelopesV1({ ...input, homeId: homeId ?? undefined,
@@ -184,11 +184,11 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
   };
   /** Opening a Task checks that its content carries this Task's id, so the key that opened it is this Task's key. */
   const prepareOpened = (current: Pick<OpenedTaskResourceV1, 'resource' | 'dataKey'>, admits: ItemRecipientAdmissionV1,
-    readCensus = () => census(current.resource)) => runResourceRecipientKeyPreparationV1({
+    readCensus = () => census(current.resource), verifyRecipient?: VerifyResourceRecipientV1) => runResourceRecipientKeyPreparationV1({
     purpose: 'task',
     dataKey: current.dataKey, openedDataEncryptionKey: current.resource.encryptedDataKey,
     randomBytes: options.crypto.randomBytes, readCensus,
-    validateIdentity: () => {}, signal: options.signal, prepare: input => prepareRecipientKeys({ ...input, admits }),
+    validateIdentity: () => {}, signal: options.signal, prepare: input => prepareRecipientKeys({ ...input, admits, verifyRecipient }),
     dataKeyChangedError: () => new TaskResourceClientErrorV1('task_data_key_changed'),
     commit: async body => TaskRecipientKeyEnvelopeCommitResponseV1Schema.parse(await request('POST', `${bindTaskResourcePathV1(current.resource)}/recipients/commit`, body)),
   });
@@ -274,7 +274,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     return prepareOwedResourceRecipientKeysV1({ signal: options.signal,
       readOwedPage: async cursor => TaskOwedRecipientCensusPageV1Schema.parse(await request('GET',
         cursor === null ? '/v1/tasks/recipients/owed' : `/v1/tasks/recipients/owed?cursor=${encodeURIComponent(cursor)}`)),
-      prepare: async owed => {
+      prepare: async (owed, verifyRecipient) => {
         if (owed.ownerAccountId !== options.accountId) return;
         const isOwner = (recipient: typeof owed.recipients[number]) => recipient.recipientAccountId === owed.ownerAccountId;
         const refreshesOwner = owed.recipients.some(isOwner);
@@ -284,7 +284,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
         let current: OpenedTaskResourceV1 | null = null;
         try {
           current = await read({ ownerAccountId: owed.ownerAccountId, taskId: owed.taskId });
-          if (delivers) await prepareOpened(current, admits, async () => owed);
+          if (delivers) await prepareOpened(current, admits, async () => owed, verifyRecipient);
         } catch (error) {
           current?.dataKey?.fill(0);
           options.signal?.throwIfAborted();

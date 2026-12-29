@@ -4,7 +4,8 @@ import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/action
 import { requireAccountEncryptionCredentials } from '@/api/client/encryptionKey';
 import { resolvePublishedMachineEncryptionContext } from '@/api/machine/machineDataEncryptionKey';
 import { requireAccountSettingsEncryptionCredentials } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
-import { describe, expect, expectTypeOf, it } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { createResourceDataKeyRead } from './resourceDataKeyRead';
 
 import { createResourceDataKey, openResourceDataKey, requireOwnAccountSealRecipient } from './resourceDataKey';
 import type { AdmittedAccountSealRecipient } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -80,6 +81,40 @@ describe('resource data key envelopes', () => {
     const opened = await openResourceDataKey({ credentials, mode: 'e2ee', purpose: 'artifact', dataEncryptionKey: saved.dataEncryptionKey });
     expect(opened.dataKey).toEqual(saved.dataKey);
     expect(opened).not.toHaveProperty('authoredBy');
+  });
+
+  it('tries current custody and then the predecessor exactly once for one binding', async () => {
+    const homeId = 'srv_12345678901234567890123456789012';
+    const accountId = 'owner';
+    const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+      homeId, accountId, recoverySecret: credentials.encryption.secret, randomBytes,
+    });
+    const accountRecipient = await requireOwnAccountSealRecipient({ credentials, homeId, accountId, signedXWingRecipient });
+    const saved = await createResourceDataKey({ accountRecipient, purpose: 'artifact', credentials, mode: 'e2ee' });
+    const predecessor = deriveAccountContentRootV2(credentials.encryption.secret);
+    const current = new Uint8Array(32).fill(81);
+    const history = createResourceDataKeyRead(async () => ({
+      legacyContentKey: new Uint8Array(32), predecessorContentRoots: [predecessor],
+    }));
+    const openAtRoot = vi.fn(history.openAtRoot);
+    try {
+      const result = await openResourceDataKey({ credentials: { encryption: { type: 'rotatedContent', contentRoot: current, recoveryLocator: new Uint8Array(32) } },
+        mode: 'e2ee', dataEncryptionKey: saved.dataEncryptionKey, bindings: [{ purpose: 'artifact' }],
+        history: { read: history.read, openAtRoot } });
+      expect(result).toMatchObject({ dataKey: saved.dataKey, historical: true });
+      expect(openAtRoot.mock.calls.map(call => call[2])).toEqual([current, predecessor]);
+
+      openAtRoot.mockClear();
+      await expect(openResourceDataKey({
+        credentials: { encryption: { type: 'rotatedContent', contentRoot: current, recoveryLocator: new Uint8Array(32) } },
+        mode: 'e2ee', dataEncryptionKey: saved.dataEncryptionKey,
+        bindings: [{ purpose: 'review' }, { purpose: 'artifact' }],
+        history: { read: history.read, openAtRoot },
+      })).resolves.toMatchObject({ dataKey: saved.dataKey, historical: true });
+      expect(openAtRoot.mock.calls.map(([, binding, root]) => [root, binding.purpose])).toEqual([
+        [current, 'review'], [current, 'artifact'], [predecessor, 'review'], [predecessor, 'artifact'],
+      ]);
+    } finally { history.dispose(); }
   });
 
   it('requests a relink when predecessor requester credentials need a SELF key', async () => {

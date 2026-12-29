@@ -68,7 +68,7 @@ type OtherContext =
   | Readonly<{ purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key' | 'external-action-request' | 'session' | 'machine'>; context?: undefined }>
   | Readonly<{ purpose: 'session' | 'machine'; context?: Uint8Array }>
   | Readonly<{ purpose: 'transfer-key' | 'external-action-request'; context: Uint8Array }>;
-type OtherMaterial = OtherContext & Readonly<{ kem: XWingDraft11Kem; digest?: XWingBoxDigest }>;
+type OtherMaterial<Kem = XWingDraft11Kem> = OtherContext & Readonly<{ kem: Kem; digest?: XWingBoxDigest }>;
 
 const emptyContext = new Uint8Array(0);
 
@@ -128,7 +128,7 @@ export function openEncryptedDataKeyEnvelopeV1(params: Readonly<{
 }> & (
   | Readonly<{ recipientSecretKeyOrSeed?: Uint8Array; selfWrappingKey?: Uint8Array }>
   | SelfMaterial
-  | Readonly<{ recipient: XWingDraft11Recipient }> & OtherMaterial
+  | Readonly<{ recipient: XWingDraft11Recipient }> & OtherMaterial<Pick<XWingDraft11Kem, 'decapsulate'>>
 )): Uint8Array | null {
   const { envelope } = params;
   const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope);

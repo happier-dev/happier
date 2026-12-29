@@ -8,8 +8,8 @@ import { CHANNEL_DELIVERIES_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import type { PrincipalRefV1 } from '../../teams/principal.js';
 import { hasResourceAccessLevelV1 } from '../../teams/resourceGrantAccessV1.js';
-import { AccountRecipientKeyUnavailableError, isResourceRecipientEnvelopeOwedV1, refreshOwnResourceKeyCopyV1, requireOwnAccountSealRecipientV1, sealResourceRecipientKeyEnvelopesV1,
-  runResourceRecipientKeyPreparationV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
+import { AccountRecipientKeyUnavailableError, createResourceRecipientVerificationPassV1, isResourceRecipientEnvelopeOwedV1, refreshOwnResourceKeyCopyV1, requireOwnAccountSealRecipientV1, sealResourceRecipientKeyEnvelopesV1,
+  runResourceRecipientKeyPreparationV1, type VerifyResourceRecipientV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { admitItemRecipientsV1, editItemShareV1, EMPTY_ITEM_SHARE_AUDIENCE_V1, removeItemTeamAudiencesV1, type ItemRecipientAdmissionV1, type ItemSharesV1 } from '../../teams/itemShareRecordV1.js';
 import { itemShareRemovalV1, pressItemShareV1, shareItemEditV1, unshareItemEditV1, type ItemShareEditV1, type ItemShareRecordHost } from '../../teams/itemSharePressV1.js';
 import { createPluginCollectionLogicalRowReaderV1, decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1,
@@ -247,7 +247,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
     accountId => accountId === options.accountId || admits(accountId);
   const { sealOwnDataKey } = options.crypto;
   const prepareRecipientKeys = async (input: Pick<Parameters<typeof sealResourceRecipientKeyEnvelopesV1>[0],
-    'dataKey' | 'recipients' | 'admits' | 'replaceExisting'>) => {
+    'dataKey' | 'recipients' | 'admits' | 'replaceExisting' | 'verifyRecipient'>) => {
     const homeId = await options.readHomeId?.();
     try {
       return await sealResourceRecipientKeyEnvelopesV1({ ...input, homeId: homeId ?? undefined,
@@ -275,6 +275,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
     readCensus: (target: PluginCollectionSharingAddressV1) => Promise<PluginCollectionSharingCensusResponseV1>,
     admissions: (rowId: string) => Promise<ItemRecipientAdmissionV1>,
     reportUnavailable = true,
+    verifyRecipient?: VerifyResourceRecipientV1,
   ) => {
     const { resource, dataKey } = opened;
     if (!dataKey || !opened.namesRow || resource.encryptionMode !== 'e2ee' || resource.ownerAccountId !== options.accountId) return;
@@ -285,7 +286,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
         readCensus: () => readCensus(target),
         validateIdentity: census => validateIdentity(census, target),
         prepare: async input => input.recipients.some(recipient => isResourceRecipientEnvelopeOwedV1(recipient))
-          ? await prepareRecipientKeys({ ...input, admits: admitOwnerAndAudience(await admissions(resource.rowId)) }) : [],
+          ? await prepareRecipientKeys({ ...input, verifyRecipient, admits: admitOwnerAndAudience(await admissions(resource.rowId)) }) : [],
         dataKeyChangedError: () => error('collection_revision_conflict'),
         commit: async body => parse(PluginCollectionSharingCommitKeysResponseV1Schema,
           await request(paths.commitKeys, { ...target, ...body }, 'mutation'), 'mutation'),
@@ -376,6 +377,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
     repairOwedRecipients: async (items: readonly PluginCollectionOwedRecipientWorkV1[]) => {
       if (options.accountMode !== 'e2ee') return;
       const admissions = readAdmissions();
+      const verifyRecipient = createResourceRecipientVerificationPassV1();
       for (const { census, rosters } of items) {
         try {
           validateIdentity(census, address(options.accountId, census.rowId));
@@ -387,7 +389,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
             && (recipient.recipientAccountId === options.accountId || admits(recipient.recipientAccountId)))) continue;
           // Current custody only. The ordinary row opener proves the key against the row's encrypted identity.
           const opened = await read(census);
-          try { await prepareRecipients(opened, async () => census, async () => admits, false); }
+          try { await prepareRecipients(opened, async () => census, async () => admits, false, verifyRecipient); }
           finally { opened.dataKey?.fill(0); }
         } catch {
           // A later wake or owner read can finish this row. Other owed rows continue now.

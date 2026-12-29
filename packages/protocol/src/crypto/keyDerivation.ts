@@ -71,11 +71,6 @@ export type DataKeySelfBindingV1<Purpose extends EncryptedDataKeyPurpose = Encry
   | Readonly<{ purpose: Exclude<Purpose, 'library-item'>; artifactId?: never }>
   | ('library-item' extends Purpose ? Readonly<{ purpose: 'library-item'; artifactId: string }> : never);
 
-/** A previous library key copy permits reading without establishing authorship. */
-export type DataKeyReadBindingV1<Purpose extends EncryptedDataKeyPurpose = EncryptedDataKeyPurpose> =
-  | DataKeySelfBindingV1<Purpose>
-  | ('library-item' extends Purpose ? Readonly<{ purpose: 'library-item-unbound'; artifactId?: never }> : never);
-
 /** A stored item's key. The two excluded purposes seal one transfer or request and always name its context. */
 export type ResourceDataKeyPurpose = Exclude<EncryptedDataKeyPurpose, 'transfer-key' | 'external-action-request'>;
 
@@ -121,12 +116,6 @@ export function deriveDataKeySelfWrappingKeyV1(
   const purpose: string = typeof binding === 'string' ? binding : binding.purpose;
   if (purpose === 'library-item') throw new TypeError('An artifact ID is required');
   return deriveContentRootChild(contentRoot, `happier:dek-self:v1:${purpose}`);
-}
-
-export function deriveDataKeyReadSelfWrappingKeyV1(contentRoot: Uint8Array, binding: DataKeyReadBindingV1): Uint8Array {
-  return binding.purpose === 'library-item-unbound'
-    ? deriveContentRootChild(contentRoot, 'happier:dek-self:v1:library-item')
-    : deriveDataKeySelfWrappingKeyV1(contentRoot, binding);
 }
 
 export function deriveSavedSecretOwnerKeyV1(contentRoot: Uint8Array): Uint8Array {

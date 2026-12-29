@@ -6,7 +6,7 @@ import {
     type ManagedMachinePresetV1, type ManagedMachinePresetOwedRecipientCensusesV1, type ManagedMachinePresetRecipientCensusResultV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { rewrapManagedMachinePresetRecipientsV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { prepareOwedResourceRecipientKeysV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { prepareOwedResourceRecipientKeysV1, type VerifyResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -25,7 +25,7 @@ type PresetRecipientRepair = Pick<ManagedMachinePresetOwedRecipientCensusesV1['i
     & Readonly<{ census: Extract<ManagedMachinePresetRecipientCensusResultV1, { kind: 'ready' }> }>;
 
 export async function commitMachinePresetRecipientRepair(scope: ServerAccountScope, raw: PresetRecipientRepair,
-    key: ManagedMachinePresetE2eeCustodyV1, signal?: AbortSignal): Promise<ManagedMachinePresetV1 | null> {
+    key: ManagedMachinePresetE2eeCustodyV1, signal?: AbortSignal, verifyRecipient?: VerifyResourceRecipientV1): Promise<ManagedMachinePresetV1 | null> {
     const { census } = raw;
     const rawRecipientIds = new Set(raw.recipients.map(recipient => recipient.accountId));
     const censusRecipientIds = new Set(census.recipients.map(recipient => recipient.account.accountId));
@@ -38,7 +38,7 @@ export async function commitMachinePresetRecipientRepair(scope: ServerAccountSco
     const recipients = await rewrapManagedMachinePresetRecipientsV1({
         presetId: raw.id, content: raw.content, recipients: raw.recipients, accountId: key.accountId, openDataKey: key.openDataKey, homeId: raw.homeId,
         readXWingPublicKey: key.readXWingPublicKey,
-        recipientCensus: [...census.recipients], randomBytes: getRandomBytes,
+        recipientCensus: [...census.recipients], randomBytes: getRandomBytes, verifyRecipient,
     });
     if (!recipients || sameRecipientEnvelopes(raw.recipients, recipients)) return null;
     const input = MachinePresetActionInputSchemasV1['machines.presets.update'].safeParse({
@@ -72,11 +72,11 @@ export async function prepareOwedMachinePresetKeys(scope: ServerAccountScope, si
                 const { items } = ManagedMachinePresetOwedRecipientCensusesV1Schema.parse(await response.json());
                 return { items, nextCursor: null };
             },
-            prepare: async item => {
+            prepare: async (item, verifyRecipient) => {
                 account.assertCurrent();
                 if (item.homeId !== account.serverIdentityId) return;
                 const key = await custody.open('e2ee');
-                if (key?.mode === 'e2ee') await commitMachinePresetRecipientRepair(scope, item, key, signal);
+                if (key?.mode === 'e2ee') await commitMachinePresetRecipientRepair(scope, item, key, signal, verifyRecipient);
             },
         });
     } finally {

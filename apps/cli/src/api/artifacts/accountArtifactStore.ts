@@ -40,7 +40,7 @@ import { type UsageNoticeArtifactHeaderV1,
   type ServiceHealthNoticeNotificationV1, type AccountNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1,
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1,
   isHostedDeploymentArtifactKindV1, readPlainDeploymentArtifactHeaderKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { artifactReadWithoutCurrentCensusV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -92,13 +92,13 @@ import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, LAUNCH_PROFILE_ARTIFACT_KIND_V1, tryDeriveArtifactStoredKindV1, isWorkflowPublicationHeaderV1, ArtifactKindCoverageV1Schema, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1,
   artifactDataKeyOpeningBindingV1, artifactDataKeyOpeningPurposesV1, isArtifactAuthoredByOwnKeyCopyV1, PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1,
   type ArtifactDataKeyOpeningPurposeV1, type ArtifactDataKeyPurposeV1,
-  isArtifactKindAlwaysStoredV1, resolveArtifactLibraryItemOwnKeyPurposeV1, writeArtifactKindBatchesV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
+  isArtifactKindAlwaysStoredV1, resolveArtifactLibraryItemOwnKeyPurposeV1, shouldSealArtifactOwnDataKeyCopyV1, writeArtifactKindBatchesV1,
   type ArtifactKindCoverageV1, type ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { isApprovalArtifactKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
-import { deriveAccountApprovalDataKeyV1, deriveDeploymentReceiptDataKeyV1, deriveWorkflowQuestionDataKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountApprovalDataKeyV1, deriveDeploymentReceiptDataKeyV1, deriveWorkflowQuestionDataKeyV1, type DataKeySelfBindingV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { isWorkflowQuestionConfirmedV1, keepWorkflowQuestionRunV1, nameWorkflowQuestionRunV1, type WorkflowQuestionRunV1 } from '@happier-dev/protocol/workflows/workflowQuestionKeyV1';
 import { readApprovalTranscriptVisualPublicationV1 } from '@happier-dev/protocol/sessions/board/transcriptReference';
 import { artifactKindCarriesApprovalSessionHintV1, deriveApprovalArtifactQueryHintsV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -408,21 +408,19 @@ async function openCodec(credentialsInput: ContentEncryption, dataEncryptionKey:
     encode: encodePlainArtifactStoredContent, decode: decodePlainArtifactStoredContent,
   };
   requireCredentials(credentialsInput);
-  // The current key opens nearly everything, so the recovery history is read only after every purpose failed with it.
-  for (const attempt of history ? [undefined, history] : [undefined]) for (const purpose of purposes) {
-    const binding = purpose === 'library-item' ? artifactId && artifactDataKeyOpeningBindingV1(purpose, artifactId) : { purpose };
-    if (!binding) continue;
-    try {
-      const resource = await openResourceDataKey({ credentials: credentialsInput, mode: 'e2ee', dataEncryptionKey, ...binding, history: attempt, openAtRoot: history?.openAtRoot });
-      if (resource.mode !== 'e2ee') throw new ArtifactEncryptionMaterialUnavailableError();
-      return { ...codecForArtifactDataKey(resource.dataKey, dataEncryptionKey),
-        ...(resource.authoredBy ? { ownCopyPurpose: purpose } : {}),
-        ...(resource.historical ? { historical: true } : {}) };
-    } catch (error) {
-      if (!(error instanceof ResourceDataKeyUnavailableError)) throw error;
-    }
+  const bindings = purposes.flatMap<DataKeySelfBindingV1<ArtifactDataKeyOpeningPurposeV1 | 'artifact-provenance'>>(purpose => purpose === 'library-item'
+    ? artifactId ? [artifactDataKeyOpeningBindingV1(purpose, artifactId)] : []
+    : [{ purpose }]);
+  try {
+    const resource = await openResourceDataKey({ credentials: credentialsInput, mode: 'e2ee', dataEncryptionKey, bindings, history });
+    if (resource.mode !== 'e2ee') throw new ArtifactEncryptionMaterialUnavailableError();
+    return { ...codecForArtifactDataKey(resource.dataKey, dataEncryptionKey),
+      ...(resource.ownCopyBinding ? { ownCopyPurpose: resource.ownCopyBinding.purpose } : {}),
+      ...(resource.historical ? { historical: true } : {}) };
+  } catch (error) {
+    if (error instanceof ResourceDataKeyUnavailableError) throw new ArtifactEncryptionMaterialUnavailableError();
+    throw error;
   }
-  throw new ArtifactEncryptionMaterialUnavailableError();
 }
 
 /** The Account saved this item itself: its own copy of the key was sealed for the kind that the opened header names. */
@@ -2229,10 +2227,8 @@ export function createAccountArtifactStore(params: Readonly<{
         purpose: resolveArtifactDataKeyPurposeV1(input.header.kind),
         ownKeyBinding: ownKeyPurpose ? { purpose: ownKeyPurpose, artifactId } : undefined,
         sealAsOwner: input.sealAsOwner !== false
-          && (!input.owner || (input.owner.kind === 'account' && input.owner.accountId === contentAccountId)) && (ownKeyPurpose !== undefined
-          || input.header.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 || input.header.kind === REVIEW_ARTIFACT_KIND_V1
-          || input.header.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 || input.header.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1
-          || input.header.kind === DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1),
+          && (!input.owner || (input.owner.kind === 'account' && input.owner.accountId === contentAccountId))
+          && shouldSealArtifactOwnDataKeyCopyV1(input.header),
         readAccountRecipient: readCreateOwnerSealRecipient });
     if (codec.mode === 'e2ee' && !contentCredentials.encryption && !params.reviewKey && !questions && isApproval)
       ownQuestions.set(artifactId, { dataKey: codec.dataKey, dataEncryptionKey: codec.dataEncryptionKey });

@@ -1,6 +1,5 @@
 import { artifactDataKeyOpeningPurposesV1, resolveArtifactDataKeyPurposeV1, resolveArtifactLibraryItemOwnKeyPurposeV1,
-    WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+    shouldSealArtifactOwnDataKeyCopyV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { AccountRecipientKeyUnavailableError, sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -10,6 +9,7 @@ import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol
 import { createPlainSessionOwnerMetadataEnvelopeV1, encodeSessionOwnerMetadataEnvelopeV1, resolveSessionOwnerMetadataModeV1, SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import type { ResourceRecipientCensusRowV1 } from '@happier-dev/protocol/teams';
+import { createResourceRecipientVerificationPassV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { sealArtifactRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import type { ArtifactSealedForV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
 import { openSealedArtifactHeader, sealArtifactHeader } from '@/sync/domains/artifacts/artifactSealedHeader';
@@ -458,6 +458,7 @@ export async function buildArtifactDirective(params: Readonly<{
 }>): Promise<AccountEncryptionMigrateArtifactsDirective> {
     if (params.rows.length === 0) return { action: 'assert_empty' };
     const items = [];
+    const verifyRecipient = createResourceRecipientVerificationPassV1();
     for (const row of params.rows) {
         const opened = await openArtifactRow({
             fromMode: params.fromMode,
@@ -608,14 +609,13 @@ export async function buildArtifactDirective(params: Readonly<{
                 admits: HOME_READABLE_ITEM_RECIPIENTS_V1, actor: { accountId: params.scope.scope.accountId }, dataKey, contentPurpose: dataKeyPurpose, provenanceDataKey: provenanceDataKey ?? undefined,
                 homeId: resolvePortableServerIdentityForRoutingId(params.scope.scope.serverId) ?? undefined,
                 recipients,
-                randomBytes: getRandomBytes, replaceExisting: true }),
+                randomBytes: getRandomBytes, replaceExisting: true, verifyRecipient }),
             // A plugin's stored files have no recipients and keep their exact header.
             header: ownership.kind === 'ordinary' ? await sealArtifactHeader(artifactEncryption, row.id, header, { ...opened.sealedFor, ownerAccountId: params.scope.scope.accountId })
                 : await artifactEncryption.encryptHeader(header),
             body: await artifactEncryption.encryptBody(opened.body),
             dataEncryptionKey: params.fromMode === 'plain'
-                && (libraryPurpose || header.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 || header.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1
-                    || header.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 || header.kind === DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1)
+                && shouldSealArtifactOwnDataKeyCopyV1(header)
                 ? encodeBase64(await requireEncryption(params.targetEncryption, 'target Artifact storage')
                     .sealOwnResourceDataKey(dataKey, { custody: 'content-root',
                         ...(libraryPurpose ? { purpose: libraryPurpose, artifactId: row.id } : { purpose: dataKeyPurpose }) }), 'base64')

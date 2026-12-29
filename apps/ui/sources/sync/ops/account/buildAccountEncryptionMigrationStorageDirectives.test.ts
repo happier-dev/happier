@@ -44,6 +44,7 @@ import {
     sealEncryptedDataKeyEnvelopeV1,
     openEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { encodeBase64 } from '@/encryption/base64';
+import { openResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import {
     WorkflowDefinitionArtifactHeaderV1Schema} from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -160,6 +161,9 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
                 verdicts: [{ content: { t: 'encrypted' } }, { content: null }] } } }] });
         if (sealed.artifacts.action !== 'migrate') throw new Error('Expected Artifact conversion');
         const item = sealed.artifacts.items[0]!;
+        const opened = await openResourceDataKey({ mode: 'e2ee', dataEncryptionKey: item.dataEncryptionKey,
+            decryptDataEncryptionKey: key => encryption.decryptEncryptionKey(key, { dataKeyPurpose: 'review' }) });
+        expect(opened).toMatchObject({ authoredBy: 'account' });
         if (!item.reviewGraph) throw new Error('Expected complete Review graph');
         const converted = item.reviewGraph;
         expect(JSON.stringify(converted.target)).not.toContain('private body');

@@ -15,7 +15,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { doesApprovalInventoryKindMatchHeader, isArtifactRowClassified, type ArtifactInventoryPublication } from '@/sync/domains/artifacts/artifactInventory';
 import { resolveArtifactReadOnlyViewer } from '@/components/artifacts/artifactReadOnlyViewer';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
-import { deriveArtifactKindV1, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1, resolveArtifactLibraryItemOwnKeyPurposeV1, tryDeriveArtifactStoredKindV1, writeArtifactKindBatchesV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
+import { deriveArtifactKindV1, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1, resolveArtifactLibraryItemOwnKeyPurposeV1, shouldSealArtifactOwnDataKeyCopyV1, tryDeriveArtifactStoredKindV1, writeArtifactKindBatchesV1,
     type ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1, type ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -2080,7 +2080,7 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
         const purpose = resolveArtifactDataKeyPurposeV1(rawHeader.kind);
         const libraryPurpose = resolveArtifactLibraryItemOwnKeyPurposeV1(rawHeader);
         let ownerEnvelope: string | undefined;
-        if (accountRecipient?.kind === 'other' && (libraryPurpose || rawHeader.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 || rawHeader.kind === REVIEW_ARTIFACT_KIND_V1)
+        if (accountRecipient?.kind === 'other' && shouldSealArtifactOwnDataKeyCopyV1(rawHeader)
             && (!params.owner || (params.owner.kind === 'account' && params.owner.accountId === accountRecipient.recipient.recipientAccountId))) {
             try {
                 ownerEnvelope = encodeBase64(await requireArtifactEncryption(encryption).sealOwnResourceDataKey(

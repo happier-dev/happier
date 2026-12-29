@@ -5,11 +5,10 @@ import tweetnacl from 'tweetnacl';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveSavedSecretOwnerKeyV1, type DataKeyReadBindingV1, type DataKeySelfBindingV1, type ResourceDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveSavedSecretOwnerKeyV1, type DataKeySelfBindingV1, type ResourceDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { accountDataKeyPredecessorsV1 } from '@happier-dev/protocol/crypto/accountDataKeyReadV1';
-import { xWingDraft11Kem } from '@happier-dev/protocol/crypto/xWingDraft11Kem';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
@@ -21,11 +20,12 @@ import { withStoredCredentialRecoveryHistory } from '@/api/client/storedCredenti
 
 import { createResourceDataKeyRootOpener, type ResourceDataKeyHistory } from './resourceDataKeyRead';
 
-export type ResourceDataKey =
+export type ResourceDataKey<Binding extends ResourceSelfBinding = ResourceSelfBinding> =
   | Readonly<{ mode: 'plain'; dataKey: null; dataEncryptionKey: null }>
   | Readonly<{ mode: 'e2ee'; dataKey: Uint8Array; dataEncryptionKey: string; recipientFingerprint?: string;
     /** The opened SELF envelope authenticated with this Account's current or predecessor root. */
     authoredBy?: 'account';
+    ownCopyBinding?: Binding;
     /** Opened with a replaced recovery key's custody: readable, never sealed under again. */
     historical?: true }>;
 
@@ -65,7 +65,6 @@ export function requireSavedContentAuthorship(
 
 type ContentEncryption = Pick<StoredCredentials, 'encryption'> & Pick<TokenOnlyCredentials, 'encryptionUnavailable'>;
 type ResourceSelfBinding = DataKeySelfBindingV1<ResourceDataKeyPurpose>;
-type ResourceReadBinding = DataKeyReadBindingV1<ResourceDataKeyPurpose>;
 type PredecessorOnlyRead = Readonly<{ purpose?: never; artifactId?: never }>;
 export type ResourceKeyCustody =
   | Readonly<{ suite: 'legacy' | 'self'; accountRecipient?: never }>
@@ -191,7 +190,7 @@ export function openOwnResourceDataKeyEnvelope(params: Readonly<{
   credentials: ContentEncryption;
   envelope: Uint8Array;
   openAtRoot?: ResourceDataKeyHistory['openAtRoot'];
-}> & (ResourceReadBinding | PredecessorOnlyRead)): Uint8Array | null {
+}> & (ResourceSelfBinding | PredecessorOnlyRead)): Uint8Array | null {
   const { encryption } = params.credentials;
   if (!encryption) return null;
   const { envelope } = params;
@@ -223,7 +222,7 @@ export async function openPredecessorResourceDataKeyEnvelope(params: Readonly<{
   credentials: ContentEncryption;
   dataEncryptionKey: string;
   history?: ResourceDataKeyHistory;
-}> & ResourceReadBinding): Promise<Uint8Array | null> {
+}> & ResourceSelfBinding): Promise<Uint8Array | null> {
   const { credentials: { encryption } } = params;
   const tag = readPredecessorEnvelopeTag(params.dataEncryptionKey);
   // History is read only for an envelope it can open: BOX without a recovered original key, SELF, or OTHER.
@@ -240,7 +239,7 @@ export function openPredecessorResourceDataKeyEnvelopeFromHistory(params: Readon
   dataEncryptionKey: string;
   history: RecoverySelectedResealHistory | null;
   openAtRoot?: ResourceDataKeyHistory['openAtRoot'];
-}> & ResourceReadBinding): Uint8Array | null {
+}> & ResourceSelfBinding): Uint8Array | null {
   const { credentials: { encryption }, history } = params;
   const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(params.dataEncryptionKey);
   if (!encryption || !envelope) return null;
@@ -254,12 +253,7 @@ export function openPredecessorResourceDataKeyEnvelopeFromHistory(params: Readon
   let roots: ReturnType<typeof createResourceDataKeyRootOpener> | undefined;
   const openAtRoot = params.openAtRoot ?? (roots = createResourceDataKeyRootOpener()).open;
   try {
-    for (const predecessor of accountDataKeyPredecessorsV1(history)) {
-      if (predecessor.kind !== 'root') continue;
-      const opened = openAtRoot(envelope, params, predecessor.key);
-      if (opened) return opened;
-    }
-    return null;
+    return openPredecessorRootBindings(openAtRoot, envelope, [params], history)?.dataKey ?? null;
   } finally { roots?.dispose(); }
 }
 
@@ -332,43 +326,92 @@ export async function openResourceDataKeyEnvelope(params: Readonly<{
   credentials: ContentEncryption;
   dataEncryptionKey: string;
   openAtRoot?: ResourceDataKeyHistory['openAtRoot'];
-}> & (ResourceReadBinding | PredecessorOnlyRead)): Promise<Uint8Array | null> {
+}> & (ResourceSelfBinding | PredecessorOnlyRead)): Promise<Uint8Array | null> {
   if (!params.credentials.encryption) return null;
   const envelope = params.purpose ? decodeEncryptedDataKeyEnvelopeV1Base64(params.dataEncryptionKey) : decodeBase64(params.dataEncryptionKey);
   return envelope ? openOwnResourceDataKeyEnvelope({ ...params, envelope }) : null;
 }
 
+function openRootBindings<Binding extends ResourceSelfBinding>(
+  open: NonNullable<ResourceDataKeyHistory['openAtRoot']>, envelope: Uint8Array, bindings: readonly Binding[],
+  root: Uint8Array, identity?: object,
+): { dataKey: Uint8Array; binding: Binding } | null {
+  for (const binding of bindings) {
+    // OTHER has no library-item purpose.
+    if (binding.purpose === 'library-item' && envelope[0] === ENCRYPTED_DATA_KEY_OTHER_TAG) continue;
+    const dataKey = open(envelope, binding, root, identity);
+    if (dataKey) return { dataKey, binding };
+  }
+  return null;
+}
+
+function openPredecessorRootBindings<Binding extends ResourceSelfBinding>(
+  open: NonNullable<ResourceDataKeyHistory['openAtRoot']>, envelope: Uint8Array, bindings: readonly Binding[],
+  history: RecoverySelectedResealHistory | null | undefined,
+): { dataKey: Uint8Array; binding: Binding } | null {
+  for (const predecessor of accountDataKeyPredecessorsV1(history)) {
+    if (predecessor.kind !== 'root') continue;
+    const opened = openRootBindings(open, envelope, bindings, predecessor.key);
+    if (opened) return opened;
+  }
+  return null;
+}
+
 /** Open the admitted resource envelope. An admitted Account read can use the installed sign-in's history. */
-export async function openResourceDataKey(params: Readonly<{
+export async function openResourceDataKey<Binding extends ResourceSelfBinding>(params: Readonly<{
   credentials: ContentEncryption & Readonly<{ token?: string }>;
   mode: 'plain' | 'e2ee';
   dataEncryptionKey: string | null;
   history?: ResourceDataKeyHistory;
   access?: 'owner-read';
   openAtRoot?: ResourceDataKeyHistory['openAtRoot'];
-}> & ResourceReadBinding): Promise<ResourceDataKey> {
+}> & (Binding | Readonly<{ bindings: readonly Binding[]; purpose?: never; artifactId?: never }>)): Promise<ResourceDataKey<Binding>> {
   if (params.mode === 'plain') {
     if (params.dataEncryptionKey !== null) throw new ResourceDataKeyUnavailableError();
     return { mode: 'plain', dataKey: null, dataEncryptionKey: null };
   }
-  assertAccountContentKeysAvailable(params.credentials);
   const { credentials, dataEncryptionKey, history } = params;
-  if (!dataEncryptionKey) throw new ResourceDataKeyUnavailableError();
+  assertAccountContentKeysAvailable(credentials);
+  if (!dataEncryptionKey || !credentials.encryption) throw new ResourceDataKeyUnavailableError();
   const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(dataEncryptionKey);
   if (!envelope) throw new ResourceDataKeyUnavailableError();
-  const current = openOwnResourceDataKeyEnvelope({ ...params, envelope, openAtRoot: params.openAtRoot ?? history?.openAtRoot });
-  const openPredecessor = (history?: ResourceDataKeyHistory) => history
-    ? openPredecessorResourceDataKeyEnvelope({ ...params, dataEncryptionKey, history })
-    : Promise.resolve(null);
-  const predecessor = current ? null : history || params.access !== 'owner-read'
-    ? await openPredecessor(history)
-    : await withStoredCredentialRecoveryHistory(credentials, openPredecessor);
-  const dataKey = current ?? predecessor;
-  if (!dataKey) throw new ResourceDataKeyUnavailableError();
-  return {
-    mode: 'e2ee', dataKey, dataEncryptionKey,
-    ...(params.purpose !== 'library-item-unbound' && readEncryptedDataKeyEnvelopeV1Tag(envelope) === ENCRYPTED_DATA_KEY_SELF_TAG
-      ? { authoredBy: 'account' } : {}),
-    ...(predecessor ? { historical: true } : {}),
-  };
+  const { encryption } = credentials;
+  const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope);
+  const readOlder = <T>(use: (history?: ResourceDataKeyHistory) => Promise<T>): Promise<T> =>
+    history || params.access !== 'owner-read' ? use(history) : withStoredCredentialRecoveryHistory(credentials, use);
+
+  if (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
+    const current = openOwnResourceDataKeyEnvelope({ credentials, envelope });
+    if (current) return { mode: 'e2ee', dataKey: current, dataEncryptionKey };
+    const recovered = encryption.type === 'dataKey' ? undefined : encryption.legacyContentKey;
+    // Keep recovery on the same admitted path as the previous single-binding read.
+    const older = await readOlder(async scope => {
+      if (!scope) return null;
+      const key = recovered ?? (await scope.read())?.legacyContentKey;
+      return key ? openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: key }) : null;
+    });
+    if (!older) throw new ResourceDataKeyUnavailableError();
+    return { mode: 'e2ee', dataKey: older, dataEncryptionKey, historical: true };
+  }
+  const bindings: readonly Binding[] = 'bindings' in params ? params.bindings : [params];
+  if (bindings.length === 0 || (tag !== ENCRYPTED_DATA_KEY_SELF_TAG && tag !== ENCRYPTED_DATA_KEY_OTHER_TAG)) {
+    throw new ResourceDataKeyUnavailableError();
+  }
+  let roots: ReturnType<typeof createResourceDataKeyRootOpener> | undefined;
+  const localOpen = () => (roots ??= createResourceDataKeyRootOpener()).open;
+  try {
+    const current = withResourceContentRoot(encryption, root =>
+      openRootBindings(params.openAtRoot ?? history?.openAtRoot ?? localOpen(), envelope, bindings, root, encryption));
+    const older = current ? null : await readOlder(async scope => {
+      const recovered = await scope?.read();
+      return recovered ? openPredecessorRootBindings(scope?.openAtRoot ?? params.openAtRoot ?? localOpen(),
+        envelope, bindings, recovered) : null;
+    });
+    const opened = current ?? older;
+    if (!opened) throw new ResourceDataKeyUnavailableError();
+    return { mode: 'e2ee', dataKey: opened.dataKey, dataEncryptionKey,
+      ...(tag === ENCRYPTED_DATA_KEY_SELF_TAG
+        ? { authoredBy: 'account', ...('bindings' in params ? { ownCopyBinding: opened.binding } : {}) } : {}),
+      ...(older ? { historical: true } : {}) };
+  } finally { roots?.dispose(); }
 }

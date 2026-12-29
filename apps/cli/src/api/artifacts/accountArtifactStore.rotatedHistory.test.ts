@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { shareArtifactWithV1 } from '@happier-dev/protocol/actions/executor/artifactShares';
 import { EMPTY_ITEM_SHARE_AUDIENCE_V1, editSharedFolderV1, emptyItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
@@ -8,8 +7,6 @@ import { artifactDataKeyOpeningBindingV1, ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
-import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { deriveAccountContentRootV2, deriveDataKeyReadSelfWrappingKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -336,36 +333,6 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
       expect(after).toMatchObject({ body: 'After' });
       expect(after).not.toHaveProperty('authoredBy');
       expect(await f.openAs(f.restored, f.artifacts.rows.get(f.artifactId)!.dataEncryptionKey)).toEqual(key);
-    });
-  });
-
-  it('reads and refreshes an older prompt without recovering an authorship mark', async () => {
-    await withTempDir('rotated-unbound-prompt-', async home => {
-      const f = await retained(home);
-      const row = f.artifacts.rows.get(f.artifactId)!;
-      const dataKey = (await f.openAs(f.original, row.dataEncryptionKey, ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1))!;
-      const contentRoot = deriveAccountContentRootV2(f.account.original);
-      const wrappingKey = deriveDataKeyReadSelfWrappingKeyV1(contentRoot, { purpose: 'library-item-unbound' });
-      const nonce = randomBytes(tweetnacl.secretbox.nonceLength);
-      const boxed = tweetnacl.secretbox(dataKey, nonce, wrappingKey);
-      const dataEncryptionKey = encodeBase64(Uint8Array.of(ENCRYPTED_DATA_KEY_SELF_TAG, ...nonce, ...boxed));
-      f.artifacts.rows.set(f.artifactId, { ...row, dataEncryptionKey });
-
-      const ordinaryRead = { prepareRecipients: false };
-      const ownRead = { ...ordinaryRead, ownLibraryItemIds: new Set([f.artifactId]) };
-      for (const reader of [f.originalStore, f.pairedStore]) {
-        const opened = await reader.read(f.artifactId, ordinaryRead);
-        expect(opened).toMatchObject({ body: 'Before' });
-        expect(opened).not.toHaveProperty('authoredBy');
-        await expect(reader.read(f.artifactId, ownRead)).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
-      }
-      const before = (await f.pairedStore.read(f.artifactId, ordinaryRead))!;
-      await expect(f.pairedStore.update({ artifactId: f.artifactId, expectedRevision: before.revision, header, body: 'After', savedBy }))
-        .resolves.toMatchObject({ ok: true });
-      const after = await f.pairedStore.read(f.artifactId, ordinaryRead);
-      expect(after).toMatchObject({ body: 'After' });
-      expect(after).not.toHaveProperty('authoredBy');
-      expect(await f.openAs(f.restored, f.artifacts.rows.get(f.artifactId)!.dataEncryptionKey)).toEqual(dataKey);
     });
   });
 

@@ -34,7 +34,7 @@ import { HOME_READABLE_ITEM_RECIPIENTS_V1 } from '@happier-dev/protocol/teams/it
 import { admitsPluginCollectionRowResourceKeyV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
 import { encodeBase64 } from '@/encryption/base64';
 import { isResourceDataKeyAuthoredByAccount } from '@/sync/encryption/resourceDataKey';
-import { AccountRecipientKeyUnavailableError, prepareOwnResourceRecipientEnvelopeV1, sealResourceRecipientKeyEnvelopesV1,
+import { createResourceRecipientVerificationPassV1, AccountRecipientKeyUnavailableError, prepareOwnResourceRecipientEnvelopeV1, sealResourceRecipientKeyEnvelopesV1,
     type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { ResourceRecipientCensusRowV1 } from '@happier-dev/protocol/teams';
 import type { AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
@@ -166,6 +166,7 @@ async function buildCollectionReplacements(input: PluginDataMigrationInput): Pro
         assertCurrent();
         return convertPluginCollectionIdentityTagV1({ tag, targetAccountEncryptionMode: target.mode, material, predecessorHistory });
     };
+    const verifyRecipient = createResourceRecipientVerificationPassV1();
     const replacements: AccountEncryptionMigrateCollectionRowReplacement[] = [];
     try {
         for (const row of input.collections) {
@@ -228,7 +229,7 @@ async function buildCollectionReplacements(input: PluginDataMigrationInput): Pro
                     const shared = await sealResourceRecipientKeyEnvelopesV1({
                         actor: { accountId }, admits: HOME_READABLE_ITEM_RECIPIENTS_V1, recipients,
                         purpose: 'collection', dataKey: resourceDataKey, randomBytes,
-                        replaceExisting: true, homeId: input.targetRecipientHomeId,
+                        verifyRecipient, replaceExisting: true, homeId: input.targetRecipientHomeId,
                     });
                     input.reportSharedRecipients?.(recipients);
                     replacements.push({ ...replacement, recipientKeyEnvelopes: [owner, ...shared],
