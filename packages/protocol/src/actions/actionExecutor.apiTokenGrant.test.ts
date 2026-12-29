@@ -871,4 +871,20 @@ describe('ActionExecutor API token grant admission', () => {
     expect(await resolve(['machines.vitals.get'], 'm2')).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
     expect(machineVitalsAction).toHaveBeenCalledTimes(1);
   });
+
+  it('says that a choice waits for approval when the read behind it asks first', async () => {
+    const actionId = 'machines.vitals.get';
+    const read = vi.fn();
+    const approvalsCreate = vi.fn(async () => ({ artifactId: 'ask-1' }));
+    const executor = createActionExecutor({ machineVitalsAction: read, approvalsCreate,
+      readActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['mcp'] } } }),
+    } as unknown as ActionExecutorDeps);
+    expect(await executor.execute('action.options.resolve', { optionsSourceId: 'machines.volumes.available',
+      draftInput: { machine: { serverId: 'home', machineId: 'm1' } } }, { surface: 'mcp', authority: 'account_automation',
+      serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account', actionCaller: { kind: 'host' }, actionRequestId: 'choices',
+      externalActionTarget: { kind: 'machine', machineId: 'm1' } }))
+      .toMatchObject({ ok: false, errorCode: 'approval_request_created', details: { artifactId: 'ask-1', actionId } });
+    expect(approvalsCreate).toHaveBeenCalledTimes(1);
+    expect(read).not.toHaveBeenCalled();
+  });
 });

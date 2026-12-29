@@ -32,6 +32,7 @@ import { resolveReviewNarratorPolicy, ReviewEngineCapabilitiesSchema, ReviewEngi
 import { ExecutionRunRetentionPolicySchema } from '../execution/runs/runPrimitives.js';
 import { PluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js';
 import { resolveActionBackendTargetSelection, tryNormalizeExecutionBackendOptionValue } from '../actions/resolveActionBackendTargetSelection.js';
+import { isDeferredApprovalResult } from '../actions/executor/resultProjection.js';
 import { readRecord, readRecordListProperty, readNonEmptyString, isRecord, hasOwn } from './inputRecords.js';
 import { ARTIFACT_FOLDERS_OPTIONS_SOURCE_ID_V1, projectArtifactFolderChoicesV1 } from '../prompts/library/artifactFolderOptionsV1.js';
 import { ArtifactFolderListResultV1Schema } from '../prompts/library/promptFolderActionSchemasV1.js';
@@ -330,6 +331,13 @@ function readSessionAwarenessOption(serverId: string, session: SessionAwarenessP
   return { group, option };
 }
 
+/** A read that asks first has no choices yet: the caller learns that it waits for approval, and for which request. */
+async function settleOptionRead(execution: Promise<ActionExecuteResult>): Promise<ActionExecuteResult> {
+  const result = await execution;
+  return result.ok && isDeferredApprovalResult(result)
+    ? { ok: false, errorCode: 'approval_request_created', error: 'approval_request_created', details: readRecord(result.result) } : result;
+}
+
 /**
  * The `sessions` source's point check: each picked Session is answered by the one-Session status read
  * instead of paging the whole Home, then judged by the same rule as the scan. A pick the Home reports gone
@@ -348,7 +356,7 @@ async function readSessionOptionsForValues(params: Readonly<{
     // The inventory only ever offers this Home's Sessions, so any other pick has no option there either.
     if (!address.success || !params.sameHome(address.data.serverId, params.serverId)) continue;
     params.ctx.signal?.throwIfAborted();
-    const result = await params.executor.execute('session.status.get', { sessionId: address.data.sessionId }, params.ctx);
+    const result = await settleOptionRead(params.executor.execute('session.status.get', { sessionId: address.data.sessionId }, params.ctx));
     if (!result.ok) {
       if (result.errorCode === 'session_not_found') continue;
       return result;
@@ -736,7 +744,7 @@ export async function resolveInputOptions(params: Readonly<{
     if (!machine.success) return { ok: false, errorCode: 'missing_option_dependency', error: 'missing_option_dependency',
       details: { requiredDraftPath: 'machine' } };
     const { createActionExecutor } = await import('../actions/actionExecutor.js');
-    const result = await createActionExecutor(deps).execute('machines.vitals.get', { ...machine.data, view: 'overview' }, ctx);
+    const result = await settleOptionRead(createActionExecutor(deps).execute('machines.vitals.get', { ...machine.data, view: 'overview' }, ctx));
     if (!result.ok) return result;
     const snapshot = MachineVitalsSnapshotV1Schema.safeParse(result.result);
     if (!snapshot.success) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
@@ -796,7 +804,7 @@ export async function resolveInputOptions(params: Readonly<{
     const readOwner = params.executeOwnerAction
       ?? (await import('../actions/actionExecutor.js')).createActionExecutor(deps).execute;
     const reads = await Promise.all(readFrom.map(async machine => ({ machine,
-      read: await readOwner('machines.runs.list', { machineId: machine.id }, ctx) })));
+      read: await settleOptionRead(readOwner('machines.runs.list', { machineId: machine.id }, ctx)) })));
     ctx.signal?.throwIfAborted();
     const answered = reads.flatMap(({ machine, read }) => read.ok ? [{ machine, runs: readRecordListProperty(read.result, 'runs') as unknown as DaemonExecutionRunEntry[] }] : []);
     if (answered.length === 0 && reads[0] && !reads[0].read.ok) return reads[0].read;
@@ -841,13 +849,13 @@ export async function resolveInputOptions(params: Readonly<{
       let cursor: string | undefined;
       do {
         ctx.signal?.throwIfAborted();
-        const result = await executor.execute('session.list', { view: 'awareness', ...(projectFilter ? { project: projectFilter } : {}), query: {
+        const result = await settleOptionRead(executor.execute('session.list', { view: 'awareness', ...(projectFilter ? { project: projectFilter } : {}), query: {
           v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible', attention: 'any',
           audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, includeAttention: false,
           // The picker reads the whole inventory, one round trip per page: ask for the largest page the Home's list allows.
           limit: SESSION_LIST_PAGE_MAX_LIMIT,
           ...(cursor ? { cursor } : {}),
-        } }, ctx);
+        } }, ctx));
         if (!result.ok) return result;
         const page = parseSessionAwarenessListResultV1(result.result);
         if (!page || (page.hasNext && !page.nextCursor)) {
@@ -1293,13 +1301,13 @@ export async function resolveInputOptions(params: Readonly<{
     // Preview owns Profile seed admission and the Machine projection. Options
     // replace the whole field, so the draft item writer preserves other choices.
     const { createActionExecutor } = await import('../actions/actionExecutor.js');
-    const result = await createActionExecutor(deps).execute('sessions.spawn.capabilities.preview', {
+    const result = await settleOptionRead(createActionExecutor(deps).execute('sessions.spawn.capabilities.preview', {
       machineId,
       agentId: selectionArgs.agentId,
       ...(directory ? { directory } : {}),
       ...(hasOwn(input, 'profileId') ? { profileId: input.profileId } : {}),
       ...(hasOwn(input, 'capabilitySelection') ? { capabilitySelection: selection.data } : {}),
-    }, serverId ? { ...ctx, serverId } : ctx);
+    }, serverId ? { ...ctx, serverId } : ctx));
     if (!result.ok) return result;
     const preview = SpawnCapabilitiesPreviewOutputV1Schema.parse(result.result);
     if (!preview.ok) return { ok: false, errorCode: preview.reason, error: preview.reason };
