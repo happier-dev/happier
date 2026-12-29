@@ -303,6 +303,8 @@ describe('consumed ACP input → host turn → Pending', () => {
             await waitForCondition(async () => (await readWait())?.armed === true, { timeoutMs: 3_000, intervalMs: 10, label: 'wait saved at the Home' });
 
             const localId = randomUUID();
+            // The interrupted work goes on first, then the message that waited with it.
+            const turns = kind === 'held message' ? 2 : 1;
             if (kind !== 'continuation') expect((await axios.post(origin + '/v2/sessions/' + session.id + '/pending', {
                 localId, messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Sent while waiting' } } },
                 requestedAction: { v: 1, kind: 'steer_if_active' },
@@ -341,7 +343,7 @@ describe('consumed ACP input → host turn → Pending', () => {
                 permissionHandler: { setPermissionMode() {}, reset() {} },
                 createOverrideSynchronizer: () => ({ syncFromMetadata() {}, async flushPendingAfterStart() {} }),
                 messageBuffer: new MessageBuffer(), shouldExit: () => stop.signal.aborted, getAbortSignal: () => stop.signal,
-                keepAlive() {}, setThinking() {}, sendReady: () => { if (received.length > 0) stop.abort(); },
+                keepAlive() {}, setThinking() {}, sendReady: () => { if (received.length >= turns) stop.abort(); },
                 currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
                 formatPromptErrorMessage: String, registerProviderAcceptedEffect: acceptance.registerProviderAcceptedEffect,
             });
@@ -354,18 +356,20 @@ describe('consumed ACP input → host turn → Pending', () => {
                         normalizedBindings: { v: 2, bindingsByServiceId: { 'happier.agent.claude/claude-subscription': {
                             source: 'connected', selection: 'profile', profileId: 'other' } } } });
                 }
-                await waitForCondition(() => Promise.resolve(received.length > 0),
+                await waitForCondition(() => Promise.resolve(received.length >= turns),
                     { timeoutMs: 15_000, intervalMs: 20, label: 'the Agent receives input after the reset' });
                 await loop;
                 await client.flush();
                 await turn.drainAcceptedLifecycle();
-                expect(received).toHaveLength(1);
+                expect(received).toHaveLength(turns);
                 if (kind !== 'account switched') expect(received[0]!.atMs).toBeGreaterThanOrEqual(resetAtMs);
-                if (kind !== 'continuation') expect(received[0]!.localIds).toEqual([localId]);
-                else expect(received[0]!.localIds).not.toContain(localId);
+                if (kind !== 'continuation') expect(received.at(-1)!.localIds).toEqual([localId]);
+                if (kind !== 'account switched') expect(received[0]!.localIds).toEqual([
+                    expect.stringMatching(/^connected-service-continuation:/),
+                ]);
                 await waitForCondition(async () => (await readWait())?.armed === false, { timeoutMs: 3_000, intervalMs: 10, label: 'wait ended' });
                 expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(0);
-                expect(await db.sessionMessage.count({ where: { sessionId: session.id, messageRole: 'user' } })).toBe(2);
+                expect(await db.sessionMessage.count({ where: { sessionId: session.id, messageRole: 'user' } })).toBe(turns + 1);
             } finally {
                 stop.abort();
                 await loop.catch(() => undefined);
