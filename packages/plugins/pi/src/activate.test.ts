@@ -1383,6 +1383,51 @@ describe('activate', () => {
     }
   });
 
+  it('prepares native presentation from a terminal with a configured Pi directory', async () => {
+    const capture: Capture = { specs: [], written: [] };
+    const context = createContext(capture);
+    const publishSessionEvent = vi.fn(async () => {});
+    const restoreTerminal = [process.stdin, process.stdout].map(stream => {
+      const previous = Object.getOwnPropertyDescriptor(stream, 'isTTY');
+      Object.defineProperty(stream, 'isTTY', { value: true, configurable: true });
+      return () => {
+        if (previous) Object.defineProperty(stream, 'isTTY', previous);
+        else Reflect.deleteProperty(stream, 'isTTY');
+      };
+    });
+    try {
+      const runtime = await createPiRuntime(context.factory);
+      const preferences = resolvePiSessionRuntimePreferences({
+        settings: { piAgentDir: '/tmp/pi-personal-directory' },
+        environment: {},
+        cwd: '/tmp/pi-workspace',
+      });
+      const session = await runtime.sessions!.open({
+        kind: 'create',
+        sessionId: 'pi-configured-folder',
+        cwd: '/tmp/pi-workspace',
+        launchEnvironment: { values: { ...preferences.environmentVariables, [PI_NATIVE_TERMINAL_ENV]: '1' }, unset: [] },
+      }, {
+        ...context.session,
+        session: {
+          ...context.session.session,
+          services: {
+            ...context.session.session.services,
+            transcripts: { ...context.session.session.services.transcripts, publishSessionEvent },
+          },
+        },
+      });
+      try {
+        expect(session.prepareTerminalPresentation).toBeDefined();
+        expect(publishSessionEvent).not.toHaveBeenCalled();
+      } finally {
+        await session.dispose();
+      }
+    } finally {
+      for (const restore of restoreTerminal) restore();
+    }
+  });
+
   it.each([
     [false, 'en', 'Pi’s native view needs a terminal. Opening Happier’s view.'],
     [true, 'en', 'Pi’s native view is unavailable with a connected sign-in. Opening Happier’s view.'],

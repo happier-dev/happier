@@ -524,6 +524,7 @@ export type HostRuntimeReplacementLifecycle = Readonly<{
 }>;
 
 export type HostSessionRuntimeHookRuntime = SessionProviderInputOutcomePort & Readonly<{
+  readSessionLaunchEnvironment?: import('@/plugins/runtime/runtimeCore/plugin/sessionRuntimeHooks').PluginRuntimeHookOperations['readSessionLaunchEnvironment'];
   readNativeLaunchAuthority?: import('@/plugins/runtime/runtimeCore/plugin/sessionRuntimeHooks').PluginRuntimeHookOperations['readNativeLaunchAuthority'];
   runScmCommand?: ScmCommandRunner;
   runScmCheckpointPhase?: import('@/scm/checkpoints/repositoryCheckpointPhaseWire').RepositoryCheckpointPhaseRunner;

@@ -84,6 +84,7 @@ export function waitForNativeAgentTerminalRemoteDisposition(params: Readonly<{
 export function createNativeAgentProviderAttachModeBinding<TRuntime extends RuntimeTurnOperations>(params: Readonly<{
     runtime: TRuntime;
     attach: HostProviderCliAttachSurface;
+    readSessionLaunchEnvironment?: HostProviderCliAttachRequest['readSessionLaunchEnvironment'];
     readNativeAttachLaunchAuthority?(): HostAgentNativeLaunchAuthority | null;
     readNativePresenterLaunchAuthority?(): HostAgentNativeLaunchAuthority | null;
     workingDirectory?: string;
@@ -270,6 +271,7 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
             && (oldHandle.terminalId === geometry.terminalId || await client.findPane(oldHandle.terminalId)))) return reject('previous_host_alive');
         if (oldInfo?.version === 3 && oldInfo.nativeClientProcess) return reject('previous_native_client_custody');
         const prepared = await params.attach.prepareInvocation({ sessionId: params.session.sessionId,
+            ...(params.readSessionLaunchEnvironment ? { readSessionLaunchEnvironment: params.readSessionLaunchEnvironment } : {}),
             metadata: presentation.metadata, signal: lifecycleSignal,
             nativeLaunchAuthority: authority,
             ...(params.workingDirectory ? { workingDirectory: params.workingDirectory } : {}),
@@ -451,6 +453,7 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                         : { type: 'switch' as const };
                 }
                 const attaching = params.attach.attachManaged({
+                    ...(params.readSessionLaunchEnvironment ? { readSessionLaunchEnvironment: params.readSessionLaunchEnvironment } : {}),
                     nativeLaunchAuthority: authority,
                     ...(params.workingDirectory ? { workingDirectory: params.workingDirectory } : {}),
                     sessionId: params.session.sessionId,

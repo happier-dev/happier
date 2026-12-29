@@ -183,7 +183,7 @@ async function openPiConversation(
         ? notices.connectedSignIn
         : !hasTerminal
           ? notices.noTerminal
-          : request.providerBinding || common.env.PI_CODING_AGENT_DIR || services.adoptsHeldAgent || request.kind === 'fork'
+          : request.providerBinding || services.adoptsHeldAgent || request.kind === 'fork'
             ? notices.unavailable
             : null;
       if (fallbackNotice) await services.transcripts.publishSessionEvent({ type: 'message', message: fallbackNotice });

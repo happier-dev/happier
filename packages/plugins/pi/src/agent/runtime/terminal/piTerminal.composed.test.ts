@@ -14,6 +14,7 @@ import { createProviderCliAttachSurface } from '@/session/attach/providerCliAtta
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { expect, it, vi } from 'vitest';
 
+import { resolvePiSessionRuntimePreferences } from '../../launchEnvironment.js';
 import { createPiRuntimeOperations } from '../rpc/operations.js';
 import { piTerminalAttach } from './attachDescriptor.js';
 
@@ -46,15 +47,21 @@ sys.exit(os.waitstatus_to_exitcode(status))
 it.skipIf(process.platform === 'win32').each([
   { version: '0.82.1', packageName: 'pi-coding-agent-0821', entrypoint: 'dist/cli.js' },
   { version: '1.8.0', packageName: 'pi-coding-agent-180', entrypoint: 'dist/bundle/cli.js' },
-])(
-  'keeps one writer and ordered terminal → App → terminal turns with Pi $version',
-  async ({ version, packageName, entrypoint }) => {
+].flatMap(pi => ['default', 'configured'].map(folder => ({ ...pi, folder }))))(
+  'keeps one writer and ordered terminal → App → terminal turns with Pi $version ($folder folder)',
+  async ({ version, packageName, entrypoint, folder }) => {
     const cli = require.resolve.paths(packageName)?.map(root => join(root, packageName, entrypoint)).find(existsSync);
     if (!cli) throw new Error(`Fixture Pi ${version} is missing: ${packageName}`);
     const home = await mkdtemp(join(tmpdir(), 'happier-pi-terminal-test-'));
     const control = new AbortController();
-    const env = { HOME: home, USERPROFILE: home, PATH: '/usr/bin:/bin', TERM: 'xterm', PI_OFFLINE: '1' };
-    const agentDir = join(home, '.pi', 'agent');
+    const hostEnvironment = { HOME: home, USERPROFILE: home, PATH: '/usr/bin:/bin', TERM: 'xterm', PI_OFFLINE: '1' };
+    const agentDir = folder === 'configured' ? join(home, 'personal-pi-agent') : join(home, '.pi', 'agent');
+    const preferences = resolvePiSessionRuntimePreferences({
+      settings: folder === 'configured' ? { piAgentDir: agentDir } : {},
+      environment: hostEnvironment,
+      cwd: home,
+    });
+    const env: Readonly<Record<string, string>> = { ...hostEnvironment, ...preferences.environmentVariables };
     const prompts: string[] = [];
     const notices: string[] = [];
     const model = createServer(async (req, res) => {
@@ -137,10 +144,13 @@ it.skipIf(process.platform === 'win32').each([
           ...piTerminalAttach,
           resolveLaunchSpec: () => ({ command: process.execPath, args: [...prefix, '--extension', fixture] }),
         });
-        const prepared = await runInHostedSessionScope({ environment: env }, () => attach.prepareInvocation({
+        const prepared = await runInHostedSessionScope({ environment: hostEnvironment }, () => attach.prepareInvocation({
           sessionId: 'happier-pi-terminal-test',
           metadata: presentation.metadata,
           workingDirectory: home,
+          readSessionLaunchEnvironment: keys => Object.fromEntries(
+            keys.filter(key => Object.hasOwn(env, key)).map(key => [key, env[key]]),
+          ),
         }));
         if (!prepared.ok) throw new Error(prepared.message);
         const { invocation, childEnv } = prepared.value;
@@ -159,8 +169,12 @@ it.skipIf(process.platform === 'win32').each([
       });
       const readMessages = async () => {
         const sessions = join(agentDir, 'sessions');
-        const [project] = await readdir(sessions);
-        const [file] = await readdir(join(sessions, project));
+        const projects = await readdir(sessions);
+        expect(projects).toHaveLength(1);
+        const [project] = projects;
+        const files = await readdir(join(sessions, project));
+        expect(files).toHaveLength(1);
+        const [file] = files;
         const lines = (await readFile(join(sessions, project, file), 'utf8')).trim().split('\n');
         return lines.map(line => JSON.parse(line))
           .filter(record => record.type === 'message' && ['user', 'assistant'].includes(record.message.role))
@@ -178,6 +192,7 @@ it.skipIf(process.platform === 'win32').each([
         expect(snapshots.some(event => event.kind === 'turn-complete'), first.output()).toBe(true);
         expect(JSON.stringify(snapshots), first.output()).toContain('Answer 1');
       }, { timeout: 8_000 });
+      expect(await readMessages()).toEqual(['First terminal turn', 'Answer 1']);
       first.input('/drop-fixture-bridge');
       await vi.waitFor(() => expect(existsSync(faultProof)).toBe(true), { timeout: 8_000 });
       // Observe a terminal turn after the socket has been dropped.

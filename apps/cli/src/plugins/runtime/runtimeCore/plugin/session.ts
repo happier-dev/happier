@@ -435,6 +435,8 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
             : currentOperations.readAgentSessionRealtimeConversation?.() ?? null,
         readNativeLaunchAuthority: (kind) => runtimeClosed
             ? null : currentOperations.readNativeLaunchAuthority?.(kind) ?? null,
+        readSessionLaunchEnvironment: (keys) => runtimeClosed
+            ? {} : currentOperations.readSessionLaunchEnvironment?.(keys) ?? {},
         admitAgentSessionRealtimeInput: (input) => runtimeClosed
             ? null
             : currentOperations.admitAgentSessionRealtimeInput?.(input) ?? null,

@@ -220,6 +220,8 @@ export type AgentProviderCliAttachDeclarationV1 = Readonly<{
   }>): AgentProviderCliAttachTargetResolutionV1;
   /** Optional provider-owned argv used by the host to read the exact selected CLI version. */
   cliVersionArgs?: readonly string[];
+  /** Non-secret values from the admitted Session launch for this Agent's attached CLI. */
+  nonSecretLaunchEnvironmentKeys?: readonly string[];
   /** Static destinations for exact host-owned managed-service access. */
   managedServiceAccess?: Readonly<{
     /** Primary environment destination used to request the host-owned credential. */

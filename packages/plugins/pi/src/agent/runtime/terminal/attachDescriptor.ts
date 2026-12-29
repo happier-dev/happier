@@ -2,6 +2,7 @@ import type {
   AgentProviderCliAttachDeclarationV1,
   AttachSessionMetadata,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { PI_SESSION_FILE_STORE_DESCRIPTOR_V1 } from '../../sessionFileStoreDescriptor.js';
 
 export function piTerminalPresentation(path: string, args: readonly string[]) {
   return {
@@ -11,6 +12,7 @@ export function piTerminalPresentation(path: string, args: readonly string[]) {
 }
 
 export const piTerminalAttach: AgentProviderCliAttachDeclarationV1 = {
+  nonSecretLaunchEnvironmentKeys: [PI_SESSION_FILE_STORE_DESCRIPTOR_V1.agentDirEnvVar],
   resolveTarget({ metadata }: { metadata: AttachSessionMetadata }) {
     const descriptor = metadata.runtimeDescriptorV1;
     const args = descriptor?.agent.piTerminalArgs;

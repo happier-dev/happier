@@ -4316,6 +4316,19 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     ...(toolExecutionCapability === 'interceptable' ? {
                         setBeforeToolExecution: (handler: ((toolName: string) => Promise<void>) | null) => { beforeToolExecution = handler; },
                     } : {}),
+                    readSessionLaunchEnvironment: (keys: readonly string[]) => {
+                        const normalizeKey = process.platform === 'win32'
+                            ? (key: string) => key.toUpperCase()
+                            : (key: string) => key;
+                        const signInKeys = new Set(readProviderNamesOfPickedLaunch([params.agent], {}).map(normalizeKey));
+                        const values = openInputs.launchEnvironment.values;
+                        return Object.fromEntries(keys.flatMap(key => {
+                            const value = values[key];
+                            return Object.hasOwn(values, key) && typeof value === 'string'
+                                && !signInKeys.has(normalizeKey(key)) && !lateLaunchSecretValues.has(value)
+                                ? [[key, value]] : [];
+                        }));
+                    },
                     readNativeLaunchAuthority: (kind: 'attach' | 'terminal' | 'presenter') => {
                         if (signal.aborted) return null;
                         if (kind === 'presenter') {
@@ -4591,6 +4604,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             ...(created.publishOwnerRuntimeFacts ? { publishOwnerRuntimeFacts: created.publishOwnerRuntimeFacts } : {}),
                             runtime,
                             attach,
+                            ...(runtime.readSessionLaunchEnvironment ? { readSessionLaunchEnvironment: runtime.readSessionLaunchEnvironment } : {}),
                             readNativeAttachLaunchAuthority: () => runtime.readNativeLaunchAuthority?.('attach') ?? null,
                             ...(!currentHandle && (preference === 'plain' || preference === undefined)
                                 && params.sessionInput.bootstrap.source === 'daemon'

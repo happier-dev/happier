@@ -2108,38 +2108,58 @@ describe('native Agent session host adapter', () => {
         const preparationStarted = new Promise<void>((resolve) => { announcePreparation = resolve; });
         const children: ChildProcess[] = [];
         let nativeDisposed = false;
+        const folderKey = 'VENDOR_AGENT_DIR';
+        const authKey = 'VENDOR_API_KEY';
+        const agentDirectory = join(directory, 'configured agent directory');
+        const launchInputs = { [folderKey]: agentDirectory, [authKey]: 'fixture-secret', UNDECLARED_KEY: 'fixture-other' };
+        let openEnvironment: Readonly<Record<string, string>> | undefined;
+        let readAttachSpec: (() => unknown) | undefined;
         const attach = createProviderCliAttachSurface({
             agentId,
+            ...(outcome === 'attached' ? {
+                nonSecretLaunchEnvironmentKeys: [folderKey, authKey],
+                env: { [folderKey]: join(directory, 'attach-default') },
+            } : {}),
             // The external Agent's declaration supplies its native target/argv; host execution stays real.
             resolveTarget: () => ({ ok: true, value: { threadId: 'thread-restored' } }),
             createArgs: (target) => ['attach', target.threadId],
             resolveLaunchSpec: () => ({ source: 'managed', resolvedPath: '/managed/codex', command: '/managed/codex', args: [] }),
-            spawnProcess: (() => {
-                const { child } = createTerminalLauncherFixture({ autoReady: false, onSignal: (signal, target) => { target.kill(signal); } });
-                child.kill = () => {
-                    child.emit('exit', 0, null);
+            spawnProcess: (...args) => {
+                const fixture = createTerminalLauncherFixture({ autoReady: false, onSignal: (signal, target) => { target.kill(signal); } });
+                fixture.child.kill = () => {
+                    fixture.child.emit('exit', 0, null);
                     return true;
                 };
-                children.push(child);
-                return child;
-            }),
+                children.push(fixture.child);
+                readAttachSpec = fixture.readSpec;
+                return fixture.spawnProcess(...args);
+            },
         });
         const plan = await createNativeAgentRuntimeSessionPlan({
-            runtime: { sessions: { open: async () => ({
-                send: async () => ({ status: 'admitted' as const }),
-                watch: () => ({ dispose: () => undefined }),
-                dispose: async () => { nativeDisposed = true; },
-                prepareTerminalPresentation: async () => {
-                    announcePreparation();
-                    await preparationGate;
-                    if (outcome === 'preparation_failed' || outcome === 'initial_preparation_failed') throw new Error('native preparation failed');
-                    return { kind: 'provider_attach' as const, metadata: { path: directory } };
-                },
-                runtimeCapabilities: { localControl: { supported: true, topology: 'shared' as const, attachStrategy: 'provider_attach' as const, remoteWritable: true } },
-            }) } },
+            runtime: { sessions: { open: async (request) => {
+                openEnvironment = request.launchEnvironment?.values;
+                return {
+                    send: async () => ({ status: 'admitted' as const }),
+                    watch: () => ({ dispose: () => undefined }),
+                    dispose: async () => { nativeDisposed = true; },
+                    prepareTerminalPresentation: async () => {
+                        announcePreparation();
+                        await preparationGate;
+                        if (outcome === 'preparation_failed' || outcome === 'initial_preparation_failed') throw new Error('native preparation failed');
+                        return { kind: 'provider_attach' as const, metadata: { path: directory } };
+                    },
+                    runtimeCapabilities: { localControl: { supported: true, topology: 'shared' as const, attachStrategy: 'provider_attach' as const, remoteWritable: true } },
+                };
+            } } },
             lease: { ...createLease(agentId), pluginId: 'happier.agent.codex' },
             backend: contributions.backend,
-            agent: contributions.agent,
+            agent: outcome === 'attached'
+                ? { ...contributions.agent, cliMetadata: {
+                    executable: { binaryName: agentId, sourcePreference: 'system-first' },
+                    install: { manual: { kind: 'none' } },
+                    auth: { support: 'manual_only', loginLaunches: [], environmentVariables: [authKey] },
+                } }
+                : contributions.agent,
             executionSurfaces: { ...createEmptyBackendExecutionSurfaces(), attach },
             createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
             createInvocationServices: async ({ signal }) => ({ ...createUnavailablePluginServices(),
@@ -2154,6 +2174,7 @@ describe('native Agent session host adapter', () => {
         const session = createMutableApiSessionClientFixture({ sessionId: 'session-managed-native-restore' });
         const created = await plan.config.createSessionRuntime!({
             directory, metadata: {}, machineId: 'machine-1', session,
+            ...(outcome === 'attached' ? { agentEnvironment: launchInputs } : {}),
             // An existing terminal host keeps daemon-started attachments on the borrowed child path.
             currentTerminalMetadata: { terminal: { mode: 'zellij', zellij: { sessionName: 'fixture', paneId: 'terminal_1' } } },
             transcriptSession: {}, messageQueue: new MessageQueue2<{ permissionMode: string }, { text: string }>((mode) => mode.permissionMode),
@@ -2209,6 +2230,13 @@ describe('native Agent session host adapter', () => {
                 else children[0]!.emit('error', new Error('native spawn failed'));
             }
             await expect(restoration).resolves.toBe(shouldAttach);
+            if (outcome === 'attached') {
+                expect(openEnvironment).toMatchObject(launchInputs);
+                const spec = readAttachSpec?.();
+                expect(spec).toMatchObject({ env: { [folderKey]: agentDirectory } });
+                expect(spec).not.toHaveProperty(`env.${authKey}`);
+                expect(spec).not.toHaveProperty('env.UNDECLARED_KEY');
+            }
             if (shouldAttach) {
                 expect(session.__getAgentState().localControl).toMatchObject({ attached: true, canDetach: true, remoteWritable: true, topology: 'shared' });
                 await expect(session.rpcHandlerManager.invokeLocal('switch', { to: 'local' })).resolves.toBe(true);

@@ -587,6 +587,9 @@ export function projectAgentProviderCliAttachCatalogEntry(params: Readonly<{
                     resolveReachability: providerCliAttach.resolveReachability,
                     ...(resolveSelectedLaunch ? { resolveLaunchSpec: resolveSelectedLaunch } : {}),
                     ...(readCommandToolId ? { readCommandToolId } : {}),
+                    ...(providerCliAttach.nonSecretLaunchEnvironmentKeys
+                        ? { nonSecretLaunchEnvironmentKeys: providerCliAttach.nonSecretLaunchEnvironmentKeys }
+                        : {}),
                     ...(providerCliAttach.cliVersionArgs
                         ? { cliVersionArgs: providerCliAttach.cliVersionArgs }
                         : {}),

@@ -1783,6 +1783,12 @@ environment before daemon launch authorization, using the same platform-aware
 composer. Explicit request values take precedence. Reused Session services read
 the final scope after late profile or Provider materialization; Run services keep
 their own scope. This applies to bundled and installed Agents.
+
+Provider CLI attach can request the non-secret environment names the Agent
+declares for its native CLI. The live Session launch supplies those values
+after configuration and launch preparation. The same names go through the
+launch authority for Separate users. Sign-in material keeps its dedicated
+launch path.
 Codex's live app-server Goal and usage checks use the opened runtime's retained
 native client. The host selects `AgentSessionRuntime.goals` and
 `AgentSessionRuntime.usageLimitRecovery` ahead of their factory facets;

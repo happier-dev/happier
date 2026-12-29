@@ -120,6 +120,7 @@ const emptyRuntime = undefined as never; /* @sdk-negative-type-case-end */
     expectTypeOf<keyof AgentProviderCliAttachDeclarationV1>().toEqualTypeOf<
       | 'resolveTarget'
       | 'cliVersionArgs'
+      | 'nonSecretLaunchEnvironmentKeys'
       | 'managedServiceAccess'
       | 'commandToolIds'
       | 'resolveCommandToolId'

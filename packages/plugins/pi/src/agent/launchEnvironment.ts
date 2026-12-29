@@ -46,7 +46,7 @@ const PI_ISOLATED_HOME_ENV_KEYS = Object.freeze([
 ] as const);
 
 const PI_MATERIALIZED_ENV_KEYS = Object.freeze([
-  'PI_CODING_AGENT_DIR',
+  PI_SESSION_FILE_STORE_DESCRIPTOR_V1.agentDirEnvVar,
 ] as const);
 
 export const PI_LAUNCH_ENV_KEYS = Object.freeze([
