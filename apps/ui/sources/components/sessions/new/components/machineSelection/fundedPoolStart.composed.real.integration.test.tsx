@@ -16,9 +16,13 @@ import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { CLOUD_COMPUTER_OFFER_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { createServedHomeAccountToken, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { buildManagedMachineAcquireInput } from '@/components/settings/machines/managed/managedMachineCreation';
 import { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import * as machineVitalsRpc from '@/sync/domains/machines/resources/machineRpc';
+import { machineResourceStore } from '@/sync/domains/machines/resources/machineResourceStore';
+import { MachineVitalsSnapshotV1Schema } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
 import { refreshMachinePools, resolveMachinePool } from '@/sync/ops/machinePools';
 import { storage } from '@/sync/domains/state/storage';
 import { readMachinePresetsSnapshot } from '@/sync/engine/machines/machinePresetsResource';
@@ -69,7 +73,11 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await database?.close(); });
 
-it.each([true, false])('uses held Guard state only when the target Home supports the hint (%s)', async supportsHint => {
+it.each([
+    { supportsHint: true, source: 'Guard' },
+    { supportsHint: false, source: 'Guard' },
+    { supportsHint: true, source: 'CPU' },
+])('uses the App $source hint in real placement when accepted by the Home ($supportsHint)', async ({ supportsHint, source }) => {
     const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
     const busy = (await db.machine.create({ data: { id: randomUUID(), accountId, metadata: '{}' } })).id;
     const calm = (await db.machine.create({ data: { id: randomUUID(), accountId, metadata: '{}' } })).id;
@@ -79,8 +87,9 @@ it.each([true, false])('uses held Guard state only when the target Home supports
     registerMachinePoolRoutes(app, { io: { in: () => ({ fetchSockets: async () => [busy, calm].map(machineId =>
         ({ data: { clientType: 'machine-scoped', userId: accountId, machineId } })) }) } });
     await app.ready();
-    const inject = (url: string, payload: object) => app.inject({ method: 'POST', url, payload, headers: {
+    const inject = (url: string, payload: object, accept?: string) => app.inject({ method: 'POST', url, payload, headers: {
         'x-test-user-id': accountId, 'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION),
+        ...(accept ? { accept } : {}),
     } });
     const home = await serveActionHomes({
         homes: [{ key: 'pool', serverUrl: `https://${supportsHint ? 'new' : 'old'}-pressure-pool.test`, accountId, currentAccount: true }],
@@ -93,12 +102,20 @@ it.each([true, false])('uses held Guard state only when the target Home supports
             if (!supportsHint && request.path.endsWith('/resolve') && Object.hasOwn(request.body as object, 'busyMachineIds')) {
                 return Response.json({ code: 'invalid_request' }, { status: 400 });
             }
-            const response = await inject(request.path, request.body as object);
+            const response = await inject(request.path, request.body as object, request.headers.get('accept') ?? undefined);
             return new Response(response.body, { status: response.statusCode, headers: { 'Content-Type': 'application/json' } });
         },
     });
+    const vitalsTransport = source === 'CPU' ? vi.spyOn(machineVitalsRpc, 'fetchMachineVitalsViaMachineRpc').mockImplementation(async ({ machineId }) => ({
+        ok: true, value: MachineVitalsSnapshotV1Schema.parse({ state: 'reporting', sample: {
+            v: 1, sampledAt: Date.now(), intervalMs: 15_000, cpu: { reported: true, busyPct: machineId === busy ? 90 : 20 },
+            memory: { reported: true, totalBytes: 100, availableBytes: 80, usedBytes: 20, pressure: { level: 'calm', source: 'psi' } },
+            disk: { reported: true, volumes: [] }, network: { reported: true, rxBps: 0, txBps: 0 },
+        }, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } }),
+    })) : undefined;
     try {
-        const created = await inject('/v1/machines/pools/create', { poolId, name: plainPrivateLabel('Builders'), members: [
+        const created = await inject('/v1/machines/pools/create', { poolId, name: plainPrivateLabel('Builders'),
+            ...(source === 'CPU' ? { maximumCpuBusyPercent: 75 } : {}), members: [
             { machineId: busy, priorityTier: 0, enabled: true }, { machineId: calm, priorityTier: 1, enabled: true },
         ] });
         expect(created.statusCode, created.body).toBe(200);
@@ -107,12 +124,20 @@ it.each([true, false])('uses held Guard state only when the target Home supports
             attention: { level: 'calm', reasons: [] }, guard: { v: 1, keepAwakeHolding: false, episode: { state, since: 1 }, capabilities: {
                 memoryPressure: { status: 'available' }, ceiling: { status: 'unavailable', reason: 'not_linux' }, keepAwake: { modes: [] },
             } } } as const);
-        storage.getState().applyMachines([
-            createMachineFixture({ id: busy, daemonState: { resources: resources('sustaining') } }),
-            createMachineFixture({ id: calm, daemonState: { resources: resources('verifying') } }),
+        const machines = [
+            createMachineFixture({ id: busy, active: true, activeAt: Date.now(),
+                ...(source === 'Guard' ? { daemonState: { resources: resources('sustaining') } } : {}) }),
+            createMachineFixture({ id: calm, active: true, activeAt: Date.now(), daemonState: { resources: resources('verifying') } }),
             createMachineFixture({ id: unrelated, daemonState: { resources: resources('sustaining') } }),
-        ], false, { sourceServerId: serverId, sourceAccountId: accountId });
+        ];
+        if (source === 'CPU') publishMachineActivityForTest(machines);
+        storage.getState().applyMachines(machines, false, { sourceServerId: serverId, sourceAccountId: accountId });
         await refreshMachinePools(serverId);
+        if (source === 'CPU') {
+            await Promise.all([busy, calm].map(machineId => machineResourceStore.read({
+                machineId, serverId, expectedAccountId: accountId, view: 'summary',
+            })));
+        }
         const start = home.requests.length;
         expect(await resolveMachinePool(serverId, { poolId, requestKey: 'one' })).toMatchObject({
             kind: 'resolved', machineId: supportsHint ? calm : busy,
@@ -120,7 +145,10 @@ it.each([true, false])('uses held Guard state only when the target Home supports
         const requests = home.requests.slice(start).filter(request => request.path.startsWith('/v1/machines/'));
         expect(requests.map(request => request.path)).toEqual(['/v1/machines/pools/resolve']);
         expect(requests[0]!.body).toEqual({ poolId, requestKey: 'one', ...(supportsHint ? { busyMachineIds: [busy] } : {}) });
+        if (source === 'CPU') expect(vitalsTransport).toHaveBeenCalledTimes(2);
     } finally {
+        vitalsTransport?.mockRestore();
+        if (source === 'CPU') machineResourceStore.reset();
         try { await home.dispose(); } finally { await app.close(); }
     }
 }, 60_000);

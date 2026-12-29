@@ -3658,6 +3658,13 @@ export function useMachinePoolListForServer(serverId: string): MachinePoolViewV1
   );
 }
 
+export function useMachinePoolLoadLimitsSupported(serverId: string): boolean {
+  return useStorage(
+    (state) => state.machinePoolLoadLimitsSupportedByServerId[serverId] === true,
+    { machinePoolLoadLimitsSupportedByServerId: serverId ? [serverId] : [] },
+  );
+}
+
 export function useMachinePoolListStatusByServerId(): Record<string, 'idle' | 'loading' | 'signedOut' | 'error'> {
   return useStorage((state) => state.machinePoolListStatusByServerId ?? EMPTY_MACHINE_POOL_LIST_STATUS_BY_SERVER_ID);
 }

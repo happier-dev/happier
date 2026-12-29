@@ -3622,6 +3622,8 @@ model MachinePool {
     account     Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
     /// How equally suitable computers share Sessions: least_busy or fill_first.
     routing     String   @default("least_busy")
+    maximumCpuBusyPercent Int?
+    minimumFreeMemoryPercent Int?
     members     MachinePoolMember[]
     presetMembers MachinePoolPresetMember[]
     startedMachines ManagedMachine[]

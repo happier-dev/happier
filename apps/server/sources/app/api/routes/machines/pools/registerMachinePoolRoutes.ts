@@ -1,5 +1,5 @@
 import { MachinePoolCreateInputV1Schema, MachinePoolErrorV1Schema, MachinePoolGetInputV1Schema, MachinePoolListInputV1Schema, MachinePoolListOutputV1Schema, MachinePoolResolveInputV1Schema, MachinePoolResolveResultV1Schema, MachinePoolUpdateInputV1Schema, type MachinePoolResolveResultV1 } from '@happier-dev/protocol/machines/pools/v1';
-import { MACHINE_POOL_COMPUTE_REFUSALS_HTTP_PROJECTION_V1, MachinePoolWireInputSchemasV1, MachinePoolWireOutputSchemasV1, machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
+import { MACHINE_POOL_COMPUTE_REFUSALS_HTTP_PROJECTION_V1, MACHINE_POOL_LOAD_LIMITS_HTTP_PROJECTION_V1, MachinePoolWireInputSchemasV1, MachinePoolWireOutputSchemasV1, machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { z } from "zod/mini";
 
 import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
@@ -61,7 +61,9 @@ export function registerMachinePoolRoutes(
             return await reply.send({ pools: [], memberEligibility: [...(await eligibility ?? [])] });
         }
         const [listed, memberEligibility] = await Promise.all([
-            listMachinePools({ accountId: request.userId, io: deps.io, authentication: readTeamOperationAuthenticationFromRequest(request),
+            listMachinePools({ accountId: request.userId,
+                includeLoadLimits: request.headers.accept === MACHINE_POOL_LOAD_LIMITS_HTTP_PROJECTION_V1,
+                io: deps.io, authentication: readTeamOperationAuthenticationFromRequest(request),
                 ...(sharedWithTeamId ? { sharedWithTeamId } : {}) }),
             eligibility,
         ]);
@@ -76,7 +78,9 @@ export function registerMachinePoolRoutes(
         schema: { body: MachinePoolGetInputV1Schema, response: { 200: MachinePoolWireOutputSchemasV1["machines.pools.get"], ...errors } },
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ code: "invalid_request", message: "Invalid Machine Pool request." });
-        const result = await getMachinePool({ accountId: request.userId, poolId: request.body.poolId, io: deps.io, authentication: readTeamOperationAuthenticationFromRequest(request) });
+        const result = await getMachinePool({ accountId: request.userId,
+            includeLoadLimits: request.headers.accept === MACHINE_POOL_LOAD_LIMITS_HTTP_PROJECTION_V1,
+            poolId: request.body.poolId, io: deps.io, authentication: readTeamOperationAuthenticationFromRequest(request) });
         return result.ok ? await reply.send(result.value) : await reply.code(statusForError(result.error.code)).send(result.error);
     });
 
@@ -87,7 +91,9 @@ export function registerMachinePoolRoutes(
         schema: { body: MachinePoolCreateInputV1Schema, response: { 200: MachinePoolWireOutputSchemasV1["machines.pools.create"], ...errors } },
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ code: "invalid_request", message: "Invalid Machine Pool request." });
-        const result = await createMachinePool({ accountId: request.userId, input: request.body, io: deps.io, authentication: readTeamOperationAuthenticationFromRequest(request) });
+        const result = await createMachinePool({ accountId: request.userId,
+            includeLoadLimits: request.headers.accept === MACHINE_POOL_LOAD_LIMITS_HTTP_PROJECTION_V1,
+            input: request.body, io: deps.io, authentication: readTeamOperationAuthenticationFromRequest(request) });
         return result.ok ? await reply.send(result.value) : await reply.code(statusForError(result.error.code)).send(result.error);
     });
 
@@ -98,7 +104,9 @@ export function registerMachinePoolRoutes(
         schema: { body: MachinePoolUpdateInputV1Schema, response: { 200: MachinePoolWireOutputSchemasV1["machines.pools.update"], ...errors } },
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ code: "invalid_request", message: "Invalid Machine Pool request." });
-        const result = await updateMachinePool({ accountId: request.userId, input: request.body, io: deps.io, authentication: readTeamOperationAuthenticationFromRequest(request) });
+        const result = await updateMachinePool({ accountId: request.userId,
+            includeLoadLimits: request.headers.accept === MACHINE_POOL_LOAD_LIMITS_HTTP_PROJECTION_V1,
+            input: request.body, io: deps.io, authentication: readTeamOperationAuthenticationFromRequest(request) });
         return result.ok ? await reply.send(result.value) : await reply.code(statusForError(result.error.code)).send(result.error);
     });
 

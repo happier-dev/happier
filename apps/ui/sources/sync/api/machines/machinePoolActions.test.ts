@@ -18,6 +18,19 @@ describe('machinePoolActions', () => {
         }), { includeAuth: true, recoveryRead: 'unbounded' });
     });
 
+    it('opts into load limits without changing the legacy Home request body', async () => {
+        const request = vi.fn<ServerFetch>().mockResolvedValueOnce(Response.json({ pools: [] }))
+            .mockResolvedValueOnce(Response.json({ pools: [], loadLimitsSupported: true }));
+        const client = createMachinePoolActionClient({ request });
+        await expect(client.execute('machines.pools.list', {}, { serverId: 'old-home' })).resolves.toEqual({ pools: [] });
+        await expect(client.execute('machines.pools.list', {}, { serverId: 'new-home' }))
+            .resolves.toEqual({ pools: [], loadLimitsSupported: true });
+        for (const [, init] of request.mock.calls) {
+            expect(new Headers(init?.headers).get('accept')).toBe('application/json; happier-pool-load-limits=1');
+            expect(init?.body).toBe('{}');
+        }
+    });
+
     it('preserves the eligibility refusal after one scoped request', async () => {
         const request = vi.fn<ServerFetch>()
             .mockResolvedValueOnce(Response.json({ code: 'invalid_request', message: 'Invalid Machine Pool request.' }, { status: 400 }))

@@ -3227,6 +3227,18 @@ An existing unavailable member can be reordered, disabled, or removed while the
 Pool is edited. Adding or re-enabling a member requires current eligibility;
 changing its priority never makes an unavailable Machine selectable.
 
+A Pool may set `maximumCpuBusyPercent` or `minimumFreeMemoryPercent` to an integer
+from 1 to 100. Update omission preserves each limit and `null` clears it. Opt into
+these fields on list, get, create or update with
+`Accept: application/json; happier-pool-load-limits=1`. An opted-in definition
+list includes `loadLimitsSupported: true`, even when empty.
+For a Session start from the App, fresh CPU or free-memory readings above or below
+the respective limit make another computer preferable through the existing Guard
+busy hint. The App sends only computer IDs. Missing, stale or failed readings give
+no load hint. If all computers are busy, the usual placement applies. Keep ready
+still counts those computers. Schedules and Workflows running without the App
+do not use these live limits.
+
 Resolve accepts `{ poolId, requestKey }`. For a Session it goes tier by tier: an own
 Machine that is available, then a computer started from a preset that has room, then
 a stopped one that can wake, then a new one. Among equals it prefers the repository

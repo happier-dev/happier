@@ -94,6 +94,125 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
         ]);
     });
 
+    it('keeps saved limits when an older App saves other Pool changes', async () => {
+        await seedAccounts();
+        await withPoolRoutes(async app => {
+            const created = await app.inject({ method: 'POST', url: '/v1/machines/pools/create', headers, payload: {
+                poolId, name: plainPrivateLabel('Initial Pool'), members: [],
+                maximumCpuBusyPercent: 75, minimumFreeMemoryPercent: 20,
+            } });
+            expect(created.statusCode).toBe(200);
+            const saved = await app.inject({ method: 'POST', url: '/v1/machines/pools/update', headers, payload: {
+                poolId, name: plainPrivateLabel('Renamed Pool'), members: [], expectedRevision: 0,
+            } });
+            expect(saved.statusCode).toBe(200);
+            expect(await db.machinePool.findUniqueOrThrow({ where: { id: poolId } }))
+                .toMatchObject({ maximumCpuBusyPercent: 75, minimumFreeMemoryPercent: 20, revision: 1 });
+        });
+    });
+
+    it('clears limits on explicit null even when the remaining Pool definition is identical', async () => {
+        await seedAccounts();
+        await withPoolRoutes(async app => {
+            const definition = { poolId, name: plainPrivateLabel('Builders'), members: [] };
+            const created = await app.inject({ method: 'POST', url: '/v1/machines/pools/create', headers, payload: {
+                ...definition, maximumCpuBusyPercent: 1, minimumFreeMemoryPercent: 100,
+            } });
+            expect(created.statusCode).toBe(200);
+            const saved = await app.inject({ method: 'POST', url: '/v1/machines/pools/update', headers, payload: {
+                ...definition, expectedRevision: 0, maximumCpuBusyPercent: null, minimumFreeMemoryPercent: null,
+            } });
+            expect(saved.statusCode).toBe(200);
+            expect(await db.machinePool.findUniqueOrThrow({ where: { id: poolId } }))
+                .toMatchObject({ maximumCpuBusyPercent: null, minimumFreeMemoryPercent: null, revision: 1 });
+        });
+    });
+
+    it('refuses non-integer or out-of-range percentages on both writes', async () => {
+        await seedAccounts();
+        await withPoolRoutes(async app => {
+            const definition = { poolId, name: plainPrivateLabel('Builders'), members: [] };
+            expect((await app.inject({ method: 'POST', url: '/v1/machines/pools/create', headers, payload: definition })).statusCode).toBe(200);
+            for (const field of ['maximumCpuBusyPercent', 'minimumFreeMemoryPercent']) {
+                for (const value of [0, 101, 2.5, '20']) {
+                    for (const operation of ['create', 'update']) {
+                        const payload = {
+                            ...definition, [field]: value, ...(operation === 'update' ? { expectedRevision: 0 } : {}),
+                        };
+                        const result = await app.inject({ method: 'POST', url: '/v1/machines/pools/' + operation, headers, payload });
+                        expect(result.statusCode).toBe(400);
+                    }
+                }
+            }
+        });
+    });
+
+    it('projects Pool load limits only when the App asks for them', async () => {
+        await seedAccounts();
+        await withPoolRoutes(async app => {
+            const accept = 'application/json; happier-pool-load-limits=1';
+            const projectedHeaders = { ...headers, accept };
+            const list = (requestHeaders: typeof headers) => app.inject({ method: 'POST',
+                url: '/v1/machines/pools/list', headers: requestHeaders, payload: {} });
+            expect((await list(projectedHeaders)).json()).toEqual({ pools: [], loadLimitsSupported: true });
+            const definition = { poolId, name: plainPrivateLabel('Builders'), members: [] };
+            const created = await app.inject({ method: 'POST', url: '/v1/machines/pools/create',
+                headers: projectedHeaders, payload: definition });
+            expect(created.statusCode).toBe(200);
+            expect(created.json().pool).toMatchObject({ maximumCpuBusyPercent: null, minimumFreeMemoryPercent: null });
+            const updated = await app.inject({ method: 'POST', url: '/v1/machines/pools/update',
+                headers: projectedHeaders, payload: { ...definition, expectedRevision: 0,
+                    maximumCpuBusyPercent: 75, minimumFreeMemoryPercent: 20 } });
+            expect(updated.statusCode).toBe(200);
+            const limits = { maximumCpuBusyPercent: 75, minimumFreeMemoryPercent: 20 };
+            expect(updated.json().pool).toMatchObject(limits);
+            expect((await list(projectedHeaders)).json()).toMatchObject({ pools: [{ pool: limits }], loadLimitsSupported: true });
+            const get = (requestHeaders: typeof headers) => app.inject({ method: 'POST', url: '/v1/machines/pools/get',
+                headers: requestHeaders, payload: { poolId } });
+            expect((await get(projectedHeaders)).json().pool).toMatchObject(limits);
+            const legacyView = (await get(headers)).json();
+            expect(legacyView.pool).not.toHaveProperty('maximumCpuBusyPercent');
+            expect(legacyView.pool).not.toHaveProperty('minimumFreeMemoryPercent');
+            expect((await list(headers)).json()).toEqual({ pools: [legacyView] });
+        });
+    });
+
+    it('includes saved limits in the same list queries for Pools of two and twenty computers', async () => {
+        await seedAccounts();
+        const extra = Array.from({ length: 18 }, (_, index) => `load-limit-computer-${index}`);
+        await db.machine.createMany({ data: extra.map(id => ({ id, accountId, metadata: '{}', active: false })) });
+        await withPoolRoutes(async app => {
+            const read = (accept?: string) => app.inject({ method: 'POST', url: '/v1/machines/pools/list', payload: {},
+                headers: { ...headers, ...(accept ? { accept } : {}) } });
+            const statements = async () => {
+                const metric = await databaseQueryDurationHistogram.get();
+                return metric.values.find(sample => sample.metricName === `${metric.name}_count`)?.value ?? 0;
+            };
+            const queryCount = async (count: number, accept?: string) => {
+                const before = await statements();
+                const response = await read(accept);
+                const queries = (await statements()) - before;
+                expect(response.statusCode).toBe(200);
+                expect(response.json().pools[0].pool.members).toHaveLength(count);
+                return queries;
+            };
+            let first = 0;
+            for (const [index, count] of [2, 20].entries()) {
+                const computers = [machineId, fallbackMachineId, ...extra].slice(0, count);
+                const saved = await app.inject({ method: 'POST', url: '/v1/machines/pools/' + (index ? 'update' : 'create'), headers, payload: {
+                    poolId, name: plainPrivateLabel('Builders'), members: computers.map(id => ({ machineId: id, priorityTier: 0, enabled: true })),
+                    maximumCpuBusyPercent: 75, ...(index ? { expectedRevision: 0 } : {}),
+                } });
+                expect(saved.statusCode, saved.body).toBe(200);
+                const legacyCount = await queryCount(count);
+                const projectedCount = await queryCount(count, 'application/json; happier-pool-load-limits=1');
+                expect(projectedCount - legacyCount).toBe(0);
+                if (index === 0) first = projectedCount;
+                else expect(projectedCount - first).toBe(0);
+            }
+        }, presenceOf([machineId, fallbackMachineId, ...extra]));
+    });
+
     it('filters selected Team pools and withdraws access without changing the global inventory', async () => {
         await seedAccounts();
         const selectedTeam = await db.team.create({ data: { name: 'Selected Team' } });
