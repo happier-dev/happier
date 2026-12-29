@@ -594,6 +594,7 @@ function createSessionFixture(sessionId: string, managedMcpSelection: HarnessMan
   const session: any = {
     ...sessionBoundary,
     sessionId,
+    getStoredContentEncryptionContext: () => ({ mode: 'plain', ctx: null }),
     rpcHandlerManager: {
       sessionId,
       registerHandler: (name: string, handler: (payload?: unknown, context?: RpcHandlerContext) => unknown) => {
