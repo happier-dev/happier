@@ -346,8 +346,9 @@ describe('WebIframeEngine diagnostics wiring', () => {
         const host = installTestWindow();
         const navigation = Object.assign(new EventTarget(), { canGoBack: false, canGoForward: false });
         const history: string[] = [];
+        const replaceLocation = vi.fn();
         const frame = Object.assign(new EventTarget(), {
-            location: { origin: 'https://preview.example.test', href: 'https://preview.example.test/' },
+            location: { origin: 'https://preview.example.test', href: 'https://preview.example.test/', replace: replaceLocation },
             navigation, parent: host, stop: () => history.push('stop'),
             // The parent cannot reach a cross-origin frame's history; only its own document can.
             history: { back: () => history.push('back'), forward: () => history.push('forward') },
@@ -414,6 +415,19 @@ describe('WebIframeEngine diagnostics wiring', () => {
             expect(history.at(-1)).toBe(expected);
         }
         expect(history).toEqual(['back', 'forward', 'stop']);
+
+        // The last preview document reports a pending navigation. The outside document loads
+        // without a reporter, so any old Forward/Stop capability must settle.
+        await act(async () => { navigation.dispatchEvent(new Event('navigate')); });
+        expect(onNavigationStateChange).toHaveBeenLastCalledWith(expect.objectContaining({ loading: true, canGoForward: true }));
+        await act(async () => screen.findByType('iframe').props.onLoad());
+        await screen.update(element(6, { navigationCommand: { commandId: 'return_to_preview', kind: 'goBack' } }));
+        expect(replaceLocation).toHaveBeenCalledWith('https://preview.example.test/other?x=1');
+        expect(history).toEqual(['back', 'forward', 'stop']);
+        expect(onNavigationStateChange).toHaveBeenLastCalledWith({
+            loading: false, canGoBack: true, canGoForward: false, navigationGeneration: 6,
+        });
+        await act(async () => { install('https://preview.example.test/other?x=1'); });
 
         // Reload keeps the page the preview is on and arrives under the new identity, never at the opening page.
         await screen.update(element(7, { navigationKey: 'reload_1' }));

@@ -1,4 +1,6 @@
 import { chromium } from 'playwright';
+import { buildCooperativeNavigationRuntimeScript } from '@happier-dev/peer-mediation/browser/collector/build';
+import type { BrowserFrameNavigationCommand, BrowserFrameNavigationState } from '../types';
 import { createSocket } from 'node:dgram';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,7 +15,12 @@ import { createWorkspaceBrowserServer } from '@/dev/testkit/render/workspaceBrow
 import { appendBrowserDiagnostics, collectBrowserDiagnostics } from '../../../../../../../packages/tests/src/testkit/uiE2e/browserDiagnostics';
 
 // Chromium's injected harness is outside the test process's ambient Window declarations.
-type HarnessWindow = Window & { hostedFrameHarness: {
+type HarnessWindow = Window & { previewFrameHarness: {
+    reports: BrowserFrameNavigationState[];
+    loads: () => number;
+    command: (kind: BrowserFrameNavigationCommand['kind']) => void;
+}; hostedFrameHarness: {
+    mountPreview: (url: string) => void;
     mount: (body: string, network: 'none' | 'open', networkOrigins?: string[], generatedSdk?: boolean) => void;
     mountBundle: (bundle: ArtifactHtmlBundleV1, options?: Parameters<typeof buildArtifactHtmlDocumentV1>[1]) => void;
     mountCaller: (body: string) => void;
@@ -139,6 +146,63 @@ afterAll(async () => {
     if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     script = '';
 });
+
+it('returns from an outside page to the last cooperative preview document', async () => {
+    const browser = await chromium.launch({ executablePath: resolveChromiumExecutable(), headless: true, args: ['--no-sandbox'] });
+    try {
+        const page = await browser.newPage();
+        const preview = 'https://preview.example.test';
+        const outside = 'https://outside.example.test';
+        const documentB = `${preview}/b?tab=2#section`;
+        const reporter = buildCooperativeNavigationRuntimeScript('null');
+        await page.route(`${preview}/**`, async route => {
+            const url = new URL(route.request().url());
+            if (url.searchParams.has('__happierCollectorState')) {
+                await route.fulfill({ json: { state: 'available' },
+                    headers: { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Credentials': 'true' } });
+                return;
+            }
+            await route.fulfill({ contentType: 'text/html', body: url.pathname === '/a'
+                ? `<title>Page A</title><a href="${documentB}">Page B</a><script>${reporter}</script>`
+                : `<title>Page B</title><h1>Page B</h1><a href="${outside}/">Leave preview</a><script>${reporter}</script>` });
+        });
+        await page.route(`${outside}/**`, route => route.fulfill({ contentType: 'text/html', body: '<h1>Outside page</h1>' }));
+        await page.goto(origin);
+        await page.addScriptTag({ url: `${origin}/bundle.js` });
+        await page.evaluate(url => (window as unknown as HarnessWindow).hostedFrameHarness.mountPreview(url), `${preview}/a`);
+        const frame = page.frameLocator('[data-testid="preview"]');
+        const readReports = () => page.evaluate(() => (window as unknown as HarnessWindow).previewFrameHarness.reports);
+        const loadCount = () => page.evaluate(() => (window as unknown as HarnessWindow).previewFrameHarness.loads());
+        const command = (kind: BrowserFrameNavigationCommand['kind']) =>
+            page.evaluate(value => (window as unknown as HarnessWindow).previewFrameHarness.command(value), kind);
+        await expect.poll(async () => (await readReports()).at(-1)).toMatchObject({ url: `${preview}/a`, loading: false, canGoBack: false });
+        expect((await readReports()).every(report => report.url === `${preview}/a`)).toBe(true);
+        await frame.getByRole('link', { name: 'Page B' }).click();
+        await expect.poll(async () => (await readReports()).at(-1)).toMatchObject({ url: documentB, loading: false, canGoBack: true });
+        await command('goBack');
+        await expect.poll(async () => (await readReports()).at(-1)).toMatchObject({ url: `${preview}/a`, loading: false, canGoForward: true });
+        await command('goForward');
+        await expect.poll(async () => (await readReports()).at(-1)).toMatchObject({ url: documentB, loading: false, canGoBack: true });
+
+        const beforeOutside = await loadCount();
+        await frame.getByRole('link', { name: 'Leave preview' }).click();
+        await frame.getByRole('heading', { name: 'Outside page' }).waitFor();
+        await expect.poll(loadCount).toBeGreaterThan(beforeOutside);
+        const outsideReport = (await readReports()).at(-1);
+        await command('goBack');
+        await frame.getByRole('heading', { name: 'Page B' }).waitFor({ timeout: 5_000 });
+        expect(outsideReport).toMatchObject({ loading: false, canGoBack: true, canGoForward: false });
+        expect(outsideReport?.url).toBeUndefined();
+        const reports = await readReports();
+        expect(reports.every(report => !report.url || new URL(report.url).origin === preview)).toBe(true);
+
+        await command('reload');
+        await expect.poll(async () => (await readReports()).at(-1)).toMatchObject({ url: documentB, loading: false, navigationGeneration: 2 });
+        await frame.getByRole('heading', { name: 'Page B' }).waitFor();
+    } finally {
+        await browser.close();
+    }
+}, 60_000);
 
 describe('caller-authored hosted frame requests in Chromium', () => {
     it('lets trusted plugin pages create local nested frames while caller HTML retains its refusal', async () => {

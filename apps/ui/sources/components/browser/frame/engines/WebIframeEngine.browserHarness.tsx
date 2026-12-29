@@ -7,7 +7,7 @@ import { HOSTED_HTML_GUEST_BOOTSTRAP_SCRIPT } from '../../../plugins/hostedWeb/g
 import { validatePluginHostedWebBridgeMessage } from '../../../plugins/hostedWeb/bridge';
 import { WebIframeEngine } from './WebIframeEngine';
 import { resolvePluginHostedWebFrameGrants } from '../../../plugins/hostedWeb/sandbox';
-import type { BrowserFrameMessageReceipt } from '../types';
+import type { BrowserFrameMessageReceipt, BrowserFrameNavigationCommand, BrowserFrameNavigationState } from '../types';
 import { HostedHtmlSurfaceAdapter, type CallerHostedHtmlRuntime } from '../../../ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter';
 import { HostedHtmlMcpAppSurface } from '../../../ui/surfaces/hostedHtml/HostedHtmlMcpAppSurface';
 import { createSessionCallerHostedHtmlRequestController } from '../../../ui/surfaces/hostedHtml/sessionCallerHostedHtmlRequestController';
@@ -119,7 +119,39 @@ function renderFrame(source: { html: string }, grants: Readonly<{ sandbox: strin
         onUnexpectedNavigation={() => events.push('retired')} />);
 }
 
-Object.assign(globalThis, { hostedFrameHarness: { mount, mountBundle, mountCaller, mountWidget, mountMcpApp, appToolCalls,
+function mountPreview(url: string) {
+    const reports: BrowserFrameNavigationState[] = [];
+    let loads = 0;
+    let commandId = 0;
+    let navigationKey: string | undefined;
+    let navigationGeneration = 1;
+    const renderPreview = (navigationCommand?: BrowserFrameNavigationCommand) => root.render(<WebIframeEngine
+        localPreview title="Private preview" url={url} testID="preview" sandbox="allow-scripts allow-same-origin"
+        navigationKey={navigationKey} navigationCommand={navigationCommand}
+        diagnostics={{ browserSessionId: 'browser-session', viewId: 'preview', navigationGeneration,
+            collectorId: 'collector', nonce: 'navigation-nonce', collectorVersion: '1.0.0', sourceOrigin: new URL(url).origin,
+            navigationOnly: true, webPostMessageTargetOrigin: location.origin, onEvents: () => undefined }}
+        onLoad={() => { loads += 1; }}
+        onNavigationStateChange={report => reports.push(report)}
+    />);
+    Object.assign(globalThis, { previewFrameHarness: {
+        reports,
+        loads: () => loads,
+        command: (kind: BrowserFrameNavigationCommand['kind']) => {
+            commandId += 1;
+            if (kind === 'reload') {
+                navigationGeneration += 1;
+                navigationKey = String(commandId);
+                renderPreview();
+            } else {
+                renderPreview({ kind, commandId: String(commandId) });
+            }
+        },
+    } });
+    renderPreview();
+}
+
+Object.assign(globalThis, { hostedFrameHarness: { mountPreview, mount, mountBundle, mountCaller, mountWidget, mountMcpApp, appToolCalls,
     showMcpApp: (visible: boolean) => setAppVisible(visible), heights, events, activations, rejections,
     setCallerTheme: (theme: 'light' | 'dark') => UnistylesRuntime.setTheme(theme),
     push: (message: unknown) => sendHost?.(message) } });

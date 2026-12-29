@@ -141,6 +141,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
     const onPreviewRefusedRef = React.useRef(props.onPreviewRefused);
     onPreviewRefusedRef.current = props.onPreviewRefused;
     const cooperativeDocumentRetiredRef = React.useRef(false);
+    const cooperativeNavigationAvailableRef = React.useRef(true);
     const onNavigationStateChangeRef = React.useRef(props.onNavigationStateChange);
     onNavigationStateChangeRef.current = props.onNavigationStateChange;
     // The page the relay preview is on now, as its own document last reported it.
@@ -292,6 +293,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         hasLoadedCurrentNavigationRef.current = false;
         bridgeDocumentRetiredRef.current = false;
         cooperativeDocumentRetiredRef.current = false;
+        cooperativeNavigationAvailableRef.current = true;
         setCooperativeReadyUrl(null);
         setPreviewRefusal(null);
         diagnosticsRef.current?.onAvailability?.({ status: 'pending' });
@@ -334,6 +336,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             if (keyboardEvent) { guestKeyboardRef.current.dispatch(keyboardEvent); return; }
             const state = parseCooperativeNavigationState(message, cooperativeNavigation.config);
             if (!state || normalizePostMessageOrigin(state.url) !== cooperativeNavigation.sourceOrigin) return;
+            cooperativeNavigationAvailableRef.current = true;
             frameUrlRef.current = state.url;
             onNavigationStateChangeRef.current?.({ loading: state.loading, canGoBack: state.canGoBack, canGoForward: state.canGoForward,
                 url: state.url, navigationGeneration: cooperativeNavigation.config.navigationGeneration,
@@ -882,15 +885,38 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             applyWebIframeNavigationCommand(iframeRef.current, command);
             return;
         }
-        // The frame is cross-origin, so only its own document can act on history. Its reload is the host's
-        // fresh navigation key, which has no command of its own.
+        // Reload still uses the host's fresh navigation key.
         if (command.kind === 'reload') return;
+        const targetWindow = iframeRef.current?.contentWindow;
+        if (!targetWindow) return;
+        if (!cooperativeNavigationAvailableRef.current) {
+            const lastPreviewUrl = frameUrlRef.current;
+            if (command.kind === 'goBack' && lastPreviewUrl) {
+                try {
+                    // Cross-origin history is inaccessible. Replace only this frame with the last
+                    // authenticated preview URL, without adding the outside page to its back path.
+                    targetWindow.location.replace(withoutPreviewAdmission(lastPreviewUrl));
+                } catch {
+                    // The browser may refuse navigation while the frame is detaching.
+                }
+            }
+            return;
+        }
         const collectorCommand: CooperativeNavigationCommand = command.kind === 'goBack' ? 'back' : command.kind === 'goForward' ? 'forward' : 'stop';
-        iframeRef.current?.contentWindow?.postMessage(buildCooperativeNavigationCommandMessage(cooperative.config, collectorCommand), cooperative.sourceOrigin);
+        targetWindow.postMessage(buildCooperativeNavigationCommandMessage(cooperative.config, collectorCommand), cooperative.sourceOrigin);
     }, [props.navigationCommand?.commandId, props.navigationCommand?.kind]);
 
     const handleLoad = React.useCallback(() => {
         if (cooperativeNavigation && hasLoadedCurrentNavigationRef.current) {
+            // A new document must report before it can receive cooperative commands. Until then,
+            // the host can only return to the last preview it observed.
+            cooperativeNavigationAvailableRef.current = false;
+            onNavigationStateChangeRef.current?.({
+                loading: false,
+                canGoBack: frameUrlRef.current !== null,
+                canGoForward: false,
+                navigationGeneration: cooperativeNavigation.config.navigationGeneration,
+            });
             cooperativeDocumentRetiredRef.current = true;
             setCooperativeReadyUrl(null);
             diagnosticsRef.current?.onAvailability?.({ status: 'unavailable', reasonCode: 'collector_unavailable' });
