@@ -1146,7 +1146,7 @@ test('a worker keeps memory free for the runs that have just started there', { s
   const free = gb => writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
 case "$*" in *MemAvailable*/proc/meminfo) echo ${gb} ;; *MemTotal*/proc/meminfo) echo 64 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
 `, { mode: 0o755 });
-  free(13);
+  free(10);
   const first = start('--worker', '--', 'sh', '-c', 'echo runs; sleep 6; echo ended');
   let said = '';
   first.stdout.on('data', data => { said += data; });
@@ -1155,16 +1155,16 @@ case "$*" in *MemAvailable*/proc/meminfo) echo ${gb} ;; *MemTotal*/proc/meminfo)
   const second = run('--worker', '--', 'echo', 'second');
   assert.match(second.stderr, /w: 7 GB of memory free, less what runs that just started will use, needs 8/);
   assert.equal(second.stdout, 'second\n', 'the first run has ended, so nothing is kept for it');
-  // Small runs grow to less, and after two minutes they use what they will use.
+  // Small runs grow to less, and after one minute they use what they will use.
   const small = start('--worker', '--', 'sh', '-c', 'echo small; sleep 30', 'a.test.mjs');
   small.stdout.on('data', data => { said += data; });
   t.after(() => small.kill());
   while (!said.includes('small')) await sleep(50, null, { signal: t.signal });
   free(16);
   assert.doesNotMatch(run('--worker', '--', 'echo', 'b.test.mjs').stderr, /waiting/);
-  free(13);
+  free(9);
   // The place of the run that has just ended can still be held for a moment.
-  execFileSync('touch', ['-d', '130 seconds ago', ...[1, 2].map(place => join(worker, `.happier-stack/run/places/small-${place}.start`))]);
+  execFileSync('touch', ['-d', '70 seconds ago', ...[1, 2].map(place => join(worker, `.happier-stack/run/places/small-${place}.start`))]);
   assert.doesNotMatch(run('--worker', '--', 'echo', 'third').stderr, /waiting/);
 });
 

@@ -422,11 +422,11 @@ free_memory() { # GB-that-stay-free
     $1 == "inactive_file" || $1 == "slab_reclaimable" { left += $2 }
     END { if (seen > 1) print int(left / 1073741824) }' "$slice/memory.max" "$slice/memory.current" "$slice/memory.stat" 2>/dev/null)
   if [ -n "$left" ] && [ "$left" -lt "${memory:-0}" ]; then memory=$left what='left for jobs'; fi
-  # On 27 December 2026 small runs reached 3 to 5 GB and large ones 10 to 11 GB while they started. On average they have half.
-  # Without this, runs that start at the same time all see the same free memory and fill it together.
+  # Without this, runs that start at the same time all see the same free memory and fill it together. On 29 December 2026
+  # a small run grew by 2 GB in its first minute and by less than 1 after it, a large one by 3 in any three minutes.
   starting=0
-  for start in $(find "$HOME/.happier-stack/run/places" \( -name 'small-*.start' -mmin -2 -o -name 'large-*.start' -mmin -3 \) 2>/dev/null); do
-    (lock -n 5) 5>"${start%.start}" || case "$start" in */small-*) starting=$((starting + 2)) ;; *) starting=$((starting + 6)) ;; esac
+  for start in $(find "$HOME/.happier-stack/run/places" \( -name 'small-*.start' -mmin -1 -o -name 'large-*.start' -mmin -3 \) 2>/dev/null); do
+    (lock -n 5) 5>"${start%.start}" || case "$start" in */small-*) starting=$((starting + 2)) ;; *) starting=$((starting + 3)) ;; esac
   done
   if [ "$starting" -gt 0 ]; then memory=$((${memory:-0} - starting)) what="$what, less what runs that just started will use"; fi
 }
