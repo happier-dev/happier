@@ -25,11 +25,11 @@ async function harness(options?: Parameters<typeof createSavedSecretsCliHttpFixt
   const fixture = await createSavedSecretsCliHttpFixture(options);
   cleanups.push(fixture.close);
   const stdout: string[] = [];
-  async function run(leaf: string, rest: readonly string[], value: string, tty = false) {
+  async function run(leaf: string | readonly string[], rest: readonly string[], value: string, tty = false) {
     const stdin = Readable.from([Buffer.from(value)]);
     Object.defineProperty(stdin, 'isTTY', { value: tty });
     vi.spyOn(process, 'stdin', 'get').mockReturnValue(stdin as typeof process.stdin);
-    const path = ['secrets', leaf];
+    const path = ['secrets', ...(typeof leaf === 'string' ? [leaf] : leaf)];
     const command = findCompiledActionCliCommand(path, listCompiledActionCliCommands());
     if (!command) throw new Error('Secret command is unavailable');
     const output = captureConsoleJsonOutput();
@@ -106,6 +106,20 @@ describe('compiled secret input custody', () => {
     expect(await h.run('create', ['Acme', '--kind', 'token'], '  stdin-value\r\n')).toMatchObject({ ok: true });
     expect(h.opened(h.writes[0]!)).toMatchObject({ name: 'Acme', kind: 'token', value: '  stdin-value' });
     expect(h.stdout.join('\n')).not.toContain('stdin-value');
+    expect(terminal.promptInput).not.toHaveBeenCalled();
+  });
+  it('shares by Saved Secret name and changes the audience by resource id through the CLI', async () => {
+    const h = await harness();
+    const grants = ['shared', 'grants', 'set'];
+    const named = await h.run(grants, ['Acme', '--account-id', 'account-friend'], '');
+    expect(named, JSON.stringify(named)).toMatchObject({ ok: true });
+    const byId = await h.run(grants, ['resource-id', '--team-id', 'team-a'], '');
+    expect(byId, JSON.stringify(byId)).toMatchObject({ ok: true });
+    expect(h.writes).toEqual([
+      { resourceId: 'resource-id', expectedRevision: 37, accountGrants: ['account-friend'], teamGrants: [], groupGrants: [] },
+      { resourceId: 'resource-id', expectedRevision: 38, accountGrants: [], teamGrants: ['team-a'], groupGrants: [] },
+    ]);
+    expect(h.stdout.join('\n')).not.toContain('incumbent-value');
     expect(terminal.promptInput).not.toHaveBeenCalled();
   });
   it('links and updates an external source without asking for a scalar value', async () => {

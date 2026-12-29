@@ -300,6 +300,7 @@ import { ACTION_OPERATION_GET_ACTION_ID_V1 } from './operations/actionIdsV1.js';
 import { isPlanClientActionId, type PlanClientActionId, type SessionExportInput } from './specs/plans.js';
 import { ActionOperationActionIdV1Schema, ActionOperationActionInputSchemasV1 } from './specs/actionOperations.js';
 import { readActionFailureEnvelope, readFailureEnvelopeDetails } from './executor/actionFailureEnvelope.js';
+import { SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretMutationOutputV1Schema } from '../account/settings/savedSecretResourceActionsV1.js';
 import { AccountNoticeArtifactBodyV1Schema, readAccountNoticeArtifactV1, readOwnedNoticeArtifactV1, ACCOUNT_NOTICE_ARTIFACT_KIND_V1, USAGE_NOTICE_ARTIFACT_KIND_V1 } from '../activity/usageNoticeArtifactV1.js';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, ProjectSharedSetupV1Schema } from '../projects/projectSetupV1.js';
 import { PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1 } from './projectActionIdsV1.js';
@@ -8450,13 +8451,27 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             ? { kind: 'update' as const, input: parsed.data as TeamCredentialUpdateActionInputV1, callHome }
             : actionId === TEAM_CREDENTIAL_DELETE_ACTION_ID_V1
               ? { kind: 'delete' as const, input: parsed.data as z.infer<typeof TeamCredentialResourceDeleteInputV1Schema>, callHome } : null;
+        const itemShare: { mode?: ItemShareRecordHost['mode'] } = {};
         const result = share ? await executeTeamCredentialShareAction({ ...share, readResource: readCredentialResource,
           openRecord: async () => await deps.teamCredentialShareRecord?.({ actionId }, ctx) ?? { mode: 'needs_key' },
         }) : await executeItemShareActionV1({ actionId, input: parsed.data, callHome: () => callHome(parsed.data),
-          openRecord: itemKind => openItemShareRecord(actionId, itemKind, ctx),
+          openRecord: async itemKind => {
+            const record = await openItemShareRecord(actionId, itemKind, ctx);
+            itemShare.mode = record.mode;
+            return record;
+          },
         });
         const failure = readActionFailureEnvelope(result)
           ?? (actionId === 'review.get' ? await readOtherPersonReviewRefusal(result, ctx, deps) : null);
+        if (!failure && actionId === 'secrets.shared.grants.set' && itemShare.mode === 'e2ee' && deps.prepareSavedSecretGrantRecipients) {
+          const grants = SharedSavedSecretGrantsSetInputV1Schema.parse(parsed.data);
+          const receipt = SharedSavedSecretMutationOutputV1Schema.safeParse(result).data;
+          if (receipt && (grants.accountGrants.length || grants.teamGrants.length || grants.groupGrants.length)) {
+            const preparation = await deps.prepareSavedSecretGrantRecipients(receipt, ctx)
+              .catch(() => ({ preparation: { status: 'pending' as const } }));
+            return { ok: true, result: { ...receipt, ...preparation } };
+          }
+        }
         if (isSupporterHomeActionIdV1(actionId) && failure?.errorCode === 'supporter_action_route_missing') {
           if (legacySupporter) return runLegacySupporter();
           // Carry the existing admission to the old App only when Home proved

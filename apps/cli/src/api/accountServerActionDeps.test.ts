@@ -1810,6 +1810,8 @@ describe('Account API token HTTP adapter', () => {
     },
       archivedAt: null, createdAt: 1, updatedAt: 1 };
     const stored: unknown[] = [];
+    const tagWrites: Array<{ tagId?: string; tagKey: string; sortKey: string | null }> = [];
+    const folderWrites: Array<{ folderId?: string; folderKey: string; sortKey: string | null }> = [];
     app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({
       mode: 'e2ee', updatedAt: 1,
       contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(credentials.encryption.publicKey),
@@ -1818,13 +1820,16 @@ describe('Account API token HTTP adapter', () => {
       const parsed = (await import('@happier-dev/protocol')).CreateOrUpdateSessionOrganizationFolderRequestSchema.parse(request.body);
       stored.push(parsed.display);
       if (parsed.display?.t !== 'encrypted') return reply.code(409).send({ error: 'session_organization_display_mode_mismatch' });
-      return { folder: { ...folder, display: parsed.display } };
+      folderWrites.push(parsed);
+      return { folder: { ...folder, ...parsed, folderId: parsed.folderId ?? folder.folderId } };
     });
     app.post('/v2/session-organization/tags', async (request, reply) => {
       const parsed = (await import('@happier-dev/protocol')).CreateOrUpdateSessionOrganizationTagRequestSchema.parse(request.body);
       stored.push(parsed.display);
       if (parsed.display?.t !== 'encrypted') return reply.code(409).send({ error: 'session_organization_display_mode_mismatch' });
-      return { tag: { ...tag, display: parsed.display } };
+      tagWrites.push(parsed);
+      return { tag: { ...tag, tagId: parsed.tagId ?? tag.tagId, tagKey: parsed.tagKey,
+        sortKey: parsed.sortKey, display: parsed.display } };
     });
     app.get('/v2/session-organization', async () => ({ snapshot: {
       schemaVersion: 1, version: 1, pins: [], folders: [folder], tags: [tag],
@@ -1836,6 +1841,9 @@ describe('Account API token HTTP adapter', () => {
     const created = await executor.execute('session.folders.create', { name: 'Research' }, context);
     expect(created.ok ? undefined : created.errorCode).toBeUndefined();
     expect(created).toMatchObject({ ok: true });
+    const newFolder = folderWrites[0]!;
+    expect(newFolder).toMatchObject({ folderId: expect.any(String), folderKey: newFolder.folderId, sortKey: 'a1' });
+    expect(JSON.stringify(newFolder)).not.toContain('Research');
     expect(await executor.execute('session.tags.rename', { tagId: tag.tagId, tagKey: tag.tagKey,
       sortKey: null, display: tagDisplay }, context)).toMatchObject({ ok: true });
     expect(stored.map(envelope => envelope && typeof envelope === 'object' && 'c' in envelope
@@ -1847,6 +1855,16 @@ describe('Account API token HTTP adapter', () => {
     expect(await executor.execute('session.tags.list', {}, context)).toMatchObject({
       ok: true, result: { snapshot: { tags: [{ tagId: tag.tagId, display: tagDisplay }] } },
     });
+    expect(await executor.execute('session.tags.create', {
+      name: 'Private tag label', tagKey: 'private-cli-key', sortKey: 'private-cli-order',
+    }, context)).toMatchObject({ ok: true, result: { tag: { display: { t: 'plain', v: { label: 'Private tag label' } } } } });
+    const newTag = tagWrites[1]!;
+    expect(newTag.tagId).toBeTruthy();
+    expect(newTag).toMatchObject({ tagKey: newTag.tagId, sortKey: null });
+    expect(JSON.stringify(newTag)).not.toMatch(/Private tag label|private-cli-key|private-cli-order/);
+    expect(await executor.execute('session.tags.create', { name: 'Unused label', tagKey: tag.tagKey }, context))
+      .toMatchObject({ ok: true, result: { tag: { tagId: tag.tagId, tagKey: tag.tagKey, display: tagDisplay } } });
+    expect(tagWrites).toHaveLength(2);
     const withoutKey = createActionExecutor(createAccountServerActionDeps({ token,
       serverId: 'home', serverHttpBaseUrl: 'http://account.test' }) as Parameters<typeof createActionExecutor>[0]);
     expect(await withoutKey.execute('session.tags.create', { tagKey: 'new-key', sortKey: null, display }, context))
@@ -1856,7 +1874,7 @@ describe('Account API token HTTP adapter', () => {
     } });
     expect(await withoutKey.execute('session.folders.update', { folderId: folder.folderId, name: 'Changed' }, context))
       .toMatchObject({ ok: false, errorCode: 'account_key_unavailable' });
-    expect(stored).toHaveLength(2);
+    expect(stored).toHaveLength(3);
   });
 
   it('carries username availability and release through the exact captured Home and typed acknowledgements', async () => {

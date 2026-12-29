@@ -335,6 +335,43 @@ describe('Session access exact Account transport', () => {
         await expect(client.readPublicVisualNetworkConsequence()).resolves.toMatchObject({ status: 'unavailable' });
         expect(item.source.requestedCapabilities).toEqual({ network: 'open', networkOrigins: [] });
     });
+    it('reviews an online encrypted Session with no published visual references without opening unreferenced content', async () => {
+        const sessionDataKey = new Uint8Array(32).fill(11);
+        const env = await setup({ accountEncryption: 'e2ee', sessionDataKey });
+        const { createSessionAccessClient } = await import('./sessionAccessApi');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const dataEncryptionKey = sealLegacySessionDataKeyEnvelopeFixtureV1(sessionDataKey, encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'));
+        let hasMore = true;
+        let olderReference: null | undefined = null;
+        env.request.mockImplementation(async url => {
+            const address = new URL(url);
+            if (address.pathname === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+            if (address.pathname === '/v2/sessions/same') return Response.json({
+                session: { ...createPlainSessionCurrentProjectionRecordFixture({ id: 'same' }),
+                    encryptionMode: 'e2ee', dataEncryptionKey, ownerMetadata: env.ownerMetadata, metadata: env.sharedMetadata, active: true },
+            });
+            if (address.pathname.endsWith('/messages')) {
+                const older = address.searchParams.has('beforeSeq');
+                return Response.json({ messages: [{ id: older ? 'older' : 'newer', seq: older ? 1 : 2, createdAt: 1,
+                    content: { t: 'encrypted', c: 'AQID' },
+                    surfaceItemReference: older ? olderReference : null }],
+                    hasMore: !older && hasMore, nextBeforeSeq: !older && hasMore ? 2 : null });
+            }
+            throw new Error(`Unexpected public consequence request ${address.pathname}`);
+        });
+        const client = createSessionAccessClient({
+            scope: { serverId: env.target.id, accountId: 'target-account' }, sessionId: 'same', availability: 'available',
+        });
+        await expect(client.readPublicVisualNetworkConsequence()).resolves.toEqual({
+            status: 'ready', visualCount: 0, networkVisualCount: 0, policies: [],
+        });
+        olderReference = undefined;
+        await expect(client.readPublicVisualNetworkConsequence()).resolves.toEqual({ status: 'unavailable' });
+        hasMore = false;
+        await expect(client.readPublicVisualNetworkConsequence()).resolves.toMatchObject({ status: 'ready', visualCount: 0 });
+    });
+
     it('uses the descriptor transport for explicit Team context changes', async () => {
         const env = await setup();
         const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');

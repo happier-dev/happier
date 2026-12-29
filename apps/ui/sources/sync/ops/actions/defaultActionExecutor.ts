@@ -3064,6 +3064,7 @@ function deferActionPort<T>(create: () => T): () => T {
                 value: { ...(error instanceof HappyError ? { message: error.message } : {}),
                   ...(error instanceof AccountEncryptionModeChangedError ? { mode: error.mode } : {}),
                   ...(error instanceof HappyError && error.status !== undefined ? { status: error.status } : {}),
+                  ...(error instanceof HappyError && error.requestId ? { requestId: error.requestId } : {}),
                   ...(details.success ? { details: details.data } : {}) } };
             }
           },
@@ -5384,6 +5385,18 @@ function deferActionPort<T>(create: () => T): () => T {
       openTeamCredentialShareRecord(accountContext, context.signal),
     itemShareRecord: ({ itemKind }: Parameters<NonNullable<ActionExecutorDeps['itemShareRecord']>>[0], context: ActionExecutorContext) =>
       openItemShareRecord(accountContext, itemKind, context.signal),
+    prepareSavedSecretGrantRecipients: async ({ resourceId, revision }: Parameters<NonNullable<ActionExecutorDeps['prepareSavedSecretGrantRecipients']>>[0], context: ActionExecutorContext) => {
+      // The Settings editor finishes its own grants with the key it already opened.
+      if ((context.approvedActionReplay?.origin?.surface ?? context.surface) === 'ui') return {};
+      accountContext.assertCurrent();
+      throwIfAborted(context.signal);
+      const { repairApprovedSavedSecretResourceEnvelopesBestEffort } = await import('@/sync/ops/settings/savedSecretResourceOperations');
+      const { preparation } = await repairApprovedSavedSecretResourceEnvelopesBestEffort({
+        scope: { serverId: accountContext.serverId, accountId: accountContext.accountId },
+        resourceId, expectedRevision: revision,
+      });
+      return preparation ? { preparation: { status: preparation.status } } : {};
+    },
     privateLabelOpen: createPrivateLabelActionOpener(accountContext),
       privateLabelPrepare } : {}),
     ...(accountContext && homeDomainAction ? {

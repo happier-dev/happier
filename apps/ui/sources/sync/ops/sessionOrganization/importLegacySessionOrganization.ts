@@ -19,7 +19,7 @@ export async function importLegacySessionOrganization(params: Readonly<{
 }>): Promise<void> {
     const displays = [...params.request.folders, ...params.request.tags, ...params.request.labels];
     const prepare = displays.some(row => row.display?.t === 'plain')
-        ? await captureSessionOrganizationDisplayWriter({ ...params, request: params.requestAtEndpoint })
+        ? (await captureSessionOrganizationDisplayWriter({ ...params, request: params.requestAtEndpoint })).prepare
         : (display: typeof displays[number]['display']) => display;
     const request: ImportLegacySessionOrganizationRequest = {
         ...params.request,

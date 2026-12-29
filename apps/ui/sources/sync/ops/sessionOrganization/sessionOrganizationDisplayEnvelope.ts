@@ -91,16 +91,16 @@ export async function captureSessionOrganizationDisplayWriter(params: SessionOrg
     const storage = await resolveAccountScopedStorageContext(params.credentials, {
         usage: 'fresh-authority', allowPredecessorHome: true, request: displayScopeRequest(params), serverId: params.serverId, serverUrl: params.serverUrl,
     });
-    return (envelope: SessionOrganizationContentEnvelope | null | undefined): SessionOrganizationContentEnvelope | null =>
+    return { mode: storage.mode, prepare: (envelope: SessionOrganizationContentEnvelope | null | undefined) =>
         prepareSessionOrganizationDisplayEnvelopeForAccountModeV1({
             envelope, accountMode: storage.mode, material: storage.material, writePolicy: storage.writePolicy, randomBytes: getRandomBytes,
-        });
+        }) };
 }
 
 export async function prepareSessionOrganizationDisplayEnvelope(params: SessionOrganizationDisplayScope & Readonly<{
     value: unknown;
 }>): Promise<SessionOrganizationContentEnvelope> {
-    const prepare = await captureSessionOrganizationDisplayWriter(params);
+    const { prepare } = await captureSessionOrganizationDisplayWriter(params);
     const envelope = prepare(plainEnvelope(params.value));
     if (!envelope) throw new Error('Session organization display is unavailable');
     return envelope;

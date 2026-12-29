@@ -9,7 +9,7 @@ import { SessionOrganizationBatchRequestV1Schema, type SessionOrganizationBatchO
 import { makeToolCall, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createSectionSnapshotResponseFixture } from '@/dev/testkit/fixtures/sessionFolderTree';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 // Network and device credentials are the genuine boundaries; encryption-mode
 // admission, the organization owner, and its store projection remain real.
@@ -39,6 +39,33 @@ const BATCH_ROUTE = 'POST /v2/session-organization/batch';
 afterEach(() => standardCleanup());
 
 describe('Session organization Action scope', () => {
+    it('sends an opaque tag key and encrypted display for an App Agent', async () => {
+        const { createLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const accountId = 'account-encrypted-tag';
+        const secret = new Uint8Array(32).fill(7);
+        const credentials = { token: createAccountTokenForTests(accountId), secret: Buffer.from(secret).toString('base64url') };
+        const serverId = await home.addHome({ name: 'Encrypted tags', serverUrl: 'https://encrypted-tags.example',
+            accountId, accountEncryptionMode: 'e2ee', credentials });
+        home.answer(serverId, '/v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
+        home.answer(serverId, 'GET /v2/session-organization', { body: { snapshot: {
+            schemaVersion: 1, version: 1, pins: [], folders: [], folderAssignments: [], orderEntries: [], labels: [], tags: [], tagAssignments: [],
+        } } });
+        const writes: unknown[] = [];
+        home.answer(serverId, 'POST /v2/session-organization/tags', { select: input => {
+            writes.push(input);
+            const request = CreateOrUpdateSessionOrganizationTagRequestSchema.parse(input);
+            return { body: { tag: { ...request, archivedAt: null, createdAt: 1, updatedAt: 1 } } };
+        } });
+        const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+        const result = await scopedHomeActionExecutor({ serverId, accountId })('session.tags.create',
+            { name: 'Private tag label', tagKey: 'private-app-key', sortKey: 'private-app-order' },
+            { serverId, surface: 'agent', authority: 'account_automation' });
+        expect(result).toMatchObject({ ok: true, result: { tag: { display: { t: 'plain', v: { label: 'Private tag label' } } } } });
+        expect(writes).toHaveLength(1);
+        const write = CreateOrUpdateSessionOrganizationTagRequestSchema.parse(writes[0]);
+        expect(write).toMatchObject({ tagId: expect.stringMatching(/^tag_/), tagKey: write.tagId, sortKey: null, display: { t: 'encrypted' } });
+        expect(JSON.stringify(write)).not.toMatch(/Private tag label|private-app-key|private-app-order/);
+    });
     it('mutates resource space membership only on the admitted Home and reports endpoint refusal', async () => {
         const accountId = 'account-resource-spaces';
         const serverId = await home.addHome({ name: 'Resource spaces', serverUrl: 'https://resource-spaces.example', accountId });

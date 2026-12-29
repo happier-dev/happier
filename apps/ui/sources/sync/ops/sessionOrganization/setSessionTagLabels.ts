@@ -67,7 +67,6 @@ export async function setSessionTagLabels(params: Readonly<{
             currentTags = snapshot.tags.filter(tag => tag.archivedAt === null);
         }
 
-        const usedIds = new Set(currentTags.map((tag) => tag.tagId));
         const resolvedTags: UiSessionOrganizationTag[] = [];
 
         for (const label of labels) {
@@ -80,9 +79,8 @@ export async function setSessionTagLabels(params: Readonly<{
             if (mode === 'remove') continue;
             account.assertCurrent();
             const created = await createSessionOrganizationTagWithLabel({ credentials: account.credentials,
-                serverId: account.serverId, label, usedIds, executeAction: params.executeAction });
+                serverId: account.serverId, label, executeAction: params.executeAction });
             account.assertCurrent();
-            usedIds.add(created.tagId);
             resolvedTags.push(created);
         }
 

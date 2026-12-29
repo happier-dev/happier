@@ -7,6 +7,7 @@ import {
   SHARED_SAVED_SECRET_ACTION_METHODS_V1,
   SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1,
   SHARED_SAVED_SECRET_ACTION_PATHS_V1,
+  SavedSecretRecipientPreparationV1Schema,
   type SavedSecretCatalogMutationsV1,
   type SharedSavedSecretPromoteInputV1,
 } from '../../account/settings/savedSecretResourceActionsV1.js';
@@ -17,6 +18,18 @@ import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
 
 const READ_ACTIONS: ReadonlySet<string> = new Set(SHARED_SAVED_SECRET_HOME_READ_ACTION_IDS_V1);
+
+const savedSecretAudienceCliInput = lazyZodSchema(() => {
+  const shape = SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.shared.grants.set'].shape;
+  return z.extend(SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.shared.grants.set'], {
+    expectedRevision: z.optional(shape.expectedRevision),
+    accountGrants: z.optional(shape.accountGrants),
+    teamGrants: z.optional(shape.teamGrants),
+    groupGrants: z.optional(shape.groupGrants),
+    accountId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+    teamId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  });
+});
 
 const consentReviewShape = { hostedWorkerConsents: z.optional(z.array(HostedWorkerSecretConsentV1Schema)) };
 const createReviewSchema = lazyZodSchema(() => z.extend(z.omit(SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.shared.create'],
@@ -179,7 +192,7 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
         'secrets.shared.hostedCredentials.list': 'List hosted credential metadata visible to the authenticated Account for one purpose, without revealing values.',
         'secrets.shared.create': 'Create an independently managed Saved Secret resource.',
         'secrets.shared.promote': 'Atomically promote a personal Saved Secret and rewrite its Account Settings references.',
-        'secrets.shared.grants.set': 'Replace the complete Account, Team, and Group audience of a shared Saved Secret.',
+        'secrets.shared.grants.set': 'Set who can use a Saved Secret. At the terminal, pass its name or ID with --account-id or --team-id. This replaces its current audience.',
         'secrets.shared.update': 'Rename or rotate a Saved Secret through its canonical resource owner.',
         'secrets.shared.delete': 'Delete a Saved Secret resource.',
       }[id],
@@ -209,6 +222,14 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
     if (!row.surfaces.mcp) return row;
     return {
       ...row,
+      ...(id === 'secrets.shared.grants.set' ? { outputSchema: lazyZodSchema(() =>
+        z.extend(SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.shared.grants.set'], {
+          preparation: z.optional(SavedSecretRecipientPreparationV1Schema),
+        })) } : {}),
+      ...(id === 'secrets.shared.grants.set' && row.cli ? { cli: {
+        ...row.cli, inputSchema: savedSecretAudienceCliInput,
+        commands: row.cli.commands.map(command => ({ ...command, positionals: ['resourceId'] })),
+      } } : {}),
       bindings: { ...row.bindings, mcpToolName: id.replaceAll('.', '_') },
     };
   }),

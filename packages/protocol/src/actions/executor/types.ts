@@ -1957,6 +1957,9 @@ export type ActionExecutorDeps = Readonly<{
   /** The Account's own record of whom it shares one kind of item with; absent on hosts that cannot hold it. */
   itemShareRecord?: (request: Readonly<{ actionId: ActionId; itemKind: import('../../teams/itemShareRecordV1.js').ItemShareKindV1 }>,
     context: ActionExecutorContext) => Promise<import('./itemShares.js').ItemShareRecordHost>;
+  /** The keyholding host sends envelopes after the saved audience has been recorded. */
+  prepareSavedSecretGrantRecipients?: (receipt: Readonly<{ resourceId: string; revision: number }>,
+    context: ActionExecutorContext) => Promise<Readonly<{ preparation?: Readonly<{ status: 'pending' }> }>>;
   /** Captured keyholding host opens recipient-projected content for semantic display consumers. */
   privateLabelOpen?: (request: Readonly<{
     binding: import('../../crypto/privateLabelV1.js').PrivateLabelBindingV1;

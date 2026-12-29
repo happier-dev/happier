@@ -161,6 +161,7 @@ export type AccountServerActionDeps = Pick<
   | 'readAccountErasureReview'
   | 'privateLabelOpen'
   | 'privateLabelPrepare' | 'teamCredentialShareRecord' | 'itemShareRecord'
+  | 'prepareSavedSecretGrantRecipients'
   | 'sessionAccessAction'
   | 'machineAccessAction'
   | 'projectWorkerAction'
@@ -278,6 +279,7 @@ export function createAccountServerActionDeps(input: Readonly<{
   externalActionMachineInstallationId?: string;
   /** Exact Account credential material used only by trusted host-side encryption adapters. */
   credentials?: StoredCredentials;
+  savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
   /** Optional local notification; approved creation also returns the full URL. */
   onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>;
   /** Incumbent credential/scope owner; checked around private direct-grant materialization. */
@@ -878,6 +880,14 @@ export function createAccountServerActionDeps(input: Readonly<{
       const { buildItemSharesKvKeyV1, createItemShareStoreV1 } = await import('@happier-dev/protocol/teams/itemShareRecordV1');
       const record = await openShareRecord(actionId, buildItemSharesKvKeyV1(itemKind), context);
       return record.mode === 'e2ee' ? { mode: 'e2ee', accountId: record.accountId, store: createItemShareStoreV1(itemKind, record.transport) } : record;
+    },
+    prepareSavedSecretGrantRecipients: async (receipt, context) => {
+      const { credentials: requesterCredentials, operation } = resolveRequesterSavedSecretActionCustody({
+        authorization: context.externalActionExecutionAuthorization, credentials, operationContext: input.savedSecretOperationContext,
+      });
+      const { prepareSavedSecretGrantRecipientsForOperation } = await import('@/settings/secrets/personalSavedSecretActionHost');
+      return prepareSavedSecretGrantRecipientsForOperation({ ...receipt, credentials: requesterCredentials,
+        operationContext: operation, serverHttpBaseUrl, isCredentialCurrent: input.isCredentialCurrent, signal: context.signal });
     },
     privateLabelPrepare: async (request, context) => {
       const mismatch = await accountServerTargetMismatch(context);
@@ -2312,9 +2322,26 @@ export function createAccountServerActionDeps(input: Readonly<{
       // Assignment acknowledgements contain only ids, not private display
       // envelopes. Do not capture keys or project them as inventory snapshots.
       const organizationDisplay = isSessionOrganizationTagDisplayActionIdV1(actionId) ? await captureOrganizationDisplay() : null;
+      let organizationInput = organizationDisplay?.prepareInput(actionId, actionInput) ?? actionInput;
+      if (actionId === 'session.tags.create' && organizationDisplay) {
+        const prepared = await organizationDisplay.prepareTagCreate(actionInput, async () => {
+          const result = await requestHome({ method: 'GET', path: '/v2/session-organization?includeFolders=false&includeLabels=false' },
+            SessionOrganizationSnapshotResponseSchema, 'read');
+          const refusal = parseActionExecuteFailure(result);
+          if (refusal) throw createActionExecuteFailureError(refusal);
+          return SessionOrganizationSnapshotResponseSchema.parse(result).snapshot.tags;
+        }).catch(error => {
+          const refusal = parseActionExecuteFailure(error) ?? parseActionExecuteFailure(error instanceof Error ? error.cause : undefined);
+          if (refusal) return refusal;
+          throw error;
+        });
+        if ('ok' in prepared) return prepared;
+        await organizationDisplay.assertCurrent();
+        if (prepared.kind === 'existing') return organizationDisplay.projectOutput(actionId, { tag: prepared.tag });
+        organizationInput = prepared.request;
+      }
       const request = preparedRequest ? bindPublicProfilePreparedHttpRequestV1(actionId, preparedRequest)
-        : bindHomeDomainActionHttpRequestV1(actionId,
-          organizationDisplay ? organizationDisplay.prepareInput(actionId, actionInput) : actionInput);
+        : bindHomeDomainActionHttpRequestV1(actionId, organizationInput);
       await organizationDisplay?.assertCurrent();
       const answered = await requestHome(request, homeDomainActionOutputSchemaV1(actionId, preparedRequest),
         getActionSpec(actionId).sideEffectClass);

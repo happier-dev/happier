@@ -166,6 +166,16 @@ export function updateOwnedSavedSecretResourceForOperation(input: OwnedSavedSecr
         }),
     }));
 }
+export function prepareSavedSecretGrantRecipientsForOperation(input: CliOwnedSavedSecretOperationParams & Readonly<{
+    resourceId: string; revision: number; signal?: AbortSignal;
+}>): Promise<SavedSecretRecipientPreparation> {
+    return withOwnedSavedSecretOperation(input, input.signal, async ({ scopeKey, assertCurrent }) => {
+        const { repairSavedSecretResourceEnvelopesForOperation } = await import('./repairSavedSecretResourceEnvelopes');
+        return repairSavedSecretResourceEnvelopesForOperation({ ...input, expectedScopeKey: scopeKey,
+            expectedRevision: input.revision, assertCurrent });
+    });
+}
+
 /** Held Connected Account keys: each update commits with the credential write that carries it. */
 export function prepareOwnedSavedSecretCredentialRotationsForOperation(input: CliOwnedSavedSecretOperationParams & Readonly<{
     secrets: readonly Readonly<{ resourceId: string; value: string }>[]; signal?: AbortSignal;

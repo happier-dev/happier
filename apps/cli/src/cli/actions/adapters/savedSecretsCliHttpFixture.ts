@@ -2,7 +2,7 @@ import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { createServer } from 'node:http';
 import { accountSettingsParse } from '@happier-dev/protocol';
-import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretUpdateInputV1Schema, SharedSavedSecretDeleteInputV1Schema, type SharedSavedSecretCreateInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretUpdateInputV1Schema, SharedSavedSecretDeleteInputV1Schema, SharedSavedSecretGrantsSetInputV1Schema, type SharedSavedSecretCreateInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { sealSavedSecretResourceStoredContentV1, openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -27,7 +27,7 @@ export async function createSavedSecretsCliHttpFixture(options: Readonly<{ loseC
     session: 'fixture', tokenEpoch: 7, provenance: { v: 1, kind: 'account', authority: 'present_user' } })}.signature`,
     encryption: null, credentialProvenance: 'stored_session' };
   const rawSettings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: {
-    'secrets.create': ['cli'], 'secrets.update': ['cli'], 'secrets.delete': ['cli'], 'secrets.shared.list': ['cli'],
+    'secrets.create': ['cli'], 'secrets.update': ['cli'], 'secrets.delete': ['cli'], 'secrets.shared.list': ['cli'], 'secrets.shared.grants.set': ['cli'],
     'registries.sources.create': ['cli'], 'registries.sources.token.set': ['cli'],
   } } };
   const resources = new Map<string, { resourceId: string; displayName: string; kind: 'apiKey' | 'token' | 'password' | 'other';
@@ -86,6 +86,14 @@ export async function createSavedSecretsCliHttpFixture(options: Readonly<{ loseC
         writes.push(input);
         return send({ resourceId: input.resourceId, revision: resource.revision });
       }
+      if (url.pathname === '/v1/account/saved-secrets/resources/grants' && request.method === 'POST') {
+        const input = SharedSavedSecretGrantsSetInputV1Schema.parse(JSON.parse(bytes));
+        const resource = resources.get(input.resourceId);
+        if (!resource || resource.revision !== input.expectedRevision) { response.statusCode = 409; return send({ error: 'resource_changed' }); }
+        resource.revision += 1;
+        writes.push(input);
+        return send({ resourceId: input.resourceId, revision: resource.revision });
+      }
       if (url.pathname === '/v1/account/saved-secrets/resources/delete' && request.method === 'POST') {
         const input = SharedSavedSecretDeleteInputV1Schema.parse(JSON.parse(bytes));
         writes.push(input); resources.delete(input.resourceId); return send({ resourceId: input.resourceId });
@@ -124,8 +132,12 @@ export async function createSavedSecretsCliHttpFixture(options: Readonly<{ loseC
   const operation = createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: origin, isCurrent: async () => true });
   const deps: Partial<ActionCliExecutionDeps> = {
     readCredentialsFn: async () => credentials, readCredentialsForServerIdFn: async () => credentials,
-    getServerProfileFn: async () => ({ id: 'home-fixture', name: 'Fixture', serverUrl: origin, webappUrl: origin,
-      createdAt: 1, updatedAt: 1, lastUsedAt: 1 }),
+    getServerProfileFn: async () => ({ id: 'home-fixture', name: 'Fixture', serverUrl: 'https://saved-secret-fixture.example',
+      webappUrl: origin, localServerUrl: origin, createdAt: 1, updatedAt: 1, lastUsedAt: 1,
+      verifiedHomeIdentityId: options.serverIdentityId ?? 'srv_fixture', homeConnectionDescriptorAuthority: 'exact',
+      homeConnectionDescriptor: { v: 1, homeServerIdentityId: options.serverIdentityId ?? 'srv_fixture',
+        canonicalServerUrl: 'https://saved-secret-fixture.example', revision: 1,
+        endpoints: [{ kind: 'https', url: 'https://saved-secret-fixture.example' }] } }),
     createExecutorFn: params => createCliActionExecutorFromCredentials({ ...params, serverIdentityId: options.serverIdentityId ?? 'srv_fixture',
       actionsSettingsProvider: createActionSettingsProvider({ scopeKey, accountSettings: settings }), savedSecretOperationContext: operation }),
   };

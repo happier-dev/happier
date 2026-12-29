@@ -3,7 +3,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import {
   CreateOrUpdateSessionOrganizationTagRequestSchema, CreateOrUpdateSessionOrganizationTagResponseSchema,
-  DeleteSessionOrganizationTagRequestSchema, DeleteSessionOrganizationTagResponseSchema,
+  DeleteSessionOrganizationTagRequestSchema, DeleteSessionOrganizationTagResponseSchema, SessionOrganizationTagCreateActionInputSchema,
 } from '../../sessions/organization/mutations.js';
 import { SessionOrganizationSnapshotResponseSchema } from '../../sessions/organization/snapshot.js';
 import { SESSION_ORGANIZATION_TAG_DELETE_ASSIGNMENTS_DEFAULT } from '../../sessions/organization/constants.js';
@@ -36,7 +36,8 @@ function row<
     ...(spec.approvalPolicy ? { approvalPolicy: spec.approvalPolicy } : {}),
     safety: spec.safety, sideEffectClass: spec.sideEffectClass,
     ...(spec.changesAccount === undefined ? {} : { changesAccount: spec.changesAccount }),
-    cli: declared.cli, placements: declared.placements, inputHints: declared.inputHints,
+    cli: spec.id === 'session.tags.create' && declared.cli ? { ...declared.cli,
+      commands: declared.cli.commands.map(command => ({ ...command, positionals: ['name'] })) } : declared.cli, placements: declared.placements, inputHints: declared.inputHints,
     serverTransport: declared.serverTransport, inputSchema: spec.inputSchema, outputSchema: spec.outputSchema,
     requiredAuthority: declared.requiredAuthority, executionPlacement: declared.executionPlacement,
     ...(spec.requesterAccountContentDemandForInput ? { requesterAccountContentDemandForInput: spec.requesterAccountContentDemandForInput } : {}),
@@ -83,10 +84,14 @@ function createSessionOrganizationResourceActionSpecs() {
     inputHints: { description: 'See the existing Session tags, folders and their display details.', fields: [], },
     safety: 'safe', sideEffectClass: 'read', method: 'GET', path: '/v2/session-organization', cliPath: ['session', 'tags', 'list'], inputSchema: listInput, outputSchema: SessionOrganizationSnapshotResponseSchema }),
   row({ id: 'session.tags.create', approval: {result: 'required'}, title: 'Create Session tag', description: 'Create a tag for labelling sessions.',
-    inputHints: { description: 'Create a tag for labelling sessions.', fields: [], },
+    inputHints: { description: 'Create a tag for labelling sessions.', fields: [{ path: 'name', title: 'Tag name', widget: 'text' }] },
     safety: 'safe', sideEffectClass: 'external', changesAccount: true, path: '/v2/session-organization/tags', cliPath: ['session', 'tags', 'create'],
-    requesterAccountContentDemandForInput: input => CreateOrUpdateSessionOrganizationTagRequestSchema.parse(input).display?.t === 'plain',
-    inputSchema: CreateOrUpdateSessionOrganizationTagRequestSchema, outputSchema: CreateOrUpdateSessionOrganizationTagResponseSchema }),
+    requesterAccountContentDemandForInput: input => {
+      const parsed = SessionOrganizationTagCreateActionInputSchema.parse(input);
+      return parsed.name !== undefined || parsed.display?.t === 'plain';
+    },
+    inputSchema: SessionOrganizationTagCreateActionInputSchema, wireInputSchema: CreateOrUpdateSessionOrganizationTagRequestSchema,
+    outputSchema: CreateOrUpdateSessionOrganizationTagResponseSchema }),
   row({ id: 'session.tags.rename', approval: {result: 'required'}, title: 'Rename Session tag', description: 'Change a session tag\'s name. Retain its current key and order fields in the request.',
     inputHints: { description: 'Change a session tag\'s name.', fields: [] },
     safety: 'safe', sideEffectClass: 'external', changesAccount: true, path: '/v2/session-organization/tags', cliPath: ['session', 'tags', 'rename'],

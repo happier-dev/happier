@@ -4462,8 +4462,9 @@ describe('Saved Secret operations through their real Account and Action owners',
         } finally { context.dispose(); }
     }
 
-    it.each(['grants', 'custody', 'custody-unrecorded', 'custody-other-person', 'explicit-agent-unrecorded', 'already-prepared', 'explicit-ui', 'explicit-agent', 'explicit-agent-complete', 'explicit-agent-approved', 'explicit-agent-rejected'] as const)('prepares only owed ready E2EE recipient envelopes (%s)', async phase => {
-        const needsApproval = phase === 'explicit-agent-approved' || phase === 'explicit-agent-rejected';
+    it.each(['grants', 'cli-grants-approved', 'custody', 'custody-unrecorded', 'custody-other-person', 'explicit-agent-unrecorded', 'already-prepared', 'explicit-ui', 'explicit-agent', 'explicit-agent-complete', 'explicit-agent-approved', 'explicit-agent-rejected'] as const)('prepares only owed ready E2EE recipient envelopes (%s)', async phase => {
+        const changesGrants = phase === 'grants' || phase === 'cli-grants-approved';
+        const needsApproval = phase === 'explicit-agent-approved' || phase === 'explicit-agent-rejected' || phase === 'cli-grants-approved';
         const account = await openAccount('e2ee', { ask: needsApproval });
         if (needsApproval) {
             const sealCurrentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({
@@ -4476,7 +4477,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         const key = new Uint8Array(32).fill(9);
         const content = sealSavedSecretResourceStoredContentV1({ resourceId: 'resource-a', mode: 'e2ee', resourceDataKey: key,
             content: { v: 1, name: 'Key', kind: 'token', value: 'private-value' }, randomBytes: tweetnacl.randomBytes });
-        const owned = account.materialRow('resource-a', 'e2ee', content, phase === 'grants' ? 3 : 4, key);
+        const owned = account.materialRow('resource-a', 'e2ee', content, changesGrants ? 3 : 4, key);
         account.materialRow('received-a', 'e2ee', sealSavedSecretResourceStoredContentV1({ resourceId: 'received-a', mode: 'e2ee', resourceDataKey: key,
             content: { v: 1, name: 'Received', kind: 'token', value: 'received-private' }, randomBytes: tweetnacl.randomBytes }), 4, key, 'recipient');
         account.materialRow('plain-a', 'plain', { t: 'plain', v: { v: 1, name: 'Plain', kind: 'token', value: 'plain' } });
@@ -4488,7 +4489,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         const unrecorded = phase === 'custody-unrecorded' || phase === 'custody-other-person' || phase === 'explicit-agent-unrecorded';
         if (phase === 'custody-other-person') await withShareRecord(account.scope, store => store.set([{ id: 'resource-a',
             audience: { accountIds: ['chosen-person'], teamIds: [], groupIds: [] } }]));
-        else if (!unrecorded && phase !== 'grants' && phase !== 'explicit-ui') await withShareRecord(account.scope, store => store.set([{ id: 'resource-a',
+        else if (!unrecorded && !changesGrants && phase !== 'explicit-ui') await withShareRecord(account.scope, store => store.set([{ id: 'resource-a',
             audience: { accountIds: ['plain-recipient', 'ready-recipient'], teamIds: [], groupIds: [] } }]));
         const predecessorPublicKey = tweetnacl.box.keyPair.fromSecretKey(recipientRecovery).publicKey;
         const readyRecipient = (envelopeStatus: 'prepared' | 'missing') => ({ account: { kind: 'account', accountId: 'ready-recipient', firstName: null, lastName: null, username: null, avatarUrl: null },
@@ -4505,6 +4506,7 @@ describe('Saved Secret operations through their real Account and Action owners',
                 ] });
             if (path.endsWith('/grants')) {
                 SharedSavedSecretGrantsSetInputV1Schema.parse(body);
+                owned.entry = { ...owned.entry, revision: 4 };
                 return Response.json({ resourceId: 'resource-a', revision: 4 });
             }
             const repair = SavedSecretResourceEnvelopeRepairInputV1Schema.parse(body);
@@ -4513,7 +4515,22 @@ describe('Saved Secret operations through their real Account and Action owners',
         if (phase === 'grants') expect(await setSavedSecretResourceGrants({ scope: account.scope, resourceId: 'resource-a', expectedRevision: 3,
             encryptionMode: 'e2ee', accountGrants: ['plain-recipient', 'ready-recipient'], teamGrants: [], groupGrants: [],
         })).toEqual({ ok: true, preparation: { status: 'pending', skippedRecipientAccountIds: ['plain-recipient'] } });
-        else if (phase === 'explicit-ui') {
+        else if (phase === 'cli-grants-approved') {
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            const executor = createDefaultActionExecutor();
+            const context = { surface: 'cli', authority: 'account_automation', serverId: account.scope.serverId,
+                runtimeAccountId: account.scope.accountId, actionCaller: { kind: 'host' } } as const;
+            const request = await executor.execute('secrets.shared.grants.set',
+                { resourceId: 'resource-a', expectedRevision: 3, accountGrants: ['plain-recipient', 'ready-recipient'], teamGrants: [], groupGrants: [] },
+                { ...context, actionRequestId: 'cli-grants-approved' });
+            expect(request, request.ok ? undefined : request.errorCode).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+            const artifactId = request.ok && request.result && typeof request.result === 'object' ? Reflect.get(request.result, 'artifactId') : null;
+            if (typeof artifactId !== 'string') throw new Error('Expected real grant approval Artifact');
+            expect(account.writes).toEqual([]);
+            const approved = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+                { ...context, surface: 'ui', authority: 'present_user' });
+            expect(approved).toMatchObject({ ok: true, result: { status: 'executed' } });
+        } else if (phase === 'explicit-ui') {
             // The real Home catalog publishes the resource mode; old partial
             // material fixtures omit it and decode to an unavailable editor.
             const summary = (accountId: string) => ({ kind: 'account' as const, accountId, name: null, firstName: null, lastName: null, username: null, avatarUrl: null });
@@ -4590,7 +4607,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         }
         const repairs = account.writes.filter(write => write.path.endsWith('/envelopes/repair'));
         expect(repairs).toHaveLength(phase === 'already-prepared' || unrecorded ? 0 : 1);
-        if (phase === 'grants' || phase === 'explicit-ui') {
+        if (changesGrants || phase === 'explicit-ui') {
             expect((await withShareRecord(account.scope, store => store.read())).items).toEqual([{ id: 'resource-a',
                 audience: { accountIds: ['plain-recipient', 'ready-recipient'], teamIds: [], groupIds: [] } }]);
         }
@@ -4605,7 +4622,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         if (phase.startsWith('explicit-')) {
             // Explicit recovery never replaces the already-approved audience.
             expect(account.writes).toHaveLength(unrecorded ? 0 : 1);
-        } else if (phase === 'already-prepared' || phase === 'grants') {
+        } else if (phase === 'already-prepared' || changesGrants) {
             // Grant opening owns a decoded key. The custody sweep skips the opener when nothing is owed.
             expect(key).toEqual(new Uint8Array(32).fill(9));
         } else expect(key).toEqual(new Uint8Array(32));
