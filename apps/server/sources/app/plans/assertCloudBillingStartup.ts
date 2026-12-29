@@ -69,6 +69,7 @@ type CatalogPrice = Readonly<{
     currency: string;
     amountMinor: number;
     type: "fixed" | "custom" | "unit_based";
+    usesMonthlySubscription?: true;
 }>;
 
 function matchesPolarPrice(product: PolarCatalogProduct, expected: CatalogPrice): boolean {
@@ -98,19 +99,19 @@ export async function verifyCloudPolarPrices(
     const expected = new Map<string, CatalogPrice>();
     for (const plan of config.plans) {
         for (const price of plan.prices) {
-            if (price.polarProductId) expected.set(price.polarProductId, { ...price, type: "fixed" });
+            if (price.polarProductId) expected.set(price.polarProductId, { ...price, type: "fixed", usesMonthlySubscription: true });
         }
     }
     const teamPrice = selectTeamSeatPrice(config.teams);
     if (config.teams?.polarProductId && teamPrice) {
-        expected.set(config.teams.polarProductId, { ...teamPrice, type: "unit_based" });
+        expected.set(config.teams.polarProductId, { ...teamPrice, type: "unit_based", usesMonthlySubscription: true });
     }
     const supporter = config.supporter;
     if (supporter?.polarProductIds) {
         for (const [kind, id] of Object.entries(supporter.polarProductIds)) {
             if (!id) continue;
             expected.set(id, { interval: kind === "monthly" ? "month" : null, currency: supporter.currency,
-                amountMinor: supporter.minimumMinor, type: "custom" });
+                amountMinor: supporter.minimumMinor, type: "custom", usesMonthlySubscription: true });
         }
     }
     const { addOns } = HAPPIER_CLOUD_PLANS_CATALOG_V1;
@@ -122,7 +123,7 @@ export async function verifyCloudPolarPrices(
         expected.set(pack.polarProductId, { ...pack, interval: null, type: "fixed" });
     }
     for (const tier of vault?.tiers ?? []) {
-        expected.set(tier.polarProductId, { ...tier, interval: "month", type: "fixed" });
+        expected.set(tier.polarProductId, { ...tier, interval: "month", type: "fixed", usesMonthlySubscription: true });
     }
     const entries = [...expected.entries()];
     const products = await Promise.all(entries.map(([productId]) => client.getProduct(productId)));
@@ -141,14 +142,18 @@ export async function verifyCloudPolarPrices(
                 error: `Polar yearly Plus product ${productId} must set metadata.happier_kind = "plus" and metadata.happier_interval = "year"`,
             });
         }
-        if (price.type === "custom" && (productKind({ product }) !== POLAR_SUPPORTER_PRODUCT_KIND
-            || (price.interval === "month" && !isMonthlySubscription({
-                product, recurring_interval: product.recurring_interval, recurring_interval_count: product.recurring_interval_count,
-            })))) {
+        if (price.interval === "month" && price.usesMonthlySubscription && !isMonthlySubscription({
+            product, recurring_interval: product.recurring_interval, recurring_interval_count: product.recurring_interval_count,
+        })) {
             throw new CloudProviderProductsBootError({
                 ok: false, code: "cloud_provider_products_invalid",
-                error: `Polar Supporter product ${productId} must set metadata.happier_kind = "${POLAR_SUPPORTER_PRODUCT_KIND}"`
-                    + (price.interval === "month" ? ' and, if set, metadata.happier_interval must be "month" or "monthly"' : ""),
+                error: `Polar monthly product ${productId} must use "month" or "monthly" for metadata.happier_interval if set`,
+            });
+        }
+        if (price.type === "custom" && productKind({ product }) !== POLAR_SUPPORTER_PRODUCT_KIND) {
+            throw new CloudProviderProductsBootError({
+                ok: false, code: "cloud_provider_products_invalid",
+                error: `Polar Supporter product ${productId} must set metadata.happier_kind = "${POLAR_SUPPORTER_PRODUCT_KIND}"`,
             });
         }
         if (productId === config.teams?.polarProductId && !isPolarTeamProduct(product)) {

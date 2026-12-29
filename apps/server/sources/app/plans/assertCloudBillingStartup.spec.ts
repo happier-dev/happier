@@ -75,3 +75,40 @@ it("makes no product requests without configured products", async () => {
     )).resolves.toBeUndefined();
     expect(getProduct).not.toHaveBeenCalled();
 });
+
+it.each(["plus", "pro", "vault_100gb", "team"] as const)("checks monthly %s metadata with one product read", async (kind) => {
+    const productId = "160d15a4-5c0c-45aa-9076-4e280c57c6bc";
+    const catalog = HAPPIER_CLOUD_PLANS_CONFIG_V1;
+    const plan = catalog.plans.find(plan => plan.id === kind);
+    const team = kind === "team" ? { ...catalog.teams!, polarProductId: productId } : null;
+    const vault = kind === "vault_100gb" ? {
+        v: 1 as const, tiers: [{ id: kind, storageBytes: 100_000_000_000, polarProductId: productId, amountMinor: 500, currency: "usd" }],
+    } : null;
+    const price = plan?.prices[0] ?? team?.seatPrices[0] ?? vault?.tiers[0];
+    if (!price) throw new Error("Missing monthly catalog price");
+    const config = {
+        ...catalog,
+        plans: plan ? [{ ...plan, prices: plan.prices.map(price => ({ ...price, polarProductId: productId })) }] : [],
+        teams: team,
+    };
+    const env = { POLAR_ACCESS_TOKEN: "test-token", POLAR_SERVER: "sandbox" };
+    const product = {
+        id: productId, is_archived: false, recurring_interval: "month", recurring_interval_count: 1,
+        prices: [{
+            is_archived: false, price_currency: price.currency,
+            ...(team ? { amount_type: "unit_based", tiers: { tiers: [{ bound: null, unit_amount: String(price.amountMinor) }] } }
+                : { amount_type: "fixed", price_amount: price.amountMinor }),
+        }],
+    };
+    const getProduct = vi.fn<typeof fetch>();
+    for (const [label, interval] of [undefined, "month", "Monthly", "year"].entries()) {
+        getProduct.mockResolvedValueOnce(Response.json({
+            ...product, metadata: { happier_kind: kind, happier_interval: interval },
+        }));
+        const verification = verifyCloudPolarPrices(env, { config, voice: null, vault }, getProduct);
+        if (interval === "year") await expect(verification).rejects.toMatchObject({ code: "cloud_provider_products_invalid" });
+        else await expect(verification).resolves.toBeUndefined();
+        expect(getProduct).toHaveBeenCalledTimes(label + 1);
+        expect(new URL(String(getProduct.mock.lastCall?.[0])).pathname).toBe(`/v1/products/${productId}`);
+    }
+});

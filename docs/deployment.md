@@ -7055,8 +7055,9 @@ Before rollout, run `happier-server --check-cloud-polar-products` with the Cloud
 deployment environment. The command checks the live prices and billing intervals
 for the configured Polar products. Team must set `metadata.happier_kind=team`.
 Monthly and one-time Supporter products must set `metadata.happier_kind=supporter`.
-When a monthly Supporter product sets `metadata.happier_interval`, the value
-must be `month` or `monthly` (case-insensitive). Yearly Plus must set
+Monthly Account plans, Team seats, Supporter, and Backup Vault can omit
+`metadata.happier_interval`. If set, it must be `month` or `monthly`
+(case-insensitive). Yearly Plus must set
 `metadata.happier_kind=plus` and `metadata.happier_interval=year` in each Polar
 environment. The command exits with an error if Polar is unreachable or a
 product fails these checks. Ordinary server startup can proceed during a Polar
