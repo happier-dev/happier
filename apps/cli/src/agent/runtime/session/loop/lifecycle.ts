@@ -853,14 +853,15 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         : null;
       const brokeredPool = Object.values(savedBindings?.bindingsByServiceId ?? {}).some(binding =>
         binding.source === 'connected' && binding.selection === 'group');
-      const pooledFailure = brokeredPool || (parsed
-        ? parsed.kind === 'usage_limit' && !!parsed.groupId && parsed.connectedServiceRecovery !== 'unavailable'
+      const holdForFailureReport = brokeredPool || (parsed
+        ? parsed.kind === 'usage_limit' && (parsed.profileId !== null || parsed.groupId !== null)
+          && parsed.connectedServiceRecovery !== 'unavailable'
           && isConnectedServiceAccountRecoveryApplicable(parsed)
         : isRequestAuthFailure(initialIssue) && (connectedModel
           ? params.isActiveModelAccountPooled?.() === true
           : declaredServiceIds.some(serviceId => selections?.get(serviceId)?.kind === 'group')));
       const signal = abortController.signal;
-      const release = pooledFailure && !signal.aborted
+      const release = holdForFailureReport && !signal.aborted
         // Report custody and any later generation transition can overlap.
         ? holdProviderInputForRecovery(inputConsumer, {
             serviceId: 'host-runtime', groupId: 'usage-limit-recovery', epochId: event.turnId,
