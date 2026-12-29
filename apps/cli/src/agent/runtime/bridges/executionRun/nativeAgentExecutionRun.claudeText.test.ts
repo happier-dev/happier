@@ -468,13 +468,13 @@ it.each([
             expect(runs.get(runId)).toMatchObject({
                 status: 'failed', error: { code: 'claude_long_context_credits_required', runtimeIssueV1: {
                     source: 'agent_session_error',
+                    failureCause: { providerErrorMessage: 'Usage credits are required for long context.' },
                 } },
-                inputTurns: { last: { inputIds: ['terminal-input'], state: 'failed' } },
+                inputTurns: { last: { inputIds: ['terminal-input'], state: 'failed',
+                    error: { code: 'claude_long_context_credits_required' } } },
             });
             expect(runs.get(runId)?.error?.runtimeIssueV1?.usageLimit).toBeUndefined();
-            expect(messages.filter(message => message.type === 'model-output')).toEqual([
-                expect.objectContaining({ fullText: 'Usage credits are required for long context.' }),
-            ]);
+            expect(messages.filter(message => message.type === 'model-output')).toEqual([]);
             return;
         }
         for (const [sourceId, row, phase] of [
