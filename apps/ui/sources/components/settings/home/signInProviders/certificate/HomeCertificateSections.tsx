@@ -32,6 +32,7 @@ import { homeAdministrationPoliciesPath, homeAdministrationReachPath } from '../
 import { HOME_AUTHENTICATION_SETTINGS } from '../../governance/homeAuthenticationSettings';
 import { HomeIrohModeRow } from '../../governance/HomeIrohModeRow';
 import { homeAdmissionModeLabel, homeGovernanceFailureNotice } from '../../governance/homeGovernanceLabels';
+import { isHomeSettingWritable } from '../../governance/homeSettingDeclaration';
 import type { HomeSettingDraftValue } from '../../governance/homeSettingDraft';
 import {
     homeCertificateForwardedFormatDescription,
@@ -82,7 +83,7 @@ type SectionProps = Readonly<{
 
 /** A key this card may write: the owner edits, the Home accepts writes, the deployment does not fix it. */
 function canWrite(editor: HomeCertificateEditor, entry: HomeSettingEntryV1 | undefined): entry is HomeSettingEntryV1 {
-    return entry !== undefined && editor.editable && !editor.writing && !entry.fixed && entry.editable === 'home';
+    return editor.editable && !editor.writing && isHomeSettingWritable(entry);
 }
 
 /** A boolean staged only when it differs from what is saved. */
@@ -440,9 +441,8 @@ function OpeningSection(props: SectionProps) {
                 : homeSignInMethodName(projection, automaticMethodId),
         })
         : null;
-    const enabledEntry = entries.autoRedirectEnabled;
-    const providerEntry = entries.autoRedirectProvider;
-    const writable = canWrite(editor, enabledEntry) && canWrite(editor, providerEntry);
+    const writable = editor.editable && !editor.writing
+        && stageHomeCertificateAutomatic(entries, editor.values, !automatic.certificate) !== editor.values;
     const other = automatic.otherProviderId ? homeSignInMethodName(projection, automatic.otherProviderId) : null;
     const body = automatic.certificate
         ? t('homeGovernance.certificate.openingOnBody')

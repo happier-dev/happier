@@ -781,6 +781,40 @@ describe('Certificate on Sign-in platforms', () => {
         expect(text.includes('homeGovernance.certificate.openingEffective')).toBe(showsDecision);
     });
 
+    it.each([
+        { provider: 'mtls', enabled: false, writable: true },
+        { provider: 'mtls', enabled: true, writable: true },
+        { provider: 'github', enabled: false, writable: false },
+    ])('honors a deployment-fixed automatic provider ($provider, enabled $enabled)', async ({ provider, enabled, writable }) => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-automatic-fixed.example', accountId: 'owner-1' });
+        const { HOME_AUTOMATIC_SIGN_IN_KEYS: keys } = await import('@happier-dev/protocol/serverConfig/homeSettingsOwnership');
+        const entries = (automatic: boolean) => [
+            ...certificateEntries(),
+            homeSettingEntryFixture(keys.enabled, { value: automatic, source: 'home', declaration: { type: 'boolean', section: 'policies' } }),
+            homeSettingEntryFixture(keys.providerId, {
+                value: provider, source: 'deployment', fixed: true, declaration: { type: 'string', section: 'policies' },
+            }),
+        ];
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 7, entries: entries(enabled) }) });
+        harness.answer(serverId, '/v1/home/settings/set', { body: homeSettingsProjectionFixture({ revision: 8, entries: entries(!enabled) }) });
+        routeParams.value = { setting: 'homeAdministration.signInProviders.certificateOpening' };
+
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+        const control = () => screen.findByTestId(`${ROW}.section:opening.body.automatic-switch`);
+        await waitForHomeGovernance(() => expect(control()).not.toBeNull());
+        expect(control()?.props.disabled).toBe(!writable);
+        expect(control()?.props.value).toBe(enabled);
+        if (!writable) return;
+
+        await act(async () => { control()?.props.onValueChange(!enabled); });
+        expect(control()?.props.value).toBe(!enabled);
+        await screen.pressByTestIdAsync(`${ROW}.save`);
+        await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/home/settings/set').map(({ input }) => input)).toEqual([
+            { expectedRevision: 7, values: { [keys.enabled]: !enabled } },
+        ]));
+    });
+
     it('opens the Certificate card at the setting a search or link asks for', async () => {
         const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-anchor.example', accountId: 'owner-1' });
         harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });

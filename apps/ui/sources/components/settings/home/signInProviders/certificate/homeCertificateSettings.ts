@@ -19,6 +19,7 @@ import {
 } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
 import { readUnchosenAccountModes } from '../../governance/homeAccountModes';
+import { isHomeSettingWritable } from '../../governance/homeSettingDeclaration';
 import { isHomeCertificateChoiceUnrecorded, type HomeSettingDraft, type HomeSettingDraftValue } from '../../governance/homeSettingDraft';
 
 /**
@@ -286,20 +287,17 @@ export function stageHomeCertificateAutomatic(
 ): HomeSettingDraft {
   const enabledEntry = entries.autoRedirectEnabled;
   const providerEntry = entries.autoRedirectProvider;
-  if (!enabledEntry || !providerEntry) return draft;
+  if (!isHomeSettingWritable(enabledEntry) || !providerEntry) return draft;
+  const replaceProvider = on && text(providerEntry.value).trim() !== CERTIFICATE_METHOD_ID;
+  if (replaceProvider && !isHomeSettingWritable(providerEntry)) return draft;
+
   const next: Record<string, HomeSettingDraftValue> = { ...draft };
   delete next[enabledEntry.key];
   delete next[providerEntry.key];
-  const saved = readSavedHomeAutomatic(entries);
   // Back to what is saved: nothing staged, the saved provider kept as it was.
-  if (on === saved.certificate) return next;
-  if (on) {
-    next[enabledEntry.key] = { kind: 'value', value: true };
-    next[providerEntry.key] = { kind: 'value', value: CERTIFICATE_METHOD_ID };
-    return next;
-  }
-  // Certificate was the automatic one: manual entry again.
-  next[enabledEntry.key] = { kind: 'value', value: false };
+  if (on === readSavedHomeAutomatic(entries).certificate) return next;
+  next[enabledEntry.key] = { kind: 'value', value: on };
+  if (replaceProvider) next[providerEntry.key] = { kind: 'value', value: CERTIFICATE_METHOD_ID };
   return next;
 }
 
