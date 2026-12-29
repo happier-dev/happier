@@ -204,6 +204,7 @@ export type ReducerMessage = {
     role: 'user' | 'agent';
     text: string | null;
     isThinking?: boolean;
+    thinkingUpdatedAtMs?: number;
     peer?: TranscriptPeerSenderV1;
     event: AgentEvent | null;
     tool: ToolCall | null;

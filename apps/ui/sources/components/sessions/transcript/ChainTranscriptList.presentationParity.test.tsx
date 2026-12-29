@@ -7,6 +7,8 @@ import { makeToolCall, renderScreen } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
 import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource, wrapWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
 import type { Message } from "@happier-dev/session-core/messages";
+import type { NormalizedMessage } from "@happier-dev/session-core/raw";
+import { createReducer, reducer } from "@happier-dev/session-core/reducer";
 import {
     installTranscriptCommonModuleMocks,
     resetTranscriptCommonModuleMockState,
@@ -243,6 +245,57 @@ describe('ChainTranscriptList presentation parity', () => {
                 expectPulse(null);
                 await screen.update(transcript(3_000, 'First thought continues'));
                 expectPulse('thinking-row');
+                await React.act(async () => { await vi.advanceTimersByTimeAsync(1_001); });
+                expectPulse(null);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('renews the Run thinking pulse when another ACP thinking chunk is merged into its existing row', async () => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        vi.setSystemTime(1_000);
+        settings.transcriptThinkingPulseStaleMs = 1_000;
+
+        const runId = 'subagent_run_thinking';
+        const state = createReducer();
+        reducer(state, [{
+            id: 'run-tool', localId: null, seq: 1, createdAt: 900, role: 'agent', isSidechain: false,
+            content: [{ type: 'tool-call', id: runId, name: 'SubAgentRun', input: { intent: 'plan' }, description: null, uuid: 'run', parentUUID: null }],
+        }]);
+        const childrenAfterChunk = (seq: number, thinking: string): Message[] => {
+            const chunk: NormalizedMessage = {
+                id: `thought-${seq}`, localId: null, seq, createdAt: Date.now(), role: 'agent', isSidechain: true, sidechainId: runId,
+                content: [{ type: 'thinking', thinking, uuid: `thought-${seq}`, parentUUID: null }],
+            };
+            const runTool = reducer(state, [chunk]).messages.find(message => message.kind === 'tool-call');
+            if (runTool?.kind !== 'tool-call') throw new Error('Expected the Run transcript');
+            return runTool.children;
+        };
+        const transcript = (messages: Message[]) => <ChainTestRoot sessionId="s1" datasetKey={runId}
+            messages={messages} metadata={null} interaction={{ canSendMessages: false, canApprovePermissions: false }} />;
+
+        try {
+            const first = childrenAfterChunk(2, 'First thought');
+            expect(first).toHaveLength(1);
+            const firstId = first[0]!.id;
+            const expectPulse = (activeThinkingMessageId: string | null) =>
+                expect(messageViewWithCommonSpy.mock.lastCall?.[0]).toMatchObject({
+                    message: { id: firstId, createdAt: 1_000 }, activeThinkingMessageId,
+                });
+
+            const screen = await renderScreen(transcript(first));
+            try {
+                expectPulse(firstId);
+                await React.act(async () => { await vi.advanceTimersByTimeAsync(1_001); });
+                expectPulse(null);
+                const second = childrenAfterChunk(3, ' continues');
+                expect(second).toEqual([expect.objectContaining({ id: firstId, text: 'First thought continues' })]);
+                await screen.update(transcript(second));
+                expectPulse(firstId);
                 await React.act(async () => { await vi.advanceTimersByTimeAsync(1_001); });
                 expectPulse(null);
             } finally {

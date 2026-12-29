@@ -118,6 +118,8 @@ export type AgentTextMessage = {
     createdAt: number;
     text: string;
     isThinking?: boolean;
+    /** Latest source timestamp of chunks merged into this thinking row. */
+    thinkingUpdatedAtMs?: number;
     /** Text another agent delivered into this Agent's conversation (teammate, cross-session, subagent hand-back). */
     peer?: TranscriptPeerSenderV1;
     meta?: MessageMeta;

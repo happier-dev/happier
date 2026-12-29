@@ -246,6 +246,7 @@ export function runSidechainsPhase(params: Readonly<{
                     ) {
                         const merged = unwrapThinkingText(cursorMessage.text) + chunk;
                         cursorMessage.text = merged;
+                        cursorMessage.thinkingUpdatedAtMs = Math.max(cursorMessage.thinkingUpdatedAtMs ?? cursorMessage.createdAt, msg.createdAt);
                         changed.add(cursorMessage.id);
                         setSidechainThinkingMergeCursor(state, sidechainId, cursorId, 'sidechain-thinking-append');
                     } else {
@@ -253,6 +254,7 @@ export function runSidechainsPhase(params: Readonly<{
                         if (last && last.role === 'agent' && last.isThinking && typeof last.text === 'string') {
                             const merged = unwrapThinkingText(last.text) + chunk;
                             last.text = merged;
+                            last.thinkingUpdatedAtMs = Math.max(last.thinkingUpdatedAtMs ?? last.createdAt, msg.createdAt);
                             changed.add(last.id);
                             if (isChainTail(last.id)) {
                                 setSidechainThinkingMergeCursor(state, sidechainId, last.id, 'sidechain-thinking-append');

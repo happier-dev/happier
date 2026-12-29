@@ -188,6 +188,7 @@ function projectReducerMessage(
             kind: 'agent-text',
             text: reducerMsg.text,
             ...(reducerMsg.isThinking && { isThinking: true }),
+            ...(reducerMsg.thinkingUpdatedAtMs === undefined ? {} : { thinkingUpdatedAtMs: reducerMsg.thinkingUpdatedAtMs }),
             ...(reducerMsg.peer && { peer: reducerMsg.peer }),
             meta: reducerMsg.meta,
             ...(reducerMsg.structuredPresentation !== undefined

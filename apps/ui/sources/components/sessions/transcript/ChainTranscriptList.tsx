@@ -392,7 +392,10 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
     const latestThinkingMessage = React.useMemo(() => findLatestThinkingMessage(props.messages), [props.messages]);
     const latestThinkingMessageId = latestThinkingMessage?.id ?? null;
     const latestThinkingMessageActivityAtMs = React.useMemo(() =>
-        readStreamSegmentMetaV1(latestThinkingMessage?.meta)?.updatedAtMs ?? latestThinkingMessage?.createdAt ?? null,
+        !latestThinkingMessage ? null : Math.max(
+            latestThinkingMessage.thinkingUpdatedAtMs ?? latestThinkingMessage.createdAt,
+            readStreamSegmentMetaV1(latestThinkingMessage.meta)?.updatedAtMs ?? latestThinkingMessage.createdAt,
+        ),
     [latestThinkingMessage]);
     const staleMs = typeof transcriptThinkingPulseStaleMs === 'number' && Number.isFinite(transcriptThinkingPulseStaleMs)
         ? transcriptThinkingPulseStaleMs
