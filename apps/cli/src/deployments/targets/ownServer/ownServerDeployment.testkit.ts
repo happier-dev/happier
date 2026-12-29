@@ -1,3 +1,4 @@
+import { dockerLogFrame, dockerLogHeaders } from '@/daemon/local/services/launch/dockerLogBoundary.testkit';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmod, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -10,6 +11,7 @@ type DockerImageFixture = Readonly<{ image: DeploymentImageV1; archive: string; 
     archiveDirectory: string; manifest: string; configuration: string; containerd?: boolean }>;
 export type OwnServerDockerInvocation = Readonly<{
     args: readonly string[];
+    requestPath?: string;
     cwd: string;
     environmentKeys: readonly string[];
     dockerHostMatchesExpected?: boolean;
@@ -309,6 +311,39 @@ if (args[0] === 'system' && args[1] === 'dial-stdio' && state.nativeInventoryUna
     const watcher = fs.watch(__dirname, (_, file) => { if (String(file) === 'docker-state.json') changed(); });
     process.stdin.once('data', request => {
         const url = new URL(request.toString().split(' ')[1], 'http://docker');
+        const logId = /^\/containers\/([a-f0-9]{64})\/logs$/.exec(url.pathname)?.[1];
+        if (logId) {
+            if (url.searchParams.get('stdout') !== '1' || url.searchParams.get('stderr') !== '1') {
+                throw new Error('fixture_log_requires_both_channels');
+            }
+            appendFixtureLog('docker-invocations.jsonl', { args: nativeArgs, cwd: process.cwd(),
+                environmentKeys: Object.keys(process.env), files: [], requestPath: url.pathname });
+            watcher.close();
+            const frame = ${dockerLogFrame.toString()};
+            const emit = () => {
+                const current = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+                if (!current.containers.some(row => row.Id === logId)) {
+                    process.stdout.end('HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n');
+                } else {
+                    process.stdout.write(${JSON.stringify(dockerLogHeaders)});
+                    const output = current.logs?.[logId] ?? { stdout: 's0 deployment diagnostic\n', stderr: '' };
+                    if (output.stdout) process.stdout.write(frame('stdout', output.stdout));
+                    if (output.stderr) process.stdout.write(frame('stderr', output.stderr));
+                    process.stdout.end();
+                }
+                process.stdin.destroy();
+            };
+            if (state.holdLogs) {
+                let emitted = false;
+                const release = () => {
+                    if (emitted || JSON.parse(fs.readFileSync(statePath, 'utf8')).holdLogs) return;
+                    emitted = true; pending.close(); emit();
+                };
+                const pending = fs.watch(__dirname, (_, file) => { if (String(file) === 'docker-state.json') release(); });
+                release();
+            } else emit();
+            return;
+        }
         if (url.pathname === '/system/df') {
             if (JSON.stringify(url.searchParams.getAll('type').sort()) !== JSON.stringify(['build-cache', 'image', 'volume'])) {
                 throw new Error('fixture_requires_storage_only_disk_usage');

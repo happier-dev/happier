@@ -1,3 +1,4 @@
+import { dockerLogFrame, dockerLogHeaders } from './dockerLogBoundary.testkit';
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -40,7 +41,21 @@ const ids=${JSON.stringify(containerIds)};
 if(args.includes('info')) process.stdout.write(args.includes('{{.ID}}')?state.engineId:JSON.stringify({ID:state.engineId,OSType:'linux',Architecture:'x86_64'}));
 else if(args[0]==='ps') process.stdout.write(ids.join('\\n')+'\\n');
 else if(args[0]==='inspect') process.stdout.write(JSON.stringify(ids.map((id,index)=>({Id:id,Image:'sha256:'+'c'.repeat(64),Config:{Labels:{'com.docker.compose.project':state.project,'com.docker.compose.service':index?'worker':'web','com.docker.compose.oneoff':'False'}},State:{Status:state.state,Health:{Status:'healthy'}},NetworkSettings:{Ports:{}},Mounts:[]}))));
-else if(args[0]==='logs') process.stdout.write('native '+args.at(-1).slice(0,1)+' log\\n');
+else if(args[0]==='system'&&args[1]==='dial-stdio') {
+    const frame = ${dockerLogFrame.toString()};
+    process.stdin.once('data', request => {
+        const url = new URL(request.toString().split(' ')[1], 'http://docker');
+        const id = url.pathname.split('/')[2];
+        if (!ids.includes(id) || !url.pathname.endsWith('/logs') || url.searchParams.get('stdout') !== '1'
+            || url.searchParams.get('stderr') !== '1') { process.exitCode = 20; return; }
+        fs.appendFileSync(${JSON.stringify(callsPath)},JSON.stringify([url.pathname, url.searchParams.get('tail'), url.searchParams.get('follow')])+'\\n');
+        process.stdout.write(${JSON.stringify(dockerLogHeaders)});
+        process.stdout.write(frame('stdout','native '+id.slice(0,1)+' log\\n'));
+        process.stdout.write(frame('stderr','native '+id.slice(0,1)+' stderr\\n'));
+        process.stdout.end(frame('stdout','native '+id.slice(0,1)+' tail\\n'));
+        process.stdin.destroy();
+    });
+}
 else if(['start','stop','restart'].includes(args[0])) fs.writeFileSync(${JSON.stringify(statePath)},JSON.stringify({...state,state:args[0]==='stop'?'exited':'running'}));
 else if(['up','down','run','build','pull'].some(verb=>args.includes(verb))){fs.writeFileSync(${JSON.stringify(statePath)},JSON.stringify({...state,state:'MUTATED'}));process.exitCode=18;}
 else process.exitCode=19;
@@ -118,7 +133,7 @@ else process.exitCode=19;
                     .toMatchObject({ kind: 'observed', state: 'healthy' });
                 stage = 'bounded log reads';
                 expect(await captured.lifecycle.logs!(candidate, { kind: 'read', maxBytes: 128 }))
-                    .toMatchObject({ kind: 'page', page: { text: expect.stringContaining('native a log') } });
+                    .toMatchObject({ kind: 'page', page: { text: expect.stringContaining('native a log\nnative a stderr\nnative a tail\n') } });
                 const bounded = await captured.lifecycle.logs!(candidate, { kind: 'read', maxBytes: 5 });
                 expect(bounded).toMatchObject({ kind: 'page', page: { truncated: true } });
                 if (bounded.kind !== 'page') throw new Error('Expected a bounded native log page');
@@ -140,9 +155,8 @@ else process.exitCode=19;
                 } finally { await subscription.dispose(); }
                 const followedCalls = (await readFile(callsPath, 'utf8')).slice(callsBeforeFollow.length)
                     .trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as string[]);
-                expect(followedCalls.filter(args => args[0] === 'logs')).toEqual(expect.arrayContaining([
-                    expect.arrayContaining(['logs', '--follow', '--tail', '0']),
-                ]));
+                expect(followedCalls.filter(args => args[0]?.endsWith('/logs')).sort())
+                    .toEqual(containerIds.map(id => [`/containers/${id}/logs`, '0', '1']).sort());
                 stage = 'foreign engine refusal';
                 await writeFile(statePath, JSON.stringify({ ...native, engineId: 'other-engine' }));
                 const callsBeforeForeignEngine = await readFile(callsPath, 'utf8');

@@ -8,7 +8,7 @@ import { command, composeProjectLabel, createDockerLogs, docker, dockerFailure, 
 
 const adapter = { pluginId: 'happier.machine.services', localId: 'compose' } as const;
 type Selection = Readonly<{ engineId: string; project: string; service?: string }>;
-type Container = Readonly<{ id: string; project: string; service: string; state: string; health?: string;
+type Container = Readonly<{ id: string; project: string; service: string; state: string; tty: boolean; health?: string;
     workingDirectory?: string; configFiles?: string; socketIds?: readonly string[] }>;
 
 /** Same native tuple used by deployment/workspace observation custody. */
@@ -31,14 +31,14 @@ async function inspectContainers(ids: readonly string[], context: PluginInvocati
     const inspected = await inspectDockerContainers(ids, context, options, discovery);
     if (!inspected) return null;
     const rows: Container[] = [];
-    for (const { id, labels, state, health, socketIds } of inspected) {
+    for (const { id, labels, state, tty, health, socketIds } of inspected) {
         const containerProject = labels[composeProjectLabel];
         const service = labels['com.docker.compose.service'];
         if (typeof containerProject !== 'string' || !containerProject || project !== undefined && containerProject !== project
             || typeof service !== 'string' || !service) return null;
         const workingDirectory = labels['com.docker.compose.project.working_dir'];
         const configFiles = labels['com.docker.compose.project.config_files'];
-        rows.push({ id, project: containerProject, service, state,
+        rows.push({ id, project: containerProject, service, state, tty,
             ...(socketIds ? { socketIds } : {}),
             ...(health === undefined ? {} : { health }),
             ...(typeof workingDirectory === 'string' ? { workingDirectory } : {}),

@@ -188,7 +188,7 @@ export type NativeComposeEnvironmentProjectInput = Readonly<{
     storage?: Readonly<{ runtimeMachineCount: number; sharedData?: NativeComposeSharedDataInput;
         namedVolumes?: OwnServerDeploymentSourceV1['namedVolumes'];
         previewDataVolumes?: NonNullable<Parameters<typeof inspectNativeComposeStorage>[0]['previewData']>['volumes'] }>;
-    io: ProjectNativeToolchainIo;
+    io: ProjectNativeToolchainIo & NativeComposeLogIo;
     /** Operation-owned sink receives only the supervisor's P42-sanitized bytes. */
     stageOutput?: Readonly<{
         appendRedacted(stream: 'stdout' | 'stderr', chunk: Uint8Array): void;
@@ -505,7 +505,9 @@ function endpoint(rows: readonly Container[]): string | null {
 }
 
 /** Native process boundaries; tests replace events alongside their existing Docker run boundary. */
-export type NativeComposeObservationIo = Pick<ProjectNativeToolchainIo, 'run'> & Readonly<{ events?: DockerEngineEventSource }>;
+type NativeComposeLogIo = Readonly<{ openDockerStream?: typeof openNativeDockerStream }>;
+export type NativeComposeObservationIo = Pick<ProjectNativeToolchainIo, 'run'> & NativeComposeLogIo
+    & Readonly<{ events?: DockerEngineEventSource }>;
 
 type NativeComposeServiceInput = Readonly<{
     args: readonly string[];
@@ -966,8 +968,14 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
             return { dispose };
         },
         async logs(options) {
+            const retained = launch;
+            const dockerPrefix = prefix;
             const source = { containerIds: ids ?? [], observedIds,
-                environment: Boolean(input.environment), redactionLease: launch?.secretRedactionLease, run };
+                environment: Boolean(input.environment), redactionLease: retained?.secretRedactionLease, run,
+                open(signal?: AbortSignal) {
+                    if (!retained?.cwd) throw new PluginError({ code: 'service_unavailable' });
+                    return (input.io.openDockerStream ?? openNativeDockerStream)(retained, dockerPrefix, ['system', 'dial-stdio'], signal);
+                } };
             return options.kind === 'watch' ? watchNativeComposeLogsForHost(source, options)
                 : readNativeComposeLogsForHost(source, options);
         },
@@ -2523,9 +2531,10 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                                         const missingVariable = /^([A-Z_][A-Z0-9_]*) is not set[.!]?\r?$/mu.exec(text)?.[1];
                                         if (missingVariable) activationFailure = { service: exit.service, exitStatus: exit.exitStatus, missingVariable };
                                     } } } : {}),
-                                    run: (args, signal, capture) => input.io.run({ command: launch.command,
-                                        args: [...tuple.prefix, ...args], cwd: launch.cwd!, env: tuple.env,
-                                        ...(signal ? { signal } : {}), ...capture }),
+                                    open: signal => (input.io.openDockerStream ?? openNativeDockerStream)({ ...launch, env: tuple.env },
+                                        tuple.prefix, ['system', 'dial-stdio'], signal),
+                                    run: (args, signal) => input.io.run({ command: launch.command,
+                                        args: [...tuple.prefix, ...args], cwd: launch.cwd!, env: tuple.env, signal }),
                                 }, { kind: 'read', maxBytes: MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES, signal: request.signal });
                                 input.stageOutput.appendRedacted('stderr', Buffer.from(logs.kind === 'page'
                                     ? `\nFailed activation runtime logs${logs.page.truncated ? ' (truncated)' : ''}:\n${logs.page.text}`

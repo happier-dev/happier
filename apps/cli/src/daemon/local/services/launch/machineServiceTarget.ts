@@ -80,10 +80,10 @@ async function withColdNativeLogTarget<T>(input: MachineServiceLogTargetInput,
   if (!homeServerId || !environmentId) return refused('service_unavailable');
   if (input.approvalScope && (input.approvalScope.kind !== 'environment'
     || input.approvalScope.environmentId !== environmentId)) return refused('approval_stale');
-  const [{ configuration }, { createOwnServerNativeRuntime }, nativeLogs, exec, logOwner, nativeEngine] = await Promise.all([
+  const [{ configuration }, { createOwnServerNativeRuntime }, nativeLogs, exec, logOwner, nativeEngine, { openNativeDockerStream }] = await Promise.all([
     import('@/configuration'), import('@/deployments/targets/ownServer/nativeRuntime'), import('./nativeComposeLogs'),
     import('@/plugins/runtime/invocation/services/exec'), import('@/plugins/runtime/invocation/services/managedServiceNativeLogs'),
-    import('./nativeComposeEngine'),
+    import('./nativeComposeEngine'), import('./nativeDockerStream'),
   ]);
   const identity = await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: configuration.happyHomeDir,
     serverId: input.serverId, environmentId });
@@ -109,10 +109,9 @@ async function withColdNativeLogTarget<T>(input: MachineServiceLogTargetInput,
     }, { agentIsolation: null, signal });
     const tuple = launch;
     const env = Object.fromEntries(Object.entries(tuple.env ?? {}).filter((entry): entry is [string, string] => entry[1] !== undefined));
-    const run = (args: readonly string[], readSignal?: AbortSignal,
-      capture?: Parameters<Parameters<typeof nativeLogs.readNativeComposeLogsForHost>[0]['run']>[2]) => runtime.nativeIo.run({
+    const run = (args: readonly string[], readSignal?: AbortSignal) => runtime.nativeIo.run({
       command: tuple.command, args: [...tuple.args, ...args], cwd: tuple.cwd!, env,
-      signal: readSignal ?? signal, ...capture,
+      signal: readSignal ?? signal,
     });
     const targets = await readColdNativeComposeTargetsForHost({ ...identity, candidateForDeploymentId: input.deploymentId,
       composeServices: [composeService], run });
@@ -139,7 +138,8 @@ async function withColdNativeLogTarget<T>(input: MachineServiceLogTargetInput,
     });
     signal.throwIfAborted();
     const source = { containerIds: target.containerIds, environment: true,
-      redactionLease: redactionLease ?? activationMasking?.lease, redactionComplete: activationMasking?.complete, run };
+      redactionLease: redactionLease ?? activationMasking?.lease, redactionComplete: activationMasking?.complete, run,
+      open: (readSignal?: AbortSignal) => openNativeDockerStream(tuple, tuple.args, ['system', 'dial-stdio'], readSignal ?? signal) };
     const logs = logOwner.createManagedServiceNativeLogs({ signal: lifetime.signal, isCurrent,
       maxBytes: logOwner.MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES, redactedValues: () => [],
       invoke: async request => request.kind === 'read' ? nativeLogs.readNativeComposeLogsForHost(source, request)

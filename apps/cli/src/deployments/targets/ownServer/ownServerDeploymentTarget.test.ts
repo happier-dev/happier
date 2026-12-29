@@ -6619,13 +6619,13 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                 try {
                     for (const context of [{ externalActionExecutionAuthorization: admitted!.authorization }, {}]) {
                         readAccessRevoked = false;
-                        const logCalls = (await docker.readInvocations()).filter(call => call.args[0] === 'logs').length;
+                        const logCalls = (await docker.readInvocations()).filter(call => call.requestPath?.endsWith('/logs')).length;
                         const pageAdmissions = readPageAdmissions;
                         const pageAuthorityChecks = readPageAuthorityChecks;
                         await docker.holdRuntimeLogReads(true);
                         const held = deps.deploymentAction('deployments.logs.read', { ...input, kind: 'runtime' }, context);
                         try {
-                            await waitForNativeRead(async () => expect((await docker.readInvocations()).filter(call => call.args[0] === 'logs').length).toBeGreaterThan(logCalls));
+                            await waitForNativeRead(async () => expect((await docker.readInvocations()).filter(call => call.requestPath?.endsWith('/logs')).length).toBeGreaterThan(logCalls));
                             readAccessRevoked = true;
                         } finally { await docker.holdRuntimeLogReads(false); }
                         // This bounded page was admitted before withdrawal.

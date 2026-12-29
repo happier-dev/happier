@@ -1,3 +1,4 @@
+import { fakeDockerLogResponse } from './dockerLogBoundary.testkit';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { logger } from '@/ui/logger';
@@ -134,14 +135,12 @@ describe('native Compose local failure diagnostics', () => {
         if (!recovered) throw new Error('Expected a retained replica');
         const args = ['compose', '--project-name', recovered.project, 'up', 'web'];
         const capture = createNativeComposeLifecycle({ args, engineId: 'engine', environment: { composeService: 'web', containerIds: recovered.containerIds },
-            io: { async run(request) {
+            io: { openDockerStream: fakeDockerLogResponse(id => {
+                const row = specs.find(row => row.id === id);
+                if (!row) throw new Error('Unexpected log target');
+                return [['stdout', row.text]];
+            }), async run(request) {
                 if (request.args[0] === 'info') return { exitCode: 0, stdout: JSON.stringify({ ID: 'engine', OSType: 'linux', Architecture: 'x86_64' }) };
-                if (request.args[0] === 'logs') {
-                    const row = specs.find(row => row.id === request.args.at(-1));
-                    if (!row) throw new Error('Unexpected log target');
-                    request.output?.onChunk('stdout', Buffer.from(row.text));
-                    return { exitCode: 0, stdout: '' };
-                }
                 return run(request.args);
             } } });
         const redaction = createProviderRedactionLease({ values: [] });

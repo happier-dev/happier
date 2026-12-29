@@ -1,3 +1,4 @@
+import { dockerLogDial, dockerLogFrame } from './dockerLogStream.testkit.js';
 import { describe, expect, it } from 'vitest';
 import { composeRuntime } from './compose.js';
 import { systemdRuntime } from './systemd.js';
@@ -121,27 +122,18 @@ describe('compose & systemd performance (W3-9)', () => {
                         if (args[0] === 'inspect') return okExec(composeInspectJson);
                         throw new Error(`Unexpected docker command: ${args.join(' ')}`);
                     },
-                    async spawn({ args }: { args: readonly string[] }) {
-                        expect(args[0]).toBe('logs');
-                        const id = args.at(-1)!;
-                        startedLogs.push(id);
-                        if (startedLogs.length === 2) {
-                            logGates.get(ID_A)!.resolve(okExec('line-a'));
-                            logGates.get(ID_B)!.resolve(okExec('line-b'));
-                        }
-                        let output: ((chunk: { stream: 'stdout'; data: Uint8Array }) => void) | undefined;
-                        return {
-                            onOutput(listener: NonNullable<typeof output>) {
-                                output = listener;
-                                return { dispose() { output = undefined; } };
-                            },
-                            async wait() {
-                                const result = await logGates.get(id)!.promise;
-                                output?.({ stream: 'stdout', data: result.stdout });
-                                return result;
-                            },
-                            dispose() {},
-                        };
+                    async spawn() {
+                        return dockerLogDial((id, send, end) => {
+                            startedLogs.push(id);
+                            if (startedLogs.length === 2) {
+                                logGates.get(ID_A)!.resolve(okExec('line-a'));
+                                logGates.get(ID_B)!.resolve(okExec('line-b'));
+                            }
+                            void logGates.get(id)!.promise.then(result => {
+                                send(dockerLogFrame('stdout', result.stdout));
+                                end();
+                            });
+                        });
                     },
                 },
             },
