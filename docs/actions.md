@@ -5447,8 +5447,10 @@ Selecting `contributions` in an export explicitly admits ordered accounting deta
 through the same Resource (`includeContributions` in the host query, not an HTTP
 accounting filter). Recap JSON/CSV asks for those rows on the export click; viewing
 the card does not prefetch them. Delivery metadata (`summary`, `sessionIds`,
-`sessionMembership`) is not an export section. Copy summary still selects totals
-only, without admitting contribution or private Session/Work detail.
+`sessionMembership`) is not an export section. Copy summary selects totals only.
+When totals carry `incomplete_history` and the export omits the coverage section,
+the file includes that reason as `coverageReason` metadata from the same snapshot.
+Copy summary omits contribution and private Session/Work detail.
 
 `usage.calendar.export` similarly returns `.ics` bytes for explicitly selected,
 admitted reset and renewal facts. Unknown renewal dates are not inferred, and

@@ -79,11 +79,14 @@ function* jsonParts(value: unknown, pretty: boolean, depth = 0): Generator<strin
 
 function* usageDocumentParts(request: UsageExportInput, accounting: UsageAccounting, fields: UsageExportInput['fields'],
   asOfMs: number | null): Generator<string> {
+  const coverageReason = fields.includes('totals') && !fields.includes('coverage')
+    ? accounting.coverage?.reasons.find(reason => reason === 'incomplete_history') : undefined;
   if (request.format === 'json') {
     const selected = Object.fromEntries(fields.map(field => [field, accounting[field]]));
-    yield* jsonParts({ v: 1, query: normalizeUsageQuery(request.query), fields, asOfMs, accounting: selected }, true);
+    yield* jsonParts({ v: 1, query: normalizeUsageQuery(request.query), fields, asOfMs, coverageReason, accounting: selected }, true);
   } else if (request.format === 'csv') {
     yield formatUsageCsvRow(['costBasis', 'field', 'index', 'value']);
+    if (coverageReason) yield formatUsageCsvRow([request.query.costBasis, 'coverageReason', 0, JSON.stringify(coverageReason)]);
     for (const field of fields) {
       const section = accounting[field];
       const values = Array.isArray(section) ? section : [section];
@@ -93,6 +96,7 @@ function* usageDocumentParts(request: UsageExportInput, accounting: UsageAccount
     }
   } else {
     yield `costBasis: ${request.query.costBasis}\n`;
+    if (coverageReason) yield `coverageReason: ${coverageReason}\n`;
     for (const field of fields) {
       yield `${field}: `;
       if (accounting[field] === undefined) yield 'unavailable';
