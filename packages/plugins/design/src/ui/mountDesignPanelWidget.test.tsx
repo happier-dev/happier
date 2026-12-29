@@ -1139,6 +1139,52 @@ describe('mounted Design panel result', () => {
         expect(started.runId).not.toBe(launchInput.panelRunId);
     });
 
+    it('shows a delayed Refine latest only under the candidate whose head changed', async () => {
+        const element = document.createElement('main');
+        element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
+        document.body.append(element);
+        const lifetime = new AbortController();
+        disposers.push(() => { lifetime.abort(); element.remove(); });
+        const head = Promise.withResolvers<void>();
+        const variantA = createPricingHeroResult();
+        const variantB = createPricingHeroResult();
+        variantA.frames.f1!.layerTree = importDesignHtml('<div>Design A</div>');
+        variantB.frames.f1!.layerTree = importDesignHtml('<div>Design B</div>');
+        const executeAction = vi.fn(async (id: string, value: Record<string, unknown>) => {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
+                return get({ finished: true, output: { variants: [candidate(0, centered), candidate(1, split)] } });
+            }
+            if (id === 'artifact.get') {
+                const isA = value.artifactId === centered.artifactId;
+                if (isA && !value.revision) await head.promise;
+                return { artifact: { artifactId: value.artifactId, header: { kind: variantA.kind, title: isA ? 'Design A' : 'Design B' },
+                    ownerAccountId: 'account-a', access: 'owner', body: JSON.stringify(isA ? variantA : variantB),
+                    revision: value.revision ?? { headerVersion: 3, bodyVersion: 3 }, seq: 1, createdAt: 1, updatedAt: 2 } };
+            }
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            if (id === 'discussion.list') return { v: 1, serverId: session.serverId, nextCursor: null, incomplete: false, discussions: [] };
+            if (id === 'ui.side_chat.list') return { status: 'ready', sessions: [], nextCursor: null };
+            throw new Error(id);
+        });
+        await act(async () => mountDesignPageFixture({
+            surface: { mount: { kind: 'embedded', role: 'widget' }, target: { kind: 'session', sessionId: session.sessionId },
+                accountScope: { serverId: session.serverId, accountId: 'account-a' } },
+            launchInput, signal: lifetime.signal, hostApi: { executeAction, openSideChat: async () => {} },
+        }));
+        const button = (label: string) => [...element.querySelectorAll('button')]
+            .find(item => item.getAttribute('aria-label') === label || item.textContent?.trim() === label);
+        await act(async () => button('Refine')!.click());
+        expect(executeAction).toHaveBeenCalledWith('artifact.get', { artifactId: centered.artifactId }, expect.anything());
+        await act(async () => findVariantTab(element, 2)!.click());
+        await act(async () => head.resolve());
+        expect(findVariantTab(element, 2)?.getAttribute('aria-selected')).toBe('true');
+        expect.soft(button('Refine latest')).toBeUndefined();
+
+        await act(async () => findVariantTab(element, 1)!.click());
+        await act(async () => button('Refine latest')!.click());
+        expect(element.querySelector('[data-dce-placement^="f1:"]')?.shadowRoot?.textContent).toContain('Design A');
+    });
+
     it.each([
         { decision: 'accept', improving: false },
         { decision: 'decline', improving: false },
@@ -1551,6 +1597,7 @@ describe('mounted Design panel result', () => {
         home.revisions.set(ref.artifactId, original);
         const revision = () => home.revisions.get(ref.artifactId)!;
         const values = new Map<string, unknown>();
+        let storageUnavailable = false;
         const openSurface = vi.fn(async (_id: string, _input: unknown) => {});
         const openSideChat = vi.fn(async () => {});
         const accountScope = { serverId: session.serverId, accountId: 'account-a' };
@@ -1576,6 +1623,7 @@ describe('mounted Design panel result', () => {
             throw new Error(id);
         });
         const deviceState = vi.fn(async (request: PluginUiDeviceStateRequestV1) => {
+            if (storageUnavailable) return { status: 'unavailable', reason: 'storage_unavailable' } as const;
             if (!('scope' in request) || request.scope !== 'plugin') throw new Error('Card and Details need the plugin scope');
             if (request.operation === 'write') values.set(request.key, request.value);
             return { status: 'ready' as const, value: values.get(request.key) ?? null };
@@ -1696,6 +1744,116 @@ describe('mounted Design panel result', () => {
         expect(await deliveredFrame(home)).toMatchObject({
             destination: { ref, revision: newest, frameId: 'f1', frameRevision: latestFrame.frameRevision },
             bundle: { destination: { frame: { layerTree: latestFrame.layerTree } } },
+        });
+
+        // Enter editable Refine on both surfaces while they still show v3.
+        await act(async () => button(details, 'Refine').click());
+        const embedded = await mount('widget', launchInput);
+        await act(async () => button(embedded, 'Refine').click());
+        const editableImplement = (surface: typeof card) => [...surface.element.querySelectorAll<HTMLButtonElement>('[data-dce-root] button, .dce-dfoot button')]
+            .find(item => /^Implement(?: #\d+)?$/.test(item.textContent?.trim() ?? ''));
+        const drawing = (surface: typeof card) => surface.element.querySelector('[data-dce-placement^="f1:"]')?.shadowRoot?.textContent;
+        const editText = async (author: string, text: string) => {
+            await runEdit({ ref, expectedRevision: revision(), frameId: 'f1',
+                expectedFrameRevision: home.rows.get(ref.artifactId)!.frames.f1!.frameRevision,
+                mutationId: text, operations: [{ op: 'set_text', nodeId: textNodeId, text }] }, author);
+        };
+        expect(drawing(details)).toContain('Their revision');
+        expect(drawing(embedded)).toContain('Their revision');
+        await act(async () => editText(accountScope.accountId, 'Chosen revision'));
+        const chosen = revision();
+        const chosenFrame = home.rows.get(ref.artifactId)!.frames.f1!;
+        const chooser = await mount('widget', launchInput);
+        await act(async () => button(chooser, 'Refine').click());
+        await act(async () => button(chooser, 'Refine latest').click());
+        expect(drawing(chooser)).toContain('Chosen revision');
+        await act(async () => editText('another-account', 'Unchosen peer revision'));
+
+        for (const [name, surface] of [['Details Refine', details], ['embedded Refine', embedded]] as const) {
+            const before = handoffCount();
+            await act(async () => editableImplement(surface)!.click());
+            expect.soft(handoffCount(), name).toBe(before);
+            expect.soft(drawing(surface), name).toContain('Chosen revision');
+            await act(async () => editableImplement(surface)!.click());
+            expect.soft(await deliveredFrame(home), name).toMatchObject({
+                destination: { ref, revision: chosen, frameId: 'f1', frameRevision: chosenFrame.frameRevision },
+                bundle: { destination: { frame: { layerTree: chosenFrame.layerTree } } },
+            });
+        }
+
+        const readOnly = await mount('detailsTab', openSurface.mock.lastCall![1]);
+        expect(drawing(readOnly)).toContain('Chosen revision');
+        storageUnavailable = true;
+        const beforeFallback = handoffCount();
+        await act(async () => editableImplement(readOnly)!.click());
+        expect(handoffCount()).toBe(beforeFallback);
+        expect(drawing(readOnly)).toContain('As drawn');
+        await act(async () => editableImplement(readOnly)!.click());
+        expect(await deliveredFrame(home)).toMatchObject({ destination: { ref, revision: original, frameId: 'f1' } });
+    });
+
+    it.each(['detailsTab', 'widget'] as const)('implements the saved Refine frame on the first press from %s when device storage is unavailable', async role => {
+        const work = createPricingHeroResult();
+        const ref = { serverId: session.serverId, artifactId: centered.artifactId };
+        const frame = work.frames.f1!;
+        frame.layerTree = importDesignHtml('<div>As drawn</div>');
+        const original = { headerVersion: 3, bodyVersion: 3 };
+        const home = await createDesignMixFixture({ targetSession: session });
+        onTestFinished(home.dispose);
+        home.rows.set(ref.artifactId, work);
+        home.revisions.set(ref.artifactId, original);
+        const accountScope = { serverId: session.serverId, accountId: 'account-a' };
+        const executeAction = vi.fn(async (id: string, value: unknown) => {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
+                return get({ finished: true, output: { variants: [candidate(0, { ...ref, revision: original })] } });
+            }
+            if (id === 'artifact.get') return home.executeNative(id, value);
+            if (id === DESIGN_ACTION_IDS.edit) {
+                return designActions[DESIGN_ACTION_IDS.edit].run(value, {
+                    accountScope, signal: new AbortController().signal,
+                    services: { actions: { execute: home.executeNative } },
+                } as unknown as PluginAccountActionContext);
+            }
+            if (id === 'ui.side_chat.list') return { status: 'ready', sessions: [], nextCursor: null };
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            if (id === 'discussion.list') return { v: 1, serverId: session.serverId, nextCursor: null, incomplete: false, discussions: [] };
+            if (id === DESIGN_ACTION_IDS.mixHandoff) return home.invoke(id, value as Parameters<typeof home.invoke>[1]);
+            throw new Error(id);
+        });
+        const element = document.createElement('main');
+        element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
+        document.body.prepend(element);
+        const lifetime = new AbortController();
+        disposers.push(() => { lifetime.abort(); element.remove(); });
+        await act(async () => mountDesignPageFixture({
+            surface: { mount: { kind: 'embedded', role }, target: { kind: 'session', sessionId: session.sessionId }, accountScope },
+            launchInput: role === 'widget' ? launchInput : { artifactId: ref.artifactId, revision: original, originalRevision: original, frameId: 'f1' },
+            signal: lifetime.signal,
+            hostApi: { executeAction, openSideChat: async () => {}, deviceState: async () => ({ status: 'unavailable', reason: 'storage_unavailable' }) },
+        }));
+        const refine = [...element.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Refine');
+        expect(refine).toBeDefined();
+        await act(async () => refine!.click());
+        const layer = element.querySelector('[data-dce-placement^="f1:"]')?.shadowRoot
+            ?.querySelector<HTMLElement>(`[data-sc-layer="${frame.layerTree.roots[0]}"]`);
+        expect(layer).toBeDefined();
+        await act(async () => {
+            layer!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            expect(layer!.getAttribute('contenteditable')).toBe('plaintext-only');
+            layer!.textContent = 'Saved with device storage unavailable';
+            layer!.dispatchEvent(new FocusEvent('blur'));
+        });
+        const saved = home.revisions.get(ref.artifactId)!;
+        expect(saved.bodyVersion).toBe(4);
+        const savedFrame = home.rows.get(ref.artifactId)!.frames.f1!;
+        const implement = [...element.querySelectorAll<HTMLButtonElement>('[data-dce-root] button, .dce-dfoot button')]
+            .find(item => /^Implement(?: #\d+)?$/.test(item.textContent?.trim() ?? ''));
+        expect(implement).toBeDefined();
+        await act(async () => implement!.click());
+        expect(home.sends).toHaveLength(1);
+        expect(await deliveredFrame(home)).toMatchObject({
+            destination: { ref, revision: saved, frameId: 'f1', frameRevision: savedFrame.frameRevision },
+            bundle: { destination: { frame: { layerTree: savedFrame.layerTree } } },
         });
     });
 

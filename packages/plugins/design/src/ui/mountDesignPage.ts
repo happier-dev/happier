@@ -382,6 +382,24 @@ export async function mountDesignPage(context: RenderContext) {
         showOutcome(handoff.outcome);
     }
 
+    async function changedPanelChoice(ref: Pick<DesignPanelCandidateSelection['ref'], 'serverId' | 'artifactId'>, shown: ArtifactRevisionV1,
+        { original, round }: Pick<DesignPanelCandidateSelection, 'original' | 'round'>, choice: 'stored' | 'displayed' = 'stored') {
+        if (!original) return;
+        const { revision, refinement } = await displayed.read(ref, original, { ...options, round });
+        if ((refinement || choice === 'displayed') && !sameDesignRevision(revision, shown)) return revision;
+    }
+
+    function implementPanelFrame(ref: Pick<DesignPanelCandidateSelection['ref'], 'serverId' | 'artifactId'>,
+        scope: Pick<DesignPanelCandidateSelection, 'original' | 'round'>,
+        redraw?: (revision: ArtifactRevisionV1) => Promise<unknown>): NonNullable<DesignEditorMountInput['onImplement']> {
+        return async (saved, frameId) => {
+            const chosen = await changedPanelChoice(ref, saved.revision, scope, redraw ? 'displayed' : 'stored');
+            if (!chosen) return sendToAgent(saved, frameId, scope.original);
+            if (!redraw) return chosen;
+            await redraw(chosen);
+        };
+    }
+
     async function checkRefine(artifactId: string, shown: ArtifactRevisionV1,
         install: (basis: Awaited<ReturnType<typeof readWork>>, show?: (opened: DesignArtifactEditorOpened) => void) => Promise<void>,
         scope?: Pick<DesignPanelCandidateSelection, 'round' | 'original'>) {
@@ -763,11 +781,13 @@ export async function mountDesignPage(context: RenderContext) {
         }
         const sourceId = typeof basis.artifact.header.projectSourceId === 'string'
             ? basis.artifact.header.projectSourceId : projectSource.projectSourceId;
+        const panelScope = { original: originalRevision, round: input.round };
+        const redrawDetails = (chosen: ArtifactRevisionV1) => open(artifactId, input, chosen);
         async function refreshPanelChoice(shown: ArtifactRevisionV1) {
-            if (!originalRevision || !revision || input.refinement) return false;
-            const choice = await displayed.read(ref, originalRevision, { ...options, round: input.round });
-            if (sameDesignRevision(choice.revision, shown)) return false;
-            await open(artifactId, input, choice.revision);
+            if (!revision || input.refinement) return false;
+            const chosen = await changedPanelChoice(ref, shown, panelScope, 'displayed');
+            if (!chosen) return false;
+            await redrawDetails(chosen);
             return true;
         }
         async function refine(shown: ArtifactRevisionV1, note?: DesignRefinementNote) {
@@ -801,9 +821,9 @@ export async function mountDesignPage(context: RenderContext) {
                         await displayed.write(ref, saved, { ...options, round: input.round }, 'refined', originalRevision);
                     },
                 } : {}),
-                ...(frameId || !sessionId && !frozen && !signedInLink ? { onImplement: async (saved: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work'>, id: string) => {
-                    if (!await refreshPanelChoice(saved.revision)) await sendToAgent(saved, id, originalRevision);
-                } } : {}),
+                ...(frameId || !sessionId && !frozen && !signedInLink ? {
+                    onImplement: implementPanelFrame(ref, panelScope, input.refinement ? undefined : redrawDetails),
+                } : {}),
                 ...(sourceId ? {
                     readProjectLibrary: () => breakpointReadsForOpen.readProjectLibrary(sourceId),
                     ...(!signedInLink && !frozen ? { async readProjectLibrarySetup() {
@@ -997,7 +1017,7 @@ export async function mountDesignPage(context: RenderContext) {
                     onSavedRevision: async saved => {
                         await displayed.write(ref, saved, { ...options, round: candidate.round }, 'refined', original);
                     },
-                    onImplement: (saved, id) => sendToAgent(saved, id, original),
+                    onImplement: implementPanelFrame(ref, candidate),
                     async reopen(requested) {
                         const next = await readWork(ref.artifactId, requested);
                         const current = openedWork(next, next.breakpointProjection

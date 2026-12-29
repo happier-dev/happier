@@ -311,6 +311,8 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     const [notice, setNotice] = useState<DesignPanelNotice>();
     const [refusal, setRefusal] = useState<{ part: string; reason: string; onRemove: () => void }>();
     const [stale, setStale] = useState<{ candidate: DesignPanelCandidateSelection; run: OpenLatest }>();
+    const focusedStale = stale && stale.candidate.index === focusedRow?.index
+        && stale.candidate.ref.artifactId === focusedRef?.artifactId ? stale : undefined;
     const [improving, setImproving] = useState<DesignImproveSetup>();
     const [feedbackOn, setFeedbackOn] = useState<DesignFeedbackSubject>();
     // The models are read the first time Keep improving opens, then kept for every later opening of it on this card.
@@ -570,7 +572,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     return <div className={inDetails ? 'dpc-pane' : undefined}>
         <DesignPanelCard inDetails={Boolean(inDetails)} title={improvement ? say('plugins.design.ui.keepImproving3', 'Keep improving {name}', { name: improvement.name }) : say('plugin.design.workflows.panel.title', 'Design panel')} variants={results.variants}
             density="B" focusVariantId={focus} partPresentation={input.feedbackPresentation}
-            onFocusVariant={id => { setFocus(id); setStale(undefined); }}
+            onFocusVariant={id => { setFocus(id); if (focusedStale) setStale(undefined); }}
             onOpenInDetails={id => { void actOn(find(id), details, true); }}
             onImplement={id => { void actOn(find(id), implement); }}
             onRefine={input.onRefine ? id => { void actOn(find(id), candidate => refine(candidate)); } : undefined}
@@ -588,10 +590,10 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
                     if (shown) await refreshSelected(candidate.index, shown);
                 });
             } : undefined}
-            stale={stale ? { onCancel: () => setStale(undefined), onRefineLatest() {
+            stale={focusedStale ? { onCancel: () => setStale(undefined), onRefineLatest() {
                 void runControl(async () => {
-                    await stale.run(opened => { void refreshSelected(stale.candidate.index, {
-                        revision: opened.revision, original: stale.candidate.original, refinement: { revision: opened.revision, showing: 'refined' },
+                    await focusedStale.run(opened => { void refreshSelected(focusedStale.candidate.index, {
+                        revision: opened.revision, original: focusedStale.candidate.original, refinement: { revision: opened.revision, showing: 'refined' },
                     }, opened).catch(error => setFailure(errorMessage(error, say('plugins.design.ui.theLatestDesignCouldNot', 'The latest Design could not be opened.')))); });
                     setStale(undefined);
                 });
