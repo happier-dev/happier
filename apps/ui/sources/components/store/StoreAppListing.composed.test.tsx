@@ -91,7 +91,7 @@ afterEach(standardCleanup);
 
 let sequence = 0;
 async function createFixture(extraDomains: ReadonlyArray<{ key: string; required: boolean }> = [],
-  options: Readonly<{ teams?: boolean; domains?: ReturnType<typeof DeploymentTemplateV1Schema.parse>['domains']; receivingTemplate?: boolean; templateInputs?: boolean; machineCatalogs?: boolean; catalogLicense?: string; ports?: boolean; editorialCategory?: boolean; mappingReview?: boolean; executedApproval?: boolean;
+  options: Readonly<{ teams?: boolean; domains?: ReturnType<typeof DeploymentTemplateV1Schema.parse>['domains']; receivingTemplate?: boolean; templateInputs?: boolean; machineCatalogs?: boolean; catalogLicense?: string; ports?: boolean; memoryBytes?: number; editorialCategory?: boolean; mappingReview?: boolean; executedApproval?: boolean;
     /** The catalog needs the person's token, and `second-target` is a computer somebody else shared with them. */
     privateSourceBesideFriend?: boolean }> = {}) {
   const serverUrl = `https://store-app-presenter-${++sequence}.test`;
@@ -130,6 +130,7 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
     schemaVersion: 1,
     title: 'Uptime Kuma',
     description: 'Watch your sites and publish a status page',
+    ...(options.memoryBytes === undefined ? {} : { minimumResources: { memoryBytes: options.memoryBytes } }),
     compose: {
       document: `services:\n  kuma:\n    image: louislam/uptime-kuma:2\n${options.ports ? '    container_name: kuma-1\n    ports:\n      - "3001:3001"\n' : ''}${options.templateInputs ? '  sidecar:\n    image: busybox:1\n' : ''}`,
       profiles: [],
@@ -1070,6 +1071,23 @@ it('uses the editorial category title for the selected Store App', async () => {
     const kind = t('capabilities.store.kindWord.app');
     expect(text).toContain(`${kind} · Monitoring`);
     expect(text).not.toContain(`${kind} · monitoring`);
+  } finally {
+    await screen.unmount();
+    await fixture.dispose();
+  }
+});
+
+it.each([1_073_741_824, undefined])('presents the App memory fact in binary units when supplied (%s)', async (memoryBytes) => {
+  const fixture = await createFixture([], { editorialCategory: true, memoryBytes });
+  const screen = await renderScreen(<StoreListingBody presentation="page" onClose={() => {}}
+    reference={{ type: 'registryItem', kind: 'app', sourceId: fixture.sourceId, itemId: 'uptime-kuma' }} />);
+  try {
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Watch service availability.'));
+    if (memoryBytes === undefined) {
+      expect(screen.getTextContent()).not.toContain(t('capabilities.store.appPage.needsLabel'));
+    } else {
+      expect(screen.getTextContent()).toMatch(/1\s+GiB/);
+    }
   } finally {
     await screen.unmount();
     await fixture.dispose();

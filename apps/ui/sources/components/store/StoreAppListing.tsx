@@ -6,6 +6,7 @@ import { useRegistrySourceDescriptor } from '@/registries/useRegistrySourceRevis
 import { appListingCatalogFacts, appListingHeadlineFacts, appListingImage, appListingProse, curatedListingSentence } from './catalog/storeAppListingFacts';
 import { useRegistryCuration } from '@/registries/useRegistrySuggestions';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import * as React from 'react';
 import { useStoreChosenMachine } from '@/components/settings/plugins/model/useStoreMachineScope';
 import { View } from 'react-native';
@@ -108,13 +109,6 @@ export type StoreAppListingPresented = Extract<
   StoreAppListingState,
   { kind: 'ready' | 'needs_review' }
 >;
-
-function formatMemory(bytes: number): string {
-  const mb = bytes / (1024 * 1024);
-  return mb >= 1024
-    ? `${Math.round((mb / 1024) * 10) / 10} GB`
-    : `${Math.round(mb)} MB`;
-}
 
 /**
  * One App listing (lab store `h:detail`): who it is and its one action, the headline facts, what it runs and
@@ -240,7 +234,7 @@ export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPres
       case 'runs': return { key: fact.key, label: t('capabilities.store.appPage.runsLabel'),
         value: t('capabilities.store.appPage.services', { count: fact.services }) };
       case 'needs': return { key: fact.key, label: t('capabilities.store.appPage.needsLabel'),
-        value: t('capabilities.store.appPage.memory', { size: formatMemory(fact.memoryBytes) }) };
+        value: t('capabilities.store.appPage.memory', { size: formatAppDataBytes(fact.memoryBytes, { kind: 'memory' }) }) };
       case 'licence': return { key: fact.key, label: t('capabilities.store.appPage.licenceLabel'), value: fact.license };
     }
   }), [app, state.license]);
