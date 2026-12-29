@@ -857,16 +857,18 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         signal?.throwIfAborted();
         return { kind: 'absent' as const };
       };
-      // Held as read: what this Run started can end after its person's access was given back. Without a provider the
-      // executor would load their Settings over this computer's own active ones; unreadable ones only let it read.
-      const requesterSettings = input.savedSecretOperationContext?.readSnapshot() ?? createWithheldRequesterAccountSettings(params.credentials, 0);
+      // Requester recovery holds the snapshot as read so work can settle after their access is given back.
+      // Machine Account recovery uses the executor's own settings provider.
+      const requesterSettings = params.machineOwnRuntime
+        ? null
+        : input.savedSecretOperationContext?.readSnapshot() ?? createWithheldRequesterAccountSettings(params.credentials, 0);
       const actionExecutor = createCliActionExecutorFromCredentials({
         credentials: params.credentials,
         serverId,
         serverApiUrl: readBaseUrl(),
         serverIdentityId: input.serverIdentityId,
         machineId: input.machineId,
-        ...(params.machineOwnRuntime ? {} : { actionsSettingsProvider: createSnapshotActionSettingsProvider(() => requesterSettings), ...armedActionSettings }),
+        ...(requesterSettings ? { actionsSettingsProvider: createSnapshotActionSettingsProvider(() => requesterSettings), ...armedActionSettings } : {}),
         machineAdmissionTransport: input.machineAdmissionTransport,
         machineActionDirectTargetTransport: input.machineActionDirectTargetTransport,
       });

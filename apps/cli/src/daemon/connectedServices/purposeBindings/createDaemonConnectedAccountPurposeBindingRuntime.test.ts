@@ -19,6 +19,7 @@ import {
 } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountBindingEvent } from '@happier-dev/plugin-sdk/connected-accounts';
+import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type {
@@ -810,6 +811,30 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
 
     expect(targets.map(target => ({ accountId: target.profile.ref.accountId, generation: target.groupGeneration })))
       .toEqual(accountIds.map(accountId => ({ accountId, generation: 7 })));
+  });
+
+  it('lists coordinator accounts without parsing projected entries a second time', async () => {
+    const { runtime, qualifiedApi } = await coordinatorFixture(false, openAiService, ['happier.agent.codex']);
+    const profile = testQualifiedProfile();
+    qualifiedApi.listAccounts.mockResolvedValue({ service: openAiService, accounts: [profile] });
+    const parser = ConnectedAccountUiProjectionEntryV1Schema._zod;
+    const run = parser.run.bind(parser);
+    const parsedEntries = new Set<unknown>();
+    let duplicateParses = 0;
+    // Observe actual Zod work on both the projection and inventory paths.
+    const parseProbe = vi.spyOn(parser, 'run').mockImplementation((payload, context) => {
+      if (parsedEntries.has(payload.value)) duplicateParses++;
+      const result = run(payload, context);
+      if (!(result instanceof Promise) && result.issues.length === 0) parsedEntries.add(result.value);
+      return result;
+    });
+    try {
+      expect(await runtime.listCoordinatorAccounts()).toEqual([profile]);
+      expect(parsedEntries.size).toBeGreaterThan(0);
+      expect(duplicateParses).toBe(0);
+    } finally {
+      parseProbe.mockRestore();
+    }
   });
 
   it.each([false, true])('lists the declared coordinator services in one HTTP request and preserves scoped demand (observed=%s)', async observed => {

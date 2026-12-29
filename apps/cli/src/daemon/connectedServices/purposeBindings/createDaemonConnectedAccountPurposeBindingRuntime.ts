@@ -1,4 +1,3 @@
-import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import { createConnectedAccountPurposeMaterializer, readConnectedAccountPurposeInventory, readConnectedAccountPurposeTargetInventory,
   projectConnectedAccountPurposeTargetInventory, projectConnectedAccountActionFormOptions,
   createConnectedAccountPurposeTargetAccountListing, connectedAccountListedAccountOutOfScope as listedAccountOutOfScope,
@@ -179,10 +178,8 @@ export function readLeasedConnectedAccountService(
       availability: host.isCurrent() ? 'available' as const : 'unavailable' as const,
       authentication: host.descriptor.authentication });
   }
-  const parsed = ConnectedAccountUiProjectionEntryV1Schema.safeParse(entries[qualifiedContributionKey(service)]);
-  if (!parsed.success) return null;
-  const entry = parsed.data;
-  if (entry.pluginId !== service.pluginId || entry.id !== service.localId
+  const entry = entries[qualifiedContributionKey(service)];
+  if (!entry || entry.pluginId !== service.pluginId || entry.id !== service.localId
     || !lease.registry.contributes.activationTargets.some(target => target.pluginId === service.pluginId)) return null;
   return Object.freeze({
     service: Object.freeze({ pluginId: service.pluginId, localId: service.localId }),
@@ -216,10 +213,7 @@ function createRuntimeRegistryAccess(
           const hosts = lease.registry.connectedAccountContributions?.list().flatMap(entry => entry.sourceCustody.kind === 'host'
             ? [{ service: entry.ref, availability: entry.isCurrent() ? 'available' as const : 'unavailable' as const, authentication: entry.descriptor.authentication }]
             : []) ?? [];
-          return Object.freeze([...hosts, ...Object.values(projected.entriesById).flatMap((rawEntry) => {
-            const parsedEntry = ConnectedAccountUiProjectionEntryV1Schema.safeParse(rawEntry);
-            if (!parsedEntry.success) return [];
-            const entry = parsedEntry.data;
+          return Object.freeze([...hosts, ...Object.values(projected.entriesById).flatMap((entry) => {
             const pluginId = entry.pluginId;
             if (!pluginId) return [];
             const activationTarget = lease.registry.contributes.activationTargets.find(
