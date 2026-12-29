@@ -2449,6 +2449,18 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             .toEqual([expect.objectContaining({ localId: 'refused-1', text: 'Keep it short' })]);
     });
 
+    it.each([
+        { role: 'owner alone', starter: 'account-1', recipient: false, shown: false },
+        { role: 'colleague', starter: 'owner', recipient: true, shown: true },
+        { role: 'owner with a colleague starter', starter: 'colleague', recipient: false, shown: true },
+    ])('shows the Run starter only when someone else started it ($role)', async ({ starter, recipient, shown }) => {
+        if (recipient) shareWithGuest();
+        runState = liveRun({ intent: 'agent', startedByAccountId: starter });
+        await mount(); await loaded();
+
+        expect(screen.getTextContent().includes('sessionsList.library.startedBy')).toBe(shown);
+    });
+
     it.each(['view', 'edit'] as const)('shows attached Run input, Stop and Cancel only with edit access (%s)', async (level) => {
         shareWithGuest('m1', level);
         runState = liveRun({ intent: 'agent', turnInFlight: true, inputTurns: { occurrenceId: 'occurrence-1', current: {

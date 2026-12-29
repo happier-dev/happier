@@ -98,17 +98,18 @@ const NO_STARTER_SCOPE = Object.freeze({ serverId: '', accountId: '' });
 
 function useRunStarterName(accountId: string | undefined, serverId: string | null | undefined) {
     const { binding } = useServerCredentialAccountScopeBinding(accountId ? serverId : null);
-    const accountIds = React.useMemo(() => accountId ? [accountId] : [], [accountId]);
+    const starterAccountId = binding && binding.scope.accountId !== accountId ? accountId : undefined;
+    const accountIds = React.useMemo(() => starterAccountId ? [starterAccountId] : [], [starterAccountId]);
     const people = useDiscussionParticipantProfiles({
         scope: binding?.scope ?? NO_STARTER_SCOPE,
         roster: null,
         accountIds,
-        enabled: accountId !== undefined && binding !== null,
+        enabled: starterAccountId !== undefined,
         accountLifetime: binding,
     });
-    if (!accountId) return null;
-    const actor = people.accounts.get(accountId);
-    return actor ? resolveAccountActorName(actor, binding?.scope.accountId === accountId)
+    if (!starterAccountId) return null;
+    const actor = people.accounts.get(starterAccountId);
+    return actor ? resolveAccountActorName(actor, false)
         : t('sessionsList.library.starter.other_account');
 }
 

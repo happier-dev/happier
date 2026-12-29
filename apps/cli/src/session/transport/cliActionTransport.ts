@@ -17,6 +17,7 @@ import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorization
 import type { getPreferredHostName } from '@/daemon/machine/metadata';
 import { createCliBoundSessionMetadataReader } from '../actions/resolveCliActionCallerSession';
 import type { AdmittedResumeReplacement, requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { type SessionResumeRequestV1 } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { enqueueSessionOpenRequest, readSessionStartSignInHold, waitForRequestedSessionStart } from '@/session/services/enqueueSessionOpenRequest';
@@ -266,6 +267,21 @@ export function createCliSessionActionTransport(
         message: 'Inactive session resume requires authentication',
       } as const;
     }
+    const signal = input.signal ? { signal: input.signal } : {};
+    const describeOffline = async (machineId: string) => {
+      const { describeOfflineSessionMachine } = await import('@/api/machine/resolveCurrentAccountMachineTarget');
+      return await describeOfflineSessionMachine({ credentials, machineId,
+        serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), ...signal });
+    };
+    if (input.effectActionId === 'execution.run.start'
+      && readSessionAccessProjectionRoleV1(input.transport.rawSession) === 'recipient') {
+      // Let the Home admit the Session's wake, just as it does for a colleague's message.
+      const request = { token: credentials.token, sessionId: input.transport.sessionId, localId: input.localId, ...signal };
+      await enqueueSessionOpenRequest({ crypto: input.transport, ...request,
+        executionAuthority: input.executionAuthority ?? input.context?.authority ?? 'account_automation' });
+      const machineId = normalizeStringValue(input.transport.rawSession.computerMachineBinding?.machineId);
+      return await waitForRequestedSessionStart({ ...request, ...(machineId ? { machineId, describeOffline: () => describeOffline(machineId) } : {}) });
+    }
     const metadata = readTransportSessionOwnerMetadata(input.transport, input.context) ?? {};
     const selectedWorkspaceDirectory = input.effectActionId === 'session.open' && input.context?.authority === 'present_user'
       && input.resumeRequest?.attachMetadataIdentityPolicy === 'replace_with_runtime_identity'
@@ -328,15 +344,14 @@ export function createCliSessionActionTransport(
     const machineId = normalizeStringValue(rawSession.machineId) ?? normalizeStringValue(metadata.machineId);
     const intent = resolveSessionResumeControlIntent({ rawSession, metadata, ...author });
     if (!machineId || intent !== 'person' && intent !== 'manager' && intent !== 'automatic') return resumed;
-    const signal = input.signal ? { signal: input.signal } : {};
     // Nothing answers on a computer that is off, and the Home's words for that differ by whose it is. Its own row says so for both.
-    const { describeOfflineSessionMachine, formatOfflineSessionResumeMessage } = await import('@/api/machine/resolveCurrentAccountMachineTarget');
-    const describeOffline = () => describeOfflineSessionMachine({ credentials, machineId,
-      serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), ...signal });
-    const offline = await describeOffline();
+    const offline = await describeOffline(machineId);
     input.signal?.throwIfAborted();
-    if (offline) return { ok: false, code: 'machine_offline', effectAttempted: false,
-      message: formatOfflineSessionResumeMessage(offline) };
+    if (offline) {
+      const { formatOfflineSessionResumeMessage } = await import('@/api/machine/resolveCurrentAccountMachineTarget');
+      return { ok: false, code: 'machine_offline', effectAttempted: false,
+        message: formatOfflineSessionResumeMessage(offline) };
+    }
     // Someone else's Machine starts their Session as `session.open` does: with their own sign-in, or, where it runs without
     // one, by a request that waits at the Home.
     if (params.machineActionDirectTargetTransport) return resumed;
@@ -357,7 +372,7 @@ export function createCliSessionActionTransport(
     const request = { token: credentials.token, sessionId, localId: requestId, ...signal };
     await enqueueSessionOpenRequest({ crypto: input.transport, ...request,
       executionAuthority: intent === 'person' ? 'present_user' : 'account_automation' });
-    if (input.waitForReady) return await waitForRequestedSessionStart({ ...request, machineId, describeOffline });
+    if (input.waitForReady) return await waitForRequestedSessionStart({ ...request, machineId, describeOffline: () => describeOffline(machineId) });
     if (input.transport.mode === 'e2ee' && input.context?.surface === 'cli' && intent === 'person') {
       const hold = await readSessionStartSignInHold(request);
       if (hold) return hold;

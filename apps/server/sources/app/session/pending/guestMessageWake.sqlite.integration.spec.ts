@@ -1,4 +1,5 @@
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
@@ -109,6 +110,44 @@ describe('a message from a person who may steer a stopped Session', () => {
         expect(row.inputAdmissionReceipt).toMatchObject({ actorAccountId: chat.guest.id, sessionRelationship: 'sharedEditor' });
     });
 
+    it('shows a recipient a waiting wake on the Session read, then clears it without discarding the input', async () => {
+        const chat = await shared();
+        await db.session.update({ where: { id: chat.session.id }, data: {
+            metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }),
+            ownerMetadata: JSON.stringify({ t: 'plain', v: { v: 1 } }),
+        } });
+        const readSession = async () => {
+            let session: unknown;
+            await withAuthenticatedTestApp(registerSessionListingRoutes, async app => {
+                const read = await app.inject({ method: 'GET', url: `/v2/sessions/${chat.session.id}?accessProjectionVersion=1`,
+                    headers: { 'x-test-user-id': chat.guest.id, 'x-happier-account-stored-content-protocol': '4' } });
+                expect(read.statusCode, read.body).toBe(200);
+                session = read.json().session;
+            });
+            return session;
+        };
+        const sent = await chat.send(chat.guest.id);
+        expect(sent.status, sent.body).toBe(200);
+        const accepted = JSON.parse(sent.body);
+        expect(accepted).toMatchObject({ didWrite: true, pending: { localId: sent.localId },
+            requestedAction: { v: 1, kind: 'enqueue' } });
+        expect(accepted).not.toHaveProperty('pendingActivationAuthorization');
+        expect(accepted).not.toHaveProperty('managedActivationLocalId');
+        const waiting = await readSession();
+        expect(waiting).toMatchObject({ active: false, pendingActivationAuthorization: { status: 'waiting', requestId: sent.localId } });
+        expect(waiting).not.toHaveProperty('computerMachineBinding');
+
+        const held = await chat.request(chat.owner.id, 'PATCH', `/${sent.localId}/action`,
+            { requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: false });
+        expect(held.status, held.body).toBe(200);
+        const stopped = await readSession();
+        expect(stopped).toMatchObject({ active: false });
+        expect(stopped).not.toHaveProperty('pendingActivationAuthorization');
+        const backlog = await chat.request(chat.guest.id, 'GET', '');
+        expect(backlog.status, backlog.body).toBe(200);
+        expect(JSON.parse(backlog.body)).toMatchObject({ pending: [expect.objectContaining({ localId: sent.localId })] });
+    });
+
     it.each([
         { given: 'their computer is off', chat: { online: false } },
         { given: 'it runs on somebody else\'s computer', chat: { computerOf: 'somebody else' } },
@@ -133,8 +172,9 @@ describe('a message from a person who may steer a stopped Session', () => {
         expect(await chat.start()).toBeNull();
     });
 
-    it('takes no message from a person who may only read', async () => {
-        const chat = await shared({ level: 'view' });
+    it.each(['view', 'withdrawn'] as const)('takes no message or wake request with %s access', async (access) => {
+        const chat = await shared({ level: access === 'view' ? 'view' : 'edit' });
+        if (access === 'withdrawn') await db.sessionGrant.deleteMany({ where: { sessionId: chat.session.id, accountId: chat.guest.id } });
         expect((await chat.send(chat.guest.id)).status).toBeGreaterThanOrEqual(400);
         expect(await chat.start()).toBeNull();
     });

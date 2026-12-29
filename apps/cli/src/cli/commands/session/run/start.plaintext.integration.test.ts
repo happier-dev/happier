@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { startSessionCommandHome } from './sessionCommandHome.testkit';
 
@@ -26,6 +27,32 @@ describe('happier session run start (plaintext integration)', () => {
     expect(parsed, JSON.stringify(parsed)).toMatchObject({ ok: true, kind: 'session_run_start', data: { runId: 'run_shared' } });
     expect(recipientHome.calls).toEqual([{ method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`,
       params: expect.objectContaining({ intent: 'delegate' }) }]);
+  });
+
+  it('starts on an inactive Session for an editor with no computer access', async () => {
+    recipientHome = await startSessionCommandHome(mockIo, { sessionId, mode: 'plain', active: false,
+      recipientAccess: 'edit', wakeFromPending: 'starts', answer: () => ({ runId: 'run_woken', callId: 'call_woken', sidechainId: 'call_woken' }) });
+    const parsed = await recipientHome.run(['run', 'start', sessionId, '--intent', 'delegate', '--agent', 'agent:claude',
+      '--instructions', 'Ask the Session Agent']);
+    expect(parsed, JSON.stringify(parsed)).toMatchObject({ ok: true, kind: 'session_run_start', data: { runId: 'run_woken' } });
+    expect(recipientHome.pendingRequests).toEqual([expect.objectContaining({
+      content: { t: 'plain', v: SESSION_OPEN_REQUEST_V1 }, resumeWhenAvailable: true,
+    })]);
+    expect(recipientHome.pendingRequests[0]).not.toHaveProperty('targetMachineId');
+    expect(recipientHome.calls.map(call => call.method)).toEqual([`${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`]);
+  });
+
+  it('does not start a Run when the Home keeps an inactive Session held by a person', async () => {
+    recipientHome = await startSessionCommandHome(mockIo, { sessionId, mode: 'plain', active: false,
+      recipientAccess: 'edit', wakeFromPending: 'held_by_person', answer: () => undefined });
+    const parsed = await recipientHome.run(['run', 'start', sessionId, '--intent', 'delegate', '--agent', 'agent:claude',
+      '--instructions', 'Ask the Session Agent']);
+    expect(parsed, JSON.stringify(parsed)).toMatchObject({ ok: false, error: {
+      code: 'execution_run_target_unavailable', details: { reason: 'session_resume_failed' },
+    } });
+    expect(recipientHome.wakeObservations).toEqual(['waiting', 'cleared']);
+    expect(recipientHome.pendingRequests).toHaveLength(1);
+    expect(recipientHome.calls).toEqual([]);
   });
 
   it('returns a session_run_start JSON envelope', async () => {

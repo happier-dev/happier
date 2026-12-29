@@ -179,6 +179,31 @@ it.each(['owner', 'colleague'] as const)('opens a Full access guest Session Run 
     });
 });
 
+it('records the owner who starts the Session Run in the CLI', { timeout: 75_000 }, async () => {
+    await withAdmittedSessionRun({ directOwner: true, resume: true, run: async fixture => {
+        fixture.nativeOpen.mockImplementation(createNativeSessionBoundary().open);
+        const { actions, bridge, runtimeAccountId } = admittedRunActions(fixture);
+        const { sessionId } = fixture.session;
+        const started = await actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, {
+            sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+            instructions: 'Inspect the Session changes.', permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+            modelSelection: null, connectedServices: null,
+        }, buildActionExecutorContextForRpc({
+            actionId: EXECUTION_RUN_START_ACTION_ID_V1, defaultSessionId: sessionId, callerAuthority: 'present_user',
+            rpcSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },
+        }));
+        if (!started.ok) throw new Error(JSON.stringify(started));
+        const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+        try {
+            expect(bridge.get(runId)?.personStarterAccountId).toBe(runtimeAccountId);
+            expect(bridge.getPublic(runId)).toMatchObject({ startedByAccountId: runtimeAccountId });
+        } finally {
+            await bridge.stop(runId);
+        }
+    } });
+});
+
 it('keeps the Session sign-in and the colleague starter when an attached Run reopens', { timeout: 75_000 }, async () => {
     const serviceId = 'happier.agent.codex/openai-codex';
     const bindings = (profileId: string) => ({ v: 2 as const, bindingsByServiceId: {
