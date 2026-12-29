@@ -7107,7 +7107,7 @@ const pt = {
     eventAutomationComposer: {
         existingTasks: ({ count }: { count: number }) => count === 1 ? `1 tarefa existente` : `${count} tarefas existentes`,
         openMatchingTasks: 'Abrir em Tarefas',
-        alsoWorkOnThese: 'Trabalhar também nestas tarefas',
+        alsoWorkOnThese: 'Incluir as tarefas que já têm esta etiqueta',
         payloadSample: 'Exemplo de carga útil',
         technicalDetails: 'Detalhes técnicos',
         addFilterClause: 'Filtro',

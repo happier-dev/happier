@@ -486,7 +486,7 @@ describe('workflow editor declared bindings', () => {
         const catalogueScopes: string[] = [];
         let shared = true;
         let ownsConnection = true;
-        let teamCatalogueUnavailable = true;
+        let teamCatalogueUnavailable = false;
         await answerExternalActionAccountForHome(home, serverId, { actionId: 'action.invoke', tokenEpoch: 0, machineId,
             installationId: 'installation', execute: async request => {
                 const { input } = request as { input: { scope: { kind: string; teamId?: string; ownerAccountId?: string } } };
@@ -576,17 +576,32 @@ describe('workflow editor declared bindings', () => {
             return true;
         }).catch(() => false);
         expect.soft(personalBeforeTeam, 'Personal rows appear while a Team response is pending').toBe(true);
-        await act(async () => slowTeam.resolve());
-        await vi.waitFor(() => expect(hasConnection('Shared warehouse')).toBe(true));
+        const searchConnections = async (value: string) => {
+            const search = screen.tree.root.findAll(node => node.props.placeholder === 'common.search'
+                && typeof node.props.onChangeText === 'function').at(-1);
+            if (!search) throw new Error('Expected the connection menu search');
+            await act(async () => search.props.onChangeText(value));
+        };
+        await searchConnections('Shared warehouse');
+        expect(screen.getTextContent()).toContain('common.loading');
+        expect(screen.getTextContent()).not.toContain('common.noMatches');
+        expect(screen.getTextContent()).not.toContain('workflows.bi.resultIncomplete');
         expect(catalogueScopes.slice().sort()).toEqual(['data-team', 'personal', teamId]);
-        expect.soft(screen.getTextContent()).toContain('workflows.bi.resultIncomplete');
-        const search = screen.tree.root.findAll(node => node.props.placeholder === 'common.search'
-            && typeof node.props.onChangeText === 'function').at(-1);
-        if (!search) throw new Error('Expected the connection menu search');
-        await act(async () => search.props.onChangeText('unknown database'));
+
+        await act(async () => slowTeam.resolve());
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Shared warehouse'));
+        expect(screen.getTextContent()).not.toContain('common.loading');
+        expect(catalogueScopes.slice().sort()).toEqual(['data-team', 'personal', teamId]);
+
+        teamCatalogueUnavailable = true;
+        await act(async () => targetMenu()!.props.onOpenChange(false));
+        await act(async () => targetMenu()!.props.onOpenChange(true));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('workflows.bi.resultIncomplete'));
+        await searchConnections('unknown database');
         expect(screen.getTextContent()).toContain('common.noMatches');
-        expect.soft(screen.getTextContent()).toContain('workflows.bi.resultIncomplete');
-        await act(async () => search.props.onChangeText(''));
+        expect(screen.getTextContent()).not.toContain('common.loading');
+        await searchConnections('');
+        catalogueScopes.splice(0, 3);
         await act(async () => targetMenu()!.props.onSelect('more'));
         const allScopes = ['app-team', 'data-team', 'ops-team', 'personal', teamId];
         await vi.waitFor(() => expect(catalogueScopes).toEqual(expect.arrayContaining(allScopes)));
@@ -599,6 +614,10 @@ describe('workflow editor declared bindings', () => {
         await vi.waitFor(() => expect(hasConnection('Operations')).toBe(true));
         expect(screen.getTextContent()).not.toContain('workflows.bi.resultIncomplete');
         expect(catalogueScopes.slice(allScopes.length).sort()).toEqual(allScopes);
+        await searchConnections('unknown database');
+        expect(screen.getTextContent()).toContain('common.noMatches');
+        expect(screen.getTextContent()).not.toContain('common.loading');
+        await searchConnections('');
         await act(async () => unlistedTeam.resolve());
         expect(hasConnection('Old operations')).toBe(false);
         const chooseConnection = async (label: string, menu = targetMenu) => {

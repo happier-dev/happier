@@ -148,6 +148,11 @@ the test starts with the inputs from that Run. The step under test can still
 run Actions. Choose **Unpin** to return to the recorded result. Normal Runs use
 their own results.
 
+If the selected Run hasn't reached the step under test, **Test step** first
+looks there for the earlier outputs it needs. It can use another Run when an
+output is missing. If the read fails, choose **Retry** to read the selected
+output again.
+
 Choose **Use as workflow report…** in **Output**. If Output has a **Result**
 tab, open it first. Then select the result or field to report. After a successful Run, open its **Report** to see the chosen
 value. For Fresh opinions and Debate the report reads **Answers**, and a Run you
@@ -492,8 +497,8 @@ exact label `agent-ok`. Choose a Home in Event setup, a project, a base branch,
 and a reviewer. Enable the Workflow when you are ready for it to claim matching
 Tasks, subject to your Action approval settings. The trigger shows how many of
 your existing Tasks are unstarted and ready with that label. Select **Open in
-Tasks** to see them. Turn on **Also work on these** to include Tasks already
-labelled, including ones that become ready later.
+Tasks** to see them. Turn on **Include already labelled Tasks** to include ones that
+become ready later as well.
 After the watcher restarts, an open, unstarted Task whose label is more than 30 days old can run again if its previous Run has aged out of History.
 
 Each Run uses a new worktree

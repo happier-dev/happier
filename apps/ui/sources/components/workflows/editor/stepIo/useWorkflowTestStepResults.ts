@@ -9,8 +9,9 @@ import type { WorkflowPinnedOutput } from '@/sync/domains/workflows/workflowPinn
 import { useWorkflowEditorRun } from '../useWorkflowEditorRun';
 import { useWorkflowInputProducerReads } from '../useWorkflowTestRunPresentation';
 
-const NO_RESULTS: readonly WorkflowPinnedOutput[] = Object.freeze([]);
-type Search = Readonly<{ key: string; index: number; readRunId: string | null; found: readonly WorkflowPinnedOutput[] }>;
+type ProducerResult = Readonly<{ occurrencePath: WorkflowInvocationPathV1; output: WorkflowPinnedOutput['output'] | undefined }>;
+const NO_RESULTS: readonly ProducerResult[] = Object.freeze([]);
+type Search = Readonly<{ key: string; index: number; readRunId: string | null; found: readonly ProducerResult[] }>;
 
 /**
  * The last known results of the earlier steps a Test step needs, from this Workflow's own Runs: the inspected Run first,
@@ -23,26 +24,35 @@ export function useWorkflowTestStepResults(input: Readonly<{
   runIds: readonly string[];
   retained: readonly WorkflowPinnedOutput[] | undefined;
   lifetime: ServerAccountScopeLifetime | null;
-}>): Readonly<{ results: readonly WorkflowPinnedOutput[]; searching: boolean }> {
+}>): Readonly<{
+  results: readonly WorkflowPinnedOutput[];
+  searching: boolean;
+  unavailable: Readonly<{ failure: unknown; retry: () => void }> | null;
+}> {
   const { needed, runIds, retained, lifetime } = input;
   const searchKey = JSON.stringify([needed, runIds]);
   const [state, setState] = React.useState<Search>({ key: searchKey, index: 0, readRunId: null, found: NO_RESULTS });
   const search: Search = state.key === searchKey ? state : { key: searchKey, index: 0, readRunId: null, found: NO_RESULTS };
-  const results = React.useMemo(() => {
+  const knownResults = React.useMemo(() => {
     const known = [...search.found, ...retained ?? NO_RESULTS];
     return needed.flatMap(path => known.find(result => sameStrictJsonValue(result.occurrencePath, path)) ?? []);
   }, [needed, retained, search.found]);
   // The inspected Run is read even when the shown test already knows every result: its own results are newer.
-  const settledResults = search.index === 0 ? search.found : results;
+  const settledResults = search.index === 0 ? search.found : knownResults;
+  const results = React.useMemo(() => knownResults.flatMap(({ occurrencePath, output }) =>
+    output === undefined ? [] : [{ occurrencePath, output }]), [knownResults]);
   const runId = input.enabled && settledResults.length < needed.length ? runIds[search.index] ?? null : null;
   const run = useWorkflowEditorRun(runId, lifetime);
   const visitProducerPaths = React.useCallback((read: (path: WorkflowInvocationPathV1) => unknown) => {
     for (const path of needed) read(path);
   }, [needed]);
-  const { progress, completed, opening } = useWorkflowInputProducerReads({ enabled: runId !== null, runId,
+  const { progress, lifecycleByPath, opening } = useWorkflowInputProducerReads({ enabled: runId !== null, runId,
     definition: run.detail?.definition ?? null, history: run.history, lifetime, visitProducerPaths });
-  const { pending, failure } = run.history;
-  const settled = search.readRunId === runId && !pending && (failure !== null || (run.detail !== undefined && !opening));
+  const { pending, failure, retry } = run.history;
+  const answered = search.readRunId === runId && !pending;
+  // Only the first Run holds its place when it can't be read; an unreadable older Run is passed over.
+  const unavailable = runId !== null && search.index === 0 && answered && failure !== null ? { failure, retry } : null;
+  const settled = answered && unavailable === null && (failure !== null || (run.detail !== undefined && !opening));
   React.useEffect(() => {
     if (runId === null) return;
     // A Run's read starts with this commit: only what it answers later decides that a result is absent.
@@ -51,10 +61,13 @@ export function useWorkflowTestStepResults(input: Readonly<{
     const known = new Set(settledResults.map(result => JSON.stringify(result.occurrencePath)));
     const found = needed.flatMap(path => {
       const key = JSON.stringify(path);
-      const output = completed.has(key) && !known.has(key) ? progress.get(key)?.result : undefined;
-      return output === undefined ? [] : [{ occurrencePath: path, output }];
+      if (known.has(key)) return [];
+      const lifecycle = lifecycleByPath.get(key);
+      const output = lifecycle === 'completed' ? progress.get(key)?.result : undefined;
+      // A failed occurrence settles this producer without replacing it with an older success.
+      return lifecycle === 'failed' || output !== undefined ? [{ occurrencePath: path, output }] : [];
     });
     setState({ ...search, index: search.index + 1, readRunId: null, found: [...search.found, ...found] });
-  }, [completed, needed, progress, runId, search, settled, settledResults]);
-  return { results, searching: runId !== null };
+  }, [lifecycleByPath, needed, progress, runId, search, settled, settledResults]);
+  return { results, searching: runId !== null && unavailable === null, unavailable };
 }

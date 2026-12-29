@@ -7070,7 +7070,7 @@ const ja = {
     eventAutomationComposer: {
         existingTasks: ({ count }: { count: number }) => `既存のタスク ${count} 件`,
         openMatchingTasks: 'タスクで開く',
-        alsoWorkOnThese: 'これらのタスクも処理する',
+        alsoWorkOnThese: 'このラベルが付いている既存のタスクも含める',
         payloadSample: 'サンプルペイロード',
         technicalDetails: '技術的な詳細',
         addFilterClause: 'フィルター',

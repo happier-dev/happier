@@ -3,6 +3,7 @@ import { DatabaseConnectionTargetV1Schema, type DatabaseConnectionTargetV1 } fro
 import type { DatabaseTargetsListInputV1 } from '@happier-dev/plugin-sdk/database';
 import { workbenchTargetKey } from '@happier-dev/plugins-database-workbench/navigation';
 
+import type { DropdownMenuFooterNote } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { readDeploymentDatabaseTargets } from '@/components/projects/deployments/deploymentReadTransport';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -156,12 +157,15 @@ function WorkflowDatabaseConnectionPicker(props: Readonly<{
     }
     const choices = [...byIdentity].map(([id, { label }]) => ({ id, title: label }));
     const hasSelection = selectedId !== null && byIdentity.has(selectedId);
-    const emptyLabel = !machineId || !lifetime?.isCurrent() ? t('common.unavailable')
-        : pending ? t('common.loading')
-            : incomplete ? t('common.unavailable') : t('plugins.database.catalogue.empty');
+    const available = !!machineId && lifetime?.isCurrent() === true;
+    const loading = available && pending;
+    const emptyLabel = loading ? null
+        : !available || incomplete ? t('common.unavailable') : t('plugins.database.catalogue.empty');
+    const footerNote: DropdownMenuFooterNote | undefined = loading ? { icon: 'clock', text: t('common.loading') }
+        : incomplete ? { icon: 'warning', text: t('workflows.bi.resultIncomplete') } : undefined;
     return <FieldSelect testID={props.testID} title={t('common.choose')} search listsNames
         selectedId={selectedId} onOpenChange={setOpen} emptyLabel={emptyLabel} invalid={props.unavailable && selectedId !== null}
-        {...(incomplete ? { footerNote: { icon: 'warning', text: t('workflows.bi.resultIncomplete') } } : {})}
+        footerNote={footerNote}
         keepsOpen={id => id === 'more'}
         items={[
             ...(selectedId !== null && !hasSelection ? [{ id: selectedId, title: props.selectedTitle, disabled: props.unavailable }] : []),

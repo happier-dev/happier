@@ -1183,6 +1183,79 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         } finally { dispose(); }
     });
 
+    it('can opt in to existing labelled Tasks when the only matching Task is blocked', async () => {
+        const { LABELLED_TASK_EVENT_SEED_V1 } = await import('@happier-dev/protocol/workflows/builtins/taskWorkExamples');
+        const { TaskResourcesListResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
+        const { createPluginTestkit } = await import('@happier-dev/plugin-sdk/testing');
+        const { PLUGIN_MANIFEST, TRIAGE_PLUGIN } = await import('../../../../../../packages/plugins/triage/src/manifest');
+        const { taskEventActions, taskEvents } = await import('../../../../../../packages/plugins/triage/src/internalTasks/automationEvents');
+        const eventRef = LABELLED_TASK_EVENT_SEED_V1.eventRef;
+        const { pluginId, localId } = eventRef;
+        const declaration = taskEvents[localId].declaration;
+        const setupRef = declaration.automation.source.setupActionRef;
+        const setup = taskEventActions[setupRef.localId];
+        const sourceCustody = { kind: 'development' as const, registeredRootId: 'triage-root' };
+        const occurrenceId = 'triage-generation-a';
+        const materializationRef = { machineId: WATCHER_MACHINE_ID, pluginId, materializationId: 'triage-observer' };
+        const executionOrigin = { serverIdentityId: SERVER_IDENTITY_ID,
+            sourceRef: { machineId: WATCHER_MACHINE_ID, pluginId, sourceCustody } };
+        const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+            event: { id: `${pluginId}/${localId}`, identity: eventRef, occurrenceId, sourceCustody,
+                title: declaration.title.fallback, description: null, payloadSchema: declaration.payloadSchema,
+                automation: declaration.automation },
+            setupAction: { id: `${pluginId}/${setupRef.localId}`, identity: setupRef, occurrenceId,
+                title: setup.title.fallback, description: null, inputSchema: setup.inputSchema.jsonSchema, inputHints: null },
+            observationBinding: { executionOrigin, materializationRef },
+        });
+        const inputs = publishDaemonMergedProjectionInputs({ projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+            installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Triage', version: '1.0.0',
+                enabled: true, source: { kind: 'path', locator: '/sources/triage' }, occurrenceId, sourceCustody, executionOrigin } },
+        }), automationEligibleEvents: [event] });
+        const facts = readPluginUiExecutionOriginCandidates({ pluginId, projection: inputs.pluginUiProjection,
+            members: [{ machineId: WATCHER_MACHINE_ID, serverId, serverIdentityId: SERVER_IDENTITY_ID,
+                projection: inputs.pluginUiProjection, phase: 'current', interactionEnabled: true }] });
+        const dispose = publishCommittedAppShellPluginUiProjection(() => inputs.pluginUiProjection,
+            id => id === pluginId ? facts : null);
+        const accountId = 'account-a';
+        const { scope } = captureActiveServerAccountScopeLifetime()!;
+        const label = LABELLED_TASK_EVENT_SEED_V1.initialFilter?.all[0]?.value;
+        const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: TRIAGE_PLUGIN });
+        const source = await (async () => {
+            try {
+                return PluginEventAutomationSetupResultV1Schema.parse(
+                    await kit.invokeAction(setupRef.localId, { v: 1, serverId: scope.serverId }));
+            } finally { await kit.dispose(); }
+        })();
+        const tasks = [
+            { id: 'blocked', title: 'Blocked task', labels: [label], blockedBy: ['blocker'] },
+            { id: 'blocker', title: 'Blocker', labels: [], blockedBy: [] },
+        ];
+        harness.answer(serverId, 'GET /v1/tasks', { body: TaskResourcesListResponseV1Schema.parse({ tasks: tasks.map(task => ({
+            ownerAccountId: accountId, taskId: task.id, access: 'owner', encryptionMode: 'plain', encryptedDataKey: null, version: 1,
+            content: { t: 'plain', v: { ...task, done: false, createdAt: 1, updatedAt: 1 } },
+        })) }) });
+        harness.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+        const seed: PluginEventAutomationEditSeed = {
+            ...editSeed(event),
+            source,
+            observation: { kind: 'checkpointedPull', watcherMaterializationRef: materializationRef },
+            filter: LABELLED_TASK_EVENT_SEED_V1.initialFilter ?? null,
+        };
+        try {
+            const hook = await renderHook(() => usePluginEventAutomationComposer({
+                machineId: WATCHER_MACHINE_ID, serverId, projectionPhase: 'ready', projectionInputs: inputs, initialEditSeed: seed,
+            }));
+            await waitForHomeGovernance(() => {
+                expect(hook.getCurrent().createDraft).not.toBeNull();
+                expect(harness.requestsFor('/v1/tasks').length).toBeGreaterThan(0);
+            });
+            expect(hook.getCurrent().labelledTaskQueue).toMatchObject({ matches: null, includeExisting: false });
+            await act(async () => hook.getCurrent().labelledTaskQueue?.setIncludeExisting(true));
+            expect(hook.getCurrent().createDraft?.draft.source.sourceConfig).toMatchObject({ v: 1, serverId: scope.serverId, observingSince: expect.any(Number), includeExisting: true });
+            expect(hook.getCurrent().createDraft?.draft.source.sourceInstanceId).toBe(source.sourceInstanceId);
+        } finally { dispose(); }
+    });
+
     it.each(['sentry', 'posthog'] as const)('admits the real %s source through shared watcher selection without a portable release', async (provider) => {
         const { PLUGIN_MANIFEST: declared } = provider === 'sentry'
             ? await import('../../../../../../packages/plugins/sentry/src/manifest')

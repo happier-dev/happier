@@ -7031,7 +7031,7 @@ const zhHant = {
     eventAutomationComposer: {
         existingTasks: ({ count }: { count: number }) => `${count} 項現有任務`,
         openMatchingTasks: '在任務中開啟',
-        alsoWorkOnThese: '也處理這些任務',
+        alsoWorkOnThese: '納入已有此標籤的任務',
         payloadSample: '範例有效負載',
         technicalDetails: '技術細節',
         addFilterClause: '篩選',

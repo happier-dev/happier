@@ -390,8 +390,8 @@ export function FieldSelect(props: Readonly<{
     onSelect: (id: string) => void;
     onOpenChange?: (open: boolean) => void;
     stackField?: boolean;
-    /** The menu's line when it has no rows (a list still loading, or none to choose). */
-    emptyLabel?: string;
+    /** The menu's line when it has no rows. Null hides it while a footer explains the state. */
+    emptyLabel?: string | null;
     footerNote?: DropdownMenuFooterNote;
     /** An option that acts in place (a retry) and leaves the menu open on its result. */
     keepsOpen?: (id: string) => boolean;

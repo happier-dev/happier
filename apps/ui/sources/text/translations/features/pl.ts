@@ -7137,7 +7137,7 @@ const pl = {
     eventAutomationComposer: {
         existingTasks: ({ count }: { count: number }) => count === 1 ? `1 istniejące zadanie` : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? `${count} istniejące zadania` : `${count} istniejących zadań`,
         openMatchingTasks: 'Otwórz w Zadaniach',
-        alsoWorkOnThese: 'Zajmij się także tymi zadaniami',
+        alsoWorkOnThese: 'Uwzględnij zadania, które mają już tę etykietę',
         payloadSample: 'Przykładowy ładunek',
         technicalDetails: 'Szczegóły techniczne',
         addFilterClause: 'Filtr',

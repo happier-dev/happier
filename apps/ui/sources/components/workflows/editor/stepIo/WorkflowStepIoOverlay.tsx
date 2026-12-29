@@ -26,6 +26,7 @@ import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAg
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
@@ -43,6 +44,7 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { WorkflowRunOccurrenceSelector } from '@/components/workflows/run/WorkflowRunSteps';
 import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
 import { formatWorkflowLoopSentence } from '../../presentation/workflowContainerSentences';
+import { formatWorkflowProblemMessage } from '../../presentation/workflowProblemPresentation';
 import { projectAcceptedWorkflowRunTarget } from '../../run/projectAcceptedWorkflowRunTarget';
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '@/components/workflows/presentation/workflowBlockKindGlyph';
 import { workflowBlockKindLabel, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
@@ -442,7 +444,15 @@ export function WorkflowStepIoOverlay(
           <Text testID={`${id}-kind`} style={styles.kindLine} numberOfLines={1}>{kindLine}</Text>
         )}
         {sourceEdited ? <Text style={styles.kindLine}>{t('workflows.run.stepIo.editedSinceRun')}</Text> : null}
-        {testStepNote === null ? null : (
+        {lastResults.unavailable ? (
+          <SurfaceStateCard
+            kind="unavailable"
+            size="line"
+            lineLayout="notice"
+            title={formatWorkflowProblemMessage(lastResults.unavailable.failure)}
+            action={{ label: t('common.retry'), onPress: lastResults.unavailable.retry, testID: `${id}-test-step-retry` }}
+          />
+        ) : testStepNote === null ? null : (
           <Text testID={`${id}-test-step-note`} style={styles.kindLine} accessibilityLiveRegion="polite" role="status">{testStepNote}</Text>
         )}
       </View>
@@ -479,7 +489,7 @@ export function WorkflowStepIoOverlay(
         <ToolbarButton
           label={t('workflows.run.stepIo.testStep')}
           busy={testStepBusy}
-          disabled={testStepBusy || sourceUnresolved}
+          disabled={testStepBusy || sourceUnresolved || lastResults.unavailable !== null}
           onPress={() => {
             if (missingResults.length > 0) {
               setMissingResultsAsked(true);

@@ -4,7 +4,7 @@ export const english = {
     eventAutomationComposer: {
         existingTasks: ({ count }: { count: number }) => count === 1 ? `1 existing Task` : `${count} existing Tasks`,
         openMatchingTasks: 'Open in Tasks',
-        alsoWorkOnThese: 'Also work on these',
+        alsoWorkOnThese: 'Include already labelled Tasks',
         payloadSample: 'Sample payload',
         technicalDetails: 'Technical details',
         addFilterClause: 'Filter',

@@ -769,7 +769,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
             count: queueCount,
             href: buildPluginAppPageRoutePath(buildTriageLabelledTaskQueuePageV1(queueLabel)),
         } : null;
-        return matches || includeExisting ? { matches, includeExisting, setIncludeExisting } : undefined;
+        return queueLabel !== null || includeExisting ? { matches, includeExisting, setIncludeExisting } : undefined;
     }, [includeExisting, queueCount, queueLabel, setIncludeExisting]);
 
     const maximumObservationAgeMs = React.useMemo(

@@ -326,7 +326,7 @@ export function useWorkflowRunStepOutput(input: Readonly<{
 }
 
 const EMPTY_PRODUCER_PROGRESS: ReadonlyMap<string, WorkflowProgressEnvelopeV1> = new Map();
-const EMPTY_COMPLETED: ReadonlySet<string> = new Set();
+const EMPTY_PRODUCER_LIFECYCLES: ReadonlyMap<string, WorkflowRunInvocationFact['lifecycle']> = new Map();
 
 type WorkflowInputProducerRead = Readonly<{
     enabled: boolean;
@@ -348,8 +348,7 @@ export function useWorkflowInputProducerProgress(input: WorkflowInputProducerRea
 /** The same read with whether the Run's steps or a body are still being opened, for a consumer that acts on an absent result. */
 export function useWorkflowInputProducerReads(input: WorkflowInputProducerRead): Readonly<{
     progress: ReadonlyMap<string, WorkflowProgressEnvelopeV1>;
-    /** The producers whose invocation completed, so its result is settled. */
-    completed: ReadonlySet<string>;
+    lifecycleByPath: ReadonlyMap<string, WorkflowRunInvocationFact['lifecycle']>;
     opening: boolean;
 }> {
     const activeLifetime = useActiveServerAccountScopeLifetime();
@@ -369,10 +368,10 @@ export function useWorkflowInputProducerReads(input: WorkflowInputProducerRead):
     );
     const matched = React.useMemo(() => {
         if (!enabled || definition === null || invocations === undefined) {
-            return { progress: EMPTY_PRODUCER_PROGRESS, completed: EMPTY_COMPLETED, toOpen: [] as readonly Readonly<{ id: string; contentRevision: string }>[] };
+            return { progress: EMPTY_PRODUCER_PROGRESS, lifecycleByPath: EMPTY_PRODUCER_LIFECYCLES, toOpen: [] as readonly Readonly<{ id: string; contentRevision: string }>[] };
         }
         const progress = new Map<string, WorkflowProgressEnvelopeV1>();
-        const completed = new Set<string>();
+        const lifecycleByPath = new Map<string, WorkflowRunInvocationFact['lifecycle']>();
         const toOpen: Array<Readonly<{ id: string; contentRevision: string }>> = [];
         const seenOpen = new Set<string>();
         // A producer can supply the index of another read. Walk the visible references again
@@ -383,9 +382,9 @@ export function useWorkflowInputProducerReads(input: WorkflowInputProducerRead):
             if (opened !== undefined) return opened;
             const blockProjection = selectWorkflowTestStepProjection(invocations, definition, path.blockId);
             const fact = blockProjection?.byPathKey.get(key)?.fact;
+            if (fact) lifecycleByPath.set(key, fact.lifecycle);
             if (fact?.opened && fact.opened.index.contentRevision === fact.contentRevision) {
                 progress.set(key, fact.opened.progress);
-                if (fact.lifecycle === 'completed') completed.add(key);
                 return fact.opened.progress;
             }
             const requested = fact ?? selectWorkflowTestStepRead(invocations, definition, path.blockId, path.scope);
@@ -395,7 +394,7 @@ export function useWorkflowInputProducerReads(input: WorkflowInputProducerRead):
             }
             return undefined;
         });
-        return { progress, completed, toOpen };
+        return { progress, lifecycleByPath, toOpen };
     }, [definition, enabled, invocations, visitProducerPaths]);
 
     const openSignature = matched.toOpen.map((item) => `${item.id}:${item.contentRevision}`).join('|');
@@ -412,7 +411,7 @@ export function useWorkflowInputProducerReads(input: WorkflowInputProducerRead):
         return () => { controller.abort(); retirement.dispose(); };
     }, [enabled, lifetime, onReadFailure, openSignature, readAttempt, runId, visible]);
 
-    return { progress: matched.progress, completed: matched.completed, opening: invocations === undefined || matched.toOpen.length > 0 };
+    return { progress: matched.progress, lifecycleByPath: matched.lifecycleByPath, opening: invocations === undefined || matched.toOpen.length > 0 };
 }
 
 /** In-place results consume the same paged Action, fact store and Home wake as Run detail. */

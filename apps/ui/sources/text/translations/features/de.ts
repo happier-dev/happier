@@ -7124,7 +7124,7 @@ const eventAutomationComposerTranslations = { de: {
     eventAutomationComposer: {
         existingTasks: ({ count }: { count: number }) => count === 1 ? `1 vorhandene Aufgabe` : `${count} vorhandene Aufgaben`,
         openMatchingTasks: 'In Aufgaben öffnen',
-        alsoWorkOnThese: 'Auch diese bearbeiten',
+        alsoWorkOnThese: 'Bereits so markierte Aufgaben einbeziehen',
         payloadSample: 'Beispiel-Payload',
         technicalDetails: 'Technische Details',
         addFilterClause: 'Filter',
