@@ -266,7 +266,9 @@ function useConfiguredWidgetTargetFacts(input: ConfiguredWidgetTargetOptions, is
     const activeViewer = useActiveServerAccountScope();
     const viewer = input.accountLifetime?.scope ?? activeViewer;
     const usesActiveAccount = areServerAccountScopesEqual(activeViewer, viewer);
-    const workspaceRefs = useProjectAccountWorkspaceRefs(enabled && usesActiveAccount && targetDeclaration.kind === 'workspace');
+    const needsWorkspace = enabled && targetDeclaration.kind === 'workspace';
+    const activeWorkspaceRefs = useProjectAccountWorkspaceRefs(needsWorkspace && usesActiveAccount);
+    const workspaceRefs = usesActiveAccount ? activeWorkspaceRefs : input.projectContext?.addressedWorkspaceRefs;
     const profile = useProfile(profile => ({ id: profile.id,
         connectedAccountsV4: profile.connectedAccountsV4, connectedAccountGroupsV4: profile.connectedAccountGroupsV4 }), PROFILE_WIDGET_TARGET_KEYS);
     const purposePaths = React.useMemo(

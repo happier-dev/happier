@@ -16,8 +16,7 @@ import { WidgetAreaPresetLine } from '@/components/widgets/area/WidgetAreaPreset
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { WidgetSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { useActiveServerAccountScope, useWorkspaceRefs } from '@/sync/domains/state/storage';
-import { resolveProjectCheckoutWorkspaceRef } from '@/sync/domains/workspaces/workspaceRefs';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 
@@ -39,10 +38,8 @@ export function ProjectOverviewWidgets(props: Readonly<{
     bar?: React.ReactNode;
 }>): React.ReactElement {
     const projectName = props.projectName ?? resolveWorkspaceRefDisplayName(props.workspaceRef);
-    const refs = useWorkspaceRefs();
-    const activeCheckout = React.useMemo(() => resolveProjectCheckoutWorkspaceRef(refs, props.workspaceRef, props.activeRootPath) ?? undefined,
-        [props.activeRootPath, props.workspaceRef, refs]);
-    const binding = useProjectWidgetAreaBinding({ serverId: props.workspaceRef.serverId, projectName, projectRef: props.workspaceRef, activeCheckout,
+    const binding = useProjectWidgetAreaBinding({ serverId: props.workspaceRef.serverId, projectName, projectRef: props.workspaceRef,
+        activeRootPath: props.activeRootPath,
         layoutId: props.layoutId, artifactId: props.artifactId, ownerAccountId: props.ownerAccountId, attachedDashboard: props.attachedDashboard,
         onSelectLayout: props.onSelectDashboard });
     // The bar is the Overview's own dashboard header unless a host supplies another (a Team Source view).
@@ -71,13 +68,10 @@ export function ProjectWidgetsPane(props: Readonly<{
     activeRootPath: string;
     testID: string;
 }>): React.ReactElement {
-    const refs = useWorkspaceRefs();
-    const activeCheckout = React.useMemo(() => resolveProjectCheckoutWorkspaceRef(refs, props.workspaceRef, props.activeRootPath) ?? undefined,
-        [props.activeRootPath, props.workspaceRef, refs]);
     return (
         <ItemList testID={props.testID} containerStyle={PANE_COLUMN}>
             <ProjectAsideWidgets serverId={props.workspaceRef.serverId} projectName={resolveWorkspaceRefDisplayName(props.workspaceRef)}
-                projectRef={props.workspaceRef} activeCheckout={activeCheckout} testID={`${props.testID}.area`} />
+                projectRef={props.workspaceRef} activeRootPath={props.activeRootPath} testID={`${props.testID}.area`} />
         </ItemList>
     );
 }
