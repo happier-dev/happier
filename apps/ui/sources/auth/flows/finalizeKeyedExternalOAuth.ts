@@ -22,6 +22,7 @@ export async function finalizeKeyedExternalOAuth(input: Readonly<{
     provisioningFinalize?: Readonly<{
         request: ServerResponseRequest;
         endpoint: UnansweredKeySignInEndpoint;
+        onIssued?: () => void;
         onUnconfirmed: (secret: Uint8Array) => Promise<void>;
     }>;
     ownsCustody: () => Promise<boolean>;
@@ -72,6 +73,7 @@ export async function finalizeKeyedExternalOAuth(input: Readonly<{
                 onIssued: () => {
                     input.signal?.throwIfAborted();
                     issued = true;
+                    provisioning.onIssued?.();
                 },
             }, async (response) => {
                 refused = !response.ok;
