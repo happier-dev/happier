@@ -8,6 +8,16 @@ import { formatToolPermissionDecisionLabel } from '@/components/approvals/approv
 import { t } from '@/text';
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 
+export function resolveToolWriteRefusalMessage(reason: string | null | undefined, compact = false): string | null {
+    switch (reason) {
+        case PLAN_WRITE_REFUSED_REASON_V1:
+            return compact ? t('errors.planWriteRefused') : t('errors.planWriteRefusedDetails');
+        case READ_ONLY_WRITE_REFUSED_REASON_V1:
+            return compact ? t('errors.readOnlyWriteRefused') : t('errors.readOnlyWriteRefusedDetails');
+    }
+    return null;
+}
+
 export function resolveToolPermissionTerminalErrorMessage(params: Readonly<{
     tool: ToolCall;
     metadata: Metadata | null;
@@ -26,12 +36,8 @@ export function resolveToolPermissionTerminalErrorMessage(params: Readonly<{
     const decision = formatToolPermissionDecisionLabel(permission);
     if (decision) return decision;
     if (permission?.status !== 'denied') return null;
-    switch (permission.reason) {
-        case PLAN_WRITE_REFUSED_REASON_V1:
-            return params.compact ? t('errors.planWriteRefused') : t('errors.planWriteRefusedDetails');
-        case READ_ONLY_WRITE_REFUSED_REASON_V1:
-            return params.compact ? t('errors.readOnlyWriteRefused') : t('errors.readOnlyWriteRefusedDetails');
-    }
+    const writeRefusalMessage = resolveToolWriteRefusalMessage(permission.reason, params.compact);
+    if (writeRefusalMessage) return writeRefusalMessage;
     const canBlameReadOnlyMode = (() => {
         if (params.metadata?.permissionMode !== 'read-only') return false;
         const agentId = params.historicalAgentId ?? resolveAgentIdFromSessionMetadata(params.metadata);

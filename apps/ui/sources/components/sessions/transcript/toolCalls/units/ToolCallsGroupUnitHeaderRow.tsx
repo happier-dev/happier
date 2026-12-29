@@ -23,6 +23,7 @@ import {
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import { useToolMessagesInFlight } from '@/components/tools/shell/presentation/useToolCallsInFlight';
 import { resolveTranscriptToolCallsCollapsedPreviewCount } from '@/sync/domains/settings/transcriptToolCallsCollapsedPreviewCount';
+import { resolveToolCallsGroupPresentation } from '../resolveToolCallsGroupPresentation';
 import { resolveToolCallsGroupRunLine } from '../toolCallsGroupRunLine';
 import type { ToolCallsGroupUnitRowCommonProps } from './unitRowProps';
 
@@ -76,6 +77,12 @@ export const ToolCallsGroupUnitHeaderRowWithSessionCommon = React.memo(function 
 
     const density = props.messageDisplayCommon.transcriptDensity ?? 'full';
     const previewCount = resolveTranscriptToolCallsCollapsedPreviewCount(props.toolChromeCommon.transcriptToolCallsCollapsedPreviewCount);
+    const hasVisibleTools = summary.singleWriteRefusalLabel !== undefined && resolveToolCallsGroupPresentation({
+        toolCalls: toolMessages,
+        expanded: props.expanded,
+        collapsedPreviewCount: previewCount,
+        showToolCalls: props.toolChromeCommon.showToolCalls,
+    }).showBody;
     const runLine = React.useMemo(() => resolveToolCallsGroupRunLine({
         toolMessages,
         metadata: props.metadata,
@@ -106,6 +113,7 @@ export const ToolCallsGroupUnitHeaderRowWithSessionCommon = React.memo(function 
                         expanded={props.expanded}
                         onToggleExpanded={onToggleExpanded}
                         showToolCalls={props.toolChromeCommon.showToolCalls}
+                        hasVisibleTools={hasVisibleTools}
                         runLine={runLine}
                         // The row above is a message's action row, whose buttons overhang into this card: split the room.
                         hitReach={{ top: resolveMessageActionNeighbourGapPx(theme) / 2 }}

@@ -4,6 +4,7 @@ import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/derive
 import { isToolCallOnOfflineMachine, resolveInactiveSessionToolCallFailure } from '@/components/tools/shell/permissions/resolveInactiveSessionToolCallFailure';
 import { formatApprovalDecisionFailureLabel, formatApprovalStatusLabel, formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
 import { resolveToolActionFailure, toolActionOutcomeLabel } from '@/components/tools/shell/presentation/resolveToolActionFailure';
+import { resolveToolWriteRefusalMessage } from '@/components/tools/shell/permissions/resolveToolPermissionTerminalErrorMessage';
 import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import { readDeclinedApprovalAtToolCall } from '@/components/tools/shell/views/toolApprovalPromptMatching';
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
@@ -18,6 +19,7 @@ export type ToolCallsGroupSummary = Readonly<{
     refused: number;
     /** Decision words come from the same presenter as the tool row. Absent for ordinary policy refusals. */
     refusalLabel?: string;
+    singleWriteRefusalLabel?: string;
     /** True when a typed Action failure is among the failures, so the header uses the row's word ("Failed"). */
     failuresAreActionOutcomes: boolean;
     /** Why the Machine is away when it is known ("Asleep"). */
@@ -40,6 +42,7 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
     let hasDecisionRefusal = false;
     let failuresAreActionOutcomes = false;
     let sawPermissionDenied = false;
+    let singleWriteRefusalLabel: string | null = null;
     let sawRunning = false;
     let sawStopped = false;
     let sawMachineOffline = false;
@@ -80,9 +83,13 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
                 refused += 1;
                 hasDecisionRefusal = true;
                 refusalLabels.add(decisionLabel);
-            } else if (tool.permission?.status === 'denied') sawPermissionDenied = true;
-            // A declined Action approval has no permission request: the Action was refused by the person.
-            else {
+            } else if (tool.permission?.status === 'denied') {
+                sawPermissionDenied = true;
+                if (!onlyRefusals && params.toolMessages.length === 1) {
+                    singleWriteRefusalLabel = resolveToolWriteRefusalMessage(tool.permission.reason, true);
+                }
+            } else {
+                // A declined Action approval has no permission request: the Action was refused by the person.
                 refused += 1;
                 if (declinedApproval) {
                     hasDecisionRefusal = true;
@@ -111,6 +118,7 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
     return { status, failed, refused, failuresAreActionOutcomes,
         ...(status === 'machine_offline' && params.machinePowerWord ? { machinePowerWord: params.machinePowerWord } : {}),
         ...(hasDecisionRefusal ? { refusalLabel: [...refusalLabels].join(' · ') } : {}),
+        ...(status === 'permission_denied' && singleWriteRefusalLabel ? { singleWriteRefusalLabel } : {}),
     };
 }
 

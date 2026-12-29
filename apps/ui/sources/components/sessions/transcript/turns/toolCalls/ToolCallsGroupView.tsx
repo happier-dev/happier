@@ -198,6 +198,7 @@ export const ToolCallsGroupViewWithSessionCommon = React.memo((props: ToolCallsG
                 expanded={expanded}
                 onToggleExpanded={onToggleExpanded}
                 showToolCalls={props.toolChromeCommon.showToolCalls}
+                hasVisibleTools={showBody}
                 runLine={runLine}
             />
 
