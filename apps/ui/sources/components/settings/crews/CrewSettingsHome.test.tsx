@@ -15,6 +15,7 @@ import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/ma
 import { RegistryShelf } from '@/components/capabilities/add/RegistryShelf';
 import { measureMountedCollections, renderScreen, standardCleanup, teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
 import { Modal } from '@/modal';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -304,6 +305,44 @@ it('names the page when there are no crews, and Describe goes to Machine setup w
     expect(screen.getTextContent()).toContain(t('crews.emptyTitle'));
     await screen.pressByTestIdAsync('settings.crews.empty.describe');
     expect(navigation.push).toHaveBeenCalledWith(MACHINES_ADD_ROUTE);
+});
+
+it('opens Describe and its editable draft in the Home of the Crew collection', async () => {
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const store = createArtifactStoreBoundary({ ownerAccountId: () => 'crew-account', encryptionMode: 'plain' });
+    const served = await serveActionHomes({
+        homes: [
+            { key: 'crews', serverUrl: 'https://describe-crews.test', serverIdentityId: 'srv_describe_crews',
+                accountId: 'crew-account', currentAccount: true },
+            { key: 'active', serverUrl: 'https://describe-active.test', serverIdentityId: 'srv_describe_active',
+                accountId: 'active-account', currentAccount: true },
+        ],
+        route: async request => {
+            if (request.path === '/v1/machines') return Response.json([
+                createPlainMachineRowFixture({ id: request.home + '-machine', accountId: request.accountId! }),
+            ]);
+            return createEmptyActionAutomationIndexHttpResponse(request.path) ?? store.handle(request.path + request.url.search);
+        },
+    });
+    onTestFinished(served.dispose);
+    const serverId = served.homes.crews!.id;
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    for (const [home, accountId] of [['crews', 'crew-account'], ['active', 'active-account']] as const) {
+        const scope = { serverId: served.homes[home]!.id, accountId };
+        await publishMachineInventoryForTest(scope, [createHydratedPlainMachineFixture({ id: home + '-machine', accountId })]);
+    }
+    const screen = await renderScreen(<Crews serverId={serverId}><CrewSettingsHome /></Crews>);
+    await vi.waitFor(() => expect(screen.findByTestId('settings.crews.empty')).not.toBeNull());
+    await prepareSessionDraftPersistenceStorage();
+    await screen.pressByTestIdAsync('settings.crews.empty.describe');
+    await vi.waitFor(() => expect(navigation.push.mock.lastCall?.[0]).toMatchObject({ pathname: '/new' }));
+    const { params } = navigation.push.mock.calls.at(-1)![0];
+    expect(params).toMatchObject({ spawnServerId: serverId, draftServerId: serverId, draftAccountId: 'crew-account' });
+    expect(readNewSessionDraftFromRepository({ scope: { serverId, accountId: 'crew-account' }, draftId: params.draftId }))
+        .toMatchObject({ input: t('crews.describePrompt') });
+    expect(readNewSessionDraftFromRepository({ scope: { serverId: served.homes.active!.id, accountId: 'active-account' },
+        draftId: params.draftId })).toBeNull();
 });
 
 it('shows six of your crews, and the rest when you ask for them', async () => {

@@ -19,6 +19,7 @@ import {
     type MachineAdministrationTargetSelectionV1,
 } from '@/sync/domains/machines/administration/useTargetSelection';
 import { areMachineDisplaySemanticsEqual } from '@/sync/domains/machines/machineDisplayRenderable';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { describeMachineLockedReason, getMachineSentenceName, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { presentMachineAdministrationTargetState } from '@/components/settings/machines/MachineAdministrationTargetSelector';
@@ -95,12 +96,15 @@ function machineAdministrationTargetsEqualOrBothNull(
 export function useAgentsAdministrationTargetSelection(
     route?: MachineAdministrationTargetRouteParamsV1,
     rows: 'choices' | 'selected' = 'selected',
+    accountScope?: ServerAccountScope | null,
 ): MachineAdministrationTargetSelectionV1 {
     const initialTarget = React.useMemo(() => route ? readMachineAdministrationTargetRouteParams(route) : null,
         [route?.machineId, route?.serverIdentityId]);
     return useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.agents, {
         explicitSelection: 'lastKnown',
         rows,
+        accountScope: accountScope ?? undefined,
+        enabled: accountScope !== null,
         ...(route ? { initialTarget } : {}),
     });
 }

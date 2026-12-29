@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { buildCrewArtifactHeaderV1, type CrewArtifactV1 } from '@happier-dev/protocol/sessions';
+import { CREW_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -73,4 +74,15 @@ it('reads a decided Crew change as the members it wrote', async () => {
     expect(text).toContain('Release lead');
     expect(text).toContain('Tester');
     expect(text).not.toContain(t('crews.changeRemoved'));
+});
+
+it('shows the proposed name, description and roster when approving a new Crew', async () => {
+    const request = { actionId: CREW_CREATE_ACTION_ID_V1, status: 'open', preview: undefined,
+        actionArgs: { crew: { ...asked, description: 'Check the release before publishing.' } } } as const;
+    const screen = await renderScreen(<ActionApprovalFieldsCard presentation={describeApprovalActionFields(request)}
+        request={request} serverId={null} testID="crew-approval" />);
+    const text = screen.getTextContent();
+    for (const value of ['Release crew', 'Check the release before publishing.', 'Release lead', 'Reviewer', 'Tester']) {
+        expect(text).toContain(value);
+    }
 });
