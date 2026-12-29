@@ -156,7 +156,13 @@ describe.skipIf(process.platform === 'win32')('a typed command that runs in a wa
     expect(screen()).toContain('OWN PROCESS');
   });
 
-  it.each([
+  it.each<{
+    starts: boolean;
+    when: string;
+    args?: string[];
+    signedIn?: boolean;
+    shellOnly?: Record<string, string>;
+  }>([
     { starts: false, when: 'a list is read', args: ['session', 'list'] },
     { starts: true, when: 'an Agent starts' },
     { starts: true, when: 'a Session is resumed', args: ['resume'] },
