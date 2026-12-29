@@ -6,7 +6,7 @@ import { getUsageQueryKey, normalizeUsageQuery, resolveUsageQueryPeriod, usageQu
 import { hasUsageAccountingCalendarDemand, type UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
 import { projectUsageCostFactTotals } from './usageCostFactTotals.js';
 import { allocateUsageOutcomes, resolveUsageMergedOutcomePeriod, summarizeUsageMergedOutcomes, projectUsageWorkSummary, resolveUsageWorkOutcomeAdmissions, type UsageMergedOutcomeSummary, type UsageWorkEvidence } from './usageOutcomeAllocation.js';
-import { hasUsagePullRequestRead, projectUsagePublicWorkLenses, readUsageWorkSessionTurns } from './usageWorkSources.js';
+import { hasUsagePullRequestRead, isUsageWorkReadFailureCode, projectUsagePublicWorkLenses, readUsageWorkSessionTurns } from './usageWorkSources.js';
 import type { ScmBranchWorkEvidence } from '../scm/branches.js';
 import { resolveUsageHowYouWork, type UsageHowYouWorkDetailInput, type UsageSessionEvidenceCoverage } from './resolveUsageHowYouWork.js';
 import type { UsageWorkIntervalsInput } from './usageWorkIntervals.js';
@@ -37,6 +37,7 @@ export { canRetainUsageReadFailure, readUsageAuthorityRefusalCode, readUsageOlde
   UsageQueryResultSliceSchema, UsageQuerySourceStateSchema, UsageQuerySourceStatusSchema } from './projectUsageQueryDelivery.js';
 export type { UsagePoolSourceSnapshot, UsageQueryBatchResult, UsageQueryPoolSnapshot, UsageQueryResultSlice,
   UsageQuerySourceState, UsageSharedQuota } from './projectUsageQueryDelivery.js';
+export { isUsageWorkReadFailureCode } from './usageWorkSources.js';
 export { projectUsagePoolHeadline, projectUsagePoolRoster } from './usagePoolHeadline.js';
 export { USAGE_POOLED_UNUSED_VALUE_UNAVAILABLE } from './usagePlanInsights.js';
 export type { UsagePlanInsights } from './usagePlanInsights.js';
@@ -928,7 +929,7 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
       && snapshot?.value !== undefined && !readUsageWorkSessionTurns(snapshot.value)?.length;
     // A pending reread carries readable witnesses and their date, while its
     // status describes the replacement. An identical settled failure can reuse its state.
-    const workSource: UsageQuerySourceState = awaitingWorkMembership || priorWorkSource?.errorCode === 'work_evidence_failed'
+    const workSource: UsageQuerySourceState = awaitingWorkMembership || priorWorkSource !== undefined && isUsageWorkReadFailureCode(priorWorkSource.errorCode)
       && failedWork && priorWorkSource.status === 'stale'
       && workSnapshot.errorCode === priorWorkSource.errorCode
       && workSnapshot.updateRequired === priorWorkSource.updateRequired

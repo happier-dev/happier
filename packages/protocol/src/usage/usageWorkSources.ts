@@ -31,7 +31,12 @@ type UnreadReason = keyof UnreadSessions | 'machine_offline' | 'machine_admissio
 export type SessionWorkSourceResult = Readonly<(
     | { status: 'unsupported' | 'error' | 'unknown' }
     | { status: 'partial' | 'unsupported' | 'error'; evidence: readonly UsageWorkEvidence[]; branchEvidence?: readonly ScmBranchWorkEvidence[] }
-) & { unreadReason?: UnreadReason; pullRequestsRead?: true; targetFailure?: WorkTargetFailure }>;
+) & { unreadReason?: UnreadReason; pullRequestsRead?: true; targetFailure?: WorkTargetFailure; errorCode?: string }>;
+
+/** Sessions could not be read, whether or not every one of them gave the same named reason. */
+export function isUsageWorkReadFailureCode(code: string | undefined): boolean {
+    return code === 'work_evidence_failed' || code === SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED;
+}
 
 function classifyUnreadReason(code: string | undefined): UnreadReason {
     switch (code) {
@@ -198,9 +203,10 @@ export async function collectUsageWorkSources(input: Readonly<{
                         continue;
                     }
                     if (row.status === 'error') {
+                        const { errorCode } = row;
                         results.set(session.sessionId, row.evidence === undefined && row.branchEvidence === undefined
-                            ? unreadSession(row.errorCode)
-                            : { status: 'error', unreadReason, evidence: [], branchEvidence: [] });
+                            ? { ...unreadSession(errorCode), errorCode }
+                            : { status: 'error', unreadReason, errorCode, evidence: [], branchEvidence: [] });
                         continue;
                     }
                     results.set(session.sessionId, { status: row.status,
@@ -239,9 +245,11 @@ export async function collectUsageWorkSources(input: Readonly<{
         const unreadSessions: UnreadSessions = {};
         const unreadBySession: [string, keyof UnreadSessions][] = [];
         let hasOfflineMachine = false;
-        for (const [index, { unreadReason }] of selected.entries()) {
+        let remoteAuthFailures = 0;
+        for (const [index, { unreadReason, errorCode }] of selected.entries()) {
             if (unreadReason === undefined) continue;
             if (unreadReason === 'machine_offline') hasOfflineMachine = true;
+            if (errorCode === SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED) remoteAuthFailures++;
             const reason = unreadReason === 'machine_offline' || unreadReason === 'machine_admission_unavailable'
                 ? 'machine_unavailable' : unreadReason;
             unreadSessions[reason] = (unreadSessions[reason] ?? 0) + 1;
@@ -257,7 +265,10 @@ export async function collectUsageWorkSources(input: Readonly<{
         const targetFailure = selected.find(source => source.targetFailure?.updateRequired)?.targetFailure
             ?? selected.find(source => source.targetFailure)?.targetFailure;
         const { updateRequired } = targetFailure ?? {};
-        const errorCode = targetFailure?.errorCode ?? (readFailed ? 'work_evidence_failed'
+        // A single query-level code can replace the generic failures only when it explains all of them.
+        const remoteAuthRequired = remoteAuthFailures > 0 && remoteAuthFailures === unreadSessions.failed;
+        const errorCode = targetFailure?.errorCode ?? (remoteAuthRequired ? SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED
+            : readFailed ? 'work_evidence_failed'
             : hasOfflineMachine && (status === 'unknown' || status === 'partial') ? 'machine_offline' : undefined);
         if (asOfMs === undefined) return {
             query, status: 'pending', evidence, branchEvidence,

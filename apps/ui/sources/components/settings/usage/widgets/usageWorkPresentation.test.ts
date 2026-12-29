@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
+import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
 import { getUsageQueryKey, normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import {
@@ -114,6 +116,16 @@ describe('Work coverage details', () => {
     expect(readUsagePageWorkCauses([first, second]).map(usageWorkCauseLabel)).toEqual([
       t('usage.board.work.workUnreadUnreachableSome'), t('usage.board.work.workUnreadOtherSome'),
     ]);
+  });
+
+  it('shows the forge authentication refusal in Work details', () => {
+    const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 }, session: 'session', includeWorkEvidence: true });
+    const errorCode = SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED;
+    const slice: UsageQueryResultSlice = { key: getUsageQueryKey(query), requestedQuery: query, shownQuery: query,
+      pending: false, sources: [{ source: 'work', status: 'error', errorCode, unreadSessions: { failed: 1 } }] };
+    const label = getScmUserFacingError({ errorCode, fallback: 'Work unavailable' });
+    expect(readUsagePageWorkCauses([slice]).map(usageWorkCauseLabel)).toEqual([label]);
+    expect(usageWorkLinksNotice(slice).cause).toBe(label);
   });
 
   it('reuses the settled allocation reasons for cards and sibling-only batch publications', () => {

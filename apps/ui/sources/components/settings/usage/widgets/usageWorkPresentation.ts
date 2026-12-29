@@ -6,7 +6,8 @@ import { readUsageContributionCount } from '@happier-dev/protocol/usage/usageJoi
 import type { RepositoryCheckpointCommitEvidence } from '@happier-dev/protocol/sessions/changes/types';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import type { UsageQueryResultSlice, UsageQuerySourceState } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import type { ScmPullRequestSummary } from '@happier-dev/protocol/scm';
+import { SCM_OPERATION_ERROR_CODES, type ScmPullRequestSummary } from '@happier-dev/protocol/scm';
+import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
 import { usageSourceTitle } from '@/sync/domains/usage/usageLabels';
 import { t } from '@/text';
@@ -199,7 +200,7 @@ export function readUsageWorkOutcomesEvidence(slice: UsageQueryResultSlice, proj
 }
 
 type UsageWorkUnreachableCause = Readonly<{ kind: 'unreachable'; count: number | null }>;
-type UsageWorkUnreadCause = UsageWorkUnreachableCause | Readonly<{ kind: 'unread'; count: number | null }>;
+type UsageWorkUnreadCause = UsageWorkUnreachableCause | Readonly<{ kind: 'unread' | 'remote_auth_required'; count: number | null }>;
 
 export function readUsageWorkUnreachableCause(source: UsageQuerySourceState | undefined): UsageWorkUnreachableCause | null {
   const count = source?.unreadSessions?.machine_unavailable;
@@ -208,15 +209,21 @@ export function readUsageWorkUnreachableCause(source: UsageQuerySourceState | un
 
 function readUsageWorkUnreadCauses(source: UsageQuerySourceState | undefined): UsageWorkUnreadCause[] {
   const unread = source?.unreadSessions ?? {};
-  const other = (unread.not_entitled ?? 0) + (unread.timed_out ?? 0) + (unread.failed ?? 0);
+  const remoteAuthRequired = source?.errorCode === SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED;
+  const other = (unread.not_entitled ?? 0) + (unread.timed_out ?? 0) + (remoteAuthRequired ? 0 : unread.failed ?? 0);
   const causes: UsageWorkUnreadCause[] = [];
   const unreachable = readUsageWorkUnreachableCause(source);
   if (unreachable) causes.push(unreachable);
+  if (remoteAuthRequired) causes.push({ kind: 'remote_auth_required', count: null });
   if (other > 0) causes.push({ kind: 'unread', count: other });
   return causes;
 }
 
 export function usageWorkCauseLabel(cause: UsageWorkUnreadCause): string {
+  if (cause.kind === 'remote_auth_required') {
+    return getScmUserFacingError({ errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED,
+      fallback: t('usage.board.work.workUnreadOtherSome') });
+  }
   if (cause.count === null) {
     return t(cause.kind === 'unreachable' ? 'usage.board.work.workUnreadUnreachableSome' : 'usage.board.work.workUnreadOtherSome');
   }
