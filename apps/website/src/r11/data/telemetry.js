@@ -743,10 +743,6 @@ export default {
           'Are my app’s AI costs mixed with my agents’ usage?',
           'No. Your app’s model calls show as “Your apps” in Usage, priced with your Usage prices, and are never added to what your agents use.',
         ],
-        [
-          'When is Telemetry available?',
-          'Telemetry is included in Happier 0.3. Join 0.3 Alpha for the waitlist and #0-3-alpha on Discord.',
-        ],
       ],
     },
   ],

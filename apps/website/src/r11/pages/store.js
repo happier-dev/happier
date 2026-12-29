@@ -344,9 +344,9 @@ function sourcesHTML(k) {
   }
   out.push(boundHTML(k));
   // A community source the app also checks for this kind, with nothing published yet: its listings appear on the next refresh.
-  const quiet = quietSources(k.id);
+  const quiet = quietSources(k.id).filter((id) => !DATA.sources[id].error && !(DATA.communityUnavailable && DATA.sources[id].format === 'happier-catalog'));
   if (quiet.some((id) => DATA.sources[id].format !== 'happier-catalog')) {
-    out.push(`<p class="src">${and(quiet.map(sourceLink))} list no ${esc(lowerLabel(k))} yet. Theirs appear here once they publish.</p>`);
+    out.push(`<p class="src">${and(quiet.map(sourceLink))} ${quiet.length === 1 ? 'lists' : 'list'} no ${esc(lowerLabel(k))} yet. Theirs appear here once they publish.</p>`);
   }
   for (const id of staleSources(k.id)) {
     const d = DATA.sources[id].lastGoodAt?.slice(0, 10);

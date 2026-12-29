@@ -698,7 +698,6 @@ export default {
         ['Can a Discussion connect to Slack, Discord, Telegram, Email, or GitHub?', 'Yes. Point any Channels binding at a Discussion. Outside threads become root messages, replies can go back out with optional publication approval, and inbound files arrive from Slack, Discord, Telegram, and Email (GitHub is text only, and files are never sent back out).'],
         ['What can the server still see when a Discussion is end-to-end encrypted?', 'Titles, message bodies, attachments, and Task comments are end-to-end encrypted. The server still sees structural metadata needed to deliver messages: room and message IDs, ordering, author and mentioned Account IDs, timestamps, archive state, read cursors, encrypted message size, and pause-after-N-turns settings.'],
         ['Can messages or Discussions be edited or deleted?', 'Discussions use archive and restore rather than silent message edits or room deletion, so team decisions remain auditable. Individual attachments can be removed by the author or room owner, and a Task’s own comment thread is deleted only if the Task itself is deleted.'],
-        ['When are Discussions available?', 'Join the 0.3 Alpha for Discussions and an invite to #0-3-alpha on Discord.'],
       ],
     },
   ],

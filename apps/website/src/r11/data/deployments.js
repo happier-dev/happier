@@ -435,7 +435,6 @@ export default {
             ['Deployers', 'Managers, members, or chosen teammates per Environment'],
             ['Surfaces', 'Independent "Ask first" / "Allowed" across UI, Agent, MCP, CLI'],
             ['Pricing facts', 'Published prices with their date and source, never guessed'],
-            ['Availability', 'Part of the Happier 0.3 alpha'],
           ],
           code: PERMS_PROOF,
           cap: 'Per-Environment deployer roles and independent per-surface Action approvals.',
@@ -499,10 +498,6 @@ export default {
         [
           'Can I switch a Cloudflare Pages project between direct upload and Git integration later?',
           'No, Cloudflare Pages source choice is permanent at creation. Happier surfaces this upfront during setup so you pick the right mode once.',
-        ],
-        [
-          'When are Deployments available?',
-          'Deployments are part of the Happier 0.3 alpha. Join the 0.3 alpha waitlist for early access and join #0-3-alpha on Discord.',
         ],
       ],
     },

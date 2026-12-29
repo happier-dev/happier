@@ -29,7 +29,10 @@ it('keeps the loaded Community listings through an outage, says so and asks agai
     let answer = () => Response.json({ v: 1, kind: 'happier-catalog', items: [listed('quick', 'Quick Review'), listed('long', 'Long Review')] });
     vi.stubGlobal('fetch', async (url: string) => {
         if (url === '/r11/data/store/index.json') {
-            return Response.json({ kinds: {}, sources: {}, items: [], total: 0, pageSize: 1, featured: [], jobs: [], discoveryCopy: {} });
+            return Response.json({ kinds: {}, items: [], total: 0, sources: {
+                'happier-catalog': { title: 'Happier catalog', format: 'happier-catalog', kinds: { role: { count: 0 } } },
+                'community-npm': { title: 'Community npm', format: 'npm', kinds: { role: { count: 0 } } },
+            }, pageSize: 1, featured: [], jobs: [], discoveryCopy: {} });
         }
         if (url === import.meta.env.HAPPIER_COMMUNITY_CATALOG_URL) return answer();
         throw new Error(`Unexpected Store request ${url}`);
@@ -48,6 +51,8 @@ it('keeps the loaded Community listings through an outage, says so and asks agai
     more.click();
     await vi.waitFor(() => expect(titles()).toEqual(['Quick Review', 'Long Review']));
     expect(retry()).toBeNull();
+    const listsNothing = () => Array.from(document.querySelectorAll('.src'), line => line.textContent).find(line => line?.includes('yet'));
+    expect(listsNothing()).toContain('Happier catalog and Community npm list');
 
     answer = () => new Response('', { status: 503 });
     const oldURL = location.href;
@@ -55,6 +60,8 @@ it('keeps the loaded Community listings through an outage, says so and asks agai
     window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL, newURL: location.href }));
     await vi.waitFor(() => expect(retry()).not.toBeNull());
     expect(titles()).toEqual(['Quick Review', 'Long Review']);
+    // Nobody asked the catalog that can't be reached, so the page can't say it is empty.
+    expect(listsNothing()).toMatch(/^Community npm lists? /);
 
     answer = () => Response.json({ v: 1, kind: 'happier-catalog', items: [listed('fresh', 'Fresh Review')] });
     retry()!.click();

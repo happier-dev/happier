@@ -664,10 +664,6 @@ export default {
           'Where does the bot run, and how do I stop it on one machine?',
           'You choose which machine runs each bot and can transfer it to another machine with review. To stop all channel intake on one machine immediately without restarting the daemon, turn off channel intake for that machine.',
         ],
-        [
-          'When are Channels available?',
-          'Channels are part of Happier 0.3, currently in alpha. Join the 0.3 alpha waitlist to get early access and join #0-3-alpha on Discord.',
-        ],
       ],
     },
   ],
