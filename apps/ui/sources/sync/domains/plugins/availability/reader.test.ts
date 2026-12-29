@@ -1777,7 +1777,7 @@ describe('Plugin Account Availability reader', () => {
 
     it('classifies a fleet census with linear rather than quadratic read cost', () => {
         const absent = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ ...intentRead(), intent: null, release: null, uiArtifacts: [] });
-        const measure = (count: number) => {
+        const createCensus = (count: number) => {
             const base = snapshot().materializations[0]!;
             const rows = Array.from({ length: count }, (_, index) => ({ ...base,
                 machineId: `machine-${index}`, materializationId: `install-${index}`,
@@ -1785,21 +1785,31 @@ describe('Plugin Account Availability reader', () => {
             const reader = createPluginAccountAvailabilityReader({ scope, snapshot: snapshot({
                 intentReads: [{ pluginId: base.pluginId, response: absent }], materializations: rows, snapshots: [],
             }) });
-            // Warm both the real classification and its immutable snapshot projection.
-            reader.classifyRelease(rows[0]!);
-            let unexpected = 0;
+            return () => {
+                let unexpected = 0;
+                for (let pass = 0; pass < 4; pass += 1) for (const row of rows) {
+                    if (reader.classifyRelease(row).releaseContent !== 'unknown') unexpected += 1;
+                }
+                return unexpected;
+            };
+        };
+        const smallCensus = createCensus(500);
+        const largeCensus = createCensus(2_000);
+        // Warm both census sizes before comparing read cost, after projection construction.
+        expect(smallCensus()).toBe(0);
+        expect(largeCensus()).toBe(0);
+        const measure = (classify: () => number) => {
             const start = performance.now();
-            for (let pass = 0; pass < 4; pass += 1) for (const row of rows) {
-                if (reader.classifyRelease(row).releaseContent !== 'unknown') unexpected += 1;
-            }
+            const unexpected = classify();
             const elapsed = performance.now() - start;
             expect(unexpected).toBe(0);
             return elapsed;
         };
         // The live QA Account has 1,889 installations. Compare scaling at that
         // order of magnitude instead of imposing a machine-specific time limit.
-        const small = Math.min(...Array.from({ length: 3 }, () => measure(500)));
-        const large = Math.min(...Array.from({ length: 3 }, () => measure(2_000)));
+        const samples = Array.from({ length: 3 }, () => ({ small: measure(smallCensus), large: measure(largeCensus) }));
+        const small = Math.min(...samples.map(sample => sample.small));
+        const large = Math.min(...samples.map(sample => sample.large));
         expect(large / small).toBeLessThan(8);
     });
 
