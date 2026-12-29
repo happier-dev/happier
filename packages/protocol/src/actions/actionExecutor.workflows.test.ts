@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { createWorkflowActionExecutor } from './executor/workflowAccountActions.js';
 import { createActionAutomationHttpPortV1, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from './executor/actionAutomationAdmission.js';
@@ -311,6 +312,7 @@ describe('createActionExecutor (Workflow family)', () => {
         accountId: 'account-1',
         principalId: 'principal-1',
         credentialId: 'credential-1',
+        grant: API_TOKEN_FULL_GRANT_V1,
       },
     })).resolves.toEqual({
       ok: false,
@@ -398,6 +400,7 @@ describe('createActionExecutor (Workflow family)', () => {
         accountId: 'account-1',
         principalId: 'principal-1',
         credentialId: 'credential-1',
+        grant: API_TOKEN_FULL_GRANT_V1,
       },
       externalActionTarget: {
         kind: 'machine',
