@@ -290,9 +290,10 @@ lines.close(); process.stdin.destroy();\n`);
                 const frame = MachineEffectInternalRequestSchema.parse(JSON.parse(stdin.trim()));
                 if (frame.mode === 'check' && !('steps' in frame)) throw new Error('Unexpected firewall check frame');
                 if ('preparation' in frame) throw new Error('Unexpected preparation frame');
+                if ('repairAccess' in frame) throw new Error('Unexpected SSH repair access frame');
                 const result = frame.mode === 'check'
                     ? { status: 'checked', plan: await machineSetup.checkMachineSetupEffectPlan({ basis: frame.basis, steps: frame.steps, backend }) }
-                    : await machineSetup.applyMachineSetupEffectPlans({ ...frame,
+                    : await machineSetup.applyMachineSetupEffectPlans({ ...('intent' in frame ? { intent: frame.intent } : { plans: frame.plans }),
                         daemonUsername: 'daemonUsername' in frame ? frame.daemonUsername ?? undefined : undefined, backend });
                 stdout = JSON.stringify({ type: 'result', result }) + '\n';
             }

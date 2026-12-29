@@ -934,7 +934,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         const hostedWorkerConsents = [{ service: 'always_on', purpose: 'api_deploy' }] as const;
         const config = appConfig.loadAppConfig();
         const pin = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...config, happierCloudBrokerPin: {
-            homeOrigin: `https://saved-secret-operations-${mode}${home}.test`, homeId: 'srv_unconfirmed_broker_home',
+            v: 1, homeOrigin: `https://saved-secret-operations-${mode}${home}.test`, homeId: 'srv_unconfirmed_broker_home',
             brokerId: 'private-broker', proofLifetimeMs: 55_000,
             wrappingKey: { keyId: 'broker-key',
                 publicKey: encodeBase64((await createXWingDraft11Recipient(new Uint8Array(32).fill(10))).publicKey, 'base64url') },
@@ -3510,8 +3510,8 @@ describe('Saved Secret operations through their real Account and Action owners',
                 resourceDataKey: key, randomBytes: tweetnacl.randomBytes }), expectedRevision, key);
         const homeOrigin = `https://${account.homeId.replace(/^srv_/, '').replace('secret_operations_', 'saved-secret-operations-')}.test`;
         const config = appConfig.loadAppConfig();
-        const pinnedConfig = { ...config, happierCloudBrokerPin: {
-            homeOrigin, homeId: account.homeId, brokerId, wrappingKey, proofLifetimeMs: 55_000,
+        const pinnedConfig: appConfig.AppConfig = { ...config, happierCloudBrokerPin: {
+            v: 1, homeOrigin, homeId: account.homeId, brokerId, wrappingKey, proofLifetimeMs: 55_000,
             callbackUrl: 'https://broker.example.test/oauth/callback', appCallbackUrl: 'happier://broker/callback',
         } };
         const installedPin = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...config, happierCloudBrokerPin: undefined });

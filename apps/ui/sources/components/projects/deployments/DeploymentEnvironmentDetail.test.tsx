@@ -6148,16 +6148,16 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
     }) });
     const first = createDeploymentReceiptDetailV1();
     if (first.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
-    const replacement = {
+    const replacement = createDeploymentReceiptDetailV1({
       deployment: createOpenedReceiptHeaderV1({
         id: 'replacement-b', targetLinkId: link.id, state: 'failed', requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002,
       }),
       content: { ...first.content, sourceIntent: { ...first.content.sourceIntent, sha: 'b'.repeat(40) },
-        failure: { code: 'deployment_health_check_failed', phase: 'activate' } as const,
+        failure: { code: 'deployment_health_check_failed', phase: 'activate' },
         machineResults: [{ machineId: member.machineId, installationId: member.installationId,
-          activation: 'succeeded', ...(running ? { currentDeploymentId: 'replacement-b' } : {}), health: 'unhealthy', steps: [] } as const],
+          activation: 'succeeded', ...(running ? { currentDeploymentId: 'replacement-b' } : {}), health: 'unhealthy', steps: [] }],
       },
-    };
+    });
     const { controller, detail } = controllerFor({ detail: base, receipt: incumbent,
       history: [replacement, incumbent], openedHistory: true });
     const opened: string[] = [];

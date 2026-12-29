@@ -7,7 +7,7 @@ import type { ProjectSourceAccessCapture } from './projectSourceReadCapture';
 describe('Source page capture cost', () => {
     it('projects the server Source creation time as optional public metadata', () => {
         const row: ProjectSourceRow = { id: 'source', createdByAccountId: 'owner', revision: 1, name: 'Source',
-            owner: { kind: 'account', accountId: 'owner' }, audience: [], attachments: [], repository: null,
+            owner: { kind: 'account', accountId: 'owner' }, audience: [], attachments: [], repository: null, repositorySetByAccountId: null,
             defaultRef: null, subdir: null, deletedAt: null, createdAt: new Date(1_700_000_000_000), updatedAt: new Date(0) };
         expect(sourceFromRow(row)).toEqual({ success: true, data: expect.objectContaining({ createdAt: 1_700_000_000_000 }) });
     });
@@ -17,7 +17,7 @@ describe('Source page capture cost', () => {
         const source: ProjectSourceRow = { id: 'source', createdByAccountId: 'owner', revision: 1, name: 'Group Source',
             owner: { kind: 'account', accountId: 'owner' },
             audience: [{ principal: { kind: 'group', teamId: 'team', groupId: 'group' }, level: 'view' }],
-            attachments: [], repository: null, defaultRef: null, subdir: null, deletedAt: null,
+            attachments: [], repository: null, repositorySetByAccountId: null, defaultRef: null, subdir: null, deletedAt: null,
             createdAt: new Date(0), updatedAt: new Date(0) };
         let reads = 0;
         const snapshot: ProjectSourceAccessCapture = {
