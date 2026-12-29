@@ -12,7 +12,7 @@ import { readAllActionOperations } from '@/sync/domains/actionOperations/useActi
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
-import { sessionSetManualReadStateWithServerScope } from '@/sync/ops';
+import { sessionsMarkReadWithServerScope } from '@/sync/ops/sessionReadState';
 import {
     deleteSessionDraft, deleteSessionDraftWithScopedRuntime, getSessionDraftSnapshot,
     materializeExactSessionDraftWithScopedRuntime,
@@ -206,7 +206,8 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
                     readState: accountScoped && !areServerProfileIdentifiersEquivalent(target.serverId, serverId) ? undefined : 'unread',
                 })),
                 context: {
-                    setManualReadState: (target, state) => sessionSetManualReadStateWithServerScope(target.sessionId, state, { serverId: target.serverId }),
+                    markSessionsRead: ({ serverId, targets: group }) =>
+                        sessionsMarkReadWithServerScope(serverId ?? '', group.map(target => target.sessionId), context.signal),
                     ...(context.signal ? { cancelSignal: { isCancelled: () => context.signal?.aborted === true } } : {}),
                 },
             });

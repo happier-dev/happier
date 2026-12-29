@@ -169,6 +169,7 @@ export function buildInboxSessionPresentation(params: Readonly<{
                 key: buildServerScopedSessionKey(candidate.sessionId, serverId),
                 sessionId: candidate.sessionId,
                 serverId,
+                title: candidate.title,
                 readState: 'unread',
             });
         }

@@ -759,34 +759,32 @@ export async function acceptAccountSessionFollowOnceDeliveryInTx(tx: Tx, input: 
     return consumeAccountSessionFollowOnceInTx(tx, { ...input, accepted: true });
 }
 
-/** Explicit mark-read/settle clears only the fulfilled request it observed for each Session. */
+/** Explicit mark-read clears only the fulfilled request it observed for each Session. */
 export async function clearFulfilledAccountSessionFollowOnceBatchInTx(tx: Tx, input: Readonly<{
     accountId: string;
     requests: readonly Readonly<{ sessionId: string; notifyOnce: string }>[];
-}>): Promise<boolean> {
+}>): Promise<ReadonlySet<string>> {
     const { accountId } = input;
     const fulfilled = input.requests.filter(({ notifyOnce }) => parsePersistedPersonalFollowOnceV1(notifyOnce)?.state === 'fulfilled');
-    let cleared = 0;
+    const cleared = new Set<string>();
     for (const chunk of portableQueryChunks({ values: fulfilled, bindingsPerValue: 2, fixedBindings: 1 })) {
-        const result = await tx.accountSessionFollow.updateMany({
+        const { count } = await tx.accountSessionFollow.updateMany({
             where: { accountId, OR: [...chunk] },
             data: { notifyOnce: null },
         });
-        cleared += result.count;
+        if (count === 0) continue;
+        if (count === chunk.length) {
+            for (const { sessionId } of chunk) cleared.add(sessionId);
+            continue;
+        }
+        const rows = await tx.accountSessionFollow.findMany({
+            where: { accountId, sessionId: { in: chunk.map(item => item.sessionId) }, notifyOnce: null },
+            select: { sessionId: true },
+        });
+        for (const { sessionId } of rows) if (sessionId !== null) cleared.add(sessionId);
     }
-    if (cleared === 0) return false;
-    await markSessionFollowsChangedInTx(tx, { accountId });
-    return true;
-}
-
-export async function clearFulfilledAccountSessionFollowOnceInTx(tx: Tx, input: Readonly<{
-    accountId: string; sessionId: string;
-}>): Promise<boolean> {
-    const { accountId, sessionId } = input;
-    const row = await tx.accountSessionFollow.findUnique({ where: { accountId_sessionId: input }, select: { notifyOnce: true } });
-    return row?.notifyOnce != null && await clearFulfilledAccountSessionFollowOnceBatchInTx(tx, {
-        accountId, requests: [{ sessionId, notifyOnce: row.notifyOnce }],
-    });
+    if (cleared.size > 0) await markSessionFollowsChangedInTx(tx, { accountId });
+    return cleared;
 }
 
 /** Atomically replaces one Home's durable Include in Voice membership. */

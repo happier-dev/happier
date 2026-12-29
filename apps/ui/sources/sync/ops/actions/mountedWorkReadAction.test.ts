@@ -39,11 +39,11 @@ it('acknowledges an exact Inbox address from voice through the production bulk-r
         homes: [{ key: 'session', serverUrl: 'https://session-actions.test', accountId: 'session-account', currentAccount: true }],
         route: request => {
             if (request.path === '/v1/features') return Response.json(features);
-            if (request.method !== 'POST' || request.path !== '/v2/sessions/worker/read-state') return undefined;
+            if (request.method !== 'POST' || request.path !== '/v2/sessions/read-state') return undefined;
             writes.push({ accountId: request.accountId, body: request.body });
-            return Response.json({ success: true, ...SessionReadStateSetResultV1Schema.parse({
+            return Response.json({ results: [{ sessionId: 'worker', success: true, ...SessionReadStateSetResultV1Schema.parse({
                 state: 'read', lastViewedSessionSeq: 12, didChange: true,
-            }) });
+            }) }] });
         },
     });
     const disconnect = await home.restoreActiveConnection();
@@ -57,7 +57,70 @@ it('acknowledges an exact Inbox address from voice through the production bulk-r
         } });
         if (!response.ok) throw new Error('Expected voice Inbox acknowledgement');
         expect(AppShellActionOutputSchemas['inbox.mark_all_read'].parse(response.result)).toEqual(response.result);
-        expect(writes).toEqual([{ accountId: 'session-account', body: { state: 'read' } }]);
+        expect(writes).toEqual([{ accountId: 'session-account', body: { sessionIds: ['worker'] } }]);
+    } finally { await disconnect(); await home.dispose(); }
+});
+
+it.each([5, 40, 200])('marks %i Inbox Sessions with one Home write and reports the failed Session', async total => {
+    installDisconnectedServerSocketBoundary();
+    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: {} });
+    const writes: string[] = [];
+    const read = { success: true, state: 'read', lastViewedSessionSeq: 12, didChange: true };
+    const home = await serveSessionActionHome({
+        homes: [{ key: 'session', serverUrl: 'https://inbox-read-count.test', accountId: 'reader', currentAccount: true }],
+        route: request => {
+            if (request.path === '/v1/features') return Response.json(features);
+            if (request.method !== 'POST' || !request.path.endsWith('/read-state')) return undefined;
+            writes.push(request.path);
+            if (request.path === '/v2/sessions/read-state') {
+                const { sessionIds } = request.body as { sessionIds: string[] };
+                return Response.json({ results: sessionIds.map(sessionId => ({
+                    sessionId,
+                    ...(sessionId === 'unread-0' ? { error: 'Forbidden' } : read),
+                })) });
+            }
+            return request.path.includes('/unread-0/')
+                ? Response.json({ error: 'Forbidden' }, { status: 403 })
+                : Response.json(read);
+        },
+    });
+    const disconnect = await home.restoreActiveConnection();
+    try {
+        const targets = Array.from({ length: total }, (_, index) => ({ serverId: home.serverId, sessionId: `unread-${index}` }));
+        const response = await createFixtureActionExecute()('inbox.mark_all_read', { targets },
+            { surface: 'voice', serverId: home.serverId, runtimeAccountId: 'reader' });
+        expect(response).toEqual({ ok: true, result: { results: targets.map((target, index) => ({
+            ...target, status: index === 0 ? 'failed' : 'succeeded',
+        })) } });
+        expect(writes).toEqual(['/v2/sessions/read-state']);
+    } finally { await disconnect(); await home.dispose(); }
+});
+
+it.each([
+    { enabled: false }, { approvalRequiredSurfaces: ['ui'] },
+])('keeps the Inbox unread when the Home’s manual read policy blocks the write (%j)', async policy => {
+    installDisconnectedServerSocketBoundary();
+    const writes: unknown[] = [];
+    const home = await serveSessionActionHome({
+        homes: [{ key: 'reader', serverUrl: 'https://inbox-read-policy.test', accountId: 'reader', currentAccount: true,
+            settings: { actionsSettingsV1: { v: 1, actions: { 'session.read_state.set': policy } } },
+        }],
+        route: request => {
+            if (request.path === '/v1/features') return Response.json({ features: {}, capabilities: {} });
+            if (request.method !== 'POST' || !request.path.endsWith('/read-state')) return undefined;
+            writes.push(request.body);
+            return Response.json({ results: ['a', 'b'].map(sessionId => ({
+                sessionId, success: true, state: 'read', lastViewedSessionSeq: 2, didChange: true,
+            })) });
+        },
+    });
+    const disconnect = await home.restoreActiveConnection();
+    try {
+        const targets = ['a', 'b'].map(sessionId => ({ serverId: home.serverId, sessionId }));
+        const response = await createFixtureActionExecute()('inbox.mark_all_read', { targets },
+            { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: home.serverId });
+        expect(response).toEqual({ ok: true, result: { results: targets.map(target => ({ ...target, status: 'failed' })) } });
+        expect(writes).toEqual([]);
     } finally { await disconnect(); await home.dispose(); }
 });
 
@@ -71,13 +134,13 @@ it('marks only the calling Account’s Home for an Agent and marks both Homes fr
         ],
         route: request => {
             if (request.path === '/v1/features') return Response.json(features);
-            if (request.method !== 'POST' || request.path !== '/v2/sessions/worker/read-state' || !request.accountId) return undefined;
-            expect(request.body).toEqual({ state: 'read' });
+            if (request.method !== 'POST' || request.path !== '/v2/sessions/read-state' || !request.accountId) return undefined;
+            expect(request.body).toEqual({ sessionIds: ['worker'] });
             const didChange = !readByAccount.includes(request.accountId);
             readByAccount.push(request.accountId);
-            return Response.json({ success: true, ...SessionReadStateSetResultV1Schema.parse({
+            return Response.json({ results: [{ sessionId: 'worker', success: true, ...SessionReadStateSetResultV1Schema.parse({
                 state: 'read', lastViewedSessionSeq: 12, didChange,
-            }) });
+            }) }] });
         },
     });
     try {
@@ -149,16 +212,19 @@ it('clears a manually unread Session on an unfocused Home from the mounted Inbox
                 return Response.json({ session: { ...record, latestReadyEventSeq: session.latestReadyEventSeq,
                     viewer: createSessionOwnerViewerFixture(session) } });
             }
-            if (request.method !== 'POST' || request.path !== `${path}/read-state`) return undefined;
+            const batch = request.path === '/v2/sessions/read-state';
+            if (request.method !== 'POST' || (!batch && request.path !== `${path}/read-state`)) return undefined;
             expect(request.accountId).toBe(`${request.home}-account`);
-            const { state } = SessionReadStateRouteRequestBodyV1Schema.parse(request.body);
+            if (batch) expect(request.body).toEqual({ sessionIds: [session.id] });
+            const state = batch ? 'read' : SessionReadStateRouteRequestBodyV1Schema.parse(request.body).state;
             const lastViewedSessionSeq = state === 'read' ? session.seq : session.seq - 1;
             const didChange = session.lastViewedSessionSeq !== lastViewedSessionSeq;
             session.lastViewedSessionSeq = lastViewedSessionSeq;
             session.unreadSince = state === 'unread' ? now : null;
-            const response = Response.json(SessionReadStateRouteSuccessResponseV1Schema.parse({
+            const result = SessionReadStateRouteSuccessResponseV1Schema.parse({
                 success: true, state, lastViewedSessionSeq, didChange, viewer: createSessionOwnerViewerFixture(session),
-            }));
+            });
+            const response = Response.json(batch ? { results: [{ sessionId: session.id, ...result }] } : result);
             readResponses.push({ home: request.home, status: response.status, state, lastViewedSessionSeq, didChange });
             return response;
         },

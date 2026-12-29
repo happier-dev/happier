@@ -110,6 +110,8 @@ export function useInboxSessionReadMarking(
       const statuses = new Map<string, ReadStatus>(requested.map(({ key }) => [key, 'skipped']));
       if (pending.length === 0) return statuses;
       const requestedKeys = new Set(pending.map((target) => target.key));
+      const failedTitles = () => pending.filter(target => statuses.get(target.key) === 'failed')
+        .map(target => target.title ?? target.sessionId);
       applyPendingReadKeys(
         new Set([...pendingReadKeysRef.current, ...requestedKeys]),
       );
@@ -138,9 +140,8 @@ export function useInboxSessionReadMarking(
         for (const { serverId, sessionId, status } of result.results) {
           statuses.set(sessionAddressKey({ serverId, sessionId }), status);
         }
-        const failed = result.results.filter(
-          ({ status }) => status === 'failed',
-        ).length;
+        const failures = failedTitles();
+        const failed = failures.length;
         if (skippedReasons.length > 0) {
           Modal.alert(
             t('sessionsList.selectionResult', {
@@ -152,17 +153,17 @@ export function useInboxSessionReadMarking(
               skipped: skippedReasons.length,
               cancelled: 0,
             }),
-            [...new Set(skippedReasons)].join('\n'),
+            [...new Set(skippedReasons), ...failures].join('\n'),
           );
         } else if (failed > 0) {
           Modal.alert(
             t('common.error'),
-            t('sessionInfo.failedToMarkSessionRead'),
+            [t('sessionInfo.failedToMarkSessionRead'), ...failures].join('\n'),
           );
         }
       } catch (error) {
         for (const key of requestedKeys) statuses.set(key, 'failed');
-        const fallbackMessage = t('sessionInfo.failedToMarkSessionRead');
+        const fallbackMessage = [t('sessionInfo.failedToMarkSessionRead'), ...failedTitles()].join('\n');
         const failure = readTypedAppFailure(error);
         if (failure) alertActionExecutionFailure(failure, { fallbackMessage, closedCodesOnly: true });
         else Modal.alert(t('common.error'), fallbackMessage);

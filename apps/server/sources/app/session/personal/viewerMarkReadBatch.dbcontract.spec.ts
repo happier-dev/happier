@@ -7,7 +7,7 @@ import { createPresentUserSessionAccessAuthentication } from "@/app/session/acce
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
-import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
+import { observePrismaRequests, selectsField } from "@/testkit/observeSqliteRequests";
 import { applyViewerMarkReadBatchInTx } from "./readState";
 
 describe("Viewer mark-read batches", () => {
@@ -95,15 +95,15 @@ describe("Viewer mark-read batches", () => {
             let replacedOnce = false;
             let movedCursor = false;
             // Put writes at the storage boundary after the old values have been read.
-            const stop = observePrismaRequests(db, { async after({ model, action }) {
-                if (action !== "findMany") return;
-                if (model === "AccountSessionFollow" && !replacedOnce) {
+            const stop = observePrismaRequests(db, { async after(request) {
+                if (request.model !== "Session" || request.action !== "findMany") return;
+                if (selectsField(request, "accountFollows") && !replacedOnce) {
                     replacedOnce = true;
                     await tx.accountSessionFollow.updateMany({
                         where: { accountId, sessionId: replaced! }, data: { notifyOnce: replacement },
                     });
                 }
-                if (model === "AccountSessionReadState" && !movedCursor) {
+                if (selectsField(request, "accountReadStates") && !movedCursor) {
                     movedCursor = true;
                     await tx.accountSessionReadState.updateMany({
                         where: { accountId, sessionId: replaced! }, data: { lastViewedSessionSeq: 6 },

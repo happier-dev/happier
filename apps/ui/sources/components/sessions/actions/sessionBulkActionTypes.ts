@@ -50,6 +50,7 @@ export type SessionBulkReadState = 'read' | 'unread';
 export type SessionBulkActionTarget = Readonly<{
     key: string;
     sessionId: string;
+    title?: string;
     serverId?: string | null;
     active?: boolean;
     hasRecoverableTerminalHost?: boolean;
@@ -156,6 +157,7 @@ export type SessionBulkActionExecutionContext = Readonly<{
     stopSession?: SessionBulkOperation;
     archiveSession?: (target: SessionBulkActionTarget, operation?: SessionArchiveOperation) => Promise<SessionBulkMutationResult>;
     unarchiveSession?: SessionBulkOperation;
+    markSessionsRead?: SessionBulkGroupOperation<object>;
     setManualReadState?: SessionBulkReadStateOperation;
     stopSessionAndMaybeArchive?: SessionBulkStopAndArchiveOperation;
 

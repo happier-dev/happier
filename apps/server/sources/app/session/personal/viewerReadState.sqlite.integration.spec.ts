@@ -49,11 +49,13 @@ const authentication = createPresentUserSessionAccessAuthentication();
 
 describe("private viewer read state (SQLite integration)", () => {
     let harness: LightSqliteHarness;
+    let markAllSql: string[] | undefined;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-viewer-read-state-",
             initAuth: false,
+            onSqliteStatementAttempt: sql => { markAllSql?.push(sql); },
             env: { HAPPIER_SQL_TELEMETRY: "1" },
         });
     }, 120_000);
@@ -107,6 +109,81 @@ describe("private viewer read state (SQLite integration)", () => {
         });
         return { owner, collaborator, session };
     }
+
+    it("marks the Inbox through one Home write with private partial results and chunked SQL", async () => {
+        const { owner, collaborator, session } = await createSharedSession({ seq: 1 });
+        const sessionIds = Array.from({ length: 1_025 }, () => crypto.randomUUID());
+        const cursorSequence = (index: number) => index + 2;
+        await db.session.createMany({
+            data: sessionIds.map((id, index) => ({
+                id, accountId: owner.id, tag: id, metadata: "{}", seq: cursorSequence(index), currentStorageState: "hosted",
+            })),
+        });
+        await db.accountSessionReadState.createMany({
+            data: sessionIds.map(sessionId => ({ sessionId, accountId: owner.id, lastViewedSessionSeq: 0 })),
+        });
+        const forbiddenId = crypto.randomUUID();
+        await db.session.create({ data: {
+            id: forbiddenId, accountId: collaborator.id, tag: forbiddenId, metadata: "{}", seq: 4, currentStorageState: "hosted",
+        } });
+
+        await db.accountSessionReadState.create({ data: {
+            accountId: collaborator.id, sessionId: forbiddenId, lastViewedSessionSeq: 1,
+        } });
+        await withAuthenticatedTestApp(registerSessionReadStateRoutes, async app => {
+            const headers = { "x-test-user-id": owner.id };
+            // A singular request through the same authentication and route registration is the control.
+            expect((await app.inject({ method: "POST", url: `/v2/sessions/${session.id}/read-state`, headers,
+                payload: { state: "read" } })).statusCode).toBe(200);
+
+            const queryCounts: number[] = [];
+            for (const [offset, count] of [[0, 2], [2, 20], [22, 1_003]] as const) {
+                const ids = sessionIds.slice(offset, offset + count);
+                const queries: string[] = [];
+                const emit = vi.spyOn(eventRouter, "emitUpdate");
+                let result;
+                markAllSql = queries;
+                try {
+                    result = await app.inject({ method: "POST", url: "/v2/sessions/read-state", headers,
+                        payload: { sessionIds: [...ids, forbiddenId] } });
+                    expect(emit.mock.calls.filter(([input]) => input.payload.body.t === "account-change")
+                        .map(([input]) => input.userId)).toEqual([owner.id]);
+                } finally {
+                    markAllSql = undefined;
+                    emit.mockRestore();
+                }
+                expect(result.statusCode).toBe(200);
+                expect(result.json()).toEqual({ results: [
+                    ...ids.map((sessionId, index) => expect.objectContaining({
+                        sessionId, success: true, state: "read", lastViewedSessionSeq: cursorSequence(offset + index), didChange: true,
+                        viewer: expect.objectContaining({
+                            readState: { state: "tracking", lastViewedSessionSeq: cursorSequence(offset + index), unreadSince: null },
+                        }),
+                    })),
+                    { sessionId: forbiddenId, error: "Forbidden" },
+                ] });
+                queryCounts.push(queries.length);
+            }
+            expect(queryCounts[1]).toBe(queryCounts[0]);
+            expect(queryCounts[2]).toBeLessThan(queryCounts[1]! * 6);
+            const emit = vi.spyOn(eventRouter, "emitUpdate");
+            try {
+                const repeat = await app.inject({ method: "POST", url: "/v2/sessions/read-state", headers,
+                    payload: { sessionIds: sessionIds.slice(0, 2) } });
+                expect(repeat.statusCode).toBe(200);
+                expect(repeat.json().results.map((row: { didChange: boolean }) => row.didChange)).toEqual([false, false]);
+                expect(emit.mock.calls.filter(([input]) => input.payload.body.t === "account-change")).toEqual([]);
+            } finally { emit.mockRestore(); }
+        });
+        const saved = await db.accountSessionReadState.findMany({ where: { accountId: owner.id },
+            select: { sessionId: true, lastViewedSessionSeq: true } });
+        const bySession = new Map(saved.map(row => [row.sessionId, row.lastViewedSessionSeq]));
+        expect(sessionIds.map(id => bySession.get(id))).toEqual(sessionIds.map((_, index) => cursorSequence(index)));
+        expect(bySession.has(forbiddenId)).toBe(false);
+        expect(await db.accountSessionReadState.findUnique({
+            where: { accountId_sessionId: { accountId: collaborator.id, sessionId: forbiddenId } },
+        })).toMatchObject({ lastViewedSessionSeq: 1 });
+    });
 
     it("returns the declared validation errors for malformed Session writes without saving them", async () => {
         const { owner, session } = await createSharedSession({ seq: 1 });
@@ -392,7 +469,8 @@ describe("private viewer read state (SQLite integration)", () => {
 
         let frontierReads = 0;
         const stop = observeSqliteRequests({ before: request => {
-            if (request.model === "AccountSessionReadState" && request.action === "findUnique") frontierReads += 1;
+            if (request.model === "AccountSessionReadState" && request.action.startsWith("find")
+                || request.model === "Session" && selectsField(request, "accountReadStates")) frontierReads += 1;
         } });
         try {
             const marked = await applyViewerReadCursorOperation({

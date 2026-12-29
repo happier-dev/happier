@@ -29,7 +29,7 @@ let harness: Awaited<ReturnType<typeof serveActionHomes>>;
 const readAnswers = new Map<string, { status?: number; body: unknown; respondAfter?: Promise<void> }>();
 let homeA = '';
 let homeB = '';
-const readStatePath = '/v2/sessions/session-x/read-state';
+const readStatePath = '/v2/sessions/read-state';
 const initialServerId = getActiveServerId();
 const initialProfileIds = new Set(listServerProfiles().map(profile => profile.id));
 
@@ -45,14 +45,14 @@ function answerReadState(serverId: string, respondAfter?: Promise<void>) {
     if (!viewer) throw new Error('Expected a private viewer fixture');
     readAnswers.set(serverId, {
         respondAfter,
-        body: {
-            success: true, state: 'read', lastViewedSessionSeq: 2, didChange: true,
+        body: { results: [{
+            sessionId: 'session-x', success: true, state: 'read', lastViewedSessionSeq: 2, didChange: true,
             viewer: {
                 ...viewer,
                 readState: { state: 'tracking', lastViewedSessionSeq: 2, unreadSince: null },
                 attention: { needsAttention: false, reasons: [], primary: null, presentation: 'full' },
             },
-        },
+        }] },
     });
 }
 
@@ -235,25 +235,35 @@ describe('InboxView mark as read', () => {
         // Hydration does not enroll a Session into the ordinary list corpus.
         storage.getState().applyServerScopedSessionListRows(homeA, [focused], { source: 'ordinary', mode: 'append' });
         const { InboxPage } = await import('@/app/(app)/inbox/index');
-        const screen = await renderScreen(<InboxPage />);
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = await TokenStorage.getCredentialsForServerUrl(harness.homes.a.serverUrl);
+        if (!credentials) throw new Error('Expected the focused Home credential fixture');
+        const renderRoute = () => (
+            <InjectedAuthProvider credentials={credentials}>
+                <AppPaneProvider><ModalProvider><InboxPage /></ModalProvider></AppPaneProvider>
+            </InjectedAuthProvider>
+        );
+        const screen = await renderScreen(renderRoute());
         await press(nodesByTestId(screen.tree, 'inbox.view:updates')[0]);
         expect(nodesByTestId(screen.tree, 'inbox.session.needs-focus')).toHaveLength(0);
 
         openDeepLink([createInboxItemRoute({ kind: 'session', serverId: homeA, id: 'needs-focus' }).params.item]);
-        await screen.update(<InboxPage />);
+        await screen.update(renderRoute());
         const focusedRow = () => screen.findAllByType(HappierWorkRowShell)
             .find(node => node.props.testID === 'inbox.session.needs-focus');
         expect(focusedRow()?.props.selected).toBe(true);
         await press(nodesByTestId(screen.tree, 'inbox.view:updates')[0]);
-        await screen.update(<InboxPage />);
+        await screen.update(renderRoute());
         // A render with the same item preserves the person's chosen Updates tab.
         expect(nodesByTestId(screen.tree, 'inbox.session.needs-focus')).toHaveLength(0);
 
         openDeepLink(createInboxItemRoute({ kind: 'session', serverId: homeA, id: 'missing' }).params.item);
-        await screen.update(<InboxPage />);
+        await screen.update(renderRoute());
         expect(focusedRow()?.props.selected).toBe(false);
         openDeepLink('session: ');
-        await screen.update(<InboxPage />);
+        await screen.update(renderRoute());
         expect(focusedRow()?.props.selected).toBe(false);
     }, SLOW_RENDER_TIMEOUT_MS);
 
@@ -270,8 +280,8 @@ describe('InboxView mark as read', () => {
 
         await waitForHomeGovernance(() => expect(readRequests()).toHaveLength(2));
         expect(readRequests()).toEqual(expect.arrayContaining([
-            { serverId: homeA, input: { state: 'read' } },
-            { serverId: homeB, input: { state: 'read' } },
+            { serverId: homeA, input: { sessionIds: ['session-x'] } },
+            { serverId: homeB, input: { sessionIds: ['session-x'] } },
         ]));
         await waitForHomeGovernance(() => expect(nodesByTestId(tree, 'inbox.ready.mark_all_read')).toHaveLength(0));
         expect(tree.root.findAllByType(WebAlertModal)).toHaveLength(0);
@@ -294,7 +304,7 @@ describe('InboxView mark as read', () => {
         expect(readRequests()).toHaveLength(0);
         await press(rowControl(homeA));
         await waitForHomeGovernance(() => expect(readRequests()).toEqual([
-            { serverId: homeA, input: { state: 'read' } },
+            { serverId: homeA, input: { sessionIds: ['session-x'] } },
         ]));
         expect(nodesByTestId(tree, `inbox.ready_session.${homeB}.session-x`)).toHaveLength(1);
         await waitForHomeGovernance(() => expect(nodesByTestId(tree, 'inbox.ready.mark_all_read')[0].props.accessibilityState.disabled).toBe(true));
@@ -334,7 +344,7 @@ describe('InboxView mark as read', () => {
         const [rowAction] = nodesByTestId(tree, `inbox.ready_session.${homeA}.session-x.mark_read`);
         await press(rowAction);
         await waitForHomeGovernance(() => expect(readRequests()).toEqual([
-            { serverId: homeA, input: { state: 'read' } },
+            { serverId: homeA, input: { sessionIds: ['session-x'] } },
         ]));
 
         // One row in flight is not "the whole Inbox is being cleared": the header
@@ -344,7 +354,7 @@ describe('InboxView mark as read', () => {
 
         await press(markAll);
         await waitForHomeGovernance(() => expect(readRequests()).toHaveLength(2));
-        expect(readRequests()[1]).toEqual({ serverId: homeB, input: { state: 'read' } });
+        expect(readRequests()[1]).toEqual({ serverId: homeB, input: { sessionIds: ['session-x'] } });
         // A repeated press cannot re-submit either in-flight Home address.
         await press(nodesByTestId(tree, 'inbox.ready.mark_all_read')[0]);
         expect(readRequests()).toHaveLength(2);
@@ -354,7 +364,7 @@ describe('InboxView mark as read', () => {
     }, SLOW_RENDER_TIMEOUT_MS);
 
     it('reports a failed acknowledgement instead of silently leaving the ready row pending', async () => {
-        readAnswers.set(homeB, { status: 500, body: { error: 'unavailable' } });
+        readAnswers.set(homeB, { body: { results: [{ sessionId: 'session-x', error: 'Forbidden' }] } });
         const { InboxView } = await import('./InboxView');
         const tree = await renderUpdates(InboxView);
 
@@ -363,6 +373,9 @@ describe('InboxView mark as read', () => {
 
         await waitForHomeGovernance(() => expect(tree.root.findAllByType(WebAlertModal)
             .map(node => node.props.config.title)).toEqual(['common.error']));
+        const [notice] = tree.root.findAllByType(WebAlertModal);
+        expect(notice.props.config.message).toContain(`Session on ${homeB}`);
+        expect(notice.props.config.message).not.toContain(`Session on ${homeA}`);
         expect(nodesByTestId(tree, `inbox.ready_session.${homeB}.session-x`)).toHaveLength(1);
         expect(nodesByTestId(tree, `inbox.ready_session.${homeA}.session-x`)).toHaveLength(0);
         const dismiss = nodesByTestId(tree, 'web-modal-button-0');

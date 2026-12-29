@@ -1,3 +1,5 @@
+import { markSessionsReadOnHome } from '@/sync/api/session/sessionReadStateAction';
+import type { SessionBulkGroupOutcome } from '@/components/sessions/actions/sessionBulkActionTypes';
 import { sync } from '@/sync/sync';
 import {
     updateMetadataWithUnreadExternalSessionProgress,
@@ -167,8 +169,20 @@ export async function sessionSetManualReadStateWithServerScope(
     readState: SessionManualReadState,
     opts?: Readonly<{ serverId?: string | null; executeAction?: ManualReadActionExecute }>,
 ): Promise<SessionSetManualReadStateResponse> {
+    const serverId = opts?.serverId ?? resolvePreferredServerIdForSessionId(sessionId) ?? getActiveServerSnapshot().serverId;
+    return settleManualReadState(sessionId, readState, serverId, () => executeManualReadStateAction({
+        sessionId, readState, serverId, executeAction: opts?.executeAction,
+    }), () => sync.retireSessionListSnapshot(serverId));
+}
+
+async function settleManualReadState(
+    sessionId: string,
+    readState: SessionManualReadState,
+    targetServerId: string,
+    write: () => ReturnType<typeof executeManualReadStateAction>,
+    retireSnapshot: () => void,
+): Promise<SessionSetManualReadStateResponse> {
     const activeServerId = getActiveServerSnapshot().serverId;
-    const targetServerId = opts?.serverId ?? resolvePreferredServerIdForSessionId(sessionId) ?? activeServerId;
     const state = storage.getState();
     const sourceAccountId = state.profileScope?.accountId ?? null;
     const startedOnActiveHome = areServerProfileIdentifiersEquivalent(targetServerId, activeServerId);
@@ -190,12 +204,7 @@ export async function sessionSetManualReadStateWithServerScope(
     const cachedSession = readCachedSession();
     try {
         if (!isCurrentAccount()) return { success: false, message: 'session_account_changed' };
-        const outcome = await executeManualReadStateAction({
-            sessionId,
-            readState,
-            serverId: targetServerId,
-            executeAction: opts?.executeAction,
-        });
+        const outcome = await write();
         if (!isCurrentAccount()) return { success: false, message: 'session_account_changed' };
         if (!outcome.ok) {
             if (outcome.error === 'session_not_tracked') {
@@ -223,7 +232,7 @@ export async function sessionSetManualReadStateWithServerScope(
             applyManualReadStateToMetadata({ metadata, readState }) ?? metadata, { serverId: targetServerId });
         if (!isCurrentAccount()) return { success: false, message: 'session_account_changed' };
         const settledReadState = parsed.state === 'empty' ? (keptOutside ? readState : undefined) : parsed.state;
-        sync.retireSessionListSnapshot(targetServerId);
+        retireSnapshot();
         applyReadStateToLocalState({
             sessionId,
             readState: settledReadState,
@@ -255,4 +264,35 @@ export async function sessionSetManualReadStateWithServerScope(
     } catch (error) {
         return { success: false, message: error instanceof Error ? error.message : 'Unknown error' };
     }
+}
+
+/** One cursor acknowledgment for the Home, followed by the shared per-Session settlement. */
+export async function sessionsMarkReadWithServerScope(
+    serverId: string,
+    sessionIds: readonly string[],
+    signal?: AbortSignal,
+): Promise<readonly SessionBulkGroupOutcome[]> {
+    const batch = markSessionsReadOnHome(serverId, sessionIds, signal).then(result => result.kind === 'failed' ? result : {
+        kind: 'ok' as const, byId: new Map(result.value.results.map(row => [row.sessionId, row])),
+    });
+    let retiredSnapshot = false;
+    const retireSnapshot = () => {
+        if (retiredSnapshot) return;
+        retiredSnapshot = true;
+        sync.retireSessionListSnapshot(serverId);
+    };
+    return Promise.all(sessionIds.map(async sessionId => {
+        const outcome = await settleManualReadState(sessionId, 'read', serverId, async () => {
+            const response = await batch;
+            if (response.kind === 'failed') return { ok: false, error: response.error };
+            const row = response.byId.get(sessionId);
+            if (!row) return { ok: false, error: 'unavailable' };
+            if ('error' in row) {
+                return { ok: false, error: row.error === 'Forbidden' ? 'forbidden'
+                    : row.error === 'session_not_tracked' ? row.error : 'unavailable' };
+            }
+            return { ok: true, value: row };
+        }, retireSnapshot);
+        return outcome.success ? { sessionId, ok: true } : { sessionId, ok: false, code: outcome.message };
+    }));
 }

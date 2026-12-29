@@ -378,6 +378,33 @@ export function projectSessionViewer(params: Readonly<{
     }, params.defaultFollowPreferences);
 }
 
+/** Attach viewer facts to the rows and access already admitted by the cursor writer. */
+export async function projectAdmittedSessionViewersInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    authentication: Parameters<typeof loadSessionPersonalDiscussionFactsInTx>[1]["authentication"];
+    rows: readonly SessionPersonalProjectionRow[];
+    accessById: ReadonlyMap<string, EffectiveSessionAccess>;
+}>): Promise<ReadonlyMap<string, SessionViewerProjectionV1>> {
+    const { accountId, authentication } = input;
+    const rows = await attachSessionPendingFromOthersInTx(tx, input.rows, [accountId]);
+    const failures = await loadSessionLatestFailureSequencesInTx(tx, rows);
+    const ruleRows = await readAccountFollowRuleProjectionRowsInTx(tx, { accountId, authentication });
+    const rules = await loadSessionRuleReadStatesInTx(tx, { accountId, authentication, rows, ruleRows });
+    const discussion = await loadSessionPersonalDiscussionFactsInTx(tx, {
+        accountId, authentication, sessionIds: rows.map(row => row.id),
+    });
+    const defaultFollowPreferences = readAccountDefaultFollowPreferences(ruleRows);
+    return new Map(rows.map(row => [row.id, projectSessionViewer({
+        row,
+        latestFailureSeq: failures.get(row.id) ?? null,
+        ruleReadStates: rules.get(row.id),
+        defaultFollowPreferences,
+        viewerAccountId: accountId,
+        discussion: discussion.get(row.id) ?? QUIET_SESSION_PERSONAL_DISCUSSION_FACTS,
+        effectiveAccess: input.accessById.get(row.id)!,
+    })]));
+}
+
 /** Current Account/access admission also protects private read acknowledgments and push candidates. */
 export async function loadSessionViewerProjection(params: Readonly<{ accountId: string; sessionId: string; authentication: import("@/app/session/access/sessionAccessAuthentication").SessionAccessAuthentication }>): Promise<SessionViewerProjectionV1 | null> {
     return inReadSnapshot(async tx => {

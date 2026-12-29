@@ -127,27 +127,14 @@ function buildEmptyExecutionResult(actionId: SessionBulkActionId): SessionBulkAc
 export function groupSessionBulkTargetsByServer(
     targets: readonly SessionBulkActionTarget[],
 ): SessionBulkServerGroup[] {
-    const groups: SessionBulkServerGroup[] = [];
-    const indexByServerId = new Map<string, number>();
-
+    const groups = new Map<string | null, { serverId: string | null; targets: SessionBulkActionTarget[] }>();
     for (const target of targets) {
         const serverId = target.serverId ?? null;
-        const key = serverId ?? '__local__';
-        const existingIndex = indexByServerId.get(key);
-        if (existingIndex !== undefined) {
-            const existing = groups[existingIndex];
-            groups[existingIndex] = {
-                serverId: existing.serverId,
-                targets: [...existing.targets, target],
-            };
-            continue;
-        }
-
-        indexByServerId.set(key, groups.length);
-        groups.push({ serverId, targets: [target] });
+        const group = groups.get(serverId);
+        if (group) group.targets.push(target);
+        else groups.set(serverId, { serverId, targets: [target] });
     }
-
-    return groups;
+    return [...groups.values()];
 }
 
 function flattenByServerGroup(targets: readonly SessionBulkActionTarget[]): SessionBulkActionTarget[] {
@@ -536,6 +523,20 @@ async function executeReadStateAction(params: Readonly<{
     targets: readonly SessionBulkActionTarget[];
     context: SessionBulkActionExecutionContext;
 }>): Promise<SessionBulkActionExecutionResult> {
+    const markSessionsRead = params.context.markSessionsRead;
+    if (params.actionId === SESSION_BULK_ACTION_IDS.markRead && markSessionsRead) {
+        return executeBatchedNetworkTargets({
+            actionId: params.actionId,
+            targets: params.targets,
+            context: params.context,
+            failureFallback: 'Failed to update session read state',
+            skipReason: target => target.readState ? null : {
+                reasonCode: 'read_state_unavailable',
+                reason: 'Session read state is unavailable',
+            },
+            runGroup: markSessionsRead,
+        });
+    }
     const setManualReadState = requireOperation(params.context.setManualReadState, 'setManualReadState');
     const readState: SessionBulkReadState = params.actionId === SESSION_BULK_ACTION_IDS.markRead ? 'read' : 'unread';
     return executeNetworkTargets({

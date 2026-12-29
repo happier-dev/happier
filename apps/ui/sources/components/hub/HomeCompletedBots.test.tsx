@@ -226,8 +226,8 @@ function textOf(tree: renderer.ReactTestRenderer, testID: string): string {
 
 function readRequests() {
   return harness.requests
-    .filter(({ path }) => /\/v2\/sessions\/[^/]+\/read-state$/.test(path))
-    .map(({ path }) => path.split('/')[3])
+    .filter(({ path }) => path === '/v2/sessions/read-state')
+    .flatMap(({ body }) => (body as { sessionIds: string[] }).sessionIds)
     .sort();
 }
 
@@ -273,7 +273,7 @@ describe('HomeCompletedBots', () => {
       homes: [
         { key: 'a', serverUrl: 'https://completed-bots.test', accountId: 'me' },
       ],
-      route: ({ path }) => {
+      route: ({ path, body }) => {
         const messages = /^\/v1\/sessions\/([^/]+)\/messages$/.exec(path);
         if (messages) {
           const id = messages[1]!;
@@ -301,16 +301,16 @@ describe('HomeCompletedBots', () => {
           return Response.json(
             createPlainAccountEncryptionCurrentnessFixture(),
           );
-        const read = /^\/v2\/sessions\/([^/]+)\/read-state$/.exec(path);
-        if (!read) return undefined;
-        const session = storage.getState().sessions[read[1]!];
-        return Response.json({
+        if (path !== '/v2/sessions/read-state') return undefined;
+        const { sessionIds } = body as { sessionIds: string[] };
+        return Response.json({ results: sessionIds.map(sessionId => ({
+          sessionId,
           success: true,
           state: 'read',
           lastViewedSessionSeq: 4,
           didChange: true,
           viewer: {
-            ...session!.viewer,
+            ...storage.getState().sessions[sessionId]!.viewer,
             readState: {
               state: 'tracking',
               lastViewedSessionSeq: 4,
@@ -323,7 +323,7 @@ describe('HomeCompletedBots', () => {
               presentation: 'full',
             },
           },
-        });
+        })) });
       },
     });
     home = harness.homes.a.id;
