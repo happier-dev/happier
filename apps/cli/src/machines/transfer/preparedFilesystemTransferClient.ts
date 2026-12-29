@@ -383,16 +383,16 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
               envelope: item.envelope, request: item.request,
               abort: async () => await postJson(appendEndpoint(item.endpoint, 'abort'), undefined, undefined, 'POST', undefined, false, item.request) });
             if (!uploaded.success) {
-              const recoveryRequired = uploaded.errorCode === TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE;
-              if (recoveryRequired || uploaded.errorCode === 'indeterminate') retainImports = true;
-              if (recoveryRequired || !firstUploadFailure) {
+              if (uploaded.errorCode === 'indeterminate') retainImports = true;
+              if (!hasUploadError && !firstUploadFailure) {
                 firstUploadFailure = uploaded;
                 uploadAbort.abort();
               }
               return;
             }
           } catch (error) {
-            if (!hasUploadError) {
+            // Cancelling the siblings can throw from their in-flight requests.
+            if (!hasUploadError && (!firstUploadFailure || error instanceof CredentialRequestRedirectError)) {
               hasUploadError = true;
               firstUploadError = error;
               uploadAbort.abort();
@@ -403,10 +403,18 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
           }
         }
       }));
-      if (hasUploadError && firstUploadFailure?.errorCode !== TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE) {
-        throw firstUploadError;
-      }
+      if (hasUploadError) throw firstUploadError;
       if (firstUploadFailure) {
+        if (firstUploadFailure.errorCode === TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE) {
+          // Entry apply requires every import to succeed, even if a sibling's reply was lost.
+          retainImports = false;
+          return withActionFailureDiagnostic({
+            success: false as const,
+            status: 'failed' as const,
+            error: 'The copy failed before anything changed at the destination. The original is still there. Try the copy again.',
+            errorCode: firstUploadFailure.errorCode,
+          }, { phase: 'daemon.filesystem.copy', causeKind: 'native_failure', error: new Error(firstUploadFailure.error) });
+        }
         return carryActionFailureDiagnostic({
           success: false,
           status: retainImports ? 'unknown' : input.signal?.aborted ? 'cancelled' : 'failed',
