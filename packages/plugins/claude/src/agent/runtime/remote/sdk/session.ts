@@ -1489,12 +1489,12 @@ export function createClaudeAgentSdkTurnOperations(
                     // it before follow admission, whose hosted reader consumes it.
                     publishProviderSessionId(provenProviderSessionId);
                 }
-                // A fresh SessionStart precedes creation of Claude's JSONL file.
-                // This accepted-prompt proof supplies the materialized transcript.
-                await bindOrderedSourceHistory(provenProviderSessionId, {}, true);
-                if (!isCurrent() || providerSessionId !== provenProviderSessionId) return;
-                if (params.enableSessionResumability !== true) return;
-                ensureGoalStatusTail();
+                // This proof identifies the materialized transcript. Ordered history can
+                // wait for the Home independently of proving identity and settling the Turn.
+                void bindOrderedSourceHistory(provenProviderSessionId, {}, true).catch(error => {
+                    params.ctx.logger.warn('[ClaudeAgentSdk] ordered source transcript baseline failed', { error });
+                });
+                if (params.enableSessionResumability === true) ensureGoalStatusTail();
             },
         })
         : null;
