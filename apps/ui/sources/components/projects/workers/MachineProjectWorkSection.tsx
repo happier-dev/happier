@@ -47,11 +47,12 @@ import { useObservedWorkerSetting } from './useObservedWorkerSetting';
 import { describeObservedWorkerSettingNotice } from './observedWorkerSettingNotice';
 
 type ReadyPolicy = Extract<ProjectWorkerActionOutputV1<'machines.worker.policy.get'>, { status: 'ready' }>;
+type MachineWorkerPolicyEdit = (current: ReadyPolicy['policy']) => ReadyPolicy['policy'];
 
 /** The Machine's own finite work policy, read and changed through `machines.worker.policy.*` (30s1). */
 export function useMachineWorkerPolicy(serverId: string, machineId: string) {
   const machine = useServerScopedMachine(serverId, machineId);
-  const setting = useObservedWorkerSetting<ReadyPolicy, ReadyPolicy['policy'], ProjectWorkerActionOutputV1<'machines.worker.policy.set'>>({
+  const setting = useObservedWorkerSetting<ReadyPolicy, MachineWorkerPolicyEdit, ProjectWorkerActionOutputV1<'machines.worker.policy.set'>>({
     // The metadata port needs the discovered row's storage/encryption context. Credentials
     // and presence can arrive first; a heartbeat-only row is not that context.
     enabled: machine != null && !isMachineActivityPlaceholder(machine),
@@ -71,7 +72,7 @@ export function useMachineWorkerPolicy(serverId: string, machineId: string) {
   });
   const { mutate } = setting;
   const save = React.useCallback(
-    (policy: ReadyPolicy['policy']) =>
+    (apply: MachineWorkerPolicyEdit) =>
       mutate((_accountId, current, approvalOptions) =>
         executeProjectWorkerActionV1(
           'machines.worker.policy.set',
@@ -80,11 +81,11 @@ export function useMachineWorkerPolicy(serverId: string, machineId: string) {
             machineId,
             expectedPolicy: current.policy,
             expectedMetadataVersion: current.metadataVersion,
-            policy,
+            policy: apply(current.policy),
           },
           approvalOptions,
         ),
-        policy,
+        apply,
       ),
     [machineId, mutate, serverId],
   );
@@ -443,7 +444,7 @@ export function MachineAcceptWorkCard(props: MachineWorkCardProps) {
     if (!value) return;
     const trimmed = draft.trim();
     if (trimmed === '') {
-      if (value.runAtMost !== null) void policy.save({ ...value, runAtMost: null });
+      if (value.runAtMost !== null) void policy.save(current => ({ ...current, runAtMost: null }));
       return '';
     }
     const count = Number(trimmed);
@@ -452,7 +453,7 @@ export function MachineAcceptWorkCard(props: MachineWorkCardProps) {
       setCapacityError(t('projectWorkers.capacityInvalid'));
       return;
     }
-    if (count !== value.runAtMost) void policy.save({ ...value, runAtMost: count });
+    if (count !== value.runAtMost) void policy.save(current => ({ ...current, runAtMost: count }));
     return String(count);
   };
   const capacityValue = value?.runAtMost === null || value?.runAtMost === undefined ? '' : String(value.runAtMost);
@@ -490,7 +491,7 @@ export function MachineAcceptWorkCard(props: MachineWorkCardProps) {
           disabled={disabled}
           accessibilityLabel={t('projectWorkers.accepting')}
           onValueChange={(accepting) => {
-            if (value) void policy.save({ ...value, accepting });
+            if (value) void policy.save(current => ({ ...current, accepting }));
           }}
         />
       )}
@@ -510,7 +511,7 @@ export function MachineAcceptWorkCard(props: MachineWorkCardProps) {
                   : 'warning'
               }
               title={notice}
-              // The intended policy that did not save stays until retried against the current value or discarded.
+              // Retry reapplies the intended edit to the current policy.
               {...(policy.draft && policy.notice !== 'saving' && policy.notice !== 'approval'
                 ? {
                     description: t('projectWorkers.draftKept'),
