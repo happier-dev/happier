@@ -109,8 +109,8 @@ export type EncryptionScopeInput = Readonly<{
 export type DataKeyOpeningScopeInput = EncryptionScopeInput & Readonly<{
     /** Undefined explicitly restricts the opener to predecessor envelopes. */
     dataKeyPurpose: ResourceDataKeyPurpose | undefined;
-    /** A list reader can leave this row unavailable until its next refresh. */
-    onUnavailable?: (index: number, error: unknown) => void;
+    /** A list reader can leave this row unavailable until its next refresh; `false` still fails the read. */
+    onUnavailable?: (index: number, error: unknown) => void | boolean;
 }>;
 
 export type SessionEncryptionScopeInput = EncryptionScopeInput & Readonly<{
@@ -1067,7 +1067,9 @@ export class Encryption {
             if (this.accountMaterialLifetime.signal.aborted || scope.signal?.aborted || scope.shouldContinue?.() === false) {
                 throw new DataKeyOpeningCancelledError();
             }
-            throw new PairingContentRelinkRequiredError();
+            const error = new PairingContentRelinkRequiredError();
+            if (scope.onUnavailable && scope.onUnavailable(0, error) !== false) return null;
+            throw error;
         }
         const [decrypted] = await this.borrowDataKeyOpenings([encrypted], scope);
         return decrypted ?? null;
@@ -1223,8 +1225,7 @@ export class Encryption {
             onUnavailable: scopeInput.onUnavailable && ((error, index) => {
                 if (!(error instanceof AccountEncryptionMaterialUnavailableError || error instanceof PairingContentRelinkRequiredError)
                     && !readHomeTransportFailure?.(error)) return false;
-                scopeInput.onUnavailable?.(index, error);
-                return true;
+                return scopeInput.onUnavailable?.(index, error) !== false;
             }),
             open: (values, signal, publish) => this.openDataKeyEnvelopes(values, {
                 ...scope, signal, shouldContinue: isScopeCurrent, workClass: scopeInput.workClass,

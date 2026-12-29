@@ -17359,6 +17359,7 @@ const sessionAccessTranslations = { "it": {
         setupFinishingBody: "Happier sta completando la configurazione della cifratura su questo dispositivo. Poi l’Happier di chi possiede la sessione ti consegnerà la chiave la prossima volta che sarà online.",
         setupAction: "Configura la cifratura",
         repairBody: "La chiave consegnata per questa sessione non si è aperta su questo dispositivo. Riprova oppure chiedi a chi amministra la sessione di preparare di nuovo l’accesso.",
+        repairRelinkBody: "Questo dispositivo è stato collegato prima di un aggiornamento di sicurezza e non può aprire questa sessione. Collegalo di nuovo con un dispositivo che usi già.",
         retryAction: "Riprova",
         contentUpdateRequiredBody: "Questa versione di Happier non può leggere i dettagli della sessione. Aggiorna l’app e riapri la sessione.",
         detailsUnreadableTitle: "Impossibile leggere i dettagli di questa sessione",

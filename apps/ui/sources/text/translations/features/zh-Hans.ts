@@ -17240,6 +17240,7 @@ const sessionAccessTranslations = { "zh-Hans": {
         setupFinishingBody: "Happier 正在此设备上完成加密设置。之后，会话所有者的 Happier 会在下次联网时送达你的密钥。",
         setupAction: "设置加密",
         repairBody: "本设备无法打开为该会话下发的密钥。请重试，或请会话管理员重新准备访问权限。",
+        repairRelinkBody: "本设备是在一次安全更新之前关联的，因此无法打开该会话。请用你已在使用的设备重新关联。",
         retryAction: "重试",
         contentUpdateRequiredBody: "此版本的 Happier 无法读取此会话的详细信息。请更新应用，然后重新打开会话。",
         detailsUnreadableTitle: "无法读取此会话的详细信息",

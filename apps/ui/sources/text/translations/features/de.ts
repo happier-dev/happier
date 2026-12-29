@@ -17352,6 +17352,7 @@ const sessionAccessTranslations = { "de": {
         setupFinishingBody: "Happier schließt die Verschlüsselungseinrichtung auf diesem Gerät ab. Danach liefert das Happier der Person, der die Session gehört, deinen Schlüssel, sobald es das nächste Mal online ist.",
         setupAction: "Verschlüsselung einrichten",
         repairBody: "Der für diese Session gelieferte Schlüssel ließ sich auf diesem Gerät nicht öffnen. Versuche es erneut oder bitte eine verwaltende Person, den Zugriff erneut vorzubereiten.",
+        repairRelinkBody: "Dieses Gerät wurde vor einem Sicherheitsupdate verknüpft und kann diese Session deshalb nicht öffnen. Verknüpfe es erneut mit einem Gerät, das du schon nutzt.",
         retryAction: "Erneut versuchen",
         contentUpdateRequiredBody: "Diese Version von Happier kann die Details dieser Session nicht lesen. Aktualisiere die App und öffne die Session erneut.",
         detailsUnreadableTitle: "Die Details dieser Session können nicht gelesen werden",

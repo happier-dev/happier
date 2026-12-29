@@ -17250,6 +17250,7 @@ const sessionAccessTranslations = { "es": {
         setupFinishingBody: "Happier está terminando la configuración del cifrado en este dispositivo. Después, el Happier de la persona propietaria de la sesión te entregará la clave la próxima vez que esté en línea.",
         setupAction: "Configurar el cifrado",
         repairBody: "La clave entregada para esta sesión no se pudo abrir en este dispositivo. Vuelve a intentarlo o pide a quien administra la sesión que prepare el acceso otra vez.",
+        repairRelinkBody: "Este dispositivo se vinculó antes de una actualización de seguridad y no puede abrir esta sesión. Vuelve a vincularlo con un dispositivo que ya usas.",
         retryAction: "Reintentar",
         contentUpdateRequiredBody: "Esta versión de Happier no puede leer los detalles de la sesión. Actualiza la aplicación y vuelve a abrir la sesión.",
         detailsUnreadableTitle: "No se pueden leer los detalles de esta sesión",

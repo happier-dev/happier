@@ -1978,7 +1978,7 @@ describe('fetchAndApplySessionById', () => {
     });
 
     expect(decryptEncryptionKey).toHaveBeenCalledWith('dek', {
-      dataKeyPurpose: 'session', workClass: 'interactive', currentDataKeyOnly: false,
+      dataKeyPurpose: 'session', workClass: 'interactive', currentDataKeyOnly: false, onUnavailable: expect.any(Function),
     });
     expect(initializeSessions).toHaveBeenCalledWith(
       new Map([['s1', sessionDataKey()]]),

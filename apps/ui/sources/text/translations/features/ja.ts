@@ -17300,6 +17300,7 @@ const sessionAccessTranslations = { "ja": {
         setupFinishingBody: "Happier がこのデバイスで暗号化の設定を完了しています。その後、セッション所有者の Happier が次にオンラインになったときに鍵が届きます。",
         setupAction: "暗号化を設定",
         repairBody: "このセッションに配信された鍵をこの端末で開けませんでした。もう一度試すか、セッションの管理者にアクセスの再準備を依頼してください。",
+        repairRelinkBody: "この端末はセキュリティ更新の前に連携されたため、このセッションを開けません。すでに使っている端末で、もう一度連携してください。",
         retryAction: "もう一度試す",
         contentUpdateRequiredBody: "このバージョンの Happier ではセッションの詳細を読み取れません。アプリを更新してから、セッションを開き直してください。",
         detailsUnreadableTitle: "このセッションの詳細を読み取れません",

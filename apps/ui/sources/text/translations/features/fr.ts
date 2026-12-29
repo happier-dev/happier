@@ -17387,6 +17387,7 @@ const sessionAccessTranslations = { "fr": {
         setupFinishingBody: "Happier termine la configuration du chiffrement sur cet appareil. Ensuite, le Happier de la personne propriétaire de la session te transmettra ta clé la prochaine fois qu’il sera en ligne.",
         setupAction: "Configurer le chiffrement",
         repairBody: "La clé livrée pour cette session n’a pas pu être ouverte sur cet appareil. Réessaie ou demande à un responsable de la session de préparer à nouveau l’accès.",
+        repairRelinkBody: "Cet appareil a été associé avant une mise à jour de sécurité et ne peut donc pas ouvrir cette session. Associe-le à nouveau avec un appareil que tu utilises déjà.",
         retryAction: "Réessayer",
         contentUpdateRequiredBody: "Cette version de Happier ne peut pas lire les détails de cette session. Mets l’application à jour, puis rouvre la session.",
         detailsUnreadableTitle: "Impossible de lire les détails de cette session",

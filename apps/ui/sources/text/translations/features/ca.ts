@@ -17351,6 +17351,7 @@ const sessionAccessTranslations = { "ca": {
         setupFinishingBody: "Happier està acabant la configuració del xifratge en aquest dispositiu. Després, el Happier de qui és propietari de la sessió t’enviarà la clau la propera vegada que estigui en línia.",
         setupAction: "Configura el xifratge",
         repairBody: "La clau lliurada per a aquesta sessió no s’ha pogut obrir en aquest dispositiu. Torna-ho a provar o demana a qui administra la sessió que prepari l’accés una altra vegada.",
+        repairRelinkBody: "Aquest dispositiu es va vincular abans d’una actualització de seguretat i no pot obrir aquesta sessió. Torna’l a vincular amb un dispositiu que ja fas servir.",
         retryAction: "Torna-ho a provar",
         contentUpdateRequiredBody: "Aquesta versió de Happier no pot llegir els detalls de la sessió. Actualitza l’aplicació i torna a obrir la sessió.",
         detailsUnreadableTitle: "No es poden llegir els detalls d’aquesta sessió",

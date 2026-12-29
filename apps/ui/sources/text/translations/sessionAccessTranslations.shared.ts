@@ -99,6 +99,7 @@ export const sessionAccessTranslationsEnglish = { "en": {
         setupFinishingBody: "Happier is finishing encryption setup on this device. The session owner’s Happier then delivers your key the next time it’s online.",
         setupAction: "Set up encryption",
         repairBody: "The key delivered for this session could not be opened on this device. Try again, or ask a session manager to prepare access again.",
+        repairRelinkBody: "This device was linked before a security update, so it can’t open this session. Link it again with a device you already use.",
         retryAction: "Try again",
         contentUpdateRequiredBody: "This version of Happier can’t read this session’s details. Update the app, then reopen the session.",
         detailsUnreadableTitle: "Can’t read this session’s details",

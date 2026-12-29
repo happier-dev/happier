@@ -216,7 +216,7 @@ describe('resolveScopedSessionDataKey', () => {
     });
 
     expect(runtimeFetchMock.mock.calls.some(([input]) => String(input).includes('/v2/sessions/session-1'))).toBe(true);
-    expect(decrypt).toHaveBeenCalledWith('k1', { dataKeyPurpose: 'session', workClass: 'interactive' });
+    expect(decrypt).toHaveBeenCalledWith('k1', { dataKeyPurpose: 'session', workClass: 'interactive', onUnavailable: expect.any(Function) });
     expect(key).toEqual(expectedKey);
   });
 

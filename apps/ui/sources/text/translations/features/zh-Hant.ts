@@ -17261,6 +17261,7 @@ const sessionAccessTranslations = { "zh-Hant": {
         setupFinishingBody: "Happier 正在這部裝置上完成加密設定。之後，工作階段擁有者的 Happier 會在下次連線時送達你的金鑰。",
         setupAction: "設定加密",
         repairBody: "本裝置無法開啟為這個工作階段下發的金鑰。請重試，或請工作階段管理者重新準備存取權限。",
+        repairRelinkBody: "本裝置是在一次安全更新之前連結的，因此無法開啟這個工作階段。請用你已在使用的裝置重新連結。",
         retryAction: "重試",
         contentUpdateRequiredBody: "此版本的 Happier 無法讀取此工作階段的詳細資料。請更新應用程式，然後重新開啟工作階段。",
         detailsUnreadableTitle: "無法讀取此工作階段的詳細資訊",
