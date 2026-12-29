@@ -15,7 +15,7 @@ const { FileScreen } = await import('@/app/(app)/session/[id]/file');
 const { parseSessionPaneUrlState } = await import('@/components/sessions/panes/url/sessionPaneUrlState');
 
 it('opens a standalone web SQLite file in the Session details viewer host', async () => {
-    storage.getState().applySettingsLocal({ uiMultiPanePanelsEnabled: false });
+    storage.getState().applyLocalSettings({ uiMultiPanePanelsEnabled: false }, { persist: false });
     const path = 'data/notes.sqlite';
     const replace = vi.fn();
     const screen = await renderScreen(<runtime.Wrapper>

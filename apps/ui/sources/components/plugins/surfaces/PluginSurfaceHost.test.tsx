@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import type { DetailsTab } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 import type { PluginSurfaceOpenableContentBinding } from './pluginSurfaceOpenableContent';
 import { DESIGN_HOME_ID, DESIGN_STUDIO_ID, designPlacements } from '../../../../../../packages/plugins/design/src/ui/designPage';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -20199,7 +20200,7 @@ describe('installed Session widget through the mounted plugin controller', () =>
         const { migrateLegacyDetailsWorkspaceState, serializeDetailsWorkspaceState } =
             await import('@/components/appShell/panes/details/workspace/migrateLegacyDetailsWorkspaceState');
         const opened = applyOpenDetailsTab(createEmptyPaneDetailsState(), { tab: fileTab, openAs: 'pinned' });
-        const replaceTab = vi.fn((tabKey: string, tab: typeof fileTab, options?: { restoreSourceOnRehydrate?: boolean }) =>
+        const replaceTab = vi.fn((tabKey: string, tab: DetailsTab, options?: { restoreSourceOnRehydrate?: boolean }) =>
             applyReplaceDetailsTab(opened, { tabKey, tab, restoreSourceOnRehydrate: options?.restoreSourceOnRehydrate }));
         const options = { machineId, serverId, pluginUiProjection, pluginUiInteractionEnabled: true,
             pluginUiProjectionPhase: 'current' as const, platform: 'web' as const };
@@ -20209,8 +20210,8 @@ describe('installed Session widget through the mounted plugin controller', () =>
             : createWorkspaceDetailsSurfaceRenderers({ ...options, scopeId: checkout.id, workspaceRefId: checkout.id, workspaceCacheKey: checkout.id,
                 workspaceScope, rootPath: checkout.rootPath, activeRootPath: rootPath, presentation: 'panel',
                 projectContext: createPluginProjectContextFixture(checkout), pinDetailsTab() {}, openFileTab() {}, renderWorkspaceInfo: () => null });
-        function MountedFile({ initialTab = fileTab }: { initialTab?: typeof fileTab }) {
-            const [tab, setTab] = React.useState<import('@/components/appShell/panes/details/workspace/detailsWorkspaceTypes').DetailsTab>(initialTab);
+        function MountedFile({ initialTab = fileTab }: { initialTab?: DetailsTab }) {
+            const [tab, setTab] = React.useState(initialTab);
             const details = { tab: { ...tab, isPinned: true, isPreview: false }, scope, region: 'details', active: true,
                 callbacks: { replaceTab: (key: string, next: typeof tab, options?: { restoreSourceOnRehydrate?: boolean }) => {
                     replaceTab(key, next, options);

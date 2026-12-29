@@ -116,7 +116,10 @@ export function readProjectTitle(
 /** Reachability, list order and activity never elect the baseline or name its Project. */
 export function buildProjectGroupDisplayIndex(
     workspaceRefs: readonly WorkspaceRefV1[],
-    organizations: readonly ProjectOrganizationRow[] = [],
+    organizations: readonly Readonly<{
+        key: ProjectOrganizationRow['key'];
+        value: Pick<ProjectOrganizationRow['value'], 'label'>;
+    }>[] = [],
     machineNames?: Readonly<Record<string, string>>,
     resolveKey: (project: QualifiedProjectKeyV1) => string = createProjectGroupIdentityKeyResolver(),
 ): ReadonlyMap<string, ProjectGroupDisplay> {
