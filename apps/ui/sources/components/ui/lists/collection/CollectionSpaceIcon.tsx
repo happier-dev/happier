@@ -11,6 +11,12 @@ import { useStorage } from '@/sync/domains/state/storageStore';
 import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
 import { readProjectBaselineRef } from '@/sync/domains/workspaces/projectGroupDisplay';
 
+import { COLLECTION_SPACE_PROJECT_FALLBACK_GLYPH } from './collectionSpaceGlyphs';
+
+export function useCollectionSpaceProjectFaviconsEnabled(): boolean {
+  return useSetting('workspaceFaviconsEnabled') !== false;
+}
+
 type CollectionSpaceIconProps = Readonly<{
   icon: CollectionSpaceIconV1;
   size: number;
@@ -64,7 +70,7 @@ function ProjectSpaceIcon(
     };
   }, [projectKey, serverId]);
   const baseline = useStorage(selectBaseline);
-  const enabled = useSetting('workspaceFaviconsEnabled') !== false;
+  const enabled = useCollectionSpaceProjectFaviconsEnabled();
   const favicon = useWorkspaceFavicon({
     enabled,
     serverId: baseline?.serverId ?? null,
@@ -73,5 +79,5 @@ function ProjectSpaceIcon(
     demand: false,
   });
   return <HappierCollectionSpaceIcon size={props.size} testID={props.testID}
-    mark={{ kind: 'project', favicon, fallback: <Icon name="folder" size={props.size} color={props.color} /> }} />;
+    mark={{ kind: 'project', favicon, fallback: <Icon name={COLLECTION_SPACE_PROJECT_FALLBACK_GLYPH} size={props.size} color={props.color} /> }} />;
 }

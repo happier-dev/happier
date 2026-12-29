@@ -25,7 +25,7 @@ import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeurist
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useHorizontalScrollEdgeMask } from '@/components/ui/scroll/useHorizontalScrollEdgeMask';
 
-import { CollectionSpaceIcon } from './CollectionSpaceIcon';
+import { CollectionSpaceIcon, useCollectionSpaceProjectFaviconsEnabled } from './CollectionSpaceIcon';
 import { collectionSpaceIconKey } from './collectionSpaceGlyphs';
 
 import {
@@ -150,13 +150,14 @@ export const CollectionSpacesStrip = React.memo(function CollectionSpacesStrip(
     [wrapTabTarget],
   );
   const reducedMotion = useReducedMotionPreference();
+  const projectFaviconsEnabled = useCollectionSpaceProjectFaviconsEnabled();
   const items = React.useMemo(
     () =>
       props.items.map((item) => ({
         id: item.id,
         label: item.name,
         ...(item.shortcut ? { shortcut: item.shortcut } : {}),
-        glyph: collectionSpaceIconKey(item.icon),
+        glyph: collectionSpaceIconKey(item.icon, projectFaviconsEnabled),
         icon: (
           <CollectionSpaceIcon
             icon={item.icon}
@@ -165,7 +166,7 @@ export const CollectionSpacesStrip = React.memo(function CollectionSpacesStrip(
           />
         ),
       })),
-    [iconColor, props.items],
+    [iconColor, projectFaviconsEnabled, props.items],
   );
   const menuAnchorRef = React.useRef<unknown>(null);
   // The menu may report its choice after it has closed, so the chosen space is kept beside its anchor.
