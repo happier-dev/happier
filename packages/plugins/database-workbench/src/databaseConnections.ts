@@ -291,7 +291,7 @@ export const unshareDatabaseConnectionAction = {
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
     confirmation: {
         title: { key: 'plugins.databaseWorkbench.text.stopSharingThisConnectionWithTheTeamQuestion', fallback: 'Stop sharing this connection with the Team?' },
-        body: { key: 'plugins.databaseWorkbench.text.teamMembersLoseTheConnectionAndThe', fallback: 'Team members lose the connection, and the database stops accepting the Team’s read-only login.' },
+        body: { key: 'plugins.databaseWorkbench.text.teamMembersLoseTheConnectionAndThe', fallback: 'Team members lose the connection. If the Team got a read-only login, the database stops accepting it.' },
     },
     inputSchema: defineProtocolObject({ target: DatabaseConnectionRefV1Schema }, closed),
     resultSchema: defineProtocolObject({
