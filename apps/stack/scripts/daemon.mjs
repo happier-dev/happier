@@ -2490,7 +2490,7 @@ export async function startLocalDaemonWithAuth({
   // Source replacement readiness belongs to the existing startup wait. Catalog
   // introspection reports bound runtime contributions, not installed manifests.
   const sourceReloadReadiness = sourceRuntimeLaunchUpdate !== null;
-  let authenticatedReloadReadiness;
+  let authenticatedReloadRead = false;
   const readLoadedAgentCount = async () => {
     const control = await readDaemonControlState({ cliHomeDir, serverUrl: internalServerUrl, env: daemonEnv });
     if (!control.ok) throw new Error('loaded Agent catalog unavailable');
@@ -2901,19 +2901,17 @@ export async function startLocalDaemonWithAuth({
           const count = await readLoadedAgentCount();
           if (count < incumbentAgentCount) return `declared Agent count dropped from ${incumbentAgentCount} to ${count}`;
         } catch { return 'loaded Agent catalog unavailable'; }
-        // One read per replacement, using the same server-scoped identity as
-        // this daemon. Preserve its failure through the existing readiness wait.
-        authenticatedReloadReadiness ??= (async () => {
-          const token = readAuthTokenFromCredentialFile(credentialPaths.serverScopedPath);
-          const route = '/v2/sessions';
-          if (!token) return `authenticated read ${route} failed: missing stack credentials`;
-          const observation = await fetchHappierHealth(internalServerUrl, {
-            path: route, headers: { Authorization: `Bearer ${token}` },
-          });
-          return observation.status >= 200 && observation.status < 300 ? null
-            : `authenticated read ${route} failed: status=${observation.status ?? 'unavailable'}`;
-        })();
-        return await authenticatedReloadReadiness;
+        // One good read per replacement, using the same server-scoped identity as this daemon. A Home that is
+        // starting again answers a moment later, so a failure is read again until the readiness wait ends.
+        if (authenticatedReloadRead) return null;
+        const token = readAuthTokenFromCredentialFile(credentialPaths.serverScopedPath);
+        const route = '/v2/sessions';
+        if (!token) return `authenticated read ${route} failed: missing stack credentials`;
+        const observation = await fetchHappierHealth(internalServerUrl, {
+          path: route, headers: { Authorization: `Bearer ${token}` },
+        });
+        authenticatedReloadRead = observation.status >= 200 && observation.status < 300;
+        return authenticatedReloadRead ? null : `authenticated read ${route} failed: status=${observation.status ?? 'unavailable'}`;
       } : null,
       shouldStop: () => isShuttingDown?.() === true || excerptIndicatesInstalledServiceConflict(startOutput),
       shouldFail: (state) => startWrapperFailed() && state.status === 'stopped',
