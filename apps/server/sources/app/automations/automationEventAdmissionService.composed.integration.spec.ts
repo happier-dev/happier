@@ -4031,13 +4031,16 @@ describe("Automation Event admission", () => {
                 await expect(adopted.refresh()).resolves.toMatchObject({ kind: "adopted" });
                 return adopted;
             })() : undefined;
-            const admit = async (number: number, deliveryId: string, phase?: "updated" | "resolved") => {
+            const sibling = { automationId: SECOND_AUTOMATION_ID, triggerId: SECOND_TRIGGER_ID,
+                triggerRevision: 1, sourceSelectorId: SECOND_SOURCE_SELECTOR_ID };
+            const admit = async (number: number, deliveryId: string, phase?: "updated" | "resolved", withSibling = false) => {
                 const event = normalize(number, deliveryId, phase);
                 const eventInput = {
                     ...input({ payload: event.payload, occurrenceId: event.occurrenceId, occurredAt: event.occurredAtMs }),
                     eventRef: event.eventRef,
                     observationReceivedAt: receivedAtMs,
                 };
+                if (withSibling) eventInput.definitions.push(sibling);
                 if (!adopted) return await admitAutomationEventV1({ accountId: ACCOUNT_ID, caller: eventCaller, input: eventInput });
                 const requests = await adopted.prepareAdmission({
                     accountId: ACCOUNT_ID,
@@ -4178,8 +4181,22 @@ describe("Automation Event admission", () => {
                 });
                 expect(await queuedRuns()).toEqual(expect.arrayContaining(expectedQueuedIds.map(id => ({ id, subjectKey: null }))));
             } else if (source === "GitHub") {
-                await expect(admit(12, "another-delivery-for-the-first-item")).resolves.toMatchObject({
-                    results: [{ kind: "skipped", reason: "overlap_coalesced" }],
+                if (mode === "plain") {
+                    const { id: _id, automationId: _automationId, ...trigger } = await db.automationTrigger.findUniqueOrThrow({ where: { id: TRIGGER_ID } });
+                    await db.automation.create({ data: {
+                        id: SECOND_AUTOMATION_ID, accountId: ACCOUNT_ID, name: "Retrying sibling", enabled: true,
+                        targetType: "new_session", templateVersion: 1,
+                        templateCiphertext: strictEventDefinitionRecipe({ prompt: "Accept this Event after retry" }),
+                        triggers: { create: { ...trigger, id: SECOND_TRIGGER_ID, sourceSelectorId: SECOND_SOURCE_SELECTOR_ID,
+                            definitionEnvelope: triggerDefinitionEnvelope({ ...sibling, eventRef }) } },
+                    } });
+                    await db.automationAssignment.create({ data: {
+                        automationId: SECOND_AUTOMATION_ID, machineId: MACHINE_ID, enabled: false,
+                    } });
+                }
+                await expect(admit(12, "another-delivery-for-the-first-item", undefined, mode === "plain")).resolves.toMatchObject({
+                    results: [{ kind: "skipped", reason: "overlap_coalesced", checkpointSafe: true },
+                        ...(mode === "plain" ? [{ kind: "blocked", reason: "noEnabledAssignment", checkpointSafe: false }] : [])],
                 });
             }
 
@@ -4201,6 +4218,27 @@ describe("Automation Event admission", () => {
                 expect(dispositions.filter(item => item.reasonCode === "overlap_coalesced"))
                     .toEqual([expect.objectContaining({ disposition: "no_matching_event" })]);
                 expect(dispositions.filter(item => item.disposition === "admitted_ran")).toHaveLength(3);
+                if (mode === "plain") {
+                    await expect(admit(12, "first")).resolves.toMatchObject({ results: [{ kind: "rejoined", runId: first.runId }] });
+                    const readRuns = () => db.automationRun.findMany({
+                        where: { automationId: AUTOMATION_ID }, select: { id: true, state: true, errorCode: true },
+                        orderBy: { id: "asc" },
+                    });
+                    const before = await readRuns();
+                    await db.automationAssignment.updateMany({ where: { automationId: SECOND_AUTOMATION_ID }, data: { enabled: true } });
+                    const repeated = await admit(12, "another-delivery-for-the-first-item", undefined, true);
+                    expect(await readRuns()).toEqual(before);
+                    expect(repeated.results).toMatchObject([
+                        { kind: "skipped", reason: "overlap_coalesced", checkpointSafe: true }, { kind: "admitted" },
+                    ]);
+                    expect(before.filter(run => run.errorCode === "overlap_coalesced")).toHaveLength(1);
+                    expect(await db.automationRun.count({ where: { automationId: SECOND_AUTOMATION_ID } })).toBe(1);
+                    await expect(queuedRuns()).resolves.toEqual([]);
+                    await expect(listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID }))
+                        .resolves.toEqual(dispositions);
+                    await expect(admit(12, "genuinely-new-label-delivery")).resolves.toMatchObject({ results: [{ kind: "admitted" }] });
+                    expect(await readRuns()).toHaveLength(before.length + 1);
+                }
             }
         },
     );

@@ -187,6 +187,16 @@ type Candidate = Readonly<{
     overlapPolicy?: AutomationOverlapPolicyV1;
 }>;
 
+type EventOverlapDecision = Pick<WorkflowOverlapAdmissionResultV1, "queuedRunDisposition">
+    & Readonly<{ terminalSkippedReason?: "overlap_coalesced" }>;
+
+function readEventOverlapDecision(overlap: WorkflowOverlapAdmissionResultV1): EventOverlapDecision {
+    return {
+        queuedRunDisposition: overlap.queuedRunDisposition,
+        ...(overlap.action === "skip" ? { terminalSkippedReason: overlap.skippedReason } : {}),
+    };
+}
+
 type EncryptedCandidate = Readonly<{
     group: DefinitionGroup<EncryptedDefinition>;
     automationId: string;
@@ -201,7 +211,6 @@ type EncryptedCandidate = Readonly<{
     occurrenceEvidenceEqualityTag: string;
     predecessorOccurrenceEvidenceEqualityTag?: string;
     triggerEvidenceEnvelope: string;
-    terminalSkippedReason?: "overlap_coalesced";
 }>;
 
 type ExistingOccurrenceRow = Readonly<{
@@ -1051,9 +1060,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 distinctOccurrence,
                 activeRuns: activeRunsByTriggerId.get(candidate.triggerId) ?? [],
             });
-            return overlap.action === "skip"
-                ? { ...candidate, queuedRunDisposition: overlap.queuedRunDisposition, terminalSkippedReason: "overlap_coalesced" as const }
-                : { ...candidate, queuedRunDisposition: overlap.queuedRunDisposition };
+            return { ...candidate, ...readEventOverlapDecision(overlap) };
         });
 
         const now = new Date();
@@ -1982,7 +1989,7 @@ export async function admitAutomationEventV1(
         )];
         const activeRunsByTriggerId = await readActiveAutomationRunsByTriggerId(tx, overlapTriggerIds);
         const distinctOccurrence = isIssueTransitionEvent(event);
-        const admissibleCandidates: Array<Candidate & Pick<WorkflowOverlapAdmissionResultV1, 'queuedRunDisposition'>> = [];
+        const admissibleCandidates: Array<Candidate & EventOverlapDecision> = [];
         const missedOccurrences = await readMissedBatchOccurrenceIdsTx(tx, candidates, currentTriggers);
         for (const candidate of candidates) {
             if (missedOccurrences.has(webhookOccurrenceDispositionId(candidate))) {
@@ -1999,12 +2006,7 @@ export async function admitAutomationEventV1(
                 distinctOccurrence,
                 activeRuns: activeRunsByTriggerId.get(candidate.triggerId) ?? [],
             });
-            if (overlap.action === "skip") {
-                const group = groupsByKey.get(candidate.groupKey)!;
-                assignGroupResult(results, group, skipped("overlap_coalesced"));
-                continue;
-            }
-            admissibleCandidates.push({ ...candidate, queuedRunDisposition: overlap.queuedRunDisposition });
+            admissibleCandidates.push({ ...candidate, ...readEventOverlapDecision(overlap) });
         }
 
         const now = new Date();
@@ -2042,6 +2044,7 @@ export async function admitAutomationEventV1(
                 executionTriggerEvidenceEnvelope: candidate.executionTriggerEvidenceEnvelope,
                 occurrenceEvidenceEqualityTag: candidate.occurrenceEvidenceEqualityTag,
                 queuedRunDisposition: candidate.queuedRunDisposition,
+                ...(candidate.terminalSkippedReason ? { terminalSkippedReason: candidate.terminalSkippedReason } : {}),
             })),
         });
         for (const [index, candidate] of admissibleCandidates.entries()) {
