@@ -600,6 +600,30 @@ describe('MachineStorageTab', () => {
             return { sheet, setChrome };
         }
 
+        it('offers Undo immediately after moving only part of the Agent Sessions pile', async () => {
+            const { screen, calls } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files, ...allowed }], rows: piRows(),
+            });
+            for (const id of ['old-one', 'old-two']) {
+                await seen(() => expect(screen.findByTestId(`local-history-session-${id}-collect`)).not.toBeNull());
+                await act(async () => { screen.pressByTestId(`local-history-session-${id}-collect`); });
+            }
+            const { sheet, setChrome } = await openLogReview(screen);
+            await seen(() => expect(sheet.findByTestId('machine-storage-review-row-old-two')?.props.accessibilityState?.checked).toBe(true));
+            await act(async () => { sheet.pressByTestId('machine-storage-review-row-old-two'); });
+            const footer = await renderScreen(setChrome.mock.calls.at(-1)?.[0].footer as React.ReactElement);
+            await act(async () => { footer.pressByTestId('machine-storage-review-confirm'); });
+            await seen(() => expect(screen.findByTestId('local-history-session-old-one')).toBeNull());
+            expect(calls.filter(rpc => rpc.method === RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE)).toMatchObject([
+                { payload: { items: [{ ref: { itemId: 'old-one' } }] } },
+            ]);
+            expect(screen.findByTestId('local-history-session-old-two')).not.toBeNull();
+            expect(screen.findByTestId('machine-storage-pile-review')).not.toBeNull();
+            expect(screen.findByTestId('machine-storage-pile-undo')).not.toBeNull();
+            await screen.pressByTestIdAsync('machine-storage-pile-undo');
+            await seen(() => expect(screen.findByTestId('local-history-session-old-one')).not.toBeNull());
+        });
+
         it('follows the Session move receipt while the Storage refresh is still held', async () => {
             let finishMove!: () => void;
             const deferMove = new Promise<void>(resolve => { finishMove = resolve; });

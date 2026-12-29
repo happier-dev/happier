@@ -170,7 +170,7 @@ export const PileBar = React.memo(function PileBar(
           }}
         />
       ) : null}
-      {bar.kind === 'held' && props.onUndo ? (
+      {(bar.kind === 'held' || bar.kind === 'ready') && props.onUndo ? (
         <RoundButton
           testID="machine-storage-pile-undo"
           size="small"

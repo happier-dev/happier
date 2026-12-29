@@ -148,7 +148,8 @@ export const StoragePileDock = React.memo(function StoragePileDock(
           onDone={refusals.dismiss}
         />
       ) : undefined}
-      onUndo={() => cleanup.undo()}
+      onUndo={receipt?.kind === 'applied' && receipt.result.mode === 'trash'
+        && receipt.result.outcomes.some(outcome => outcome.status === 'moved') ? cleanup.undo : undefined}
       onEmptyNow={async () => {
         if (bar.kind === 'held') await cleanup.emptyNow();
       }}
