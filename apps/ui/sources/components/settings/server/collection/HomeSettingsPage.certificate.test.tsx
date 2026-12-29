@@ -2,6 +2,8 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { homeGovernanceProjectionFixture, homeSettingEntryFixture, homeSettingsProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
+import { HOME_NAME_SETTING_KEY } from '@/sync/domains/home/governance/homeNameSetting';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
@@ -124,6 +126,68 @@ function cardAction(screen: Awaited<ReturnType<typeof renderHome>>, id: string) 
         .flatMap((node) => node.props.actions as Array<{ id: string; onPress: () => void }>)
         .find((action) => action.id === id);
 }
+
+describe('Rename from the saved Home page', () => {
+    it.each([
+        { availability: 'signed out', viewAdministration: false, manageHomeSettings: false, nameFixed: false, showRename: false },
+        { availability: 'refused', viewAdministration: false, manageHomeSettings: false, nameFixed: false, showRename: false },
+        { availability: 'a read-only administrator', viewAdministration: true, manageHomeSettings: false, nameFixed: false, showRename: false },
+        { availability: 'an owner with a deployment-fixed name', viewAdministration: true, manageHomeSettings: true, nameFixed: true, showRename: false },
+        { availability: 'an owner with an editable name', viewAdministration: true, manageHomeSettings: true, nameFixed: false, showRename: true },
+    ])('offers the addressed Home name editor for $availability according to its settings', async ({
+        availability, viewAdministration, manageHomeSettings, nameFixed, showRename,
+    }) => {
+        routes.spies.push.mockClear();
+        const accountId = 'account-ada';
+        const serverId = await home.addHome({ name: 'Harbor', serverUrl: ORIGIN,
+            accountId: availability === 'signed out' ? null : accountId, active: true });
+        const projection = homeGovernanceProjectionFixture();
+        home.answer(serverId, '/v1/home/governance/get', {
+            body: {
+                ...projection,
+                viewer: { ...projection.viewer, homeRole: manageHomeSettings ? 'owner' : 'admin' },
+                capabilities: { ...projection.capabilities, viewAdministration, manageHomeSettings },
+            },
+        });
+        home.answer(serverId, '/v1/home/settings/get', {
+            body: homeSettingsProjectionFixture({
+                entries: [homeSettingEntryFixture(HOME_NAME_SETTING_KEY, { fixed: nameFixed })],
+            }),
+        });
+        const screen = await renderHome();
+        const action = (id: string) => screen.findAll((node) => Array.isArray(node.props?.actions))
+            .flatMap((node) => node.props.actions as Array<{ testID?: string; onSelect?: () => Promise<void> }>)
+            .find(item => item.testID === `settings.homes.home.menu.${id}`);
+        await vi.waitFor(() => expect(action('remove')).toBeDefined());
+        if (availability !== 'signed out') {
+            const { getHomeGovernanceSnapshot } = await import('@/sync/store/home/governance/homeGovernanceSnapshots');
+            await vi.waitFor(() => expect(getHomeGovernanceSnapshot({ serverId, accountId })?.data?.capabilities.viewAdministration).toBe(viewAdministration));
+        }
+
+        if (viewAdministration) {
+            await vi.waitFor(() => expect(screen.findByTestId('settings.homes.home.administration')).not.toBeNull());
+        }
+        if (manageHomeSettings) {
+            const { getHomeSettingsSnapshot } = await import('@/sync/store/home/governance/homeSettingsSnapshots');
+            await vi.waitFor(() => expect(
+                getHomeSettingsSnapshot({ serverId, accountId })?.settings?.entries[0]?.fixed,
+            ).toBe(nameFixed));
+        }
+        if (showRename) {
+            await vi.waitFor(() => expect(action('rename')).toBeDefined());
+            const rename = action('rename');
+            await act(async () => { await rename?.onSelect?.(); });
+            const { buildSettingHref } = await import('@/components/settings/catalog/settingDeclarations');
+            const { homeAdministrationOverviewPath } = await import('@/components/settings/home/governance/homeAdministrationRoutes');
+            const { HOME_OVERVIEW_SETTINGS } = await import('@/components/settings/home/governance/homeOverviewSettings');
+            expect(routes.spies.push).toHaveBeenCalledWith(
+                buildSettingHref(homeAdministrationOverviewPath(serverId), HOME_OVERVIEW_SETTINGS.settings.homeName),
+            );
+        } else {
+            expect(action('rename')).toBeUndefined();
+        }
+    });
+});
 
 describe('A saved Home’s certificate on this device', () => {
     it('shows the certificate this device keeps for the Home, for its exact address, and removes it only after asking', async () => {

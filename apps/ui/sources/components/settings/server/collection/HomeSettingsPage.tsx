@@ -84,8 +84,9 @@ const HomeSettingsPageContent = React.memo(function HomeSettingsPageContent(prop
     const profile = row.profile;
     const homes = React.useMemo(() => [profile], [profile]);
     const serverIds = React.useMemo(() => [row.id], [row.id]);
-    const administration = useHomeAdministrationSettingsAdmission({ serverIds });
+    const administration = useHomeAdministrationSettingsAdmission({ serverIds, nameEditorServerId: row.id });
     const administrable = administration.admittedServerIds.includes(row.id);
+    const { canEditHomeName } = administration;
     const personalHomeHere = isDesktopHost() && isServerProfilePersonalHomeBootstrapCompleted(profile);
 
     const { primary, menu } = resolveHomeRowActions({
@@ -126,7 +127,7 @@ const HomeSettingsPageContent = React.memo(function HomeSettingsPageContent(prop
         if (saved.length === 0 || saved.some(({ id: savedId }) => savedId === profile.id)) return;
         navigate(HOMES_COLLECTION_ROOT as Href, 'HomeSettingsPage.removed', true);
     }, [controller, navigate, profile]);
-    const menuActions = React.useMemo((): PageHeaderMenuAction[] => menu.map((id) => ({
+    const menuActions = React.useMemo((): PageHeaderMenuAction[] => menu.filter((id) => id !== 'rename' || canEditHomeName).map((id) => ({
         id,
         testID: `settings.homes.home.menu.${id}`,
         title: id === 'rename' && resolveHomeDisplayName(profile) === null ? t('server.homes.nameThisHome') : MENU_TITLES[id](),
@@ -134,7 +135,7 @@ const HomeSettingsPageContent = React.memo(function HomeSettingsPageContent(prop
         disabled: homePolicy.disabled && id !== 'rename' && id !== 'remove',
         subtitle: id !== 'rename' && id !== 'remove' ? homePolicy.accessibilityHint : undefined,
         onSelect: () => runMenu(id),
-    })), [homePolicy.disabled, homePolicy.accessibilityHint, menu, profile, runMenu]);
+    })), [canEditHomeName, homePolicy.disabled, homePolicy.accessibilityHint, menu, profile, runMenu]);
 
     const meta = [
         { key: 'status', text: t(row.summary.statusLabelKey), testID: 'settings.homes.home.status' },
