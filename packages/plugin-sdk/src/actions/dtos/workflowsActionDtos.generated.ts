@@ -1015,6 +1015,7 @@ export type WorkflowsActionResultById = {
                     blockId: string;
                     index: number;
                 }[];
+                invocationId?: string | undefined;
             }[];
         }[];
         nextCursor?: string | undefined;
