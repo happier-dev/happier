@@ -238,7 +238,7 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
           items: window.items,
           previousSynopsis: null,
           budgets: {
-            windowSizeMessages: targetShardMessages,
+            windowSizeMessages: window.items.length,
             maxShardChars,
           },
           hintSettings: {

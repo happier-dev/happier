@@ -360,7 +360,7 @@ describe('syncMemoryHintsForSessionsOnce', () => {
     }
   });
 
-  it('generates and indexes a new summary shard when a session has enough new messages', async () => {
+  it('persists the full summary shard when its minimum is greater than its target message count', async () => {
     const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-sync-'));
     try {
       const dbPath = join(dir, 'memory.sqlite');
@@ -371,10 +371,11 @@ describe('syncMemoryHintsForSessionsOnce', () => {
         seq: i + 1,
         createdAtMs: 1000 + i,
         role: 'user' as const,
-        content: { type: 'text', text: `message ${i} about openclaw` },
+        content: { type: 'text', text: `message ${i} about semanticshard` },
       }));
 
       let committed = 0;
+      let prompt = '';
       await syncMemoryHintsForSessionsOnce({
         sessionIds: ['sess-1'],
         tier1,
@@ -387,6 +388,9 @@ describe('syncMemoryHintsForSessionsOnce', () => {
             updateMode: 'continuous',
             idleDelayMs: 0,
             windowSizeMessages: 40,
+            targetShardMessages: 20,
+            minShardMessages: 40,
+            targetShardChars: 8_000,
             maxShardChars: 12_000,
             maxSummaryChars: 500,
             maxKeywords: 5,
@@ -400,31 +404,35 @@ describe('syncMemoryHintsForSessionsOnce', () => {
         },
         now: () => 5000,
         fetchRecentDecryptedRows: async () => rows,
-        runSummarizer: async () =>
-          JSON.stringify({
+        runSummarizer: async input => {
+          prompt = input;
+          return JSON.stringify({
             shard: {
               v: 1,
               seqFrom: 1,
               seqTo: 40,
               createdAtFromMs: 1000,
               createdAtToMs: 1039,
-              summary: 'We discussed OpenClaw memory search.',
-              keywords: ['openclaw'],
+              summary: 'We discussed semantic memory search.',
+              keywords: ['semanticshard'],
               entities: [],
               decisions: [],
             },
             synopsis: null,
-          }),
+          });
+        },
         commitArtifacts: async () => {
           committed += 1;
         },
       });
 
       expect(committed).toBe(1);
+      expect(prompt).toContain('message 0 about semanticshard');
+      expect(prompt).toContain('message 39 about semanticshard');
 
-      const hits = tier1.search({ query: 'openclaw', scope: { type: 'global' }, maxResults: 10 });
-      expect(hits.length).toBe(1);
-      expect(hits[0]!.sessionId).toBe('sess-1');
+      const hits = tier1.search({ query: 'semanticshard', scope: { type: 'global' }, maxResults: 10 });
+      expect(hits).toMatchObject([{ sessionId: 'sess-1', seqFrom: 1, seqTo: 40 }]);
+      expect(tier1.getSessionCursors({ sessionId: 'sess-1', nowMs: 5000 }).lastHintedSeq).toBe(40);
 
       tier1.close();
     } finally {
