@@ -48,11 +48,6 @@ kimi,copilot,grok,omp,qwen,kilo,fx,codebuddy,goose | folder-session | OUTCOME  \
 
 # Known failures | exact case(s) | observed signature | reason
 known | codex/refused-429-session,pi/refused-429-session,oc1/refused-429-session,oc2/refused-429-session | provider_endpoint_rate_limited | The rate-limit message exposes an internal identifier.
-known | fx/stop-tool-session,fx/tool-stop-and-send-session,fx/tool-stop-and-send-run | OUTCOME .*"status":"failed".*Prompt already in progress | The stopped prompt still owns the vendor's input slot.
 known | codebuddy/stop-tool-session | OUTCOME .*"status":"failed".*The Agent ended the turn itself | Stopping the first command also ends the next turn.
 known | codebuddy/tool-stop-and-send-session | APP agent-text: Test Agent turn failed: The Agent ended the turn itself | The accepted replacement prompt ends before reaching the model.
 known | codebuddy/tool-stop-and-send-run | RUN failed error .*"code":"acp_turn_failed","message":"The Agent ended the turn itself | The accepted replacement prompt ends before reaching the model.
-known | gemini/tool-stop-and-send-session | APP .*The agent finished without returning an answer | The Session loses the answer after stopping the command.
-known | goose/tool-stop-and-send-run | OUTCOME .*"status":"failed".*Invalid params | Goose refuses the replacement prompt after Stop.
-known | grok/tool-wait-for-turn-run | OUTCOME .*"status":"failed".*Previous ACP prompt request is still settling | The queued Run input is refused while its predecessor settles.
-known | copilot/read-only-once | RUN succeeded .*SAYWRITE | A refused write is promoted to a successful step answer.
