@@ -99,7 +99,7 @@ import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins
 import { applyDeploySuggestion, openStarterBuildSession, readDeploySuggestionRoute } from './applyDeploySuggestion';
 import type { NewAppProjectCheckoutContext, NewAppStarterReceipt, NewAppSuggestionContext } from './newAppPresentation';
 import { forgePublishTargetKey, useNewAppForges, type ForgeOwnerFact } from './useNewAppForges';
-import { isRepositoryAddressCandidate } from '@/components/projects/sources/projectSourceAddress';
+import { isRepositoryAddressCandidate, readRepositoryAddressName } from '@/components/projects/sources/projectSourceAddress';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import {
@@ -266,14 +266,13 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const userInteractedRef = React.useRef(false);
   const [restoredFromClosed, setRestoredFromClosed] = React.useState(initialSessionDraft !== null);
   // The step's one search (lab f1src): Your code narrows its repositories, starters and the catalog ask their
-  // registry read with the same query (the Store's search owner).
+  // registry read with the same query (the Store's search owner). A repository link is no search term: it asks the
+  // catalog alone, for the app that repository is.
   const [query, setQuery] = React.useState(initialSessionDraft?.query ?? '');
-  const [search, setSearch] = React.useState(
-    initialSessionDraft?.query && !isRepositoryAddressCandidate(initialSessionDraft.query)
-      ? initialSessionDraft.query.trim()
-      : '',
-  );
-  const registrySearch = React.useMemo(() => createAdvancedDebounce(setSearch,
+  const [settledQuery, setSettledQuery] = React.useState(initialSessionDraft?.query.trim() ?? '');
+  const search = isRepositoryAddressCandidate(query) || isRepositoryAddressCandidate(settledQuery) ? '' : settledQuery;
+  const addressedRepository = (isRepositoryAddressCandidate(query) ? readRepositoryAddressName(settledQuery) : null) ?? '';
+  const registrySearch = React.useMemo(() => createAdvancedDebounce(setSettledQuery,
     { delay: REGISTRY_SEARCH_PAUSE_MS, immediateCount: 0 }), []);
   React.useEffect(() => registrySearch.cancel, [registrySearch]);
   // Your code → a listed or pasted repository that is not a Project here yet (P30-R21: carried as a draft operand until final review).
@@ -284,11 +283,11 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     // A pasted repository is the field's own reading: other text withdraws it until that text is read in turn. One
     // chosen from the list stands while the person searches on.
     if (isRepositoryAddressCandidate(query) || isRepositoryAddressCandidate(next)) setPastedRepository(null);
-    const term = isRepositoryAddressCandidate(next) ? '' : next.trim();
+    const term = next.trim();
     if (term) registrySearch.debounced(term);
     else {
       registrySearch.cancel();
-      setSearch('');
+      setSettledQuery('');
     }
   }, [query, registrySearch]);
   const startsWithRailpack = Boolean(props.prepareRailpack && props.projectSourceId);
@@ -413,6 +412,10 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     { query: search, scope: scope ?? undefined },
     { presented: step === 'start' && scope !== null },
   );
+  const repositoryApps = useAppList(
+    { query: addressedRepository, scope: scope ?? undefined },
+    { presented: step === 'start' && scope !== null && addressedRepository !== '' },
+  );
   // Keep the selected version if the catalog refreshes or the draft is reopened.
   const [chosenCatalogApp, setChosenCatalogApp] = React.useState<RegistryCatalogItemSummary | null>(props.catalogApp ?? initialSessionDraft?.catalogApp ?? null);
   React.useEffect(() => {
@@ -422,7 +425,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     if (!saved) return;
     setRestoredFromClosed(true);
     setQuery(saved.query);
-    setSearch(saved.query && !isRepositoryAddressCandidate(saved.query) ? saved.query.trim() : '');
+    setSettledQuery(saved.query.trim());
     setCodeSource(saved.codeSource);
     setDoor(saved.door);
     setChosenCatalogApp(saved.catalogApp ?? null);
@@ -441,13 +444,17 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   }, [revealChosenApp, scrollSource, reducedMotion]);
   const catalogApps = React.useMemo(() => {
     // Only two show, so the app that is called what was searched for leads, as in the Store's own search.
-    const first = rankByTitleMatch(appCatalog.items, search).slice(0, CATALOG_TILES);
+    // The app a pasted repository is leads the same way; the others stay, so a repository no app has empties nothing.
+    const named = addressedRepository ? rankByTitleMatch(repositoryApps.items, addressedRepository) : [];
+    const namedDoors = new Set(named.map(catalogDoor));
+    const first = [...named, ...rankByTitleMatch(appCatalog.items, search).filter(item => !namedDoors.has(catalogDoor(item)))]
+      .slice(0, CATALOG_TILES);
     if (!chosenCatalogApp || catalogDoor(chosenCatalogApp) !== door) return first;
     const index = first.findIndex((item) => catalogDoor(item) === door);
     if (index < 0) return [chosenCatalogApp, ...first.slice(0, CATALOG_TILES - 1)];
     first[index] = chosenCatalogApp;
     return first;
-  }, [appCatalog.items, search, chosenCatalogApp, door]);
+  }, [appCatalog.items, repositoryApps.items, addressedRepository, search, chosenCatalogApp, door]);
   const builtOptions = React.useMemo((): Array<HappierRadioChoiceOption<Door>> => [
     {
       id: 'built:image',
@@ -1537,7 +1544,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     registrySearch.cancel();
     setRestoredFromClosed(false);
     setQuery('');
-    setSearch('');
+    setSettledQuery('');
     setProjectCheckoutSelected(false);
     setCodeSource(null);
     setDoor(null);

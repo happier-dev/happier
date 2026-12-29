@@ -241,7 +241,7 @@ export function DeploymentDatabasePage(
       const target = deploymentManagedPostgresqlBackupTargetOperands(current, selectedManagedLink, current.controller?.installationId ?? controllerInstallationId);
       return target ? { ...target, configRevision: configuration.configRevision } : null;
     }),
-    actions: canOperateBackups ? actions : null, review: props.review, onSettled: backup.reload });
+    actions: canOperateBackups ? actions : null, lifetime, review: props.review, onSettled: backup.reload });
   const rebindManagedDatabase = selectedManagedLink && lifetime && detail?.environment.capabilities.manage ? () => {
     const signal = rebindLifetime.current?.signal;
     if (!signal) return;

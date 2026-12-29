@@ -39,6 +39,14 @@ export function isRepositoryAddressCandidate(text: string): boolean {
     || /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?\/[^/]+\/[^/]+/iu.test(value);
 }
 
+/** The repository's own name in a typed link ("linkding"): search words for it, never its resolved identity. */
+export function readRepositoryAddressName(text: string): string | null {
+  if (!isRepositoryAddressCandidate(text)) return null;
+  const [, , name = ''] = text.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//iu, '').replace(/^([^@/:]+@[^/:]+):(?!\d+\/)/u, '$1/')
+    .replace(/[?#].*$/u, '').split('/');
+  return name.replace(/\.git$/iu, '') || null;
+}
+
 /** "github.com/happier-dev/happier", or the owner/name alone when the deployment is unknown. */
 export function formatProjectSourceAddress(
   selector: ProjectSourceRepositorySelectorV1,

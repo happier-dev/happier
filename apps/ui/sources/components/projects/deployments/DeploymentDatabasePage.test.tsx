@@ -153,7 +153,7 @@ function manifest(environmentId: string, id: string, time: string) {
   };
 }
 
-type InventoryRefusal = 'effect_in_progress' | 'repository_password_incorrect';
+type InventoryRefusal = 'effect_in_progress' | 'repository_password_incorrect' | 'server_unreachable';
 
 type Answers = Readonly<{
   history?: unknown;
@@ -161,6 +161,8 @@ type Answers = Readonly<{
   backupSchedulesUnavailable?: boolean;
   backupConfigRevision?: () => number;
   backupRunBusy?: boolean;
+  /** The computer's running backup, held open; it answers whether its own Stop ended it. */
+  backupRunning?: (requestId: string) => Promise<'cancelled' | null>;
   restoreSafetyCopy?: () => boolean;
   bindingRefusal?: string;
   missedSchedule?: boolean;
@@ -631,17 +633,18 @@ async function renderDatabase(
       installationId: 'installation-a',
       actionId,
       tokenEpoch: 0,
-      failure: result => result === 'effect_in_progress' || result === 'repository_password_incorrect' || result === 'stale_input' ? {
+      failure: result => result === 'effect_in_progress' || result === 'repository_password_incorrect' || result === 'stale_input' || result === 'cancelled' ? {
         errorCode: result, error: result,
         details: projectDeploymentFailureRecoveryV1(input.answers?.backupRunBusy && actionId === 'deployments.backups.run'
           ? { blockingOperationKind: 'deployments.backups.restore' } : {}, result),
-      } : null,
+      } : result === 'server_unreachable' ? { errorCode: result, error: result } : null,
       execute: async (operand, context) => {
         const parsedOperand = DeploymentBackupActionInputSchemasV1[actionId].parse(operand);
         effects.push({ actionId, input: parsedOperand });
         if (actionId === 'deployments.backups.history' && input.answers?.backupHistoryUnavailable) return 'repository_password_incorrect';
         if (actionId === 'deployments.backups.run') {
           if (input.answers?.backupRunBusy) return 'effect_in_progress';
+          if (await input.answers?.backupRunning?.(context.requestId!)) return 'cancelled';
           if (input.answers?.backupConfigRevision && parsedOperand.configRevision !== input.answers.backupConfigRevision()) return 'stale_input';
         }
         if (actionId === 'deployments.backups.inventory') {
@@ -2716,6 +2719,77 @@ describe('Environment → Data → Database page (P9)', () => {
       expect(await view.settle(`${page}.result`)).not.toBeNull();
       expect(view.screen.getTextContent()).toContain('Backup complete · 1 snapshot saved');
     } finally { await view.dispose(); }
+  });
+
+  it('drops the failed restore point read once a finished backup reads them again', async () => {
+    const { t } = await import('@/text');
+    const unreachable = t('settingsPlugins.targetSelection.unreachableThisHome');
+    const started = createDeferred<void>();
+    const reread = createDeferred<null>();
+    let reads = 0;
+    const view = await renderDatabase({ answers: { inventoryBeforeRead: () => {
+      if (++reads === 1) return 'server_unreachable';
+      started.resolve();
+      return reread.promise;
+    } } });
+    const restorePoints = () => (view.screen.findAllByProps({ testID: `${page}.facts.strip` })[0]?.props.facts as
+      readonly { key: string; value: string; detail?: string }[] | undefined)?.find(fact => fact.key === 'restorePoints');
+    try {
+      await waitForHomeGovernance(() => expect(restorePoints()?.detail).toBe(unreachable));
+      await view.screen.pressByTestIdAsync(`${page}.run`);
+      expect(await view.settle(`${page}.history.manual-backup`)).not.toBeNull();
+      await started.promise;
+      expect(restorePoints()).toMatchObject({ value: t('common.loading') });
+      expect(view.screen.getTextContent()).not.toContain(unreachable);
+      await act(async () => reread.resolve(null));
+      await waitForHomeGovernance(() => expect(restorePoints()?.value).toBe('2'));
+    } finally { reread.resolve(null); await view.dispose(); }
+  });
+
+  it('stops the running backup from where it was started and says that it was stopped', async () => {
+    const { ActionOperationSnapshotV1Schema, ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions/operations/v1');
+    const { t } = await import('@/text');
+    const stopped = createDeferred<'cancelled'>();
+    let snapshot!: ReturnType<typeof ActionOperationSnapshotV1Schema.parse>;
+    const stops: unknown[] = [];
+    const view = await renderDatabase({ answers: { backupRunning: requestId => {
+      snapshot = ActionOperationSnapshotV1Schema.parse({ version: 1, operationId: 'running-backup', revision: 2, requestId,
+        actionId: 'deployments.backups.run', state: 'running', scope: { accountId: view.accountId, machineId: view.machineId },
+        title: 'Back up', createdAt: 1, startedAt: 2, cancellation: 'supported' });
+      return stopped.promise;
+    } } });
+    // The computer owns the running operation: it publishes it and answers its Stop.
+    machineRpc.read.mockImplementation(async (request: Readonly<{ method: string; payload: unknown }>) => {
+      if (request.method === ACTION_OPERATION_RPC_METHODS_V1.cancel) {
+        stops.push(request.payload);
+        stopped.resolve('cancelled');
+        return { kind: 'requested' };
+      }
+      if (request.method === ACTION_OPERATION_RPC_METHODS_V2.list) return { items: snapshot ? [snapshot] : [], nextCursor: null };
+      if (request.method !== ACTION_OPERATION_RPC_METHODS_V2.get) throw new Error(`Unexpected Machine request: ${request.method}`);
+      await stopped.promise;
+      return { kind: 'found', operation: { ...snapshot, revision: 3, state: 'cancelled', finishedAt: 3 } };
+    });
+    try {
+      await homes.setActionPolicy(view.clientServerId, 'action.operations.cancel', 'ui', 'allowed');
+      expect(await view.settle(`${page}.run`)).not.toBeNull();
+      expect(view.screen.findByTestId(`${page}.stop`)).toBeNull();
+      const pressed = view.screen.pressByTestIdAsync(`${page}.run`);
+      await vi.waitFor(() => expect(snapshot).toBeDefined());
+      // Its publication reaches this device as the ordinary Activity push.
+      await act(async () => actionOperationStore.mergeSnapshots({ serverId: view.serverIdentityId, snapshots: [snapshot] }));
+      expect(await view.settle(`${page}.stop`)).not.toBeNull();
+      expect(view.screen.getTextContent()).toContain(t('projects.deployments.checksBackingUp'));
+      await view.screen.pressByTestIdAsync(`${page}.stop`);
+      await pressed;
+      expect(await view.settle(`${page}.result`)).not.toBeNull();
+      expect(stops).toEqual([expect.objectContaining({ operationId: 'running-backup' })]);
+      expect(view.screen.getTextContent()).toContain(t('projects.deployments.databaseHistoryCancelled',
+        { action: t('projects.deployments.databaseHistoryBackup') }));
+      expect(view.screen.findByTestId(`${page}.stop`)).toBeNull();
+      // The person's own Stop is their answer, so nothing here asks for attention.
+      expect(view.screen.findAllByProps({ testID: 'project-deployments.outcome.refused' })).toHaveLength(0);
+    } finally { stopped.resolve('cancelled'); machineRpc.read.mockReset(); await view.dispose(); }
   });
 
   it('names the other database operation when Back up now is busy', async () => {

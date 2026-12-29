@@ -27,7 +27,7 @@ it('says which service a finished backup left out, on the result and on its row,
   const facts = { status: 'ready' as const, missed: [], verifiedOperationIds: new Set<string>(), entries: [entry, { ...entry, operationId: 'older', completedAt: 1 }],
     history: { kind: 'history' as const, environmentId: 'environment', configRevision: 1, history: { entries: [entry] } } };
   function Page() {
-    const operations = useDeploymentBackupOperations({ detail: null, configuration: null, backupInput: input, actions, review: null, onSettled: () => {} });
+    const operations = useDeploymentBackupOperations({ detail: null, configuration: null, backupInput: input, actions, lifetime: null, review: null, onSettled: () => {} });
     const { run } = operations;
     React.useEffect(() => { void run?.(); /* once, like one press */ // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);

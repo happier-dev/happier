@@ -61,7 +61,7 @@ function useReviewEnvironment(target: Pick<BackupTarget, 'environment'>, scope: 
 /** Finite, optional backup operations owned by the exact running native Environment. */
 export function DeploymentWorkbenchProductionBackup({ target, scope }: Readonly<{ target: BackupTarget; scope: DeploymentWorkbenchPresentationScope }>) {
     const unavailable = t(`${backupCopy}.unavailable`);
-    const { actions, detail, review, record, presented } = useReviewEnvironment(target, scope);
+    const { actions, detail, lifetime, review, record, presented } = useReviewEnvironment(target, scope);
     function selectConfiguration(current: DeploymentEnvironmentReadDetailV1 | null) {
         const configuration = current?.content?.backup;
         return target.kind === 'deployment_service' && current?.runtimeTargetLink?.id === target.targetLinkId
@@ -75,7 +75,7 @@ export function DeploymentWorkbenchProductionBackup({ target, scope }: Readonly<
     const backup = useDeploymentBackupFacts(actions, input, presented, null, { includeMissedSchedules: false });
     const operations = useDeploymentBackupOperations({
         actions: detail?.environment.capabilities.manage ? actions : null,
-        configuration, detail: detail ?? null, review, onSettled: backup.reload,
+        configuration, detail: detail ?? null, lifetime, review, onSettled: backup.reload,
         readCurrentRunInput: () => readCurrentDeploymentBackupInput(record, current => {
             const configuration = selectConfiguration(current);
             return configuration ? deploymentBackupTargetOperands(current, configuration) : null;

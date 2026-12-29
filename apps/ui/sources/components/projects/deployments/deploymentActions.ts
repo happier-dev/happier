@@ -147,12 +147,12 @@ export interface DeploymentActions {
         placement: Pick<NonNullable<DeploymentEnvironmentContentV1['previewTemplate']>, 'repository' | 'runtimeTargetLinkId'>,
         operation?: UiActionOperation,
     ): Promise<NonNullable<DeploymentEnvironmentUpdateSuccess['forkEligibility']>>;
-    runBackup(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.run'>>;
+    runBackup(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentBackupActionResultV1<'deployments.backups.run'>>;
     backupInventory(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>, operation?: Pick<UiActionOperation, 'signal'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.inventory'>>;
     instantiateTemplate(input: Omit<DeploymentTemplateInstantiateInputV1, 'serverId'>, operation?: UiActionOperation): Promise<z.infer<typeof DeploymentTemplateInstantiateResultV1Schema>>;
     backupHistory(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>, operation?: Pick<UiActionOperation, 'signal'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.history'>>;
     missedBackupSchedules(input: Readonly<{ environmentId: string }>, operation?: Pick<UiActionOperation, 'signal'>): Promise<NonNullable<z.infer<typeof WorkflowTriggerListResultV1Schema>['sets'][number]['missedSchedules']>[number][]>;
-    verifyBackup(input: Omit<DeploymentBackupVerifyInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.verify'>>;
+    verifyBackup(input: Omit<DeploymentBackupVerifyInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentBackupActionResultV1<'deployments.backups.verify'>>;
     testBackupDestination(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.test'>>;
     backupScheduleSets(input: Readonly<{ environmentId: string }>, operation?: Pick<UiActionOperation, 'signal'>): Promise<z.infer<typeof WorkflowTriggerListResultV1Schema>['sets']>;
     addBackupSchedule(input: Readonly<{
@@ -165,7 +165,7 @@ export interface DeploymentActions {
         environmentId: string; automationId: string; triggerId: string;
         schedule: NonNullable<DeploymentCreationDefaultsV1['backupSchedule']> | null;
     }>): Promise<z.infer<typeof WorkflowTriggerWriteResultV1Schema>>;
-    pruneBackups(input: Omit<DeploymentBackupPruneInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.prune'>>;
+    pruneBackups(input: Omit<DeploymentBackupPruneInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentBackupActionResultV1<'deployments.backups.prune'>>;
     teardown(input: DeploymentUiTeardownInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.teardown'>>;
     cancel(input: Omit<DeploymentCancelInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.cancel'>>;
     readLogs(input: Omit<Extract<DeploymentLogsReadInputV1, { kind: 'build' }>, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.logs.read'>>;
@@ -408,12 +408,12 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             if (!result.forkEligibility) throw new HappyError('invalid_action_output', false);
             return result.forkEligibility;
         },
-        async runBackup(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>) {
+        async runBackup(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>, operation?: UiActionOperation) {
             assertCurrent();
             return DeploymentBackupActionResultSchemasV1['deployments.backups.run'].parse(await invoke(
                 'deployments.backups.run', buildDeploymentBackupActionInputV1('deployments.backups.run', {
                     ...input, serverId: lifetime.scope.serverId,
-                })));
+                }), operation));
         },
         async backupInventory(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>, operation?: Pick<UiActionOperation, 'signal'>) {
             assertCurrent();
@@ -450,12 +450,12 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
         async missedBackupSchedules(input: Readonly<{ environmentId: string }>, operation?: Pick<UiActionOperation, 'signal'>) {
             return (await readBackupScheduleSets(input.environmentId, operation)).flatMap((set) => set.missedSchedules ?? []);
         },
-        async verifyBackup(input: Omit<DeploymentBackupVerifyInputV1, 'serverId'>) {
+        async verifyBackup(input: Omit<DeploymentBackupVerifyInputV1, 'serverId'>, operation?: UiActionOperation) {
             assertCurrent();
             return DeploymentBackupActionResultSchemasV1['deployments.backups.verify'].parse(await invoke(
                 'deployments.backups.verify', buildDeploymentBackupActionInputV1('deployments.backups.verify', {
                     ...input, serverId: lifetime.scope.serverId,
-                })));
+                }), operation));
         },
         /** Tests the saved repository with one owned write/read/delete probe; initialization stays explicit. */
         async testBackupDestination(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>) {
@@ -511,12 +511,12 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             }));
         },
         /** Forgets the snapshots past the saved counts now, instead of after the next backup. */
-        async pruneBackups(input: Omit<DeploymentBackupPruneInputV1, 'serverId'>) {
+        async pruneBackups(input: Omit<DeploymentBackupPruneInputV1, 'serverId'>, operation?: UiActionOperation) {
             assertCurrent();
             return DeploymentBackupActionResultSchemasV1['deployments.backups.prune'].parse(await invoke(
                 'deployments.backups.prune', buildDeploymentBackupActionInputV1('deployments.backups.prune', {
                     ...input, serverId: lifetime.scope.serverId,
-                })));
+                }), operation));
         },
         async teardown(input: DeploymentUiTeardownInput, operation?: UiActionOperation) {
             assertCurrent();

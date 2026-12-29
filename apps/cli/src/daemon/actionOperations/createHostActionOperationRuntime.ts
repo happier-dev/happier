@@ -39,7 +39,7 @@ import { DeploymentDomainFailureDetailsV1Schema } from '@happier-dev/protocol/de
 import { deploymentEnvironmentNeedsOwnerV1, projectDeploymentDomainFailureStorageDetailsV1, projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
-import { isDeploymentTargetLinkActionIdV1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { isDeploymentBackupEvidenceActionIdV1, isDeploymentTargetLinkActionIdV1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { MachineServiceAdoptInputV1Schema } from '@happier-dev/protocol/local/services/adoptionV1';
 import { ProjectOpenReceiptPersistenceError, type ProjectOpenReceiptPersistence } from './projectOpenReceiptPersistence';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
@@ -482,7 +482,7 @@ export function createHostActionOperationRuntime(deps: Readonly<{
         || (isOrdinaryMachineSetupNativeActionIdV1(request.actionId) && request.actionId !== MACHINE_SETUP_PLAN_ACTION_ID_V1)
         || request.actionId === 'machines.setup.adminAccess.set' || request.actionId === 'machines.reboot'
         || request.actionId === 'machines.services.exec'
-        || request.actionId === 'deployments.backups.restore'
+        || isDeploymentBackupEvidenceActionIdV1(request.actionId)
         || (request.rpcContext?.externalActionExecutionAuthorization
           ? request.rpcContext.externalActionExecutionAuthorization.binding.deploymentChildRoot === true
           : isDeploymentChildEffectActionIdV1(request.actionId))

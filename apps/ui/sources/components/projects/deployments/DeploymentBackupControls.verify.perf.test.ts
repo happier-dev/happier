@@ -77,6 +77,7 @@ it('checks every copy of a backup one after another, because its computer admits
     detail,
     configuration,
     actions,
+    lifetime: null,
     review: null,
     onSettled,
   }));

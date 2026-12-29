@@ -1523,6 +1523,9 @@ describe('Environment → Settings: checks, backups, previews', () => {
       totalFilesProcessed: 1, producerChecksumSha256: 'd'.repeat(64) };
     const effects: Array<{ actionId: string; input: unknown }> = [];
     let destinationTests = 0;
+    const stoppable: string[] = [];
+    const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+    const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
     const { DEPLOYMENT_BACKUP_ACTION_IDS_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
     for (const actionId of DEPLOYMENT_BACKUP_ACTION_IDS_V1) {
       // Only the remote transport/native boundary is substituted; the UI's real Action executor runs.
@@ -1531,8 +1534,16 @@ describe('Environment → Settings: checks, backups, previews', () => {
         failure: result => {
           const code = result && typeof result === 'object' ? Reflect.get(result, 'errorCode') : null;
           return typeof code === 'string' ? { errorCode: code, error: code } : null;
-        }, execute: input => {
+        }, execute: async (input, context) => {
         effects.push({ actionId, input });
+        const stop = actionId === 'deployments.backups.run' ? 'operations.stop' : actionId === 'deployments.backups.prune' ? 'prune.stop' : null;
+        if (stop) {
+          // The computer publishes the running operation; its Stop shows beside the button that started it.
+          await act(async () => actionOperationStore.mergeSnapshots({ serverId: serverIdentityId, snapshots: [
+            ActionOperationSnapshotV1Schema.parse({ version: 1, operationId: `running-${actionId}`, revision: 1, requestId: context.requestId, actionId,
+              state: 'running', scope: { accountId: 'account-owner', machineId: 'machine-a' }, title: 'Backup', createdAt: 1, startedAt: 1, cancellation: 'supported' })] }));
+          if (await settle(`project-deployments.environment.settings.backups.${stop}`)) stoppable.push(actionId);
+        }
         if (actionId === 'deployments.backups.test' && destinationTests++ > 0) {
           return { errorCode: destinationTests === 2 ? 'backup_required' : 'secret_missing' };
         }
@@ -1635,7 +1646,10 @@ describe('Environment → Settings: checks, backups, previews', () => {
       await screen.pressByTestIdAsync(`${id}.prune.run`);
       expect(effects.at(-1)).toMatchObject({ actionId: 'deployments.backups.prune', input: {
         retention: { kind: 'keep', last: 7 }, configRevision: 1, machineId: 'machine-a' } });
-      expect(screen.getTextContent()).toContain('Removed 2 old backups');
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Removed 2 old backups'));
+      expect(stoppable).toEqual(['deployments.backups.run', 'deployments.backups.prune']);
+      expect(screen.findByTestId(`${id}.operations.stop`)).toBeNull();
+      expect(screen.findByTestId(`${id}.prune.stop`)).toBeNull();
       // Keep counts are edited in place and saved through the same Configure owner (lab database/keep).
       await screen.pressByTestIdAsync(`${id}.retention.change`);
       await act(async () => {

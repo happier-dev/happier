@@ -153,10 +153,11 @@ export function useDeploymentBackupFacts(
         || entry.snapshotIds.some(snapshotId => kept.has(snapshotId))),
     } : currentHistory;
     return { facts, restorePoints: currentInventory?.result ? { status: 'ready', count: kept.size }
-      : currentInventory ? { status: 'unavailable', failure: currentInventory.failure } : { status: 'loading' } };
+      // A failure belongs to its own read: once the page reads again, that read has not failed.
+      : currentInventory?.generation === generation ? { status: 'unavailable', failure: currentInventory.failure } : { status: 'loading' } };
     // The serialized key keeps the source filter stable across equivalent inline vectors.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [configRevision, currentHistory, currentInventory, key]);
+  }, [configRevision, currentHistory, currentInventory, generation, key]);
   return {
     facts,
     restorePoints,

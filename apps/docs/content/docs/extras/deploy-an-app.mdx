@@ -108,6 +108,8 @@ In unreleased 0.3 development, paste the HTTPS address of an online GitHub
 repository in **New app**, then choose a hosted platform in **Where it
 runs**. Connect the deployment provider, choose the target and branch, and
 review the deployment. Happier saves the new Project Source when you confirm.
+If the catalog has an app with the repository's name, it comes first under
+**From the catalog**.
 The deployment provider must have access to the repository. If your private
 repository uses a Happier Broker connection, choose its saved Project Source
 before starting the deployment.
@@ -947,6 +949,10 @@ Use **Test** to check the destination, then run **Back up now** and wait for its
 completed result. Open **Verify backup**, select the new snapshot, and use
 **Manifest read-back** to read back its manifest and payload. This checks the
 backup before a restore. Check the recent backup history before relying on it.
+
+While a backup you started runs, choose **Stop** beside **Backing up** to end it.
+The list then shows it as cancelled, and the last good backup stays as it was.
+A running check or cleanup can be stopped in **Activity**.
 
 To schedule backups, choose **Turn on** under **Nightly backups**. They run at
 2:00 AM without asking; choose **Change** on that row for another time, or

@@ -996,7 +996,7 @@ function BackupRows(props: SectionProps) {
       return configuration && 'configRevision' in configuration ? deploymentBackupTargetOperands(current, configuration) : null;
     }),
     ...(readOnly ? { backupInput: factsInput } : {}),
-    actions: !readOnly && canDeploy && props.review ? backupActions : null, review: props.review ?? null, onSettled: backupFacts.reload });
+    actions: !readOnly && canDeploy && props.review ? backupActions : null, lifetime: lifetime ?? null, review: props.review ?? null, onSettled: backupFacts.reload });
   const attention = deploymentBackupAttention(backupFacts.facts);
   const { onRestore } = props;
   // Restore opens with the last backup named below, not with an empty list until the repository answers.
@@ -1113,7 +1113,7 @@ function BackupRows(props: SectionProps) {
       <DeploymentBackupRetentionRows
         key={`${backup.configRevision}:${props.detail.environment.revision}`}
         detail={props.detail} configuration={backup} label={retentionLabel(backup.retention)}
-        onSave={saveRetention} actions={actions} review={props.review ?? null}
+        onSave={saveRetention} actions={actions} lifetime={lifetime ?? null} review={props.review ?? null}
         machineName={props.machineName} prune={operationsHere} testID={props.testID}
       />
       <DeploymentBackupConfigurationResult result={retentionResult}

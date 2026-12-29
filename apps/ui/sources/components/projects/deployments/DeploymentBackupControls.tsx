@@ -16,6 +16,10 @@ import { Item } from '@/components/ui/lists/Item';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { canRequestActionOperationStop } from '@/components/inbox/actionOperations/actionOperationPresentation';
+import { useActionOperationStopControl } from '@/components/inbox/actionOperations/useActionOperationStopControl';
+import { randomUUID } from '@/platform/randomUUID';
+import { useActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { createDeploymentActions } from './deploymentActions';
 import { backupSourceTitle } from './databasePresentation';
@@ -97,6 +101,8 @@ const missingServicesText = (missingServices: readonly string[]) =>
   readDeploymentRefusalRecovery('backup_source_not_running', { missingServices })?.remedy;
 type ActionsFactoryForOperations = ReturnType<typeof createDeploymentActions>;
 type BackupRunInput = Parameters<ActionsFactoryForOperations['runBackup']>[0];
+type BackupOperationActionId = 'deployments.backups.run' | 'deployments.backups.verify' | 'deployments.backups.prune';
+type BackupInvocation = Readonly<{ actionId: BackupOperationActionId; machineId: string; requestId: string; lifetime: ServerAccountScopeLifetime }>;
 
 /** A manual backup uses the saved setup and serving target fetched for this press. */
 export async function readCurrentDeploymentBackupInput<T>(read: Readonly<{
@@ -121,55 +127,81 @@ export function useDeploymentBackupOperations(props: Readonly<{
   backupInput?: (Omit<NonNullable<ReturnType<typeof deploymentBackupTargetOperands>>, 'deploymentId'> & Readonly<{ deploymentId?: string }>) | null;
   readCurrentRunInput?: () => Promise<BackupRunInput>;
   actions: ActionsFactoryForOperations | null;
+  lifetime: ServerAccountScopeLifetime | null;
   review: DeploymentReviewHandle | null;
   onSettled: () => void;
 }>) {
-  const { actions, configuration } = props;
+  const { actions, configuration, lifetime } = props;
   const change = useDeploymentChangePress(props.review, props.onSettled);
   const [result, setResult] = React.useState<string | null>(null);
+  // What the person's press started on the app's computer, so its own Stop can be offered beside it.
+  const [invocation, setInvocation] = React.useState<BackupInvocation | null>(null);
+  const invocationFor = (actionId: BackupOperationActionId, machineId: string) => {
+    const requestId = randomUUID();
+    setInvocation(null);
+    return { actionRequestId: requestId,
+      onTransportIssued: () => { if (lifetime) setInvocation({ actionId, machineId, requestId, lifetime }); } };
+  };
+  /** One operation's result line. Stopping it is the person's own answer, so it reads as stopped, not as a refusal. */
+  const settle = async (action: 'databaseHistoryBackup' | 'databaseHistoryVerify' | 'databaseHistoryPrune', perform: () => Promise<string>) => {
+    setResult(null);
+    try { setResult(await perform()); }
+    catch (error) {
+      const outcome = readDeploymentActionError(error);
+      if (outcome.kind !== 'refused' || outcome.code !== 'cancelled') throw error;
+      setResult(t('projects.deployments.databaseHistoryCancelled', { action: t(`projects.deployments.${action}`) }));
+    }
+    return { ok: true as const };
+  };
   // The displayed target enables operations; a manual run can refresh it on press.
   const input = props.backupInput !== undefined
     ? props.backupInput
     : (actions && props.detail && configuration ? deploymentBackupTargetOperands(props.detail, configuration) : null);
   const deploymentId = props.detail?.runtimeTargetLink?.activeDeploymentId ?? null;
-  const run = actions && input ? () => change.press(async () => {
-    setResult(null);
-    const capture = await actions.runBackup(props.readCurrentRunInput ? await props.readCurrentRunInput() : input);
+  const run = actions && input ? () => change.press(() => settle('databaseHistoryBackup', async () => {
+    const current = props.readCurrentRunInput ? await props.readCurrentRunInput() : input;
+    const capture = await actions.runBackup(current, invocationFor('deployments.backups.run', current.machineId));
     const missing = capture.missingServices && missingServicesText(capture.missingServices);
-    setResult(missing ? joinHappierFacts(t('projects.deployments.databaseHistorySnapshots', { count: capture.manifests.length }), missing)
-      : t('projects.deployments.backupCompleted', { count: capture.manifests.length }));
-    return { ok: true };
-  }, BACKUP_RUN_AT) : null;
+    return missing ? joinHappierFacts(t('projects.deployments.databaseHistorySnapshots', { count: capture.manifests.length }), missing)
+      : t('projects.deployments.backupCompleted', { count: capture.manifests.length });
+  }), BACKUP_RUN_AT) : null;
   // A recorded backup names its run and snapshots, so it is checked without reading the destination's inventory.
-  const verify = actions && input ? (entry: BackupHistoryEntry, level: DeploymentBackupVerifyInputV1['level']) => change.press(async () => {
-    setResult(null);
+  const verify = actions && input ? (entry: BackupHistoryEntry, level: DeploymentBackupVerifyInputV1['level']) => change.press(() => settle('databaseHistoryVerify', async () => {
     // The app's computer admits one backup operation at a time, so the copies are checked in turn.
     for (const snapshotId of entry.snapshotIds) {
-      await actions.verifyBackup({ ...input, backupOperationId: entry.operationId, snapshotId, level });
+      await actions.verifyBackup({ ...input, backupOperationId: entry.operationId, snapshotId, level },
+        invocationFor('deployments.backups.verify', input.machineId));
     }
-    setResult(t('projects.deployments.backupVerified', { level: level === 'repositoryCheck'
+    return t('projects.deployments.backupVerified', { level: level === 'repositoryCheck'
       ? t('projects.deployments.backupRepositoryCheck') : t('projects.deployments.backupManifestReadBack'),
-      time: formatAsOfTime(entry.completedAt) }));
-    return { ok: true };
-  }, BACKUP_VERIFY_AT) : null;
+      time: formatAsOfTime(entry.completedAt) });
+  }), BACKUP_VERIFY_AT) : null;
   const retention = configuration?.retention.kind === 'keep' ? configuration.retention : null;
-  const prune = actions && input && retention ? () => change.press(async () => {
-    setResult(null);
-    const pruned = await actions.pruneBackups({ ...input, retention });
-    setResult(pruned.forgottenSnapshotIds.length > 0
+  const prune = actions && input && retention ? () => change.press(() => settle('databaseHistoryPrune', async () => {
+    const pruned = await actions.pruneBackups({ ...input, retention }, invocationFor('deployments.backups.prune', input.machineId));
+    return pruned.forgottenSnapshotIds.length > 0
       ? t('projects.deployments.settingsSections.pruned', { count: pruned.forgottenSnapshotIds.length })
-      : t('projects.deployments.settingsSections.prunedNothing'));
-    return { ok: true };
-  }, BACKUP_PRUNE_AT) : null;
+      : t('projects.deployments.settingsSections.prunedNothing');
+  }), BACKUP_PRUNE_AT) : null;
   // Back up now shows its own progress in place; a check or a prune running beside it does not borrow it (R16-D7).
   const backingUp = change.running && change.outcomeAt === BACKUP_RUN_AT;
   const pressed: DeploymentBackupPress = change.outcomeAt === BACKUP_VERIFY_AT || change.outcomeAt === BACKUP_PRUNE_AT ? change.outcomeAt : BACKUP_RUN_AT;
-  return { change, result, run, verify, prune, backingUp, pressed, machineId: input?.machineId ?? null,
+  return { change, result, run, verify, prune, backingUp, running: change.running ? invocation : null, pressed, machineId: input?.machineId ?? null,
     configRevision: input?.configRevision ?? null,
     deployed: props.backupInput !== undefined ? props.backupInput !== null : deploymentId !== null };
 }
 
 export type DeploymentBackupOperations = ReturnType<typeof useDeploymentBackupOperations>;
+
+/** The running operation's own Stop, as Activity offers it. Mounted only while one runs, and only that operation redraws it. */
+function DeploymentBackupStop({ running, stopTestID }: Readonly<{ running: BackupInvocation; stopTestID: string }>) {
+  const operation = useActionOperation(null, running);
+  const stop = useActionOperationStopControl(operation);
+  if (!operation || !canRequestActionOperationStop(operation.snapshot, operation.observation)) return null;
+  const stopping = stop.pending || stop.stopRequested;
+  return <SectionActionButton testID={stopTestID} disabled={stopping} onPress={stop.requestStop}
+    title={stopping ? t('runs.stop.stoppingLabel') : t('inbox.actionOperations.cancel.stop')} />;
+}
 
 /**
  * The Backups section's operations on its title (lab `database/backups`): Restore…, Back up now, then the rare ones in
@@ -189,6 +221,8 @@ export function DeploymentBackupSectionActions(props: Readonly<{
     <View style={styles.sectionActions}>
       {props.onRestore ? <SectionActionButton testID={`${props.testID}.restore`} icon="clock-counter-clockwise"
         title={t('projects.deployments.restoreAction')} onPress={props.onRestore} /> : null}
+      {/* Stop comes before the pressed button, which keeps its place under the pointer. */}
+      {operations.backingUp && operations.running ? <DeploymentBackupStop running={operations.running} stopTestID={`${props.testID}.stop`} /> : null}
       {/* While it runs, the button says so in words rather than turning into a bare spinner (R17-D9). */}
       {operations.run ? <SectionActionButton testID={`${props.testID}.run`}
         title={operations.backingUp ? t('projects.deployments.checksBackingUp') : t('projects.deployments.backupRun')}
@@ -440,13 +474,14 @@ export function DeploymentBackupPruneRow(props: Readonly<{
   detail: DeploymentEnvironmentReadDetailV1;
   configuration: DeploymentBackupConfigurationV1;
   actions: ActionsFactory | null;
+  lifetime: ServerAccountScopeLifetime | null;
   review: DeploymentReviewHandle | null;
   machineName: (machineId: string) => string;
   testID: string;
 }>) {
   // The same operations owner the Database page's ⋯ uses, so prune submits one complete admitted input.
   const operations = useDeploymentBackupOperations({ detail: props.detail, configuration: props.configuration,
-    actions: props.actions, review: props.review, onSettled: noop });
+    actions: props.actions, lifetime: props.lifetime, review: props.review, onSettled: noop });
   const { change: prune, result: pruned, prune: removeOld, machineId } = operations;
   if (!removeOld || !machineId) return null;
   return (
@@ -457,8 +492,11 @@ export function DeploymentBackupPruneRow(props: Readonly<{
         subtitle={pruned ?? t('projects.deployments.settingsSections.pruneDescription')}
         mode="info"
         rightElement={
-          <SectionActionButton testID={`${props.testID}.prune.run`}
-            title={t('projects.deployments.settingsSections.pruneAction')} disabled={prune.running} onPress={removeOld} />
+          <View style={styles.checks}>
+            {operations.running ? <DeploymentBackupStop running={operations.running} stopTestID={`${props.testID}.prune.stop`} /> : null}
+            <SectionActionButton testID={`${props.testID}.prune.run`}
+              title={t('projects.deployments.settingsSections.pruneAction')} disabled={prune.running} onPress={removeOld} />
+          </View>
         }
       />
       {prune.outcome && props.review ? <DeployOutcomeBanner controller={prune.banner}
@@ -478,6 +516,7 @@ export function DeploymentBackupRetentionRows(props: Readonly<{
   /** Saves new counts; absent where this viewer cannot change settings. */
   onSave: ((retention: Retention) => Promise<boolean>) | null;
   actions: ActionsFactory | null;
+  lifetime: ServerAccountScopeLifetime | null;
   review: DeploymentReviewHandle | null;
   machineName: (machineId: string) => string;
   /** Remove old backups now, where no Database page owns it (owner 2026-11-17). */
@@ -538,7 +577,7 @@ export function DeploymentBackupRetentionRows(props: Readonly<{
         />
       )) : null}
       {props.prune && !draft ? <DeploymentBackupPruneRow detail={props.detail} configuration={configuration}
-        actions={props.actions} review={props.review} machineName={props.machineName} testID={props.testID} /> : null}
+        actions={props.actions} lifetime={props.lifetime} review={props.review} machineName={props.machineName} testID={props.testID} /> : null}
     </>
   );
 }
@@ -1294,5 +1333,5 @@ export function DeploymentBackupScheduleRow(props: Readonly<{
 
 const styles = StyleSheet.create((theme) => ({
   checks: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
-  sectionActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+  sectionActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
 }));

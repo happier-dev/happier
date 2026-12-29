@@ -238,6 +238,41 @@ it('leads the catalog tiles with the app that is called what was searched for', 
   }
 });
 
+it('leads the catalog tiles with the app whose repository was pasted, and keeps them for a repository no app has', async () => {
+  const { deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
+  const { BUILT_IN_REGISTRY_SOURCES_V1 } = await import('@happier-dev/protocol/registries');
+  const serverUrl = 'https://new-app-pasted-catalog-repository.test';
+  const sourceUrl = serverUrl + '/apps.json';
+  const app = (itemId: string, title: string) => ({ itemId, app: {
+    schemaVersion: 1, title, compose: { document: 'services:\n  app:\n    image: nginx:1\n', profiles: [], services: ['app'] },
+    variables: [], generatedSecrets: [], domains: [], volumes: [],
+  } });
+  const fixture = await createPlainPromptLibraryCatalogHomeFixture(serverUrl, {
+    key: 'registry-sources', value: { v: 2, disabledSourceIds: BUILT_IN_REGISTRY_SOURCES_V1.map(source => source.id),
+      sources: [{ id: deriveMarketplaceSourceId(sourceUrl), url: sourceUrl, title: 'Public catalog', format: 'happier-catalog',
+        kinds: ['app'], enabled: true, addedAt: 1 }] },
+  }, 'updated', { handleRequest: async path => path === '/apps.json' ? Response.json({ schemaVersion: 1, apps: [
+    app('9router', '9router'), app('activepieces', 'Activepieces'), app('linkding', 'Linkding'),
+  ] }) : null });
+  try {
+    const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+    const tiles = () => ['9router', 'activepieces', 'linkding'].filter(id => screen.findByTestId(`newApp.catalog.${id}`) !== null);
+    const paste = (address: string) => act(async () => { screen.changeTextByTestId('newApp.code.address', address); });
+    try {
+      await waitForHomeGovernance(() => expect(tiles()).toEqual(['9router', 'activepieces']));
+      await paste('https://github.com/sissbruecker/linkding');
+      await waitForHomeGovernance(() => expect(tiles()).toEqual(['9router', 'linkding']));
+      const text = screen.getTextContent();
+      expect(text.indexOf('Linkding')).toBeLessThan(text.indexOf('9router'));
+      await paste('https://github.com/acme/ops-tools');
+      await waitForHomeGovernance(() => expect(tiles()).toEqual(['9router', 'activepieces']));
+    } finally { await screen.unmount(); }
+  } finally {
+    await standardCleanup();
+    await fixture.dispose();
+  }
+});
+
 /** Starters join Something new or already built when the step's search names them (lab dt10-what-repo; R6 D1). */
 async function searchStarters(screen: Awaited<ReturnType<typeof renderScreen>>, term: string) {
   await act(async () => { screen.changeTextByTestId('newApp.code.address', term); });

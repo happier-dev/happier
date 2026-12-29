@@ -263,6 +263,26 @@ describe('finite host operation custody', () => {
     } finally { release(); }
   });
 
+  it.each(['deployments.backups.run', 'deployments.backups.verify', 'deployments.backups.prune',
+    'deployments.backups.restore'] as const)('stops a running %s through its own operation', async actionId => {
+    const runtime = createHostActionOperationRuntime({ machineId: 'machine',
+      resolveAccountId: async () => 'account', generateOperationId: () => 'backup-stop' });
+    const input = { serverId: 'home', environmentId: 'environment', machineId: 'machine', installationId: 'installation',
+      targetLinkId: 'link', deploymentId: 'capture', expectedRevision: 1, configRevision: 1 };
+    const stopped = { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
+    const running = runtime.runActionOperation({ actionId, input, context: { surface: 'ui' as const,
+      actionCaller: { kind: 'host' as const }, serverId: 'home', runtimeAccountId: 'account', actionRequestId: 'backup-press' },
+      execute: ({ signal }) => new Promise(resolve => {
+        signal!.addEventListener('abort', () => resolve(stopped), { once: true });
+      }) });
+    await vi.waitFor(async () => expect(await runtime.handlers.getV2({ operationId: 'backup-stop' })).toMatchObject({ kind: 'found',
+      operation: { state: 'running', requestId: 'backup-press', cancellation: 'supported' } }));
+    expect(await runtime.handlers.cancel({ operationId: 'backup-stop' })).toEqual({ kind: 'requested' });
+    await running;
+    expect(await runtime.runner.waitForTerminal({ accountId: 'account', machineId: 'machine' }, 'backup-stop'))
+      .toMatchObject({ state: 'cancelled' });
+  });
+
   it.each([
     { actionId: 'deployments.backups.restore' as const, errorCode: 'backup_failed', facts: { steps: [
       { id: 'safety', status: 'completed' }, { id: 'restore', status: 'failed' },
