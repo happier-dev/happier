@@ -10439,6 +10439,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `includeProviderPolicy` (boolean): Include provider policy
 - `includeOperatorDetails` (boolean): Include operator details
 - `includePayerSpendLimits` (boolean): Include payer spend limits
+- `withdrawal` (json): Withdrawal
+- `abandonment` (json): Abandonment
+- `removeWithoutBrokerWithdrawal` (boolean): Remove without broker withdrawal
 
 ## `home.compute.providers.set`
 
@@ -13443,6 +13446,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `reuse` (json): Reuse
 - `homeFunding` (json): Home funding
 - `workflowRunId` (json): Workflow run id
+- `brokerRental` (json): Broker rental
 - `keepReady` (json): Keep ready
 
 ## `machines.managed.birth.get`
@@ -18537,7 +18541,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `projects.trust.revoke`
 
-**Stop trusting a project** — Take back a project's permission to run its setup. It asks again next time.
+**Stop trusting a project** — Remove your saved setup approval and all Workflow approvals for a project, including earlier versions. It asks again next time.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -33070,6 +33074,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `inputs` (json): Workflow inputs — Values keyed by declared workflow input names. Resolve input choices with action.options.resolve using a workflow consumer and the declared input name as fieldPath. Machine/workspace routing comes from Action context, not this object. Another round inherits the completed Run inputs; it never substitutes current picker defaults.
 - `executionTarget` (json): Step execution kind — Optional leaf execution kind: session or detached_run. This does not select a Machine or directory; a Session caller inherits those from its authenticated context.
 - `testSelection` (json): Test selection
+- `brokerRental` (json): Broker rental
 - `subject` (json): Subject
 - `managedCreation` (json): Managed creation
 - `managedProjectFiles` (json): Managed project files
