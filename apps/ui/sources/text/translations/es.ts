@@ -10211,7 +10211,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       freeModelsLimit: ({ agent }: { agent: string }) => `Los modelos gratuitos han alcanzado su límite. Para continuar, inicia sesión o añade una clave para ${agent} en Configuración → Agentes, o elige otro modelo.`,
       providerRefused: "El proveedor rechazó esta solicitud. Comprueba qué permiten allí tu plan y tu región, o elige otro modelo.",
       contentFlagged: "El proveedor marcó este mensaje como un posible riesgo de ciberseguridad.",
-      inputRejected: "No se aceptó este mensaje. Modifícalo y vuelve a enviarlo.",
+      inputRejected: "No se aceptó este mensaje.",
       inputStopped: "No enviado: se detuvo el turno",
     },
     startFailure: {

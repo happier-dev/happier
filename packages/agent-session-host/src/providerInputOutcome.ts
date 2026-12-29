@@ -82,6 +82,7 @@ export type SessionProviderInputRejectedBeforeEffectReason =
     | 'runtime_config_blocked'
     | 'provider_unavailable_before_acceptance'
     | 'host_retired_before_dispatch'
+    | 'invalid_prompt_text'
     | 'steering_unavailable'
     | 'conditional_steer_unavailable'
     | 'unsupported_action';
@@ -102,6 +103,7 @@ function readSessionProviderInputRejectedBeforeEffectReason(
         || value === 'runtime_config_blocked'
         || value === 'provider_unavailable_before_acceptance'
         || value === 'host_retired_before_dispatch'
+        || value === 'invalid_prompt_text'
         || value === 'steering_unavailable'
         || value === 'conditional_steer_unavailable'
         || value === 'unsupported_action'
@@ -367,6 +369,7 @@ export function normalizeHostProviderInputOutcome(
                 ...identity,
                 reason: readNativeInputRejectionConfigBlock(outcome.diagnostic)
                     ?? (retiredUndispatched ? 'host_retired_before_dispatch'
+                        : outcome.diagnostic?.code === 'invalid_prompt_text' ? outcome.diagnostic.code
                         : outcome.retryable ? 'provider_unavailable_before_acceptance'
                         : outcome.diagnostic?.code === unavailableImageCode ? 'attachment_unavailable'
                         : 'provider_rejected_before_acceptance'),

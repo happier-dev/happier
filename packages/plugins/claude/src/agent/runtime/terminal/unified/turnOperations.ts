@@ -614,7 +614,8 @@ export type ClaudeUnifiedPromptDeliveryIdentity = Readonly<{
 
 export type ClaudeUnifiedPromptDeliveryOutcome = ClaudeUnifiedPromptDeliveryIdentity & Readonly<{
   type: 'custody_observed' | 'provider_accepted' | 'rejected_before_write' | 'possible_write';
-  code?: 'host_retired_before_dispatch';
+  code?: 'host_retired_before_dispatch' | 'invalid_prompt_text';
+  retryable?: boolean;
   reason?: string;
   error?: unknown;
 }>;
@@ -1963,8 +1964,22 @@ export function createClaudeUnifiedTerminalTurnOperations(
         message: "Happier is still waiting for Claude's terminal to finish handling a message. Pending delivery may be delayed. Check the terminal before retrying.",
       }).catch(() => undefined);
     },
-    onPromptTerminallyRejectedBeforeProvider: async (input, _result, rejection) => {
+    onPromptTerminallyRejectedBeforeProvider: async (input, result, rejection) => {
       try {
+        if (result.reason === 'invalid_prompt_text' || result.reason === 'pane_dead') {
+          onPromptDeliveryOutcomeHandler?.({
+            type: 'rejected_before_write',
+            ...buildPromptDeliveryIdentity(input),
+            ...(result.reason === 'pane_dead' ? {
+              code: 'host_retired_before_dispatch',
+              reason: 'Claude exited before the input was written.',
+            } : {
+              code: result.reason,
+              retryable: result.recoverable,
+            }),
+          });
+          return;
+        }
         onPromptTerminallyRejectedBeforeProviderHandler?.(buildPromptDeliveryIdentity(input, {
           ...(rejection?.deliveryBlockedReason ? { deliveryBlockedReason: rejection.deliveryBlockedReason } : {}),
         }));

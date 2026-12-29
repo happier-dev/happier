@@ -5,7 +5,7 @@ import type { UserTextMessage } from '@happier-dev/session-core/messages';
 import { isManagedPendingInputAwaitingWake } from '@/sync/domains/pending/managedWakeProjection';
 import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { t, type TranslationKeyNoParams } from '@/text';
-import { getModelImageInputFailureLabelKey, getSessionInputFailureLabelKey } from './sessionInputFailureLabel';
+import { getModelImageInputFailureLabelKey, getSessionInputFailureLabelKey, terminalInputFailureLabelKeys } from './sessionInputFailureLabel';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { isPendingDeliveryProviderEffectPossibleV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
@@ -301,6 +301,7 @@ export function resolvePendingMessageRowsForTranscript(
 }
 
 const blockedReasonLabelKeys = {
+    ...terminalInputFailureLabelKeys,
     autonomous_check_in: 'settingsCoordination.checkInPaused',
     terminal_composer_draft: 'session.pendingMessages.deliveryBlockedReasons.terminalComposerDraft',
     capture_style_unavailable: 'session.pendingMessages.deliveryBlockedReasons.captureStyleUnavailable',
@@ -311,11 +312,9 @@ const blockedReasonLabelKeys = {
     team_access_removed: 'session.pendingMessages.deliveryBlockedReasons.teamAccessRemoved',
     terminal_host_unreachable: 'session.pendingMessages.deliveryBlockedReasons.terminalHostUnreachable',
     runtime_disposed_before_delivery: 'session.pendingMessages.deliveryBlockedReasons.runtimeDisposedBeforeDelivery',
-    host_retired_before_dispatch: 'session.pendingMessages.deliveryBlockedReasons.hostRetiredBeforeDispatch',
     session_input_target_unavailable: 'session.pendingMessages.deliveryBlockedReasons.targetUnavailable',
     author_must_resend: 'session.pendingMessages.deliveryBlockedReasons.authorMustResend',
     runtime_config_blocked: 'session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked',
-    invalid_prompt_text: 'session.pendingMessages.deliveryBlockedReasons.invalidPromptText',
     manual_user_handled: 'session.pendingMessages.deliveryBlockedReasons.manualUserHandled',
     attempt_expired_before_write: 'session.pendingMessages.deliveryBlockedReasons.attemptExpiredBeforeWrite',
     provider_rejected_before_acceptance: 'session.pendingMessages.deliveryBlockedReasons.providerRejectedBeforeAcceptance',

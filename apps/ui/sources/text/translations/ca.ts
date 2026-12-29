@@ -9529,7 +9529,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           freeModelsLimit: ({ agent }: { agent: string }) => `Els models gratuïts han arribat al límit. Per continuar, inicia la sessió o afegeix una clau per a ${agent} a Configuració → Agents, o tria un altre model.`,
           providerRefused: "El proveïdor ha rebutjat aquesta sol·licitud. Comprova què hi permeten el teu pla i la teva regió, o tria un altre model.",
           contentFlagged: "El proveïdor ha marcat aquest missatge com un possible risc de ciberseguretat.",
-          inputRejected: "No s’ha acceptat aquest missatge. Modifica’l i torna’l a enviar.",
+          inputRejected: "No s’ha acceptat aquest missatge.",
           inputStopped: "No s’ha enviat: s’ha aturat el torn",
         },
         startFailure: {

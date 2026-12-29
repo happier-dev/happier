@@ -9901,7 +9901,7 @@ export const zhHans: TranslationStructure = {
       freeModelsLimit: ({ agent }: { agent: string }) => `免费模型已达到使用上限。要继续，请在“设置 → 代理”中为 ${agent} 登录或添加密钥，或选择其他模型。`,
       providerRefused: "提供商拒绝了此请求。请查看你的套餐和地区在该处允许的内容，或选择其他模型。",
       contentFlagged: "提供商将此消息标记为可能存在网络安全风险。",
-      inputRejected: "这条消息未被接受。请修改后重新发送。",
+      inputRejected: "这条消息未被接受。",
       inputStopped: "未发送：当前轮次已停止",
     },
     startFailure: {

@@ -22,6 +22,7 @@ import { createClaudeLegacyActiveInputStatusPublisher } from './bindSession.test
 import { createClaudeUnifiedTerminalTurnOperations } from './turnOperations.testkit.js';
 import {
   createClaudeUnifiedTerminalTurnOperations as createClaudeUnifiedTerminalProviderOperations,
+  type ClaudeUnifiedPromptDeliveryOutcome,
   type ClaudeUnifiedTerminalNativeRuntime,
 } from './turnOperations.js';
 import { createClaudeNativeSessionRuntimeFromOperations } from '../../nativeRuntime.js';
@@ -3826,19 +3827,18 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       permissionMode: 'default',
     }));
     const runtime = envelope.operations;
-    const nativeRuntime = envelope.nativeRuntime as unknown as Readonly<{
-      setOnPromptTerminallyRejectedBeforeProvider(
-        handler: (info: Readonly<{ userMessageSeq: number | null; userMessageSeqs?: readonly number[] }>) => void,
-      ): void;
-    }>;
-    const terminallyRejected: Array<{ userMessageSeq: number | null; userMessageSeqs?: readonly number[] }> = [];
-    nativeRuntime.setOnPromptTerminallyRejectedBeforeProvider((info) => terminallyRejected.push({ ...info }));
+    const terminallyRejected: ClaudeUnifiedPromptDeliveryOutcome[] = [];
+    const nativeRuntime = envelope.nativeRuntime as unknown as Pick<ClaudeUnifiedTerminalNativeRuntime, 'setOnPromptDeliveryOutcome'>;
+    nativeRuntime.setOnPromptDeliveryOutcome((outcome) => terminallyRejected.push(outcome));
 
     try {
       runtime.beginTurnLifecycle();
       await runtime.sendTurnPrompt('bad\u0000prompt', { userMessageSeq: 19 });
 
-      expect(terminallyRejected).toEqual([{ userMessageSeq: 19, userMessageSeqs: [19] }]);
+      expect(terminallyRejected).toEqual([{
+        type: 'rejected_before_write', code: 'invalid_prompt_text', retryable: false,
+        userMessageSeq: 19, userMessageSeqs: [19],
+      }]);
       await expect(runtime.waitForTurnCompletion()).rejects.toMatchObject({
         code: 'claude_unified_terminal_injection_failed',
         failureState: 'failed_terminal',

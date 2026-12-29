@@ -10054,7 +10054,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       freeModelsLimit: ({ agent }: { agent: string }) => `Les modèles gratuits ont atteint leur limite. Pour continuer, connectez-vous ou ajoutez une clé pour ${agent} dans Réglages → Agents, ou choisissez un autre modèle.`,
       providerRefused: "Le fournisseur a refusé cette requête. Vérifiez ce que votre abonnement et votre région y autorisent, ou choisissez un autre modèle.",
       contentFlagged: "Le fournisseur a signalé ce message comme un possible risque de cybersécurité.",
-      inputRejected: "Ce message n’a pas été accepté. Modifiez-le, puis renvoyez-le.",
+      inputRejected: "Ce message n’a pas été accepté.",
       inputStopped: "Non envoyé : le tour a été arrêté",
     },
     startFailure: {

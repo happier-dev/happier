@@ -29,6 +29,7 @@ import {
 import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 
 import { readVisitorFailureCode, VISITOR_FAILURE_COPY } from './visitorRuntimeIssue';
+import { getTerminalInputFailureLabelKey } from '../pending/sessionInputFailureLabel';
 import { presentSessionAgentAuthRequired } from './sessionAgentAuthRequiredPresentation';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { t } from '@/text';
@@ -955,7 +956,13 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ? t('session.transcriptTurnEnd.outcomeUnknown', {
             agent: issue.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined,
         }) : null;
-    const localized = keyRefusal?.message ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
+    const missingAgent = issue?.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING
+        ? issue.agentId ? resolveAgentCatalogTitle(issue.agentId) : t('newSession.wizardSection.agent') : null;
+    const missingTerminalAgent = missingAgent ? formatSessionFailureLine([
+        describeAgentReadinessCause({ title: missingAgent, state: 'notInstalled' }),
+        t('settingsAgents.detailPage.installTitle', { agent: missingAgent }),
+    ]) : null;
+    const localized = keyRefusal?.message ?? missingTerminalAgent ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cloudDisconnected', {
             agent: issue.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined,
         })
@@ -971,7 +978,10 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ? transcriptCopy ? t(transcriptCopy) : presentProviderRefusal(issue)
             ?? (carriedProviderCode?.success ? t(presentProviderError(createProviderErrorV1(carriedProviderCode.data)).titleKey) : null)
         : null;
+    const inputFailureKey = issue?.inputRejected ? getTerminalInputFailureLabelKey(issue.code) : null;
     const inputRefusal = issue?.code === INPUT_STOPPED_BEFORE_READ ? t('session.runtimeFailure.inputStopped')
+        : inputFailureKey ? t(inputFailureKey)
+        : missingTerminalAgent ? missingTerminalAgent
         : issue?.inputRejected && !localized && !transcriptCopy && !isUsageLimitedRuntimeIssue(issue)
         ? t('session.runtimeFailure.inputRejected') : null;
     const message = transitionTitle ? formatSessionFailureLine([transitionTitle, refusedBecause, localized])

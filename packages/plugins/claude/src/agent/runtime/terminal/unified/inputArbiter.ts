@@ -973,8 +973,9 @@ export function createClaudeUnifiedInputArbiter(
         return;
       }
 
-      if (result.phase === 'before_write' && result.duplicateRisk === 'none'
-        && (result.reason === 'invalid_prompt_text' || turnNeutralControlInputs.has(input))) {
+      const paneWasAlreadyClosed = result.phase === 'liveness' && result.reason === 'pane_dead';
+      if (result.duplicateRisk === 'none' && (paneWasAlreadyClosed
+        || (result.phase === 'before_write' && (result.reason === 'invalid_prompt_text' || turnNeutralControlInputs.has(input))))) {
         if (result.reason === 'invalid_prompt_text') lastFailureReason = null;
         await terminalizeUnwrittenInput(input, result);
         if (queue.length > 0) {

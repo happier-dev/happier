@@ -1,3 +1,4 @@
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/plugin-sdk/sessions';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import { readClaudeIdleReleaseMs } from '../../agentSettings/idleRelease.js';
 import type { ClaudeIssuedRequestIdentity } from '../auth/services/runtime/requestIdentity.js';
@@ -809,11 +810,13 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     reason = 'Claude rejected the input before provider custody.',
     error?: unknown,
     code?: ClaudeUnifiedPromptDeliveryOutcome['code'] | 'runtime_config_blocked',
+    retryable = !(error instanceof Error && 'retryable' in error && error.retryable === false),
   ): void => {
     const delivery = readTerminalPromptDelivery(identity);
     if (!delivery || delivery.decision !== null) return;
-    const retryable = !(error instanceof Error && 'retryable' in error && error.retryable === false);
-    const failure = sendFailure('rejected', reason, retryable, code, error);
+    const startupCode = error instanceof PluginError && error.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING
+      ? error.code : undefined;
+    const failure = sendFailure('rejected', reason, retryable, code ?? startupCode, error);
     delivery.decision = { kind: 'rejected_before_effect', failure };
     clearTerminalPromptDelivery(delivery);
     delivery.replayAllowed = publishAgentSessionInputCustody(delivery, { kind: 'rejected', ...failure }, emit);
@@ -844,7 +847,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     if (outcome.type === 'provider_accepted') {
       acceptTerminalPromptDelivery(outcome);
     } else if (outcome.type === 'rejected_before_write') {
-      rejectTerminalPromptDelivery(outcome, outcome.reason, outcome.error, outcome.code);
+      rejectTerminalPromptDelivery(outcome, outcome.reason, outcome.error, outcome.code, outcome.retryable);
     } else if (outcome.type === 'possible_write') {
       markTerminalPromptCustodyUnknown(outcome, outcome.reason);
     }

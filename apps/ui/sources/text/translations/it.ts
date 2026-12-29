@@ -10443,7 +10443,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       freeModelsLimit: ({ agent }: { agent: string }) => `I modelli gratuiti hanno raggiunto il limite. Per continuare, accedi o aggiungi una chiave per ${agent} in Impostazioni → Agenti, oppure scegli un altro modello.`,
       providerRefused: "Il provider ha rifiutato questa richiesta. Controlla cosa consentono lì il tuo piano e la tua regione, o scegli un altro modello.",
       contentFlagged: "Il provider ha segnalato questo messaggio come possibile rischio di cybersicurezza.",
-      inputRejected: "Questo messaggio non è stato accettato. Modificalo e invialo di nuovo.",
+      inputRejected: "Questo messaggio non è stato accettato.",
       inputStopped: "Non inviato: il turno è stato interrotto",
     },
     startFailure: {

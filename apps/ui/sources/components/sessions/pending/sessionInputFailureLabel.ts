@@ -12,6 +12,11 @@ export type ExecutionRunLaunchFailureCode =
     | 'RUNNER_AGENT_SESSION_RUNTIME_SOURCE_MISSING'
     | typeof RPC_ERROR_CODES.OUTCOME_UNKNOWN;
 
+export const terminalInputFailureLabelKeys = {
+    host_retired_before_dispatch: 'session.pendingMessages.deliveryBlockedReasons.hostRetiredBeforeDispatch',
+    invalid_prompt_text: 'session.pendingMessages.deliveryBlockedReasons.invalidPromptText',
+} satisfies Record<string, TranslationKeyNoParams>;
+
 export type SessionInputFailureCode = SessionInputAdmissionRejectionCodeV1 | ExecutionRunLaunchFailureCode
     | 'session_attachment_upload_checkpoint_stale' | 'permission_request_not_found' | typeof SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1;
 
@@ -73,4 +78,12 @@ export function getModelImageInputFailureLabelKey(issue: SessionRuntimeIssueV1 |
     return issue?.failureCause?.code === MODEL_IMAGE_INPUT_UNSUPPORTED_CODE
         ? 'session.pendingMessages.admissionRejected.modelImageInputUnsupported'
         : null;
+}
+
+/** Copy shared by the pending row and runtime issue for a proven pre-write terminal refusal. */
+export function getTerminalInputFailureLabelKey(code: string | undefined): TranslationKeyNoParams | null {
+    if (code === 'host_retired_before_dispatch' || code === 'invalid_prompt_text') {
+        return terminalInputFailureLabelKeys[code];
+    }
+    return null;
 }

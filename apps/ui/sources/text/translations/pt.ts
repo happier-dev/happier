@@ -10309,7 +10309,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       freeModelsLimit: ({ agent }: { agent: string }) => `Os modelos gratuitos atingiram o limite. Para continuar, inicie sessão ou adicione uma chave para ${agent} em Configurações → Agentes, ou escolha outro modelo.`,
       providerRefused: "O provedor recusou esta solicitação. Verifique o que o seu plano e a sua região permitem lá ou escolha outro modelo.",
       contentFlagged: "O provedor sinalizou esta mensagem como um possível risco de cibersegurança.",
-      inputRejected: "Esta mensagem não foi aceita. Altere-a e envie novamente.",
+      inputRejected: "Esta mensagem não foi aceita.",
       inputStopped: "Não enviada: o turno foi interrompido",
     },
     startFailure: {

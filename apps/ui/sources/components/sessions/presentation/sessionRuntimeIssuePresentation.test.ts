@@ -56,6 +56,30 @@ it.each([
     expect(presentSessionStartupFailureCause(code, undefined, failureCause)).toContain(observed);
 });
 
+it.each([
+    ['invalid_prompt_text', 'invalidPromptText'],
+    ['host_retired_before_dispatch', 'hostRetiredBeforeDispatch'],
+] as const)('shows the specific reason and recovery for unwritten terminal input (%s)', async (code, key) => {
+    for (const language of SUPPORTED_LANGUAGE_CODES) {
+        await useLanguage(language);
+        const shown = presentSessionRuntimeIssue(issue({ code, source: 'agent_session_error', inputRejected: true }));
+        const copy = t(`session.pendingMessages.deliveryBlockedReasons.${key}`);
+        expect(shown.transcriptSummary, language).toBe(copy);
+        expect(shown.summary, language).toBe(copy);
+    }
+});
+
+it('shows how to repair a missing terminal Agent in every supported language', async () => {
+    for (const language of SUPPORTED_LANGUAGE_CODES) {
+        await useLanguage(language);
+        const shown = presentSessionRuntimeIssue(issue({ code: 'agent_cli_missing', agentId: 'claude',
+            source: 'agent_session_error', inputRejected: true }));
+        const repair = t('settingsAgents.detailPage.installTitle', { agent: 'Claude' });
+        expect(shown.transcriptSummary, language).toContain(repair);
+        expect(shown.cause, language).toContain(repair);
+    }
+});
+
 it.each(['claude_billing_error', 'pi_provider_session_error'])('says that the provider wants credit for an HTTP 402 of %s', async (code) => {
     await useLanguage('en');
     const presented = presentSessionRuntimeIssue({ v: 1, scope: 'primary_session', status: 'failed', code, source: 'agent_session_error', occurredAt: 1,

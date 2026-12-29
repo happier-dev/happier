@@ -10048,7 +10048,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       freeModelsLimit: ({ agent }: { agent: string }) => `Darmowe modele osiągnęły limit. Aby kontynuować, zaloguj się lub dodaj klucz dla ${agent} w Ustawienia → Agenci albo wybierz inny model.`,
       providerRefused: "Dostawca odrzucił to żądanie. Sprawdź tam, na co pozwalają Twój plan i region, albo wybierz inny model.",
       contentFlagged: "Dostawca oznaczył tę wiadomość jako możliwe zagrożenie cyberbezpieczeństwa.",
-      inputRejected: "Ta wiadomość nie została przyjęta. Zmień ją i wyślij ponownie.",
+      inputRejected: "Ta wiadomość nie została przyjęta.",
       inputStopped: "Nie wysłano: tura została zatrzymana",
     },
     startFailure: {

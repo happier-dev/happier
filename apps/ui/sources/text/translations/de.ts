@@ -10255,7 +10255,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           freeModelsLimit: ({ agent }: { agent: string }) => `Die kostenlosen Modelle haben ihr Limit erreicht. Melde dich für ${agent} unter Einstellungen → Agenten an, füge dort einen Schlüssel hinzu oder wähle ein anderes Modell.`,
           providerRefused: "Der Anbieter hat diese Anfrage abgelehnt. Prüfe dort, was dein Tarif und deine Region erlauben, oder wähle ein anderes Modell.",
           contentFlagged: "Der Anbieter hat diese Nachricht als mögliches Cybersicherheitsrisiko eingestuft.",
-          inputRejected: "Diese Nachricht wurde nicht angenommen. Ändere sie und sende sie erneut.",
+          inputRejected: "Diese Nachricht wurde nicht angenommen.",
           inputStopped: "Nicht gesendet: Der Durchgang wurde gestoppt",
         },
         startFailure: {
