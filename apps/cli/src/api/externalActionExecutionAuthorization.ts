@@ -22,7 +22,7 @@ import { INTERNAL_TASK_LIST_ACTION_ID_V1, INTERNAL_TASK_READ_ACTION_ID_V1, TRIAG
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
-import { WorkflowRunStartRequestV1Schema, projectWorkflowRequesterConfirmationInputV1, readWorkflowFullReplayRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowRunStartRequestV1Schema, projectWorkflowRequesterConfirmationInputV1, readWorkflowFullReplayRequestV1, readWorkflowStartSourceRunIdV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { readRestrictedWorkflowActionRefusalV1, readRestrictedWorkflowRunStepActionIdsV1, readWorkflowRunApprovalProfileIdsV1, readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
 import { projectArmedWorkflowLaunchFactsV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -2162,7 +2162,7 @@ async function prepareOriginalAccountAction(
     try {
       const { source } = choices.request;
       const fullReplay = readWorkflowFullReplayRequestV1(source);
-      const replayRunId = source.kind === 'inline' ? source.replay?.runId : undefined;
+      const replayRunId = readWorkflowStartSourceRunIdV1(source);
       const accountMaterial = mode.mode === 'e2ee' && replayRunId ? createCliAccountScopedCryptoMaterialSnapshot(input.credentials, true) : null;
       if (mode.mode === 'e2ee' && replayRunId && !accountMaterial) return fail('requester_account_material_unavailable');
       if (replayRunId && replayRunId !== choices.request.runId) {

@@ -5600,7 +5600,9 @@ definition:
       .toEqual(['account-1', 'member']);
   });
 
-  it.each([true, false])('runs from an earlier occurrence on a shared Machine only with source access (%s)', async canReadSource => {
+  it.each([
+    ['replay', true], ['replay', false], ['test_step', true], ['test_step', false],
+  ] as const)('starts %s on a shared Machine only with source access (%s)', async (kind, canReadSource) => {
     const { encryption: ownerEncryption, census: ownerCensus } = await currentE2eeRunAccountFixture();
     const ownerAccountId = ownerCensus.ownerAccountId;
     const requesterAccountId = 'team-editor';
@@ -5662,7 +5664,10 @@ definition:
     const targetRevision = { headerVersion: 2, bodyVersion: 2 };
     const input = WorkflowRunStartRequestV1Schema.parse({
       runId: nextRunId, source: { kind: 'inline', sourceArtifactId: 'def-1', definition: sourceDefinition,
-        replay: { runId, intent: 'from_occurrence', fromOccurrencePath, sourceAttemptId: earlier.index.id, targetRevision } },
+        ...(kind === 'replay'
+          ? { replay: { runId, intent: 'from_occurrence', fromOccurrencePath, sourceAttemptId: earlier.index.id, targetRevision } }
+          : { testStep: { fromOccurrencePath, seed: { seededFromRunId: runId, sourceAttemptId: earlier.index.id } } }),
+      },
     });
     const replaySource = canReadSource ? await prepareWorkflowReplaySourceV1({
       runId, targetMachineId: target.machineId, request: input, encryption: requesterEncryption, storage: { execute: async () => source },
@@ -5677,6 +5682,7 @@ definition:
     });
     if (held.kind !== 'available') throw new Error('destination_key_fixture_unavailable');
     const destinationCensus = { ...ownerCensus, runId: nextRunId, ownerAccountId: requesterAccountId,
+      ...(kind === 'test_step' ? { visibleTeamId: null } : {}),
       ownerAccountCurrentness: requesterEncryption.witness, ownerWriteRecipient: { kind: 'other' as const,
         publicKey: base64.encodeBase64(requesterRecipient.publicKey), bindingFingerprint: requesterRecipient.bindingFingerprint } };
     const executeStorage = vi.fn<WorkflowAccountRunActionDeps['storage']['execute']>(async operation => {
@@ -5712,6 +5718,12 @@ definition:
         externalActionTarget: target, externalActionExecutionAuthorization: authorization } });
     if (canReadSource) {
       await expect(start).resolves.toMatchObject({ admission: 'created', run: { id: nextRunId, ownerAccountId: requesterAccountId } });
+      if (kind === 'test_step') {
+        const admitted = executeStorage.mock.calls.find(([operation]) => operation.operation === 'admit')?.[0];
+        expect(admitted).toMatchObject({
+          visibleTeamId: null, executionAdmission: { kind: 'test_step', seed: { seededFromRunId: runId, sourceAttemptId: earlier.index.id } },
+        });
+      }
     } else {
       await expect(start).rejects.toMatchObject({ code: 'run_not_found' });
       expect(executeStorage.mock.calls.map(([operation]) => operation.operation)).toEqual(['get']);

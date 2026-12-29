@@ -476,6 +476,7 @@ export async function prepareWorkflowReplaySourceV1(params: Readonly<{
   const accepted = readStoredAcceptedContent(runId, snapshot, enc);
   if (accepted.machineId !== targetMachineId) return undefined;
   const key = enc.runCrypto.mode === 'e2ee' ? { runId, runDataKey: encodeBase64(enc.runCrypto.runDataKey) } : undefined;
+  if (params.request?.source.kind === 'inline' && params.request.source.testStep?.seed !== undefined) return { key };
   const replay = params.request && readWorkflowFullReplayRequestV1(params.request.source);
   if (params.request?.source.kind === 'inline' && params.request.source.replay?.intent === 'from_occurrence') {
     return { key, roleOverrides: readWorkflowOccurrenceReplayRoleOverridesV1(params.request.roleOverrides, accepted.roleOverrides) };
@@ -1669,8 +1670,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const replaySource = fullReplay
       ? await readAccepted(fullReplay.runId, args.context.signal, undefined, undefined, { readReplaySource: true }) : undefined;
     const seededSource = seedAddress && fromOccurrencePath
-      ? await readAccepted(seedAddress.seededFromRunId, args.context.signal, undefined, undefined,
-        occurrenceReplay ? { readReplaySource: true } : undefined) : undefined;
+      ? await readAccepted(seedAddress.seededFromRunId, args.context.signal, undefined, undefined, { readReplaySource: true }) : undefined;
     if (seededSource && (rawSource.kind !== 'inline' || seededSource.snapshot.run.sourceArtifactId !== rawSource.sourceArtifactId)) {
       throw workflowError('invalid_input');
     }

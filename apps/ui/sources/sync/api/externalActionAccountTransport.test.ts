@@ -2882,7 +2882,7 @@ describe('captured Account Action response decoding', () => {
     it.each(['signed encrypted', 'chosen Ask', 'chosen Allow', 'predecessor Account with a saved Session step and named model',
         'predecessor Account with a saved Session step and named model after a content key change',
         'predecessor Account with a background step', 'background step with requester content', 'encrypted replay',
-        'encrypted occurrence replay', 'encrypted occurrence replay with new Roles', 'encrypted replay with new input', 'encrypted replay with a participant Preset', 'encrypted Review replay', 'encrypted replay with a replacement engine', 'unreadable encrypted replay',
+        'encrypted occurrence replay', 'encrypted occurrence replay with new Roles', 'exact encrypted Test step', 'encrypted replay with new input', 'encrypted replay with a participant Preset', 'encrypted Review replay', 'encrypted replay with a replacement engine', 'unreadable encrypted replay',
         'replay away from the computer that ran it', 'signed plain', 'other installation key', 'another Run answered',
         'Workflow with a chosen Preset', 'Workflow with a typed secret Preset', 'Workflow with an own saved secret Preset',
         'Workflow with an own saved secret only', 'Run again with an own saved secret Preset', 'Workflow with a deleted secret Preset',
@@ -2989,7 +2989,8 @@ describe('captured Account Action response decoding', () => {
         const reviewReplay = variant === 'encrypted Review replay' || replayWithReplacement;
         const replay = variant === 'encrypted replay' || replayWithParticipant || replayWithNewInput
             || reviewReplay || variant === 'unreadable encrypted replay' || otherComputer;
-        const hasReplaySource = replay || occurrenceReplay;
+        const exactTestStep = variant === 'exact encrypted Test step';
+        const hasReplaySource = replay || occurrenceReplay || exactTestStep;
         const presetId = 'guest-review-preset';
         const typedSecret = variant === 'Workflow with a typed secret Preset' ? 'typed-start-fixture' : undefined;
         const standalone = variant === 'Workflow with an own saved secret only';
@@ -3075,6 +3076,10 @@ describe('captured Account Action response decoding', () => {
             ...(occurrenceReplay ? { sourceArtifactId: savedWorkflowId, replay: { runId: sourceRunId,
                 intent: 'from_occurrence', fromOccurrencePath: { scope: [], blockId: 'accepted-reviewer' },
                 sourceAttemptId: 'accepted-reviewer-attempt', targetRevision: savedWorkflow.revision } } : {}),
+            ...(exactTestStep ? { sourceArtifactId: savedWorkflowId, testStep: {
+                fromOccurrencePath: { scope: [], blockId: 'accepted-reviewer' },
+                seed: { seededFromRunId: sourceRunId, sourceAttemptId: 'accepted-reviewer-attempt' },
+            } } : {}),
             ...(replay ? { replay: { runId: sourceRunId, ...(reviewReplay ? { intent: 'another_round' } : {}),
                 ...(replayWithReplacement ? { reviewers: { 'step-1-reviewer-2': { kind: 'engine', engineId: 'claude',
                     connectedServices: null } } } : {}),
@@ -3181,7 +3186,7 @@ describe('captured Account Action response decoding', () => {
             }));
             const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
             const run = createWorkflowRunSummaryFixture({ id: sourceRunId, ownerAccountId: captured.accountId, machineId: sourceMachineId,
-                ...(occurrenceReplay ? { sourceArtifactId: savedWorkflowId } : {}) });
+                ...(occurrenceReplay || exactTestStep ? { sourceArtifactId: savedWorkflowId } : {}) });
             sourceSnapshot = { run, acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null, keyCensus: {
                 runId: sourceRunId, ownerAccountId: captured.accountId, visibleTeamId: null, encryptionMode: 'e2ee', access: 'owner',
                 ownerAccountCurrentness: { mode: 'e2ee', version: 1,
@@ -3319,6 +3324,13 @@ describe('captured Account Action response decoding', () => {
             installationXWing: installationXWingFixture(installation.secretKey), purpose: { kind: 'external_action' as const }, includeInvocation: true as const };
         const opened = openExternalActionRequesterAccountContextV1(address);
         if (!opened?.workflowRunBirth) throw new Error('Expected the Run key');
+        if (exactTestStep) {
+            expect(homes.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(1);
+            expect(opened.workflowReplaySourceKey?.runId).toBe(sourceRunId);
+            expect(opened.workflowReplaySourceKey?.runDataKey === encodeBase64(sourceKey)).toBe(true);
+            expect(opened.workflowRunBirth.runDataKey === encodeBase64(sourceKey)).toBe(false);
+            return;
+        }
         if (chosenPolicy && approvalProfileId) {
             const { bindApprovalProfileV1 } = await import('@happier-dev/protocol/actions/approvalProfileArtifactV1');
             const { resolveProfiledActionsSettingsV1 } = await import('@happier-dev/protocol/actions/approvalProfiles');

@@ -78,7 +78,7 @@ import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protoco
 import { projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { openExternalActionResponseV2, prepareRecipientSealedExternalActionTransportV2, projectExternalActionAccountMaterialV2, sealExternalActionRequestV2, splitExternalActionInvocationContentV1, type ExternalActionEncryptionBindingV2,
     type ExternalActionEncryptionMaterialV2, type ExternalActionInvocationMaterialV2, type ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { projectWorkflowRequesterConfirmationInputV1, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, type WorkflowRunStartRequestV1, WorkflowDefinitionListRequestV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { projectWorkflowRequesterConfirmationInputV1, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, readWorkflowStartSourceRunIdV1, type WorkflowRunStartRequestV1, WorkflowDefinitionListRequestV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
 import { readRequestPluginWorkV1 } from '@happier-dev/protocol/plugins/data/requestPluginWorkV1';
 import { readHttpRequestHeaderRevisions, type RequestPluginDataExchange } from '@/sync/api/plugins/data/requestPluginData';
@@ -990,8 +990,7 @@ async function readRunStartChoicesContentRoot(account: LazyActionAccountContext,
 
 async function prepareAccountWorkflowReplaySource(account: LazyActionAccountContext, request: WorkflowRunStartRequestV1,
     machineId: string, contentRoot: Uint8Array | undefined, signal: AbortSignal | undefined) {
-    const { source } = request;
-    const replayRunId = source.kind === 'inline' ? source.replay?.runId : undefined;
+    const replayRunId = readWorkflowStartSourceRunIdV1(request.source);
     if (!replayRunId || replayRunId === request.runId) return undefined;
     const { createWorkflowRunAccountStorage } = await import('./automations/apiWorkflowRunStorage');
     const { prepareWorkflowReplaySourceV1 } = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
