@@ -6,6 +6,7 @@ import { t } from '@/text';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
 import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
+import { readFailureSettingsRecovery } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { projectPluginActionFailure, type PluginSurfaceActionDispatchOutcome } from '../surfaces/actionFailure';
 
@@ -35,6 +36,7 @@ export function alertPluginActionFailure(
     alertActionFailure({
         reason: presentation.reason,
         code: failure.code,
+        recovery: readFailureSettingsRecovery(failure),
         requestId: failure.requestId ?? (typeof details?.requestId === 'string' ? details.requestId : undefined),
         context: {
             ...(failure.reason === failure.code ? {} : readSafeFailureDetails({ reasonCode: failure.reason })),

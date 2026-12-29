@@ -1,5 +1,6 @@
 import { SCM_OPERATION_ERROR_CODES, ScmCommitCreateResponseSchema } from '@happier-dev/protocol/scm';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { router } from 'expo-router';
 import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { isTeamSeatPendingV1 } from '@happier-dev/protocol/teams';
@@ -27,6 +28,13 @@ export function presentActionExecutionResult(result: ActionExecuteResult, action
     }
 }
 
+/** The settings page a refusal names as its repair, as the one step the person can take from the message. */
+export function readFailureSettingsRecovery(failure: Pick<PluginUiActionFailureV1, 'remediation'>): Parameters<typeof alertActionFailure>[0]['recovery'] {
+    const remediation = failure.remediation;
+    if (remediation?.kind !== 'openSettings' || !remediation.path.startsWith('/settings/')) return undefined;
+    return { label: t('modals.openSettings'), onPress: () => router.push(remediation.path as never) };
+}
+
 export function alertActionExecutionFailure(failure: PluginUiActionFailureV1, options?: FailurePresentationOptions & Readonly<{
     fallbackMessage?: string;
     title?: string;
@@ -47,6 +55,6 @@ export function alertActionExecutionFailure(failure: PluginUiActionFailureV1, op
             ...(failure.effectAttempted === undefined ? {} : { effectAttempted: failure.effectAttempted }),
         },
         failureCause: failure.failureCause,
-        recovery: options?.recovery,
+        recovery: options?.recovery ?? readFailureSettingsRecovery(failure),
     }, options?.alert);
 }

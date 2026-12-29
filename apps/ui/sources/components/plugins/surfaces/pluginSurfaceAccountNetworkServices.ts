@@ -146,7 +146,8 @@ export function createPluginSurfaceAccountNetworkServices(input: AccountNetworkI
         readSavedSecret: read, status,
         get: (id, options) => withAccount(options?.signal, async context => {
             const selected = await binding(id, context);
-            if (!selected) throw new PluginError({ code: 'plugin_secret_missing' });
+            if (!selected) throw new PluginError({ code: 'plugin_secret_missing', ...(input.pluginId ? { remediation: { kind: 'openSettings',
+                path: `/settings/plugins/${encodeURIComponent(input.pluginId)}?setting=${encodeURIComponent(id)}` } } : {}) });
             const result = await readSavedSecretReferenceInContext(context, selected.savedSecretId, options?.signal);
             if (!result.ok) return unavailable();
             register(result.value);

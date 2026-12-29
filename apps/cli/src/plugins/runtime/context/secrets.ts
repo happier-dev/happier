@@ -7,6 +7,7 @@ import { decryptSecretValueV1, encryptSecretStringV1 } from '@happier-dev/protoc
 import { SecretStringV1Schema } from '@happier-dev/protocol/crypto/settingsSecretStringSchemasV1';
 import { PluginDirectSecretDeclarationV1Schema } from '@happier-dev/protocol/plugins/contributions/settings';
 import { readManagedServiceEndpointUrl } from '@happier-dev/protocol/plugins/managedServiceEndpointUrl';
+import type { PluginDiagnosticRemediationV1 } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import type { RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import type { PluginSettingManagedServiceOriginV1, SecretStringV1 } from '@happier-dev/protocol';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -297,8 +298,8 @@ export function createPluginSecretStore(params: PluginSecretsOwnerParams): Plugi
     });
 }
 
-function stableSecretError(code: string, message: string, details?: JsonValue): PluginError {
-    return new PluginError({ code, message, ...(details === undefined ? {} : { details }) });
+function stableSecretError(code: string, message: string, details?: JsonValue, remediation?: PluginDiagnosticRemediationV1): PluginError {
+    return new PluginError({ code, message, ...(details === undefined ? {} : { details }), ...(remediation ? { remediation } : {}) });
 }
 
 function revisionForSecret(secret: PersistedPluginSecretV1 | null): string {
@@ -793,7 +794,10 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
             });
             assertCurrent(options?.signal);
             if (!resolved) {
-                throw stableSecretError('plugin_secret_missing', `Plugin secret '${declaration.id}' is not configured`);
+                // Only a declared secret has a setting the person can fill.
+                throw stableSecretError('plugin_secret_missing', `Plugin secret '${declaration.id}' is not configured`, undefined,
+                    declarations.has(declaration.id) ? { kind: 'openSettings',
+                        path: `/settings/plugins/${encodeURIComponent(params.pluginId)}?setting=${encodeURIComponent(declaration.id)}` } : undefined);
             }
             params.registerRawForRedaction(resolved.value);
             return resolved.value;

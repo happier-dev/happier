@@ -4578,6 +4578,9 @@ describe('PluginSurfacePlacementHost', () => {
                     <Action.Failure execution={{ status: 'error', code: 'plugin_service_unavailable', message: 'Install the reader plugin',
                         authoredMessage: 'Install the reader plugin', retryable: false,
                         remediation: { kind: 'openSettings', path: '/settings/plugins/acme.reader' } }} />
+                    <Action.Failure execution={{ status: 'error', code: 'plugin_secret_missing', message: "Plugin secret 'room-key' is not configured",
+                        authoredMessage: "Plugin secret 'room-key' is not configured", retryable: false,
+                        remediation: { kind: 'openSettings', path: '/settings/plugins/acme.index?setting=room-key' } }} />
                     <Button testID="read-index" title="Read index" onPress={read} />
                     {execution ? <Action.Failure execution={execution} onRetry={retry} retryLabel="Try again" /> : null}
                 </>;
@@ -4635,6 +4638,10 @@ describe('PluginSurfacePlacementHost', () => {
             await act(async () => { managePlugin!.props.onPress(); });
             const { buildPluginDetailRoute } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
             expect(push).toHaveBeenCalledWith(buildPluginDetailRoute('settings', 'acme.reader'));
+            push.mockClear();
+            expect(screen.getTextContent()).toContain(t('pluginRuntime.secretMissing'));
+            await act(async () => { screen.findByTestId('plugin-surface-secret-missing-action')!.props.onPress(); });
+            expect(push).toHaveBeenCalledWith('/settings/plugins/acme.index?setting=room-key');
             push.mockClear();
             await act(async () => { await screen.findByTestId('read-index')!.props.onPress(); });
             expect(screen.findByTestId('pending-rows:skeleton-row')).not.toBeNull();

@@ -475,6 +475,9 @@ describe('DeclarativePluginSurface action controls', () => {
             { message: 'This view is locked.' })), 1],
         ['their own No to the question it asked', createPluginSurfaceActionFailurePayload(
             actionDeclinedFailure(PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE)!), 0],
+        ['a secret nobody chose yet, with the way to its setting', createPluginSurfaceActionFailurePayload(createPluginSurfaceActionFailure(
+            'plugin_secret_missing', 'plugin_secret_missing', { message: "Plugin secret 'room-key' is not configured",
+                remediation: { kind: 'openSettings', path: '/settings/plugins/acme.refused?setting=room-key' } })), 1],
         ['a success', { saved: true }, 0],
     ] as const)('tells the person who pressed about %s', async (_case, result, alerts) => {
         const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
@@ -495,7 +498,11 @@ describe('DeclarativePluginSurface action controls', () => {
         await act(async () => { screen.pressByTestId(testID); });
         await vi.waitFor(() => expect(screen.findByTestId(testID)?.props.disabled).toBe(false));
         await vi.waitFor(() => expect(alert).toHaveBeenCalledTimes(alerts));
-        if (alerts) expect(JSON.stringify(alert.mock.calls)).toContain('This view is locked.');
+        if (_case === 'a refusal') expect(JSON.stringify(alert.mock.calls)).toContain('This view is locked.');
+        else if (alerts) {
+            expect(alert.mock.calls[0]?.[1]).toBe(t('pluginRuntime.secretMissing'));
+            expect(alert.mock.calls[0]?.[2]?.map(button => button.text)).toContain(t('modals.openSettings'));
+        }
     });
     it('withdraws a live Action when its host publishes read-only access and restores it for Manage', async () => {
         const action = { identity: { pluginId: 'acme.manage', localId: 'save' },

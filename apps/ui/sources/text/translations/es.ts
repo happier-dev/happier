@@ -24175,6 +24175,7 @@ settingsSession: {
         actionStale: "Esta acción ya no está vigente. Ábrela de nuevo para continuar.",
         actionNotLoaded: "Esta acción aún no se ha cargado.",
         actionOpenFailed: "Esta acción no pudo finalizar. Comprueba el resultado antes de volver a intentarlo.",
+        secretMissing: "Este plugin aún necesita un secreto guardado. Elige uno en sus ajustes y vuelve a intentarlo.",
         collectionConflict: "El formato de datos de este plugin entra en conflicto con la colección guardada. Abre sus ajustes para repararlo o actualizarlo.",
         resourceAdmissionUnavailable: "Este plugin no pudo ofrecer sus datos. Abre sus ajustes para revisarlo y repararlo.",
         hostAccessMismatch: "Este plugin solicitó un acceso que no ha declarado. Revisa sus permisos en los ajustes del plugin.",

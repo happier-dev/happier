@@ -23994,6 +23994,7 @@ settingsSession: {
         actionStale: "Ta czynność jest już nieaktualna. Otwórz ją ponownie, aby kontynuować.",
         actionNotLoaded: "Ta czynność nie została jeszcze wczytana.",
         actionOpenFailed: "Nie udało się dokończyć tej czynności. Sprawdź wynik przed ponowną próbą.",
+        secretMissing: "Ta wtyczka nadal potrzebuje zapisanego sekretu. Wybierz go w jej ustawieniach, a potem spróbuj ponownie.",
         collectionConflict: "Format danych tej wtyczki jest sprzeczny z zapisaną kolekcją. Otwórz ustawienia wtyczki, aby ją naprawić lub zaktualizować.",
         resourceAdmissionUnavailable: "Ta wtyczka nie mogła udostępnić danych. Otwórz jej ustawienia, aby ją sprawdzić i naprawić.",
         hostAccessMismatch: "Ta wtyczka zażądała dostępu, którego nie zadeklarowała. Sprawdź jej dostęp w ustawieniach wtyczki.",

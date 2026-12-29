@@ -377,7 +377,9 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
         : PluginDiagnosticRemediationV1Schema.safeParse(record.remediation).data;
     // A bare machine token in the message slot ("outcome_unknown") is a code, not the author's words: the typed code says it.
     const authored = message && message !== code && !MACHINE_CODE_TOKEN.test(message) ? message : null;
-    const reason = readPluginFailureText(code, authored, options) ?? authored ?? readFailureFallbackMessage(record, options);
+    // The host refused this one, in English and by the setting's ID; the setting that fixes it is offered beside it.
+    const secretMissing = code === 'plugin_secret_missing' && remediation?.kind === 'openSettings' ? t('pluginRuntime.secretMissing') : null;
+    const reason = readPluginFailureText(code, authored, options) ?? secretMissing ?? authored ?? readFailureFallbackMessage(record, options);
     return reason && remediation?.kind === 'retry' ? `${reason} ${t('errors.tryAgain')}` : reason;
 }
 

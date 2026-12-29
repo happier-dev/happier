@@ -18550,6 +18550,7 @@ settingsSession: {
       actionStale: "此操作已失效。請重新開啟以繼續。",
       actionNotLoaded: "此操作尚未載入。",
       actionOpenFailed: "無法完成此操作。重試前請先檢查結果。",
+      secretMissing: "此外掛還需要一個已儲存的密鑰。請在外掛設定中選擇，然後重試。",
       collectionConflict: "此外掛的資料格式與已儲存的集合衝突。請開啟外掛設定以修復或更新。",
       resourceAdmissionUnavailable: "此外掛無法提供資料。請開啟外掛設定進行檢查和修復。",
       hostAccessMismatch: "此外掛要求了未宣告的存取權限。請在外掛設定中檢查其存取權限。",

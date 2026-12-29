@@ -26783,6 +26783,7 @@ const enPluginRuntime = {
   actionStale: "This action is no longer current. Open it again to continue.",
   actionNotLoaded: "This action hasn’t been loaded yet.",
   actionOpenFailed: "This action could not finish. Check its result before trying again.",
+  secretMissing: "This plugin still needs a saved secret. Choose one in its settings, then try again.",
   collectionConflict: "This plugin’s data format conflicts with the stored collection. Open plugin settings to repair or update it.",
   resourceAdmissionUnavailable: "This plugin could not make its data available. Open plugin settings to inspect and repair it.",
   hostAccessMismatch: "This plugin requested access that it has not declared. Review its access in plugin settings.",

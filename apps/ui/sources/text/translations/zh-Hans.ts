@@ -23801,6 +23801,7 @@ settingsSession: {
         actionStale: "此操作已失效。请重新打开以继续。",
         actionNotLoaded: "此操作尚未加载。",
         actionOpenFailed: "无法完成此操作。重试前请先检查结果。",
+        secretMissing: "此插件还需要一个已保存的密钥。请在插件设置中选择，然后重试。",
         collectionConflict: "此插件的数据格式与已保存的集合冲突。请打开插件设置以修复或更新。",
         resourceAdmissionUnavailable: "此插件无法提供数据。请打开插件设置进行检查和修复。",
         hostAccessMismatch: "此插件请求了未声明的访问权限。请在插件设置中检查其访问权限。",

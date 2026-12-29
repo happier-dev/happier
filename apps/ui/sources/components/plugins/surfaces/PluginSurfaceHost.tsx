@@ -996,6 +996,14 @@ function PluginDependencyRecovery({ pluginId, name, reason, machine }: Readonly<
             onPress: () => { router.push(buildPluginDetailRoute('settings', pluginId, undefined, undefined, machine, name)); } }} />;
 }
 
+/** A secret nobody chose yet: the way to that setting of the plugin. */
+function PluginSecretRecovery({ path }: Readonly<{ path: string }>) {
+    const router = useRouter();
+    return <SurfaceStateCard kind="unavailable" size="line" title={t('pluginRuntime.secretMissing')}
+        testID="plugin-surface-secret-missing" action={{ label: t('modals.openSettings'),
+            onPress: () => { router.push(path as never); } }} />;
+}
+
 function PluginReactNativeSurfaceHost(props: Readonly<{
     openableSqliteTarget?: BoundPluginSurfaceController['openableSqliteTarget'];
     openableContentViewer?: boolean;
@@ -1489,6 +1497,9 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
                             name={readOptionalString(readRecord(failure.details)?.enginePluginName)}
                             machine={props.machineId && props.liveStreamServerId
                                 ? { machineId: props.machineId, serverId: props.liveStreamServerId } : null} />;
+                    }
+                    if (failure.errorCode === 'plugin_secret_missing' && remediation.path.startsWith(pluginPath)) {
+                        return <PluginSecretRecovery path={remediation.path} />;
                     }
                     if (!presentsActionFailureRecovery || remediation.path !== MACHINES_ADD_ROUTE) return undefined;
                     const recovery = readMachineResourceRecovery();

@@ -942,7 +942,7 @@ export function DeclarativePluginSurface(props: Readonly<{
             // The person's own No needs no notice; every other refusal of their press does.
             if (failure && !failure.diagnostics?.includes(PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE)) {
                 void import('@/sync/ops/actions/alertActionExecutionFailure')
-                    .then(({ alertActionExecutionFailure }) => alertActionExecutionFailure(failure));
+                    .then(({ alertActionExecutionFailure }) => alertActionExecutionFailure(failure, { pluginId: props.pluginId }));
             }
             pendingActionIdsRef.current.delete(pendingKey);
             setPendingActions((current) => {
@@ -950,7 +950,7 @@ export function DeclarativePluginSurface(props: Readonly<{
                 next.delete(pendingKey);
                 return next;
             });
-        }), []);
+        }), [props.pluginId]);
 
     const canInvokeAction = React.useCallback((
         identity: DeclarativeActionBinding['identity'],
