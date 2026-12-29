@@ -50,6 +50,7 @@ export const ptCrews = {
     addSubagentUnder: ({ name }) => `Adicionar subagente abaixo de ${name}`,
     labelRepeatedRole: "Dê um nome a esta linha antes de repetir a mesma função.",
     addUnder: ({ name }) => `Adicionar abaixo de ${name}`,
+    automationCount: ({ count }) => count === 1 ? "1 automação" : `${count} automações`,
     saveBranch: "Salvar ramo como equipe",
     saveRole: "Salvar como função",
     saveRoleModelOmitted: "Esta função não manterá o modelo selecionado.",

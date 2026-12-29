@@ -69,6 +69,7 @@ export const enCrews = {
     addSubagentUnder: ({ name }: { name: string }) => `Add a Subagent under ${name}`,
     labelRepeatedRole: 'Give this row a name before using the same Role again.',
     addUnder: ({ name }: { name: string }) => `Add under ${name}`,
+    automationCount: ({ count }: { count: number }) => count === 1 ? '1 automation' : `${count} automations`,
     saveBranch: 'Save branch as a crew',
     saveRole: 'Save as a role',
     saveRoleModelOmitted: 'This Role won’t keep the selected model.',

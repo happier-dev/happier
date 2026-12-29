@@ -50,6 +50,7 @@ export const deCrews = {
     addSubagentUnder: ({ name }) => `Subagent unter ${name} hinzufügen`,
     labelRepeatedRole: "Benenne diese Zeile, bevor du dieselbe Rolle erneut verwendest.",
     addUnder: ({ name }) => `Unter ${name} hinzufügen`,
+    automationCount: ({ count }) => count === 1 ? "1 Automatisierung" : `${count} Automatisierungen`,
     saveBranch: "Zweig als Crew speichern",
     saveRole: "Als Rolle speichern",
     saveRoleModelOmitted: "Diese Rolle übernimmt das ausgewählte Modell nicht.",

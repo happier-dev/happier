@@ -1,8 +1,8 @@
-import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import type { RoleArtifactV1, RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { isCrewRowPresetEligibleV1, type CrewArtifactV1, type CrewRowV1, type CrewUpdateChangeV1 } from '@happier-dev/protocol/sessions';
+import { isCrewRowPresetEligibleV1, mergeSessionStartAutomationsV1, type CrewArtifactV1, type CrewRowV1, type CrewUpdateChangeV1 } from '@happier-dev/protocol/sessions';
 import type { SessionSetupBodyV1 } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
 
 import { readSetupEngine } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
@@ -59,6 +59,14 @@ export function findCrewRowPreset(row: Pick<CrewRowV1, 'roleId'> & Readonly<{ se
     const presetId = row.setup?.kind === 'preset' ? row.setup.presetId : null;
     for (const preset of presets) if (preset.id === presetId && isCrewRowPresetEligibleV1(preset, row.roleId)) return preset;
     return undefined;
+}
+
+/** The Automations a start of this row brings, from its preset and its Role; none while either is not open here. */
+export function readCrewRowStartAutomations(row: Pick<CrewRowV1, 'roleId' | 'setup'>, role: Pick<RoleArtifactV1, 'enabled' | 'automations'> | undefined, presets: readonly AiLaunchProfile[]) {
+    if (row.setup?.kind === 'crew' || (row.roleId && !role?.enabled)) return undefined;
+    const preset = findCrewRowPreset(row, presets);
+    if (row.setup?.kind === 'preset' && !preset) return undefined;
+    return mergeSessionStartAutomationsV1(undefined, preset?.automations, role?.automations);
 }
 
 /** The engine the row starts on: its Setup's, or its Role's when that Setup names no Agent. */

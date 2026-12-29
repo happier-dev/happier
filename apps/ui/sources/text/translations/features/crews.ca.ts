@@ -50,6 +50,7 @@ export const caCrews = {
     addSubagentUnder: ({ name }) => `Afegeix un subagent sota ${name}`,
     labelRepeatedRole: "Posa un nom a aquesta fila abans de repetir el mateix rol.",
     addUnder: ({ name }) => `Afegeix sota ${name}`,
+    automationCount: ({ count }) => count === 1 ? "1 automatització" : `${count} automatitzacions`,
     saveBranch: "Desa la branca com a equip",
     saveRole: "Desa com a rol",
     saveRoleModelOmitted: "Aquest rol no conservarà el model seleccionat.",

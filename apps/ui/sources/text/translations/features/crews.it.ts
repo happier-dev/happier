@@ -50,6 +50,7 @@ export const itCrews = {
     addSubagentUnder: ({ name }) => `Aggiungi un sottoagente sotto ${name}`,
     labelRepeatedRole: "Assegna un nome a questa riga prima di riutilizzare lo stesso ruolo.",
     addUnder: ({ name }) => `Aggiungi sotto ${name}`,
+    automationCount: ({ count }) => count === 1 ? "1 automazione" : `${count} automazioni`,
     saveBranch: "Salva il ramo come squadra",
     saveRole: "Salva come ruolo",
     saveRoleModelOmitted: "Questo ruolo non manterrà il modello selezionato.",

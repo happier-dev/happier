@@ -559,6 +559,24 @@ describe('Session Role and notes controls', () => {
         expect(onStart).toHaveBeenCalledExactlyOnceWith(rowId);
     });
 
+    it('adds a row beneath someone who has not started', async () => {
+        const { SessionCrewRowSheet } = await import('../SessionCrewRowSheet');
+        const writer = { rowId: 'writer', as: 'session' as const, label: 'Writer', job: 'Write it' };
+        setMetadata({ work: { sessionRolesV1: {
+            overrides: {}, sessionRoles: {}, notes: '', crew: { source: { kind: 'account' }, rows: [writer] },
+        } } });
+        const scope = { serverId: connection!.serverId, accountId: storage.getState().settingsScope!.accountId };
+        const onClose = vi.fn();
+        const setChrome = vi.fn();
+        const screen = await renderScreen(<SessionCrewRowSheet sessionId="worker" scope={scope} as="subagent" usedRoleIds={[]}
+            under={{ name: 'Writer', rowId: 'writer' }} onClose={onClose} setChrome={setChrome} />);
+        expect(setChrome).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'crews.addSubagentUnder' }));
+        await act(async () => { screen.changeTextByTestId('session-crew-row.name', 'Fact checker'); });
+        await screen.pressByTestIdAsync('session-crew-row.save');
+        await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+        expect(savedCrewRows()).toEqual([writer, { rowId: expect.any(String), as: 'subagent', label: 'Fact checker', job: '', parentRowId: 'writer' }]);
+    });
+
     it('keeps an explicit parent or an existing root when editing from a member’s Session', async () => {
         const scope = { serverId: connection!.serverId, accountId: storage.getState().settingsScope!.accountId };
         const member = { rowId: 'member', as: 'session' as const, label: 'Builder', job: 'Build it' };

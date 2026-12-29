@@ -50,6 +50,7 @@ export const jaCrews = {
     addSubagentUnder: ({ name }) => `${name} の配下にサブエージェントを追加`,
     labelRepeatedRole: "同じロールを使う前にこの行に名前を付けてください。",
     addUnder: ({ name }) => `${name} の配下に追加`,
+    automationCount: ({ count }) => `自動化 ${count} 件`,
     saveBranch: "ブランチをクルーとして保存",
     saveRole: "ロールとして保存",
     saveRoleModelOmitted: "選択したモデルはこのロールに保存されません。",

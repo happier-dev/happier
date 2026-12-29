@@ -86,6 +86,7 @@ const { SessionWorkSourcesProvider, useSessionWorkSources, useSessionWorkSources
 await import('@/components/tools/shell/views/ToolInlineBody');
 await import('@/components/tools/renderers/workflow/AskUserQuestionView');
 const { Item } = await import('@/components/ui/lists/Item');
+const { ExpandableItem } = await import('@/components/ui/lists/ExpandableItem');
 const { SessionWorkView } = await import('./SessionWorkView');
 const { SessionWorkMapDetailsView } = await import('./SessionWorkMapDetailsView');
 const { SessionPresentedSurfacePresentationTarget } = await import('@/components/sessions/companion/presentation/SessionPresentedSurfacePresentationTarget');
@@ -292,6 +293,101 @@ describe('phone Work List → Map', () => {
             expect(sources?.leadStatus?.bucket).toBe('working');
             expect(leadWord()).toBe(sources?.leadStatus?.word);
         } finally {
+            await screen.unmount();
+            storage.setState(initial, true);
+            resetSessionDraftRepositoryForTests();
+            await connection.dispose();
+        }
+    });
+    it('draws a started member from its own list, says its Crew and Automations, and adds there', async () => {
+        const { SessionRolesV1Schema } = await import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot');
+        const { AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        const { createWorkflowAutomationDetailFixture, selectWorkflowAutomationDetailsFixture, selectWorkflowAutomationListFixture } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const { SessionViewerSourceAccountScopeProvider } = await import('@/components/sessions/viewer/SessionViewerSourceAccountScope');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { joinHappierFacts } = await import('@happier-dev/plugin-ui/presentation');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { Modal } = await import('@/modal');
+        const saved = (id: string, scopeSessionId: string, triggerId: string) => AutomationDefinitionDetailSchema.parse({
+            ...createWorkflowAutomationDetailFixture({ id, revision: 1, workflowDefinitionId: '3268c335-afd9-4ad3-985f-bff21d3c635e', triggerId }), scopeSessionId });
+        const automations = [saved('for-builder', 'builder', '00000000-0000-4000-8000-000000000001'),
+            { ...saved('off-for-builder', 'builder', '00000000-0000-4000-8000-000000000002'), enabled: false },
+            saved('elsewhere', 'other', '00000000-0000-4000-8000-000000000003')];
+        const queries: unknown[] = [];
+        const home = createWorkflowActionHttpTransport({ accountId: () => 'account',
+            fixtureResponse: async () => ({ ok: true, result: { definitions: [], pluginWorkflows: [] } }) });
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://work-crew-branch.test', serverIdentityId: 'srv_work_crew_branch', accountId: 'account',
+            credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: 'account', tokenEpoch: 0,
+                provenance: AuthTokenProvenanceSchema.parse({ v: 1, kind: 'account', authority: 'present_user' }),
+            })).toString('base64url')}.signature` },
+            request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                if (path === '/v3/automations/query') {
+                    const raw: unknown = JSON.parse(String(init?.body));
+                    queries.push(raw);
+                    return Response.json(raw && typeof raw === 'object' && 'details' in raw
+                        ? selectWorkflowAutomationDetailsFixture(automations, raw) : selectWorkflowAutomationListFixture(automations, raw));
+                }
+                return home.fetch(url, init);
+            },
+        });
+        const initial = storage.getState();
+        const draftScope = getActiveServerAccountScope();
+        if (!draftScope) throw new Error('Expected the restored Account draft scope');
+        await ensureSessionDraftRepositoryHydrated(draftScope);
+        const { serverId } = connection;
+        const withRoles = (session: ReturnType<typeof createSessionFixture>, roles: object) => ({ ...session, metadata: { ...session.metadata!,
+            work: { sessionRolesV1: SessionRolesV1Schema.parse({ overrides: {}, sessionRoles: {}, notes: '', ...roles }) } } });
+        const build = { rowId: 'build', as: 'session', label: 'Builder', job: 'Build it' };
+        const check = { rowId: 'check', as: 'session', label: 'Checker', job: 'Check it', parentRowId: 'build' };
+        const test = { rowId: 'test', as: 'session', label: 'Tester', job: 'Test it', parentRowId: 'build' };
+        const write = { rowId: 'write', as: 'session', label: 'Writer', job: 'Write it' };
+        const release = { kind: 'crew', crewId: 'release', crewName: 'Release crew', revision: { headerVersion: 1, bodyVersion: 1 } };
+        const lead = withRoles(createSessionFixture({ id: 'lead', serverId }), { crew: { source: release, rows: [build, write] } });
+        // Builder was given two people of its own after it started, and one of them has begun.
+        const builder = withRoles(createSessionFixture({ id: 'builder', serverId, manager: { sessionId: 'lead' }, ...workingTurn() }), {
+            startedCrewRow: { rowId: 'build', title: 'Builder', job: 'Build it' },
+            crew: { source: { kind: 'session_edit', sessionId: 'builder', crew: { ...release, crewName: 'Docs crew' } }, branchRowId: 'build', rows: [build, check, test] },
+        });
+        const checker = withRoles(createSessionFixture({ id: 'checker', serverId, manager: { sessionId: 'builder' }, ...workingTurn() }), {
+            startedCrewRow: { rowId: 'check', title: 'Checker', job: 'Check it' },
+        });
+        storage.setState({ sessions: { lead, builder, checker }, sessionListRowsByServerId: {} });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        const shown = vi.spyOn(Modal, 'show');
+        const screen = await renderScreen(<SessionViewerSourceAccountScopeProvider accountLifetime={lifetime}><WorkHost serverId={serverId} /></SessionViewerSourceAccountScopeProvider>, {
+            wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider>,
+        });
+        const row = (testID: string) => screen.findAllByType(Item).find(node => node.props.testID === testID)?.props;
+        const add = async (testID: string, id: string) => {
+            const menu = screen.findAllByType(DropdownMenu).find(node => node.findAll(child => child.props.testID === testID).length > 0)!;
+            await act(async () => { menu.props.onSelect(id); });
+            return shown.mock.lastCall![0].props;
+        };
+        try {
+            await vi.waitFor(() => expect(row('session-crew-open:session:builder')?.titleMeta).toBe(joinHappierFacts('crews.childCount', 'crews.automationCount')));
+            // The Account's one answer serves every row; no member asks for its own.
+            expect(JSON.stringify(queries)).not.toContain('scopeSessionId');
+            expect(row('session-crew-open:session:checker')).toBeUndefined();
+            await screen.pressByTestIdAsync('session-crew-open:session:builder');
+            expect(row('session-crew-open:session:checker')).toMatchObject({ title: 'Checker', titleMeta: undefined });
+            // Beneath a started member: its own Session takes the row.
+            expect(await add('session-crew-add:session:builder', 'subagent')).toMatchObject({
+                sessionId: 'builder', as: 'subagent', under: { name: 'Builder' }, usedRoleIds: [], hasChildren: false });
+            // Beneath someone who has not started: this Session's own list.
+            const sentences = screen.findAllByType(ExpandableItem).filter(node => node.props.testID === 'session-crew-pending');
+            await act(async () => { sentences[0]!.props.onExpandedChange(true); });
+            await act(async () => { sentences.at(-1)!.props.onExpandedChange(true); });
+            expect(await add('session-crew-pending-row:write.add', 'session')).toMatchObject({
+                sessionId: 'lead', as: 'session', under: { name: 'Writer', rowId: 'write' } });
+            await act(async () => { row('session-crew-pending-row:write')!.onPress(); });
+            expect(shown.mock.lastCall![0].props).toMatchObject({ sessionId: 'lead', row: { rowId: 'write' } });
+        } finally {
+            shown.mockRestore();
             await screen.unmount();
             storage.setState(initial, true);
             resetSessionDraftRepositoryForTests();

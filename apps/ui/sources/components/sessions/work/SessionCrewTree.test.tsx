@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
-import { snapshotSessionRolesAtSpawnV1, type SessionCrewRowV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { snapshotSessionRolesAtSpawnV1, type SessionCrewRosterV1, type SessionCrewRowV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -48,6 +49,23 @@ it('draws the started rows as elbows under the lead, then who has not started, t
     await act(async () => { screen.findAllByType(ExpandableItem).find(row => row.props.testID === 'session-crew-pending')!.props.onExpandedChange(true); });
     await act(async () => { screen.findAllByType(Item).find(row => row.props.testID === 'session-crew-pending-row:writer')!.props.onPress!(); });
     expect(onEditRow).toHaveBeenCalledWith(rows[2]);
+});
+
+it('says which Crew the ones who have not started come from', async () => {
+    const rows: SessionCrewRowV1[] = [{ rowId: 'writer', as: 'session', label: 'Writer', job: 'Write it' }];
+    const tree = projectSessionCrewTree({ rows, rowIdByItemKey: new Map(), groups: NO_WORK });
+    const sentence = async (source: SessionCrewRosterV1['source']) => {
+        const screen = await renderScreen(<SessionCrewTree inner={tree.roots} groups={tree.groups} title="Ship 3.0" sessionId="lead" serverId="home" presented reportsRead
+            roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source, rows } })}
+            onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
+        const subtitle = screen.findAllByType(Item).find(row => String(row.props.title).startsWith(t('sessionWork.crewSetup.pending', { names: 'Writer' })))!.props.subtitle;
+        await screen.unmount();
+        return subtitle;
+    };
+    const release = { crewId: 'release', crewName: 'Release crew', revision: { headerVersion: 1, bodyVersion: 1 } };
+    expect(await sentence({ kind: 'crew', ...release })).toBe('From Release crew');
+    expect(await sentence({ kind: 'session_edit', sessionId: 'lead', crew: { kind: 'crew', ...release } })).toBe(joinHappierFacts('From Release crew', 'Edited here'));
+    expect(await sentence({ kind: 'account' })).toBeUndefined();
 });
 
 const NO_WORK = { needsYou: [], working: [], recent: [], archived: [] };

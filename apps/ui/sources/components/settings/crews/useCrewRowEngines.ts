@@ -12,7 +12,7 @@ import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles'
 import { t } from '@/text';
 
 import { useCrewMarkIds } from './crewMarks';
-import { findCrewRowPreset, readCrewRowStartEngine } from './crewRowPresentation';
+import { findCrewRowPreset, readCrewRowStartAutomations, readCrewRowStartEngine } from './crewRowPresentation';
 
 /** Why a row can't start with its setup: a preset or crew this person can't open, or an Agent that can't keep to its read-only Role. */
 export type CrewRowSetupProblem = Readonly<{ kind: 'gone'; name: string } | { kind: 'agentChangesFiles' }>;
@@ -55,6 +55,8 @@ export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRES
         agentIdForRow: React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = [], startedBySession = false) =>
             markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1), startedBySession), [markId]),
         startEngineForRow,
+        automationsForRow: React.useCallback((row: CrewRowV1) =>
+            readCrewRowStartAutomations(row, row.roleId ? roles.get(row.roleId) : undefined, presets), [presets, roles]),
         /** Reports withdrawn setups once the Home has answered, and Agent limits when the Agent declares them. */
         setupProblemForRow: React.useCallback((
             row: CrewRowV1,

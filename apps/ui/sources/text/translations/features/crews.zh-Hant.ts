@@ -50,6 +50,7 @@ export const zhHantCrews = {
     addSubagentUnder: ({ name }) => `在 ${name} 下新增子代理程式`,
     labelRepeatedRole: "再次使用同一角色前，請為此列命名。",
     addUnder: ({ name }) => `在 ${name} 下新增`,
+    automationCount: ({ count }) => `${count} 個自動化`,
     saveBranch: "將分支儲存為小隊",
     saveRole: "儲存為角色",
     saveRoleModelOmitted: "此角色不會保留所選模型。",

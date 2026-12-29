@@ -50,6 +50,7 @@ export const plCrews = {
     addSubagentUnder: ({ name }) => `Dodaj podagenta pod: ${name}`,
     labelRepeatedRole: "Nadaj wierszowi nazwę, zanim ponownie użyjesz tej roli.",
     addUnder: ({ name }) => `Dodaj pod: ${name}`,
+    automationCount: ({ count }) => `Automatyzacje: ${count}`,
     saveBranch: "Zapisz gałąź jako załogę",
     saveRole: "Zapisz jako rolę",
     saveRoleModelOmitted: "Ta rola nie zachowa wybranego modelu.",

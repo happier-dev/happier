@@ -35,9 +35,11 @@ function readWorkUnderLead(groups: WorkStateGroups): Readonly<{ sessions: readon
 
 /** What the list calls a Session: its row's title, or its own when no row started it. */
 function readNameInTree(branches: readonly SessionCrewTreeRow[], item: WorkItem): string | null {
-    for (const { row, starts, children } of branches) {
-        const name = starts.some(start => start.item.key === item.key) ? readSessionCrewRowTitleV1(row) : readNameInTree(children, item);
-        if (name) return name;
+    for (const { row, starts } of branches) {
+        for (const start of starts) {
+            const name = start.item.key === item.key ? readSessionCrewRowTitleV1(row) : readNameInTree(start.children, item);
+            if (name) return name;
+        }
     }
     return null;
 }

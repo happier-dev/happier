@@ -50,6 +50,7 @@ export const ruCrews = {
     addSubagentUnder: ({ name }) => `Добавить субагента под «${name}»`,
     labelRepeatedRole: "Дайте строке название, прежде чем повторно назначить ту же роль.",
     addUnder: ({ name }) => `Добавить под «${name}»`,
+    automationCount: ({ count }) => `Автоматизации: ${count}`,
     saveBranch: "Сохранить ветку как команду",
     saveRole: "Сохранить как роль",
     saveRoleModelOmitted: "Эта роль не сохранит выбранную модель.",

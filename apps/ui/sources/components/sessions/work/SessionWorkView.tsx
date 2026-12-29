@@ -72,7 +72,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import type { CurrentSessionPresentationIntentResultV1 } from '@happier-dev/protocol/sessions';
 
 import { projectSessionCrewTree } from './projectSessionCrewTree';
-import { SessionCrewTree, type CrewTreeRun } from './SessionCrewTree';
+import { SessionCrewTree, type CrewMemberList, type CrewRowPlace, type CrewTreeRun } from './SessionCrewTree';
 import { SessionCrewLine } from './SessionCrewLine';
 import { useSessionCrewOffer } from './useSessionCrewOffer';
 import { SessionApprovalReviewerRow } from './roles/SessionApprovalReviewerRow';
@@ -502,19 +502,17 @@ export const SessionWorkView = React.memo((props: Readonly<{
         (lead?.managedSessions?.total ?? 0) - (lead?.managedSessions?.archived ?? 0));
     const crewReportsRead = !archivedReports.loading && crewReportsNamed
         && (projection?.sessions ?? EMPTY_ITEMS).filter(item => item.parentKey === null).length >= liveReportCount;
+    const crewReportRoles = React.useMemo(() => new Map(crewReportItems.map((item, index) => [item.key, readSessionRolesV1(crewReportMetadata[index])])),
+        [crewReportItems, crewReportMetadata]);
+    // Each started Session has a list of its own: edited there, or the Crew it leads.
+    const rosterByItemKey = React.useMemo(() => new Map([...crewReportRoles].flatMap(([key, report]) => report?.crew ? [[key, report.crew] as const] : [])),
+        [crewReportRoles]);
     const rowIdByItemKey = React.useMemo(() => {
         const ids = new Map<string, string>();
         if (!hasCrew) return ids;
-        const rolesByItemKey = new Map(crewReportItems.map((item, index) => [item.key, readSessionRolesV1(crewReportMetadata[index])]));
         for (const item of crewReportItems) {
-            const rowId = rolesByItemKey.get(item.key)?.startedCrewRow?.rowId;
-            if (!rowId) continue;
-            const parent = item.parentKey === null ? roles : rolesByItemKey.get(item.parentKey);
-            const parentSource = parent?.crew?.source;
-            const source = roles?.crew?.source;
-            // A referenced Crew replaces the outer list. Its rows belong to that Session's branch.
-            if (item.parentKey !== null && (!parentSource || !source || !sameCrewTreeSource(parentSource, source))) continue;
-            ids.set(item.key, rowId);
+            const rowId = crewReportRoles.get(item.key)?.startedCrewRow?.rowId;
+            if (rowId) ids.set(item.key, rowId);
         }
         for (const item of projection?.backgroundRuns ?? EMPTY_ITEMS) {
             if (item.open.kind !== 'agent_activity') continue;
@@ -522,11 +520,11 @@ export const SessionWorkView = React.memo((props: Readonly<{
             if (entry?.crewRowId) ids.set(item.key, entry.crewRowId);
         }
         return ids;
-    }, [crewReportItems, crewReportMetadata, entryById, hasCrew, projection?.backgroundRuns, roles]);
+    }, [crewReportItems, crewReportRoles, entryById, hasCrew, projection?.backgroundRuns]);
     const crewRoster = React.useMemo(() => !hasCrew || !roles?.crew || !fullStateGroups
         ? null
-        : projectSessionCrewTree({ rows: roles.crew.rows, branchRowId: roles.crew.branchRowId, groups: fullStateGroups, rowIdByItemKey }),
-    [fullStateGroups, hasCrew, roles, rowIdByItemKey]);
+        : projectSessionCrewTree({ rows: roles.crew.rows, branchRowId: roles.crew.branchRowId, groups: fullStateGroups, rowIdByItemKey, rosterByItemKey }),
+    [fullStateGroups, hasCrew, roles, rosterByItemKey, rowIdByItemKey]);
     const crewTree = view === 'map' && workMap ? null : crewRoster;
     const startCrewMember = useStartCrewMember(props.sessionId, sessionServerId);
     // Only the Session's owner can start its crew. A Session row is offered until someone starts it; a Subagent row
@@ -552,13 +550,17 @@ export const SessionWorkView = React.memo((props: Readonly<{
     // The person's own list for this Session (plan F11): the row is offered to this Session, never saved to a Crew.
     const crewScope = lifetime?.scope ?? null;
     const crewRows = roles?.crew?.rows;
-    const usedRoleIdsKey = JSON.stringify(crewRows?.flatMap(row => row.roleId ? [row.roleId] : []) ?? []);
-    const openCrewRow = React.useMemo(() => ownerMetadata === null || crewScope === null ? null : (as: 'session' | 'subagent', row?: SessionCrewRowV1) => {
-        Modal.show({ component: SessionCrewRowSheet, props: {
-            sessionId: props.sessionId, scope: crewScope, as, row, usedRoleIds: JSON.parse(usedRoleIdsKey) as string[],
-            hasChildren: row !== undefined && crewRows?.some(candidate => candidate.parentRowId === row.rowId) === true,
-        } });
-    }, [crewRows, crewScope, ownerMetadata === null, props.sessionId, usedRoleIdsKey]);
+    // The row belongs to one Session's own list: this one's, or a started member's.
+    const openCrewRow = React.useMemo(() => ownerMetadata === null || crewScope === null ? null
+        : (as: 'session' | 'subagent', { row, under, member }: Readonly<{ row?: SessionCrewRowV1; under?: CrewRowPlace; member?: CrewMemberList }> = {}) => {
+            const rows = member ? member.roster.rows : crewRows ?? [];
+            Modal.show({ component: SessionCrewRowSheet, props: {
+                sessionId: member?.sessionId ?? props.sessionId, scope: crewScope, as, row, under,
+                usedRoleIds: rows.flatMap(candidate => candidate.roleId ? [candidate.roleId] : []),
+                hasChildren: row !== undefined && rows.some(candidate => candidate.parentRowId === row.rowId),
+            } });
+        }, [crewRows, crewScope, ownerMetadata === null, props.sessionId]);
+    const addCrewRow = React.useMemo(() => openCrewRow && ((as: 'session' | 'subagent') => openCrewRow(as)), [openCrewRow]);
     const headerAction = React.useMemo(() => stepRunId ? null : (
         <View style={styles.headerActions}>
             {phone || nothingYet ? null : viewTabs}
@@ -577,14 +579,14 @@ export const SessionWorkView = React.memo((props: Readonly<{
                 <SessionAgentsLaunchMenu
                     launcher={launcher}
                     crew={crewLaunch}
-                    onAddRow={openCrewRow}
+                    onAddRow={addCrewRow}
                     onAddTrigger={openTriggers}
                     onKeepGoing={goalControlEntry.available ? goalControlEntry.open : null}
                     unavailableText={unavailableText}
                 />
             </View>
         </View>
-    ), [openCrewRow, canExpandMap, crewLaunch, goalControlEntry, launcher, unavailableText, nothingYet, openMapInDetails, openTriggers, phone, selectWorkView, stepRunId, styles.headerActions, view]);
+    ), [addCrewRow, canExpandMap, crewLaunch, goalControlEntry, launcher, unavailableText, nothingYet, openMapInDetails, openTriggers, phone, selectWorkView, stepRunId, styles.headerActions, view]);
     usePaneHeaderSlotContent(React.useMemo(
         () => ({ line: headerLine, action: headerAction, menuActions }),
         [headerAction, headerLine, menuActions],
@@ -797,7 +799,8 @@ export const SessionWorkView = React.memo((props: Readonly<{
                             onOpenItem={openItem}
                             readRun={readCrewRun}
                             renderArchivedAction={renderCrewArchivedAction}
-                            onEditRow={openCrewRow ? row => openCrewRow(row.as, row) : undefined}
+                            onEditRow={openCrewRow ? (row, member) => openCrewRow(row.as, { row, member }) : undefined}
+                            onAddRow={openCrewRow ?? undefined}
                             leadAgentId={sessionAgentId}
                             leadStatus={sources?.leadStatus}
                             footer={crewOffer ? <SessionCrewLine offer={crewOffer} /> : undefined}
@@ -1125,15 +1128,6 @@ function ApprovalReviewerSheet(props: CustomModalInjectedProps & Readonly<{
 /** The saved Crew behind a list, whether it is still that Crew or was edited in a Session. */
 function readSourceCrew(source: SessionCrewSourceV1) {
     return source.kind === 'crew' ? source : source.kind === 'session_edit' ? source.crew : undefined;
-}
-
-function sameCrewTreeSource(left: SessionCrewSourceV1, right: SessionCrewSourceV1): boolean {
-    const leftCrew = readSourceCrew(left);
-    const rightCrew = readSourceCrew(right);
-    if (leftCrew || rightCrew) return leftCrew?.crewId === rightCrew?.crewId;
-    if (left.kind === 'session_edit') return right.kind === 'session_edit' && left.sessionId === right.sessionId;
-    if (left.kind === 'crew') return false;
-    return right.kind === left.kind && right.name === left.name;
 }
 
 const EMPTY_ITEMS: readonly WorkItem[] = Object.freeze([]);
