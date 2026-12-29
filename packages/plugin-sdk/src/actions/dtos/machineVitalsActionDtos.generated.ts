@@ -16,6 +16,7 @@ export type MachineVitalsActionInputById = {
         range: '1h' | '24h' | '7d';
         machineId: string;
         serviceId?: string | undefined;
+        replica?: number | undefined;
         serverId?: string | undefined;
     };
     readonly "machines.vitals.summaries.list": {

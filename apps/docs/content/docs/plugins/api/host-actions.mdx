@@ -1172,6 +1172,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `limit` (text): Max results
 - `purpose` (text): Purpose (optional)
 - `task` (text): Background task (with purpose llm_task_runner)
+- `homeCloud` (json): Home cloud
 - `choice` (json): Choice
 - `sessionAgentTargetKey` (text): Session agent target key
 - `discoveryTargetKey` (text): Discovery target key
@@ -10392,6 +10393,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `fromDay` (text, required): From day
 - `toDay` (text, required): To day
 - `accountId` (text): Account ID
+- `voiceConversationId` (text): Hosted Voice conversation ID
 
 ## `home.economics.rates.apply`
 
@@ -14469,6 +14471,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `machineId` (text, required): Machine ID
 - `environmentId` (text): Environment id
 - `composeService` (text): Compose service
+- `includeUsage` (boolean): Include usage
 - `preflight` (json): Preflight
 
 ## `machines.services.logs.read`
@@ -15164,6 +15167,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `machineId` (text, required): Machine ID
 - `serviceId` (text): Service ID
 - `range` (select, required): History range
+- `replica` (integer): Replica
 
 ## `machines.vitals.summaries.list`
 
@@ -16197,7 +16201,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-No field hints are published. Use the typed input accepted by `execute`.
+- `reportId` (text): Report id
+- `compareVersion` (text): Compare version
 
 ## `paths.list_recent`
 
@@ -19540,6 +19545,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `purpose` (json): Purpose
 - `anonymousSignupEnabled` (boolean): Anonymous signup enabled
 - `expectedPersonalHomeState` (json): Expected personal home state
+- `goBackToPreviousVersion` (boolean): Go back to previous version
 - `clientId` (text): Client id
 
 ## `relay.runtime.open_path`
