@@ -228,7 +228,8 @@ beforeEach(async () => {
             const definition = request.params.requests[0]!.params.definitions[0]!;
             return { ok: true, result: { protocolVersion: 1, results: { 'tool.acpAgentInventory': {
                 ok: true, checkedAt: 1, data: { items: [MachineAgentInventoryItemSchema.parse({ agentId: buildConfiguredAcpAgentSelectionV1(definition.definitionId).agentId, definitionId: definition.definitionId,
-                    title: definition.title, installed: machineId !== 'missing', managed: false,
+                    title: definition.title, installed: machineId !== 'missing' && machineId !== 'unprepared', managed: false,
+                    ...(machineId === 'unprepared' ? { preparation: 'member_not_prepared' } : {}),
                     fit: { kind: 'can_run', via: 'command' }, version: null, latestVersion: null,
                     update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
                     platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [],
@@ -317,7 +318,7 @@ describe('AcpBackendEditorScreen', () => {
     it('checks the unsaved command on each machine through the Action, preserves unknown/offline, and retries without writing', async () => {
         const now = Date.now();
         // 3089ddfca4bb: hydrated Plain RPC rows carry admitted content mode and owner access.
-        const machines = ['found', 'missing', 'unknown', 'offline'].map(id => createHydratedPlainMachineFixture({
+        const machines = ['found', 'missing', 'unprepared', 'unknown', 'offline'].map(id => createHydratedPlainMachineFixture({
             id, accountId: 'account-a', machine: { active: id !== 'offline', activeAt: id === 'offline' ? 1 : now,
                 metadata: { ...createMachineFixture().metadata!, host: id, displayName: id, platform: 'linux', arch: 'x64' },
             },
@@ -338,15 +339,16 @@ describe('AcpBackendEditorScreen', () => {
         await press(screen, `${EDITOR}.machines:action`);
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
-            expect(commandChecks.sort()).toEqual(['found', 'missing', 'unknown']);
+            expect(commandChecks.sort()).toEqual(['found', 'missing', 'unknown', 'unprepared']);
         });
         expect(screen.findRow(`${EDITOR}.machines:machine:found`)?.props.subtitle).toBe('settingsAgents.customAcp.commandFound');
         expect(screen.findRow(`${EDITOR}.machines:machine:missing`)?.props.subtitle).toBe('settingsAgents.customAcp.commandMissing');
+        expect(screen.findRow(`${EDITOR}.machines:machine:unprepared`)?.props.subtitle).toBe('newSession.requesterFoldersSetupPending');
         expect(screen.findRow(`${EDITOR}.machines:machine:unknown`)?.props.subtitle).toBe('common.unknown');
         // Offline is said once, by the section's offline row; the machine's own row adds no offline line.
         expect(screen.findAllByTestId(`${EDITOR}.machines:offline`).length).toBeGreaterThan(0);
         expect(screen.getTextContent()).not.toContain('capabilities.status.offline');
-        expect(commandChecks.sort()).toEqual(['found', 'missing', 'unknown']);
+        expect(commandChecks.sort()).toEqual(['found', 'missing', 'unknown', 'unprepared']);
         expect(shared.writes).toEqual([]);
         expect(artifacts.list().length).toBe(0);
         unknownCommandAvailable = true;
@@ -586,15 +588,18 @@ describe('AcpBackendEditorScreen', () => {
             auth: expect.objectContaining({ loginCommand: { command: 'kiro-cli', args: loginArgs } }),
         })]);
     });
-    it('preserves a pinned non-command launch through a title edit', async () => {
+    it('edits registry agent defaults without offering command controls', async () => {
         const launch = { kind: 'npm' as const, package: '@test/acp-agent', version: '1.2.3', args: ['--stdio'] };
         shared.settingsState.value = { v: 2, backends: [{ ...existingKiro, launch }] };
         const screen = await renderEditor('kiro');
+        expect(screen.findByTestId(`${EDITOR}.command`)).toBeNull();
+        expect(screen.findByTestId(`${EDITOR}.args.add`)).toBeNull();
+        await type(screen, `${EDITOR}.defaultMode`, 'review');
         await type(screen, `${EDITOR}.title`, 'Renamed registry agent');
         await press(screen, `${EDITOR}.save`);
         await waitForSaveSettled(screen);
         expect(shared.settingsState.value.backends).toEqual([expect.objectContaining({
-            id: 'kiro', title: 'Renamed registry agent', launch,
+            id: 'kiro', title: 'Renamed registry agent', defaultMode: 'review', launch,
         })]);
     });
     it('asks for sign-in details only when the agent has a sign-in method', async () => {

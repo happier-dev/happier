@@ -191,11 +191,13 @@ describe('createActionExecutor (custom ACP agent catalog)', () => {
     const executor = createExecutor({ ...store, machinesList: async () => ({ items: [
       { machineId: 'online', presence: 'online', platform: 'linux', arch: 'x64' },
       { machineId: 'unknown-arch', presence: 'online', platform: 'win32' },
+      { machineId: 'unprepared', presence: 'online', platform: 'linux', arch: 'x64' },
       { machineId: 'offline', presence: 'offline', platform: 'darwin', arch: 'arm64' },
     ] }), machinesAgentsList: async ({ machineId }, _context) => {
       if (machineId === 'offline') throw new Error('An offline machine must not be probed');
       return { items: [{ agentId: 'happier.agent.custom-acp/custom-acp', definitionId: authored.id, title: authored.title,
         installed: machineId === 'online', managed: false, version: null, latestVersion: null,
+        ...(machineId === 'unprepared' ? { preparation: 'member_not_prepared' } : {}),
         update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
         platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null },
         dependencies: [],
@@ -205,6 +207,7 @@ describe('createActionExecutor (custom ACP agent catalog)', () => {
       .toMatchObject({ ok: true, result: { dryRun: true, machines: [
         { machineId: 'online', commandFound: true, fit: { kind: 'can_run', via: 'command' } },
         { machineId: 'unknown-arch', commandFound: false, fit: { kind: 'unknown', reason: 'arch_unknown' } },
+        { machineId: 'unprepared', commandFound: null, preparation: 'member_not_prepared' },
         { machineId: 'offline', commandFound: null, fit: { kind: 'can_run', via: 'command' } },
       ] } });
     expect(store.read()).toEqual({ v: 2, backends: [] });

@@ -549,42 +549,46 @@ export function useAcpBackendEditor(props: AcpBackendEditorProps, presented = tr
                 title={t('settingsAgents.customAcp.launchSection')}
                 description={t('settingsAgents.customAcp.launchSectionDescription')}
             >
-                <Item
-                    title={t('settingsAgents.customAcp.commandTitle')}
-                    accessoryLayout="adaptive"
-                    showChevron={false}
-                    rightElement={(
-                        <FieldTextInput
-                            testID={`${TEST_ID}.command`}
-                            value={draft.launch.kind === 'command' ? draft.launch.command : ''}
-                            onChangeText={(text) => update('command', (current) => current.launch.kind === 'command'
-                                ? { ...current, launch: { ...current.launch, command: text } } : current)}
-                            accessibilityLabel={t('settingsAgents.customAcp.commandTitle')}
-                            placeholder="kiro-cli"
-                            monospace
-                            error={errors.command}
+                {draft.launch.kind === 'command' ? (
+                    <>
+                        <Item
+                            title={t('settingsAgents.customAcp.commandTitle')}
+                            accessoryLayout="adaptive"
+                            showChevron={false}
+                            rightElement={(
+                                <FieldTextInput
+                                    testID={`${TEST_ID}.command`}
+                                    value={draft.launch.command}
+                                    onChangeText={(text) => update('command', (current) => current.launch.kind === 'command'
+                                        ? { ...current, launch: { ...current.launch, command: text } } : current)}
+                                    accessibilityLabel={t('settingsAgents.customAcp.commandTitle')}
+                                    placeholder="kiro-cli"
+                                    monospace
+                                    error={errors.command}
+                                />
+                            )}
                         />
-                    )}
-                />
-                <Item
-                    title={t('settingsAgents.customAcp.argsTitle')}
-                    subtitle={t('settingsAgents.customAcp.argsDescription')}
-                    accessoryLayout="stacked"
-                    showChevron={false}
-                    rightElement={(
-                        <StringListField
-                            testID={`${TEST_ID}.args`}
-                            values={draft.launch.args}
-                            onChange={(args) => update(null, (current) => current.launch.kind === 'command'
-                                ? { ...current, launch: { ...current.launch, args } } : current)}
-                            itemLabel={(position) => t('settingsAgents.customAcp.argumentLabel', { position })}
-                            removeLabel={(position) => t('settingsAgents.customAcp.removeArgument', { position })}
-                            addLabel={t('settingsAgents.customAcp.addArgument')}
-                            itemPlaceholder={t('settingsAgents.customAcp.argumentPlaceholder')}
-                            monospace
+                        <Item
+                            title={t('settingsAgents.customAcp.argsTitle')}
+                            subtitle={t('settingsAgents.customAcp.argsDescription')}
+                            accessoryLayout="stacked"
+                            showChevron={false}
+                            rightElement={(
+                                <StringListField
+                                    testID={`${TEST_ID}.args`}
+                                    values={draft.launch.args}
+                                    onChange={(args) => update(null, (current) => current.launch.kind === 'command'
+                                        ? { ...current, launch: { ...current.launch, args } } : current)}
+                                    itemLabel={(position) => t('settingsAgents.customAcp.argumentLabel', { position })}
+                                    removeLabel={(position) => t('settingsAgents.customAcp.removeArgument', { position })}
+                                    addLabel={t('settingsAgents.customAcp.addArgument')}
+                                    itemPlaceholder={t('settingsAgents.customAcp.argumentPlaceholder')}
+                                    monospace
+                                />
+                            )}
                         />
-                    )}
-                />
+                    </>
+                ) : null}
                 <OptionalTextRow
                     testID={`${TEST_ID}.defaultMode`}
                     title={t('settingsAgents.customAcp.defaultModeTitle')}
@@ -800,8 +804,9 @@ function AcpCommandMachinesCheck(props: Readonly<{
             deviceIcon: 'hard-drives', os: machine.os ?? undefined, offline: !machine.online,
             // An offline machine has no check of its own; the section's offline row says it is offline.
             who: !machine.online ? null
-                : fact?.commandFound === true ? t('settingsAgents.customAcp.commandFound')
-                    : fact?.commandFound === false ? t('settingsAgents.customAcp.commandMissing') : t('common.unknown'),
+                : fact?.preparation === 'member_not_prepared' ? t('newSession.requesterFoldersSetupPending')
+                    : fact?.commandFound === true ? t('settingsAgents.customAcp.commandFound')
+                        : fact?.commandFound === false ? t('settingsAgents.customAcp.commandMissing') : t('common.unknown'),
         };
     });
     return <CapabilityMachineTruth

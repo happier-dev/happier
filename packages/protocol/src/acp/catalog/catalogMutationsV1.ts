@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { AcpCatalogRecordV1Schema, AcpCatalogRowMutationV1Schema } from './catalogSchemasV1.js';
 import { AcpPlatformFitV1Schema } from './registry/acpPlatformFitV1.js';
+import { MachineAgentInventoryItemSchema } from '../../capabilities/machineAgentInventory.js';
 
 import {
   AcpBackendDefinitionV1Schema,
@@ -253,7 +254,7 @@ export const AgentsAcpBackendsUpsertOutputV1Schema = lazyZodSchema(() => z.union
   dryRun: z.literal(true),
   backend: AcpBackendDefinitionV1Schema,
   machines: z.array(z.strictObject({ machineId: z.string().check(z.minLength(1)), fit: AcpPlatformFitV1Schema,
-    commandFound: z.nullable(z.boolean()) })),
+    commandFound: z.nullable(z.boolean()), preparation: MachineAgentInventoryItemSchema.shape.preparation })),
 })]));
 
 /** `agents.acp.backends.delete`: remove one custom ACP agent from the Account catalog. */
