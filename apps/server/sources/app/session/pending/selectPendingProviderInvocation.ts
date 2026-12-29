@@ -238,6 +238,7 @@ export function selectPendingProviderInvocation(params: Readonly<{
     // An explicit action can target its own localId past a blocked predecessor.
     let actions = readExactPendingProviderActions(params.foregroundState, params.explicitActionsOnly !== undefined);
     let waitingForReturnedSteer = false;
+    let returnedSteer: ReturnType<typeof selectExactAction> = null;
     for (const row of ordered) {
         if (holdsPendingQueuePosition(row)) {
             actions = actions.filter(({ action }) => action.kind !== steeringPolicyAction.kind);
@@ -249,13 +250,21 @@ export function selectPendingProviderInvocation(params: Readonly<{
         if (steerPipelineOpen && exactAction.providerAction !== 'steer') break;
         // The Agent already refused this steer before taking it. Wait for the next turn
         // boundary and keep later conditional steers behind it.
-        if (exactAction.providerAction === 'steer' && row.deliveryBlockedReason === RETURNED_CONDITIONAL_STEER_REASON) {
-            waitingForReturnedSteer = true;
-            actions = readExactPendingProviderActions(params.foregroundState, true);
-            continue;
+        if (row.deliveryBlockedReason === RETURNED_CONDITIONAL_STEER_REASON) {
+            if (exactAction.providerAction === 'steer') {
+                waitingForReturnedSteer = true;
+                actions = readExactPendingProviderActions(params.foregroundState, true);
+                continue;
+            }
+            if (params.foregroundState === 'ready') {
+                // A returned steer waits behind a fresh priority action, including a recovery continuation.
+                returnedSteer ??= exactAction;
+                continue;
+            }
         }
         return exactAction;
     }
+    if (returnedSteer) return returnedSteer;
     if (params.explicitActionsOnly) return { deferredReason: params.explicitActionsOnly };
     if (waitingForReturnedSteer) return { deferredReason: 'waiting_for_foreground_turn' };
     if (steerPipelineOpen) return { deferredReason: 'waiting_for_predecessor' };

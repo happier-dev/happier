@@ -756,7 +756,8 @@ async function materializePendingTargetInTx(
                         ],
                     })),
                 });
-                let exactActionWhere = makeExactActionWhere(readExactPendingProviderActions(foregroundState, explicitActionsOnly !== undefined));
+                const exactActions = readExactPendingProviderActions(foregroundState, explicitActionsOnly !== undefined);
+                let exactActionWhere = makeExactActionWhere(exactActions);
                 let earliestExact = await tx.sessionPendingMessage.findFirst({
                     where: exactActionWhere, orderBy: { position: 'asc' }, select: { position: true },
                 });
@@ -798,10 +799,12 @@ async function materializePendingTargetInTx(
                         pendingCandidates.push(...head.filter(row => !seen.has(row.localId)));
                     }
                 }
-                if (!needsFifoSuccessors && earliestExact && (blockedPredecessors.length > 0 || (foregroundState === 'active_steerable'
-                    && pendingCandidates.some(row => row.deliveryBlockedReason === RETURNED_CONDITIONAL_STEER_REASON)))) {
-                    // A blocked predecessor or returned steer holds automatic delivery. Still offer the next explicit action.
-                    const explicitWhere = makeExactActionWhere(readExactPendingProviderActions(foregroundState, true));
+                const hasReturnedSteer = pendingCandidates.some(row => row.deliveryBlockedReason === RETURNED_CONDITIONAL_STEER_REASON);
+                if (!needsFifoSuccessors && earliestExact && (blockedPredecessors.length > 0 || hasReturnedSteer)) {
+                    // Include the next priority action so a returned steer cannot claim ahead of it.
+                    const explicitWhere = makeExactActionWhere(hasReturnedSteer && foregroundState === 'ready' && !blockedPredecessors.length
+                        ? exactActions.filter(action => !('returnedSteer' in action))
+                        : readExactPendingProviderActions(foregroundState, true));
                     const explicit = await tx.sessionPendingMessage.findFirst({
                         where: { ...explicitWhere, position: { gt: earliestExact.position } },
                         orderBy: { position: 'asc' }, select: { position: true },

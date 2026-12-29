@@ -1,9 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFailed, onTestFinished } from 'vitest';
+import {
+  SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1,
+} from '@happier-dev/protocol/actions/actionIds';
+import { readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import {
   ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema,
@@ -20,6 +24,7 @@ import {
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { fetchJson } from '../../src/testkit/http';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
+import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { waitFor, waitForApi } from '../../src/testkit/timing';
@@ -46,7 +51,12 @@ async function openNativePoolFixture(tlsDir: string, registerCleanup: (fn: () =>
   });
   registerCleanup(() => fixture.stop());
   const owner = await fixture.createAccount('owner', { encryptionMode: 'plain' });
-  const machine = await fixture.enrollDaemon(owner, { preserveRuntimeOnRestart: true });
+  const openCodeBin = run.testDir('opencode-bin');
+  await mkdir(openCodeBin, { recursive: true });
+  await writeOpenCodeResponsesBoundary(openCodeBin, { echo: true, stopOpenRequest: true });
+  const machine = await fixture.enrollDaemon(owner, { preserveRuntimeOnRestart: true, env: {
+    HAPPIER_OPENCODE_BACKEND_MODE: 'server', HAPPIER_OPENCODE_PATH: join(openCodeBin, 'opencode'),
+  } });
   execFileSync('git', ['init', '--quiet', machine.workspaceDir]);
   const baseUrl = fixture.server.baseUrl;
 
@@ -81,36 +91,62 @@ async function openNativePoolFixture(tlsDir: string, registerCleanup: (fn: () =>
     await createQualifiedConnectedAccountGroup({
       ...group, activeConnectedAccountId: first, memberConnectedAccountIds: [first, second], preTurnProbeMode: 'never',
     });
-    const spawn = async () => {
-      const identity = BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[backend];
-      const result = await joinSessionStart({ executeAsPerson: owner.execute }, machine.target.serverId,
-        await owner.execute('session.spawn_new', {
-          creationKey: randomUUID(), executionTarget: machine.target,
-          directory: { kind: 'path', path: machine.workspaceDir },
-          agentTarget: { kind: 'agent', identity }, terminal: { mode: 'plain' }, permissionMode: 'yolo',
-          approvalProfileId: null,
-          connectedServices: { v: 2, bindingsByServiceId: {
-            [buildQualifiedPluginContributionKey(service)]: { source: 'connected', selection: 'group', groupId: group.groupId },
-          } },
-          ...(backend === 'codex' ? { modelSelection: { v: 1, updatedAt: Date.now(), ref: {
-            agentTargetKey: `agent:${buildQualifiedPluginContributionKey(identity)}`, providerConnectionId: null, modelId: apiKey ? 'gpt-5.4' : 'gpt-6.2-sol',
-          } } } : {}),
-        }));
-      if (!result.ok) throw new Error(`Session admission failed: ${JSON.stringify(result)}`);
-      const started = SessionSpawnNewActionResultV1Schema.parse(result.result);
-      if (started.type !== 'success') throw new Error(`Session did not start: ${JSON.stringify(started)}`);
-      return started.sessionId;
-    };
+    const spawn = (binding: 'pool' | 'profile' = 'pool') => spawnSession(backend, {
+      [buildQualifiedPluginContributionKey(service)]: {
+        source: 'connected',
+        ...(binding === 'pool' ? { selection: 'group', groupId: group.groupId } : { selection: 'profile', profileId: first }),
+      },
+    }, apiKey);
     return { first, second, group, spawn };
   }
 
-  async function send(sessionId: string, input: string) {
-    const result = await owner.execute('session.message.send', {
-      sessionId, message: input, localId: randomUUID(), requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none',
+  async function spawnSession(backend: 'claude' | 'codex' | 'opencode', bindingsByServiceId: Record<string, {
+    source: 'connected';
+  } & ({ selection: 'group'; groupId: string } | { selection: 'profile'; profileId: string })> = {}, apiKey = false) {
+    const identity = BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[backend];
+    const result = await joinSessionStart({ executeAsPerson: owner.execute }, machine.target.serverId,
+      await owner.execute(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+        creationKey: randomUUID(), executionTarget: machine.target,
+        directory: { kind: 'path', path: machine.workspaceDir },
+        agentTarget: { kind: 'agent', identity }, terminal: { mode: 'plain' },
+        permissionMode: backend === 'opencode' ? 'default' : 'yolo',
+        approvalProfileId: null,
+        connectedServices: { v: 2, bindingsByServiceId },
+        ...(backend === 'codex' ? { modelSelection: { v: 1, updatedAt: Date.now(), ref: {
+          agentTargetKey: `agent:${buildQualifiedPluginContributionKey(identity)}`, providerConnectionId: null, modelId: apiKey ? 'gpt-5.4' : 'gpt-6.2-sol',
+        } } } : {}),
+      }));
+    if (!result.ok) throw new Error(`Session admission failed: ${JSON.stringify(result)}`);
+    const started = SessionSpawnNewActionResultV1Schema.parse(result.result);
+    if (started.type !== 'success') throw new Error(`Session did not start: ${JSON.stringify(started)}`);
+    return started.sessionId;
+  }
+
+  const auth = { authorization: `Bearer ${owner.auth.token}` };
+  async function readPending(sessionId: string) {
+    const result = await fetchJson<{ pending: { localId: string; deliveryStatus: { status: string } }[] }>(
+      `${baseUrl}/v2/sessions/${sessionId}/pending`, { headers: auth },
+    );
+    expect(result.status).toBe(200);
+    return result.data.pending;
+  }
+
+  async function readUserMessages(sessionId: string) {
+    const result = await fetchJson<{ messages: { localId: string | null; content: unknown }[] }>(
+      `${baseUrl}/v1/sessions/${sessionId}/messages?afterSeq=0&roles=user`, { headers: auth },
+    );
+    expect(result.status).toBe(200);
+    return result.data.messages;
+  }
+
+  async function send(sessionId: string, input: string, kind: 'enqueue' | 'steer_if_active' = 'enqueue') {
+    const localId = randomUUID();
+    const result = await owner.execute(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+      sessionId, message: input, localId, requestedAction: { v: 1, kind }, reply: 'none',
     });
     if (!result.ok) throw new Error(`Session input failed: ${JSON.stringify(result)}`);
     expect(result.result).toMatchObject({ status: 'accepted' });
-
+    return localId;
   }
 
   const getSession = (sessionId: string) => fetchSessionV2(baseUrl, owner.auth.token, sessionId);
@@ -144,7 +180,10 @@ async function openNativePoolFixture(tlsDir: string, registerCleanup: (fn: () =>
     expect(replies, 'stored answer from the selected account').toHaveLength(1);
   }
 
-  return { vendor, machine, owner, setupPool, send, answer, expectSessionReply, getSession, sawTurn };
+  return {
+    vendor, machine, owner, setupPool, spawnSession, send, answer, expectSessionReply, getSession, sawTurn,
+    readPending, readUserMessages, openCodeBin,
+  };
 }
 
 describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account pools', () => {
@@ -194,6 +233,124 @@ describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account p
     expect(vendor.turns).toContainEqual(expect.objectContaining({ account: claude.first, status: 429 }));
     expect((await fetchQualifiedConnectedAccountGroup(claude.group)).activeConnectedAccountId).toBe(claude.second);
   });
+
+  const queueCases = [
+    { name: 'two conditional steers', backend: 'codex', mode: 'steers' },
+    { name: 'one waiting message', backend: 'codex', mode: 'queued' },
+    { name: 'Stop with no account available', backend: 'codex', mode: 'stop' },
+    { name: 'a single sign-in', backend: 'codex', mode: 'profile' },
+    { name: 'a Claude account change', backend: 'claude', mode: 'queued' },
+  ] as const;
+
+  it.for(queueCases)('keeps waiting messages in order after $name', { timeout: 180_000 }, async ({ backend, mode }, { onTestFinished }) => {
+    const { vendor, owner, setupPool, send, getSession, readPending, readUserMessages } = box;
+    const pool = await setupPool(backend, `queue-${backend}-${mode}`);
+    const sessionId = await pool.spawn(mode === 'profile' ? 'profile' : 'pool');
+    onTestFinished(async () => { await owner.execute(SESSION_STOP_ACTION_ID_V1, { sessionId }); });
+    const first = 'First request in the session';
+    const steer = 'Merge this into the first request';
+    const waiting = 'Read this waiting request next';
+    const hold = vendor.holdModelResponse(pool.first, input => input.includes(first));
+    const from = vendor.turns.length;
+    const account = mode === 'profile' ? pool.first : pool.second;
+    const replacementCalls = () => vendor.turns.slice(from).filter(turn => turn.account === account && turn.status === 200);
+    const order = () => replacementCalls().map(({ input }) => {
+      const current = JSON.stringify((JSON.parse(input) as unknown[]).at(-1));
+      if (current.includes('Continue where you left off')) return 'continuation';
+      if (current.includes(waiting)) return 'waiting';
+      if (current.includes(first)) return 'first';
+      return current;
+    });
+    const until = (context: string, predicate: () => boolean | Promise<boolean>) =>
+      waitForApi(predicate, { context, timeoutMs: 45_000, failFast: true });
+    let localId: string;
+    try {
+      await send(sessionId, first);
+      let arrived = false;
+      void hold.arrived.then(() => { arrived = true; });
+      await until('first request reached the stand-in account', () => arrived);
+      if (mode === 'steers') {
+        const firstSteerId = await send(sessionId, steer, 'steer_if_active');
+        await until('first steer claimed while the native turn is running', async () =>
+          (await readPending(sessionId)).some(row => row.localId === firstSteerId && row.deliveryStatus.status === 'delivering'));
+      }
+      localId = await send(sessionId, waiting, mode === 'steers' ? 'steer_if_active' : 'enqueue');
+      await until('waiting input reaches Home before the first turn ends', async () => {
+        const rows = await readPending(sessionId);
+        return rows.some(row => row.localId === localId && row.deliveryStatus.status === (mode === 'steers' ? 'delivering' : 'queued'));
+      });
+      if (mode !== 'profile') vendor.limit(pool.first, Date.now() + 1_800_000);
+      if (mode === 'stop') vendor.limit(pool.second, Date.now() + 1_800_000);
+    } finally {
+      hold.release();
+    }
+
+    if (mode === 'stop') {
+      const readWait = async () => readSessionUsageLimitWaitFromMetadata(JSON.parse((await getSession(sessionId)).metadata));
+      await until('both exhausted accounts leave the Session waiting', async () => (await readWait())?.status === 'waiting');
+      expect(replacementCalls()).toEqual([]);
+      expect((await readPending(sessionId)).map(row => row.localId)).toEqual([localId]);
+      expect(await owner.execute(SESSION_STOP_ACTION_ID_V1, { sessionId })).toMatchObject({ ok: true });
+      vendor.limit(pool.second, Date.now());
+      await until('Stop clears the quota wait', async () => (await readWait()) === null);
+      expect(replacementCalls()).toEqual([]);
+      expect((await readPending(sessionId)).map(row => row.localId)).toEqual([localId]);
+      expect((await readUserMessages(sessionId)).map(row => row.localId)).not.toContain(localId);
+      return;
+    }
+
+    await until('the waiting request reaches the vendor and clears Pending', async () => {
+      const current = await getSession(sessionId);
+      return replacementCalls().some(turn => turn.input.includes(waiting))
+        && current.latestTurnStatus === 'completed' && (await readPending(sessionId)).length === 0;
+    });
+    expect(order()).toEqual([mode === 'profile' ? 'first' : 'continuation', 'waiting']);
+    const rows = (await readUserMessages(sessionId)).filter(row => row.localId === localId);
+    expect(rows.map(row => row.content)).toEqual([expect.objectContaining({
+      t: 'plain', v: expect.objectContaining({ role: 'user', content: { type: 'text', text: waiting } }),
+    })]);
+  });
+
+  it('keeps a conditional OpenCode input behind a turn waiting for its native reply', async ({ onTestFinished }) => {
+    const { owner, spawnSession, send, getSession, readPending, readUserMessages, openCodeBin } = box;
+    const sessionId = await spawnSession('opencode');
+    onTestFinished(async () => { await owner.execute(SESSION_STOP_ACTION_ID_V1, { sessionId }); });
+    const first = 'next reply for the OpenCode turn';
+    const next = 'OpenCode input two';
+    const readPrompts = async () => {
+      const log = await readFile(join(openCodeBin, 'native-opencode-stop.log'), 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+        return '';
+      });
+      return log.split('\n').filter(Boolean)
+        .map(line => JSON.parse(line) as { event: string; port: number; sessionId: string; text?: string })
+        .filter(row => row.event === 'prompt');
+    };
+    const until = (context: string, predicate: () => boolean | Promise<boolean>) =>
+      waitForApi(predicate, { context, timeoutMs: 45_000, failFast: true });
+    await send(sessionId, first);
+    await until('OpenCode receives its first native prompt', async () => (await readPrompts()).some(row => row.text === first))
+      .catch(async (error: Error) => {
+        const { latestTurnStatus, lastRuntimeIssue } = await getSession(sessionId);
+        throw new Error(`${error.message}; Session state: ${JSON.stringify({ latestTurnStatus, lastRuntimeIssue })}`, { cause: error });
+      });
+    const native = (await readPrompts()).find(row => row.text === first);
+    if (!native) throw new Error('OpenCode first prompt is missing');
+    const localId = await send(sessionId, next, 'steer_if_active');
+    expect((await readPending(sessionId)).map(row => row.localId)).toEqual([localId]);
+    expect((await readPrompts()).map(row => row.text)).toEqual([first]);
+    const released = await fetch(`http://127.0.0.1:${native.port}/fixture/answer`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: native.sessionId }),
+    });
+    expect(released.ok).toBe(true);
+    await until('OpenCode answers the next input', async () =>
+      (await readPrompts()).some(row => row.text === next) && (await getSession(sessionId)).latestTurnStatus === 'completed'
+      && (await readPending(sessionId)).length === 0);
+    expect((await readPrompts()).map(row => row.text)).toEqual([first, next]);
+    const rows = (await readUserMessages(sessionId)).filter(row => row.localId === localId);
+    expect(rows).toHaveLength(1);
+    expect(JSON.stringify(rows[0]?.content)).toContain(next);
+  }, 180_000);
 
   const refusalOrders = ['session-first', 'run-first', 'during-replacement-answer', 'after-session-completed'] as const;
   const overlappingRefusals = [

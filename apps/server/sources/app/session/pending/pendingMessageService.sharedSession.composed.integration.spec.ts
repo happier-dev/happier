@@ -6253,7 +6253,7 @@ describe("pendingMessageService (shared sessions)", () => {
         });
         onTestFinished(() => activity.dispose());
         await activity.bindExecutionRuns().observeSnapshot({ state: "active", activeCount: 1 });
-        const enqueue = (id: string, kind: "enqueue" | "steer_if_active" | "steer_now") => enqueuePendingMessage({
+        const enqueue = (id: string, kind: "enqueue" | "steer_if_active" | "steer_now" | "send_now") => enqueuePendingMessage({
             ...scope, targetExecutionRunId: target.targetExecutionRunId, targetMachineId: publisher.machineId,
             localId: id, ciphertext: `cipher-${id}`, requestedAction: { v: 1, kind },
         });
@@ -6303,6 +6303,11 @@ describe("pendingMessageService (shared sessions)", () => {
             ok: true, didMaterialize: true, message: { localId: "explicit-steer", providerAction: "steer" },
         });
         await expect(accept("explicit-steer")).resolves.toMatchObject({ ok: true, didResolve: true });
+        await expect(enqueue("continue-now", "send_now")).resolves.toMatchObject({ ok: true });
+        await expect(claimNext("ready")).resolves.toMatchObject({
+            ok: true, didMaterialize: true, message: { localId: "continue-now", providerAction: "send" },
+        });
+        await expect(accept("continue-now")).resolves.toMatchObject({ ok: true, didResolve: true });
         await expect(claimNext("ready")).resolves.toMatchObject({
             ok: true, didMaterialize: true, message: {
                 localId, providerAction: "send", requestedAction: { v: 1, kind: "steer_if_active" },
