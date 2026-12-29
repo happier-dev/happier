@@ -5,9 +5,10 @@ import { HOMES_COLLECTION_ROOT, homeCollectionHref } from '@/components/settings
 import { useServerAutoAddFromRoute } from '@/components/settings/server/hooks/useServerAutoAddFromRoute';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { canSetUpServerHomeHere } from '@/sync/domains/server/setup/setupSurfacePolicy';
 import { resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
 import { HOMES_ADD_SETTINGS } from '@/components/settings/server/serverSettings';
-import { SettingAnchor } from '@/components/settings/shell/SettingRow';
+import { SettingAnchor, useSettingRevealRequested } from '@/components/settings/shell/SettingRow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -21,6 +22,7 @@ import { HomeAddForm } from './HomeAddForm';
 import { presentAddHomeSheet } from './presentAddHomeSheet';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 
+const PERSONAL_HOME_REVEAL_SETTINGS = [HOMES_ADD_SETTINGS.settings.createPersonalHome];
 const ADD_HOME_PATHS: readonly AddHomePath[] = ['service', 'other_service', 'direct', 'use_service_as_home', 'server_home'];
 
 function readParam(value: string | string[] | undefined): string | undefined {
@@ -57,7 +59,9 @@ export const HomeAddDraftScreen = React.memo(function HomeAddDraftScreen() {
         const result = runGuardedNavigation(() => router.replace(homeCollectionHref(resolveServerProfileScopeId(connectedProfile)) as never));
         if (result !== true) fireAndForget(result, { tag: 'HomeAddDraftScreen.autoConnected' });
     }, [connectedProfile, focused, router]);
-    const initialPath = ADD_HOME_PATHS.find((path) => path === readParam(params.path));
+    const revealPersonalHome = useSettingRevealRequested(PERSONAL_HOME_REVEAL_SETTINGS);
+    const requestedPath = ADD_HOME_PATHS.find((path) => path === readParam(params.path));
+    const initialPath = requestedPath ?? (revealPersonalHome && canSetUpServerHomeHere() ? 'server_home' : undefined);
     // The draft row in the rail is titled by the address being typed; it clears when the draft closes.
     const publishDraftTitle = React.useCallback((address: string) => homeAddDraftTitle.publish(address.trim()), [homeAddDraftTitle]);
     React.useEffect(() => {

@@ -45,6 +45,7 @@ afterEach(() => {
     standardCleanup();
     network.fetch.mockReset();
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
 });
 
 async function renderDraft() {
@@ -68,6 +69,25 @@ async function renderOpenedSheet() {
 }
 
 describe('Home address draft', () => {
+    it.each([
+        { desktop: true, reveal: true, explicit: undefined, expected: 'server_home' },
+        { desktop: true, reveal: false, explicit: undefined, expected: undefined },
+        { desktop: true, reveal: true, explicit: 'direct', expected: 'direct' },
+        { desktop: false, reveal: true, explicit: undefined, expected: undefined },
+    ])('opens the requested Add Home path ($desktop, $reveal, $explicit)', async ({ desktop, reveal, explicit, expected }) => {
+        vi.stubGlobal('isTauri', desktop);
+        const { HOMES_ADD_SETTINGS } = await import('@/components/settings/server/serverSettings');
+        const { Modal } = await import('@/modal');
+        routes.resetParams();
+        routes.state.router.setParams({ path: explicit, setting: reveal ? HOMES_ADD_SETTINGS.settings.createPersonalHome.anchor : undefined });
+        const screen = await renderDraft();
+        try {
+            expect(vi.mocked(Modal.show).mock.lastCall?.[0].props).toMatchObject({ initialPath: expected });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each(['sheet', 'automatic'] as const)('leaves the page over it alone while its own scene is covered (%s)', async (entry) => {
         // A link from the sheet opens /restore over the scene this address opened; Expo then mounts that scene's body underneath.
         const address = 'https://covered-home.example.test';
