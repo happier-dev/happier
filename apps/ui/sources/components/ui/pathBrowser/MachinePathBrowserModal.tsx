@@ -49,6 +49,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
+import { isAtRoot, splitInputIntoDirectoryAndLeaf } from '@/utils/path/browseSegments';
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -266,9 +267,10 @@ function typedPathKey(path: string): string {
 function readTypedMachinePath(query: string): Readonly<{ directory: string; prefix: string }> | null {
     const raw = query.trim();
     if (!raw.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(raw)) return null;
-    const cut = Math.max(raw.lastIndexOf('/'), raw.lastIndexOf('\\'));
-    const directory = normalizeAbsolutePath(raw.slice(0, cut + 1));
-    return directory ? { directory, prefix: raw.slice(cut + 1) } : null;
+    const platform = raw.startsWith('/') ? 'unix' : 'windows';
+    const { dir, leaf } = splitInputIntoDirectoryAndLeaf(raw, platform);
+    const directory = isAtRoot(dir, platform) ? dir : normalizeAbsolutePath(dir);
+    return directory ? { directory, prefix: leaf } : null;
 }
 
 function buildInitialSelectionCandidates(path: string | null): string[] {

@@ -1501,6 +1501,25 @@ describe('MachinePathBrowserModal', () => {
         expect(await waitForTestId(screen, getPathBrowserRowTestId('/code/shop/src'))).toBeTruthy();
     });
 
+    it.each(['C:\\', 'C:/'])('can use the pasted Windows drive root %s', async (input) => {
+        const driveRoot = 'C:\\';
+        const childPath = driveRoot + 'projects';
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async ({ directoryPath }) => ({
+            ok: true as const, truncated: false,
+            entries: directoryPath === driveRoot ? [{ type: 'directory', name: 'projects', path: childPath }] : [],
+        }));
+        const onResolve = vi.fn();
+        const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1" onResolve={onResolve} onClose={vi.fn()} />);
+        await waitForTestId(screen, getPathBrowserToggleTestId('/'));
+
+        await act(async () => { screen.changeTextByTestId('path-browser-search', input); });
+
+        await waitForTestId(screen, getPathBrowserRowTestId(childPath));
+        expect(screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID)?.props.disabled).toBe(false);
+        await screen.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
+        expect(onResolve).toHaveBeenCalledWith(driveRoot, 'machine-1');
+    });
+
     it('goes to a typed or pasted absolute path, listing that folder by the typed name instead of searching for it', async () => {
         const listing: Record<string, Array<{ name: string; path: string; type: 'directory' }>> = {
             '/': [{ name: 'Users', path: '/Users', type: 'directory' }, { name: 'var', path: '/var', type: 'directory' }],

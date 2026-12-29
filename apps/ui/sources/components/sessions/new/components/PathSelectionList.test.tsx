@@ -702,6 +702,35 @@ describe('PathSelectionList', () => {
         act(() => screen.tree.unmount());
     });
 
+    it.each([
+        { machinePlatform: 'windows', root: 'C:\\', machineHomeDir: 'D:\\Users\\me' },
+        { machinePlatform: 'unix', root: '/', machineHomeDir: '/home/me' },
+        { machinePlatform: 'unix', root: '/', machineHomeDir: '/Users/me' },
+    ] as const)('searches a capped $root from $machineHomeDir using the absolute root', async ({ machinePlatform, root, machineHomeDir }) => {
+        listMachineFileBrowserDirectoryEntriesMock.mockResolvedValue({ ok: true, truncated: true,
+            entries: [{ type: 'directory', name: 'first', path: root + 'first' }] });
+        listWorkspaceFilesMock.mockImplementation(async ({ rootPath }) => ({
+            ok: true, paths: rootPath === root ? ['target/'] : [], truncated: false,
+        }));
+        const { PathSelectionList } = await import('./PathSelectionList');
+        const screen = await renderScreen(
+            <PathSelectionList initialValue={root} initialSuggestionMode="browse" favorites={[]} recents={[]}
+                machineHomeDir={machineHomeDir} machineId="m-1" serverId="srv_1" machinePlatform={machinePlatform}
+                onCommit={() => {}} onRequestClose={() => {}} />,
+        );
+        try {
+            await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', root); });
+            await flushPathSelectionDynamicResolver();
+            await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', root + 'tar'); });
+            await vi.waitFor(async () => {
+                await flushPathSelectionDynamicResolver();
+                expect(screen.findByTestId('path-selection-list:path-root:option:in-folder:' + root + 'target')).not.toBeNull();
+            });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('finds a typed name past the first listing page of a capped folder by asking the Machine (QA-BREADTH Q11)', async () => {
         // `/tmp` lists more folders than one page carries (`truncated`); the typed one is not on the page.
         listMachineFileBrowserDirectoryEntriesMock.mockResolvedValue({ ok: true, truncated: true,

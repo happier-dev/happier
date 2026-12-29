@@ -90,11 +90,12 @@ export function isBrowsePathLikeInput(input: string, targetPlatform: PathTargetP
 }
 
 /**
- * Split `input` into `{ dir, leaf }` such that `dir + leaf === <canonicalised input>`.
+ * Split `input` into a directory seed and a leaf filter.
  *
  * - `dir` always includes the trailing separator (or is empty when there is none).
  * - On Windows-shaped input we canonicalise mixed separators in the directory
  *   portion to the preferred separator (`\\`). The leaf is never modified.
+ * - A complete Windows UNC share is a directory, even without the final separator.
  */
 export function splitInputIntoDirectoryAndLeaf(
     input: string,
@@ -103,6 +104,10 @@ export function splitInputIntoDirectoryAndLeaf(
     if (input.length === 0) return { dir: '', leaf: '' };
 
     const separators = separatorCharsFor(input, targetPlatform);
+    if (isUncShareRoot(input, targetPlatform)) {
+        const directory = canonicaliseSeparators(input, separators, '\\');
+        return { dir: appendSegment(directory, '', 'windows', 'directory'), leaf: '' };
+    }
     const idx = lastSeparatorIndex(input, separators);
 
     if (idx < 0) return { dir: '', leaf: input };
@@ -296,14 +301,16 @@ export function isAtRoot(input: string, targetPlatform: PathTargetPlatform = 'au
     if (targetPlatform !== 'unix') {
         // Windows drive root: `C:\`, `c:/`
         if (/^[a-zA-Z]:[\\/]$/.test(input)) return true;
-        // UNC root: \\server\share or \\server\share\
-        if (/^\\\\[^\\/]+\\[^\\/]+\\?$/.test(input)) return true;
     }
 
-    return false;
+    return isUncShareRoot(input, targetPlatform);
 }
 
 // -- Internal helpers ----------------------------------------------------------
+
+function isUncShareRoot(input: string, targetPlatform: PathTargetPlatform): boolean {
+    return isWindowsShape(input, targetPlatform) && /^[\\/]{2}[^\\/]+[\\/][^\\/]+[\\/]?$/.test(input);
+}
 
 function canonicaliseSeparators(
     value: string,

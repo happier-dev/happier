@@ -33,6 +33,7 @@ import {
 import { useHardwareKeyboard } from '@/components/ui/selectionList/useHardwareKeyboard';
 import {
     appendSegment,
+    isAtRoot,
     type PathTargetPlatform,
 } from '@/utils/path/browseSegments';
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
@@ -540,9 +541,9 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
             if (lookupName !== undefined && currentServerId) {
                 // This folder lists more than one page: ask the Machine for the typed name among its
                 // children (the shared folder-search owner) instead of filtering the capped page.
-                const absoluteDirectory = resolveAbsolutePath(directoryPath, currentMachineHomeDir)
-                    .replace(/(?<=.)[\\/]+$/u, '');
-                const separator = currentMachinePlatform === 'windows' ? '\\' : '/';
+                const absolutePath = resolveAbsolutePath(directoryPath, currentMachineHomeDir);
+                const absoluteDirectory = isAtRoot(absolutePath, currentMachinePlatform)
+                    ? absolutePath : absolutePath.replace(/(?<=.)[\\/]+$/u, '');
                 const page = await searchWorkspaceFiles({
                     scope: { serverId: currentServerId, machineId: currentMachineId, rootPath: absoluteDirectory },
                     query: lookupName, mode: 'glob', resultType: 'folder', maxDepth: 1, includeHidden: true,
@@ -551,7 +552,7 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
                 return {
                     options: page.items.map((item) => {
                         const name = item.fileName.replace(/\/+$/u, '');
-                        return toFolderOption(name, `${absoluteDirectory}${absoluteDirectory.endsWith(separator) ? '' : separator}${name}`);
+                        return toFolderOption(name, appendSegment(absoluteDirectory, name, currentMachinePlatform));
                     }),
                     emptyHint: t(emptyNewFolderKeyRef.current),
                     ...(page.hasMore ? { resultHint: t('universalSearch.moreResultsAvailable') } : {}),
