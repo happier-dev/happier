@@ -8,6 +8,7 @@ import { readAccountEncryptionModeFromCurrentness } from '@/api/client/accountEn
 import { verifyExternalActionExecutionAuthorizationCurrent, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { hasAdmittedRequesterApiTokenContentCustody, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readAcceptedSealedReviewWorkflow } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import type { StoredCredentials } from '@/persistence';
 
 export type TokenStartHost = Readonly<{
@@ -94,7 +95,9 @@ export async function resolveTokenStartContext(
     || binding.machineId !== host.machineId || !host.installation || binding.installationId !== host.installation.installationId
     || isApiTokenGrantRestrictedV1(binding.grant) && !(binding.grant.oauth === undefined
       && (host.workflowStep || host.directBackgroundRun && binding.grant.create === null))) return { ok: true, context };
-  if (host.started) return { ok: true, context: withoutToken(context) };
+  if (host.started || host.directBackgroundRun && readAcceptedSealedReviewWorkflow(context)) {
+    return { ok: true, context: withoutToken(context) };
+  }
   const { signal, serverHttpBaseUrl, credentials } = host;
   const proven = host.workflowStep || host.workflowSessionAction || host.directBackgroundRun && binding.accountEncryptionMode === 'e2ee'
     && (readProvenLimitedApiToken(root) !== undefined || hasAdmittedRequesterApiTokenContentCustody(root));

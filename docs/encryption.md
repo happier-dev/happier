@@ -430,8 +430,10 @@ Action and target limits still apply to reads.
 
 An encrypted detached Review can start on the token holder's own computer when its
 limited grant allows `review.start` and has no target limits. The computer uses its
-Account sign-in to read reviewer availability and seal the Review record for a
-detached Review with one Agent.
+Account sign-in to read reviewer availability and seal the Review record. For
+several Agents, the computer also seals and runs the Workflow generated for that
+Review. The token can only start that Workflow through `review.start`. Starting with
+`then: 'fix'` requires `review.apply`, and assigning a person requires `review.reviewers.set`.
 `review.get` can read only a Review created by the same token on that installation.
 The computer opens the requested rounds and findings and seals the reply for the call.
 

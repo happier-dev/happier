@@ -14,13 +14,14 @@ import { withExecutionRunStartFailureDetails, ExecutionRunGetResponseSchema, Exe
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { isApiTokenGrantRestrictedV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { isApiTokenGrantActionAllowedV1, isApiTokenGrantRestrictedV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { canUseLocalRuntimeAccount, hasOriginalRuntimeAccountAuthorities } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { resolveTokenStartContext } from '../tokenStartContext';
 import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, isCrewRowRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readReviewRunRequestV1, ReviewRoundBindingV1Schema, takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -111,6 +112,7 @@ export type CliExecutionRunHost = Readonly<{
   normalizeStringValue: (value: unknown) => string | null;
   isExecutionRunActionAbort: (error: unknown, signal?: AbortSignal) => boolean;
   readApprovalProfile: NonNullable<ActionExecutorDeps['readApprovalProfile']>;
+  readReviewRecord: (reviewId: string, context: ActionExecutorContext) => Promise<ReviewArtifactV1 | null | undefined>;
   executionRunActionFailure: (code: string, message?: string, details?: unknown) => Readonly<{ ok: false; errorCode: string; error: string; details?: unknown }>;
 }>;
 export type CliExecutionRunFamily = Readonly<{
@@ -652,6 +654,27 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         if (carried.context !== opts.runtimeAccountContext) {
           const { externalActionExecutionAuthorization: _root, externalActionCredential: _token, externalActionTarget: _target,
             reviewedChildActionContext: _reviewed, ...own } = opts;
+          // Without the token, this computer saves into the Review a start names. A limited token's own start names only its
+          // own, and a Workflow's step only the round that its Workflow prepared.
+          const binding = _root?.binding;
+          if (isStart && binding && 'credentialId' in binding && isApiTokenGrantRestrictedV1(binding.grant)) {
+            const { reviewRound, findings } = readRecord(readRecord(request).intentInput);
+            if (reviewRound !== undefined) {
+              const named = ReviewRoundBindingV1Schema.safeParse(reviewRound).data;
+              const ownStart = binding.actionId === REVIEW_START_ACTION_ID_V1 && named?.roundOrdinal === 1
+                && named.reviewId === deriveAdmittedDetachedReviewIdV1(binding);
+              const workflowRunId = opts.actionCaller?.kind === 'workflowRun' ? opts.actionCaller.runId : undefined;
+              const preparedByWorkflow = !ownStart && named && workflowRunId !== undefined
+                && (await host.readReviewRecord(named.reviewId, opts))?.rounds.find(round => round.ordinal === named.roundOrdinal)?.runs
+                  .some(run => run.kind === 'workflow' && run.runId === workflowRunId);
+              if (!ownStart && !preparedByWorkflow) return failure('review_not_found', 'noRunCreated');
+            }
+            // An answer about a finding is saved as a reply to it.
+            if (Array.isArray(findings) && findings.some(finding => readRecord(readRecord(finding).comment).reviewId !== undefined)
+              && !isApiTokenGrantActionAllowedV1(binding.grant, 'reviews.comments.reply')) {
+              return failure('credential_scope_denied', 'noRunCreated');
+            }
+          }
           const sealedReview = isStart && directBackgroundRun && readRecord(request).intent === 'review'
             && isProvenLimitedTokenReview(_root, REVIEW_START_ACTION_ID_V1)
             ? deriveAdmittedDetachedReviewIdV1(_root.binding) : undefined;

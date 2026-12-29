@@ -1,3 +1,6 @@
+import { readAcceptedSealedReviewWorkflow } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
+import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { readHostReviewedChildRootV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { readRequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -1014,6 +1017,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     dispatchOriginalAccountMachineAction,
     readActionAutomationPort: () => actionDeps.actionAutomations,
     readApprovalProfile: (id, context) => actionDeps.readApprovalProfile!(id, context),
+    readReviewRecord: async (reviewId, context) => await actionDeps.reviewRecords?.(context)?.read?.(reviewId, context.signal),
   });
 
   const assertDeploymentCredentialCurrent = async (context: ActionExecutorContext) => {
@@ -1154,12 +1158,16 @@ export function createCliActionDeps(params: CliActionDepsParams,
           params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
       }, workflowRunStorageHost);
   };
+  const selectsOwnReviewWorkflow = (context: ActionExecutorContext, actionId: string, input: unknown) =>
+    actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+    && isProvenLimitedTokenReview(context.externalActionExecutionAuthorization, REVIEW_START_ACTION_ID_V1)
+    && readHostReviewedChildRootV1(context, actionId, input)?.actionId === REVIEW_START_ACTION_ID_V1;
   const workflowActionPort: typeof workflowFamily.workflowActionPort = Object.assign(
     (args: Parameters<typeof workflowFamily.workflowActionPort>[0]) => {
       const { actionId, input, context } = args;
       const authorization = context.externalActionExecutionAuthorization;
       const readsWithOwnSignIn = isProvenLimitedWorkflowRunRead(authorization, actionId);
-      const family = readsWithOwnSignIn || isProvenStartOfSavedWorkflow(authorization, actionId, input)
+      const family = readsWithOwnSignIn || selectsOwnReviewWorkflow(context, actionId, input) || isProvenStartOfSavedWorkflow(authorization, actionId, input)
         ? workflowFamilyForOwnSignIn() : workflowFamily;
       const binding = authorization?.binding;
       const { externalActionTarget, ...accountContext } = context;
@@ -1884,7 +1892,8 @@ export function createCliActionDeps(params: CliActionDepsParams,
         const requester = params.requesterWorkflowStart;
         return requester ? { children: [], executeAdmittedAction: requester.execute } : null;
       }
-      const family = isProvenStartOfSavedWorkflow(request.context.externalActionExecutionAuthorization, request.actionId, request.input)
+      const family = selectsOwnReviewWorkflow(request.context, request.actionId, request.input)
+        || isProvenStartOfSavedWorkflow(request.context.externalActionExecutionAuthorization, request.actionId, request.input)
         ? workflowFamilyForOwnSignIn() : workflowFamily;
       const workflow = await family.prepareWorkflowRunStartApproval(request, readEffectiveDeps?.() ?? actionDeps);
       if (workflow) return workflow;
@@ -2494,9 +2503,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
         ? projectRequesterReviewArtifactKey(homeCredentials.heldWorkflowRun?.birth.reviewKey) : undefined;
       const reviewKey = readRequesterReviewKey(authorization) ?? heldReviewKey;
       // Only the Review records port uses the custodian's keys for the proven sealed start.
-      const sealedStart = isProvenLimitedTokenReview(authorization, REVIEW_START_ACTION_ID_V1) ? authorization.binding : undefined;
-      const store = sealedStart && params.installedCredentials
-        ? createCredentialedAccountArtifactStore(params.installedCredentials, {
+      const sealedWorkflow = readAcceptedSealedReviewWorkflow(context);
+      const sealedStart = isProvenLimitedTokenReview(authorization, REVIEW_START_ACTION_ID_V1) ? authorization.binding : sealedWorkflow;
+      const reviewCredentials = sealedWorkflow ? params.installedCredentials ?? params.credentials : params.installedCredentials;
+      const store = sealedStart && reviewCredentials
+        ? createCredentialedAccountArtifactStore(reviewCredentials, {
           serverIdentityId: sealedStart.serverIdentityId, getAccountEncryptionMode: async () => 'e2ee',
         })
         : authorization ? (!reviewKey && readRequesterDeploymentArtifactStore(authorization)) || createAccountArtifactStore({
@@ -2514,16 +2525,18 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const effectActionId = binding?.actionId === ACTION_INVOKE_ACTION_ID_V1 && 'authentication' in binding
         ? REVIEW_START_ACTION_ID_V1
         : resolveSignedChildEffectActionId(context, REVIEW_START_ACTION_ID_V1);
-      const authorizationHeaders = (request: Readonly<{ method: string; path: string; body?: unknown }>) =>
-        requireAccountStorageHeaders(context, effectActionId, request);
+      const reviewId = sealedWorkflow && reviewCredentials ? deriveAdmittedDetachedReviewIdV1(sealedWorkflow) : undefined;
+      const headers = (artifactId: string | undefined) => reviewId !== undefined && artifactId === reviewId ? {}
+        : { authorizationHeaders: (request: Readonly<{ method: string; path: string; body?: unknown }>) =>
+          requireAccountStorageHeaders(context, effectActionId, request) };
       const invoke = <T>(operation: () => Promise<T>) => params.serverHttpBaseUrl
         ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, operation) : operation();
       return createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport({
         withUpdate: (artifactId, operation, options) => invoke(() => store.withUpdate(artifactId, operation,
-          { ...options, authorizationHeaders })),
-        read: (artifactId, options) => invoke(() => store.read(artifactId, { ...options, authorizationHeaders })),
-        create: input => invoke(() => store.create({ ...input, authorizationHeaders })),
-        update: input => invoke(() => store.update({ ...input, authorizationHeaders })),
+          { ...options, ...headers(artifactId) })),
+        read: (artifactId, options) => invoke(() => store.read(artifactId, { ...options, ...headers(artifactId) })),
+        create: input => invoke(() => store.create({ ...input, ...headers(input.artifactId) })),
+        update: input => invoke(() => store.update({ ...input, ...headers(input.artifactId) })),
       }));
     } } : {}),
     ...(loadReviewCommentAction ? {

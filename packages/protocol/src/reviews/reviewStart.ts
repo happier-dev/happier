@@ -505,6 +505,11 @@ export function matchesSealedLimitedTokenReviewIdV1(
     && reviewId.slice(19) === limitedTokenReviewNamespace(binding);
 }
 
+/** The generated Workflow has one Run identity for the admitted Review. */
+export function deriveAdmittedReviewWorkflowRunIdV1(reviewId: string): string {
+  return deriveWorkflowReplacementId([REVIEW_START_ACTION_ID_V1, reviewId, 'workflow']);
+}
+
 /** One Review identity for the original signed invocation, including a retry of it. */
 export function deriveAdmittedDetachedReviewIdV1(binding: ExternalActionExecutionAuthorizationBindingV1 | ReviewInvocationIdentity): string {
   const occurrence = deriveWorkflowReplacementId(['review.start.artifact', binding.serverIdentityId, binding.accountId,

@@ -128,7 +128,13 @@ import { writeExecutableScript } from '@/capabilities/probes/agentModelsProbe.te
 import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import { registerExecutionRunRpcHandlers } from '@/rpc/handlers/executionRuns/registerExecutionRunRpcHandlers';
-import { createCredentialedWorkflowAcceptedAuthorizationCurrentness } from '@/daemon/workflows/daemonRuntime';
+import { createCredentialedWorkflowAcceptedAuthorizationCurrentness, createProductionDaemonWorkflowRuntime } from '@/daemon/workflows/daemonRuntime';
+import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
+import { createWorkflowRunMachineTransport } from '@/daemon/workflows/workflowMachineTransport';
+import { createAutomationClaimClient } from '@/daemon/automation/automationClaimClient';
+import { executeClaimedRun } from '@/daemon/automation/automationRunExecutor';
+import { signPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
+import { WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createExecutionRunRpcApprovalDeps } from '@/rpc/handlers/executionRuns/createExecutionRunRpcApprovalDeps';
 import { prepareRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit';
@@ -162,15 +168,19 @@ import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit'
 
 // Replace the external Agent program. The Run owner processes its normal structured reply.
 const FINDING_TITLE = 'Validate input before saving';
+const SECOND_FINDING_TITLE = 'Keep the earlier result';
 let completedReviewTurns = 0;
+let remainingReviewReplies: (string | null)[] | undefined;
 vi.mock('@/agent/runtime/bridges/executionRun/createExecutionRunBridgeRuntime', () => ({
   createExecutionRunBridgeRuntime: () => {
     const runtime = createTestExecutionRunHostRuntime({ onWaitForTurnCompletion: async () => {} });
     return { ...runtime, async deliverInput(...args: Parameters<typeof runtime.deliverInput>) {
       completedReviewTurns++;
+      const title = remainingReviewReplies?.shift() ?? (remainingReviewReplies ? null : FINDING_TITLE);
+      if (title === null) throw new Error('Agent stopped before sending a reply');
       runtime.emitMessage({ type: 'model-output', fullText: JSON.stringify({
         reviewOutcome: 'complete', summary: 'Check the input.', overviewMarkdown: 'Check the input.',
-        findings: [{ id: 'validate-input', title: FINDING_TITLE, severity: 'high', category: 'correctness', summary: 'Reject invalid input.' }],
+        findings: [{ id: 'validate-input', title, severity: 'high', category: 'correctness', summary: 'Reject invalid input.' }],
         questions: [], assumptions: [],
       }) });
       return runtime.deliverInput(...args);
@@ -268,6 +278,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   saveWorkflow: () => Promise<string>;
   seedSavedSecret: () => Promise<{ resourceId: string; revision: number }>;
   pluginRuns: () => number;
+  finishReviewWorkflow: (runId: string) => Promise<void>;
   /** Opens the person's app, which answers Actions with its own keys. Returns the Actions that reach it. */
   openApp: (answers: Readonly<Record<string, object>>) => string[];
   executed: string[];
@@ -881,7 +892,9 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
           if (viaDaemon && path === '/v1/actions/session.transcript.get') viaDaemon.onAction();
           const response = await fetchForSdk(url, init);
           if (reviewAgents && response.ok && path === '/v1/actions/' + REVIEW_GET_ACTION_ID_V1) {
-            expect(await response.clone().text()).not.toContain(FINDING_TITLE);
+            const sealed = await response.clone().text();
+            expect(sealed).not.toContain(FINDING_TITLE);
+            expect(sealed).not.toContain(SECOND_FINDING_TITLE);
           }
           return response;
         }
@@ -1147,6 +1160,47 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         return SharedSavedSecretMutationOutputV1Schema.parse(response.json());
       },
       pluginRuns: () => pluginRuns,
+      finishReviewWorkflow: async runId => {
+        const claimClient = createAutomationClaimClient({ token: installed.token,
+          createPublisherHeader: request => signPluginInstallationPublisherHeader({ ...request, identity: installationRecord, machineId }) });
+        const runtime = createProductionDaemonWorkflowRuntime({
+          credentials: installed, accountId: account.id, serverId: serverIdentityId, machineOwnRuntime: true,
+        });
+        const claimed = await claimClient.claimRun({ machineId, leaseDurationMs: 30_000, scope: 'workflow' });
+        expect(claimed.run?.id).toBe(runId);
+        if (!claimed.run) throw new Error('Review Workflow was not queued on its computer');
+        const { machineAdmission } = claimed.run;
+        let coordination: Awaited<ReturnType<ReturnType<typeof runtime.createCoordinatorForMachine>>> | undefined;
+        expect(await executeClaimedRun({
+          machineId, claimClient, claimed, heartbeatMs: 5_000, leaseDurationMs: 30_000,
+          resolveAutomationAccountEncryption: signal => resolveAutomationWorkerAccountEncryption({
+            token: installed.token, credentials: installed, signal,
+          }),
+          coordinateWorkflowRun: async input => {
+            const requesterWorkAttributionV1 = { serverId: serverIdentityId, accountId: account.id, machineId, installationId };
+            const requester = createWorkflowRunMachineTransport({ runId: input.runId, credentials: installed,
+              machineAdmission, requesterWorkAttributionV1, signal: input.signal,
+              boundary: { serverId: serverIdentityId, serverHttpBaseUrl: address, happyHomeDir: configuration.happyHomeDir,
+                getObservedServerIdentityId: () => serverIdentityId },
+              isCurrent: async () => daemon?.connected === true && !input.signal?.aborted,
+              transport: { machineId, invoke: machineClient.invokeLocalMachineAction.bind(machineClient) },
+            });
+            try {
+              const coordinate = runtime.createCoordinatorForMachine({ machineId, serverIdentityId, requesterWorkAttributionV1,
+                installationIdentity: { installationId, privateKey: Buffer.from(installationRecord.privateKey, 'base64url') },
+                machineAdmissionTransport: machineClient.enqueueSessionPendingByMachine.bind(machineClient),
+                machineActionDirectTargetTransport: requester.transport,
+                resolveActionRequesterContext: requester.resolveActionRequesterContext,
+                savedSecretOperationContext: await requester.resolveSavedSecretOperationContext(),
+              });
+              coordination = await coordinate({ ...input, machineAdmission });
+              return coordination;
+            } finally { await requester.dispose(); }
+          },
+        })).toMatchObject({ custodySettled: true });
+        expect(coordination, JSON.stringify(coordination)).toMatchObject({ state: 'succeeded' });
+        expect((await claimClient.claimRun({ machineId, leaseDurationMs: 30_000, scope: 'workflow' })).run).toBeNull();
+      },
       readReview: reviewId => runWithServerHttpBaseUrl(address, async () => {
         const row = await createAccountArtifactStore({ credentials: installed, serverIdentityId,
           getAccountEncryptionMode: async () => 'e2ee' }).read(reviewId, { prepareRecipients: false });
@@ -2773,6 +2827,115 @@ it('reads findings from a detached Agent after reconnecting with a limited token
   }, true);
 }, 90_000);
 
+it.each(['completed', 'partial'] as const)('settles a two-Agent Review as %s for a limited token', async state => {
+  const turnsBefore = completedReviewTurns;
+  remainingReviewReplies = [FINDING_TITLE, state === 'completed' ? SECOND_FINDING_TITLE : null];
+  try {
+    await withPersonReview(async ({ accountId, machineId, start, permittedSdk, connectToken, finishReviewWorkflow }) => {
+      const { sessionId: _attached, ...input } = start(accountId);
+      const target = { kind: 'machine' as const, machineId };
+      let token = '';
+      const creator = await permittedSdk({ grant: reviewTokenGrant, replayFirstReviewStart: true, issued: value => { token = value; } });
+      try {
+        const reviewer = { kind: 'engine', engineId: 'codex' } as const;
+        const review = ReviewStartInputSchema.parse({ ...input, target: { kind: 'detached' }, reviewers: [reviewer, reviewer] });
+        const { reviewRound: { reviewId }, run: { id: runId } } = await creator.actions.execute(REVIEW_START_ACTION_ID_V1, review,
+          { target, requestId: randomUUID() }) as { reviewRound: { reviewId: string }; run: { id: string } };
+        await creator.close();
+        await finishReviewWorkflow(runId);
+        const fresh = connectToken(token);
+        try {
+          const result = await fresh.actions.execute(REVIEW_GET_ACTION_ID_V1, { reviewId, includeContentArtifact: true }, { target });
+          const expectedTitles = state === 'completed' ? [FINDING_TITLE, SECOND_FINDING_TITLE] : [FINDING_TITLE];
+          expect(result, JSON.stringify(result)).toMatchObject({
+            review: { reviewId, state },
+            reviewContent: { rounds: [{ ordinal: 1, reviewerOutcomes: expect.arrayContaining([
+              expect.objectContaining({ outcome: 'completed' }),
+              expect.objectContaining({ outcome: state === 'completed' ? 'completed' : 'failed' }),
+            ]) }] },
+            reviewFindings: expect.arrayContaining(expectedTitles.map(title => expect.objectContaining({ title }))),
+          });
+          expect(completedReviewTurns - turnsBefore).toBe(2);
+
+          const runs = await db.automationRun.findMany({ where: { accountId }, select: { id: true } });
+          expect(runs).toEqual([{ id: runId }]);
+          const definition = { version: 1, defaults: { agentTarget: { kind: 'agent',
+            identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+          blocks: [{ kind: 'step', id: 'work', document: { text: 'Look around', references: [], attachments: [] } }] };
+          const inline = { source: { kind: 'inline', definition }, runId: randomUUID() };
+          await expect(fresh.actions.execute(WORKFLOW_RUN_GET_ACTION_ID_V1, { runId }, { target }))
+            .rejects.toMatchObject({ code: 'credential_scope_denied' });
+          await expect(fresh.actions.execute(WORKFLOW_RUN_START_ACTION_ID_V1, inline as never, { target }))
+            .rejects.toMatchObject({ code: 'credential_scope_denied' });
+          const workflowToken = await permittedSdk({ grant: { ...reviewTokenGrant, actions: {
+            ids: [WORKFLOW_RUN_START_ACTION_ID_V1], families: [],
+          } } });
+          try {
+            await expect(workflowToken.actions.execute(WORKFLOW_RUN_START_ACTION_ID_V1, inline as never, { target }))
+              .rejects.toMatchObject({ code: 'client_required' });
+          } finally { await workflowToken.close(); }
+          expect(await db.automationRun.count({ where: { accountId } })).toBe(1);
+
+          const findings = await db.reviewComment.findMany({ where: { reviewId },
+            select: { runId: true, snapshotEnvelopeJson: true, bodyEnvelopeJson: true } });
+          expect(new Set(findings.flatMap(item => item.runId ? [item.runId] : [])).size).toBe(expectedTitles.length);
+          for (const title of expectedTitles) expect(JSON.stringify(findings)).not.toContain(title);
+        } finally { await fresh.close(); }
+      } finally { await creator.close(); }
+    }, true);
+  } finally { remainingReviewReplies = undefined; }
+}, 90_000);
+
+it('returns a readable Review reference when its Workflow cannot start', async () => {
+  const turns = completedReviewTurns;
+  await withPersonReview(async ({ accountId, machineId, start, permittedSdk, connectToken }) => {
+    const { sessionId: _attached, ...input } = start(accountId);
+    const target = { kind: 'machine' as const, machineId };
+    const env = createEnvKeyScope(['HAPPIER_FEATURE_WORKFLOWS__ENABLED']);
+    let token = '';
+    const client = await permittedSdk({ grant: reviewTokenGrant, issued: value => { token = value; } });
+    try {
+      const before = await readApprovals(accountId);
+      const agent = { kind: 'engine', engineId: 'codex' } as const;
+      const review = ReviewStartInputSchema.parse({ ...input, target: { kind: 'detached' }, reviewers: [agent, agent] });
+      env.patch({ HAPPIER_FEATURE_WORKFLOWS__ENABLED: '0' });
+      const refused = await client.actions.execute(REVIEW_START_ACTION_ID_V1, review, { target }).catch(error => error);
+      const [reviewId, ...other] = (await readApprovals(accountId)).filter(id => !before.includes(id));
+      expect(reviewId).toBeDefined();
+      expect(other).toEqual([]);
+      expect(refused).toMatchObject({ details: { reviewRound: { reviewId, roundOrdinal: 1 } } });
+      expect(await db.automationRun.count({ where: { accountId } })).toBe(0);
+      expect(completedReviewTurns).toBe(turns);
+      const fresh = connectToken(token);
+      try {
+        expect(await fresh.actions.execute(REVIEW_GET_ACTION_ID_V1, { reviewId: reviewId!, includeContentArtifact: true }, { target }))
+          .toMatchObject({ review: { reviewId, state: 'failed' } });
+      } finally { await fresh.close(); }
+    } finally {
+      env.restore();
+      await client.close();
+    }
+  }, true);
+}, 90_000);
+
+it.each(['fix', 'human reviewer'] as const)('reports missing %s permission before creating a Review', async kind => {
+  await withPersonReview(async ({ accountId, machineId, start, permittedSdk }) => {
+    const { sessionId: _attached, ...input } = start(accountId);
+    const client = await permittedSdk({ grant: reviewTokenGrant });
+    try {
+      const before = await readApprovals(accountId);
+      const agent = { kind: 'engine', engineId: 'codex' } as const;
+      const review = ReviewStartInputSchema.parse({ ...input, target: { kind: 'detached' },
+        ...(kind === 'fix' ? { then: 'fix', reviewers: [agent] } : { reviewers: [agent, ...input.reviewers] }) });
+      const actionId = kind === 'fix' ? 'review.apply' : 'review.reviewers.set';
+      await expect(client.actions.execute(REVIEW_START_ACTION_ID_V1, review, { target: { kind: 'machine', machineId } }))
+        .rejects.toMatchObject({ code: 'credential_scope_denied', details: { actionId, reason: 'action_not_granted' } });
+      expect(await readApprovals(accountId)).toEqual(before);
+      expect(await db.automationRun.count({ where: { accountId } })).toBe(0);
+    } finally { await client.close(); }
+  }, true);
+}, 90_000);
+
 it.each(['e2ee', 'plain'] as const)("refuses a limited token's start against a person's %s Review round", async mode => {
   await withPersonReview(async home => {
     const plain = mode === 'plain' ? await createPlainAccount() : undefined;
@@ -2794,6 +2957,43 @@ it.each(['e2ee', 'plain'] as const)("refuses a limited token's start against a p
       expect(await readRecord()).toEqual(before);
     } finally { await Promise.all([limited.close(), owner.close()]); }
   });
+}, 90_000);
+
+it.each([['round', 'e2ee'], ['round', 'plain'], ['answer', 'e2ee']] as const)("saves no %s of a limited token's background Run into a person's %s Review", async (kind, mode) => {
+  await withPersonReview(async home => {
+    const plain = mode === 'plain' ? await createPlainAccount() : undefined;
+    const owner = plain ? await home.plainSdk(plain) : await home.sdk('encrypted');
+    const { machineId } = plain ? await home.mountAdditionalComputer(plain) : home;
+    const target = { kind: 'machine' as const, machineId };
+    const grant: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, actions: { ids: ['execution.run.start'], families: [] } };
+    const limited = plain ? await home.plainSdk(plain, grant) : await home.permittedSdk({ grant });
+    try {
+      const { sessionId: _attached, ...input } = home.start(plain?.id ?? home.accountId);
+      const { reviewRound } = await owner.actions.execute(REVIEW_START_ACTION_ID_V1,
+        ReviewStartInputSchema.parse({ ...input, target: { kind: 'detached' }, ...(kind === 'answer' ? { reviewers: [{ kind: 'engine', engineId: 'codex' }] } : {}) }),
+        { target }) as { reviewRound: { reviewId: string; roundOrdinal: number } };
+      if (kind === 'answer') await expect.poll(async () => await owner.actions.execute(REVIEW_GET_ACTION_ID_V1, { reviewId: reviewRound.reviewId }, { target }),
+        { timeout: 20_000 }).toMatchObject({ review: { state: 'completed' } });
+      const finding = kind === 'answer' ? await db.reviewComment.findFirstOrThrow({ where: { reviewId: reviewRound.reviewId } }) : null;
+      const initialReviewTurns = completedReviewTurns;
+      const readReview = async () => ({ record: await db.artifact.findUniqueOrThrow({ where: { id: reviewRound.reviewId } }),
+        findings: await db.reviewComment.count({ where: { reviewId: reviewRound.reviewId } }) });
+      const before = await readReview();
+      const answer = await limited.actions.execute('execution.run.start', { sessionId: null, cwd: input.cwd, intent: 'review',
+        instructions: input.instructions, backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+        intentInput: finding ? { kind: 'review_follow_up.v1', parentRunRef: { runId: finding.runId, callId: randomUUID(), backendId: 'codex' },
+          threadId: 'thread', findingIds: ['validate-input'], messageMarkdown: 'Is it settled?', summary: 'One finding', overviewMarkdown: 'One finding',
+          findings: [{ id: 'validate-input', title: FINDING_TITLE, severity: 'high', category: 'correctness', summary: 'Reject invalid input.',
+            comment: { id: finding.id, state: finding.state, serverRevision: Number(finding.serverRevision), reviewId: reviewRound.reviewId } }],
+        } : { ...ReviewStartInputSchema.parse({ ...input, reviewers: [{ kind: 'engine', engineId: 'codex' }] }), engineId: 'codex',
+          engines: { codex: {} }, reviewRound, reviewReviewerId: 'step-1-reviewer-1', reviewRoundSettlement: 'execution' } } as never, { target })
+        .then(value => JSON.stringify(value), error => `${String(error)} ${JSON.stringify(error)}`);
+      expect(answer).toContain(kind === 'answer' ? 'credential_scope_denied' : 'review_not_found');
+      expect(await readReview()).toEqual(before);
+      expect(completedReviewTurns).toBe(initialReviewTurns);
+    } finally { await Promise.all([limited.close(), owner.close()]); }
+  }, true);
 }, 90_000);
 
 it("refuses a Review when the token is limited to computers or Sessions", async () => {

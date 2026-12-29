@@ -87,6 +87,7 @@ import type { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
 import type { isServerFeaturesProbeRetryable, CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { ExecutionRunActionTransportOptions } from './cliActionDeps/types';
 import type { CliMachineActionCall } from './cliActionDeps/machineTransport';
+import { readAcceptedSealedReviewWorkflow } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import type { CliWorkflowRunStorage } from './workflowRunStorage';
 import type { SessionPullRequestBindingResultV1 } from '@happier-dev/channels-protocol/v1';
 import type { WorkflowIngressContextV1 } from '@happier-dev/protocol';
@@ -479,7 +480,7 @@ export function createCliWorkflowFamily(
     const credentials = pressed && authorization && params.credentials
       ? bindPressedRestrictedStartToCredentials(params.credentials, authorization.binding.workflowRequesterConfirmation!.runId,
           authorization.binding.accountId, birth ?? null)
-      : approvalRunCredentials ?? requester?.credentials ?? params.credentials;
+      : approvalRunCredentials ?? (host.sealsWithOwnSignIn ? params.credentials : requester?.credentials ?? params.credentials);
     if (pressed && authorization?.binding.accountEncryptionMode === 'e2ee' && !birth) {
       throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
     }
@@ -1140,13 +1141,17 @@ export function createCliWorkflowFamily(
     : null;
   const ownedWorkflowAction = createOwnedWorkflowExecutor
     ? async (args: WorkflowActionArgs, combined?: WorkflowCombinedRunStartV1) => {
+      const caller = args.context.actionCaller;
       const runId = args.context.executionRunWorkflowRunId;
-      if (!combined && args.context.approvedActionReplay && runId
+      if (!combined && runId
         && (args.actionId === 'workflow.run.get' || args.actionId === 'workflow.run.invocations.list')
         && typeof args.input === 'object' && args.input !== null && 'runId' in args.input && args.input.runId === runId) {
-        const credentials = params.readWorkflowApprovalRunCredentials?.(args.context);
+        const sealedReview = caller?.kind === 'workflowRun' && caller.runId === runId
+          && readAcceptedSealedReviewWorkflow(args.context);
+        const credentials = sealedReview ? params.installedCredentials ?? params.credentials
+          : args.context.approvedActionReplay ? params.readWorkflowApprovalRunCredentials?.(args.context) : undefined;
         if (credentials) {
-          // The approved effect keeps its original proof. Its Session scope reads the Run with the requester's sign-in.
+          // The effect keeps its original proof. Internal scope reads open the exact accepted Run with its Account custody.
           const { externalActionExecutionAuthorization: _effect, externalActionTarget: _target, ...context } = args.context;
           const read = { ...args, context };
           return (await createOwnedWorkflowExecutor(read, undefined, undefined, credentials))(read);

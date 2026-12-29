@@ -1767,7 +1767,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
     }
     const rootInputAction = reviewedRoot && isMachineSetupPlanOrApplyActionIdV1(actionId) ? actionId
-      : reviewedRoot?.actionId ?? deploymentRoot?.actionId ?? readHostRootInputCredentialActionV1(actionId, input, ctx, hostInternal);
+      : reviewedRoot?.actionId ?? deploymentRoot?.actionId ?? readHostRootInputCredentialActionV1(actionId, input, ctx, hostInternal, discovery);
     const action = readRecord(readRecord(input).action);
     const contributedQualifiedId = actionId === 'action.invoke'
       && typeof action.pluginId === 'string' && typeof action.localId === 'string'

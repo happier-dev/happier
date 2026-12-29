@@ -1,5 +1,6 @@
 import { isActionFamilyId } from '../actionFamilies.js';
-import { isApiTokenGrantRestrictedV1 } from '../../../auth/apiTokenGrant.js';
+import { evaluateApiTokenGrantV1, isApiTokenGrantRestrictedV1 } from '../../../auth/apiTokenGrant.js';
+import { readApiTokenGrantDenialMessageV1 } from '../../../auth/apiTokenGrantDenialReasonV1.js';
 import { deriveActionRequestActorV1, readAccountChangeRefusalV1 } from '../../actionRequestAttributionV1.js';
 import { ReviewCommentActionIdV1Schema, ReviewCommentListActionRequestV1Schema, ReviewCommentListResponseV1Schema, type ReviewCommentListActionRequestV1 } from '../../../reviews/comments/actions.js';
 import { createReviewCommentListPredicate, matchesReviewCommentCheckerShareV1 } from '../../../reviews/comments/queries.js';
@@ -20,7 +21,7 @@ import { resolveDetachedRunTargetMachineId, resolveSessionIdFromInput, resolveSe
 import { readOtherPersonRecordRefusal } from '../sessionListAccess.js';
 import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readFanoutPlace, classifyExecutionRunStartFailure } from '../executionRuns.js';
 import { readRecord, hasOwn } from '../../../inputs/inputRecords.js';
-import { deriveAdmittedDetachedReviewIdV1, mergeReviewSessionConfigOptionsV1, requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1, reviewTranscriptReviewerIdsForStartV1, ReviewEngineReviewerSelectionV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../../reviews/reviewStart.js';
+import { deriveAdmittedDetachedReviewIdV1, deriveAdmittedReviewWorkflowRunIdV1, isSealedLimitedTokenReviewBindingV1, mergeReviewSessionConfigOptionsV1, requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1, reviewTranscriptReviewerIdsForStartV1, ReviewEngineReviewerSelectionV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../../reviews/reviewStart.js';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT, SessionTranscriptGetResultSchema } from '../../specs/session/transcript.js';
 import { createPermissionPolicyResult, resolveAgentExecutionRunPermission } from '../callerContext.js';
 import { EXECUTION_RUN_ACTION_PERMISSION_MODES } from '../../executionRunActionPermissionMode.js';
@@ -493,6 +494,20 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const creatingWorkflowRunId = ctx.actionCaller?.kind === 'workflowRun'
           ? ctx.actionCaller.runId : ctx.executionRunWorkflowRunId;
         const workflowComposition = requiresReviewWorkflowCompositionV1(reviewInput);
+        const people = (reviewInput.steps?.flatMap(step => step.reviewers) ?? reviewInput.reviewers).flatMap(reviewer => reviewer.kind === 'person'
+          ? [{ principal: reviewer.principal, required: reviewer.required }] : []);
+        if (limitedTokenStart && !reviewInput.reviewRound) {
+          const requiredAction = reviewInput.then === 'fix' && reviewReviewerIdsForStartV1(reviewInput).length > 0
+            ? 'review.apply' : undefined;
+          for (const effect of [people.length > 0 ? REVIEW_HUMAN_ACTION_IDS_V1.setReviewers : undefined, requiredAction]) {
+            if (!effect) continue;
+            const admission = evaluateApiTokenGrantV1({ grant: signedStart.grant, actionId: effect,
+              surface: ctx.surface ?? undefined, target: signedStart.target, targetMachineId: signedStart.machineId });
+            if (!admission.ok) return { ok: false, errorCode: 'credential_scope_denied', effectAttempted: false,
+              error: readApiTokenGrantDenialMessageV1(admission.reason, effect) ?? 'credential_scope_denied',
+              details: { reason: admission.reason, actionId: effect } };
+          }
+        }
         const needsWorkflowProject = workflowComposition && reviewReviewerIdsForStartV1(reviewInput).length > 0;
         let initialComparison: ScmComparison | undefined;
         let comparisonCwd = reviewInput.cwd ?? (sessionId && sessionId !== ctx.defaultSessionId ? undefined : ctx.agentStartContext?.baseline.directory);
@@ -689,7 +704,8 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           if (!records) return { ok: false, errorCode: 'review_record_unavailable', error: 'review_record_unavailable' };
           // Resolve display content once from each selected Session's own Home.
           // Later rounds retain these identities with the admitted roster in the Artifact.
-          const composedRunId = globalThis.crypto.randomUUID();
+          const sealedStart = isSealedLimitedTokenReviewBindingV1(signedStart) ? signedReviewId : undefined;
+          const composedRunId = sealedStart ? deriveAdmittedReviewWorkflowRunIdV1(sealedStart) : globalThis.crypto.randomUUID();
           const startedAt = Date.now();
           const executableReviewerIds = reviewReviewerIdsForStartV1(reviewInput);
           const reviewStart: Omit<ReviewRoundStartV1, 'title' | 'startedAt' | 'signal'> = { reviewId: signedReviewId ?? globalThis.crypto.randomUUID(),
@@ -715,9 +731,6 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             reviewStart,
           }, { reviewRecords: records, ...(comparisonCwd ? { cwd: comparisonCwd } : {}), startedAt, signal: ctx.signal,
             captureComparison: request => captureReviewComparisonV1({ ctx, executeHostChild }, request, ctx, reviewInput) });
-          const people = (reviewInput.steps ?? [{ reviewers: reviewInput.reviewers }]).flatMap(step =>
-            step.reviewers.flatMap(reviewer => reviewer.kind === 'person'
-              ? [{ principal: reviewer.principal, required: reviewer.required }] : []));
           if (people.length > 0) {
             const requested = await executeHostChild(REVIEW_HUMAN_ACTION_IDS_V1.setReviewers,
               { ...reviewRound, reviewers: people }, ctx);
@@ -727,7 +740,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
                   finishedAt: Date.now(), runs: [], unlaunchedWorkflowRunId: composedRunId, updateHandle,
                   ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
               } catch { /* Failure cleanup must preserve the human-request refusal. */ }
-              return requested;
+              return sealedStart ? { ...requested, details: { ...readRecord(requested.details), reviewRound } } : requested;
             }
           }
           if (executableReviewerIds.length === 0) {
@@ -772,7 +785,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
                 ...(workflowLaunchAttempted && started.effectAttempted !== false ? {} : { unlaunchedWorkflowRunId: composedRunId }),
                 ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
             } catch { /* Failure cleanup must preserve the Workflow launch refusal. */ }
-            return started;
+            return sealedStart ? { ...started, details: { ...readRecord(started.details), reviewRound } } : started;
           }
           try {
             await records.linkWorkflowRun({ ...reviewStart, ...reviewRound,
@@ -781,7 +794,8 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           } catch (error) {
             const failure = normalizeActionExecutorThrownError(error, 'action.review.link_workflow_run', ctx.signal?.aborted ? 'cancelled' : 'action_failed');
             // The Workflow has already committed. A failed link does not certify the start had no effect.
-            return { ok: false, ...failure, effectAttempted: true };
+            return { ok: false, ...failure, effectAttempted: true,
+              ...(sealedStart ? { details: { ...readRecord(failure.details), reviewRound } } : {}) };
           }
           return { ok: true, result: { ...readRecord(started.result), ...privateTarget, reviewRound } };
         }
