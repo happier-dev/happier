@@ -478,7 +478,8 @@ type CliOAuthSignInResult = Readonly<{
   recoveryKey: Uint8Array | null;
   usedKeyedMode: boolean;
 }> | Readonly<{ kind: 'unanswered'; recoveryKey: Uint8Array; error: unknown }>
-  | Readonly<{ kind: 'identity_mismatch' | 'destination_mismatch' | 'account_service_unavailable' | 'signup-disabled' | 'key_required' | 'declined' }>;
+  | Readonly<{ kind: 'identity_mismatch' | 'destination_mismatch' | 'account_service_unavailable' | 'signup-disabled' | 'key_required' }>
+  | Readonly<{ kind: 'declined' }>;
 
 export async function executeCliOAuthSignIn(input: Readonly<{
   method: Extract<CliAccountServiceRequestedMethod, { kind: 'provider' }>;
