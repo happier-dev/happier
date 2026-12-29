@@ -544,6 +544,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         return source ? [source] : [];
     };
     const definitions = createWorkflowDefinitionActions({
+        referenceServerId: account.serverId,
         artifactStore: {
             ...workflowArtifactStore,
             readPublicLinkResource: (id, signal) => account.readArtifactPublicLinkResource(id, signal, { prepareRecipientKeys: false }),

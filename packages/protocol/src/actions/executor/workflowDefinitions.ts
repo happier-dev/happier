@@ -30,6 +30,8 @@ import { canDeleteArtifactV1, type ArtifactCallerAccessV1, type ArtifactLockedAv
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, type ArtifactListSelectionOptionsV1 } from '../../artifacts/artifactListSelectionV1.js';
 import type { ArtifactKindCoverageV1 } from '../../artifacts/artifactKindV1.js';
 import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
+import { collectAddedWorkflowTeamReferencesV1, reviewTeamArtifactReferencesV1 } from '../../artifacts/teamArtifactReferenceV1.js';
+import type { ResourceTeamShareScopeV1 } from '../../teams/resourceGrantAccessV1.js';
 import { artifactSavedByFromActionContextV1, type ArtifactBodyV1, type ArtifactRevisionProvenanceV1, type ArtifactSavedByV1 } from '../../artifacts/artifactBinaryV1.js';
 import { readArtifactSavedByV1, type ArtifactAuthorFactsV1 } from '../../artifacts/artifactSavedByV1.js';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '../../artifacts/artifactSharingV1.js';
@@ -64,6 +66,7 @@ export type WorkflowDefinitionArtifactHeaderRow = Readonly<{
   ownerAccountId?: string; owner?: ArtifactOwnerV1; access: ArtifactCallerAccessV1;
   ownerDisplayName?: string | null;
   sharedTeamIds?: readonly string[];
+  sharedWithTeamScope?: ResourceTeamShareScopeV1;
   body?: ArtifactBodyV1 | null; bodyVersion?: number; availability?: ArtifactLockedAvailabilityV1;
   provenance?: ArtifactRevisionProvenanceV1;
 }>;
@@ -164,6 +167,7 @@ function openDefinitionBody(body: ArtifactBodyV1 | null | undefined): WorkflowDe
 
 export function createWorkflowDefinitionActions(params: Readonly<{
   artifactStore: Store;
+  referenceServerId?: string;
   encodeListCursor: (row: WorkflowDefinitionArtifactHeaderRow) => string;
   /** Host-specific Account admission, in addition to the canonical Agent policy below. */
   assertDefinitionWriteAllowed?: (definition: WorkflowDefinitionV1, context?: WorkflowIngressContextV1, caller?: DefinitionCaller) => void | Promise<void>;
@@ -289,6 +293,22 @@ export function createWorkflowDefinitionActions(params: Readonly<{
         : existing.metadata.publishedAs ? { publishedAs: existing.metadata.publishedAs } : {}),
     };
     if (sameWorkflowDefinitionAuthoringContentV1(existing.definition, definition) && sameStrictJsonValue(existing.metadata, metadata)) return receipt(existing);
+    if (existing.owner?.kind === 'team') {
+      const teamId = existing.owner.teamId;
+      const serverId = params.referenceServerId ?? caller?.serverId ?? undefined;
+      const references = collectAddedWorkflowTeamReferencesV1(existing.definition, definition, teamId, serverId);
+      const unreadable = references.length === 0 ? [] : await reviewTeamArtifactReferencesV1({
+        teamId, serverId, references,
+        list: options => params.artifactStore.list({ ...options, signal: caller?.signal }),
+      });
+      if (unreadable.length > 0) throw Object.assign(new Error('workflow_definition_invalid'), {
+        code: 'invalid_input', effectAttempted: false,
+        details: { issues: unreadable.map(({ path, title, what }) => ({
+          code: 'target_unavailable', severity: 'error', message: title ?? what,
+          path: '/' + path.map(segment => String(segment).replaceAll('~', '~0').replaceAll('/', '~1')).join('/'),
+        })) },
+      });
+    }
     const nextRevision = { headerVersion: input.expectedRevision.headerVersion + 1, bodyVersion: input.expectedRevision.bodyVersion + 1 };
     const result = await params.artifactStore.update({ artifactId: input.definitionId,
       expectedRevision: input.expectedRevision, header: header(input.definitionId, nextRevision, metadata, definition),
