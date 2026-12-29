@@ -37,7 +37,7 @@ function sourceIdentity(scope: ComputerScope): ComputerSourceIdentityV1 {
     return 'source' in scope ? scope.source : { kind: 'session' as const, sessionId: scope.sessionId };
 }
 
-type SharedComputerIdentity = Required<Pick<ComputerTargetRequestV1, 'target' | 'provider' | 'sourceId'>>;
+type SharedComputerIdentity = Pick<ComputerControlStatusResponseV1, 'target' | 'provider' | 'sourceId'>;
 
 type ComputerActionDispatch = (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 export type ComputerActionExecute = ComputerActionDispatch & Readonly<{ confirmed?: ComputerActionDispatch }>;

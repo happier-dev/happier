@@ -982,6 +982,34 @@ describe('useComputerSessionControl', () => {
         await hook.rerender();
         expect(hook.getCurrent().viewer.presence.kind).toBe('agent');
     });
+    it.each(['handBack', 'takeControl'] as const)('refuses %s after the displayed source has been replaced', async (press) => {
+        const replacement = { ...target, windowId: 789 };
+        const displayed = { ...selection, provider: 'cua' } as const;
+        const next = { ...displayed, selectedTarget: replacement, sourceId: 'computer:2' };
+        let selected = { ...displayed, selectedTarget: target as typeof target | typeof replacement };
+        const controller = press === 'handBack' ? 'human' : 'agent';
+        let mutatedReplacement = false;
+        const machine: ComputerMachineRpc = async ({ actionId, input }) => {
+            if (actionId === 'computer.target.get') return selected;
+            if (actionId === 'computer.control.status') return { ...status(controller), target: selected.selectedTarget, sourceId: selected.sourceId, provider: selected.provider };
+            if (actionId === 'computer.control.handBack' || actionId === 'computer.control.interrupt') {
+                // The native route refuses any explicit binding that disagrees with its live selection.
+                if (typeof input === 'object' && input && 'sourceId' in input && input.sourceId !== selected.sourceId) {
+                    return { ok: false, errorCode: 'computer_target_selection_changed', error: 'computer_target_selection_changed' };
+                }
+                mutatedReplacement = true;
+                return { target: selected.selectedTarget, sourceId: selected.sourceId, status: 'dispatched' };
+            }
+            return targetList;
+        };
+        const hook = await renderControl(machine);
+        expect(hook.getCurrent().selection?.sourceId).toBe(displayed.sourceId);
+        selected = next;
+        await act(async () => { await hook.getCurrent()[press](); });
+        expect(mutatedReplacement).toBe(false);
+        expect(hook.getCurrent().failure).toBe('computer_target_selection_changed');
+        expect(hook.getCurrent().selection?.sourceId).toBe(next.sourceId);
+    });
     it.each(['refused', 'connection-lost'] as const)('returns a settled takeover result when the owner is unchanged after %s', async (outcome) => {
         let current = status('agent');
         const machine: ComputerMachineRpc = async ({ actionId }) => {
