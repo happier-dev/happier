@@ -2349,6 +2349,31 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each(['Bash', 'AskUserQuestion', 'ExitPlanMode'])('says only that the Machine is away once the answer to %s waits for it, also after a reload', async (tool) => {
+        const request = (createdAt: number) => tool === 'Bash'
+            ? { tool, kind: 'permission' as const, arguments: { command: 'date' }, createdAt, turnId: 'turn-1' }
+            : { tool, kind: 'user_action' as const, arguments: { plan: 'Go', questions: [{ header: 'Colour', question: 'Which?', options: [{ label: 'Green', description: '' }] }] }, createdAt, turnId: 'turn-1' };
+        updateSession({ active: false, presence: 0, agentStateVersion: 1,
+            agentState: { controlledByUser: false, requests: { first: request(100), second: request(101) } } });
+        setMachineOnline(false);
+        const keep = (...ids: string[]) => act(async () => { storage.getState().applyPendingSnapshot('s1', { discarded: [],
+            messages: ids.map(id => ({ ...durablePendingRow(`kept-${id}`), messageRole: 'non_user' as const, text: '', rawRecord: null,
+                pendingRequestedAction: { v: 3, kind: 'respond_to_agent' }, pendingNativeAnswer: { id, turnId: 'turn-1', approved: true } })) }); });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        const away = 'session.inactiveMachineOffline';
+        try {
+            const open = queueLine(screen)?.text;
+            if (tool !== 'ExitPlanMode') expect(open).not.toBe(away);
+            // One of two answered: the line stays, for the other.
+            await keep('first');
+            expect(queueLine(screen)?.text).toBe(open);
+            await keep('first', 'second');
+            expect(queueLine(screen)?.text).toBe(away);
+        } finally { await screen.unmount(); }
+        const reopened = await renderSessionView({ routeServerId: runtime.serverId });
+        try { expect(queueLine(reopened)?.text).toBe(away); } finally { await reopened.unmount(); }
+    });
+
     it('starts the sleeping Machine from the line that says a permission question waits', async () => {
         const controller = { machineId: 'controller', installationId: 'controller-installation' };
         const launch = { provider: { pluginId: 'custom.native', localId: 'vm' }, schemaVersion: 1, name: 'Build box', choices: {} };

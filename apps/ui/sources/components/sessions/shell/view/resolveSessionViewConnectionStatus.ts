@@ -77,10 +77,11 @@ export type SessionViewProviderBindingLine = Readonly<{
  * Whether a permission request waits on the person, decided once from the Session's status and its
  * open requests: `card` (the approval card shows it), `unreachable` (one waits, but no card can
  * show it while the machine is offline or asleep), `owner` (somebody else answers it: the
- * ordinary status line says so) or `none` (nothing to answer).
+ * ordinary status line says so), `answered` (the Home keeps every answer until the machine is back:
+ * only the machine is waited for) or `none` (nothing to answer).
  * The composer's card and this line both read it, so they never disagree.
  */
-export type PermissionRequestWait = 'card' | 'unreachable' | 'owner' | 'none';
+export type PermissionRequestWait = 'card' | 'unreachable' | 'owner' | 'answered' | 'none';
 
 export function resolvePermissionRequestWait(input: Readonly<{
     /** The presented Session state is `permission_required` (`presentSessionAwarenessV1`). */
@@ -89,12 +90,15 @@ export function resolvePermissionRequestWait(input: Readonly<{
     openRequestCount?: number;
     /** Permission requests the transcript source can present as a card. */
     presentedRequestCount: number;
+    /** The Home keeps an answer to every request the Session still holds; the two counts leave those out. */
+    requestsAnswered?: boolean;
     /** The machine running the Session answers now. */
     machineReachable: boolean;
     /** Only the owner (or an approver) may answer it, not this person (`waitsForOwner`). */
     waitsForOwner?: boolean;
 }>): PermissionRequestWait {
     if (input.presentedRequestCount > 0) return 'card';
+    if (input.requestsAnswered) return 'answered';
     if (input.statusSaysPermission && input.waitsForOwner) return 'owner';
     return (input.statusSaysPermission || (input.openRequestCount ?? 0) > 0) && !input.machineReachable ? 'unreachable' : 'none';
 }
@@ -250,8 +254,11 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     // binding; the binding outranks inactive and ordinary status, and speaks even before the runtime
     // has been observed.
     const binding = input.providerBinding ?? null;
-    const sessionNeedsPersonNow = input.sessionStatusState === 'permission_required'
+    const statusNamesRequest = input.sessionStatusState === 'permission_required'
         || input.sessionStatusState === 'action_required';
+    // The status still names a request whose answer the Home keeps: the machine is waited for, not the person.
+    const requestAnswered = statusNamesRequest && input.permissionRequest === 'answered' && !input.waitingForRunSetupAnswer;
+    const sessionNeedsPersonNow = statusNamesRequest && !requestAnswered;
     const sessionFailed = input.sessionStatusState === 'failed';
     if (binding && !restartActive && !input.sessionStatusResuming && input.sessionUnservable !== true && !sessionNeedsPersonNow && !sessionFailed) {
         return {
@@ -277,6 +284,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
         || (input.sessionStatusState === 'permission_required'
             && !input.waitingForRunSetupAnswer
             && (input.permissionRequest === 'card' || input.permissionRequest === 'none'))
+        || (requestAnswered && !input.inactiveStatusText && !input.machineOfflineText && !input.stoppedByPersonText)
         // "Ready" would read as nothing waiting while an approval card asks the person.
         || (input.sessionStatusState === 'ready' && input.approvalAskWaiting === true))
         && !restartActive && !input.sessionStatusResuming) {
@@ -293,10 +301,10 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     }
     // Inactive recovery wording explains missing reachability; it must not replace the
     // canonical presenter's more specific failure, current request or process-terminal fact.
-    const inactiveStatusText = input.sessionStatusState === 'disconnected' || input.sessionStatusState === 'unknown'
+    const inactiveStatusText = input.sessionStatusState === 'disconnected' || input.sessionStatusState === 'unknown' || requestAnswered
         ? input.inactiveStatusText : null;
     // "Ready" and "Online" promise an answer now, which an offline Machine or a stopped Session can't give.
-    const notAnsweringText = input.sessionStatusState === 'ready' || input.sessionStatusState === 'waiting'
+    const notAnsweringText = input.sessionStatusState === 'ready' || input.sessionStatusState === 'waiting' || requestAnswered
         ? input.machineOfflineText || input.stoppedByPersonText : null;
     // Before the runtime has been observed there is no status to state: the line stays empty
     // rather than reading "unknown". A restart, a failed switch, an inactive Session or queued
@@ -348,8 +356,9 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
             ? { providerBindingAction: binding.action, detail: binding.detail ?? binding.text } : {}),
         // The usage-limit card owns resuming while it shows; the line offers no second Resume.
         ...(inactiveRecoveryAvailable ? { inactiveAction: unheldStop?.canStop ? 'stop' as const : 'resume' as const } : {}),
-        color: input.sessionStatusColor,
-        dotColor: input.sessionStatusDotColor,
+        // An answered request's status keeps the attention ink, which this line no longer asks for.
+        color: requestAnswered ? input.guard?.quietColor ?? input.sessionStatusColor : input.sessionStatusColor,
+        dotColor: requestAnswered ? input.guard?.quietColor ?? input.sessionStatusDotColor : input.sessionStatusDotColor,
         isPulsing: restartPending
             || input.sessionStatusPulsing,
     };

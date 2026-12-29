@@ -537,6 +537,19 @@ describe('resolveSessionViewConnectionStatus', () => {
             .toBe('Usage limit reached');
     });
 
+    it('says that the machine is away, quietly, while the status still names a request whose answer the Home keeps', () => {
+        const answered = resolvePermissionRequestWait({ statusSaysPermission: true, presentedRequestCount: 0, requestsAnswered: true, machineReachable: false });
+        for (const sessionStatusState of ['permission_required', 'action_required'] as const) {
+            const asking = { ...baseInput, sessionStatusState, sessionStatusText: 'Permission required', sessionStatusColor: 'amber', sessionStatusDotColor: 'amber',
+                guard: { state: null, attentionColor: 'amber', quietColor: 'grey' }, permissionRequest: answered } as const;
+            expect(resolveSessionViewConnectionStatus({ ...asking, machineOfflineText: 'Box is offline' })).toMatchObject({ text: 'Box is offline', color: 'grey', dotColor: 'grey' });
+            // The machine answers again and takes the answer: nothing to say.
+            expect(resolveSessionViewConnectionStatus(asking)).toBeNull();
+        }
+        // Another request is still open: the line speaks for it.
+        expect(resolvePermissionRequestWait({ statusSaysPermission: true, presentedRequestCount: 0, openRequestCount: 1, machineReachable: false })).toBe('unreachable');
+    });
+
     it('says a waiting permission request once: its card, a reason when it cannot be answered here, nothing when none waits', () => {
         const asking = { ...baseInput, sessionStatusState: 'permission_required', sessionStatusText: 'Permission required',
             permissionUnreachableLine: { text: 'Permission required · machine offline', detail: 'answer it when the machine is back' } } as const;

@@ -562,6 +562,7 @@ function readResumeReplacementContinuation(details: unknown): ResumeReplacementC
     return parsed.success && parsed.data?.status === 'resume' ? parsed.data : null;
 }
 
+const NO_HELD_PERMISSION_REQUESTS: ReturnType<typeof listPermissionRequestsHeldByAwayMachine> = [];
 const EMPTY_AGENT_INPUT_STATUS_BADGES: readonly AgentInputStatusBadge[] = Object.freeze([]);
 
 function isUsageLimitRecoverySwitchAction(kind: SessionUsageLimitRecoveryActionKind): boolean {
@@ -915,7 +916,8 @@ export function useSessionComposerController({
         [pendingRequestLists.userActionRequests]);
     // What the composer's own text can still answer or decline: not what the Home already keeps an answer for.
     const unansweredPermissionRequests = useUnansweredRequests(transcriptSource, pendingPermissionRequests);
-    const unansweredQuestionRequests = useUnansweredRequests(transcriptSource, pendingQuestionRequests);
+    const unansweredUserActionRequests = useUnansweredRequests(transcriptSource, pendingRequestLists.userActionRequests);
+    const unansweredQuestionRequests = React.useMemo(() => unansweredUserActionRequests.filter(isComposerTrayQuestion), [unansweredUserActionRequests]);
     const intentionalRestartSourceEvents = useSessionIntentionalRestartSourceEvents();
     // One derivation of this Session's Home, used for routing and for every
     // capability/feature scope below. `routeServerId` is already the outer view's
@@ -6492,6 +6494,8 @@ export function useSessionComposerController({
         // and a message already being delivered has a committed transcript slot.
         const mainQueuedMessages = React.useMemo(
             () => pendingMessages.filter((message) => isPendingMessageForRecipient(message, undefined)
+                // An answer the Home keeps stands on its request's own row.
+                && !message.pendingNativeAnswer
                 && !isUnacknowledgedLocalPendingMessage(message)
                 && !isPendingTerminalTeamRefusal(message.pendingDeliveryStatus, message.pendingDeliveryBlockedReason)
                 && !isLaunchOwnedPendingMessage(message) && !isPendingMessageInDelivery(message)),
@@ -6738,7 +6742,7 @@ export function useSessionComposerController({
         // return once the stop is withdrawn. Without a composer there is no status line to say it, so they stay.
         const footerYieldsToGuardStop = shouldShowInput && draftsAdmitted && guardComposerState?.kind === 'warning';
         const composerNotice = resolveSessionComposerNotice({
-            blockingQuestionTrayShown: pendingQuestionRequests.length > 0,
+            blockingQuestionTrayShown: unansweredQuestionRequests.length > 0,
             startFailureNoticeShown: startFailureNotice !== null,
             // On a Session of ours the row only offers Import: it says nothing about the work, so the status line still does.
             footerNoticeShown: !footerYieldsToGuardStop
@@ -6760,10 +6764,14 @@ export function useSessionComposerController({
         const recoverHome = useEventCallback(() => homeNotice?.action.onPress());
         const homeNoticeRetryLabel = homeNotice?.secondaryAction?.label;
         const retryHome = useEventCallback(() => homeNotice?.secondaryAction?.onPress());
-        const permissionRequestsHeldByAwayMachine = React.useMemo(() => transcriptInteraction.machineOffline === true
+        const heldPermissionRequests = React.useMemo(() => transcriptInteraction.machineOffline === true
             && autoResumeAdmission !== 'held_by_person' && session.access?.capabilities.approveRuntimePermissions === true
-            ? listPermissionRequestsHeldByAwayMachine(session).length : 0,
+            ? listPermissionRequestsHeldByAwayMachine(session) : NO_HELD_PERMISSION_REQUESTS,
         [autoResumeAdmission, session, transcriptInteraction.machineOffline]);
+        const permissionRequestsHeldByAwayMachine = useUnansweredRequests(transcriptSource, heldPermissionRequests).length;
+        const requestsAnswered = pendingPermissionRequests.length + pendingRequestLists.userActionRequests.length + heldPermissionRequests.length > 0
+            && unansweredPermissionRequests.length + unansweredUserActionRequests.length + permissionRequestsHeldByAwayMachine === 0
+            && sessionStatus.actionRequiredReason !== 'blocked_input';
         // The Start the Session's Work pane offers for the same sleeping computer.
         const machineToStart = useWaitingMachine(sessionRouteServerId || null,
             machinePower && permissionRequestsHeldByAwayMachine > 0 ? sessionMachineRecord?.id ?? null : null);
@@ -6855,7 +6863,8 @@ export function useSessionComposerController({
             permissionRequest: resolvePermissionRequestWait({
                 statusSaysPermission: sessionStatus.state === 'permission_required',
                 waitsForOwner: sessionStatus.awareness.waitsForOwner,
-                presentedRequestCount: pendingPermissionRequests.length,
+                presentedRequestCount: unansweredPermissionRequests.length,
+                requestsAnswered,
                 openRequestCount: permissionRequestsHeldByAwayMachine,
                 machineReachable: machineReachability === 'unknown' || isMachineReachable,
             }),
@@ -6876,7 +6885,8 @@ export function useSessionComposerController({
             homeNoticeDetail,
             composerNotice,
             visibleUsageLimitRecoveryPresentation,
-            pendingPermissionRequests.length,
+            unansweredPermissionRequests.length,
+            requestsAnswered,
             permissionRequestsHeldByAwayMachine,
             machinePowerText,
             machineStartLabel,
