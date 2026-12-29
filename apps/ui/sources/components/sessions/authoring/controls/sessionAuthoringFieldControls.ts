@@ -2,6 +2,8 @@ import type {
     AcpConfigOptionOverridesV1} from '@happier-dev/protocol/sessions/metadata/overrides';
 import type { MachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
+import type { SessionInitialAccessDraftV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
+import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import type {
     AgentExecutionTargetV1} from '@happier-dev/protocol/agents/executionTargetV1';
 import type {
@@ -107,6 +109,16 @@ export type SessionAuthoringConnectedServicesContext = Readonly<{
     serverId: string | null;
     /** The execution target, when this authoring surface already has one. */
     machineId?: string | null;
+    machineName?: string | null;
+    /**
+     * What the start will carry, where this surface authors exactly that start: its Team's (or Home's) and Project's
+     * default accounts then stand in for an unset value, as they do at the start. Omitted, none is claimed.
+     */
+    sessionDefaults?: Readonly<{
+        primaryTeamId: string | null;
+        access?: SessionInitialAccessDraftV1 | null;
+        projectContext?: ProjectSessionDefaultsContextSelectionV1 | null;
+    }>;
 }>;
 
 export type SessionAuthoringFieldControlModel =
@@ -176,6 +188,10 @@ export type SessionAuthoringFieldControlModel =
         agentId: string;
         /** The Agent's contribution identity: it keys the Agent's default authentication. */
         agentIdentity: AgentExecutionTargetV1['identity'] | null;
+        agentTarget: AgentExecutionTargetV1;
+        agentTargetKey: string;
+        /** The Agent on the computer that will run it, while that computer's answer holds. */
+        machineAgent?: MachineAgent;
         connectedAccounts: readonly PluginProjectedAgentConnectedAccountPurposeV2[];
         unavailableNativeSignInServiceIds: readonly string[];
         context: SessionAuthoringConnectedServicesContext;
@@ -736,6 +752,12 @@ export function resolveSessionAuthoringFieldControl(params: Readonly<{
                 kind: 'connectedServices',
                 agentId: selectedAgentTarget.agentId,
                 agentIdentity: selectedAgentTarget.target.identity,
+                agentTarget: selectedAgentTarget.target,
+                agentTargetKey: selectedAgentTarget.id,
+                // Only an answer that still holds says the Agent is signed out. A workflow step may inherit its account,
+                // and the workflow says itself which Agents wait for a sign-in.
+                ...(selectedAgentTarget.machineAgent && !selectedAgentTarget.machineAgent.stale && !facts.forWorkflowStep
+                    ? { machineAgent: selectedAgentTarget.machineAgent } : {}),
                 connectedAccounts: declarations,
                 unavailableNativeSignInServiceIds: resolveUnavailableNativeSignInServiceIds(
                     selectedAgentTarget.connectedToNativeSwitchUnsupported,

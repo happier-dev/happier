@@ -14,6 +14,8 @@ import type { WorkflowRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1
 
 import { DEFAULT_AGENT_ID } from '@/agents/catalog/catalog';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
+import { presentAgentSessionStartBlockLine, type AgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
+import { SessionInstrumentStrip } from '@/components/sessions/agentInput/instrumentStrip';
 import type { AgentInputExtraActionChipRenderContext } from '@/components/sessions/agentInput/agentInputContracts';
 import { AgentInputChipPickerPopover } from '@/components/sessions/agentInput/components/AgentInputChipPickerPopover';
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
@@ -90,6 +92,10 @@ const styles = StyleSheet.create((theme) => ({
     /** A set of chips wraps as one flow: its lines sit closer than the chips sit apart (lab 1116b A, FIN-DESIGN-ACCEPT-4 E). */
     chipsFlow: {
         rowGap: theme.space.s4,
+    },
+    /** Its own row above the set, in a wrapping chip row too. */
+    startBlockLine: {
+        width: '100%',
     },
     fields: {
         alignSelf: 'stretch',
@@ -314,6 +320,7 @@ function SessionAuthoringFieldControl(props: Readonly<{
         value: WorkflowSessionAuthoringSelection[SessionAuthoringFieldId],
     ) => void;
     chipRenderContext: AgentInputExtraActionChipRenderContext;
+    onStartBlockLineChange?: (line: AgentSessionStartBlockLine | null) => void;
     presentation: SessionAuthoringControlsPresentation;
     changed: boolean;
     changedAccessibilityHint?: string;
@@ -356,6 +363,10 @@ function SessionAuthoringFieldControl(props: Readonly<{
                 <SessionAuthoringConnectedServicesField
                     agentId={control.agentId}
                     agentIdentity={control.agentIdentity}
+                    agentTarget={control.agentTarget}
+                    nativeAgentTargetKey={control.agentTargetKey}
+                    machineAgent={control.machineAgent}
+                    onStartBlockLineChange={props.onStartBlockLineChange}
                     connectedAccounts={control.connectedAccounts}
                     context={control.context}
                     modelSelection={values.modelSelection?.ref}
@@ -764,6 +775,10 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
 
     const chipRenderContext = useSessionAuthoringChipRenderContext(overlayAnchorRef);
 
+    const [startBlockLine, setStartBlockLine] = React.useState<AgentSessionStartBlockLine | null>(null);
+    // A preset may bring the Agent's own key, which only the start reads; a view of saved values offers nothing.
+    const offersStartRepair = props.disabled !== true && !props.values.profileId;
+
     const presentation = props.presentation ?? 'chips';
     const formCard = React.useContext(FieldCardRowsContext) && presentation === 'fields';
     const isChanged = (field: SessionAuthoringFieldId) => props.overriddenFields === 'all'
@@ -816,6 +831,11 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
             style={presentation === 'fields' || props.renderFieldRow !== undefined ? [styles.fields, formCard ? styles.fieldsInCard : null]
                 : presentation === 'chips' ? [styles.root, styles.chipsFlow] : styles.root}
         >
+            {offersStartRepair && startBlockLine ? (
+                <View testID={`${testIDPrefix}-start-block`} style={styles.startBlockLine}>
+                    <SessionInstrumentStrip contentInsetX={0} connectionStatus={presentAgentSessionStartBlockLine(startBlockLine, theme.colors.state.warning)} />
+                </View>
+            ) : null}
             {props.fields.map((field) => {
                 if (field === 'approvalProfileId') return inRow(field, withReset(field, <SessionAuthoringApprovalProfileField key={field}
                     value={props.values.approvalProfileId} serverId={facts.agentPickerContext?.serverId}
@@ -872,6 +892,7 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                         {...(props.disabled === true ? { disabled: true } : {})}
                         onChangeField={props.onChangeField}
                         chipRenderContext={chipRenderContext}
+                        onStartBlockLineChange={setStartBlockLine}
                         presentation={presentation}
                         changed={isChanged(field)}
                         {...(props.overriddenAccessibilityHint === undefined

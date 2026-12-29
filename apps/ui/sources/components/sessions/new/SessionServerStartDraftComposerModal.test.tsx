@@ -74,6 +74,7 @@ const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration
 const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
 const { createAuthoringMemoryHttpBoundary } = await import('@/dev/testkit/mocks/authoringMemoryHttp');
 const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+const { applyConnectedAccountCatalogSnapshot } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
 const { SessionServerStartDraftComposerModal } = await import('./SessionServerStartDraftComposerModal');
 const { SessionServerStartDraftRecipeEditor } = await import('./SessionServerStartDraftRecipeEditor');
 const { SessionServerStartDraftComposerBody } = await import('./SessionServerStartDraftComposerBody');
@@ -544,6 +545,45 @@ describe('mounted Session server-start recipe composer', () => {
             expect(model.selection.agentTarget).toMatchObject({ kind: 'agent', identity: { localId: 'codex' } });
             expect(model.canSubmit).toBe(true);
         });
+    });
+
+    it.each([
+        { name: 'signed out', status: 'signedOut' as const, state: 'logged_out' as const },
+        { name: 'signed in', status: 'signedIn' as const, state: 'logged_in' as const },
+    ])('says whether the Agent it opens on is $name on the chosen computer', async ({ status, state }) => {
+        const { projection, capabilities } = createReadyMachineAgentInventoryFixture([{ agentId: 'codex', title: 'Codex' }]);
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const withAccounts = PluginProjectionV2Schema.parse({ ...projection, agentsById: { codex: { ...projection.agentsById.codex,
+            identity: { pluginId: 'happier.agent.codex', localId: 'codex' }, connectedAccounts: [{ purpose: 'primary', service }] } } });
+        const answer = capabilities.results['cli.codex'];
+        if (!answer?.ok) throw new Error('Expected the ready Codex answer');
+        const data = { ...(answer.data as Record<string, unknown>), signIn: { status, loginSupport: 'login_terminal' },
+            isLoggedIn: status === 'signedIn', authStatus: { state, checkedAt: 1 } };
+        readAcpCatalog = async () => Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } } });
+        let asked = 0;
+        applyConnectedAccountCatalogSnapshot(fixtureAccountLifetime().scope, 'purposes', { status: 'ready', revision: 1, record: { key: 'purposes', value: { v: 1, bindings: [] } } }, true);
+        network.setRpcAckResponder(async request => {
+            if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                return { ok: true, result: { protocolVersion: 1, projection: withAccounts } };
+            }
+            if (request.method !== RPC_METHODS.CAPABILITIES_DETECT) {
+                return { ok: false, error: 'Not available in fixture', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+            }
+            asked += 1;
+            return { ok: true, result: { ...capabilities, results: { 'cli.codex': { ...answer, data } } } };
+        });
+        const screen = await renderScreen(<SessionServerStartDraftRecipeEditor
+            seed={{ directory: '/repo', agentTarget: { kind: 'backend', backendId: 'codex' } }}
+            target={{ serverId, machineId: 'machine-1' }} accountLifetime={fixtureAccountLifetime()} onResolve={vi.fn()} />);
+        try {
+            await waitForHomeGovernance(() => {
+                expect(asked).toBeGreaterThan(0);
+                expect(screen.findByType(SessionServerStartDraftComposerBody).props.model.facts.agentTargets[0]?.machineAgent?.signIn.native?.status).toBe(status);
+            });
+            if (status === 'signedOut') await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('machineAgents.blockSignedOutShort'));
+            else expect(screen.getTextContent()).not.toContain('machineAgents.blockSignedOutShort');
+            expect(screen.findByTestId('new-session-agent-blocker.action') !== null).toBe(status === 'signedOut');
+        } finally { await screen.unmount(); }
     });
 
     it.each([false, true])('keeps the name and Custom agent setup after a refused Preset save, then selects the acknowledged Preset (with a tool list no Preset keeps: %s)', async toolList => {

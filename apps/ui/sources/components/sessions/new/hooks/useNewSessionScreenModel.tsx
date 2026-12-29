@@ -427,7 +427,7 @@ import {
     presentMaterializedTemporaryComputerSessionAndContinueSettlement,
     settlePersistedMaterializedTemporaryComputerSession,
 } from '@/components/sessions/new/navigation/settleMaterializedTemporaryComputerSession';
-import { resolveAgentSessionStartBlockLine, type AgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
+import { presentAgentSessionStartBlockLine, resolveAgentSessionStartBlockLine, type AgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
 import { useStartInstallsAgent } from '@/components/machines/agents/useStartInstallsAgent';
 import { describeInlineMachineAgentStartRefusal } from '@/components/machines/agents/presentMachineAgentStartRefusal';
 import { getMachineSentenceName, readMachineNameBesideOwner } from '@/utils/sessions/machineDisplayNames';
@@ -5826,10 +5826,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         if (!launchStatus.line || (connectionStatus?.recovery === 'machine' && actionStartFailureLine?.refusalSource !== 'pool')
             || (connectionStatus && !agentLaunchRefusal && !startFailureLine && !needsCloudEnvironment)) return connectionStatus;
         return launchStatus.line.kind === 'blocked'
-            ? { text: launchStatus.line.text, color: theme.colors.state.warning.textForeground,
-                dotColor: theme.colors.state.warning.foreground, isPulsing: false,
-                detail: launchStatus.line.detail, wrapText: needsCloudEnvironment || launchStatus.line.wrapText,
-                action: launchStatus.line.action, secondaryAction: launchStatus.line.secondaryAction }
+            ? { ...presentAgentSessionStartBlockLine(launchStatus.line, theme.colors.state.warning),
+                wrapText: needsCloudEnvironment || launchStatus.line.wrapText }
             : { text: launchStatus.line.text, color: theme.colors.text.secondary,
                 dotColor: theme.colors.status.connecting, isPulsing: true };
     }, [actionStartFailureLine, agentLaunchRefusal, startFailureLine, changeManagedMachine, cloudAccountMissing, cloudAccountPickerKey, cloudAuthoring.ready, cloudAuthoring.reason, cloudSelected, cloudUi, configuredModelMissing, connectionStatus, crewFolderNotice,

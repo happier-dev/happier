@@ -143,10 +143,10 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
     const seededAgentTarget = props.seed.agentTarget ?? offeredPreviousChoice?.agentTarget;
     const namedAgentTarget = agentTargets.find((option) => seededAgentTarget
         ? backendTargetKeysMatch(option.id, seededAgentTarget) : option.agentId === props.seed.agentId)?.target;
-    // The default is an Agent that can run on this Machine, so a recipe that names none asks which ones can.
+    // The recipe starts on this Machine, so it asks which Agents can run there: a new one starts on one that can,
+    // and a named one that is signed out there says so beside its account.
     const { status: agentReadiness } = useMachineAgents({ serverId: selectedTarget.serverId, machineId: selectedTarget.machineId,
-        load: !existingDraft && !namedAgentTarget
-            && (catalogFacts.agentCatalog.phase === 'ready' || !(seededAgentTarget || props.seed.agentId)) });
+        load: catalogFacts.agentCatalog.phase === 'ready' || !(existingDraft || seededAgentTarget || props.seed.agentId) });
     const initialAgentTarget = namedAgentTarget
         ?? catalogFacts.contextualDefaultAgentTarget
         ?? (props.requireWorkspaceWriteDenial ? agentTargets[0]?.target : null);
@@ -163,10 +163,16 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
         const modelSelection = resolveSessionModelSelectionForAgentTarget(offeredModel, selectionFields.agentTarget);
         return modelSelection ? { ...selectionFields, modelSelection } : selectionFields;
     }, [edited, offeredModel, selectionFields]);
+    // An unset account is the one this very start gets: the draft carries its Team, access and Project, or none of them.
+    const primaryTeamId = existingDraft?.primaryTeamId ?? null;
+    const access = existingDraft?.initialAccess;
+    const projectContext = existingDraft?.projectContext;
+    const connectedServices = React.useMemo(() => ({ ...catalogFacts.connectedServices,
+        sessionDefaults: { primaryTeamId, access, projectContext } }), [access, catalogFacts.connectedServices, primaryTeamId, projectContext]);
     const defaultAgentPending = !existingDraft && !selection.agentTarget && !initialAgentTarget && machineReady
         && (agentReadiness === 'idle' || agentReadiness === 'loading');
-    const facts = React.useMemo(() => defaultAgentPending ? { ...catalogFacts, defaultAgentPending } : catalogFacts,
-        [catalogFacts, defaultAgentPending]);
+    const facts = React.useMemo(() => ({ ...catalogFacts, connectedServices, ...(defaultAgentPending ? { defaultAgentPending } : {}) }),
+        [catalogFacts, connectedServices, defaultAgentPending]);
     const changeFields = React.useCallback((fields: Partial<RecipeSelection>) => {
         setError(false);
         setSelection((current) => ({ ...current, ...fields }));

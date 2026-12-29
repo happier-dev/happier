@@ -336,8 +336,8 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
      * the field opens no Team subscriptions.
      */
     const connectedServices = React.useMemo<SessionAuthoringConnectedServicesContext>(
-        () => ({ serverId, machineId }),
-        [serverId, machineId],
+        () => ({ serverId, machineId, machineName }),
+        [serverId, machineId, machineName],
     );
 
     return React.useMemo<SessionAuthoringCatalogFacts>(() => ({

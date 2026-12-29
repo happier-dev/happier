@@ -11,6 +11,11 @@ import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol
 import type { SessionSetupBodyV1 } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
 import type { ConnectedServicesServiceBinding } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 import { t } from '@/text';
+import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
+import { resolveAgentSessionStartBlockLine, type AgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
+import { showAgentSetupSheet } from '@/components/machines/agents/AgentSetupSheet';
+import { useManagedSessionDefaults } from '@/hooks/teams/useManagedSessionDefaults';
 import type {
     PluginProjectedAgentConnectedAccountPurposeV2,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -64,6 +69,11 @@ export type SessionAuthoringConnectedServicesChipParams = Readonly<{
     agentId: string;
     agentIdentity: PluginContributionIdentityV1 | null;
     nativeAgentTargetKey?: string;
+    agentTarget?: AgentExecutionTargetV1;
+    /** The Agent on the computer that will run it: signed out there, `startBlockLine` offers a connected account. */
+    machineAgent?: MachineAgent;
+    /** Opens this chip's own account list, for an offer among several accounts. */
+    requestAccountPicker?: () => void;
     connectedAccounts: readonly PluginProjectedAgentConnectedAccountPurposeV2[];
     unavailableNativeSignInServiceIds?: readonly string[];
     context: SessionAuthoringConnectedServicesContext;
@@ -187,16 +197,34 @@ function useSessionAuthoringConnectedServices(props: SessionAuthoringConnectedSe
         ]);
     }, [agentIdentity, connectedAccounts, setupAccounts, setupValue]);
 
-    const { connectedServicesBindingsPayload, connectedServicesAuthChip, nativeSourceLabel } = useNewSessionConnectedServices({
+    const sessionDefaults = props.context.sessionDefaults;
+    const nativeAgentTargetKey = setupAccounts?.agentTargetKey ?? props.nativeAgentTargetKey;
+    // Only an unset value takes the Team's or the Home's default account; an authored one is complete, "no account" too.
+    const inheritsSessionDefaults = sessionDefaults !== undefined && !setupAccounts && props.value === undefined;
+    const managedSessionDefaults = useManagedSessionDefaults({
+        enabled: inheritsSessionDefaults && serverId !== null,
+        serverId: serverId ?? '',
+        teamId: sessionDefaults?.primaryTeamId ?? null,
+        access: sessionDefaults?.access,
+        projectContext: sessionDefaults?.projectContext,
+        agentTargetKey: nativeAgentTargetKey ?? '',
+    }).read.context;
+
+    const { connectedServicesBindingsPayload, connectedServicesAuthChip, nativeSourceLabel, connectedAccountDefaultsStatus,
+        connectedServicesRecoveryAction, selectedCredentialMachineAgent, sessionCredential } = useNewSessionConnectedServices({
         placementId: getConnectedServicesAuthActionChipPlacement({ scoped: true }).id,
         placementPending: props.pending ?? (props.value !== undefined || setupValue !== undefined),
         mixedLabel: props.mixedLabel ?? (setupOptions?.unavailable ? t('common.unavailable') : undefined),
-        sourceMachineId: setupAccounts ? props.context.machineId ?? null : undefined,
+        sourceMachineId: setupAccounts || props.machineAgent ? props.context.machineId ?? null : undefined,
+        machineAgent: props.machineAgent,
+        requestAccountPicker: props.requestAccountPicker,
+        managedSessionDefaults: inheritsSessionDefaults ? managedSessionDefaults : undefined,
+        agentTarget: props.agentTarget,
         onSelectSetupAccount: setupAccounts ? editSetup : undefined,
         agentCore,
         defaultAuthAgentId: props.agentId,
         defaultAuthConsumer: props.agentIdentity,
-        nativeAgentTargetKey: setupAccounts?.agentTargetKey ?? props.nativeAgentTargetKey,
+        nativeAgentTargetKey,
         modelSelection: props.modelSelection,
         providerSources,
         providerSourcesPending: providerConnection === undefined,
@@ -234,7 +262,17 @@ function useSessionAuthoringConnectedServices(props: SessionAuthoringConnectedSe
         onChange?.(connectedServicesBindingsPayload, teamBindings);
     }, [agentIdentity, connectedAccounts, connectedServicesBindingsPayload, onChange, teamCredentialResources]);
 
-    return { connectedServicesAuthChip, nativeSourceLabel };
+    const { machineId, machineName } = props.context;
+    const startBlockLine = React.useMemo(() => {
+        if (!serverId || !machineId || connectedAccountDefaultsStatus !== 'ready' || selectedCredentialMachineAgent?.state !== 'needsSignIn') return null;
+        const computer = machineName ?? t('common.unavailable');
+        return resolveAgentSessionStartBlockLine({
+            agent: selectedCredentialMachineAgent, machineName: computer, connectedServicesRecoveryAction,
+            onSetUp: agent => showAgentSetupSheet({ agent, serverId, machineId, machineName: computer, sessionCredential }),
+        });
+    }, [connectedAccountDefaultsStatus, connectedServicesRecoveryAction, machineId, machineName, selectedCredentialMachineAgent, serverId, sessionCredential]);
+
+    return { connectedServicesAuthChip, nativeSourceLabel, startBlockLine };
 }
 
 export function useSessionAuthoringConnectedServicesChip(props: SessionAuthoringConnectedServicesChipParams) {
@@ -245,6 +283,10 @@ export function SessionAuthoringConnectedServicesField(props: Readonly<{
     agentId: string;
     agentIdentity: PluginContributionIdentityV1 | null;
     nativeAgentTargetKey?: string;
+    agentTarget?: AgentExecutionTargetV1;
+    machineAgent?: MachineAgent;
+    /** The set of controls around this field draws the line that says why the Agent can't start, above its own row. */
+    onStartBlockLineChange?: (line: AgentSessionStartBlockLine | null) => void;
     connectedAccounts: readonly PluginProjectedAgentConnectedAccountPurposeV2[];
     context: SessionAuthoringConnectedServicesContext;
     modelSelection?: RouteSelection;
@@ -255,9 +297,12 @@ export function SessionAuthoringConnectedServicesField(props: Readonly<{
     testID: string;
     children?: React.ReactNode;
 }> & AuthoredAccountsField): React.ReactElement | null {
-    const { connectedServicesAuthChip, nativeSourceLabel } = useSessionAuthoringConnectedServices(props);
-
     const [open, setOpen] = React.useState(false);
+    const requestAccountPicker = React.useCallback(() => setOpen(true), []);
+    const { connectedServicesAuthChip, nativeSourceLabel, startBlockLine } = useSessionAuthoringConnectedServices({ ...props, requestAccountPicker });
+    const { onStartBlockLineChange } = props;
+    React.useEffect(() => { onStartBlockLineChange?.(startBlockLine); }, [onStartBlockLineChange, startBlockLine]);
+    React.useEffect(() => () => onStartBlockLineChange?.(null), [onStartBlockLineChange]);
     const anchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
     const renderContext = React.useMemo<AgentInputExtraActionChipRenderContext>(() => ({
         ...props.chipRenderContext,
