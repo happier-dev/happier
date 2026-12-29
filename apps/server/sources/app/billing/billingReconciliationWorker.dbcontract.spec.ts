@@ -12,6 +12,7 @@ import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationH
 import { createPolarClient } from "./polarClient";
 import { reconcileBillingForRef } from "./reconcileBilling";
 import { confirmPendingTeamSeatRequest, reconcileTeamBilling } from "./reconcileTeamBilling";
+import { AUTOMATIC_TEAM_SEAT_PURCHASE } from "./teamSeats";
 
 const DAY_MS = 86_400_000;
 const teamProductId = "34c6bbff-168b-45a7-a383-d9a54ea1cdad";
@@ -99,7 +100,9 @@ it.for(["reconcile", "seat confirmation"] as const)(
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
     const guest = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
     const newEnd = new Date(Date.now() + 30 * DAY_MS);
-    const team = await db.team.create({ data: { name: "Team with reordered billing reads", paidSeats: 1, planEndsAt: newEnd } });
+    const team = await db.team.create({ data: {
+        name: "Team with reordered billing reads", paidSeats: 1, planEndsAt: newEnd, autoApproveSeats: publisher === "seat confirmation",
+    } });
     onTestFinished(async () => {
         await db.team.delete({ where: { id: team.id } });
         await db.account.deleteMany({ where: { id: { in: [owner.id, guest.id] } } });
@@ -138,7 +141,8 @@ it.for(["reconcile", "seat confirmation"] as const)(
         } else {
             const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: guest.id, role: "guest" } });
             const request = await db.teamSeatRequest.create({ data: { teamId: team.id, accountId: guest.id,
-                requestedRole: "member", historyAccess: "from_membership", status: "pending_confirmation", purchaseAgreed: true } });
+                requestedRole: "member", historyAccess: "from_membership", status: "pending_confirmation",
+                purchaseAgreed: true, purchaseShown: AUTOMATIC_TEAM_SEAT_PURCHASE } });
             expect(await confirmPendingTeamSeatRequest({ teamId: team.id, requestId: request.id, env, polar }))
                 .toEqual({ ok: true, outcome: "confirmed" });
             expect(await db.teamMembership.findUniqueOrThrow({ where: { id: membership.id } })).toMatchObject({ role: "member" });
