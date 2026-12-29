@@ -95,7 +95,8 @@ function applyLinkedPermission(
             changed.add(message.id);
         }
         if (message.tool.permission?.id === id) {
-            if (!sidechainId && !child && !state.toolIdToMessageId.has(id)) state.toolIdToMessageId.set(id, message.id);
+            const toolIds = sidechainId || child ? state.sidechainToolIdToMessageId : state.toolIdToMessageId;
+            if (!toolIds.has(id)) toolIds.set(id, message.id);
             if (child && changed.has(message.id)) markSidechainParentsChanged(state, child.sidechainId, changed);
             return true;
         }
@@ -135,6 +136,7 @@ function applyLinkedPermission(
     };
     state.messages.set(id, row);
     toolIds.set(projectionId, id);
+    if (!toolIds.has(permission.id)) toolIds.set(permission.id, id);
     changed.add(id);
     if (sidechainId) {
         const chain = state.sidechains.get(sidechainId) ?? [];
@@ -143,7 +145,6 @@ function applyLinkedPermission(
         indexSidechainRow(readTranscriptIndex(state), row, sidechainId);
         setSidechainThinkingMergeCursor(state, sidechainId, null, 'sidechain-permission');
     } else {
-        if (!toolIds.has(permission.id)) toolIds.set(permission.id, id);
         setThinkingMergeCursor(state, null, 'transcript-permission');
         drainAndApplyOrphanToolResultsToMessage({ state, toolUseId: projectionId, messageId: id, changed });
     }

@@ -209,6 +209,29 @@ describe('linked AgentState approvals without a matching call', () => {
         })]);
     });
 
+    it.each(['request first', 'call first'])('indexes the nested approval by its own request ID (%s)', order => {
+        const state = createReducer();
+        const scope = { turnId, sidechainId };
+        const approval = AgentStateSchema.parse({ requests: { [requestId]: { ...linkedRequest, ...scope } } });
+        const call = nativeCall(2, scope);
+        const otherSidechainId = 'unrelated-run';
+        reducer(state, [nativeCall(1, { turnId, sidechainId: otherSidechainId })]);
+        if (order === 'request first') {
+            reducer(state, [], approval);
+            const [placeholder] = projectSidechainMessages(state, sidechainId);
+            expect(state.sidechainToolIdToMessageId.get(requestId)).toBe(placeholder?.id);
+            reducer(state, [call]);
+        } else {
+            reducer(state, [call]);
+            reducer(state, [], approval);
+        }
+        const [nested] = projectSidechainMessages(state, sidechainId);
+        const [unrelated] = projectSidechainMessages(state, otherSidechainId);
+        expect(nested).toMatchObject({ realID: call.id, tool: { permission: { id: requestId } } });
+        expect(state.sidechainToolIdToMessageId.get(requestId)).toBe(nested?.id);
+        expect(state.sidechainToolIdToMessageId.get(namespaceSidechainCallId({ sidechainId: otherSidechainId, toolCallId }))).toBe(unrelated?.id);
+    });
+
     it.each(['Session', 'attached Run'] as const)('keeps the %s request when its call arrives on a later pass without AgentState', surface => {
         const scope = surface === 'Session' ? { turnId } : { turnId, sidechainId };
         const state = createReducer();
