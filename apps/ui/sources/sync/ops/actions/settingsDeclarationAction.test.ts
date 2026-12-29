@@ -1661,7 +1661,7 @@ describe('navigation placement Settings Actions', () => {
         ['appearance.tabBarInboxBadge', false],
         ['appearance.tabBarOpenTabsBadge', false],
     ] as const)('reads and writes the rendered ordinary preference %s through its declared owner', async (anchor, value) => {
-        const owner = createOwner(undefined, true, true, settingsParse({ ...settingsDefaults, useProfiles: true }));
+        const owner = createOwner(undefined, true, true, settingsParse({ ...settingsDefaults, wrapChatCodeBlocks: true }));
         expect(await owner.action({ actionId: 'settings.set', input: { anchor, value } }))
             .toMatchObject({ anchor, value });
         expect(await owner.action({ actionId: 'settings.get', input: { anchor } }))
@@ -1670,7 +1670,7 @@ describe('navigation placement Settings Actions', () => {
     it('preserves the coupled rendered preference semantics and other owners on rebase', async () => {
         const owner = createOwner(undefined, true, true, settingsParse({
             ...settingsDefaults,
-            useProfiles: true,
+            wrapChatCodeBlocks: true,
             favoriteProfiles: ['other-profile'],
             featureToggles: { 'files.editor': true, 'files.markdownRichEditor': true, automations: true },
             newSessionWizardSectionPresentationV1: { models: 'list' },

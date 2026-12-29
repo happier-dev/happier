@@ -38,7 +38,7 @@ describe('forgetting the Home that is open', () => {
                 if (pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 1 }));
                 if (pathname === '/v2/account/settings') {
                     if ((init?.method ?? 'GET').toUpperCase() !== 'GET') throw new TypeError('Failed to fetch');
-                    return Response.json({ content: { t: 'plain', v: { useProfiles: false } }, version: 1 });
+                    return Response.json({ content: { t: 'plain', v: { wrapChatCodeBlocks: false } }, version: 1 });
                 }
                 if (pathname === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
                 if (pathname === '/v2/cursor') return Response.json({ cursor: 10, changesFloor: 0 });
@@ -55,7 +55,7 @@ describe('forgetting the Home that is open', () => {
         const scope = storage.getState().settingsScope!;
         const app = await renderScreen(React.createElement(AuthProvider, { initialCredentials: page.credentials, children: React.createElement(React.Fragment) }));
         await vi.waitFor(() => expect(storage.getState().settingsVersion).toBe(1), { timeout: 5_000 });
-        sync.applySettings({ useProfiles: true }, { expectedSettingsScope: scope });
+        sync.applySettings({ wrapChatCodeBlocks: true }, { expectedSettingsScope: scope });
         expect(loadAccountSettings(scope).version).toBe(1);
 
         await act(async () => {

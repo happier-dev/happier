@@ -55,7 +55,7 @@ it('forgets only the signed-out Account’s Home lists and resumes its local wor
         if (pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
         if (pathname === '/v1/account/profile') return Response.json({ id: 'list-account-a' });
         if (pathname === '/v2/account/settings') {
-            if (init?.method !== 'POST') return Response.json({ content: { t: 'plain', v: { useProfiles: false } }, version: 3 });
+            if (init?.method !== 'POST') return Response.json({ content: { t: 'plain', v: { wrapChatCodeBlocks: false } }, version: 3 });
             if (!acceptsSettings) return new Response(null, { status: 503 });
             settingsWrites.push(JSON.parse(String(init.body)));
             return Response.json({ success: true, version: 4 });
@@ -159,11 +159,11 @@ it('forgets only the signed-out Account’s Home lists and resumes its local wor
         await drafts.prepareLocalSessionDraftScope(a);
         drafts.writeExistingSessionDraft({ scope: a, sessionId, patch: { text: 'Unsent draft' } });
         await drafts.flushSessionDraftLocally({ scope: a });
-        settings.saveAccountSettings(b, settingsParse({ useProfiles: true }), 2);
+        settings.saveAccountSettings(b, settingsParse({ wrapChatCodeBlocks: true }), 2);
         await act(async () => {
             await vi.waitFor(() => expect(storage.getState().settingsVersion).toBe(3));
-            expect(sync.applyOwnAccountSetting(a, () => ({ useProfiles: true }))).toBe(true);
-            expect(settings.loadPendingAccountSettings(a)).toEqual({ useProfiles: true });
+            expect(sync.applyOwnAccountSetting(a, () => ({ wrapChatCodeBlocks: true }))).toBe(true);
+            expect(settings.loadPendingAccountSettings(a)).toEqual({ wrapChatCodeBlocks: true });
         });
 
         await leaveReport();
@@ -193,7 +193,7 @@ it('forgets only the signed-out Account’s Home lists and resumes its local wor
             expect.soft(await cache.loadCoveredSessionListQueryWarmCacheEntry(id, a.accountId, followQuery, isCurrent)).toBeUndefined();
         }
         expect.soft(settings.loadAccountSettings(a).version).toBe(3);
-        expect.soft(settings.loadPendingAccountSettings(a)).toEqual({ useProfiles: true });
+        expect.soft(settings.loadPendingAccountSettings(a)).toEqual({ wrapChatCodeBlocks: true });
         expect.soft(drafts.getSessionComposerDraftSnapshot(a, address)).toMatchObject({ composer: { text: { value: 'Unsent draft' } } });
         expect.soft(cache.loadSessionListWarmCacheEntries(serverId, b.accountId)).toHaveProperty(sessionId);
         expect.soft(cache.loadFoundWarmCacheEntry(serverId, b.accountId, found.kind, found.machineId)).toEqual(found);
@@ -210,7 +210,7 @@ it('forgets only the signed-out Account’s Home lists and resumes its local wor
         await vi.waitFor(() => expect(storage.getState().profileScope).toEqual(a));
         expect.soft(paneFiles()).toEqual([file]);
         await vi.waitFor(() => expect(settingsWrites).toContainEqual(expect.objectContaining({
-            content: { t: 'plain', v: expect.objectContaining({ useProfiles: true }) },
+            content: { t: 'plain', v: expect.objectContaining({ wrapChatCodeBlocks: true }) },
         })));
 
         await leaveReport();

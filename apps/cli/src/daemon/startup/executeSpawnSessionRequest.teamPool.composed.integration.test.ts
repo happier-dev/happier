@@ -1041,7 +1041,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
               promptStore: createNewSessionPromptStore('TEAM_POOL_NATIVE_PROMPT'), staticAgentId: null,
               backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
               agentTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
-              transcriptStorage: 'persisted', useProfiles: false, selectedProfileId: null, selectedSecretId: null,
+              transcriptStorage: 'persisted', wrapChatCodeBlocks: false, selectedProfileId: null, selectedSecretId: null,
               selectedSecretIdByProfileIdByEnvVarName: {}, getSessionOnlySecretValueEncByProfileIdByEnvVarName: () => ({}),
               resumeSessionId: '', permissionMode: 'default', modelSelection: { v: 1, updatedAt: 1,
                 ref: { agentTargetKey: worker.agentTargetKey, providerConnectionId: null, modelId: offered.descriptor.id } },

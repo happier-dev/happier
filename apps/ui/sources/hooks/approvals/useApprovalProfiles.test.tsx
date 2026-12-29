@@ -313,7 +313,7 @@ describe('approval profile Account data', () => {
         const before = renders;
         await act(async () => {
             for (let index = 0; index < 20; index += 1) storage.getState().applySettingsForScope(account!.scope,
-                settingsParse({ ...storage.getState().settings, useProfiles: index % 2 === 0 }), index + 2);
+                settingsParse({ ...storage.getState().settings, wrapChatCodeBlocks: index % 2 === 0 }), index + 2);
         });
         expect(renders).toBe(before);
         expect(hook.getCurrent().profiles).toBe(first.profiles);

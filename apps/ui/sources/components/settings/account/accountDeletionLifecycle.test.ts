@@ -60,16 +60,16 @@ describe('completeAccountDeletion', () => {
     const earlier = { ...target.scope, serverId: earlierId };
     const own = { ...target.scope, serverId: 'srv_erased_home' };
     for (const scope of [own, earlier, other]) {
-      saveAccountSettings(scope, settingsParse({ useProfiles: true }), 3);
-      savePendingAccountSettings(scope, { useProfiles: true });
+      saveAccountSettings(scope, settingsParse({ wrapChatCodeBlocks: true }), 3);
+      savePendingAccountSettings(scope, { wrapChatCodeBlocks: true });
     }
     await completeAccountDeletion({ target: { ...target, scope: own }, replace: vi.fn(),
       deleteCurrentAccount: async () => { if (kept) throw new Error('failed'); return { status: 'deleted', unconfirmedExternalSteps: [] }; },
       logout: async (o) => { await o?.beforeMutation?.(); return { kind: 'completed' }; } }).catch(() => undefined);
     for (const scope of [own, earlier]) {
-      expect([loadAccountSettings(scope).version, loadPendingAccountSettings(scope)]).toEqual(kept ? [3, { useProfiles: true }] : [null, {}]);
+      expect([loadAccountSettings(scope).version, loadPendingAccountSettings(scope)]).toEqual(kept ? [3, { wrapChatCodeBlocks: true }] : [null, {}]);
     }
-    expect([loadAccountSettings(other).version, loadPendingAccountSettings(other)]).toEqual([3, { useProfiles: true }]);
+    expect([loadAccountSettings(other).version, loadPendingAccountSettings(other)]).toEqual([3, { wrapChatCodeBlocks: true }]);
   });
   it('says when this device could not remove what it kept, and a retry removes only that', async () => {
     const forget = await import('@/sync/domains/state/forgetStoredAccounts');

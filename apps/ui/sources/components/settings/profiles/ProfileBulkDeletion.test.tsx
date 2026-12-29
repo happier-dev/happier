@@ -66,7 +66,7 @@ async function setup(options: Readonly<{ teamPresets?: boolean }> = {}) {
         if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
         if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
         if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
-        if (path === '/v2/account/settings') return Response.json({ version: settingsVersion, content: { t: 'plain', v: { useProfiles: true,
+        if (path === '/v2/account/settings') return Response.json({ version: settingsVersion, content: { t: 'plain', v: { wrapChatCodeBlocks: true,
             favoriteProfiles } } });
         const artifactAnswer = options.teamPresets ? artifacts.handle(`${path}${new URL(String(url)).search}`, init) : null;
         if (artifactAnswer) return artifactAnswer;

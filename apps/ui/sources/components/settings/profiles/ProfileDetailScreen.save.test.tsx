@@ -90,7 +90,7 @@ async function setupAcknowledgedSave(options: Readonly<{
     artifacts?: Pick<ArtifactStoreBoundary, 'handle'>;
     initialRecord?: ProfileRecordV1 | ((homeId: string) => ProfileRecordV1);
     holdInitialCatalog?: boolean;
-    useProfiles?: boolean;
+    wrapChatCodeBlocks?: boolean;
     teams?: boolean;
     machines?: readonly ReturnType<typeof createPlainMachineRowFixture>[];
 }> = {}) {
@@ -148,7 +148,7 @@ async function setupAcknowledgedSave(options: Readonly<{
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain',
                 v: {
-                    ...(options.useProfiles === undefined ? {} : { useProfiles: options.useProfiles }),
+                    ...(options.wrapChatCodeBlocks === undefined ? {} : { wrapChatCodeBlocks: options.wrapChatCodeBlocks }),
                     ...(options.teams ? { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
                         approvalWaivedSurfaces: { 'launch_profiles.create': ['ui'] },
                     }) } : {}),

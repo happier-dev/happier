@@ -66,13 +66,13 @@ describe('W22-B J1 cold-boot settings & sessionSnapshot cost contracts', () => {
                 schemaVersion: SUPPORTED_SCHEMA_VERSION,
                 analyticsOptOut: true,
                 preferredLanguage: 'en',
-                useProfiles: true,
+                wrapChatCodeBlocks: true,
             };
             const fastParsed = settingsParse(cleanInput);
             expect(parseSpy).toHaveBeenCalledTimes(0);
             expect(fastParsed.analyticsOptOut).toBe(true);
             expect(fastParsed.preferredLanguage).toBe('en');
-            expect(fastParsed.useProfiles).toBe(true);
+            expect(fastParsed.wrapChatCodeBlocks).toBe(true);
             expect(fastParsed.schemaVersion).toBe(SUPPORTED_SCHEMA_VERSION);
 
             // Exact parity with full protocol parse path (verified via unknown key probe that forces full parse).

@@ -1398,7 +1398,6 @@ const ACCOUNT_CORE_CATALOG_DEFINITIONS = {
     // to serve. The same machinery is already default-on for the in-place Agent
     // switch. A user can still turn it off.
     sessionReplayEnabled: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'session replay'), trackAccountBoolean),
-    useProfiles: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'profile presentation'), trackAccountBoolean),
     sessionPermissionModeApplyTiming: withAccountSettingAnalytics(accountPolicy(z.enum(['immediate', 'next_prompt']), 'immediate', 'permission mediation'), trackAccountEnum),
     sessionUseTmux: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'session terminal defaults'), trackAccountBoolean),
     sessionTerminalHost: withAccountSettingAnalytics(accountPreference(z.enum(['legacy', ...MACHINE_TERMINAL_HOSTS]), 'legacy', 'session terminal defaults'), trackAccountEnum),

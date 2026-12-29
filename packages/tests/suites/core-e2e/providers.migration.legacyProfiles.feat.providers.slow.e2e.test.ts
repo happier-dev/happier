@@ -329,7 +329,7 @@ describe('core e2e: encrypted legacy profile migration', () => {
     ] as const;
     const seedSettings = {
       schemaVersion: 7,
-      useProfiles: true,
+      wrapChatCodeBlocks: true,
       profiles: [
         azure,
         RELEASED_CLI_V0_2_1_Q19_VECTOR.geminiApiKeyProfile,
@@ -674,7 +674,7 @@ describe('core e2e: encrypted legacy profile migration', () => {
     const savedSecretId = RELEASED_CLI_V0_2_1_Q19_VECTOR.deepseek.savedSecret.id;
     const seededSettings = sealSecretsDeepV1({
       schemaVersion: 7,
-      useProfiles: true,
+      wrapChatCodeBlocks: true,
       profiles: [
         RELEASED_CLI_V0_2_1_Q19_VECTOR.geminiApiKeyProfile,
         RELEASED_CLI_V0_2_1_Q19_VECTOR.opaqueFutureProfile,

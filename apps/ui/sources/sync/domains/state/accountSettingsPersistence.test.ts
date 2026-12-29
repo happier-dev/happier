@@ -136,14 +136,14 @@ describe('accountSettingsPersistence', () => {
             agents: { serverIdentityId: 'srv_scoped', machineId: 'machine-agents' },
             'plugin.runOn:acme.plugin': { serverIdentityId: 'srv_scoped', machineId: 'machine-plugin' },
         };
-        writeLegacyAccountSettingsCache(scopeA, { machineAdministrationTargetsLocalV1: scopedTargets, useProfiles: true }, 7);
+        writeLegacyAccountSettingsCache(scopeA, { machineAdministrationTargetsLocalV1: scopedTargets, wrapChatCodeBlocks: true }, 7);
 
         const globalLegacyTarget = { serverIdentityId: 'srv_global_legacy', machineId: 'machine-global-legacy' };
         store.set('settings', JSON.stringify({ settings: {
             machineAdministrationTargetsLocalV1: { 'mcpServers.settings': globalLegacyTarget },
         }, version: 3 }));
 
-        expect(mod.loadAccountSettings(scopeA)).toEqual({ settings: { useProfiles: true }, version: 7 });
+        expect(mod.loadAccountSettings(scopeA)).toEqual({ settings: { wrapChatCodeBlocks: true }, version: 7 });
         await mod.prepareAccountSettingsScopeForActivation(scopeA);
 
         const legacyScope = { serverId: 'server-legacy', accountId: 'account-legacy' };

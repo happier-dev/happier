@@ -585,15 +585,15 @@ describe('removeServerProfileUiAction — this computer stops serving the Home f
         const accounts = [forgotten, forgotten, retained].map((profile, index) => (
             { serverId: profiles.resolveServerProfileScopeId(profile), accountId: `account-${index}` }));
         for (const account of accounts) {
-            persistence.saveAccountSettings(account, settingsParse({ useProfiles: true }), 3);
-            persistence.savePendingAccountSettings(account, { useProfiles: true });
+            persistence.saveAccountSettings(account, settingsParse({ wrapChatCodeBlocks: true }), 3);
+            persistence.savePendingAccountSettings(account, { wrapChatCodeBlocks: true });
         }
 
         const { removeServerProfileUiAction } = await import('./removeServerProfileUiAction');
         await removeServerProfileUiAction({ profileId: forgotten.id, serverUrl: forgotten.serverUrl });
 
         expect(accounts.map(account => persistence.loadAccountSettings(account).version)).toEqual([null, null, 3]);
-        expect(accounts.map(account => persistence.loadPendingAccountSettings(account))).toEqual([{}, {}, { useProfiles: true }]);
+        expect(accounts.map(account => persistence.loadPendingAccountSettings(account))).toEqual([{}, {}, { wrapChatCodeBlocks: true }]);
         localStorageHandle.restore();
     });
 
@@ -614,15 +614,15 @@ describe('removeServerProfileUiAction — this computer stops serving the Home f
         const accounts = [earlier[0]!.id, 'srv_renamed_home', earlier[1]!.id, 'srv_neighbour_home']
             .map(serverId => ({ serverId, accountId: 'account-a' }));
         for (const account of accounts) {
-            persistence.saveAccountSettings(account, settingsParse({ useProfiles: true }), 3);
-            persistence.savePendingAccountSettings(account, { useProfiles: true });
+            persistence.saveAccountSettings(account, settingsParse({ wrapChatCodeBlocks: true }), 3);
+            persistence.savePendingAccountSettings(account, { wrapChatCodeBlocks: true });
         }
 
         const { removeServerProfileUiAction } = await import('./removeServerProfileUiAction');
         await removeServerProfileUiAction({ profileId: forgotten.id, serverUrl: forgotten.serverUrl });
 
         expect(accounts.map(account => persistence.loadAccountSettings(account).version)).toEqual([null, null, 3, 3]);
-        expect(accounts.map(account => persistence.loadPendingAccountSettings(account))).toEqual([{}, {}, { useProfiles: true }, { useProfiles: true }]);
+        expect(accounts.map(account => persistence.loadPendingAccountSettings(account))).toEqual([{}, {}, { wrapChatCodeBlocks: true }, { wrapChatCodeBlocks: true }]);
         localStorageHandle.restore();
     });
 

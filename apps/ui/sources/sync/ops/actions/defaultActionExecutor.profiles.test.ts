@@ -864,7 +864,7 @@ describe('UI Profile Action front door', () => {
         await act(async () => {
             const state = getStorage().getState();
             getStorage().setState({ settings: {
-                ...state.settings, useProfiles: !state.settings.useProfiles,
+                ...state.settings, wrapChatCodeBlocks: !state.settings.wrapChatCodeBlocks,
                 favoriteProfiles: [...state.settings.favoriteProfiles],
             } });
         });

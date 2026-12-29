@@ -217,7 +217,7 @@ const noLongerUsed: readonly string[] = [
 /** Without a declared setting in 0.3. The first three are read by name; nothing reads the others any more. */
 const undeclaredSettings = ['backendCliSourcePreferenceById', 'scmIncludeCoAuthoredBy', 'executionRunsGuidanceEnabled',
     'connectedServicesAccountStatusByAgentIdV1', 'executionRunsGuidanceMaxChars', 'filesEditorMaxFileBytes', 'piNativeTerminalEnabled',
-    'sessionListGroupGitWorktreesV1'].sort();
+    'sessionListGroupGitWorktreesV1', 'useProfiles'].sort();
 const listLeaves = (value: unknown, path = ''): Array<readonly [string, unknown]> => value !== null && typeof value === 'object' && !Array.isArray(value)
     ? Object.entries(value).flatMap(([key, entry]) => listLeaves(entry, path ? `${path}.${key}` : key)) : [[path, value]];
 /** Limits its server, but not in a way any version can read. */

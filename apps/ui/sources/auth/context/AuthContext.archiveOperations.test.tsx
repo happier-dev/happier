@@ -102,12 +102,12 @@ describe('AuthContext archive operation retirement', () => {
         const confirm = vi.spyOn(Modal, 'confirm').mockImplementationOnce(async () => {
             // Another tab signs in at Home B while the question is open.
             await TokenStorage.setCredentialsForServerUrl(homeB.serverUrl, homeB, credentialsB);
-            saveAccountSettings(b, settingsParse({ useProfiles: true }), 4);
+            saveAccountSettings(b, settingsParse({ wrapChatCodeBlocks: true }), 4);
             return true;
         });
         const screen = await renderScreen(<AuthProvider initialCredentials={credentialsA}><></></AuthProvider>);
         try {
-            saveAccountSettings(a, settingsParse({ useProfiles: true }), 3);
+            saveAccountSettings(a, settingsParse({ wrapChatCodeBlocks: true }), 3);
             await act(async () => { await expect(getCurrentAuth()!.logout({ scope: 'all-credentials' })).resolves.toMatchObject({ kind: 'completed' }); });
             await vi.waitFor(() => expect(loadAccountSettings(a).version).toBeNull());
             expect(confirm).toHaveBeenCalledOnce();
@@ -135,8 +135,8 @@ describe('AuthContext archive operation retirement', () => {
             for (const account of scopes) {
                 saveSessionListWarmCacheEntries(account.serverId, account.accountId, { [`session-${scope}`]: savedSession });
                 expect(savedSessions(account)).toEqual([`session-${scope}`]);
-                saveAccountSettings(account, settingsParse({ useProfiles: true }), 3);
-                savePendingAccountSettings(account, { useProfiles: true });
+                saveAccountSettings(account, settingsParse({ wrapChatCodeBlocks: true }), 3);
+                savePendingAccountSettings(account, { wrapChatCodeBlocks: true });
             }
             lastSignInMethodState.set('method', 'email_password');
             await act(async () => { await getCurrentAuth()!.logout({ scope }); });
@@ -145,7 +145,7 @@ describe('AuthContext archive operation retirement', () => {
             expect(scopes.map(savedSessions)).toEqual([[], kept ? [`session-${scope}`] : []]);
             for (const account of scopes) {
                 expect(loadAccountSettings(account).version).toBe(kept ? 3 : null);
-                expect(loadPendingAccountSettings(account)).toEqual(kept ? { useProfiles: true } : {});
+                expect(loadPendingAccountSettings(account)).toEqual(kept ? { wrapChatCodeBlocks: true } : {});
             }
         } finally { await screen.unmount(); }
     });

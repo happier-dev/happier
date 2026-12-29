@@ -251,7 +251,7 @@ function seed() {
     publishAppliedActiveServerSnapshot(server.serverId === scope.serverId ? server
         : { serverId: scope.serverId, serverUrl: 'https://dv3-share.test', generation: 0 });
     storage.setState({ profileScope: scope, settingsScope: scope });
-    storage.getState().applySettingsLocal({ useProfiles: true });
+    storage.getState().applySettingsLocal({ wrapChatCodeBlocks: true });
     applyAcpCatalogSnapshot(scope, { status: 'ready', source: 'fresh', revision: 'absent', sourceSettingsVersion: 0,
         record: { v: 1, definitions: [] } }, true);
     applyPromptLibraryCatalogSnapshot(scope, { catalog: { status: 'ready',
@@ -344,7 +344,7 @@ it.each(variants)('captures SHARE source owners ($dark / $width)', async variant
         runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'encouraged', enabled: true,
         engine: { agentTargetKey: buildAgentUniverseBackendTargetKey('codex'), modelId: 'gpt-6', effort: 'high' } } satisfies RoleArtifactV1;
     const home = await serveActionHomes({ homes: [{ key: 'share', serverUrl: 'https://dv3-share.test', accountId: scope.accountId,
-        settings: { useProfiles: true } }], route: request => {
+        settings: { wrapChatCodeBlocks: true } }], route: request => {
         if (request.path.startsWith('/v2/sessions') || request.path.startsWith('/v1/sessions') || request.path === '/v1/features') {
             return collaborationBoundary.route(request);
         }
