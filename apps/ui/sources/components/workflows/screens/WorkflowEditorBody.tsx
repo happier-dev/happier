@@ -1298,31 +1298,34 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         attention: documentEditable && projectUnresolved && props.onChangeProjectTarget !== undefined,
         recorded: cardDisclosure.get(WORKFLOW_HOW_WHERE_CARD_ID), initialValueSet: newWorkflow,
     });
-    // Run now with no Machine opens the Where picker; a closed card opens first, then its picker.
+    // A closed Steps card opens before its Where picker.
     const pendingWherePickerRef = React.useRef(false);
     React.useEffect(() => {
         if (!howWhereExpanded || !pendingWherePickerRef.current || whereRef.current === null) return;
         pendingWherePickerRef.current = false;
         whereRef.current.openPicker();
     }, [howWhereExpanded]);
+    const revealWhere = React.useCallback(() => {
+        // Only Steps has a visible inline Where picker. The other views use the settings drawer.
+        if (shownView !== 'steps') {
+            openSettingsDrawer('defaults');
+        } else if (whereRef.current !== null) {
+            whereRef.current.openPicker();
+        } else {
+            pendingWherePickerRef.current = true;
+            setCardExpanded(WORKFLOW_HOW_WHERE_CARD_ID, true);
+        }
+    }, [openSettingsDrawer, setCardExpanded, shownView]);
     const requestRun = React.useCallback((choosingTests: boolean) => {
         if (runBlockedReason === 'target_required' && props.onChangeProjectTarget !== undefined) {
-            // Only Steps has a visible inline Where picker. The other views use the settings drawer.
-            if (shownView !== 'steps') {
-                openSettingsDrawer('defaults');
-                if (runReason !== null) announceWorkflowCommandRefused(runReason);
-            } else if (whereRef.current !== null) {
-                whereRef.current.openPicker();
-            } else {
-                pendingWherePickerRef.current = true;
-                setCardExpanded(WORKFLOW_HOW_WHERE_CARD_ID, true);
-            }
+            revealWhere();
+            if (shownView !== 'steps' && runReason !== null) announceWorkflowCommandRefused(runReason);
             return;
         }
         if (runDisabled) { refuse(runReason); return; }
         if (choosingTests) onRunNow?.(true);
         else onRunNow?.();
-    }, [onRunNow, openSettingsDrawer, props.onChangeProjectTarget, refuse, runBlockedReason, runDisabled, runReason, setCardExpanded, shownView]);
+    }, [onRunNow, props.onChangeProjectTarget, refuse, revealWhere, runBlockedReason, runDisabled, runReason, shownView]);
     const submitRun = React.useCallback(() => requestRun(false), [requestRun]);
     const runsTests = useWorkflowEditorSelector(draftStore, selectRunsTests);
     const nameInputRef = React.useRef<TextInput | null>(null);
@@ -1900,6 +1903,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             state={props.saveConflict && props.saveStatus?.kind !== 'checkingAutomations'
                 ? { kind: 'conflict', conflict: props.saveConflict } : (props.saveStatus ?? { kind: 'notSaved' })}
             {...(onSave === undefined ? {} : { onSave: submitSave })}
+            {...(props.onChangeProjectTarget === undefined ? {} : { onChooseWhere: revealWhere })}
             {...(props.history === undefined ? {} : { onUndo: props.history.undo })}
             onSaveAsCopy={props.onSaveAsCopy ?? (() => {})}
             testIDPrefix={testIDPrefix}
@@ -2144,6 +2148,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         draftStore, onChange, documentEditable, showsWorkflowAgent, hasSteps, usesApprovalProfile, approvals: props.approvals,
         accountLifetime: props.accountLifetime, whereRef, projectTarget: props.projectTarget, machineName: props.machineName,
         projectMachines: props.projectMachines, onChangeProjectTarget: props.onChangeProjectTarget,
+        ...(props.saveStatus?.kind === 'triggerPlacementRequired' ? { whereSaveReason: props.saveStatus.reason } : {}),
         executionTarget: props.executionTarget, runAsTargets: props.runAsTargets, onChangeExecutionTarget: props.onChangeExecutionTarget,
         authoringFacts: props.authoringFacts,
         ...(props.existingSessions === undefined ? {} : { existingSessions: props.existingSessions }),

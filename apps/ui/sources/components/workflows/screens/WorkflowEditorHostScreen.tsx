@@ -122,7 +122,7 @@ import { readWorkflowReviewedRunSeed } from '@/sync/domains/workflows/workflowRe
 import { readWorkflowDebugRunSeed, type WorkflowDebugOccurrence, type WorkflowDebugRunSeed } from '@/sync/domains/workflows/workflowDebugRunSeed';
 import { deriveWorkflowPlanRunId, readWorkflowPlanResult, startWorkflowPlanReview } from '@/sync/domains/workflows/workflowPlanReview';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
-import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { WORKFLOW_TRIGGER_PROJECT_REQUIRED, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -2162,9 +2162,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     }, [draftId, draftStore, isInPlaceImport, isPhone, newSource, reviewedRunSeed]);
 
     const triggersEdited = triggers.isEdited();
+    const placementRefused = typeof saveFailure === 'object' && saveFailure?.code === WORKFLOW_TRIGGER_PROJECT_REQUIRED;
+    const activeSaveFailure = placementRefused && (projectTarget !== null || !triggersEdited) ? undefined : saveFailure;
     const readDraftDirty = useEventCallback((documentDraft: WorkflowEditorDraft | null, documentDescription: string) => documentDraft !== null
         && (projectTargetDirty || executionTarget !== savedExecutionTargetRef.current || saveConflict !== null
-            || saveFailure !== undefined || (canEditDefinition && (definitionHasChanges(documentDraft) || documentDescription !== savedDescriptionRef.current || retargetFailed))
+            || activeSaveFailure !== undefined || (canEditDefinition && (definitionHasChanges(documentDraft) || documentDescription !== savedDescriptionRef.current || retargetFailed))
             || (canManagePersonalTriggers && (triggersEdited || triggerRecoveryIssue !== null))));
 
     // A picked file and a pasted document open through the one import flow (Plan D UD3): the same codec,
@@ -2268,7 +2270,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
 
     const hasDraft = useWorkflowEditorSelector(draftStore, readHasDraft);
     const routeDraftDirty = hasDraft
-        && (createOwnerOverride !== undefined || projectTargetDirty || executionTarget !== savedExecutionTargetRef.current || saveConflict !== null || saveFailure !== undefined
+        && (createOwnerOverride !== undefined || projectTargetDirty || executionTarget !== savedExecutionTargetRef.current || saveConflict !== null || activeSaveFailure !== undefined
             || (canEditDefinition && (definitionDraftDirty || descriptionDraftDirty || retargetFailed))
             || (canManagePersonalTriggers && (triggersEdited || triggerRecoveryIssue !== null)));
     // Initial hydration, pushed saved content and Agent snapshots share one
@@ -2585,16 +2587,19 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const saveStatus = React.useMemo((): WorkflowSaveStatusState => {
         if (cancelAutomationCheck !== null) return { kind: 'checkingAutomations', onCancel: cancelAutomationCheck };
         if (savePending) return { kind: 'saving' };
-        if (saveFailure !== undefined && routeDraftDirty) {
-            if (saveFailure === null || typeof saveFailure === 'string') return { kind: 'failed', reason: saveFailure };
-            const recovery = saveFailure.recovery;
-            return { kind: 'failed', reason: saveFailure.message, ...(recovery === undefined ? {} : {
+        if (activeSaveFailure !== undefined && routeDraftDirty) {
+            if (activeSaveFailure === null || typeof activeSaveFailure === 'string') return { kind: 'failed', reason: activeSaveFailure };
+            if (activeSaveFailure.code === WORKFLOW_TRIGGER_PROJECT_REQUIRED) {
+                return { kind: 'triggerPlacementRequired', reason: activeSaveFailure.message };
+            }
+            const recovery = activeSaveFailure.recovery;
+            return { kind: 'failed', reason: activeSaveFailure.message, ...(recovery === undefined ? {} : {
                 recovery: {
                     label: recovery.label,
                     onPress: () => {
                         const next = recovery.readDraftWithCurrentTurn();
                         if (!next) {
-                            setSaveFailure({ ...saveFailure, message: t('automations.exactTurn.unavailable') });
+                            setSaveFailure({ ...activeSaveFailure, message: t('automations.exactTurn.unavailable') });
                             return;
                         }
                         if (onChangeTriggerDraft(next).status === 'applied') {
@@ -2624,7 +2629,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         return { kind: 'saved', savedAtMs: saved.savedAt ?? saveTime?.atMs ?? null,
             ...(saved.savedBy === undefined ? {} : { savedBy: saved.savedBy }), ...(savedByAgent ? { byAgent: true } : {}), ...(discarded ? { discarded: true } : {}),
             ...(comparison === undefined ? {} : { agentComparison: comparison }) };
-    }, [agentRevision, cancelAutomationCheck, discardUndoLabel, draftIsEmpty, readLatestChange, routeDraftDirty, saveFailure, savePending,
+    }, [activeSaveFailure, agentRevision, cancelAutomationCheck, discardUndoLabel, draftIsEmpty, readLatestChange, routeDraftDirty, savePending,
         saved, saveTime, savedByAgent, onChangeTriggerDraft]);
 
     /**
@@ -2730,10 +2735,21 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     }, [accountLifetime, captureSourceGeneration]);
     // The Artifact can be acknowledged before placement/triggers finish. A
     // pending Save still owns the draft even when its definition looks clean.
-    // Discard and ordinary Back share the host's unsaved-draft decision.
+    const departureDirty = React.useRef(false);
+    departureDirty.current = routeDraftDirty || savePending;
+    const preparePlacementDeparture = useEventCallback(() => {
+        const basis = deviceDraftBasisRef.current;
+        const snapshot = snapshotRef.current;
+        // A partial save can close normally when this exact draft can be recovered
+        // from the saved Workflow. Unstored or private edits still need the guard.
+        departureDirty.current = savePending || (routeDraftDirty && !(saved !== null && basis !== null && basis.key === deviceDraft.key
+            && snapshot !== null && deviceDraft.canRestore({ ...basis.draft, snapshot })));
+    });
     const draftNavigation = useUnsavedDraftNavigationGuard({
         navigation,
-        isDirty: routeDraftDirty || savePending,
+        isDirty: departureDirty.current,
+        isDirtyRef: departureDirty,
+        ...(saveStatus.kind === 'triggerPlacementRequired' ? { prepareGuard: preparePlacementDeparture } : {}),
         onSave: requestPageSave,
         onDiscard: discardDepartingDraft,
         onLeave: leaveEditor,

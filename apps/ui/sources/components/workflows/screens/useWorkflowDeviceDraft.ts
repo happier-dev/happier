@@ -249,9 +249,19 @@ export function useWorkflowDeviceDraft(lifetime: ServerAccountScopeLifetime | nu
         }
         return next;
     }, [account, destination, key]);
+    const canRestore = React.useCallback((draft: WorkflowDeviceDraft): boolean => {
+        if (key === null || !account?.isCurrent()) return false;
+        try {
+            const stored = getPersistenceStorage().getString(key);
+            return stored === encode(draft) && decode(stored)?.omittedPrivateValues === false;
+        } catch {
+            return false;
+        }
+    }, [account, key]);
     return {
         key,
         moveTo,
+        canRestore,
         recovered: read.draft === discardedRecovery ? null : read.draft,
         failed: read.failed || (key !== null && writeFailedKey === key),
         write,

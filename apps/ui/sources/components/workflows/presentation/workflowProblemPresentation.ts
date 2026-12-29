@@ -31,7 +31,7 @@ import type { TranslationKeyNoParams } from '@/text/i18n';
 import { isAutomationApiErrorCode } from '@/sync/api/automations/automationApiError';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
-import { isWorkflowOperationErrorCode, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { isWorkflowOperationErrorCode, WORKFLOW_TRIGGER_PROJECT_REQUIRED, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { t } from '@/text';
 import { formatWorkflowFieldLabel } from './workflowValuePresentation';
 import { readMachineAvailabilityReason, resolveRequesterAccountMaterialCauseCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
@@ -472,7 +472,7 @@ function resolveWorkflowProblemCopy(
             ...GENERIC_SHAPE, messageKey: 'workflows.problem.automationResourceConsentRequired', repair: 'none',
         });
     }
-    if (error instanceof Error && 'code' in error && error.code === 'trigger_project_required') return present(null, {
+    if (error instanceof WorkflowActionError && error.code === WORKFLOW_TRIGGER_PROJECT_REQUIRED) return present(null, {
         ...GENERIC_SHAPE, messageKey: 'projects.noneOpenDescription', repair: 'none',
     });
     if (code === null && error instanceof WorkflowActionError) {

@@ -77,7 +77,7 @@ import { collectWorkflowTriggerEventReferencesV1 } from '@happier-dev/protocol/w
 import { t } from '@/text';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
-import { getActiveUnsavedChangesGuard, runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
+import { getActiveUnsavedChangesGuard, runGuardedNavigation, runGuardedTabNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { CommonActions, StackActions, StackRouter, type ParamListBase, type StackNavigationState } from 'expo-router/build/react-navigation/native/index';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -9523,6 +9523,79 @@ describe('WorkflowEditorHostScreen trigger save persistence (FIN-1209)', () => {
         }
     });
 
+    it.each(['schedule', 'session events', 'both'] as const)('keeps new %s triggers across reopening and saves after choosing Where', async (kind) => {
+        const boundary = await serveMountedDraftActionHome();
+        const machineId = 'machine-a';
+        const { createDefaultWhen } = await import('../triggers/sessionTriggerForm');
+        const definition = createWorkflowDefinitionFixture({ defaults: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        } });
+        const title = 'Workflow with pending triggers';
+        const directory = '/repo/pending-triggers';
+        let screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new' }} />);
+        const pending = () => {
+            const section = readBodyProps()!.triggersSection;
+            if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section)) throw new Error('Missing workflow triggers');
+            return section.props.draft.adds.map(({ trigger }) => trigger.kind);
+        };
+        const expected = [...(kind === 'session events' ? [] : ['schedule']),
+            ...(kind === 'schedule' ? [] : ['sessionLifecycle'])];
+        try {
+            await act(async () => readBodyProps()!.onChange({
+                ...readBodyProps()!.draftStore.get(), name: title, blocks: definition.blocks, defaults: definition.defaults,
+            }));
+            await act(async () => {
+                if (kind !== 'session events') await readBodyProps()!.onAddTriggerWhen!(createDefaultWhen('schedule'));
+                if (kind !== 'schedule') await readBodyProps()!.onAddTriggerWhen!({ kind: 'needsYou' });
+            });
+            expect(pending()).toEqual(expected);
+            await saveDirectlyFromUi();
+            expect(boundary.creates).toHaveLength(1);
+            expect(boundary.automationCreates).toHaveLength(0);
+            expect(pending()).toEqual(expected);
+            expect.soft(screen.findByTestId('workflow-editor-save-choose-where')).not.toBeNull();
+            expect.soft(screen.findByTestId('workflow-editor-save-retry') !== null).toBe(false);
+
+            const definitionId = boundary.creates[0]!.id;
+            let closed = false;
+            await act(async () => {
+                void runGuardedTabNavigation([], () => { closed = true; }, { includeActiveGuard: true });
+            });
+            expect.soft(closed).toBe(true);
+            if (!closed && readAlert()) await pressAlertButton('cancel');
+            await screen.unmount();
+            screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />);
+            await waitForHomeGovernance(() => {
+                expect(readBodyProps()?.draftStore.get().name).toBe(title);
+                expect(pending()).toEqual(expected);
+            });
+            expect(readBodyProps()?.saveConflict).toBeNull();
+
+            await act(async () => readBodyProps()!.onChangeView(kind === 'schedule' ? 'steps' : 'flow'));
+            await saveDirectlyFromUi();
+            await screen.pressByTestIdAsync('workflow-editor-save-choose-where');
+            const wherePrefix = kind === 'schedule' ? 'workflow-editor' : 'workflow-editor-settings-drawer';
+            const reason = screen.findByTestId(`${wherePrefix}-how-where-where-save-reason`);
+            expect(reason?.props.children).toBe(t('workflows.triggers.editor.partialSaveBecause', { cause: t('projects.noneOpenDescription') }));
+            expect(screen.findByTestId('agent-input-machine-chip')).not.toBeNull();
+            await act(async () => {
+                setEditorMachines([createMachineFixture({ id: machineId, activeAt: Date.now() })]);
+                readBodyProps()!.onChangeProjectTarget!({ machineId, directory });
+            });
+            expect(readBodyProps()!.projectTarget).toMatchObject({ machineId, directory });
+            await screen.pressByTestIdAsync('workflow-editor-save');
+            await vi.waitFor(() => expect(readBodyProps()!.saveStatus.kind).toBe('saved'));
+            expect(boundary.creates).toHaveLength(1);
+            const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
+            const sets = await listWorkflowTriggerSets({ workflow: definitionId });
+            expect(sets).toHaveLength(1);
+            expect(sets[0]!.project).toMatchObject({ machineId, directory });
+            expect(sets[0]!.triggers.map(({ kind }) => kind)).toEqual(expected);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each(['plain', 'e2ee'] as const)('persists question attention on Save and removes it when Any is saved across reopening (%s)', async mode => {
         const boundary = await serveMountedDraftActionHome(undefined, undefined, undefined, undefined, mode);
         const project = { machineId: 'machine-a', directory: '/repo/attention' };
@@ -9774,7 +9847,7 @@ describe('WorkflowEditorHostScreen trigger save persistence (FIN-1209)', () => {
         expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'saved' });
     });
 
-    it('surfaces a typed failure rather than claiming saved when workflow.trigger.add fails', async () => {
+    it('returns a typed refusal and retains dirty triggers when Where is cleared', async () => {
         await serveMountedDraftActionHome();
         await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
         await vi.waitFor(() => expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'saved' }));
@@ -9809,8 +9882,8 @@ describe('WorkflowEditorHostScreen trigger save persistence (FIN-1209)', () => {
         await act(async () => {
             result = await readBodyProps()!.mountedDraftActions!.execute('workflow.authoring.draft.save', {});
         });
-        expect(result).toMatchObject({ status: 'refused' });
-        expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'failed' });
+        expect(result).toMatchObject({ status: 'refused', reason: 'trigger_project_required' });
+        expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'triggerPlacementRequired' });
         expect(readBodyProps()?.mountedDraftActions?.getSnapshot()?.dirty).toBe(true);
     });
 });

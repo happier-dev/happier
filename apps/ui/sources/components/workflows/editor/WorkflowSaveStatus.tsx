@@ -57,6 +57,7 @@ export type WorkflowSaveStatusState =
     /** A new draft nothing has been written for, with nothing to keep yet. */
     | Readonly<{ kind: 'notSaved' }>
     | Readonly<{ kind: 'unsaved' }>
+    | Readonly<{ kind: 'triggerPlacementRequired'; reason: string }>
     | Readonly<{ kind: 'saving' }>
     | Readonly<{ kind: 'checkingAutomations'; onCancel: () => void }>
     /** `savedAtMs` is the accepted revision time when available. */
@@ -567,6 +568,7 @@ export function WorkflowSaveStatus(props: Readonly<{
     localDescription?: string | undefined;
     /** The page's gated Save. Absent hides Save (a host that cannot save). */
     onSave?: () => void;
+    onChooseWhere?: () => void;
     /** Reverses the last change; offered beside "Changes discarded". */
     onUndo?: () => void;
     onSaveAsCopy: () => void;
@@ -635,6 +637,7 @@ export function WorkflowSaveStatus(props: Readonly<{
     let statusText: string;
     switch (state.kind) {
         case 'notSaved': statusText = t('workflows.page.saveStatus.notSaved'); break;
+        case 'triggerPlacementRequired':
         case 'unsaved': statusText = t('workflows.page.saveStatus.unsaved'); break;
         case 'checkingAutomations': statusText = t('workflows.triggers.checks.checking'); break;
         case 'saving': statusText = t('workflows.page.saveStatus.saving'); break;
@@ -683,6 +686,10 @@ export function WorkflowSaveStatus(props: Readonly<{
                         onPress={props.onSave}
                         preserveFocusOnPress
                     />
+                ) : null}
+                {state.kind === 'triggerPlacementRequired' && props.onChooseWhere !== undefined ? (
+                    <StatusAction testID={`${testIDPrefix}-save-choose-where`}
+                        label={t('workflows.page.where.choose')} onPress={props.onChooseWhere} />
                 ) : null}
                 {state.kind === 'saved' && state.discarded === true && props.onUndo !== undefined ? (
                     <StatusAction

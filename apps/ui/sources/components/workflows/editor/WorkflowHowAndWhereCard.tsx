@@ -119,6 +119,7 @@ export function WorkflowHowAndWhereCard(
     approvals?: WorkflowApprovalStarts;
     accountLifetime: ServerAccountScopeLifetime | null | undefined;
     whereRef: React.RefObject<WorkflowProjectTargetControlHandle | null>;
+    whereSaveReason?: string;
     projectTarget: WorkflowAuthoringTarget | null | undefined;
     machineName: string | null;
     projectMachines: readonly Machine[] | undefined;
@@ -290,6 +291,11 @@ export function WorkflowHowAndWhereCard(
           <Text style={styles.groupTitle}>
             {t('workflows.page.sections.whereTitle')}
           </Text>
+          {props.whereSaveReason === undefined ? null : (
+            <Text testID={`${id}-where-save-reason`} accessibilityLiveRegion="polite" style={workflowEditorStyles.actionFieldNote}>
+              {props.whereSaveReason}
+            </Text>
+          )}
           <View testID={`${props.testIDPrefix}-where-chips`} style={styles.whereRows}>
           <WorkflowMachinePresetReviewProvider draftStore={props.draftStore}>
           <WorkflowProjectTargetControl

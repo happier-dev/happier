@@ -9,7 +9,7 @@ import type { WorkflowIntendedTriggerV1, WorkflowTriggerAddRequestV1, WorkflowTr
 import type { AutomationV3RulePriority } from '@happier-dev/protocol/automations/automationApiV3';
 
 import type { WorkflowTriggerWriteResult } from '@/sync/domains/workflows/workflowTriggerActions';
-import { readWorkflowTriggerPostWriteFailure, readWorkflowTriggerWebhookRefusal } from '@/sync/domains/workflows/workflowActionError';
+import { readWorkflowTriggerPostWriteFailure, readWorkflowTriggerWebhookRefusal, WORKFLOW_TRIGGER_PROJECT_REQUIRED, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import type { WorkflowDraftTriggerSnapshotV1 } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import { buildTriggerDefinition, readTriggerWhen } from './sessionTriggerForm';
@@ -401,7 +401,10 @@ export function resolveWorkflowTriggerAddProject(
 ): WorkflowRunsOnTargetV1 | undefined {
     if (sessionScoped) return authoredProject ?? undefined;
     const project = set?.project ?? authoredProject;
-    if (!project) throw Object.assign(new Error('trigger_project_required'), { code: 'trigger_project_required' });
+    if (!project) throw new WorkflowActionError({
+        message: WORKFLOW_TRIGGER_PROJECT_REQUIRED,
+        rawCode: WORKFLOW_TRIGGER_PROJECT_REQUIRED,
+    });
     return project;
 }
 
