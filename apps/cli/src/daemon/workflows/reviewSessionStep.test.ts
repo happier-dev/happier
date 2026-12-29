@@ -218,11 +218,11 @@ it('retains failed Session review receipts and a stopped reviewer, while leaving
     code: 'agent_cli_not_ready', source: 'agent_session_error' as const, occurredAt: 1 };
   const failed = await executeSessionReview({ kind: 'failed', runtimeIssueV1: issue });
   expect(failed).toMatchObject({ kind: 'completed', resultEncoding: 'typed', result: { reviewRound,
-    perEngineOutcome: [{ key: 'step-1-reviewer-1', outcome: 'failed', errorCode: 'session_input_failed', runtimeIssueV1: issue }] } });
+    perEngineOutcome: [{ key: 'step-1-reviewer-1', outcome: 'failed', errorCode: 'agent_cli_not_ready', runtimeIssueV1: issue }] } });
   if (failed.kind !== 'completed') throw new Error('Expected a retained Review receipt');
   expect(ReviewStartTerminalValueV1Schema.safeParse(failed.result).success).toBe(true);
   expect(await executeSessionReview({ kind: 'failed', runtimeIssueV1: { ...issue, source: 'usage_limit' } }))
-    .toMatchObject({ kind: 'needs_attention', code: 'session_input_failed' });
+    .toMatchObject({ kind: 'needs_attention', code: 'agent_cli_not_ready' });
   // Stopping one reviewer is that reviewer's own result, so the other reviewers finish.
   const stopped = await executeSessionReview({ kind: 'cancelled' });
   expect(stopped).toMatchObject({ kind: 'completed', result: { reviewRound,
