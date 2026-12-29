@@ -37,7 +37,7 @@ import type { ActionId } from '../actions/actionIds.js';
 import type { ActionExecutorContext } from '../actions/executor/types.js';
 import { ActionCallerSurfaceV1Schema } from '../actions/actionSettings.js';
 import { ActionRequestAttributionV1Schema, isSharedRequesterActionV1, type ActionRequestAttributionV1 } from '../actions/actionRequestAttributionV1.js';
-import { ActionFailureCauseV1Schema, ActionOperationCredentialUseV1Schema } from '../actions/actionExecutionResult.js';
+import { ActionFailureCauseV1Schema, ActionOperationCredentialUseV1Schema, type ActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
 import { SessionMessageRefV1Schema } from '../sessions/messages/sessionMessageRefV1.js';
 import { WorkflowInvocationRecordIdSchema } from '../workflows/workflowIdsV1.js';
 import { DiscussionReplyReturnV1Schema } from '../workflows/workflowDiscussionPublicationV1.js';
@@ -669,7 +669,14 @@ export function classifySignedProviderSecretBindV1(params: Readonly<{
 export function resolveApprovalRequesterConfirmationV1(params: Readonly<{
   context?: ActionExecutorContext; actionId: ActionId; input: unknown; required: boolean;
 }>): Readonly<{ ok: true; requesterConfirmation: ApprovalRequesterConfirmationV1 | null }>
-  | Readonly<{ ok: false; errorCode: 'approval_requester_unavailable'; error: typeof APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 }> {
+  | Readonly<{ ok: false; errorCode: 'approval_requester_unavailable'; error: typeof APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1;
+    failureCause: ActionFailureCauseV1 }> {
+  const refuse = () => ({
+    ok: false,
+    errorCode: 'approval_requester_unavailable',
+    error: APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1,
+    failureCause: { phase: params.actionId, errorClass: 'Error', errorCode: 'approval_requester_unavailable', httpStatus: null },
+  } as const);
   const caller = readInitiatingActionCallerV1(params.context?.actionCaller);
   // A Workflow's origin Session and daemon custody do not identify a person.
   const context = params.context;
@@ -683,17 +690,13 @@ export function resolveApprovalRequesterConfirmationV1(params: Readonly<{
       && context.executionRunWorkflowRunId === caller.runId && context.signExternalActionApprovalInput !== undefined
       && isOwnAccountDeploymentWorkflowApprovalV1({ authorization: context.externalActionExecutionAuthorization,
         actionId: params.actionId, requestId: context.actionRequestId, runId: caller.runId, accountId: context.runtimeAccountId });
-    if (!accountWorkflowAsk) return {
-      ok: false, errorCode: 'approval_requester_unavailable', error: APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1,
-    };
+    if (!accountWorkflowAsk) return refuse();
   }
   // A detached Workflow Agent has no Session persona to bind requester
   // confirmation. This owner runs only when an approval is being prepared.
   if (params.context?.executionRunWorkflowRunId && !params.context.defaultSessionId) {
     // A detached Agent's root is its native contribution.
-    if (caller?.kind === 'plugin') {
-      return { ok: false, errorCode: 'approval_requester_unavailable', error: APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 };
-    }
+    if (caller?.kind === 'plugin') return refuse();
   }
   if (!params.required) return { ok: true, requesterConfirmation: null };
   // The Session's own Account decides an Ask caused by an external sender; no Happier requester exists to confirm it.
@@ -704,7 +707,7 @@ export function resolveApprovalRequesterConfirmationV1(params: Readonly<{
     ? buildApprovalRequesterConfirmationV1({ ...params, context: params.context }) : null;
   return requesterConfirmation
     ? { ok: true, requesterConfirmation }
-    : { ok: false, errorCode: 'approval_requester_unavailable', error: APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 };
+    : refuse();
 }
 
 export function isApprovalRequesterConfirmationBoundToOriginV1(

@@ -1939,7 +1939,11 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
         admittedPermissionCeiling: 'default',
         principal: { kind: 'api', accountId: 'account-1', principalId: 'principal-1', credentialId: 'credential-1' },
       } },
-    })).resolves.toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });
+    })).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'approval_requester_unavailable',
+      failureCause: { phase: 'agents.backends.list', errorCode: 'approval_requester_unavailable' },
+    });
     expect(approvalsCreate).not.toHaveBeenCalled();
   });
 });
