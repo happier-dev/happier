@@ -214,8 +214,10 @@ export async function readPublicLinkPreparationSnapshot(params: Parameters<typeo
 }
 
 /** Prepare the shared tuple only after the grant or publication has been admitted. */
-async function prepareSessionShareSnapshot(params: Parameters<typeof readSessionShareSnapshot>[0]) {
-    const snapshot = await readSessionShareSnapshot(params);
+async function prepareSessionShareSnapshot(
+    params: Parameters<typeof readSessionShareSnapshot>[0],
+    snapshot: Awaited<ReturnType<typeof readSessionShareSnapshot>>,
+) {
     if (readSessionMetadataLayoutVersion(snapshot.session.metadataLayoutVersion) !== 0) return snapshot;
     await migrateSessionForSharing({
         scope: params.authority.scope,
@@ -250,7 +252,13 @@ async function materializeSessionGrant(params: Readonly<{
             throw new SessionAccessApiError('session_access_stale_scope');
         }
     };
-    const snapshot = await prepareSessionShareSnapshot({ ...params, check: checkEncryptionScope });
+    const preparation = { ...params, check: checkEncryptionScope };
+    const admittedSnapshot = await readSessionShareSnapshot(preparation);
+    // Use the Home's decision before a share statement or layout migration can fail as a metadata edit.
+    if (admittedSnapshot.session.access?.capabilities.manageAccess === false) {
+        throw new SessionAccessApiError('session_access_forbidden', 403);
+    }
+    const snapshot = await prepareSessionShareSnapshot(preparation, admittedSnapshot);
     if ((snapshot.session.encryptionMode ?? 'e2ee') === 'plain') {
         return { mutation: params.mutation, missingSessionKey: null, checkCurrentness: checkEncryptionScope };
     }
@@ -323,7 +331,8 @@ async function materializePublicLinkCreateMaterial(params: Readonly<{
             throw new SessionAccessApiError('session_access_stale_scope');
         }
     };
-    const snapshot = await prepareSessionShareSnapshot({ ...params, check: checkEncryptionScope });
+    const preparation = { ...params, check: checkEncryptionScope };
+    const snapshot = await prepareSessionShareSnapshot(preparation, await readSessionShareSnapshot(preparation));
     // Authority stays with the Home transaction and with the mounted host's own
     // capability check; this leaf adds no second access decision.
     const material = generateStoredContentPublicShareMaterialV1(getRandomBytes);

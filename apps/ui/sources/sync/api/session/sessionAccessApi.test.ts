@@ -814,6 +814,59 @@ describe('Session access exact Account transport', () => {
     });
 
     it.each([
+        { level: 'view', refusal: { code: 'session_access_forbidden' } },
+        { level: 'edit', refusal: { code: 'session_access_forbidden' } },
+        { level: null, refusal: { errorCode: 'not_found', httpStatus: 404 } },
+    ] as const)('reports the grant refusal for a caller with Session access $level', async ({ level, refusal }) => {
+        await import('@/sync/syncEngine');
+        const env = await setup({ accountEncryption: 'e2ee' });
+        const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const { projectLegacySessionAccessCapabilitiesV1 } = await import('@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
+        const key = new Uint8Array(32).fill(11);
+        const callerEnvelope = sealLegacySessionDataKeyEnvelopeFixtureV1(key, encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'));
+        const writes: string[] = [];
+        env.request.mockImplementation(async (url, init) => {
+            const path = new URL(url).pathname;
+            const method = init?.method ?? 'GET';
+            if (method === 'PATCH' || method === 'POST' && path === '/v2/sessions/access-grants/set') {
+                writes.push(path);
+            }
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+            if (path === '/v2/sessions/same' && method === 'PATCH') {
+                if (level === 'view') return Response.json({ error: 'Forbidden' }, { status: 403 });
+                return Response.json({ success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 1 } });
+            }
+            if (path === '/v2/sessions/same') {
+                if (level === null) return Response.json({ error: 'Session not found' }, { status: 404 });
+                return Response.json({ session: {
+                    id: 'same', createdAt: 1, updatedAt: 2, seq: 3, active: true, activeAt: 2,
+                    encryptionMode: 'e2ee', dataEncryptionKey: callerEnvelope,
+                    metadataLayoutVersion: 1, metadataVersion: 1, metadata: env.sharedMetadata,
+                    agentStateVersion: 1, agentState: null, share: { accessLevel: level, canApprovePermissions: false },
+                    effectiveAccess: {
+                        v: 1, level, sources: [{ kind: 'direct', shareId: 'share-1' }],
+                        capabilities: projectLegacySessionAccessCapabilitiesV1({ level, canApprovePermissions: false }),
+                    },
+                } });
+            }
+            if (path.endsWith('/turns')) return Response.json({ error: 'not_found' }, { status: 404 });
+            if (path === '/v2/sessions/access-grants/set') {
+                return Response.json({ error: 'session_access_forbidden' }, { status: 403 });
+            }
+            throw new Error(`Unexpected ${method} ${path}`);
+        });
+
+        await expect(executeSessionAccessHttpAction({
+            scope: { serverId: env.target.id, accountId: 'target-account' },
+            availability: 'available', actionId: 'session.access.grant.set',
+            input: { sessionId: 'same', subject: { kind: 'team', teamId: 'team-1' }, accessLevel: 'view', canApprovePermissions: false },
+        })).rejects.toMatchObject(refusal);
+        expect(writes).toEqual([]);
+    });
+
+    it.each([
         ['session.access.grant.set', { subject: { kind: 'team', teamId: 'team-1' }, accessLevel: 'view', canApprovePermissions: false },
             { changed: true, grant: { subject: { kind: 'team', teamId: 'team-1' }, accessLevel: 'view', canApprovePermissions: false, requiredByTeamPolicy: false } }],
         ['session.access.context.set', { primaryTeamId: 'team-1' }, { changed: true, primaryTeamId: 'team-1' }],
