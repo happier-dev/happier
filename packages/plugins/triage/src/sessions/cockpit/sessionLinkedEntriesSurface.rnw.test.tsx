@@ -2044,6 +2044,52 @@ describe('undoing a link from the mounted cockpit', () => {
 
     });
 
+    it('unlinks the selected rows together, names the one that failed and keeps it selected', async () => {
+        const refOf = (entryId: string) => ({ ...linkRow().entryRef, entryId });
+        const relation = (entryId: string) => ({ entryRef: refOf(entryId), sessionId: SESSION_ID,
+            sourceInstanceId: '11111111-1111-4111-8111-111111111111', linkedAtMs: 1_000, displayPath: `example/repository#${entryId}` });
+        let linked = ['41', '42', '43'].map(relation);
+        const asked: unknown[] = [];
+        let refused = '42';
+        const harness = createDataHarness({ snapshot: { rows: [], hasMore: false, status: 'ready' } });
+        const fixture = await mountCockpit(harness, { kind: 'session', sessionId: SESSION_ID }, null, true, null,
+            undefined, true, undefined, async () => ({ kind: 'complete', links: linked }),
+            undefined, false, false, renderSessionLinkedEntriesSurface, async input => {
+                const { entryRef, sourceInstanceId } = input as { entryRef: { entryId: string }; sourceInstanceId?: string };
+                asked.push([entryRef.entryId, sourceInstanceId]);
+                if (entryRef.entryId === refused) return { v: 1, status: 'failed' };
+                linked = linked.filter(row => row.entryRef.entryId !== entryRef.entryId);
+                return { v: 1, status: 'unlinked' };
+            });
+        await fixture.findByRole('button', { name: 'example/repository#41' });
+        // Nothing is offered for a selection that does not exist.
+        expect(document.querySelector('[data-testid="triage-session-links-selection"]')).toBeNull();
+        const row = document.querySelector('[role="button"][data-testid^="triage-session-link:"], button[data-testid^="triage-session-link:"]')!;
+        await act(async () => {
+            row.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true }));
+            row.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true }));
+        });
+        await fixture.getByText('3 selected');
+        await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Unlink' })); });
+        await act(async () => { await Promise.resolve(); });
+
+        expect(asked).toEqual(['41', '42', '43'].map(entryId => [entryId, '11111111-1111-4111-8111-111111111111']));
+        await expect(fixture.queryByRole('button', { name: 'example/repository#41' })).resolves.toBeUndefined();
+        await expect(fixture.queryByRole('button', { name: 'example/repository#43' })).resolves.toBeUndefined();
+        await fixture.getByText('1 selected');
+        expect(document.querySelector('[data-testid="triage-session-links-selection.failure"]')?.textContent)
+            .toContain('example/repository#42');
+        await fixture.getByText('This link could not be removed.');
+
+        // The one that failed is still chosen, so pressing Unlink again asks for it alone.
+        refused = '';
+        await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Unlink' })); });
+        await act(async () => { await Promise.resolve(); });
+        expect(asked).toHaveLength(4);
+        await expect(fixture.queryByText('This link could not be removed.')).resolves.toBeUndefined();
+        expect(linked).toEqual([]);
+    });
+
     it('says a refused removal failed instead of showing the link as gone', async () => {
         const rows = [queryRow('link-a', 2_000)];
         const harness = createDataHarness({

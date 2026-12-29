@@ -21,6 +21,7 @@ import {
     Text,
     defineUiSurface,
     projectPluginActionRejectionV1,
+    useListMultiSelectionController,
     usePluginHostApi,
     usePluginHostReadiness,
     usePluginTheme,
@@ -43,6 +44,7 @@ import { readTriageEntryGlyphV1 } from '../../ui/window/entryDisplay.js';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
 import { TRIAGE_ENTRY_DETAIL_DESTINATION_V1 } from '../../composer/openEntryDetails.js';
 import { useTriageUnlinkLinkedEntry } from './useUnlinkLinkedEntry.js';
+import { SessionLinkSelectionActions, type SelectableSessionLinkV1 } from './sessionLinkSelectionActions.js';
 import { useTriageSessionLinkedEntries } from './useSessionLinkedEntries.js';
 import { isHostCancellation } from '../../hostCancellation.js';
 import { presentTriageMountedUiActionFailure } from '../../ui/mountedActions.js';
@@ -738,6 +740,13 @@ function TriageSessionLinkedEntriesPanel(
     }, [loadMore, loadingMore]);
     const rows = view.kind === 'linked' ? view.rows : NO_ROWS;
     const sections = React.useMemo(() => buildSections(rows, text, targetedContributions), [rows, text, targetedContributions]);
+    const selection = useListMultiSelectionController({ scopeKey: props.sessionId, rows: 'collection' });
+    // Only a row that resolved to a link carries the reference its removal is addressed by.
+    const links = React.useMemo(() => rows.flatMap((row): readonly SelectableSessionLinkV1[] => row.presentation.kind !== 'linked' ? [] : [{
+        key: row.key,
+        title: rowTitle(row, text),
+        target: { sessionId: props.sessionId, entryRef: row.presentation.entryRef, sourceInstanceId: row.presentation.sourceInstanceId },
+    }]), [props.sessionId, rows, text]);
     const needsYou = rows.filter((row) => entryOf(row)?.review?.decision === 'changesRequested').length;
     const headerActions = React.useMemo(
         () => <LinkEntryControl sessionId={props.sessionId} onLinked={onRefresh} />,
@@ -824,13 +833,16 @@ function TriageSessionLinkedEntriesPanel(
                 sections={sections}
                 keyForItem={(row) => row.key}
                 renderItem={renderRow}
+                // An open row holds its own controls, so the rows are grid rows, not options.
+                accessibilityPattern="grid"
+                selection={{ multiple: { store: selection, isItemSelectable: (row) => row.presentation.kind === 'linked' } }}
                 header={view.notice === null ? null : (
                     // Links are durable Account state, so they stay readable whenever the Account server is
                     // reachable — with or without a daemon. What can go missing is the entry's current provider
                     // facts: one freshness line over the retained rows, never a banner.
                     <UnavailableLinkSources notice={view.notice} onRefresh={onRefresh} />
                 )}
-                footer={view.more ? (
+                footer={<>{view.more ? (
                     <Row gap="small" align="center" style={{ paddingHorizontal: spacing.large, paddingVertical: spacing.small }}>
                         <Text
                             variant="micro"
@@ -852,7 +864,7 @@ function TriageSessionLinkedEntriesPanel(
                             onPress={onLoadMore}
                         />
                     </Row>
-                ) : null}
+                ) : null}<SessionLinkSelectionActions links={links} onRefresh={onRefresh} /></>}
             />
         </Screen>
     );
