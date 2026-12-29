@@ -96,7 +96,7 @@ describe('source Session messaging invocation', () => {
             return { body: { results: [{ sessionId: 'receiver', localId: 'cut-send', reply }] } };
         } });
         const scope = { serverId, accountId: 'alice' };
-        const params = { scope, sessionId: 'source', message, active: true };
+        const params: Parameters<typeof useSessionMessageInvocation>[0] = { scope, sessionId: 'source', message, active: true };
         const hook = await renderHook(useSessionMessageInvocation, { initialProps: params });
         await flushHookEffects({ cycles: 20 });
         // Nothing found under this id: still unsure, never "not sent".

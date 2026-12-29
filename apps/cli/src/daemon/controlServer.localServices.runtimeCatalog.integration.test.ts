@@ -25,6 +25,7 @@ describe('daemon control server: local service inventory endpoints', () => {
         } as const;
         const refreshed = { ...snapshot, generatedAt: 2_000 };
         const localServicesInventory: LocalServiceInventoryRoutes = {
+            listenerInventory: { read: async () => null, observe: () => () => {} },
             readCurrentSnapshot: () => snapshot,
             getSnapshot: vi.fn(async () => snapshot),
             refreshSnapshot: vi.fn(async () => refreshed),

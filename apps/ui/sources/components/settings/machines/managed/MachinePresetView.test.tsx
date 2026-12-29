@@ -3641,7 +3641,7 @@ describe('reachable preset detail', () => {
     const scope = { serverId: scopeId, accountId: 'owner' };
     const testID = 'machine-preset.project-files.git-account';
     const screen = await renderSettingsView(<MachinePresetView serverId={scopeId} presetId={preset.id} />);
-    const menu = (mounted: typeof screen) => mounted.findAllByType<typeof DropdownMenu>(DropdownMenu)
+    const menu = (mounted: typeof screen) => mounted.findAllByType(DropdownMenu)
       .find(node => node.props.testID === `${testID}:menu`);
     try {
       if (kind === 'first') {
@@ -3653,7 +3653,10 @@ describe('reachable preset detail', () => {
       } else {
         await waitForHomeGovernance(() => expect(menu(screen)).toBeDefined());
         await act(async () => menu(screen)!.props.onOpenChange!(true));
-        const choices = () => menu(screen)?.props.items.filter(item => item.category === 'targets') ?? [];
+        const choices = () => {
+          const items: React.ComponentProps<typeof DropdownMenu>['items'] = menu(screen)?.props.items ?? [];
+          return items.filter(item => item.category === 'targets');
+        };
         await waitForHomeGovernance(() => expect(choices()).toEqual([expect.objectContaining({ title: mine.displayName, disabled: false })]));
         await act(async () => menu(screen)!.props.onSelect(choices()[0]!.id));
         if (kind === 'reconnect') await waitForHomeGovernance(() => expect(show.mock.lastCall?.[0]).toMatchObject({

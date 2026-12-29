@@ -118,7 +118,7 @@ describe('createLocalServiceInventoryRoutes', () => {
         const registry = createLocalServiceInventoryRegistry();
         const base = snapshotAt(1_000).entries[0]!;
         const program = (id: string, pid: number, port: number) => ({
-            id, sessionId: 'session-a', pid, label: id, command: id, cwd: '/repo', status: 'running' as const,
+            id, sessionId: 'session-a', pid, label: id, command: id, workspacePath: '/repo', status: 'running' as const,
             ports: [{ port, address: '127.0.0.1', addressLabel: `localhost:${port}`, protocol: 'tcp' as const, inventoryId: `entry-${port}` }],
         });
         const classified = (port: number, kind: string, lowSignal: boolean) => ({

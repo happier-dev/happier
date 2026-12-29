@@ -14,7 +14,8 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
-import type { PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
+import { ProjectStarterCreateInputV1Schema } from '@happier-dev/protocol/projects/starters/createV1';
+import type { z } from 'zod';
 import { listHappierStarterCatalogV1, parseStarterCatalogV1, readHappierStarterCatalogItemV1 } from '@happier-dev/protocol/registries/formats/happierStarterCatalog';
 import { describe, expect, it } from 'vitest';
 
@@ -33,7 +34,7 @@ const catalog = parseStarterCatalogV1(JSON.parse(readFileSync(new URL(
 ), 'utf8')));
 const starterCatalog = { catalog, sourceId: 'fixture:starters', fetchedAt: 1 };
 
-function startFromUi(executor: ReturnType<typeof createActionExecutor>, input: PublicActionInputById['projects.starters.create']) {
+function startFromUi(executor: ReturnType<typeof createActionExecutor>, input: z.input<typeof ProjectStarterCreateInputV1Schema>) {
     return executor.execute('projects.starters.create', input,
         bindPresentUserActionConfirmationV1('projects.starters.create', input, {
             surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },

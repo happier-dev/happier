@@ -61,7 +61,7 @@ describe('Pending presentation: one section docked at the tail', () => {
 
     it('leaves no row and no gap for an answer that waits for the computer, and keeps one it cannot open or that was refused', () => {
         const kept: PendingMessage = { id: 'kept', localId: 'kept', createdAt: 5, updatedAt: 5, text: '', rawRecord: null, source: 'server_pending',
-            pendingRequestedAction: { v: 3, kind: 'respond_to_agent' }, pendingNativeAnswer: { id: 'question', decision: 'denied' } };
+            pendingRequestedAction: { v: 3, kind: 'respond_to_agent' }, pendingNativeAnswer: { id: 'question', approved: false, decision: 'denied' } };
         const { pendingNativeAnswer: _answer, ...unopened } = kept;
         const project = (pendingMessages: PendingMessage[], discardedMessages: Parameters<typeof projectPendingTranscriptItems>[0]['discardedMessages'] = []) =>
             projectPendingTranscriptItems({ items: [], messageIdsOldestFirst: [], messagesById: {}, pendingMessages, discardedMessages });
