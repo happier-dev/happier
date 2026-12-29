@@ -475,7 +475,7 @@ it('explains that a Folder Watch event waiting for a Run place is retried', asyn
     filter: null, maximumObservationAgeMs: null,
     observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: watcher },
   } }, 1);
-  const fixture = { ...createWorkflowAutomationDetailFixture({ id: 'hourly', enabled: true, revision: 1 }), triggers: [trigger] };
+  const fixture = { ...createWorkflowAutomationDetailFixture({ id: 'hourly', revision: 1 }), triggers: [trigger] };
   const page = selectWorkflowAutomationListFixture([fixture], {});
   home.answer(serverId, '/v3/automations', { body: page });
   storage.getState().applyAutomations(page.automations.map(createAutomationDefinitionSummary), null);
