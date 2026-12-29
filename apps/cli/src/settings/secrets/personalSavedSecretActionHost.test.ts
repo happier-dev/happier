@@ -413,26 +413,24 @@ describe('personal Saved Secret key rotation', () => {
         };
         const result = await deleteSecret({ secretId: 'one', expectedUpdatedAt: 1 });
         const unreadable = mode === 'e2ee' && (target === 'unavailable' || target === 'unavailable-with-snapshot');
-        if (target === 'unrelated') expect(result).toEqual({ deleted: true });
+        const canDelete = target === 'unrelated' || (mode === 'e2ee' && !unreadable);
+        if (canDelete) expect(result).toEqual({ deleted: true });
         else expect(result).toMatchObject({ ok: false, errorCode: unreadable ? 'unreadable_references'
             : target === 'unavailable' ? 'secret_unavailable' : 'resource_in_use',
             ...(unreadable ? { details: { count: 1, consequence: 'secret_unavailable' }, effectAttempted: false } : {}) });
-        expect(deleted).toBe(target === 'unrelated');
+        expect(deleted).toBe(canDelete);
         if (unreadable) {
             const executor = createActionExecutor({ personalSavedSecretActionExecute: execute });
             const confirmedInput = await prepareSavedSecretsCliInput({ actionId: 'secrets.delete',
                 input: { secretId: 'one', confirmedUnreadableReferences: true },
                 execute: (actionId, input) => executor.execute(actionId, input, { surface: 'cli' }) });
             const confirmed = await deleteSecret(confirmedInput);
-            expect(confirmed).toMatchObject(target === 'unavailable' ? { deleted: true }
-                : { ok: false, errorCode: 'resource_in_use' });
-            expect(deleted).toBe(target === 'unavailable');
-            if (deleted) {
-                await expect(execute({ actionId: 'secrets.list', input: {}, context: { surface: 'cli' } }))
-                    .resolves.toMatchObject({ secrets: [] });
-                expect(createSavedSecretMaterializerFromSnapshotV1(operationContext.readSnapshot()!).resolve(ref))
-                    .toEqual({ status: 'forbidden' });
-            }
+            expect(confirmed).toEqual({ deleted: true });
+            expect(deleted).toBe(true);
+            await expect(execute({ actionId: 'secrets.list', input: {}, context: { surface: 'cli' } }))
+                .resolves.toMatchObject({ secrets: [] });
+            expect(createSavedSecretMaterializerFromSnapshotV1(operationContext.readSnapshot()!).resolve(ref))
+                .toEqual({ status: 'forbidden' });
         }
         const requests = vi.mocked(axios.post).mock.calls.map(([url]) => new URL(String(url)).pathname);
         expect(requests.filter(path => path === machinePresetActionEndpointPathV1('machines.presets.list'))).toHaveLength(unreadable ? 2 : 1);

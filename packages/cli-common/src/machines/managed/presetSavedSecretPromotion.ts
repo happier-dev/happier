@@ -165,7 +165,7 @@ async function mapWithBoundedConcurrency<T, R>(
   return results;
 }
 
-/** Classify delete references at the keyholding caller; Home cannot inspect sealed bodies. */
+/** Discover every use at the keyholding caller and report the setup references that block deletion. */
 export async function captureManagedMachinePresetSavedSecretReferencesV1(params: Readonly<{
   homeId: string;
   resourceRef: string;
@@ -177,12 +177,13 @@ export async function captureManagedMachinePresetSavedSecretReferencesV1(params:
   const references: SavedSecretOpaquePresetReferencesV1 = { presets: [], snapshots: [] };
   const presetUses: ManagedMachinePresetSavedSecretUseV1[] = [];
   let unreadableCount = 0;
+  const { presets } = inventory;
   const opaqueReads = [...inventory.activeRows, ...inventory.archivedRows].filter(isManagedOpaquePresetReadV1);
   const openTasks: Array<
     | Readonly<{ kind: 'preset'; preset: ManagedMachinePresetV1 }>
     | Readonly<{ kind: 'snapshot'; read: typeof opaqueReads[number] }>
   > = [
-    ...inventory.presets.map((preset) => ({ kind: 'preset' as const, preset })),
+    ...presets.map((preset) => ({ kind: 'preset' as const, preset })),
     ...opaqueReads.map((read) => ({ kind: 'snapshot' as const, read })),
   ];
   const openUses = await mapWithBoundedConcurrency(
@@ -210,21 +211,27 @@ export async function captureManagedMachinePresetSavedSecretReferencesV1(params:
     () => Boolean(params.signal?.aborted),
   );
   throwIfAborted(params.signal);
-  for (let index = 0; index < inventory.presets.length; index++) {
+  for (let index = 0; index < presets.length; index++) {
     const use = openUses[index];
     if (use === 'unreadable') unreadableCount++;
     else if (use) {
       presetUses.push(use);
-      if (use.setup) references.presets.push({ presetId: use.presetId });
+      const preset = presets[index]!;
+      const ownedEncryptedPreset = preset.contentEncryptionMode === 'e2ee'
+        && preset.owner.kind === 'account' && preset.owner.accountId === params.reader.accountId;
+      if (use.setup && !ownedEncryptedPreset) references.presets.push({ presetId: use.presetId });
     }
   }
-  const snapshotOffset = inventory.presets.length;
+  const personalPresetIds = new Set(presets.filter(preset => preset.owner.kind === 'account').map(preset => preset.id));
+  const snapshotOffset = presets.length;
   for (let index = 0; index < opaqueReads.length; index++) {
     const use = openUses[snapshotOffset + index];
     if (use === 'unreadable') unreadableCount++;
     else if (use?.setup) {
-      const read = opaqueReads[index]!;
-      references.snapshots.push({ managedId: read.machine.id, presetId: read.machine.preset.id });
+      const { machine } = opaqueReads[index]!;
+      const ownedEncryptedSnapshot = machine.preset.contentEncryptionMode === 'e2ee'
+        && machine.custodianAccountId === params.reader.accountId && personalPresetIds.has(machine.preset.id);
+      if (!ownedEncryptedSnapshot) references.snapshots.push({ managedId: machine.id, presetId: machine.preset.id });
     }
   }
   return { kind: 'ready', opaquePresetReferences: references, presetUses,

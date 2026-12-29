@@ -4552,6 +4552,11 @@ answer that contains either as a whole, so matching Protocol, App and CLI
 readers load together under the 0.3 direct cut. The Home neither stores nor reads
 them. The inspected 0.2 frontier has no shared Saved Secret Action family.
 
+When you delete your own Saved Secret, your encrypted personal machine presets
+and their retained snapshots may still name it. The next Create reports the
+missing setup variable by name. Team preset snapshots and references from another
+Account keep their existing review. The delete input and stored records are unchanged.
+
 ## Explicit Saved Secret repair (unreleased 0.3)
 
 `secrets.shared.repair` adds a client-placed Action with closed resource-id and

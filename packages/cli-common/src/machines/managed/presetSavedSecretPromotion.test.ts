@@ -90,6 +90,50 @@ describe('managed preset Saved Secret promotion capture', () => {
     });
   });
 
+  it.each(['account', 'team'] as const)('checks retained delete references by source preset owner: %s', async kind => {
+    const homeId = 'srv_12345678901234567890123456789012';
+    const owner = await enrollRecipient(homeId, 'owner', 31);
+    const teamId = kind === 'team' ? 'team-1' : undefined;
+    const secretRef = 'happier:shared-secret:v1:deleted-secret';
+    const presetId = 'preset-source';
+    const seal = (content: ReturnType<typeof presetContent>) => sealManagedMachinePresetContentV1({
+      presetId, homeId, mode: 'e2ee', content, actor: owner, teamId, recipientCensus: [owner.census],
+      randomBytes: length => new Uint8Array(length).fill(41),
+    });
+    const [sourceContent, snapshotContent] = await Promise.all([
+      seal({ ...presetContent('Saved source', secretRef),
+        hostedProviderSecretRef: { resourceId: 'deleted-secret', resourceRevision: 1 } }),
+      seal(presetContent('Retained snapshot', secretRef)),
+    ]);
+    const source = ManagedMachinePresetV1Schema.parse({
+      ...sourcePreset(), homeId, owner: teamId ? { kind: 'team', teamId } : { kind: 'account', accountId: owner.accountId },
+      contentEncryptionMode: 'e2ee', ...sourceContent,
+    });
+    const sample = snapshot('managed-retained', presetId);
+    const retained = ManagedOpaquePresetReadV1Schema.parse({
+      machine: { ...sample.machine, homeId, preset: { ...sample.machine.preset, contentEncryptionMode: 'e2ee' } },
+      presetContent: projectManagedMachinePresetForRecipientV1({ ...snapshotContent, recipientAccountId: owner.accountId }),
+    });
+    const result = await captureManagedMachinePresetSavedSecretReferencesV1({
+      homeId, resourceRef: secretRef,
+      reader: {
+        accountId: owner.accountId,
+        listPresets: async () => ({ presets: [source] }),
+        listManaged: async archived => archived ? [retained] : [],
+        open: input => openManagedMachinePresetRecipientProjectionWithDataKeyV1({ ...input, openDataKey: owner.openDataKey }),
+      },
+    });
+
+    expect(result).toEqual({
+      kind: 'ready',
+      presetUses: [{ presetId, name: 'Saved source', cloudRuns: true, setup: true }],
+      opaquePresetReferences: {
+        presets: kind === 'team' ? [{ presetId }] : [],
+        snapshots: kind === 'team' ? [{ managedId: retained.machine.id, presetId }] : [],
+      },
+    });
+  });
+
   it('names the presets whose cloud runs use the deleted secret without counting them as records that block it', async () => {
     const secretRef = 'happier:shared-secret:v1:deleted-secret';
     const allowed = { ...presetContent('Nightly box', 'another-secret'),
