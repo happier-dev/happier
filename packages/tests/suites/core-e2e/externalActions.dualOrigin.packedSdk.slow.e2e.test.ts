@@ -134,6 +134,7 @@ type ExternalSdkDriverRequest =
     fakeClaudeSessionId: string;
     followUpMessage: string;
     initialMessage: string;
+    runMessage: string;
     workspaceDir: string;
   }>
   | Readonly<{

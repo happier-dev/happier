@@ -27,12 +27,14 @@ const connectedAccountEnvironment = {
 const readText = (input: unknown) => (Array.isArray(input) ? input : [])
   .flatMap((item: { type?: string; text?: string }) => item.type === 'text' ? [item.text ?? ''] : []).join('');
 
+type CodexToolRequest = Parameters<SimulatedEngine['vendor']['askForTool']>[0] & { turnId?: string };
+
 type CodexEngine = SimulatedEngine & {
   vendor: {
     holdInterruptResponse(release: Promise<void>): void;
     deferNextSteerEcho(response?: Promise<void>): Promise<void>;
     askForTool(
-      request: Parameters<SimulatedEngine['vendor']['askForTool']>[0] & { turnId?: string },
+      request: CodexToolRequest,
       runAllowedTool?: Parameters<SimulatedEngine['vendor']['askForTool']>[1],
     ): ReturnType<SimulatedEngine['vendor']['askForTool']>;
     permissionRequests(method: string): readonly Record<string, unknown>[];
@@ -202,7 +204,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
         },
         async finishTurn() { endTurn({ status: 'completed' }); },
         failTurn(message) { endTurn({ status: 'failed', error: { message } }); },
-        async askForTool({ name, input, turnId: requestTurnId }, runAllowedTool) {
+        async askForTool({ name, input, turnId: requestTurnId }: CodexToolRequest, runAllowedTool) {
           const { threadId, turnId } = readNative();
           const approvalTurnId = requestTurnId ?? turnId;
           const itemId = `${name === 'Patch' ? 'change' : 'command'}-${calls + 1}`;

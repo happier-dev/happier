@@ -185,7 +185,14 @@ describe('host process-terminal metadata publication', () => {
     for (const stream of [process.stdin, process.stdout]) {
       Object.defineProperty(stream, 'isTTY', { configurable: true, value: true });
     }
-    const renderFn = vi.fn(() => ({ unmount: () => undefined, waitUntilExit: async () => undefined, cleanup: () => undefined, clear: () => undefined }));
+    const renderFn = vi.fn(() => ({
+      rerender: vi.fn(),
+      unmount: vi.fn(),
+      waitUntilExit: async () => undefined,
+      waitUntilRenderFlush: async () => undefined,
+      cleanup: vi.fn(),
+      clear: vi.fn(),
+    }));
     try {
       await runSessionLoopLifecycle({ ...base,
         config: { ...base.config, shouldRenderTerminalDisplay: () => true },

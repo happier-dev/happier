@@ -1839,7 +1839,7 @@ describe('workflow detached Execution Run step executor', () => {
         permissionMode: 'read-only', retention: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
       }));
       const result = await actionExecutor.execute('execution.run.start', input, {
-        surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, targetMachineId: 'machine-1',
+        surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, executionRunTargetMachineId: 'machine-1',
       });
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     }

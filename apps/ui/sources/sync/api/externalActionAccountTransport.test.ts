@@ -2484,6 +2484,7 @@ describe('captured Account Action response decoding', () => {
                 onTestFinished(snapshots.dispose);
                 const machineAdmission = { actorAccountId: root.accountId, custodianAccountId: custodian.accountId,
                     machineId, installationId, role: 'manage' as const, encryptionMode: 'e2ee' as const };
+                const signal = new AbortController().signal;
                 const reply = await executeExternalAction({
                     actionId, envelope, executionAuthorization, currentMachineId: machineId, currentInstallationId: installationId,
                     currentServerId: serverId, currentServerHttpBaseUrl: 'https://guest-review.test', currentAccountId: custodian.accountId,
@@ -2492,7 +2493,7 @@ describe('captured Account Action response decoding', () => {
                     principal: { accountId: root.accountId, authority: 'present_user', authentication: root.authentication! },
                     verifyExecutionAuthorization: async () => true,
                     resolveTarget: async ({ target }) => target ?? null,
-                    signal: new AbortController().signal, surface: 'ui',
+                    signal, surface: 'ui',
                     executor: { execute: async (_id, receivedInput, context) => {
                         reachedReader();
                         const review = ReviewStartInputSchema.parse(receivedInput);
@@ -2505,7 +2506,7 @@ describe('captured Account Action response decoding', () => {
                             agentId: reviewer.engineId, runId: 'guest-encrypted-review', happyHomeDir: home,
                             selection: selection.modelSelection,
                             resolveProvidersFeatureEnabled: () => false,
-                            resolveAccountSettingsSnapshot: snapshots.forInvocation({ localActionContext: context, machineAdmission }),
+                            resolveAccountSettingsSnapshot: snapshots.forInvocation({ localActionContext: context, machineAdmission, signal }),
                         }).catch((error: unknown) => {
                             accountSnapshotResult(error && typeof error === 'object'
                                 ? { code: 'code' in error ? error.code : null, failureCause: 'failureCause' in error ? error.failureCause : null }
