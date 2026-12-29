@@ -192,8 +192,9 @@ details; this list is the overview.
   For grants saved by earlier 0.3 development builds, save the Variables again from a
   device that can read their sources.
 - **A Team can keep shared deployment content when its author deletes their Account.** A remaining
-  Team member who can manage the Project Source needs an envelope for their current key. Readers
-  open the content with their own copy. The Delete account review names Environments that will be
+  Team member with read access to the Project Source can keep shared content with an envelope
+  for their current key. Private provenance requires a member who can manage the Source and has
+  a current envelope for that provenance. The Delete account review names Environments that will be
   removed because their settings or selected runtime settings are unreadable. It also names
   Environments that will lose other deployment details. You can go back and share access before
   confirming. What is running stays on its computer or platform. The Team can enable its own

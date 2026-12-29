@@ -6,7 +6,7 @@ import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionData
 import { acquireTeamMutationLockInTx } from '@/app/teams/actorContext';
 import { resolveTeamMembershipCapabilities } from '@/app/teams/memberships/capabilities';
 import { projectCurrentResourceRecipientEnvelope, projectResourceRecipientEnvelope } from '@/app/teams/resourceGrantAccess';
-import { resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
+import { resolveProjectSourcesAccessInTx, type ProjectSourceAccessResult } from '@/app/projects/sources/projectSourceService';
 import type { ProjectSourceContentReference } from '@/app/projects/sources/projectSourceContentReferences';
 import { artifactRecipientEnvelopeSuite, isPlainArtifactDataKeyBytes } from './artifactStoredContent';
 import type { TeamRole } from '@/storage/enums.generated';
@@ -220,14 +220,13 @@ export async function planAccountDeploymentArtifactCustodyInTx(tx: Tx, accountId
             teamsByAccount.set(member.accountId, teams);
         }
     }
-    const manageableSources = new Map<string, Set<string>>();
+    const sourceAccessByRecipient = new Map<string, ReadonlyMap<string, ProjectSourceAccessResult>>();
     for (const user of users) {
         const teams = teamsByAccount.get(user);
         if (!teams) continue;
         const ids = [...sources].flatMap(([id, source]) => teams.has(source.teamId) ? [id] : []);
         if (!ids.length) continue;
-        const admitted = await resolveProjectSourcesAccessInTx(tx, user, ids, {}, { includeDeleted: true });
-        manageableSources.set(user, new Set([...admitted].flatMap(([id, access]) => access.ok && access.canManage ? [id] : [])));
+        sourceAccessByRecipient.set(user, await resolveProjectSourcesAccessInTx(tx, user, ids, {}, { includeDeleted: true }));
     }
 
     const plain = new Map<string, string>();
@@ -248,11 +247,12 @@ export async function planAccountDeploymentArtifactCustodyInTx(tx: Tx, accountId
                     plain.set(row.id, teamId);
                 } else {
                     const holder = row.keyEnvelopes.find(wrap => {
-                        if (!manageableSources.get(wrap.recipientAccountId)?.has(sourceId)) return false;
+                        const access = sourceAccessByRecipient.get(wrap.recipientAccountId)?.get(sourceId);
+                        if (!access?.ok) return false;
                         const recipient = current.get(wrap.recipientAccountId);
                         const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(wrap.recipient);
                         if (!projectCurrentResourceRecipientEnvelope(wrap.recipient, wrap, readiness, recipient, true)) return false;
-                        return row.provenanceDataEncryptionKey === null || (wrap.encryptedProvenanceDataKey !== null
+                        return row.provenanceDataEncryptionKey === null || (access.canManage && wrap.encryptedProvenanceDataKey !== null
                             && projectCurrentResourceRecipientEnvelope(wrap.recipient,
                                 { ...wrap, encryptedDataKey: wrap.encryptedProvenanceDataKey }, readiness, recipient, true) !== null);
                     });

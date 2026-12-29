@@ -793,7 +793,7 @@ export function deploymentAccountPurgeCases() {
         });
     });
 
-    it.each(['current manager', 'stale manager', 'no envelope'] as const)('settles encrypted Team setup custody with %s', async holder => {
+    it.each(['current manager', 'current member', 'stale manager', 'no envelope'] as const)('settles encrypted Team setup custody with %s', async holder => {
         const admin = await fixture(false, 'e2ee');
         const leaving = await fixture(true, 'e2ee', admin.source.id);
         const { accountId: readerId } = await createRotatedE2eeAccount();
@@ -802,7 +802,7 @@ export function deploymentAccountPurgeCases() {
         const team = await db.team.create({ data: { name: 'Shared setup', memberships: { create: [
             { accountId: admin.account.id, role: 'owner' },
             { accountId: leaving.account.id, role: 'admin' },
-            { accountId: readerId, role: 'admin' },
+            { accountId: readerId, role: holder === 'current member' ? 'member' : 'admin' },
             { accountId: newRecipientId, role: 'member' },
         ] } } });
         const source = await db.projectSource.update({ where: { id: admin.source.id }, data: { owner: { kind: 'team', teamId: team.id } } });
@@ -848,8 +848,22 @@ export function deploymentAccountPurgeCases() {
             await db.artifactKeyEnvelope.updateMany({ where: { artifactId: original.artifactId, recipientAccountId: readerId },
                 data: { recipientContentPublicKeyFingerprint: 'stale-recipient-key' } });
         }
-        const result = await deleteAccountForErasure({ accountId: leaving.account.id });
-        expect(result).toMatchObject({ status: 'deleted' });
+        await withAuthenticatedTestApp(registerAccountErasureRoute, async app => {
+            const response = await app.inject({
+                method: 'POST', url: ACCOUNT_ERASURE_HTTP_PATH_V1, headers: { 'x-test-user-id': leaving.account.id },
+                payload: { confirmation: 'DELETE' },
+            });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({ status: 'deleted' });
+        });
+        if (holder === 'current member') {
+            await expect(readSetup(original.artifactId)).resolves.toMatchObject({
+                ok: true, artifact: { id: original.artifactId, bodyVersion: 1 },
+            });
+            await expect(db.projectSource.findUnique({ where: { id: source.id }, select: { attachments: true } }))
+                .resolves.toMatchObject({ attachments: [expect.objectContaining({ ref: { kind: 'doc', artifactId: original.artifactId } })] });
+            return;
+        }
         const row = await db.artifact.findUnique({ where: { id: original.artifactId } });
         if (holder === 'current manager') {
             expect(row).toMatchObject({ accountId: null, ownerTeamId: team.id, teamEncryptionMode: 'e2ee' });
