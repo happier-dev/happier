@@ -149,14 +149,21 @@ export function useReviewTestTrials(params: Readonly<{ project: WorkflowProjectT
     onStarted: result => setWork(current => current && { ...current, runId: result.run.id }) });
   const asking = composer.composerProps !== null;
   useWorkflowRunComposerModal({ open: asking, props: composer.composerProps, accountLifetime: lifetime, waitForStart: true });
-  const started = work && (work.runId !== null || composer.composerProps?.startProblem) ? work.tries[0]?.id : undefined;
-  React.useEffect(() => { if (started !== undefined) setAttempts(current => new Set(current).add(started)); }, [started]);
+  // A refusal ends the queue, so it counts for the one test whose start it answers.
+  const begun = React.useRef<string | null>(null);
+  const startedRunId = work?.runId ?? null;
+  const refusal = runNow.refusal ?? composer.composerProps?.startProblem ?? null;
+  React.useEffect(() => {
+    const id = begun.current;
+    if (id !== null && (startedRunId !== null || refusal !== null)) setAttempts(current => new Set(current).add(id));
+  }, [refusal, startedRunId]);
   // The start form was closed without starting: nothing is being tried.
   React.useEffect(() => asking ? () => setWork(current => current?.runId === null ? null : current) : undefined, [asking]);
 
   const begin = useEventCallback(async (tries: readonly ReviewTestTry[]) => {
     const next = tries[0];
     if (!next || !lifetime.isCurrent()) { setWork(null); return; }
+    begun.current = next.id;
     setWork({ tries, runId: null });
     const definition = toWorkflowRunDefinition(next.definition);
     const source = { kind: 'inline' as const, definition };
@@ -193,6 +200,7 @@ export function useReviewTestTrials(params: Readonly<{ project: WorkflowProjectT
   const start = useEventCallback((tries: readonly ReviewTestTry[]) => {
     if (work) return;
     setStopProblem(null);
+    runNow.clearRefusal();
     setResults(current => new Map([...current].filter(([id]) => !tries.some(item => item.id === id))));
     void begin(tries);
   });
@@ -206,8 +214,7 @@ export function useReviewTestTrials(params: Readonly<{ project: WorkflowProjectT
     setResults(current => { const next = new Map(current); return next.delete(id) ? next : current; });
     setAttempts(current => { const next = new Set(current); return next.delete(id) ? next : current; });
   });
-  const refused = runNow.refusal !== null;
   const problem = stopProblem ?? runNow.refusal;
   return React.useMemo(() => ({ current: tried?.id ?? null, waiting: work && work.tries.length > 1 ? new Set(work.tries.slice(1).map(({ id }) => id)) : NOBODY,
-    of: id => tried?.id === id ? live : results.get(id) ?? null, attempted: id => refused || attempts.has(id), start, stop, forget, problem }), [attempts, forget, live, problem, refused, results, start, stop, tried, work]);
+    of: id => tried?.id === id ? live : results.get(id) ?? null, attempted: id => attempts.has(id), start, stop, forget, problem }), [attempts, forget, live, problem, results, start, stop, tried, work]);
 }

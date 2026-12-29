@@ -557,6 +557,29 @@ it.each(['at once', 'from the start form'] as const)('still lets a test be saved
   await screen.unmount();
 });
 
+it('counts a refused start for the test it was refused to, not for the other chosen one', async () => {
+  actions.answer = (actionId, input) => actionId === 'workflow.run.start' ? { ok: false, error: 'offline', errorCode: 'machine_unreachable' } : home(actionId, input);
+  const { screen } = await open();
+  await screen.pressByTestIdAsync('review-test:select:sign-in');
+  await tryThem(screen);
+  expect(starts()).toHaveLength(1);
+  expect(screen.findHostByTestId('review-test:try-problem')).not.toBeNull();
+  expect(screen.findHostByTestId('review-test:save-anyway')).toBeNull();
+
+  await screen.pressByTestIdAsync('review-test:select:rename');
+  expect(screen.findHostByTestId('review-test:save-anyway')).not.toBeNull();
+  // Chosen only after the refusal, it was no more tried than before.
+  await screen.pressByTestIdAsync('review-test:select:rename');
+  expect(screen.findHostByTestId('review-test:save-anyway')).toBeNull();
+  expect(writes()).toEqual([]);
+
+  await screen.pressByTestIdAsync('review-test:select:rename');
+  await screen.pressByTestIdAsync('review-test:save-anyway');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-test:saved')).not.toBeNull());
+  expect(writes().map(input => input.title)).toEqual(['Saving a filter']);
+  await screen.unmount();
+});
+
 it('asks for a new try when what the test does was changed after it', async () => {
   const { screen } = await open([TESTER], CHECKOUT, 'save');
   await tryThem(screen);

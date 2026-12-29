@@ -340,7 +340,7 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
   const trying = trials.current !== null;
   const locked = saving || trying;
   const attempted = pending.every(draft => trials.attempted(draft.id));
-  const triedAll = !trying && (trials.problem !== null || unproven.length > 0 && unproven.every(draft => trials.of(draft.id) !== null));
+  const triedAll = !trying && unproven.length > 0 && attempted;
   const canTry = blocked === null && unproven.length > 0;
   const tryThem = useEventCallback((drafts: readonly TestDraft[]) => {
     trials.start(drafts.map(draft => ({ id: draft.id, title: draft.name.trim() || tryItExpectationTitle(draft.expectation), ...testOf(draft) })));
