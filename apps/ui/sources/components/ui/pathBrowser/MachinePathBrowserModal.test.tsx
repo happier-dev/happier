@@ -1371,6 +1371,7 @@ describe('MachinePathBrowserModal', () => {
         );
 
         await waitForTestId(screen, getPathBrowserRowTestId('/Users/leeroy/.ssh'));
+        expect(screen.findByTestId(getPathBrowserRowTestId('/Users/leeroy'))).toBeNull();
         // Use never takes the folder picked before the search.
         expect(screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID)?.props.disabled).toBe(true);
         await screen.pressByTestIdAsync(getPathBrowserRowTestId('/Users/leeroy/.ssh'));

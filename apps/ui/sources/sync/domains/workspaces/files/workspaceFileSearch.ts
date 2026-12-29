@@ -104,7 +104,7 @@ function shouldSkipFallbackPath(name: string): boolean {
     return name === '.git' || name === 'node_modules';
 }
 
-function buildFileItemsFromPaths(filePaths: string[]): FileSearchItem[] {
+function buildFileItemsFromPaths(filePaths: string[], mode: 'tree' | 'folderMatches' = 'tree'): FileSearchItem[] {
     const files: FileSearchItem[] = [];
     const directories = new Set<string>();
 
@@ -114,12 +114,17 @@ function buildFileItemsFromPaths(filePaths: string[]): FileSearchItem[] {
         const parts = fullPath.split('/').filter(Boolean);
         if (parts.length === 0) continue;
         if (fullPath.endsWith('/')) {
-            // A folder record (`a/b/`): the folder itself, empty or not, with its ancestors.
-            for (let dirPath = parts.join('/'); dirPath && !directories.has(dirPath); dirPath = dirPath.slice(0, Math.max(0, dirPath.lastIndexOf('/')))) {
+            const folderPath = parts.join('/');
+            if (mode === 'folderMatches') {
+                directories.add(folderPath);
+                continue;
+            }
+            for (let dirPath = folderPath; dirPath && !directories.has(dirPath); dirPath = dirPath.slice(0, Math.max(0, dirPath.lastIndexOf('/')))) {
                 directories.add(dirPath);
             }
             continue;
         }
+        if (mode === 'folderMatches') continue;
 
         const fileName = parts[parts.length - 1] ?? fullPath;
         const parentPath = parts.slice(0, -1).join('/');
@@ -628,7 +633,7 @@ async function searchWorkspaceFilePage(input: WorkspaceFileSearchInput, rootFirs
             if (!('error' in response) && response.errorCode === 'ripgrep_unavailable') return null;
             throw new WorkspaceFileSearchUnavailableError(response.errorCode, 'details' in response ? response.details : undefined);
         }
-        return { files: buildFileItemsFromPaths(response.paths), truncated: response.truncated };
+        return { files: buildFileItemsFromPaths(response.paths, resultType === 'folder' ? 'folderMatches' : 'tree'), truncated: response.truncated };
     };
     const rankGlobItems = (items: readonly FileSearchItem[], resultType?: FileSearchItem['fileType']) => {
         const searchableItems = resultType ? items.filter((item) => item.fileType === resultType) : items;
