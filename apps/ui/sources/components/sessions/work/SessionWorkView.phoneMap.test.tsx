@@ -318,10 +318,14 @@ describe('phone Work List → Map', () => {
         const { createGoalActionChip } = await import('@/components/sessions/agentInput/definitions/createGoalActionChip');
         const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
-        const features = createRootLayoutFeaturesResponse({
-            features: { agents: { enabled: true, goals: { enabled: true } }, encryption: { plaintextStorage: { enabled: true } } },
+        const homeFeatures = createRootLayoutFeaturesResponse({
+            features: { encryption: { plaintextStorage: { enabled: true } } },
             capabilities: { serverIdentity: { serverIdentityId: 'srv_work_goal' } },
         });
+        const features = {
+            ...homeFeatures,
+            features: { ...homeFeatures.features, agents: { enabled: true, goals: { enabled: true } } },
+        };
         const connection = await restoreServerAccountForTest({
             serverUrl: 'https://work-goal.test', serverIdentityId: 'srv_work_goal', accountId: 'account',
             request: async url => {
@@ -355,7 +359,7 @@ describe('phone Work List → Map', () => {
             expect(routerPush).toHaveBeenCalledWith(expect.stringContaining('mobileSurface=chat'));
             const chip = createGoalActionChip({ snapshot: null, editableGoal: true, currentObjective: null });
             let editor: React.ReactNode = null;
-            let unregister: (() => void) | undefined;
+            let unregister: () => void = () => {};
             try {
                 await act(async () => {
                     unregister = registerSessionComposerPresentationTarget({ serverId, sessionId: 'lead' }, {
@@ -371,7 +375,7 @@ describe('phone Work List → Map', () => {
                 await screen.update(<WorkHost serverId={serverId} showWork={false}>{editor}</WorkHost>);
                 expect(screen.findHostByTestId('session-goal-objective-input')).not.toBeNull();
             } finally {
-                await act(async () => unregister?.());
+                await act(async () => unregister());
             }
         } finally {
             await screen.unmount();

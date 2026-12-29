@@ -181,7 +181,7 @@ describe('SessionWorkStatePopover', () => {
                 snapshot={null} onRequestClose={() => {}}
                 work={{ needsYou: groups.needsYou, running: groups.working, onOpenWork: vi.fn() }}
                 managedWorkflowRuns={{ phase: 'loaded', runs: [run], attentionRunIds: new Set([run.id]), refreshFailed: false,
-                    retry: () => {}, activeWaits: [{ index, progress: {
+                    retry: () => {}, activeWaits: [{ index, parentRevision: run.revision, progress: {
                         kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: index.attempt,
                         invocationPath: { blockId: 'wait', scope: [] }, logicalInvocationRecordId: index.id,
                         wait: { waitKind: 'Release approval' },

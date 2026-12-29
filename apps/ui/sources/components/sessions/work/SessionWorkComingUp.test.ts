@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import type { AccountTriggerRow } from '@/components/workflows/triggers/accountTriggerRows';
@@ -33,6 +34,14 @@ function row(
     ...(run
       ? {
           attachment: {
+            automationId: id,
+            workflowDefinitionId: null,
+            triggerId: AutomationTriggerIdSchema.parse(`${id}-trigger`),
+            relation: 'context',
+            enabled: !overrides.off,
+            revision: 1,
+            setUpBy: { accountId: 'account', displayName: 'Owner' },
+            summary: { kind: 'ciFailed' },
             lastRun: {
               id: run.id,
               state: run.state,
@@ -43,7 +52,7 @@ function row(
               createdAt: run.createdAt,
               startedAt: run.createdAt,
             },
-          } as never,
+          },
         }
       : {}),
     ...overrides,
@@ -57,7 +66,7 @@ describe('Work › Coming up (read-only automations preview)', () => {
         attachment: {
           automationId: 'spent',
           workflowDefinitionId: null,
-          triggerId: 'once',
+          triggerId: AutomationTriggerIdSchema.parse('once'),
           relation: 'context',
           enabled: true,
           revision: 1,
