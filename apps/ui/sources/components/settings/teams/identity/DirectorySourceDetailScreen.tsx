@@ -97,7 +97,12 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
     const [failure, setFailure] = React.useState<string | null>(null);
     const listRef = React.useRef<VirtualizedListRef>(null);
     const revealGroupSearch = useSettingRevealRequested([DIRECTORY_SOURCE_SETTINGS.settings.searchGroups]);
-    const revealRemoval = useSettingRevealRequested([DIRECTORY_SOURCE_SETTINGS.settings.remove]);
+    const revealLifecycle = useSettingRevealRequested([
+        DIRECTORY_SOURCE_SETTINGS.settings.pause,
+        DIRECTORY_SOURCE_SETTINGS.settings.resume,
+        DIRECTORY_SOURCE_SETTINGS.settings.workosSetup,
+        DIRECTORY_SOURCE_SETTINGS.settings.remove,
+    ]);
     const revealedSetting = React.useRef<string | null>(null);
     const triggerRef = React.useRef<React.ComponentRef<typeof Pressable> | null>(null);
     const focusChooser = React.useCallback((target: React.ComponentRef<typeof Pressable> | null) => {
@@ -322,7 +327,7 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
         if (chooserIndex >= 0) void listRef.current?.scrollToIndex({ index: chooserIndex, animated: false });
     }, [chooserIndex, choosingFor]);
 
-    const requestedSettingRow = revealGroupSearch ? 'groups-search' : revealRemoval ? 'source-remove' : null;
+    const requestedSettingRow = revealGroupSearch ? 'groups-search' : revealLifecycle ? 'source-remove' : null;
     const requestedSettingIndex = rows.findIndex((row) => row.key === requestedSettingRow);
     React.useEffect(() => {
         revealedSetting.current = null;

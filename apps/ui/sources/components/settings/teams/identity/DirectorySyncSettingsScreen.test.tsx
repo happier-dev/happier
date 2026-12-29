@@ -159,6 +159,18 @@ describe('DirectorySyncSettingsScreen through real Home governance', () => {
         expect(screen.findByTestId('team-directory-source-directory-1')).not.toBeNull();
         expect(screen.findByTestId('team-directory-sources-load-more')).toBeNull();
     });
+    it('waits for discovery to finish before saying there are no options', async () => {
+        harness.answer(serverId, setupPath, { select: (_input, request) => ({
+            body: new URL(request.url).searchParams.has('cursor') ? setup(['installation-later']) : setup([], 'github-phase'),
+        }) });
+        const screen = await renderDirectory();
+        await openSetup(screen);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('team-directory-setup-load-more')).not.toBeNull());
+        expect(screen.getTextContent()).not.toContain('teams.authentication.directory.setup.empty');
+        await screen.pressByTestIdAsync('team-directory-setup-load-more');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('team-directory-setup-option:github_organization:installation-later')).not.toBeNull());
+    });
+
     it('paginates setup discovery with the server cursor', async () => {
         harness.answer(serverId, setupPath, { select: (_input, request) => ({ body: setup([new URL(request.url).searchParams.has('cursor') ? 'installation-51' : 'installation-1'], new URL(request.url).searchParams.has('cursor') ? null : 'cursor-1') }) });
         const screen = await renderDirectory();

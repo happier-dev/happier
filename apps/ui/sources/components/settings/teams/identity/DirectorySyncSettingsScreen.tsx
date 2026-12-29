@@ -477,7 +477,7 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
                             />
                         );
                     })}
-                    {setup.kind === 'ready' && setup.items.length === 0 ? (
+                    {setup.kind === 'ready' && setup.complete && setup.items.length === 0 ? (
                         <SurfaceStateCard kind="empty" size="line" title={t('teams.authentication.directory.setup.empty')} />
                     ) : null}
                     {setup.kind === 'ready' && !setup.complete && setup.nextCursor ? (

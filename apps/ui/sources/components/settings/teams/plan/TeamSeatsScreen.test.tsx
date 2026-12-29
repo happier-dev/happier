@@ -20,6 +20,7 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const seatsRouterPush = vi.hoisted(() => vi.fn());
 installSettingsViewCommonModuleMocks({
   storage: 'real',
   unistyles: async () => {
@@ -28,7 +29,7 @@ installSettingsViewCommonModuleMocks({
     return createUnistylesMock({ theme: darkTheme, rt: { themeName: 'dark', colorScheme: 'dark' } });
   },
   router: async () => ({
-    useRouter: () => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn() }),
+    useRouter: () => ({ push: seatsRouterPush, back: vi.fn(), replace: vi.fn() }),
     useNavigation: () => ({ setOptions: vi.fn() }),
     useLocalSearchParams: () => ({}),
   }),
@@ -486,6 +487,29 @@ describe('Team › Seats', () => {
       { v: 1, teamId: 'team-1' },
     ]);
     await screen.unmount();
+  });
+
+  it('leads to Action settings when the first Seats read is turned off', async () => {
+    seatsRouterPush.mockClear();
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
+    const previous = storage.getState().settings.actionsSettingsV1;
+    const disabled = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'teams.seats.get': { enabled: false } } });
+    storage.getState().applySettingsLocal({ actionsSettingsV1: disabled });
+    harness.answer(serverId, '/v2/account/settings', { body: {
+        version: 1, content: { t: 'plain', v: { actionsSettingsV1: disabled } },
+    } });
+    try {
+      const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
+      await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-unavailable'));
+      expect(screen.getTextContent()).toContain('actionConfirmations.turnedOffReadMessage');
+      await screen.pressByTestIdAsync('team-seats-open-actions-settings');
+      expect(seatsRouterPush).toHaveBeenCalledWith('/settings/actions');
+      expect(harness.requestsFor(SEATS_PATH)).toHaveLength(0);
+    } finally {
+        storage.getState().applySettingsLocal({ actionsSettingsV1: previous });
+    }
   });
 
   it('carries the Home refusal to a viewer it does not answer, with no seats invented', async () => {

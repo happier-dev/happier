@@ -38,6 +38,7 @@ import type { TeamSectionContext } from '../teamSectionContext';
 import { teamRoleLabel } from '../teamLabels';
 import { sessionHistoryChoiceOptions } from '../teamPolicyPresentation';
 import { teamReadFailureLabel } from '../teamMutationPresentation';
+import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
 import { useTeamMemberSeatShown } from '../plan/TeamMemberSeatSection';
 import { readTeamSeatCost, TeamSeatReceipt } from '../plan/TeamSeatReceipt';
 import { shownTeamSeatPrice } from '../plan/teamPlanOverviewSummary';
@@ -68,6 +69,7 @@ function roleHelp(role: TeamAdmissibleRoleV1): string {
 const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ context: TeamSectionContext }>) {
     const router = useRouter();
     const { context } = props;
+    const readFailureAction = useTeamReadFailureAction(context.address);
     const [query, setQuery] = React.useState('');
     const [search, setSearch] = React.useState<MemberSearchState>({ status: 'idle', candidates: [] });
     const [searchRetry, setSearchRetry] = React.useState(0);
@@ -79,9 +81,8 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
     );
     const [submitting, setSubmitting] = React.useState(false);
     const [failure, setFailure] = React.useState<HomeDomainFailure | null>(null);
-    // The person the Home queued behind a paid seat: nothing joined yet, and
-    // the same form must not be submitted again for them.
-    const [seatRequestedFor, setSeatRequestedFor] = React.useState<Readonly<{ name: string; approved: boolean }> | null>(null);
+    // A pending seat ends this form. Keep whether this press included consent to the charge.
+    const [pendingSeatApprovedHere, setPendingSeatApprovedHere] = React.useState<boolean | null>(null);
     // The seat's price is the billing owner's read: beside the button it makes this one press their yes to the charge.
     const paidSeats = useTeamMemberSeatShown(context) && context.team.capabilities.manageOwners;
     const seatsRead = useTeamPlanRead(context, readTeamSeats, paidSeats);
@@ -136,6 +137,10 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
     }, [query, searchRetry, serverId, accountId, teamId]);
 
     const candidates = search.candidates;
+    const searchRecovery = search.failure ? readFailureAction(search.failure, {
+        onPress: () => setSearchRetry((value) => value + 1),
+        testIDPrefix: 'team-member-add-search',
+    }) : undefined;
 
     // A guest never receives Team-principal access, so offering it a Team
     // history choice would promise access the role does not carry. The server
@@ -180,7 +185,6 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
         // The admission decision this exact submission carries, captured before
         // the await so a later form edit cannot retarget an approved answer.
         const includeHistory = historyChoiceAvailable && historyAccess === 'all_existing';
-        const candidateName = resolveAccountDisplayName({ profile: selected.profile, accountId: selected.accountId }).name;
         const approveSeat = seatCost !== null;
         let outcome: Awaited<ReturnType<typeof addTeamMember>>;
         try {
@@ -196,7 +200,7 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
                 onApprovalSucceeded: (membership) => settleAdmission(membership, includeHistory),
                 onApprovalSeatPending: () => {
                     context.refresh();
-                    setSeatRequestedFor({ name: candidateName, approved: approveSeat });
+                    setPendingSeatApprovedHere(approveSeat);
                 },
                 onApprovalFailed: (code, refused) => {
                     const failure = homeDomainFailureFromActionFailure(refused ?? { errorCode: code }, 'teams.members.add');
@@ -223,7 +227,7 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
         }
         if (outcome.kind === 'seatPending') {
             context.refresh();
-            setSeatRequestedFor({ name: candidateName, approved: approveSeat });
+            setPendingSeatApprovedHere(approveSeat);
             return;
         }
         setFailure(outcome.failure);
@@ -316,17 +320,13 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
                 ) : null}
                 {search.status === 'error' ? (
                     <Item
-                        testID={search.failure?.retryable
-                            ? 'team-member-add-search-retry'
-                            : 'team-member-add-search-unavailable'}
+                        testID={searchRecovery?.testID ?? 'team-member-add-search-unavailable'}
                         title={search.failure
                             ? teamReadFailureLabel(search.failure)
                             : t('teams.errors.generic')}
                         subtitleLines={0}
-                        detail={search.failure?.retryable ? t('teams.unavailable.retry') : undefined}
-                        onPress={search.failure?.retryable
-                            ? () => setSearchRetry((value) => value + 1)
-                            : undefined}
+                        detail={searchRecovery?.label}
+                        onPress={searchRecovery?.onPress}
                         showChevron={false}
                     />
                 ) : null}
@@ -358,7 +358,7 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
                 ) : null}
             </ItemGroup>
 
-            {seatCost && !seatRequestedFor ? (
+            {seatCost && pendingSeatApprovedHere === null ? (
                 <ItemGroup title={t('teams.billing.seat')} description={seatCost.renewsAgain ? t('planSurface.renewsAgain') : undefined}>
                     <SectionContentRow testID="team-member-add-seat">
                         <TeamSeatReceipt cost={seatCost} testID="team-member-add-seat-receipt" />
@@ -367,11 +367,11 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
             ) : null}
 
             <ItemGroup surface="none">
-                {seatRequestedFor ? (
+                {pendingSeatApprovedHere !== null ? (
                     <SectionButtonRow
-                        footnote={seatRequestedFor.approved
+                        footnote={pendingSeatApprovedHere
                             ? t('teams.billing.requestAdding')
-                            : t('teams.billing.requestedFor', { name: seatRequestedFor.name })}
+                            : t('teams.billing.waitsOnSeats')}
                         footnoteTestID="team-member-add-seat-pending"
                     >
                         <RoundButton

@@ -215,12 +215,24 @@ describe('DirectorySourceDetailScreen through real Home governance', () => {
     it.each([
         ['remove', 'team-directory-source-remove'],
         ['searchGroups', 'directory-groups-search'],
+        ['pause', 'team-directory-source-pause'],
+        ['resume', 'team-directory-source-resume'],
+        ['workosSetup', 'team-directory-source-open-workos'],
     ] as const)('reveals the virtual %s search anchor after the source read settles', async (setting, controlId) => {
         const anchor = DIRECTORY_SOURCE_SETTINGS.settings[setting].anchor;
         routeParams.current = { setting: anchor };
         virtualWindow.enabled = true;
         const held = createDeferred<void>();
-        harness.answer(serverId, sourcePath, { body: teamDirectorySourceFixture({ allowedActions: ['teams.directory.sources.remove'] }), respondAfter: held.promise });
+        harness.answer(serverId, sourcePath, {
+            body: teamDirectorySourceFixture({
+                state: setting === 'resume' ? 'paused' : 'active',
+                allowedActions: setting === 'resume'
+                    ? ['teams.directory.sources.resume']
+                    : ['teams.directory.sources.remove', 'teams.directory.sources.pause'],
+                workosAdminPortalConnectionId: 'connection-1',
+            }),
+            respondAfter: held.promise,
+        });
         answerGroups(Array.from({ length: 30 }, (_, index) => directoryGroup(`external-group-${index}`)));
         const screen = await renderDetail('team-directory-source-loading');
         expect(screen.findByTestId(controlId)).toBeNull();

@@ -145,6 +145,36 @@ describe('TeamMemberAddScreen search', () => {
         expect(screen.getTextContent()).toContain('teams.members.ineligible');
     });
 
+    it('leads to Action settings when finding a person is turned off', async () => {
+        const serverId = await harness.addHome({
+            name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada', teamsEnabled: true,
+        });
+        await harness.selectHomes([serverId]);
+        harness.answer(serverId, TEAM_GET_PATH, {
+            body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true }) }),
+        });
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
+        const previous = storage.getState().settings.actionsSettingsV1;
+        const disabled = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'home.accounts.search': { enabled: false } } });
+        storage.getState().applySettingsLocal({ actionsSettingsV1: disabled });
+        harness.answer(serverId, '/v2/account/settings', { body: {
+            version: 1, content: { t: 'plain', v: { actionsSettingsV1: disabled } },
+        } });
+        try {
+            const screen = await renderAddMember(serverId);
+            await waitForTestId(screen, 'team-member-add-search');
+            await act(() => screen.changeTextByTestId('team-member-add-search', 'Ada'));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('actionConfirmations.turnedOffReadMessage'));
+            expect(screen.findByTestId('team-member-add-search-retry')).toBeNull();
+            await screen.pressByTestIdAsync('team-member-add-search-open-actions-settings');
+            expect(addMemberRouterPush).toHaveBeenCalledWith('/settings/actions');
+            expect(harness.requestsFor(ACCOUNT_SEARCH_PATH)).toHaveLength(0);
+        } finally {
+            storage.getState().applySettingsLocal({ actionsSettingsV1: previous });
+        }
+    });
+
     it('does not offer retry for an authoritative search refusal', async () => {
         const serverId = await harness.addHome({
             name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada', teamsEnabled: true,
@@ -229,6 +259,23 @@ describe('Adding someone to a Team that pays per seat', () => {
         return { serverId, screen };
     }
 
+    it.each(['added', 'paymentFailed'] as const)('shows the result when billing auto-approves an admin request: %s', async (outcome) => {
+        const { serverId, screen } = await chooseGrace(false, { ...seats, autoApproveSeats: true });
+        harness.answer(serverId, MEMBER_ADD_PATH, outcome === 'added'
+            ? { body: teamMembershipFixture({ id: 'membership-grace', accountId: 'account-grace' }) }
+            : { status: 402, body: { error: 'payment_failed' } });
+        await screen.pressByTestIdAsync('team-member-add-submit');
+        if (outcome === 'added') {
+            await vi.waitFor(() => expect(routerReplace).toHaveBeenCalledWith(
+                expect.stringContaining('/members/membership-grace'),
+            ));
+        } else {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('teams.billing.paymentFailed'));
+        }
+        expect(screen.findByTestId('team-member-add-seat-pending')).toBeNull();
+        expect(harness.requestsFor(MEMBER_ADD_PATH)[0]?.input).not.toHaveProperty('approveSeat');
+    });
+
     it('shows an owner what the seat costs before the one press that adds and charges', async () => {
         const { serverId, screen } = await chooseGrace(true);
         await waitForTestId(screen, 'team-member-add-seat-receipt');
@@ -283,12 +330,13 @@ describe('Adding someone to a Team that pays per seat', () => {
     it.each([
         { who: 'an admin', manageOwners: false, answer: seats },
         { who: 'an owner whose price could not be read', manageOwners: true, answer: null },
-    ])('lets the request of $who wait for an owner', async ({ manageOwners, answer }) => {
+    ])('shows a pending seat request for $who', async ({ manageOwners, answer }) => {
         const { screen } = await chooseGrace(manageOwners, answer);
         await vi.waitFor(() => expect(screen.findByTestId('team-member-add-submit')?.props.disabled).toBeFalsy());
         await screen.pressByTestIdAsync('team-member-add-submit');
         await waitForTestId(screen, 'team-member-add-seat-pending');
-        expect(screen.getTextContent()).toContain('teams.billing.requestedFor');
+        expect(screen.getTextContent()).toContain('teams.billing.waitsOnSeats');
+        expect(screen.getTextContent()).not.toContain('teams.billing.requestedFor');
         expect(harness.requestsFor(MEMBER_ADD_PATH)[0]?.input).not.toHaveProperty('approveSeat');
         expect(harness.requestsFor(SEATS_PATH)).toHaveLength(manageOwners ? 1 : 0);
         await screen.unmount();
