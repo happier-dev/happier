@@ -8,6 +8,7 @@ import {
   type AgentId,
 } from '@happier-dev/agents';
 import {
+  MAX_IDLE_COMPACTION_CACHE_WINDOW_MS,
   readAccountSettingValueForBackendTarget,
   resolveIdleCompactionPreference,
 } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -44,6 +45,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { useSetting } from '@/sync/domains/state/storage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { parsePolicyDuration } from '@/components/machines/policy/policyDuration';
 import { formatMachineDuration } from '@/components/machines/durationWords';
 import { formatTokenCountLong } from '@/utils/format/usageNumbers';
 import { AGENT_SETTINGS } from '../agentsSettings';
@@ -483,15 +485,19 @@ const IdleCompactionWindowRow = React.memo(function IdleCompactionWindowRow(
   };
   const commitMinutes = () => {
     if (customDraft === null) return;
-    const minutes = parseWholeNumber(customDraft);
+    const milliseconds = parsePolicyDuration(`${customDraft} min`, {
+      unit: 'ms',
+      minimum: 1,
+      maximum: MAX_IDLE_COMPACTION_CACHE_WINDOW_MS,
+    });
     setCustomDraft(null);
-    if (minutes !== null && minutes > 0 && minutes * MINUTE_MS !== props.stored)
-      props.onCommit(minutes * MINUTE_MS);
+    if (milliseconds !== null && milliseconds !== props.stored)
+      props.onCommit(milliseconds);
   };
   const title = t('settingsAgents.idleCompaction.cacheWindowOverrideMs');
   const storedMinutes =
     storedIsCustom && props.stored !== undefined
-      ? String(Math.round((props.stored / MINUTE_MS) * 100) / 100)
+      ? String(props.stored / MINUTE_MS)
       : '';
   return (
     <SettingAnchor
@@ -556,7 +562,7 @@ const IdleCompactionWindowRow = React.memo(function IdleCompactionWindowRow(
                   testID="settings.agents.detail.idleCompaction.cacheWindow.minutes"
                   accessibilityLabel={`${title}, ${t('settingsAgents.idleCompaction.minutesUnit')}`}
                   value={customDraft ?? storedMinutes}
-                  keyboardType="number-pad"
+                  keyboardType="decimal-pad"
                   editable={!props.disabled}
                   autoFocus={customDraft === '' && !storedIsCustom}
                   onChangeText={setCustomDraft}

@@ -284,11 +284,18 @@ describe('Session defaults · Compact while idle', () => {
     expect(screen.getTextContent()).toContain('Any size · 45 min');
     await screen.pressByTestIdAsync('settings.agents.detail.idleCompaction.when.header');
 
+    const field = 'settings.agents.detail.idleCompaction.cacheWindow.minutes';
+    for (const [entered, expectedMs] of [['7.5', 450_000], ['8,5', 510_000], ['0.00005', 3]] as const) {
+      await commitField(screen, field, entered);
+      await waitForHomeGovernance(() => expect(stored().window[EXTERNAL]).toBe(expectedMs));
+    }
+    const beforeAutomatic = settingsWrites();
+
     await chooseWindow(screen, 'automatic');
     await waitForHomeGovernance(() =>
       expect(Object.hasOwn(stored().window, EXTERNAL)).toBe(false),
     );
-    expect(settingsWrites()).toBe(before + 3);
+    expect(settingsWrites()).toBe(beforeAutomatic + 1);
     expect(stored().enabled[EXTERNAL]).toBe(true);
   });
 
