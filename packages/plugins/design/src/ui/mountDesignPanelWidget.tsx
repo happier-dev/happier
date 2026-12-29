@@ -303,6 +303,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         if (improvement) return improvement.select(Number(id));
         setChosen(true);
         setPanelFocus(id);
+        if (focus !== id) readFocusedReview(Number(id), 'ready');
     }
     const focusedRow = rows.find(row => row.variant.id === focus);
     const focusedReview = focusedRow?.variant.status === 'ready' ? reviewTargets.get(focusedRow.index) : undefined;

@@ -2057,6 +2057,17 @@ No renderer was available, so it read the markup, not the rendering.` : text;
                 discussions.resolve(anchored.id);
                 await act(async () => card.activate());
                 await vi.waitFor(() => expect(card.notes().map(note => note.textContent)).toEqual(['Consider the overall flow']));
+
+                await act(async () => card.tabs()[0]!.click());
+                await vi.waitFor(() => expect(card.notes()).toHaveLength(2));
+                const general = page.discussions.find(row => row.firstMessage?.content && !('kind' in row.firstMessage.content))!;
+                discussions.resolve(general.id);
+                await act(async () => card.activate());
+                await act(async () => card.tabs()[1]!.click());
+                await vi.waitFor(() => {
+                    expect(card.review()).not.toBeNull();
+                    expect(card.notes()).toHaveLength(0);
+                });
                 expect(card.noteRunIds).toEqual(card.noteRunIds.map(() => runId));
             }
         }
