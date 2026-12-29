@@ -100,7 +100,7 @@ it.each([2, 20])('keeps Artifact-backed areas current with %i unrelated Machine 
     console.info('Widget area demand', JSON.stringify({ count, mountSubscriptions, visible, unfocused, parked, reconnect, publication,
         return: reads - beforePublication - publication }));
     expect({ visible, unfocused, parked, mountSubscriptions }).toEqual({ visible: idle, unfocused: idle, parked: idle, mountSubscriptions: 0 });
-    expect({ reconnect, publication, return: reads - beforePublication - publication }).toEqual({ reconnect: 1, publication: 1, return: 0 });
+    expect({ reconnect, publication, return: reads - beforePublication - publication }).toEqual({ reconnect: 0, publication: 0, return: 1 });
     await hook.unmount();
 });
 

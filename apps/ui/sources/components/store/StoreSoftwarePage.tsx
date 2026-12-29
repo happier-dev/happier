@@ -32,8 +32,7 @@ import { Text } from '@/components/ui/text/Text';
 import { resolvePluginProjectedActionPresentation } from '@/sync/domains/plugins/ui/actionPresentation';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { t } from '@/text';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useIsPresented } from '@/components/appShell/workspace/destinationRoute';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 
 import type {
@@ -266,9 +265,8 @@ export function SoftwareListing(
     openedFor?: StoreSoftwareTarget;
   }>,
 ): React.ReactNode {
-  const focused = useIsFocused();
-  const visible = useLayoutPresentationActive();
-  const demand = React.useMemo(() => ({ presented: focused && visible }), [focused, visible]);
+  const presented = useIsPresented();
+  const demand = React.useMemo(() => ({ presented }), [presented]);
   const targetsDraft = useSoftwareTargetsDraft(props.openedFor);
   const declarationTarget = React.useMemo(() => ({ scope: props.target.scope, machine: null }), [props.target.scope]);
   const toolchainOffering = toolchainOfferings.find(option => isSameActionInputOptionValue(option.value, props.item.value));

@@ -25,13 +25,14 @@ const { useAppPaneScope } = await import('./hooks/useAppPaneScope');
 const { useOptionalAppPaneScopeLayout } = await import('./hooks/useAppPaneScopeLayout');
 const { PaneHeader } = await import('./PaneHeader');
 const { createSessionCompanionPanePresentation } = await import('@/components/sessions/companion/presentation/sessionCompanionPanePresentation');
+import { qualifyPaneScopeId } from './paneScopeIdentity';
 import type { PaneMainColumnState } from './mainColumn/usePaneMainColumn';
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 
-function Main() {
+function Main({ scopeId = 'app' }: Readonly<{ scopeId?: string }> = {}) {
     const context = useAppPaneContext();
     const main = usePaneMainColumn();
-    return React.createElement('MainStateProbe', { hidden: context.state.scopes.app?.mainHidden, main });
+    return React.createElement('MainStateProbe', { hidden: context.state.scopes[scopeId]?.mainHidden, main });
 }
 function Harness(props: Readonly<{ detailsOpen: boolean; unnamed?: boolean; unavailableSide?: boolean; detailsPane?: React.ReactNode }>) {
     return <AppPaneProvider><AppPaneScopeHost scopeId="app"
@@ -158,8 +159,22 @@ describe('AppPaneScopeHost main column', () => {
         expect(screen.root.findByType('MainStateProbe').props.hidden).toBe(false);
     });
 
-    it('keeps main retained when hidden and reconciles route-owned details closing', async () => {
-        const screen = await renderScreen(<Harness detailsOpen />);
+    it('restores a shown unfocused tab after its route-owned details close', async () => {
+        const scopeId = qualifyPaneScopeId('app', 'retained');
+        const navigation = { push: vi.fn(), back: vi.fn(), replace: vi.fn() };
+        const page = (detailsOpen: boolean, focused: boolean, visible: boolean) => <AppPaneProvider>
+            <DestinationInstanceContext.Provider value={{
+                tabId: 'retained', ref: { kind: 'plugins', params: {} }, pathname: '/plugins',
+                focused, visible, isFocused: () => focused, navigation,
+            }}>
+                <AppPaneScopeHost scopeId={scopeId}
+                    mainColumn={{ hideLabel: 'Hide page', showLabel: 'Show page', identity: { name: 'Page' } }}
+                    main={<Main scopeId={scopeId} />}
+                    destinationDetails={detailsOpen ? { pane: <div />, onClose: () => {} } : null}
+                />
+            </DestinationInstanceContext.Provider>
+        </AppPaneProvider>;
+        const screen = await renderScreen(page(true, true, true));
         const main = screen.root.findByType('MainStateProbe');
         expect(main.props.main.canHide).toBe(true);
         await act(async () => {
@@ -168,7 +183,9 @@ describe('AppPaneScopeHost main column', () => {
         expect(screen.root.findByType('MainStateProbe')).toBe(main);
         expect(main.props.hidden).toBe(true);
         expect(main.props.main.hidden).toBe(true);
-        await screen.update(<Harness detailsOpen={false} />);
+        await screen.update(page(false, false, false));
+        expect(main.props.hidden).toBe(true);
+        await screen.update(page(false, false, true));
         expect(screen.root.findByType('MainStateProbe')).toBe(main);
         expect(main.props.hidden).toBe(false);
     });

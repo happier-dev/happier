@@ -1078,7 +1078,11 @@ it('uses the editorial category title for the selected Store App', async () => {
 
 it('opens an App through the Store listing body in its native ready, needs-review and unavailable states', async () => {
   const fixture = await createFixture();
-  const body = (itemId: string) => (
+  const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+  const navigation = { push: vi.fn(), replace: vi.fn(), back: vi.fn(), setParams: vi.fn() };
+  const body = (itemId: string, visible = true) => (
+    <DestinationInstanceHost tabId="store-app" ref={{ kind: 'plugins', params: {} }} pathname="/plugins"
+      focused={false} visible={visible} navigation={navigation}>
     <StoreListingBody
       presentation="page"
       onClose={() => {}}
@@ -1089,9 +1093,13 @@ it('opens an App through the Store listing body in its native ready, needs-revie
         itemId,
       }}
     />
+    </DestinationInstanceHost>
   );
-  const screen = await renderScreen(body('uptime-kuma'));
+  const screen = await renderScreen(body('uptime-kuma', false));
   try {
+    await act(async () => {});
+    expect(screen.findHostByTestId('store.app.listing:primary')).toBeFalsy();
+    await screen.update(body('uptime-kuma'));
     await waitForHomeGovernance(() =>
       expect(screen.findHostByTestId('store.app.listing:primary')).toBeTruthy(),
     );

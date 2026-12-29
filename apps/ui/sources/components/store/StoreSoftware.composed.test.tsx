@@ -267,7 +267,18 @@ it('keeps recipe fields and presets available when a selected Machine lacks the 
     const reference = MarketplaceCatalogReferenceV1Schema.parse({ type: 'software', value: ref });
     const route = readStoreListingRoute(buildStoreListingRoute(reference).params);
     if (route?.kind !== 'store' || route.reference.type !== 'software') throw new Error('Expected native Software listing');
-    const screen = await renderScreen(<StoreSoftwareRouteListing reference={route.reference} pushed={false} onClose={() => {}} />);
+    const listingReference = route.reference;
+    const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+    const navigation = { push() {}, replace() {}, back() {} };
+    const listing = (visible: boolean) => <DestinationInstanceHost tabId="software-listing"
+        ref={{ kind: 'plugins', params: {} }} pathname="/plugins" focused={false} visible={visible} navigation={navigation}>
+        <StoreSoftwareRouteListing reference={listingReference} pushed={false} onClose={() => {}} />
+    </DestinationInstanceHost>;
+    const screen = await renderScreen(listing(false));
+    await flushHookEffects();
+    expect(screen.findByTestId('store.software.listing.addToPreset')).toBeNull();
+    expect(network.requests).toHaveLength(0);
+    await screen.update(listing(true));
     const { Switch } = await import('@/components/ui/forms/Switch');
     const switches = () => screen.root.findAllByType(Switch);
     const targetSwitch = (machineId: string) => screen.root.findByProps({

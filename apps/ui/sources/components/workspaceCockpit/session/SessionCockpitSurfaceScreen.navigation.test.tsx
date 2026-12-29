@@ -1486,7 +1486,7 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
         expect(presentedPage).toBe('inventory');
     });
 
-    it('routes a mounted cockpit plugin tab through the shared qualified resolver', async () => {
+    it('delivers launch input while the cockpit plugin tab is shown without focus', async () => {
         const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
         const connection = await restoreServerAccountForTest({ serverUrl: 'https://cockpit.example.test', serverIdentityId: 'srv_cockpit' });
         const projection = createCockpitPluginProjection();
@@ -1504,9 +1504,12 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
         };
         const events: string[] = [];
         const CockpitHarness = await loadCockpitHarness();
-        const screen = await renderScreen(
-            <CockpitHarness events={events} initialSurface={REVIEW_PLUGIN_SURFACE} routeServerId="srv_cockpit" />,
-        );
+        const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+        const page = (visible: boolean, focused: boolean) => <DestinationInstanceContext.Provider value={{
+            tabId: 'cockpit', ref: { kind: 'session', params: { id: 'session-1' } }, pathname: '/session/session-1',
+            visible, focused, isFocused: () => focused, stackOwned: true,
+        }}><CockpitHarness events={events} initialSurface={REVIEW_PLUGIN_SURFACE} routeServerId="srv_cockpit" /></DestinationInstanceContext.Provider>;
+        const screen = await renderScreen(page(false, false));
         const host = screen.tree.findByType('PluginSurfacePlacementHost' as never);
         const openSurface = host.props.binding?.openSurface as undefined | ((request: Readonly<{
             destination: { pluginId: string; localId: string };
@@ -1523,8 +1526,10 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
         });
 
         expect(events).toEqual([`surface:${REVIEW_PLUGIN_SURFACE}`]);
-        expect(screen.tree.findByType('PluginSurfacePlacementHost' as never).props.launchInput)
-            .toEqual({ issueId: '42' });
+        const launchInput = () => screen.tree.findByType('PluginSurfacePlacementHost' as never).props.launchInput;
+        expect(launchInput()).toBeUndefined();
+        await screen.update(page(true, false));
+        expect(launchInput()).toEqual({ issueId: '42' });
         await screen.unmount();
         await connection.dispose();
     });

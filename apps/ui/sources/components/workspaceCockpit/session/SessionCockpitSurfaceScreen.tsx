@@ -7,7 +7,7 @@ import { BackHandler, Platform, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useDestinationFocus, useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
-import { useDestinationFocusSignal, useDestinationInstance, type DestinationInstanceContextValue } from '@/components/appShell/workspace/destinationInstanceContext';
+import { useDestinationFocusSignal, useDestinationPresentation, useDestinationInstance, type DestinationInstanceContextValue } from '@/components/appShell/workspace/destinationInstanceContext';
 
 import {
     useSessionCockpitChromeRegister,
@@ -213,6 +213,8 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
     // eslint-disable-next-line react-hooks/rules-of-hooks -- ownership is fixed for this mounted body.
     const destinationActive = hosted ? useDestinationInstance(selectDestinationActive, Object.is) : useDestinationFocus();
     const isFocused = cockpit && sceneFocused && destinationActive;
+    const routePresented = useDestinationPresentation();
+    const isPresented = cockpit && sceneFocused && routePresented;
     const pane = useAppPaneScope(props.scopeId, selectCockpitPaneFacts);
     const surfaceNavigation = useSessionCockpitSurfaceNavigation();
     // Phone Ask (P5 D-4): the Session screen keeps the one composer and seats it in the Ask sheet over the File page.
@@ -364,7 +366,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
     const appLaunchStore = useAppPluginSurfacePaneLaunchScope()?.store;
     const activePaneLaunch = useRightSidebarTabPaneLaunch({
         store: paneLaunchStore,
-        placement: isFocused && hasSelectedPluginMobileTab ? pluginMobileTab.placement : null,
+        placement: isPresented && hasSelectedPluginMobileTab ? pluginMobileTab.placement : null,
         targetKind: 'session',
         accountLifetime,
         scopedLaunchFacts,
@@ -920,7 +922,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
             <SessionCockpitFullscreenSurface screenTestID="session-connections-screen" safeAreaPadding={false} header={surfaceHeader}>
                 <SessionPaneLazyLoader load={loadSessionConnectionsPane} testID="session-connections-loading"
                     props={{ address: sessionAddress, tabs: mobileCatalog.map(entry => entry.tab), runtime: pluginProjection,
-                        active: isFocused, binding: pluginBinding }} />
+                        active: isPresented, binding: pluginBinding }} />
             </SessionCockpitFullscreenSurface>,
         );
     }
@@ -1001,7 +1003,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         return renderSessionChrome(
                 <SessionCockpitFullscreenSurface screenTestID={`session-plugin-screen-${pluginMobileTab.id}`} safeAreaPadding={false} header={surfaceHeader}>
                     <React.Suspense fallback={<PaneLoadingFallback />}>
-                        <PluginSurfaceFocusEligibilityProvider active={isFocused}>
+                        <PluginSurfaceFocusEligibilityProvider active={isFocused} presentationActive={isPresented}>
                             {pluginMobileTab.placement.binding.targetKind === 'app' ? (
                                 <AppRightSidebarTabSurface
                                     placement={pluginMobileTab.placement}

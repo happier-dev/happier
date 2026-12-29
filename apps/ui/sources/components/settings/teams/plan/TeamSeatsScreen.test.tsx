@@ -936,7 +936,12 @@ describe('Team › Usage', () => {
       members: [],
     } });
     answer('2026-12', reset, 600);
-    const visit = () => renderScreen(<TeamUsageScreen serverId={serverId} teamId="team-1" />);
+    const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+    const page = (visible: boolean) => <DestinationInstanceContext.Provider value={{
+      tabId: 'team-usage', ref: { kind: 'team', params: { teamId: 'team-1' } }, pathname: '/teams/team-1/usage',
+      stackOwned: true, focused: false, visible, isFocused: () => false,
+    }}><TeamUsageScreen serverId={serverId} teamId="team-1" /></DestinationInstanceContext.Provider>;
+    const visit = () => renderScreen(page(true));
     const { t } = await import('@/text');
     const { formatQuotaResetDay } = await import('@/components/plans/planQuotaRows');
     const { getAppFormattingLocale } = await import('@/utils/datetime/cachedIntlFormatters');
@@ -944,7 +949,10 @@ describe('Team › Usage', () => {
       date: formatQuotaResetDay(new Date(expiresAt).toISOString(), getAppFormattingLocale()),
     });
     try {
-      const first = await visit();
+      const first = await renderScreen(page(false));
+      await act(async () => {});
+      expect(harness.requestsFor(USAGE_PATH)).toHaveLength(0);
+      await first.update(page(true));
       await vi.waitFor(() => expect(first.getTextContent()).toContain(pooledDescription(reset)));
       await first.unmount();
       const second = await visit();

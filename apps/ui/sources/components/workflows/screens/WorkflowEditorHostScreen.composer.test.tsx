@@ -708,6 +708,46 @@ describe('editor workflow composer', () => {
             firstFailedId: null }, definition, 'items')).toBe(loop);
     });
 
+    it('loads the repository catalog when a retained Workflow pane is shown without focus', async () => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+        const { HostCollection } = await import('@happier-dev/plugin-ui');
+        const { WorkflowRepositorySection, WorkflowRepositoryTarget } = await import('../library/WorkflowRepositorySection');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the active Account');
+        const project = { machineId: 'repository-machine', directory: '/repository', workspaceRefId: 'repository-project' };
+        const path = '.happier/workflows/beside.yaml';
+        const execute = vi.fn((_input: unknown) => ({ definitions: [], repoWorkflows: [{
+            status: 'available', workflow: `repo:${path}`, path, digest: 'a'.repeat(64), consent: 'review_required',
+        }] }));
+        const boundary = await answerExternalActionAccountForHome(home, appliedHome.serverId, {
+            machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.list',
+            execute: (input, { target }) => {
+                expect(target).toMatchObject({ kind: 'machine', machineId: project.machineId, project });
+                return execute(input);
+            },
+        });
+        runBoundaries.set(new URL(appliedHome.serverUrl).origin, boundary);
+        const route = { lifetime, focused: false, needle: '', onNewWorkflow: () => {} };
+        const page = (visible: boolean) => <DestinationInstanceContext.Provider value={{
+            tabId: 'workflows', ref: { kind: 'workflows', params: {} }, pathname: '/workflows', visible,
+            focused: false, isFocused: () => false, stackOwned: true,
+        }}><WorkflowRepositorySection {...route} /></DestinationInstanceContext.Provider>;
+        const screen = await renderScreen(page(false));
+        try {
+            await act(async () => screen.root.findByType(WorkflowRepositoryTarget).props.onChange(project));
+            expect(execute).not.toHaveBeenCalled();
+            await screen.update(page(true));
+            await waitForHomeGovernance(() => {
+                expect(execute).toHaveBeenCalledWith({ repositoryOnly: true });
+                const collection = screen.findAllByType(HostCollection).find(node => node.props.scroll === 'page');
+                expect(collection?.props.model.keys).toContain(`repo:${path}`);
+            });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('rereads an open repository catalog once for its workflow directory and never for unrelated invalidations', async () => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { acknowledgeWorkspaceFileWrites } = await import('@/sync/domains/workspaces/files/workspaceFileAcknowledgements');

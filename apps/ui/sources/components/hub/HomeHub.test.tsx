@@ -6,6 +6,7 @@ import { NavigationContext, useNavigation, useIsFocused as useNativeIsFocused } 
 import Color from 'color';
 import { useRouter } from 'expo-router';
 
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
@@ -833,9 +834,28 @@ describe('HomeHub', () => {
     it('puts the phone Bot faces under the greeting, before Done while you were away, once', async () => {
         settings.viewport = { width: 390, height: 900 };
         settings.layout = { order: [HOME_HUB_COMPOSER_SECTION_ID], hidden: [] };
-        const screen = await renderHome();
+        let show!: () => void;
+        function PhoneHome({ children }: React.PropsWithChildren) {
+            const [visible, setVisible] = React.useState(false);
+            show = () => setVisible(true);
+            return <DestinationInstanceContext.Provider value={{
+                tabId: 'home', ref: { kind: 'home', params: {} }, pathname: '/home',
+                stackOwned: true, visible, focused: false, isFocused: () => false,
+            }}>{children}</DestinationInstanceContext.Provider>;
+        }
+        const screen = await renderHome(undefined, 'stored', PhoneHome);
         try {
             await vi.waitFor(() => expect(screen.findHostByTestId('home-hub.below-hero')?.findAllByType(HomeCompletedBots.type)).toHaveLength(1));
+            const serverId = connection!.home.id;
+            await act(async () => storage.getState().applyServerScopedSessionListRows(serverId, [
+                createSessionListRenderableSessionFixture({
+                    id: 'phone-bot', serverId, metadataLayoutVersion: 1,
+                    metadata: { path: '', bot: { kind: 'bot' }, name: 'Helper' },
+                }),
+            ], { source: 'ordinary', mode: 'replace' }));
+            expect(screen.findHostByTestId('home-bot-faces')).toBeNull();
+            await act(async () => show());
+            await vi.waitFor(() => expect(screen.findHostByTestId('home-bot-faces')).not.toBeNull());
             const below = screen.findHostByTestId('home-hub.below-hero')!;
             const order = below.findAll(node => node.type === HomeBotFaces.type || node.type === HomeCompletedBots.type)
                 .map(node => node.type === HomeBotFaces.type ? 'faces' : 'done');

@@ -75,7 +75,7 @@ import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } 
 import { WorkspaceLocalChromeContext } from '@/components/appShell/workspace/WorkspaceRouteHostingContext';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
+import { useIsFocused, useIsPresented } from '@/components/appShell/workspace/destinationRoute';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { SessionSurfaceEntityDragHandle, SessionSurfaceEntityFeedback, SessionSurfaceEntityTargetFeedback, useSessionSurfaceCarriedStyle, useSessionSurfaceEntityDrag, useSessionSurfaceGeometryRefresh, type SessionSurfaceEntityBinding } from '@/components/sessions/board/SessionSurfaceEntityDrag';
 import { useWidgetMovementAdmission } from '@/components/widgets/surface/useWidgetMovementAdmission';
@@ -566,6 +566,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const focused = useIsFocused();
     const presented = useLayoutPresentationActive();
     const closeCustomize = React.useCallback(() => setCustomizeOpen(false), []);
+    const routePresented = useIsPresented();
     const rootHome = useOptionalWorkspaceNavigation(isWorkspaceRootHome);
     const presentingVerifiedLayout = Platform.OS === 'web' && rootHome && layout.hasSnapshot;
     const hasLocalLayout = layout.preview && layout.hasSnapshot;
@@ -830,7 +831,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     // Home), then the brief's entry across the page (lab B0p). With the composer in the hero, what finished while
     // you were away follows the hero, so this leads it there; otherwise it leads the sections.
     const phoneLead = phone ? <>
-        <HomeBotFaces visible={focused && presented} />
+        <HomeBotFaces visible={routePresented && !homeCovered} animate={focused} />
         {!briefOpen && !firstRun ? <ItemGroup surface="none"><VoiceBriefButton open={briefOpen} block /></ItemGroup> : null}
     </> : null;
     const headerActions = (

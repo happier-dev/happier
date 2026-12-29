@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
-import { useIsFocused, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useIsFocused, useIsPresented, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ModelVisibilityRefV1 } from '@happier-dev/protocol/providers/model-selection';
 import type { ProviderModelPickerSourceKind } from '@happier-dev/protocol/providers/catalog/modelPickerVisibility';
@@ -104,7 +104,8 @@ type AgentModelsScreenProps = Readonly<{
 
 export const AgentModelsScreen = React.memo(function AgentModelsScreen(props: AgentModelsScreenProps) {
     const focused = useIsFocused();
-    const administration = useAgentAdministrationCatalog({ loadProjection: focused });
+    const presented = useIsPresented();
+    const administration = useAgentAdministrationCatalog({ loadProjection: presented });
     if (administration.unavailableTarget) {
         const { title, detail } = presentMachineAdministrationTargetState(administration.unavailableTarget);
         return (
@@ -116,15 +117,16 @@ export const AgentModelsScreen = React.memo(function AgentModelsScreen(props: Ag
             </ItemList>
         );
     }
-    return <AgentModelsContent {...props} administration={administration} focused={focused} />;
+    return <AgentModelsContent {...props} administration={administration} focused={focused} presented={presented} />;
 });
 
 function AgentModelsContent(props: AgentModelsScreenProps & Readonly<{
     administration: AgentAdministrationCatalog;
     focused: boolean;
+    presented: boolean;
 }>) {
     const router = useRouter();
-    const { administration, focused } = props;
+    const { administration, focused, presented } = props;
     const enabled = useFeatureEnabled('providers');
     const declarationProjection = administration.declarationProjection ?? null;
     const administrationTargetSelection = administration.targetSelection;
@@ -139,7 +141,7 @@ function AgentModelsContent(props: AgentModelsScreenProps & Readonly<{
     const serverId = administration.projectionScope?.serverId
         ?? (administrationTargetSelection.selectedTarget === null ? accountScope?.serverId ?? null : null);
     const { mutateProviderModelSettings, setProviderDefaultModelSelection } = useProviderActionClient(serverId);
-    const providerCatalog = useProviderCatalogForServer(serverId, undefined, { enabled: focused && enabled });
+    const providerCatalog = useProviderCatalogForServer(serverId, undefined, { enabled: presented && enabled });
     const modelConnectionIds = React.useMemo(() => providerCatalog?.data?.connections.map(connection => connection.id) ?? [],
         [providerCatalog?.data?.connections]);
     const resolveCurrentExecutionTarget = React.useCallback(() => {
@@ -155,7 +157,7 @@ function AgentModelsContent(props: AgentModelsScreenProps & Readonly<{
         };
     }, [administrationTargetSelection, executionTarget]);
     const projection = useAgentModelsProjection({
-        active: focused,
+        active: presented,
         enabled, machineId, serverId, agentTargetKey: props.agentTargetKey, connectionIds: modelConnectionIds,
     });
     const settingsAccess = React.useMemo(

@@ -24,7 +24,8 @@ import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurfac
 import { ModalPaneBoundaryView } from '@/components/ui/panels/ModalPaneBoundary';
 import { useProjectPageBack } from '@/components/projects/detail/projectPageBack';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
+import { useDestinationFocusSignal, useDestinationInstanceKey, useDestinationPresentationSignal } from '@/components/appShell/workspace/destinationInstanceContext';
+import { readPaneScopeInstanceKey } from './paneScopeIdentity';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useAppPaneContext } from './AppPaneProvider';
 import { AppPaneContext } from './AppPaneContext';
@@ -302,6 +303,11 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
     // Focus only starts and stops this scope's activation and reconciliation: followed by subscription,
     // so a tab switch does not render the pane scope.
     const screenFocus = useDestinationFocusSignal();
+    const presentation = useDestinationPresentationSignal();
+    const instanceKey = useDestinationInstanceKey();
+    // A qualified scope has one owner. A shared scope still reconciles from the active page.
+    const recovery = instanceKey !== null && readPaneScopeInstanceKey(props.scopeId) === instanceKey
+        ? presentation : screenFocus;
     // Activation reads the current creation input; resizing or changing preferences
     // must not activate the scope again. The reducer ignores it for retained scopes.
 
@@ -340,12 +346,12 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
         props.mainColumn !== undefined && mainHiddenPreference && layout.kind !== 'single'
         && (rightOpen || effectiveDetailsOpen)
     ), [effectiveDetailsOpen, mainHiddenPreference, props.mainColumn, rightOpen]);
-    React.useEffect(() => followSignal(screenFocus, (screenFocused) => {
-        // Route-owned details cannot be seen by the reducer. Reconcile them here with every host.
-        if (props.selectedPaneTabKey === undefined && screenFocused && mainHiddenPreference && !rightOpen && !effectiveDetailsOpen) {
+    React.useEffect(() => followSignal(recovery, (ownerShown) => {
+        // Route-owned details cannot be seen by the reducer.
+        if (props.selectedPaneTabKey === undefined && ownerShown && mainHiddenPreference && !rightOpen && !effectiveDetailsOpen) {
             dispatch({ type: 'setMainHidden', scopeId: props.scopeId, hidden: false });
         }
-    }), [dispatch, effectiveDetailsOpen, mainHiddenPreference, props.scopeId, props.selectedPaneTabKey, rightOpen, screenFocus]);
+    }), [dispatch, effectiveDetailsOpen, mainHiddenPreference, props.scopeId, props.selectedPaneTabKey, recovery, rightOpen]);
     const drawerControls = React.useRef<Readonly<{ open(): void; close(): void }> | null>(null);
     const receiveDrawerControls = React.useCallback((controls: typeof drawerControls.current) => {
         drawerControls.current = controls;

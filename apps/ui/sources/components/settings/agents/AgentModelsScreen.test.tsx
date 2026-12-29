@@ -1292,9 +1292,16 @@ describe('AgentModelsScreen provider settings safety', () => {
     // Withdraw the prior test's hydrated snapshot, then hold only HTTP delivery open.
     resetProviderCatalogSnapshotsForTests();
     expect(getProviderCatalogSnapshot(scope)).toBeNull();
-    const screen = await renderScreen(
-      <AgentModelsScreen agentTargetKey="agent:happier.agent.codex/codex" runtimeAgentId={null} />,
-    );
+    const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+    const page = (visible: boolean) => <DestinationInstanceContext.Provider value={{
+      tabId: 'agent-models', ref: { kind: 'settings', params: {} }, pathname: '/settings/agents',
+      stackOwned: true, focused: false, visible, isFocused: () => false,
+    }}><AgentModelsScreen agentTargetKey="agent:happier.agent.codex/codex" runtimeAgentId={null} /></DestinationInstanceContext.Provider>;
+    const before = account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1).length;
+    const screen = await renderScreen(page(false));
+    await act(async () => {});
+    expect(account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)).toHaveLength(before);
+    await screen.update(page(true));
     expect(getProviderCatalogSnapshot(scope)?.status).toBe('loading');
     expect(screen.findAllByType(Item).some(row => row.props.loading === true)).toBe(true);
     expect(screen.getTextContent()).not.toContain('Provider needs attention');

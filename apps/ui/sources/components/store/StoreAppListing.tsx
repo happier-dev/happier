@@ -18,7 +18,7 @@ import {
 } from '@/components/capabilities/add/CapabilityAddModal';
 import { CapabilityListingSections } from '@/components/capabilities/add/CapabilityListingSections';
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
+import { useIsFocused, useIsPresented } from '@/components/appShell/workspace/destinationRoute';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
@@ -94,12 +94,8 @@ function StoreAppListingRead(
     children: (state: StoreAppListingControllerState) => React.ReactNode;
   }>,
 ): React.ReactNode {
-  const focused = useIsFocused();
-  const visible = useLayoutPresentationActive();
-  const demand = React.useMemo(
-    () => ({ presented: focused && visible }),
-    [focused, visible],
-  );
+  const presented = useIsPresented();
+  const demand = React.useMemo(() => ({ presented }), [presented]);
   const listing = useStoreAppListing({
     selection: props.selection,
     lifetime: props.lifetime,
@@ -233,9 +229,7 @@ export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPres
     (): StoreMarkFacts => ({ kind: 'app', title: summary.title, brand: admitRegistrySummaryMark(summary).brandMark ?? null }),
     [summary],
   );
-  const focused = useIsFocused();
-  const visible = useLayoutPresentationActive();
-  const presented = focused && visible;
+  const presented = useIsPresented();
   // The strip keeps only what no row below says again (S10 fix 9): volumes and the first-run admin are rows.
   const facts = React.useMemo((): FactStripFact[] => !app ? [] : appListingHeadlineFacts({
     services: app.compose.services.length,

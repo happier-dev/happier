@@ -672,6 +672,35 @@ describe('useApprovalArtifact', () => {
         expect(hook.getCurrent().error).toBe(false);
     });
 
+    it('fetches a cold approval when its unfocused pane is shown', async () => {
+        const serverId = await addHome(null);
+        const artifactId = await openPresentUserApproval(serverId);
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.getState().deleteArtifact(artifactId);
+        const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+        const { createElement, useState } = await import('react');
+        let show!: () => void;
+        const Screen = ({ children }: import('react').PropsWithChildren) => {
+            const [visible, setVisible] = useState(false);
+            show = () => setVisible(true);
+            return createElement(DestinationInstanceContext.Provider, { value: {
+                tabId: 'approval', ref: { kind: 'reviews', params: {} }, pathname: '/reviews', visible, focused: false,
+                isFocused: () => false,
+            } }, children);
+        };
+        const reads = () => harness.requestsFor(`/v1/artifacts/${artifactId}`).length;
+        const baseline = reads();
+        const hook = await renderHook(() => useApprovalArtifact({ artifactId, serverId: null }), { wrapper: Screen });
+        await flushHookEffects();
+        expect(reads()).toBe(baseline);
+        expect(hook.getCurrent().artifact).toBeNull();
+
+        await act(async () => show());
+        await waitForHomeGovernance(() => expect(hook.getCurrent().artifact?.id).toBe(artifactId));
+        expect(reads()).toBeGreaterThan(baseline);
+        expect(hook.getCurrent().error).toBe(false);
+    });
+
     it('observes a committed terminal receipt on an open active-Home detail without reopening or polling', async () => {
         const serverId = await addHome(null);
         const artifactId = await openPresentUserApproval(serverId);

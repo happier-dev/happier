@@ -491,7 +491,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                                 action={{ label: t('workflows.triggers.popover.tryAgain'), onPress: libraryView.accountWorkflows.retry }} /> : null}
                             <AddressedAccountTriggers triggerLinkAnchor={libraryFrame} />
                         </>}
-                        <WorkflowRepositorySection lifetime={libraryView.lifetime} focused={focused} needle={needle}
+                        <WorkflowRepositorySection lifetime={libraryView.lifetime} needle={needle}
                             onNewWorkflow={newWorkflow} />
                         {firstVisit ? (
                             <View style={styles.importLine}>

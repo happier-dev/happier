@@ -32,8 +32,7 @@ import { useWidgetInstanceNetworkEditor } from '@/components/widgets/surface/use
 import type { UiSurfaceNetworkRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
 import { getWidgetSizeFootprintV1 } from '@happier-dev/protocol/widgets';
 
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
-import { useDestinationInstanceFacts } from '@/components/appShell/workspace/destinationInstanceContext';
+import { useIsFocused, useIsPresented } from '@/components/appShell/workspace/destinationRoute';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useWidgetAreaRuntime } from '@/components/widgets/surface/WidgetAreaPluginUi';
 import { useCoarsePrimaryPointer } from '@/components/sessions/transcript/messageActions/rowActionRevealHost';
@@ -279,7 +278,7 @@ const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: Wid
     const accountLifetime = props.port.accountLifetime;
     const viewer = useActiveServerAccountScope(undefined, accountLifetime === undefined);
     const focused = useIsFocused();
-    const visible = useDestinationInstanceFacts()?.visible ?? focused;
+    const visible = useIsPresented();
     const scopeCurrent = ready !== null && (accountLifetime ? accountLifetime.isCurrent()
         : !!viewer && areServerProfileIdentifiersEquivalent(viewer.serverId, ready.surface.serverId)
             && (viewer.accountId === ready.surface.accountId || ready.admittedViewer?.serverId === viewer.serverId && ready.admittedViewer.accountId === viewer.accountId));
@@ -864,18 +863,18 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
     // Proximity admits the body once. Loaded content stays mounted on scroll return,
     // and no longer subscribes to scroll eligibility after that admission.
     const [opened, setOpened] = React.useState(false);
-    const { near, measured, measure } = useMeasuredNearViewport(opened ? null : tracker, sectionRef, focused, instance.id);
+    const { near, measured, measure } = useMeasuredNearViewport(opened ? null : tracker, sectionRef, props.dragCurrent, instance.id);
     const demandBuiltinId = instance.definition.kind === 'builtin' ? instance.definition.id
         : candidate?.authoredDefinition?.body.kind === 'builtin' ? candidate.authoredDefinition.body.id : undefined;
     // Collapsed cards wait until expanded; admitted bodies retain their content
     // under withdrawn presentation so expanding shows it at once.
     if (near && !collapsed && !opened) setOpened(true);
-    const shown = props.current && focused && opened && !collapsed;
+    const shown = props.dragCurrent && opened && !collapsed;
     useWidgetFramePlacementDemand(instance.id, demandBuiltinId, measured ? shown : null);
     const lastBodyHeight = useWidgetBodyLastHeight();
     // A hidden retained page keeps the body and ⋯ it last showed (demand withdraws with presentation and
     // with `shown`), so a hide tears nothing down and a show rebuilds nothing.
-    const active = usePresentedValue(props.current && focused && opened);
+    const active = usePresentedValue(props.dragCurrent && opened);
     const chromeCurrent = usePresentedValue(props.current);
     const focusEligible = usePluginSurfaceFocusEligibility();
     const currentUiEligible = usePluginSurfaceCurrentUiContextEligibility();
@@ -1070,7 +1069,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
         // Host lifecycle can withdraw executable demand while retaining its room.
         children: active ? (
             // Fills the frame's body room so a state replacing the body sits balanced in the card.
-            <PluginSurfaceFocusEligibilityProvider active={focusEligible && !collapsed} presentationActive={!collapsed}
+            <PluginSurfaceFocusEligibilityProvider active={focusEligible && !collapsed} presentationActive={shown}
                 currentUiContextActive={currentUiEligible && !collapsed}>
             <View testID={`${testID}.bodyHeight`} onLayout={onBodyLayout} style={{ flexGrow: 1 }}>
             <WidgetFrameBodyCaptionContext.Provider value={setBodyCaption}>
@@ -1116,7 +1115,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
             </View>
             </PluginSurfaceFocusEligibilityProvider>
         ) : <View testID={`${testID}.deferred`} style={{ minHeight: lastBodyHeight.read() }} />,
-    }), [active, collapsed, focusEligible, currentUiEligible, lastBodyHeight, candidate, definition.about, edit.onRepairInputs, groupNamesFollowed, instance, onBodyLayout, values.lend, bodyInstance, scopeSaidByPage, providedContext, context.projectContext, groupContext, runtime, surface, testID, size, props.admittedViewer, accountLifetime, props.othersCanWrite, props.isCurrent, props.isReadPending]);
+    }), [active, shown, collapsed, focusEligible, currentUiEligible, lastBodyHeight, candidate, definition.about, edit.onRepairInputs, groupNamesFollowed, instance, onBodyLayout, values.lend, bodyInstance, scopeSaidByPage, providedContext, context.projectContext, groupContext, runtime, surface, testID, size, props.admittedViewer, accountLifetime, props.othersCanWrite, props.isCurrent, props.isReadPending]);
 
     if (switchedOff) return null;
     return (

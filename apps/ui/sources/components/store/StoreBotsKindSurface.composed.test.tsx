@@ -18,7 +18,6 @@ const { createPlainPromptLibraryCatalogHomeFixture } = await import('@/dev/testk
 const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { Directory } = await import('./StoreKindPage');
-const { default: StoreBotsKindSurface } = await import('./StoreBotsKindSurface');
 const { useStoreBotTemplateItem } = await import('./catalog/useStoreBotTemplateItem');
 const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
 const { resolveCompactAppDestinations, resolveDestinationRefFromHref } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
@@ -69,11 +68,19 @@ it.each(['open', 'add', 'bundled', 'picker', 'standalone'] as const)('opens the 
         : { ...resolved, params: { ...resolved.params, filters: JSON.stringify({ source: { include: [sourceId], exclude: [] } }) } };
     // A real ScrollView retains its content host; the tracker rejects a host that changed during measurement.
     const content = {};
-    const screen = await renderScreen(<DestinationInstanceHost tabId="bots" ref={target} pathname="/plugins/bots" focused visible
-        navigation={{ push: promptRegistriesRouterPushSpy, replace: () => {}, back: () => {}, setParams: () => {} }}>
-        <AppPaneProvider><StoreBotsKindSurface kind="bot" input={{ mode: 'browse', presented: true }} /></AppPaneProvider>
-    </DestinationInstanceHost>, { createNodeMock: node => node.type === 'ScrollView'
+    const { WorkspaceRouteBody } = await import('@/app/(app)/plugins/bots');
+    const navigation = { push: promptRegistriesRouterPushSpy, replace() {}, back() {}, setParams() {} };
+    const page = (visible: boolean, focused = false) => <DestinationInstanceHost tabId="bots" ref={target} pathname="/plugins/bots"
+        focused={focused} visible={visible} navigation={navigation}>
+        <AppPaneProvider><WorkspaceRouteBody /></AppPaneProvider>
+    </DestinationInstanceHost>;
+    const screen = await renderScreen(page(false), { createNodeMock: node => node.type === 'ScrollView'
         ? { getInnerViewRef: () => content, scrollTo: () => {} } : node.type === 'View' ? {} : null });
+    await act(async () => {});
+    expect(screen.findAllByType(Directory)).toHaveLength(0);
+    expect(fixture.requests.some(request => request.path === '/catalog.json')).toBe(false);
+    await screen.update(page(true));
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.kind.bot.header')).toBeTruthy());
     // The physical pane owner mounts its page only after the native layout boundary reports width.
     await act(async () => {
         for (const node of screen.root.findAll(candidate => typeof candidate.type === 'string' && typeof candidate.props.onLayout === 'function')) {
@@ -102,6 +109,7 @@ it.each(['open', 'add', 'bundled', 'picker', 'standalone'] as const)('opens the 
                     error: node.props.list.error, status: node.props.list.status })), tree: screen.tree.toJSON() }));
             throw error;
         });
+    await screen.update(page(true, true));
     const row = screen.findAllByType(Directory).flatMap(node => node.props.rows).find(row => row.title === 'Garden')!;
     if (path !== 'standalone') {
         expect(screen.findAllByType(Directory).map(node => node.props.label)).toEqual(['botTemplates.sharedWithYou', 'botTemplates.fromStore']);

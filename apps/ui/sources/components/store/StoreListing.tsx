@@ -14,6 +14,7 @@ import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/det
 import {
   Stack,
   useIsFocused,
+  useIsPresented,
   usePathname,
   useRouter,
   useLocalSearchParams,
@@ -324,12 +325,13 @@ export function StoreListingBody(
 ): React.ReactElement {
   const phone = useDeviceType() === 'phone';
   const focused = useIsFocused();
+  const presented = useIsPresented();
   const size: SurfaceStateSize =
     props.presentation === 'pane' ? 'details' : phone ? 'phone' : 'page';
   return (
-    <ListingTitleFocus>
+    <ListingTitleFocus focused={focused}>
       <StoreListingController reference={props.reference} onClose={props.onClose} onOpen={props.onOpen} continuationId={props.continuationId}
-        size={size} pushed={phone && props.presentation === 'page'} presented={focused}>
+        size={size} pushed={phone && props.presentation === 'page'} presented={presented}>
         {(state) => (
           <ListingContent
             state={state}
@@ -347,11 +349,13 @@ export function StoreListingBody(
 /**
  * Opening a listing moves focus to its title (S40 §9), once its details have drawn; Escape then returns it to the
  * row it came from (the pane host's focus return). The heading takes focus without joining the tab order.
+ * A listing that starts in a pane without the focus leaves the keyboard where it is, also when its pane gets it later.
  */
-function ListingTitleFocus(props: Readonly<{ children: React.ReactNode }>): React.ReactElement {
+function ListingTitleFocus(props: Readonly<{ focused: boolean; children: React.ReactNode }>): React.ReactElement {
   const ref = React.useRef<View>(null);
+  const openedFocused = React.useRef(props.focused);
   React.useEffect(() => {
-    if (Platform.OS !== 'web') return;
+    if (Platform.OS !== 'web' || !openedFocused.current) return;
     const node = ref.current as unknown as HTMLElement | null;
     if (!node || typeof node.querySelector !== 'function') return;
     const focusTitle = () => {

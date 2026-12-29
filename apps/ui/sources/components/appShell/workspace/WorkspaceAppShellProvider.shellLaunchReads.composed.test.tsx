@@ -12,6 +12,7 @@ import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppR
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import { startTestLaunchCurtain } from '@/dev/testkit/harness/launchCurtainHarness';
+import { createPlainV2SessionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createMachineMetadataFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { act } from 'react';
 import { renderScreen } from '@/dev/testkit';
@@ -34,6 +35,8 @@ vi.mock('expo-router', async () => ({
 }));
 vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({
     splitStreamingRevealTextParts: () => { throw new Error('Markdown is outside the shell launch'); },
 }));
@@ -62,6 +65,7 @@ const { AuthenticatedTeamSetupPlanProvider } = await import('@/components/teams/
 const { useOptionalWorkspaceNavigation, useWorkspaceFocusedPathname, useWorkspaceFocusedRoute } = await import('./WorkspaceNavigationContext');
 const { DestinationInstanceHost, useDestinationPathname } = await import('./DestinationInstanceHost');
 const { WorkspaceDestinationBody } = await import('./WorkspaceDestinationBody');
+const { ArchivedSessionsScreen } = await import('@/app/(app)/session/archived');
 const { useLaunchDestinationBodyMounted, useLaunchUsable, whenLaunchUsable } = await import('@/boot/launchCurtain');
 const { buildPluginAppPageRoutePath } = await import('@/components/plugins/pages/pluginPageRoute');
 const { profileDefaults } = await import('@/sync/domains/profiles/profile');
@@ -197,6 +201,12 @@ async function coldShellLaunch(pathname: string, beside?: React.ReactNode) {
                 const machine = createMachineFixture({ id: 'desk', metadata: createMachineMetadataFixture({ host: 'cold-pane-desk' }) });
                 return Response.json([createPlainMachineRowFixture({ id: machine.id, accountId, machine })]);
             }
+            if (path === '/v2/sessions/archived') {
+                const session = createPlainV2SessionRecordFixture({
+                    id: 'archived-beside', archivedAt: 2, active: false, metadata: { path: '/desk', summary: { text: 'Archived beside Settings', updatedAt: 2 } },
+                });
+                return Response.json({ sessions: [session], nextCursor: null, hasNext: false });
+            }
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
@@ -267,6 +277,27 @@ describe('a cold desktop launch of a destination beside the shell', () => {
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('cold-pane-desk'));
         } else {
             expect(paths).not.toContain('/v1/machines');
+        }
+    });
+
+    it.each([false, true])('loads archived Sessions only when the unfocused list is shown (%s)', async (visible) => {
+        const { paths, screen } = await coldShellLaunch('/settings/appearance',
+            <DestinationInstanceHost tabId="archived-beside" ref={{ kind: 'sessions', params: {} }} pathname="/session/archived"
+                focused={false} visible={visible} navigation={NO_NAVIGATION}>
+                <ArchivedSessionsScreen />
+            </DestinationInstanceHost>);
+        expect(screen.findHostByTestId('archived-sessions-screen')).toBeTruthy();
+        const layout = await vi.waitFor(() => {
+            const node = screen.findHostByTestId('session-list-content');
+            expect(node).toBeTruthy();
+            return node!;
+        });
+        await act(async () => layout.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 720, height: 900 } } }));
+        if (visible) {
+            await vi.waitFor(() => expect(paths).toContain('/v2/sessions/archived'));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Archived beside Settings'));
+        } else {
+            expect(paths).not.toContain('/v2/sessions/archived');
         }
     });
 

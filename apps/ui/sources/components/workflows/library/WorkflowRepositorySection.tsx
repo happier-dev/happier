@@ -4,7 +4,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HostCollection as Collection, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
 import { WORKFLOW_REPOSITORY_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useIsPresented, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useNavigateToProjectOpen } from '@/components/projects/activation/projectOpenPresentation';
 import { seedAndOpenProjectDraft } from '@/components/projects/activation/projectOpenDraftSeed';
 import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
@@ -108,11 +108,11 @@ export function WorkflowRepositoryTarget(props: Readonly<{
 
 export function WorkflowRepositorySection(props: Readonly<{
     lifetime: ServerAccountScopeLifetime | null;
-    focused: boolean;
     needle: string;
     onNewWorkflow: () => void;
 }>) {
     const router = useRouter();
+    const presented = useIsPresented();
     const [selection, setSelection] = React.useState<{ lifetime: ServerAccountScopeLifetime | null; target: WorkflowAuthoringTarget }>();
     const target = selection?.lifetime === props.lifetime && props.lifetime?.isCurrent() ? selection?.target ?? null : null;
     const checkout = target && isWorkflowProjectTarget(target) && target.directory ? target : null;
@@ -122,7 +122,7 @@ export function WorkflowRepositorySection(props: Readonly<{
     const workspaceRefId = useProjectAccountRows(rows => {
         if (!checkout || checkout.workspaceRefId || !scope || !rows || !areServerAccountScopesEqual(rows.scope, scope)) return checkout?.workspaceRefId;
         return resolveWorkflowProjectWorkspaceRefId({ ...checkout, serverId: scope.serverId, workspaceRefs: rows.workspaceRefs }) ?? null;
-    }, checkout !== null);
+    }, presented && checkout !== null);
     const needsProject = checkout !== null && workspaceRefId === null;
     const project = React.useMemo(() => checkout && workspaceRefId ? { ...checkout, workspaceRefId } : null, [checkout, workspaceRefId]);
     const navigateToProjectOpen = useNavigateToProjectOpen();
@@ -132,7 +132,7 @@ export function WorkflowRepositorySection(props: Readonly<{
             serverId: props.lifetime.scope.serverId, machineId: checkout.machineId,
             source: { kind: 'folder', path: checkout.directory }, materialization: { kind: 'attach' } } }), { tag: 'workflows.repository.addProject' });
     };
-    const catalog = useRepositoryWorkflowCatalog(project, props.lifetime, props.focused);
+    const catalog = useRepositoryWorkflowCatalog(project, props.lifetime, presented);
     const rows = React.useMemo(() => props.needle ? catalog.rows.filter(row => row.path.toLowerCase().includes(props.needle)) : catalog.rows,
         [catalog.rows, props.needle]);
     const open = React.useCallback((workflow: string | null) => {
