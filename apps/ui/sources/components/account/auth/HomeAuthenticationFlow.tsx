@@ -43,7 +43,9 @@ import {
 const homeActionTestId = ({ method, action }: HomeAuthenticationAction): string => `home-auth-${method.id}-${action.id}-${action.mode}`;
 const methodPresentationOf = (homeAction: HomeAuthenticationAction, certificate?: HomeAuthenticationCertificate | null) => {
     const providerName = homeAction.method.presentation?.displayName ?? getAuthProvider(homeAction.method.id)?.displayName ?? homeAction.method.id;
-    return describeHomeAuthenticationAction({ execution: homeAction.execution, providerName, certificate });
+    return describeHomeAuthenticationAction({
+        execution: homeAction.execution, providerName, providerPresentation: homeAction.method.presentation, certificate,
+    });
 };
 const methodLayer = 'home-auth-method';
 

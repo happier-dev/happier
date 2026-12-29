@@ -1005,10 +1005,12 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                             ? describeHomeAuthenticationAction({
                                 execution,
                                 providerName: action.presentation.displayName,
+                                providerPresentation: action.presentation,
                             })
                             : null;
-                        const iconName = asIconName(action.presentation.iconHint)
-                            ?? presentation?.iconName;
+                        const iconName = execution?.kind === 'oauth'
+                            ? presentation?.iconName
+                            : asIconName(action.presentation.iconHint) ?? presentation?.iconName;
                         /*
                          * A Home publishes sign-in and sign-up as separate actions of
                          * one native method. The shared presentation owner names each

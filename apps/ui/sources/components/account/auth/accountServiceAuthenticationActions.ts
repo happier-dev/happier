@@ -218,11 +218,8 @@ export function describeAccountServiceAuthenticationAction(
     serviceName: string,
 ): AccountServiceAuthenticationActionPresentation {
     const { method, action, execution } = entry;
-    const { providerName, badgeIconName } = describeOAuthProvider(method.id, method.presentation);
-    const base = describeHomeAuthenticationAction({ execution, providerName });
-    const iconName = execution.kind === 'oauth'
-        ? badgeIconName ?? base.iconName
-        : base.iconName;
+    const { providerName } = describeOAuthProvider(method.id, method.presentation);
+    const base = describeHomeAuthenticationAction({ execution, providerName, providerPresentation: method.presentation });
     const providerTitle = t('welcome.signUpWithProvider', { provider: providerName });
     // Email creation is its own journey (mailbox first), never the generated-key "get started".
     const emailPassword = execution.kind === 'email_password';
@@ -233,7 +230,7 @@ export function describeAccountServiceAuthenticationAction(
         subtitle: execution.kind === 'generated_key'
             ? t('welcome.welcomePrimarySubtitle')
             : providerProvision ? providerTitle : serviceName,
-        iconName,
+        iconName: base.iconName,
         ...(method.presentation?.connectButtonColor ? { accentColor: method.presentation.connectButtonColor } : {}),
     };
 }

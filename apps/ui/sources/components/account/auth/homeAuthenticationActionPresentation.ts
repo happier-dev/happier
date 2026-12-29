@@ -79,6 +79,7 @@ export function describeHomeAuthenticationAction(input: Readonly<{
     execution: HomeAuthenticationExecution;
     /** Localized or Home-published label, used only by real external providers. */
     providerName: string;
+    providerPresentation?: AuthEntryProviderPresentationV1;
     certificate?: HomeAuthenticationCertificate | null;
 }>): HomeAuthenticationActionPresentation {
     const execution = input.execution;
@@ -120,7 +121,7 @@ export function describeHomeAuthenticationAction(input: Readonly<{
     return {
         slug: `provider-${execution.providerId}`,
         title: t('welcome.signUpWithProvider', { provider: input.providerName }),
-        iconName: oauthProviderIconName(execution.providerId),
+        iconName: oauthProviderIconName(execution.providerId, input.providerPresentation),
     };
 }
 

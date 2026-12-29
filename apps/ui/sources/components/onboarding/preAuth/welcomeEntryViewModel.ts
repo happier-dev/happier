@@ -156,7 +156,9 @@ function describeAction(
             const kind = request.execution.kind;
             const serviceMethod = request.authority.purpose === 'account_service';
             const certificate = serviceMethod ? null : homeCertificate;
-            const presentation = describeHomeAuthenticationAction({ execution: request.execution, providerName: provider, certificate });
+            const presentation = describeHomeAuthenticationAction({
+                execution: request.execution, providerName: provider, providerPresentation: request.method.presentation, certificate,
+            });
             const browserChoice = presentation.browserChoice;
             const certificateSource = kind === 'mtls' && certificate ? 'device' as const : undefined;
             const newHere = action.labelRole === 'new_here';
@@ -205,7 +207,10 @@ function describeWay(row: WelcomeEntryModel['actions'][number], index: number, h
     const { execution, method } = action.request;
     const provider = method.presentation?.displayName ?? getAuthProvider(method.id)?.displayName ?? method.id;
     const presentation = describeHomeAuthenticationAction({
-        execution, providerName: provider, certificate: action.request.authority.purpose === 'home' ? homeCertificate : null,
+        execution,
+        providerName: provider,
+        providerPresentation: method.presentation,
+        certificate: action.request.authority.purpose === 'home' ? homeCertificate : null,
     });
     const tag = action.labelRole === 'login' && action.lastUsed ? t('addFlows.signInLastUsed') : undefined;
     const way = (display: Omit<Way['display'], 'testID'>, submit: string, note: string, slug = presentation.slug): Way => ({

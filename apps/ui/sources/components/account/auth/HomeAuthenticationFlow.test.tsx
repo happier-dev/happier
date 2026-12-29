@@ -435,6 +435,7 @@ describe('HomeAuthenticationFlow', () => {
             />
         </AuthProvider></StepMotionStage>);
 
+        expect(screen.findByTestId(testId)?.findAllByType(Icon).map(icon => icon.props.name)).toContain(iconHint);
         await screen.pressByTestIdAsync(testId);
         if (host === 'tauri') {
             const start = boundary.request.mock.calls.find(([url]) => String(url).includes(`/external/${providerId}/params`));
