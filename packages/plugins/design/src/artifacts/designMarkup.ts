@@ -398,6 +398,7 @@ export const designRepoMarkup = { repoFrameAttribute, repoTextPrefix, layerIdAtt
 type RepoImport = Readonly<{
     issue: (offset: number, message: string) => void;
     frameStyles: (styles: DesignStylesV1) => void;
+    automaticLayerIds?: 'fresh';
 }>;
 
 /** The importer names an unmarked layer after its place in the file, so after a change in front of it the name means another layer. */
@@ -461,6 +462,7 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
         const valid = z.safeParse(designId, requested);
         if (valid.success && !Object.hasOwn(tree.nodes, valid.data)) return valid.data;
         if (requested !== undefined) report(node, 'Invalid or duplicate layer identity.');
+        if (repo.automaticLayerIds === 'fresh') return globalThis.crypto.randomUUID();
         const id = `repo-${computeSha256HexDigest(String(node.startIndex ?? 0))}`;
         let candidate = id;
         for (let suffix = 2; Object.hasOwn(tree.nodes, candidate); suffix++) candidate = `${id}-${suffix}`;

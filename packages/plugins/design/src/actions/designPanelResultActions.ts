@@ -111,9 +111,10 @@ function projectNotePublications({ revision: baseRevision, ...ref }: DesignPanel
     });
 }
 
-function importPanelFrame(html: string) {
+function importPanelFrame(html: string, automaticLayerIds?: 'fresh') {
     let styles: DesignStylesV1 = {};
-    const layerTree = importDesignHtml(html, { repo: { issue: () => undefined, frameStyles(value) { styles = value; } } });
+    const layerTree = importDesignHtml(html, { repo: { issue: () => undefined, frameStyles(value) { styles = value; },
+        ...(automaticLayerIds ? { automaticLayerIds } : {}) } });
     if (!layerTree.roots.length) {
         throw new PluginError({ code: 'design_invalid_edit', message: 'The draft has no importable layers.' });
     }
@@ -200,7 +201,7 @@ export const designPanelResultActions = {
                     const frame = current.frames[source.frameId]!;
                     return projectNativeJsonValueForTransport({ title, revision: best.revision, frameRevision: frame.frameRevision, draft: { ...current,
                         nodes: { ...current.nodes, [source.frameId]: { ...current.nodes[source.frameId]!, title } },
-                        frames: { ...current.frames, [source.frameId]: { ...frame, stylesheet: retainDesignLockedStylesheet(frame), ...importPanelFrame(html) } },
+                        frames: { ...current.frames, [source.frameId]: { ...frame, stylesheet: retainDesignLockedStylesheet(frame), ...importPanelFrame(html, 'fresh') } },
                     } });
                 }
                 if ('source' in input) {

@@ -86,6 +86,7 @@ import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 import { designPanelStartAction } from '../actions/designPanelActions.js';
 import { designActions } from '../actions/designActions.js';
 import { designPanelResultActions } from '../actions/designPanelResultActions.js';
+import { projectDesignDiscussionMessage, projectDesignDiscussionRead } from '../actions/designCommentActions.js';
 import { runDesignRenderAction } from '../actions/designRenderActions.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { designPlacements, DESIGN_PANEL_CARD_ID } from '../ui/designPage.js';
@@ -804,7 +805,9 @@ it.each([
                         return { kind: 'cancelled', code: 'workflow_cancel_requested' };
                     }
                     return { kind: 'completed', resultEncoding: 'typed', result: {
-                        title: `Round ${round}`, hypothesis: 'Lead with the most important control.', html: `<h1>Improved hero ${round}</h1>`,
+                        title: `Round ${round}`, hypothesis: 'Lead with the most important control.', html: judge === 'improve_saves_twice'
+                            ? `<div data-design-repo-frame="">${round === 1 ? '<button>Join</button>' : '<p>Refund policy</p>'}<h2 data-node-id="retained"><!--design-text:"retained-text"-->Terms</h2></div>`
+                            : `<h1>Improved hero ${round}</h1>`,
                     } };
                 }
                 if (params.step.id !== 'improveJudge') throw new Error(`Unexpected improvement step ${params.step.id}`);
@@ -1307,6 +1310,18 @@ it.each([
                 .toMatchObject([{ round: 0, status: 'saved' }, { round: 1, status: 'saved', revision: afterSaveRevision },
                     { round: 2, status: 'saved', revision: { ...afterSaveRevision, bodyVersion: afterSaveRevision.bodyVersion + 1 } }]);
             expect(noteThreads).toHaveLength(4);
+            const firstRevision = improvementWorks.get(afterSaveRevision.bodyVersion)!;
+            const latest = improvementWorks.get(improvementHead.bodyVersion)!;
+            const firstPin = discussions.list(target.ref.artifactId).discussions
+                .find(row => row.firstMessage?.discussionId === noteThreads[0])?.firstMessage;
+            if (!firstPin) throw new Error('Expected the published first-round note');
+            const messages = [projectDesignDiscussionMessage(firstPin, accountId)];
+            expect(projectDesignDiscussionRead(firstPin, messages, target.ref, firstRevision, afterSaveRevision).thread)
+                .toMatchObject({ where: expect.stringContaining('Join'), reviewNote: 'Round 1 heading' });
+            const earlier = projectDesignDiscussionRead(firstPin, messages, target.ref, latest, improvementHead).thread;
+            expect(earlier).toMatchObject({ unpinned: true, earlier: true });
+            expect(earlier?.reviewNote).toBeUndefined();
+            expect(latest.frames.hero!.layerTree.nodes.retained).toEqual(firstRevision.frames.hero!.layerTree.nodes.retained);
             const first = await openFinishedPanel(undefined, false, true);
             const showRound = async (card: typeof first, round: number) => {
                 const tab = card.tabs().find(item => item.getAttribute('aria-label')?.split(',')[0] === `Round ${round}`);
