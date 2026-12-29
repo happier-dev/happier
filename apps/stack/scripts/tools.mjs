@@ -23,9 +23,13 @@ const TOOL_SCRIPTS = {
 };
 
 async function runTool(rootDir, scriptRel, forwarded) {
-  const result = await runForegroundChild({ command: process.execPath,
+  const result = await runForegroundChild({
+    command: process.execPath,
     args: [join(rootDir, scriptRel), ...forwarded],
-    options: { cwd: rootDir, env: process.env, stdio: 'inherit' } });
+    // hstack signals this dispatcher by PID. Give the tool its own group so it
+    // receives the relayed interrupt once, including when started from a terminal.
+    options: { cwd: rootDir, env: process.env, stdio: 'inherit', detached: process.platform !== 'win32' },
+  });
   if (result.signal) process.kill(process.pid, result.signal);
   else process.exitCode = result.exitCode ?? 1;
 }
