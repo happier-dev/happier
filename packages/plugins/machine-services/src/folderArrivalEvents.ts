@@ -161,7 +161,12 @@ export const FolderFileArrivedPayloadV1Schema = defineProtocolObject({
     settleMs: settleMsSchema.optional(),
 }, { policy: 'closed' });
 
-type FileSnapshot = Readonly<{ sizeBytes: number; mtimeMs: number; fileIdentity?: string }>;
+type FileSnapshot = Readonly<{
+    sizeBytes: number;
+    mtimeMs: number;
+    fileIdentity?: string;
+    birthTimeNs?: string;
+}>;
 
 type FolderWatchDefinitions = readonly PluginCheckpointedEventSourceDefinitionV1[];
 type FolderReadContext = Pick<PluginInvocationContext, 'chosenMachine' | 'signal'>;
@@ -223,23 +228,29 @@ function readFileSystemIdentity(info: BigIntStats): string | undefined {
 
 function snapshotFile(info: BigIntStats): FileSnapshot {
     const fileIdentity = readFileSystemIdentity(info);
+    // Node can report zero or fall back to ctime when birth time is unavailable.
+    const birthTimeNs = info.birthtimeNs !== 0n && info.birthtimeNs !== info.ctimeNs
+        ? String(info.birthtimeNs)
+        : undefined;
     return {
         sizeBytes: Number(info.size),
         mtimeMs: Number(info.mtimeNs / 1_000_000n),
         ...(fileIdentity === undefined ? {} : { fileIdentity }),
+        ...(birthTimeNs === undefined ? {} : { birthTimeNs }),
     };
 }
 
 function isNewFolderFile(previous: FileSnapshot | undefined, current: FileSnapshot): boolean {
-    // Older checkpoints and filesystems without a file ID retain name-based baselining.
-    return previous === undefined || Boolean(previous.fileIdentity && current.fileIdentity && previous.fileIdentity !== current.fileIdentity);
+    return previous === undefined
+        || (previous.fileIdentity !== undefined && current.fileIdentity !== undefined && previous.fileIdentity !== current.fileIdentity)
+        || (previous.birthTimeNs !== undefined && current.birthTimeNs !== undefined && previous.birthTimeNs !== current.birthTimeNs);
 }
 
 async function scanDirectorySnapshot(directoryPath: string): Promise<Record<string, FileSnapshot>> {
     const entries = await readdir(directoryPath, { withFileTypes: true });
     // Avoid metadata reads for known non-files. The entry may have changed since readdir.
     const fileEntries = entries.filter((entry) => entry.isFile());
-    const snapshot: Record<string, FileSnapshot> = {};
+    const snapshot: Record<string, FileSnapshot> = Object.create(null);
     if (fileEntries.length === 0) return snapshot;
     let nextIndex = 0;
     const workerCount = Math.min(SCAN_STAT_CONCURRENCY, fileEntries.length);
@@ -497,7 +508,7 @@ export function createFolderArrivalEventSourceAdapter(
 
         async readPending(context, definitions) {
             const limit = 20;
-            const newest: Array<{
+            const candidates: Array<{
                 state: LiveWatchState;
                 key: string;
                 sourceInstanceId: string;
@@ -505,7 +516,6 @@ export function createFolderArrivalEventSourceAdapter(
                 pending: PendingFile;
                 previous: FileSnapshot | undefined;
             }> = [];
-            let total = 0;
             for (const [key, sourceInstanceId] of watchKeys(definitions, ref => ref.machineId === context.chosenMachine?.machineId)) {
                 const state = liveWatchers.get(key);
                 const baseline = state?.baselineFiles;
@@ -514,27 +524,39 @@ export function createFolderArrivalEventSourceAdapter(
                     const previous = Object.hasOwn(baseline, relativePath) ? baseline[relativePath] : undefined;
                     // A change to a known name is an edit. A rename can replace that name with a new file.
                     if (previous && !pending.renamed) continue;
-                    total += 1;
-                    if (newest.length === limit && pending.writeOrder <= newest[limit - 1]!.pending.writeOrder) continue;
-                    const position = newest.findIndex(file => file.pending.writeOrder < pending.writeOrder);
-                    newest.splice(position < 0 ? newest.length : position, 0,
-                        { state, key, sourceInstanceId, relativePath, pending, previous });
-                    if (newest.length > limit) newest.pop();
+                    candidates.push({ state, key, sourceInstanceId, relativePath, pending, previous });
                 }
             }
 
             context.signal.throwIfAborted();
-            const previews = await Promise.all(newest.map(async ({ state, key, sourceInstanceId, relativePath, pending, previous }) => {
-                const info = await readFolderFileInfo(state.directoryPath, relativePath).catch(() => null);
-                if (info === null || state.settleTimers.get(relativePath) !== pending) return null;
-                const file = snapshotFile(info);
-                if (!isNewFolderFile(previous, file)) return null;
-                const previewId = computeCanonicalDomainSeparatedDigest('happier.machine.folder.arrival.preview.v1', [key, relativePath]);
-                return { previewId, sourceInstanceId, directoryPath: state.directoryPath, relativePath,
-                    sizeBytes: file.sizeBytes, lastWriteAt: file.mtimeMs, settleMs: state.settleMs };
-            }));
-            context.signal.throwIfAborted();
-            return { files: previews.filter(file => file !== null), remainingCount: total - newest.length };
+            candidates.sort((left, right) => right.pending.writeOrder - left.pending.writeOrder);
+            const files: Array<FolderPendingReadResultV1['files'][number]> = [];
+            let remainingCount = 0;
+            // Read only until the list is full; what is left unread counts as remaining.
+            for (let offset = 0; offset < candidates.length; offset += SCAN_STAT_CONCURRENCY) {
+                if (files.length === limit) {
+                    remainingCount += candidates.length - offset;
+                    break;
+                }
+                const batch = candidates.slice(offset, offset + SCAN_STAT_CONCURRENCY);
+                const metadata = await Promise.all(batch.map(({ state, relativePath }) =>
+                    readFolderFileInfo(state.directoryPath, relativePath).catch(() => null)));
+                context.signal.throwIfAborted();
+                for (const [index, { state, key, sourceInstanceId, relativePath, pending, previous }] of batch.entries()) {
+                    const info = metadata[index];
+                    if (!info || state.settleTimers.get(relativePath) !== pending) continue;
+                    const file = snapshotFile(info);
+                    if (!isNewFolderFile(previous, file)) continue;
+                    if (files.length === limit) {
+                        remainingCount += 1;
+                        continue;
+                    }
+                    const previewId = computeCanonicalDomainSeparatedDigest('happier.machine.folder.arrival.preview.v1', [key, relativePath]);
+                    files.push({ previewId, sourceInstanceId, directoryPath: state.directoryPath, relativePath,
+                        sizeBytes: file.sizeBytes, lastWriteAt: file.mtimeMs, settleMs: state.settleMs });
+                }
+            }
+            return { files, remainingCount };
         },
 
         observePending(context, definitions, invalidate) {
@@ -693,10 +715,9 @@ export function createFolderArrivalEventSourceAdapter(
                 }
                 const { file } = settled;
                 if (reconcile || previous === undefined || previous.sizeBytes !== file.sizeBytes || previous.mtimeMs !== file.mtimeMs
-                    || previous.fileIdentity !== file.fileIdentity) {
+                    || previous.fileIdentity !== file.fileIdentity || previous.birthTimeNs !== file.birthTimeNs) {
                     (nextFiles ??= new Map(Object.entries(stored.files))).set(relativePath, file);
                 }
-                // Older checkpoints and filesystems without a file ID retain the existing name-based baseline.
                 if (!isNewFolderFile(previous, file)) {
                     continue;
                 }

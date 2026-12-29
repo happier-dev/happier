@@ -1,11 +1,12 @@
 import { AutomationEventAdmitInputV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { normalizePluginAccountStorageJsonValueV1 } from '@happier-dev/protocol/plugins/data/accountKvValueV1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, renameSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
+import { mkdirSync, renameSync, unlinkSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { lstat, mkdtemp, readdir, rename, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
     runCheckpointedPluginEventObserverV1,
     type BackgroundServiceContext,
@@ -382,7 +383,7 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
-    it('reads only the newest twenty pending files across selected folders on the Machine', async () => {
+    it('returns the newest twenty pending arrivals and counts the rest across selected folders', async () => {
         const folders = await Promise.all([makeTempWatchDir(), makeTempWatchDir()]);
         const { context } = createMemoryStorageContext();
         const reader = { ...context, chosenMachine: { machineId: 'machine-1', installationId: 'host-installation' } };
@@ -412,7 +413,7 @@ describe('settled machine-local folder file-arrival observer', () => {
             }
             vi.mocked(lstat).mockClear();
             const result = await adapter.readPending(reader, definitions);
-            expect.soft(vi.mocked(lstat)).toHaveBeenCalledTimes(20);
+            expect.soft(vi.mocked(lstat)).toHaveBeenCalledTimes(32);
             expect.soft(checkpointReads).not.toHaveBeenCalled();
             expect(result).toMatchObject({
                 files: Array.from({ length: 20 }, (_, offset) => ({ relativePath: `arrival-${999 - offset}.pdf` })),
@@ -421,6 +422,46 @@ describe('settled machine-local folder file-arrival observer', () => {
         } finally {
             observer.dispose();
             vi.useRealTimers();
+        }
+    });
+
+    it('ignores removed names and folders before limiting pending arrivals', async () => {
+        const dir = await makeTempWatchDir();
+        const { context } = createMemoryStorageContext();
+        const reader = { ...context, chosenMachine: { machineId: 'machine-1', installationId: 'host-installation' } };
+        const definition = makeDefinition(dir, 10_000);
+        const watcher = Object.assign(new EventEmitter(), { close() {} });
+        const watchAtBoundary = ((_path: string, callback: (event: string, filename: string) => void) => {
+            watcher.on('change', callback);
+            return watcher;
+        }) as unknown as typeof watch;
+        const adapter = createFolderArrivalEventSourceAdapter(Date.now, watchAtBoundary);
+        const subscription = adapter.subscribeWake!(async () => {});
+        try {
+            const args = { context, definition, definitions: [definition], source: adapter.decode(definition)!, isCurrent: async () => true };
+            const baseline = await adapter.observe(args);
+            await adapter.save({ ...args, checkpoint: baseline.checkpoint! });
+
+            const arrival = join(dir, 'transfer.pdf');
+            await writeFile(arrival, 'transfer');
+            watcher.emit('change', 'change', 'transfer.pdf');
+            for (let index = 0; index < 21; index += 1) {
+                const name = `other-${index}`;
+                if (index % 2 === 0) mkdirSync(join(dir, name));
+                else {
+                    await writeFile(join(dir, name), 'removed');
+                    await unlink(join(dir, name));
+                }
+                watcher.emit('change', 'rename', name);
+            }
+
+            const preview = await adapter.readPending(reader, [definition]);
+            expect.soft(preview.files).toMatchObject([{ relativePath: 'transfer.pdf' }]);
+            expect.soft(preview.remainingCount).toBe(0);
+            await unlink(arrival);
+            expect(await adapter.readPending(reader, [definition])).toEqual({ files: [], remainingCount: 0 });
+        } finally {
+            subscription.dispose();
         }
     });
 
@@ -598,6 +639,50 @@ describe('settled machine-local folder file-arrival observer', () => {
             const fourth = await atomicSave('two');
             expect(new Set([first, second, third, fourth]).size).toBe(4);
             expect((await adapter.observe(args)).observations).toHaveLength(0);
+        } finally {
+            subscription.dispose();
+        }
+    });
+
+    it.runIf(process.platform === 'linux')('emits one arrival for a new file that reuses the baselined inode', async ({ skip }) => {
+        const dir = await makeTempWatchDir();
+        const target = join(dir, 'receipt.txt');
+        const timestamp = new Date('2026-01-01T00:00:00Z');
+        await writeFile(target, 'old');
+        await delay(10);
+        await utimes(target, timestamp, timestamp);
+        const previous = await lstat(target, { bigint: true });
+        skip(previous.birthtimeNs === 0n || previous.birthtimeNs === previous.ctimeNs,
+            'Temporary filesystem does not expose a distinct birth time');
+
+        const { context } = createMemoryStorageContext();
+        const definition = makeDefinition(dir);
+        const adapter = createFolderArrivalEventSourceAdapter();
+        const args = { context, definition, definitions: [definition], source: adapter.decode(definition)!, isCurrent: async () => true };
+        const wake = vi.fn(async () => {});
+        const subscription = adapter.subscribeWake!(wake);
+        try {
+            const baseline = await adapter.observe(args);
+            await adapter.save({ ...args, checkpoint: baseline.checkpoint! });
+
+            unlinkSync(target);
+            writeFileSync(target, 'new');
+            await delay(10);
+            await utimes(target, timestamp, timestamp);
+            const current = await lstat(target, { bigint: true });
+            skip(current.dev !== previous.dev || current.ino !== previous.ino,
+                'Temporary filesystem did not reuse the inode on immediate replacement');
+            expect(current.birthtimeNs).not.toBe(previous.birthtimeNs);
+            expect(current.birthtimeNs).not.toBe(current.ctimeNs);
+            expect(current.size).toBe(previous.size);
+            expect(current.mtimeNs).toBe(previous.mtimeNs);
+
+            await vi.waitFor(() => expect(wake).toHaveBeenCalled());
+            const result = await adapter.observe(args);
+            expect(result.observations).toMatchObject([{ payload: { relativePath: 'receipt.txt' } }]);
+            expect(result.checkpoint?.value.files['receipt.txt']?.birthTimeNs).toBe(String(current.birthtimeNs));
+            await adapter.save({ ...args, checkpoint: result.checkpoint! });
+            expect((await adapter.observe(args)).observations).toEqual([]);
         } finally {
             subscription.dispose();
         }
@@ -986,6 +1071,10 @@ describe('settled machine-local folder file-arrival observer', () => {
     it('does not report a downtime gap when no new file remains in the retained directory snapshot', async () => {
         const dir = await makeTempWatchDir();
         await writeFile(join(dir, 'existing.pdf'), 'original');
+        // Give the current file a creation timestamp distinct from its change timestamp where supported.
+        await delay(10);
+        const now = new Date();
+        await utimes(join(dir, 'existing.pdf'), now, now);
         const { context } = createMemoryStorageContext();
         const def = makeDefinition(dir, 50);
 
@@ -999,13 +1088,21 @@ describe('settled machine-local folder file-arrival observer', () => {
             source: decoded,
             isCurrent: async () => true,
         });
+        const checkpoint = initial.checkpoint!;
+        const { sizeBytes, mtimeMs, fileIdentity } = checkpoint.value.files['existing.pdf']!;
         await firstAdapter.save({
             context,
             definition: def,
             definitions: [def],
             source: decoded,
             isCurrent: async () => true,
-            checkpoint: initial.checkpoint!,
+            checkpoint: {
+                ...checkpoint,
+                value: {
+                    ...checkpoint.value,
+                    files: { 'existing.pdf': { sizeBytes, mtimeMs, ...(fileIdentity === undefined ? {} : { fileIdentity }) } },
+                },
+            },
         });
         sub1.dispose();
 
@@ -1439,9 +1536,9 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
-    it('FOLDER-01: updates checkpoint metadata without firing folder.file_arrived when an already-present baseline file is edited', async () => {
+    it.each(['existing.pdf', '__proto__'])('updates the baseline after editing %s without emitting an arrival', async name => {
         const dir = await makeTempWatchDir();
-        await writeFile(join(dir, 'existing.pdf'), 'v1');
+        await writeFile(join(dir, name), 'v1');
 
         const { context, store } = createMemoryStorageContext();
         const def = makeDefinition(dir, 50);
@@ -1464,6 +1561,7 @@ describe('settled machine-local folder file-arrival observer', () => {
                 isCurrent: async () => true,
             });
             expect(baseline.observations).toHaveLength(0);
+            expect.soft(Object.keys(baseline.checkpoint!.value.files)).toEqual([name]);
             await adapter.save({
                 context,
                 definition: def,
@@ -1474,7 +1572,7 @@ describe('settled machine-local folder file-arrival observer', () => {
             });
 
             // Edit the already-present baseline file in place (new size & mtime).
-            await writeFile(join(dir, 'existing.pdf'), 'v2-updated-baseline-content');
+            await writeFile(join(dir, name), 'v2-updated-baseline-content');
             await Promise.race([
                 woke,
                 new Promise<never>((_, reject) => setTimeout(() => reject(new Error('folder watch did not wake on edit')), 2000)),
@@ -1499,7 +1597,7 @@ describe('settled machine-local folder file-arrival observer', () => {
             });
 
             const saved = Array.from(store.values())[0]?.value as { files: Record<string, { sizeBytes: number }> };
-            expect(saved.files['existing.pdf']?.sizeBytes).toBe(Buffer.byteLength('v2-updated-baseline-content'));
+            expect(saved.files[name]?.sizeBytes).toBe(Buffer.byteLength('v2-updated-baseline-content'));
         } finally {
             sub.dispose();
         }
