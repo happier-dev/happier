@@ -109,7 +109,8 @@ export function registerBrowserLiveCapture(input: Readonly<{
                         const viewerInput = (controlEpoch: number) => humanViewer ? {
                             controlling: viewerControlling(), controlEpoch,
                         } : undefined;
-                        let sentHoveredLink: string | null = null;
+                        // Undefined: what the viewer still shows is unknown, so the next report is sent whatever it says.
+                        let sentHoveredLink: string | null | undefined = null;
                         let hoverNavigationGeneration = input.contextCapture.getNavigationEvent?.(view)?.navigationGeneration;
                         const subscription = await input.producer.start({ view, purpose: humanViewer ? 'humanViewer' : undefined,
                             onFrame: frame => { latest = frame; imagePending = true; emitLatest(); },
@@ -170,7 +171,7 @@ export function registerBrowserLiveCapture(input: Readonly<{
                             if (event.kind === 'controllerChanged' || event.kind === 'navigationStarted'
                                 || event.kind === 'navigationCommitted' || event.kind === 'viewClosed'
                                 || (event.kind === 'navigationStateChanged' && event.navigationGeneration !== hoverNavigationGeneration)) {
-                                sentHoveredLink = null;
+                                sentHoveredLink = undefined;
                             }
                             if (event.kind === 'navigationStateChanged') hoverNavigationGeneration = event.navigationGeneration;
                             const navigation = humanViewer && event.kind === 'navigationStateChanged'

@@ -627,6 +627,14 @@ describe('browser live capture', () => {
                     { streamId: 'controller', url: null },
                 ]);
             });
+            // The person's own pointer move is reported around its effect; leaving the link still clears the address.
+            const readHovered = () => frames.filter(frame => frame.payloadKind === 'metadata' && frame.streamId === 'controller')
+                .map(frame => BrowserEventBatchV1Schema.parse(JSON.parse(Buffer.from(frame.payloadBase64, 'base64').toString('utf8'))).hoveredLink)
+                .filter(link => link !== undefined);
+            reportHoveredLink('https://example.test/third');
+            await automation.recordHumanInput({ ...view, authority: 'present_user' });
+            reportHoveredLink(null);
+            await vi.waitFor(() => expect(readHovered().slice(3)).toEqual(['https://example.test/third', null]));
             const broker = createBrowserDaemonControlBroker();
             broker.registerAdapter(adapter);
             const routes = createBrowserDaemonControlRoutes({ broker, automation: () => automation });
