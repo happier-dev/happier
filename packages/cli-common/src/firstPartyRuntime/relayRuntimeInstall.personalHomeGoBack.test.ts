@@ -174,7 +174,10 @@ describe('going back to the previous version of an own Home after a failed updat
   it('puts the data from before the press back when the previous version does not answer', async () => {
     broken.add('0.3.2').add('0.3.1');
     await expect(update('0.3.2')).rejects.toThrow();
-    await expect(update('', { goBack: true })).rejects.toMatchObject({ code: 'personal_home_update_retry_required' });
+    await expect(update('', { goBack: true })).rejects.toMatchObject({
+      code: 'personal_home_update_retry_required',
+      message: expect.stringMatching(/go back to version 0\.3\.1 again/iu),
+    });
     expect(restorePoint.recover).toHaveBeenCalledOnce();
     expect(restorePoint.finalize).not.toHaveBeenCalled();
     expect(await previous()).toMatchObject({ version: '0.3.1' });

@@ -205,7 +205,18 @@ describe.skipIf(process.platform !== 'linux')('own Home install, update and retr
         expect(unfinishedUpdate?.previous).toMatchObject({ version: '0.3.4' });
         expect(Date.now() - Date.parse(unfinishedUpdate!.previous!.dataFrom)).toBeLessThan(600_000);
 
+        // The first press is killed while the data is being put back; pressing again finishes it.
+        const restoreRuns = () => readdirSync(computer.happierHomeDir, { recursive: true })
+            .some((path) => String(path).endsWith('restore-journal.json'));
+        const killed = await start('relay.runtime.installOrUpdate.v1', { goBackToPreviousVersion: true });
+        await expect.poll(restoreRuns, { timeout: 120_000, interval: 5 }).toBe(true);
+        tasks.kill(killed);
+        expect(await tasks.waitForResult(killed)).toMatchObject({ ok: false });
+        expect(restoreRuns()).toBe(true);
+        expect((await status()).unfinishedUpdate).toEqual(unfinishedUpdate);
+
         expect(await runTask('relay.runtime.installOrUpdate.v1', { goBackToPreviousVersion: true })).toMatchObject({ ok: true });
+        expect(restoreRuns()).toBe(false);
         expect(await status()).toMatchObject({ healthy: true, version: '0.3.4' });
         expect(await status()).not.toHaveProperty('unfinishedUpdate');
         await expectAccountKept();

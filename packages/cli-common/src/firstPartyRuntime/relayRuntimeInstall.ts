@@ -1141,7 +1141,9 @@ function createInterruptedUpdateError(
             : `The Home update did not finish: ${readInstallFailureCause(cause)}.`,
         ...(detail.stopFailure === undefined ? [] : [`The Home could not be stopped: ${readInstallFailureCause(detail.stopFailure)}.`]),
         ...(detail.goBackFailure === undefined ? [] : [`The previous version could not be put back: ${readInstallFailureCause(detail.goBackFailure)}.`]),
-        `Your data was kept. Run Install or update again to finish it${detail.previous ? `, or go back to version ${detail.previous.version}` : ''}.`,
+        recoveryAction === 'retry_prior_runtime' && detail.previous
+            ? `Your data was kept. Go back to version ${detail.previous.version} again to finish it, or run Install or update again.`
+            : `Your data was kept. Run Install or update again to finish it${detail.previous ? `, or go back to version ${detail.previous.version}` : ''}.`,
     ].join(' '), { cause });
 }
 
@@ -1483,7 +1485,9 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
             // When this fails, its journal stays and the next attempt puts that data back first.
             // A copy an earlier attempt put back may have been used since: both sides stay as they are.
             if (!previousAnswered && restoreFacts.status !== 'finalization_available') await restorePoint?.recover().catch(() => undefined);
-            throw createInterruptedUpdateError('retry_prior_runtime', error);
+            throw createInterruptedUpdateError('retry_prior_runtime', error, {
+                previous: await readPreviousPersonalHomeVersion(params).catch(() => null),
+            });
         }
     }
     const result = { baseUrl: candidate.state.purpose.canonicalServerUrl, version: candidate.state.version };
