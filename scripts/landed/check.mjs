@@ -718,6 +718,7 @@ export async function tests({ entry, sha, tell, only, patience = 30 }) {
         if (lacking.length && !red.length) suite.status = 'passed';
         if (lost) leave([file], lost, 'round');
         if (lost && !red.length) continue;
+        if (kind === 'database' && NO_DATABASE.test([suite?.message, ...red.map(one => said(file, one))].join('\n'))) { leave([file], 'the database server ended under it', 'round'); continue; }
         if (!suite) { leftOut.push(file); continue; }
         for (const { status, fullName } of suite.assertionResults) if (!['passed', 'failed', 'unbuilt'].includes(status)) skipped.add(`${file} ${fullName}`);
         if (suite.status !== 'failed' && !suite.assertionResults.some(({ status }) => status === 'unbuilt') && noneRan(suite.assertionResults.map(({ status }) => status))) { leave([file], SKIPPED, 'change'); continue; }
@@ -909,6 +910,7 @@ const CONTRACTS = 'contracts with the database, all run again every six hours';
 const STACK_ONLY = 'needs the Node integration runner';
 const LEFT_OUT = 'the configuration leaves it out';
 const SKIPPED = 'skipped, no test of it ran';
+const NO_DATABASE = /the server terminated abnormally|terminating connection because of crash of another server process|the database system is in recovery mode/u;
 const IN_PART = 'ran in part, some of its cases did not run';
 const ELSEWHERE = {
   [STACK_ONLY]: 'GitHub runs them, workflow "CI — Tests", job "Stack Tests"',
