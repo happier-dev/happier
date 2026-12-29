@@ -11,6 +11,7 @@ import {
   type ActionExecuteResult,
   type ActionFailureCauseV1,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/home/governance/accounts';
 import { HomeMtlsMappingReviewV1Schema } from '@happier-dev/protocol/home/governance/settings';
 import { isDeploymentTelemetryNotSetUpV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { readDeploymentInstallationReplacementRefusalV1, readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -66,13 +67,15 @@ function describeCertificateMappingReview(details: unknown): string | undefined 
   const review = HomeMtlsMappingReviewV1Schema.safeParse(details).data;
   if (!review) return undefined;
   const { counts, items, nextCursor } = review.impact;
+  const displayedItems = items.slice(0, HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1);
+  const cursor = displayedItems.length < items.length ? displayedItems.at(-1)?.accountId : nextCursor;
   const name = (value: string) => stripVTControlCharacters(value).replace(/\p{Cc}+/gu, ' ');
   return [
     `Nothing was saved. This changes how certificates are recognised: ${counts.automatic} move along, `
       + `${counts.needsAttention} need attention, ${counts.blocked} blocked.`,
-    ...items.map(item => `  ${name(item.displayName ?? item.accountId)}: ${item.reason ? CERTIFICATE_REVIEW_REASONS[item.reason] : 'moves along'}`),
+    ...displayedItems.map(item => `  ${name(item.displayName ?? item.accountId)}: ${item.reason ? CERTIFICATE_REVIEW_REASONS[item.reason] : 'moves along'}`),
     ...(review.impact.teamRequiresCertificate ? ['  A Team accepts certificate sign-in only; it blocks this change.'] : []),
-    ...(nextCursor ? [`To see more, repeat the command with --mtls-mapping-cursor ${nextCursor}`] : []),
+    ...(cursor ? [`To see more, repeat the command with --mtls-mapping-cursor ${cursor}`] : []),
     review.confirmation ? `To save it, repeat the command with --mtls-mapping-confirmation ${review.confirmation}`
       : 'Resolve the listed links, then repeat the command.',
   ].join('\n');

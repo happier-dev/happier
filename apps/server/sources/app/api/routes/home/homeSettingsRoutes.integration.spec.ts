@@ -1,4 +1,4 @@
-import { captureSqliteTransactionModes } from "@/testkit/observeSqliteRequests";
+import { captureSqliteTransactionModes, observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import Fastify, { type InjectOptions } from "fastify";
 import { createApiServer } from "../../apiServer";
 import type { Fastify as HomeApi } from "../../types";
@@ -34,6 +34,7 @@ import { bugReportDiagnosticsRoutes } from '../diagnostics/bugReportDiagnosticsR
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import { resolveApiTrustProxy } from "../../utils/apiProxyTrust";
@@ -51,7 +52,7 @@ import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happi
 import { readPlansConfig } from '@/app/plans/plansConfig';
 import { registerHomePlanEditorRoutes } from '@/app/plans/registerHomePlanEditorRoutes';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
-import { HomeAuditListResultV1Schema, HomePlansEditorPreviewV1Schema, HomePlansEditorReadV1Schema, HomeSettingsInvalidErrorV1Schema, HomeSettingsProjectionV1Schema } from '@happier-dev/protocol/home/governance';
+import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, HomeAuditListResultV1Schema, HomePlansEditorPreviewV1Schema, HomePlansEditorReadV1Schema, HomeMtlsMappingReviewV1Schema, HomeSettingsInvalidErrorV1Schema, HomeSettingsProjectionV1Schema } from '@happier-dev/protocol/home/governance';
 import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from '@happier-dev/protocol/sessions/organization/constants';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '@happier-dev/protocol';
 
@@ -115,7 +116,7 @@ async function post(app: ReturnType<typeof createTestApp>, url: string, token: s
     return await app.inject({ method: "POST", url, headers: { authorization: `Bearer ${token}` }, payload });
 }
 
-function readForwardedIdentity(email: string) {
+function readForwardedIdentity(email: string, upn = "operator@directory.example.test") {
     const gatewayAddress = "192.0.2.10";
     const env = {
         HAPPIER_SERVER_TRUST_PROXY: gatewayAddress,
@@ -130,7 +131,7 @@ function readForwardedIdentity(email: string) {
     admitCertificateGatewayRequest(request, trustGateway);
     const evidence = readMtlsRequestEvidence({ request, env, headers: {
         "x-happier-client-cert-email": email,
-        "x-happier-client-cert-upn": "operator@directory.example.test",
+        "x-happier-client-cert-upn": upn,
     } });
     if (evidence.status !== "recognized") throw new Error(`Expected certificate evidence, got ${evidence.status}`);
     return evidence.identity;
@@ -448,6 +449,73 @@ describe("Home settings routes", () => {
             vi.unstubAllEnvs();
         }
     });
+
+    it.each([2, 20, HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 + 1, 1001])("reviews %i linked people in one request and reapplies the review on Save", async (people) => {
+        vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "https://home.example.test");
+        const owner = await createAccount("owner");
+        const app = createTestApp();
+        const key = "HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE";
+        const write = (payload: Record<string, unknown>) => post(app, "/v1/home/settings/set", owner.token, payload);
+        expect((await write({ expectedRevision: 0, values: { [key]: "san_email" } })).statusCode).toBe(200);
+        const accounts = Array.from({ length: people }, (_, index) => ({
+            id: `review-person-${index}`, encryptionMode: "plain", publicKey: `review-key-${index}`, name: `Person ${index}`,
+        }));
+        for (const data of portableQueryChunks({ values: accounts, bindingsPerValue: 4 })) {
+            await db.account.createMany({ data: [...data] });
+        }
+        const links = accounts.map(({ id }, index) => ({
+            accountId: id, provider: "mtls",
+            ...readForwardedIdentity(`person-${index}@example.test`, `person-${index}@directory.example.test`),
+        }));
+        for (const data of portableQueryChunks({ values: links, bindingsPerValue: 12 })) {
+            await db.accountIdentity.createMany({ data: [...data] });
+        }
+
+        const measure = async (payload: Record<string, unknown>) => {
+            sqliteStatements.length = 0;
+            let identityRows = 0;
+            let accountRows = 0;
+            const stop = observeSqliteRequests({ after: ({ model, action }, result) => {
+                if (action !== "findMany" || !Array.isArray(result)) return;
+                if (model === "AccountIdentity") identityRows += result.length;
+                if (model === "Account") accountRows += result.length;
+            } });
+            try {
+                const response = await write(payload);
+                return { response, cost: { statements: sqliteStatements.length, identityRows, accountRows } };
+            } finally { stop(); }
+        };
+
+        const draft = { expectedRevision: 1, values: { [key]: "san_upn" } };
+        const first = await measure(draft);
+        expect(first.response.statusCode).toBe(409);
+        const review = HomeMtlsMappingReviewV1Schema.parse(first.response.json());
+        const second = review.impact.nextCursor ? await measure({ ...draft, mtlsMappingCursor: review.impact.nextCursor }) : null;
+        if (people === HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 + 1) {
+            const lastShown = review.impact.items.at(HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 - 1);
+            if (!lastShown) throw new Error("Expected a complete first page");
+            const nextPage = await write({ ...draft, mtlsMappingCursor: lastShown.accountId });
+            expect(nextPage.statusCode).toBe(409);
+            const nextReview = HomeMtlsMappingReviewV1Schema.parse(nextPage.json());
+            expect(nextReview.impact.items).toHaveLength(1);
+            expect(nextReview.impact.items).toEqual(review.impact.items.slice(HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1));
+            expect(nextReview.impact.nextCursor).toBeNull();
+            expect(nextReview.confirmation).toBe(review.confirmation);
+        }
+        const save = await measure({ ...draft, mtlsMappingConfirmation: review.confirmation });
+        process.stderr.write(`Certificate review cost ${JSON.stringify({
+            people, first: first.cost, second: second?.cost ?? { statements: 0, identityRows: 0, accountRows: 0 }, save: save.cost,
+        })}\n`);
+
+        expect(review.impact.items).toHaveLength(people);
+        expect(review.impact.items.find(({ accountId }) => accountId === "review-person-0")).toEqual({
+            accountId: "review-person-0", displayName: "Person 0", status: "automatic", reason: null,
+        });
+        expect(review.impact.nextCursor).toBeNull();
+        expect(review.impact.counts).toEqual({ automatic: people, needsAttention: 0, blocked: 0 });
+        expect(save.response.statusCode).toBe(200);
+        expect(await db.accountIdentity.count({ where: { provider: "mtls", providerUserId: { endsWith: "@directory.example.test" } } })).toBe(people);
+    }, 60_000);
 
     it("reviews and rebinds a certificate identity rule change with existing certificate links", async () => {
         vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "https://home.example.test");

@@ -913,6 +913,45 @@ describe('Certificate on Sign-in platforms', () => {
         expect(harness.requestsFor('/v1/home/governance/set')).toHaveLength(0);
     });
 
+    it('reveals more affected people from the current review before applying it', async () => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-page.example', accountId: 'owner-1' });
+        const settingsPath = '/v1/home/settings/set';
+        const source = `${MTLS}IDENTITY_SOURCE`;
+        const confirmation = 'a'.repeat(64);
+        const items = Array.from({ length: 51 }, (_, index) => ({
+            accountId: `member-${index}`, displayName: `Person ${index}`, status: 'automatic', reason: null,
+        }));
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 7, entries: certificateEntries() }) });
+        harness.answer(serverId, settingsPath, { select: (input) => {
+            if (input && typeof input === 'object' && 'mtlsMappingConfirmation' in input) {
+                return { body: homeSettingsProjectionFixture({ revision: 8, entries: certificateEntries({ [source]: { value: 'fingerprint' } }) }) };
+            }
+            return { status: 409, body: {
+                error: 'home_mtls_mapping_review', confirmation,
+                impact: { counts: { automatic: items.length, needsAttention: 0, blocked: 0 }, items, nextCursor: null },
+            } };
+        } });
+        const screen = await renderScreen(<ModalProvider><HomeAdministrationSignInProvidersScreen serverId={serverId} /></ModalProvider>);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${ROW}.header`);
+        await screen.pressByTestIdAsync(`${ROW}.section:recognise.header`);
+        await screen.pressByTestIdAsync(`${ROW}.section:recognise.body.source:fingerprint`);
+        await screen.pressByTestIdAsync(`${ROW}.save`);
+
+        const review = 'home-certificate-mapping-review';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${review}-person:member-49`)).not.toBeNull());
+        expect(screen.findByTestId(`${review}-person:member-50`)).toBeNull();
+        await screen.pressByTestIdAsync(`${review}-load-more`);
+        expect(screen.findByTestId(`${review}-person:member-50`)).not.toBeNull();
+        expect(harness.requestsFor(settingsPath)).toHaveLength(1);
+        await screen.pressByTestIdAsync(`${review}-confirm`);
+        await waitForHomeGovernance(() => expect(harness.requestsFor(settingsPath).map(({ input }) => input)).toEqual([
+            { expectedRevision: 7, values: { [source]: 'fingerprint' } },
+            { expectedRevision: 7, values: { [source]: 'fingerprint' }, mtlsMappingConfirmation: confirmation },
+        ]));
+    });
+
     describe('confirming how people are recognised', () => {
         const SOURCE = `${MTLS}IDENTITY_SOURCE`;
         const FORMAT = `${MTLS}FORWARDED_FORMAT`;
@@ -1425,6 +1464,33 @@ describe('Certificate on Sign-in platforms', () => {
         expect(measured.renders.get('SignInProvidersContent') ?? 0).toBe(0);
         expect(measured.renders.get('HomeCertificateSaveBar') ?? 0).toBe(0);
         counts.stop();
+
+        const reachLink = `${ROW}.section:gateway.body.reach`;
+        await screen.pressByTestIdAsync(reachLink);
+        expect(routerPush).toHaveBeenLastCalledWith(`/settings/home/${serverId}/reach`);
+
+        routerPush.mockClear();
+        await screen.pressByTestIdAsync(`${ROW}.section:recognise.header`);
+        await screen.pressByTestIdAsync(`${ROW}.section:recognise.body.source:fingerprint`);
+        await screen.pressByTestIdAsync(`${ROW}.section:gateway.header`);
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.notSavedFooter');
+        const alert = vi.mocked(Modal.alert);
+        alert.mockImplementationOnce((_title, _message, buttons) => {
+            buttons?.find((button) => button.style === 'cancel')?.onPress?.();
+        });
+        await screen.pressByTestIdAsync(reachLink);
+        expect(routerPush).not.toHaveBeenCalled();
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.notSavedFooter');
+
+        alert.mockImplementationOnce((_title, _message, buttons) => {
+            buttons?.find((button) => button.style === 'destructive')?.onPress?.();
+        });
+        await screen.pressByTestIdAsync(reachLink);
+        await waitForHomeGovernance(() => {
+            expect(routerPush).toHaveBeenLastCalledWith(`/settings/home/${serverId}/reach`);
+            expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.notSavedFooter');
+        });
+        expect(harness.requestsFor('/v1/home/settings/set')).toHaveLength(0);
     });
 
     it('lets the Home choose how its gateway sends the certificate, offering only the identities that format carries', async () => {

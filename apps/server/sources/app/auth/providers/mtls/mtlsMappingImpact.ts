@@ -226,7 +226,11 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
 
     const cursorIndex = input.cursor === undefined ? -1 : entries.findIndex(entry => entry.accountId === input.cursor);
     if (input.cursor !== undefined && cursorIndex < 0) return { status: "conflict" };
-    const page = entries.slice(cursorIndex + 1, cursorIndex + 1 + HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1);
+    // A current client reveals the affected people from this response. Honor a cursor
+    // from a review already opened against an older server.
+    const page = input.cursor === undefined
+        ? entries
+        : entries.slice(cursorIndex + 1, cursorIndex + 1 + HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1);
     const labels = new Map<string, string | null>();
     for (const ids of portableQueryChunks({ values: page.map(entry => entry.accountId), bindingsPerValue: 1 })) {
         for (const row of await tx.account.findMany({ where: { id: { in: [...ids] } }, select: ACCOUNT_DISPLAY_PROFILE_SELECT })) {

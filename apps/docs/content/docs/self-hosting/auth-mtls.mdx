@@ -94,7 +94,12 @@ the **Certificate** card and turn on **Create an account at first sign-in**. Rea
 
 To change something later, open **Certificate** on **Sign-in providers** again. Each
 setting opens in place. Changing how people are recognised can affect certificates
-that are already linked, so Happier shows a review before it saves.
+that are already linked, so Happier shows a review before it saves. Choose **Load
+more** to see more people from the current review. Save checks the links again.
+If they changed while you were reviewing, reopen the review before saving.
+
+To manage direct connections for the same Home, choose **Reach** below **Direct
+connections** in the Certificate gateway settings.
 
 **Account type** on the same card says who can read what people keep on this Home.
 You change it in **Policies**, for every way to sign in.
@@ -316,8 +321,10 @@ review and save the proposed rule. Resolve the listed links before confirming.
 Avoid deploying a different rule over the saved values.
 
 In 0.3 development builds, `happier home settings set` shows the same review once
-the change is approved in the Happier app. For the next page, repeat the command
-with the same values and add `--mtls-mapping-cursor` with the cursor it printed.
+the change is approved in the Happier app. The terminal shows up to 50 people per
+page. For the next page, repeat the command with the same values and add
+`--mtls-mapping-cursor` with the cursor it printed. With `--json`, the review
+details include every row the Home returned.
 When you have seen every page, repeat it with `--mtls-mapping-confirmation` and the
 printed confirmation, and approve it again. If no confirmation is printed, resolve
 the listed links first.

@@ -25,9 +25,10 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { readDocumentFocusReturnRef } from '@/keyboard/focusReturn';
 import { t } from '@/text';
+import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 
 import type { HomeAdministrationContext } from '../../governance/homeAdministrationContext';
-import { homeAdministrationPoliciesPath } from '../../governance/homeAdministrationRoutes';
+import { homeAdministrationPoliciesPath, homeAdministrationReachPath } from '../../governance/homeAdministrationRoutes';
 import { HOME_AUTHENTICATION_SETTINGS } from '../../governance/homeAuthenticationSettings';
 import { HomeIrohModeRow } from '../../governance/HomeIrohModeRow';
 import { homeAdmissionModeLabel, homeGovernanceFailureNotice } from '../../governance/homeGovernanceLabels';
@@ -101,14 +102,18 @@ function BodyGroup(props: Readonly<{ title?: string; hint?: string; children?: R
 }
 
 /** A Home-wide page this setting belongs to, named as the phrase that leads there. */
-export function HomeCertificateLink(props: Readonly<{ label: string; href: string; testID: string }>) {
+export function HomeCertificateLink(props: Readonly<{ label: string; href: string; testID: string; guardDraft?: boolean }>) {
     const router = useRouter();
     return (
         <Text
             testID={props.testID}
             accessibilityRole="link"
             style={styles.link}
-            onPress={() => router.push(props.href as never)}
+            onPress={() => {
+                const navigate = () => router.push(props.href as never);
+                if (props.guardDraft) void runGuardedNavigation(navigate);
+                else navigate();
+            }}
         >
             {props.label}
         </Text>
@@ -319,6 +324,7 @@ function GatewaySection(props: SectionProps) {
                         />
                     </ItemGroup>
                     <Text style={styles.hint}>{t('homeGovernance.certificate.irohApplies')}</Text>
+                    <HomeCertificateLink testID={`${testID}.reach`} label={t('homeGovernance.reach.title')} href={homeAdministrationReachPath(props.serverId)} guardDraft />
                 </View>
             ) : reach?.failure ? (
                 <View style={styles.group}>

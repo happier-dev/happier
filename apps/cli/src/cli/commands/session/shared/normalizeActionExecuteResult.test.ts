@@ -8,6 +8,7 @@ import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDis
 import { formatCliActionFailureText, normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from './normalizeActionExecuteResult';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { LOCAL_SERVICES_PRESENTATION } from '@/cli/actions/localServicesPresentation';
+import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/home/governance/accounts';
 import { HomeMtlsMappingReviewV1Schema } from '@happier-dev/protocol/home/governance/settings';
 
 it('carries the API token refusal from the Home to the terminal', () => {
@@ -150,6 +151,31 @@ describe('CLI Action failure presentation', () => {
     const ready = { ...details, confirmation: 'a'.repeat(64), impact: { ...details.impact, nextCursor: null } };
     expect(formatCliActionFailureText(undefined, { errorCode: details.error, details: ready }))
       .toContain(`--mtls-mapping-confirmation ${'a'.repeat(64)}`);
+  });
+
+  it('shows one page of a full certificate review in the terminal and keeps every row in JSON', () => {
+    const pageSize = HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1;
+    const items = Array.from({ length: pageSize + 1 }, (_, index) => ({
+      accountId: `person-${index + 1}`, displayName: `Person ${index + 1}`, status: 'automatic', reason: null,
+    }));
+    const details = HomeMtlsMappingReviewV1Schema.parse({
+      error: 'home_mtls_mapping_review', confirmation: null,
+      impact: { counts: { automatic: items.length, needsAttention: 0, blocked: 0 }, items, nextCursor: null },
+    });
+    const failure = normalizeActionExecuteResult({ ok: false, errorCode: details.error, error: details.error, details });
+    if (failure.ok) throw new Error('Expected a review');
+
+    expect(projectCliActionFailure(failure).details).toEqual(details);
+    const text = formatCliActionFailureText(undefined, failure);
+    expect(text.split('\n').filter(line => /^  Person \d+:/.test(line))).toHaveLength(pageSize);
+    expect(text).toContain(`  Person ${pageSize}: moves along`);
+    expect(text).not.toContain(`  Person ${pageSize + 1}:`);
+    expect(text).toContain(`--mtls-mapping-cursor person-${pageSize}`);
+
+    const lastPage = { ...details, impact: { ...details.impact, items: items.slice(pageSize) } };
+    const lastPageText = formatCliActionFailureText(undefined, { errorCode: details.error, details: lastPage });
+    expect(lastPageText).toContain(`  Person ${pageSize + 1}: moves along`);
+    expect(lastPageText).not.toContain('--mtls-mapping-cursor');
   });
 
   it('says how to pass the key on when a member change would lock encrypted Team items', () => {

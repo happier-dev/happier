@@ -12,11 +12,13 @@ const MASTER_SECRET = "compat-probe-0";
 
 describe("auth (token epoch)", () => {
     let harness: LightSqliteHarness;
+    const statements: string[] = [];
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-auth-token-epoch-",
             initAuth: true,
+            onSqliteStatementAttempt: statement => statements.push(statement),
             env: {
                 HANDY_MASTER_SECRET: MASTER_SECRET,
                 AUTH_TOKEN_CACHE_MAX_ENTRIES: "32",
@@ -189,20 +191,32 @@ describe("auth (token epoch)", () => {
         await expect(auth.verifyTokenForRoute(legacy)).resolves.toBeNull();
     });
 
-    it("increments the persisted epoch for sign out everywhere without relying on cache eviction", async () => {
-        const account = await db.account.create({
-            data: { publicKey: "token-epoch-sign-out-everywhere" },
-            select: { id: true },
-        });
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
-        await expect(auth.verifyToken(token)).resolves.toMatchObject({ userId: account.id });
+    it.each([2, 20])("revokes %i signed sessions together without evicting another Account", async (sessions) => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const other = await db.account.create({ data: { encryptionMode: "plain" } });
+        const signIn = { signIn: "new", signInMethod: "mtls", kind: "account", authority: "present_user" } as const;
+        const tokens: string[] = [];
+        for (let index = 0; index < sessions; index++) {
+            const token = await auth.createToken(account.id, undefined, signIn);
+            await expect(auth.verifyToken(token)).resolves.toMatchObject({ userId: account.id });
+            tokens.push(token);
+        }
+        const otherToken = await auth.createToken(other.id, undefined, signIn);
+        expect(await db.accountSignIn.count({ where: { accountId: account.id } })).toBe(sessions);
 
+        statements.length = 0;
         await expect(auth.signOutEverywhere(account.id)).resolves.toBe(1);
+        const signInDeletes = statements.filter(statement => /^\s*DELETE\b[^;]*\bAccountSignIn\b/i.test(statement)).length;
+        process.stderr.write(`Certificate session revocation cost ${JSON.stringify({ sessions, statements: statements.length, signInDeletes })}\n`);
+        expect(signInDeletes).toBe(1);
+
         await expect(db.account.findUnique({
             where: { id: account.id },
             select: { tokenEpoch: true },
         })).resolves.toEqual({ tokenEpoch: 1 });
-        await expect(auth.verifyToken(token)).resolves.toBeNull();
+        expect(await db.accountSignIn.count({ where: { accountId: account.id } })).toBe(0);
+        for (const token of tokens) await expect(auth.verifyToken(token)).resolves.toBeNull();
+        await expect(auth.verifyToken(otherToken)).resolves.toMatchObject({ userId: other.id });
     });
 
     it("commits all-credential revocation with its caller's Account mutation", async () => {

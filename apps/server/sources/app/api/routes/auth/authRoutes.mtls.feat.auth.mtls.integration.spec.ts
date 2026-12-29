@@ -1362,7 +1362,25 @@ describe("authRoutes (mTLS) (integration)", () => {
         ]);
     });
 
-    it("returns restore-required when the mTLS identity maps to an e2ee account", async () => {
+
+    async function addOtherCertificateLinks(people: number): Promise<void> {
+        for (let index = 1; index < people; index++) {
+            await db.account.create({ data: {
+                encryptionMode: "plain",
+                AccountIdentity: { create: { provider: "mtls", providerUserId: `other-${index}@example.com` } },
+            } });
+        }
+    }
+
+    async function measureCertificateRequest(request: InjectOptions, app: ReturnType<typeof createTestApp>) {
+        const statements: string[] = [];
+        captureSqliteStatement = statement => statements.push(statement);
+        try {
+            return { response: await app.inject(request), statements };
+        } finally { captureSqliteStatement = undefined; }
+    }
+
+    it.each([2, 20])("returns restore-required for a linked encrypted Account among %i certificate links", async (people) => {
         harness.resetEnv({
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "0",
             AUTH_ANONYMOUS_SIGNUP_ENABLED: "0",
@@ -1406,7 +1424,8 @@ describe("authRoutes (mTLS) (integration)", () => {
         registerMtlsAuthRoutes(app);
         await app.ready();
 
-        const res = await app.inject({
+        await addOtherCertificateLinks(people);
+        const { response: res, statements } = await measureCertificateRequest({
             method: "POST",
             url: "/v1/auth/mtls",
             headers: {
@@ -1414,9 +1433,12 @@ describe("authRoutes (mTLS) (integration)", () => {
                 "x-happier-client-cert-sha256": "sha256:abc123",
                 "x-happier-client-cert-issuer": "CN=Example Root CA",
             },
-        });
+        }, app);
+        const identityReads = statements.filter(statement => /^SELECT\b/iu.test(statement.trim()) && /\bAccountIdentity\b/u.test(statement)).length;
+        process.stderr.write(`Certificate restore decision cost ${JSON.stringify({ people, statements: statements.length, identityReads })}\n`);
+        expect(identityReads).toBe(1);
 
-        expect(res.statusCode, res.body).toBe(409);
+        expect(res.statusCode).toBe(409);
         expect(res.json()).toEqual({ error: "restore-required" });
 
         await db.account.update({ where: { id: account.id }, data: { status: "suspended" } });
@@ -1642,7 +1664,8 @@ describe("authRoutes (mTLS) (integration)", () => {
         await app.close();
     });
 
-    it.each(["native start", "terminal start", "browser claim"] as const)("reuses existing Plain enrollment admission at %s", async (entry) => {
+    it.each(([2, 20] as const).flatMap(people => (["native start", "terminal start", "browser claim"] as const)
+        .map(entry => ({ people, entry }))))("reuses Plain enrollment admission at $entry among $people certificate links", async ({ people, entry }) => {
         harness.resetEnv({
             HAPPIER_PUBLIC_SERVER_URL: "https://gateway.example.test",
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
@@ -1673,6 +1696,7 @@ describe("authRoutes (mTLS) (integration)", () => {
         if (!created) throw new Error("expected a verified starting credential");
         const account = await db.account.findUniqueOrThrow({ where: { id: created.userId }, select: { id: true, encryptionMode: true } });
         expect(account.encryptionMode).toBe("plain");
+        await addOtherCertificateLinks(people);
 
         const purpose = "mtls_account_enrollment";
         const proof = "native-certificate-enrollment-initiating-app-proof";
@@ -1682,21 +1706,24 @@ describe("authRoutes (mTLS) (integration)", () => {
             payload: { purpose, proofHash, ...(entry === "terminal start" ? { credentialKind: "terminal" } : {}) },
         };
         let code: string | null = null;
+        const costs: Record<string, number> = {};
         if (entry === "browser claim") {
             const query = new URLSearchParams({ purpose, proofHash, returnTo: "happier://auth/return" });
-            const start = await app.inject({ url: `/v1/auth/mtls/start?${query}` });
-            expect(start.statusCode, start.body).toBe(302);
-            const complete = await app.inject({ url: String(start.headers.location), ...certificate });
-            expect(complete.statusCode, complete.body).toBe(302);
-            code = new URL(String(complete.headers.location)).searchParams.get("code");
+            const start = await measureCertificateRequest({ url: `/v1/auth/mtls/start?${query}` }, app);
+            expect(start.response.statusCode).toBe(302);
+            costs.browserStart = start.statements.length;
+            const complete = await measureCertificateRequest({ url: String(start.response.headers.location), ...certificate }, app);
+            expect(complete.response.statusCode).toBe(302);
+            costs.browserReturn = complete.statements.length;
+            code = new URL(String(complete.response.headers.location)).searchParams.get("code");
             expect(code).toEqual(expect.any(String));
             request = { method: "POST", url: "/v1/auth/mtls/claim", payload: { purpose, code, proof } };
         }
 
-        const sql: string[] = [];
-        captureSqliteStatement = statement => sql.push(statement);
-        const signedIn = await app.inject(request).finally(() => { captureSqliteStatement = undefined; });
-        expect(signedIn.statusCode, signedIn.body).toBe(200);
+        const { response: signedIn, statements: sql } = await measureCertificateRequest(request, app);
+        costs.exchange = sql.length;
+        process.stderr.write(`Certificate sign-in cost ${JSON.stringify({ people, entry, ...costs })}\n`);
+        expect(signedIn.statusCode).toBe(200);
         expect(signedIn.json()).toMatchObject({ success: true, token: expect.any(String) });
         expect(await auth.verifyToken(signedIn.json().token)).toMatchObject({
             userId: account.id,

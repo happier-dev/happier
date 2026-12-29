@@ -7,6 +7,9 @@ import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prismaClientConstruction";
+import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 
 import { readHomeConfigEnvAndPolicyInTx, readHomeConfigEnvInTx, readHomeSettingsInTx, setHomeSettings } from "./homeSettings";
 import { mappingCertificateFormat, readMappingCertificateProfiles } from "./mtlsMappingEvidence.testkit";
@@ -140,5 +143,71 @@ it("keeps the active resolution rule consistent with stored bindings during conc
     } finally {
         allowEnrollment.resolve();
         await Promise.allSettled([enrollment]);
+        await db.account.deleteMany({ where: { id: { in: [owner.id, first.id, enrolling.id] } } });
+        await db.homeSettings.deleteMany({ where: { id: "home" } });
+    }
+});
+
+it.each([2, 20, 1001])("measures certificate mapping review and Save across %i hosted links", async (people) => {
+    const provider = process.env.HAPPIER_DB_PROVIDER;
+    if (provider !== "postgres" && provider !== "mysql") throw new Error("Expected an isolated hosted database");
+    const owner = await db.account.create({ data: { homeRole: "owner", encryptionMode: "plain" } });
+    const actor = { actorAccountId: owner.id };
+    const source = "HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE";
+    const format = "HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT";
+    expect(await setHomeSettings({ ...actor, write: {
+        expectedRevision: 0, values: { [source]: "san_email", [format]: "legacy_headers" },
+    } })).toMatchObject({ status: "applied", projection: { revision: 1 } });
+
+    const peopleIds = Array.from({ length: people }, (_, index) => `mapping-scale-person-${index}`);
+    const client = await createDbMaintenanceClient(provider, undefined, { log: [{ emit: "event", level: "query" }] });
+    const originalTransaction = db.$transaction;
+    let statements = 0;
+    let identityRows = 0;
+    let accountRows = 0;
+    onDbClientQuery(client, () => { statements += 1; });
+    const stop = observePrismaRequests(client, { after: ({ model, action }, result) => {
+        if (action !== "findMany" || !Array.isArray(result)) return;
+        if (model === "AccountIdentity") identityRows += result.length;
+        if (model === "Account") accountRows += result.length;
+    } });
+    try {
+        for (const ids of portableQueryChunks({ values: peopleIds, bindingsPerValue: 3 })) {
+            await db.account.createMany({ data: ids.map(id => ({ id, encryptionMode: "plain" })) });
+        }
+        for (const ids of portableQueryChunks({ values: peopleIds, bindingsPerValue: 10 })) {
+            await db.accountIdentity.createMany({ data: ids.map(id => ({
+                accountId: id, provider: "mtls", providerUserId: `${id}@example.test`,
+                profile: { email: `${id}@example.test`, upn: `${id}@directory.example.test`, subject: null, fingerprint: null, issuer: null },
+            })) });
+        }
+        db.$transaction = client.$transaction.bind(client);
+        const change = { expectedRevision: 1, values: { [source]: "san_upn" } };
+        const measure = async (write: typeof change & { mtlsMappingConfirmation?: string; mtlsMappingCursor?: string }) => {
+            statements = identityRows = accountRows = 0;
+            const result = await setHomeSettings({ ...actor, write });
+            return { result, cost: { statements, identityRows, accountRows } };
+        };
+
+        const first = await measure(change);
+        if (first.result.status !== "mtls_mapping_review" || !first.result.review.confirmation) throw new Error("Expected a confirmable proposal");
+        const { review } = first.result;
+        const second = review.impact.nextCursor ? await measure({ ...change, mtlsMappingCursor: review.impact.nextCursor }) : null;
+        const save = await measure({ ...change, mtlsMappingConfirmation: review.confirmation });
+        process.stderr.write(`Certificate hosted review cost ${JSON.stringify({
+            provider, people, first: first.cost, second: second?.cost ?? { statements: 0, identityRows: 0, accountRows: 0 }, save: save.cost,
+        })}\n`);
+
+        expect(review.impact.items).toHaveLength(people);
+        expect(review.impact.nextCursor).toBeNull();
+        expect(save.result).toMatchObject({ status: "applied", projection: { revision: 2 } });
+        expect(await db.accountIdentity.count({ where: { provider: "mtls", providerUserId: { endsWith: "@directory.example.test" } } })).toBe(people);
+    } finally {
+        db.$transaction = originalTransaction;
+        stop();
+        await client.$disconnect();
+        await db.account.deleteMany({ where: { id: { startsWith: "mapping-scale-person-" } } });
+        await db.account.delete({ where: { id: owner.id } });
+        await db.homeSettings.deleteMany({ where: { id: "home" } });
     }
 });
