@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { AutomationV3RunListItemSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import {
@@ -200,5 +201,23 @@ export function createWorkflowDefinitionFixture(
             result: { kind: 'text' },
         }],
         ...overrides,
+    });
+}
+
+/** A saved Test with a value for every top-level definition field. */
+export function createCompleteWorkflowDefinitionFixture(): WorkflowDefinitionV1 {
+    const definition = createWorkflowDefinitionFixture();
+    const [step] = definition.blocks;
+    if (step?.kind !== 'step') throw new Error('Expected the workflow fixture to start with a step');
+    return createWorkflowDefinitionFixture({
+        purpose: 'test',
+        pathPatterns: ['src/**/*.ts', 'tests/**/*.ts'],
+        inputs: [{ name: 'revision', valueType: 'string', required: false, default: 'next' }],
+        defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+        roles: [{ roleId: 'builder', name: 'Builder', instructions: roleInstructionsFromTextV1('Check the change'), runsAs: { kind: 'session' } }],
+        onRunFailure: [{ ...step, id: 'recover' }],
+        alwaysAtEnd: [{ ...step, id: 'cleanup' }],
+        finalOutput: { kind: 'result', producer: { blockId: step.id, scope: { kind: 'current' } }, path: [] },
+        observationFingerprint: { kind: 'input', name: 'revision' },
     });
 }

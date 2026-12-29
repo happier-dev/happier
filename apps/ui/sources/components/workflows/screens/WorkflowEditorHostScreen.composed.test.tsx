@@ -43,7 +43,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { readNewSessionDraftProjectionFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { createMachineFixture, createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { refreshMachineAgents } from '@/agents/machineAgents/useMachineAgents';
-import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createCompleteWorkflowDefinitionFixture, createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -3490,7 +3490,7 @@ describe('WorkflowEditorHostScreen composition', () => {
     it.each(['UI', 'CLI'] as const)('Copy resolves the conflict, targets Test run, and keeps both recovery drafts separate (%s)', async surface => {
         nativeRouteBoundary.width = 390;
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
-        const boundary = await serveMountedDraftActionHome(undefined, true, undefined, undefined, 'plain',
+        const boundary = await serveMountedDraftActionHome(createCompleteWorkflowDefinitionFixture(), true, undefined, undefined, 'plain',
             [], [], undefined, undefined, undefined, undefined, artifacts);
         artifacts.replaceStoredRow(boundary.artifact);
         const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
@@ -3530,6 +3530,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(artifacts.list()).toHaveLength(2);
         expect(artifacts.read(original.definitionId)).toEqual(peerVersion);
         const copyId = artifacts.list().find(row => row.id !== original.definitionId)!.id;
+        expect((await getWorkflowDefinition({ definitionId: copyId })).definition).toStrictEqual(original.definition);
         expect(readBodyProps()!.saveConflict).toBeNull();
         await act(async () => { readBodyProps()!.onTestRun!(); });
         await flushHookEffects();

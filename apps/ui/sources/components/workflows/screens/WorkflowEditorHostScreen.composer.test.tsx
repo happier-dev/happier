@@ -10,7 +10,7 @@ import { reportPopoverContentLayout } from '@/dev/testkit/harness/popoverHarness
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
-import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture as createRunFixture, createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createCompleteWorkflowDefinitionFixture, createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture as createRunFixture, createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { buildWorkflowReviewedRunSeed, storeWorkflowReviewedRunSeed } from '@/sync/domains/workflows/workflowReviewedRunSeed';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
@@ -35,7 +35,7 @@ import type { WorkflowResolvedInputsV1 } from '@happier-dev/protocol/workflows/w
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { removeWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { removeWorkflowBlock, setWorkflowStepText } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { createAuthoringMemoryHttpBoundary } from '@/dev/testkit/mocks/authoringMemoryHttp';
@@ -1492,7 +1492,7 @@ describe('editor workflow composer', () => {
         }
     });
 
-    it('treats the original YAML as an edit after a visual save', async () => {
+    it('preserves every definition field on repository visual save and treats the original YAML as an edit', async () => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
         const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
@@ -1504,7 +1504,7 @@ describe('editor workflow composer', () => {
         const path = '.happier/workflows/baseline.yaml';
         const workflow = `repo:${path}`;
         const project = { machineId: 'repository-machine', directory: '/repository' };
-        const definition = savedAgentDefinition();
+        const definition = createCompleteWorkflowDefinitionFixture();
         const document = { kind: 'happier.workflow', version: 1, title: 'Repository baseline', definition } as const;
         const yaml = await serializeWorkflowDocumentYamlV1(document);
         const opened = { workflow, path, digest: 'a'.repeat(64), consent: 'review_required' as const, document, yaml };
@@ -1525,17 +1525,21 @@ describe('editor workflow composer', () => {
             await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)).toHaveLength(1));
             const body = () => screen.root.findByType(WorkflowEditorBody);
             const draft = body().props.draftStore.get();
-            await act(async () => body().props.onChange({ ...draft, blocks: [{ ...draft.blocks[0]!, id: 'saved-visual-step' }] }));
+            const [step] = definition.blocks;
+            if (step?.kind !== 'step') throw new Error('Expected the original test step');
+            await act(async () => body().props.onChange(setWorkflowStepText(draft, step.id, 'Save this change')));
             await act(async () => body().props.onSave?.());
             await waitForHomeGovernance(() => expect(body().props.saveStatus).toMatchObject({ kind: 'saved' }));
-            expect(writes).toMatchObject([{ workflow, expectedHash: opened.digest, definition: { blocks: [{ id: 'saved-visual-step' }] } }]);
+            expect(writes).toMatchObject([{ workflow, expectedHash: opened.digest }]);
+            expect(writes[0]).toHaveProperty('definition', { ...definition,
+                blocks: [{ ...step, document: { ...step.document, text: 'Save this change' } }] });
             const saved = body().props.draftStore.get();
-            await act(async () => body().props.onChange({ ...saved, blocks: [{ ...saved.blocks[0]!, id: 'next-visual-step' }] }));
+            await act(async () => body().props.onChange(setWorkflowStepText(saved, step.id, 'An unsaved change')));
             const yamlAction = body().props.menuActions?.find(action => action.id === 'yaml');
             if (!yamlAction) throw new Error('Expected the YAML editor action');
             await act(async () => yamlAction.onSelect());
             const editor = () => screen.root.findByType(CodeEditor);
-            await waitForHomeGovernance(() => expect(editor().props.value).toContain('id: next-visual-step'));
+            await waitForHomeGovernance(() => expect(editor().props.value).toContain('An unsaved change'));
             await act(async () => editor().props.onChange(yaml));
             expect(screen.findByTestId('workflow-repository-editor:save')?.props.disabled).toBe(false);
         } finally {

@@ -35,10 +35,7 @@ import { workflowBlockReferenceLabel, workflowParallelBranchLabel } from './work
 export { bindWorkflowSessionConversation, resolveWorkflowSessionBinding } from './workflowAuthoringSessionBinding';
 import { parseWorkflowInputTextDraft } from './workflowInputText';
 
-import {
-  createWorkflowEditorDraft,
-  type WorkflowEditorDraft,
-} from './workflowEditorDraft';
+import type { WorkflowEditorDraft } from './workflowEditorDraft';
 import { findWorkflowBlock, getWorkflowBlockList, getWorkflowDraftBlockIndex, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
 /**
@@ -66,6 +63,7 @@ export function toWorkflowRunDefinition({ onRunFailure, alwaysAtEnd, pathPattern
 export function buildWorkflowDefinitionCandidate(draft: WorkflowEditorDraft): WorkflowDefinitionV1 {
   return {
     version: 1,
+    ...(draft.pathPatterns === undefined ? {} : { pathPatterns: draft.pathPatterns }),
     ...(draft.purpose === undefined ? {} : { purpose: draft.purpose }),
     inputs: draft.inputs.map(input => {
       if (input.unresolvedDefaultText === undefined) return input;
@@ -210,26 +208,16 @@ export function buildWorkflowEditorDraftFromDefinition(params: Readonly<{
   storeBundle?: WorkflowEditorDraft['storeBundle'];
   editability?: WorkflowEditorDraft['editability'];
 }>): WorkflowEditorDraft {
-  const base = createWorkflowEditorDraft({
+  const { version: _version, ...definition } = params.definition;
+  return {
+    ...definition,
     draftId: params.draftId,
     name: params.name,
-    defaults: params.definition.defaults,
-    blocks: params.definition.blocks,
-  });
-  const withInputs: WorkflowEditorDraft = { ...base, inputs: params.definition.inputs,
-    ...(params.definition.purpose === undefined ? {} : { purpose: params.definition.purpose }),
     ...(params.editability === undefined ? {} : { editability: params.editability }),
-    ...(params.definition.onRunFailure === undefined ? {} : { onRunFailure: params.definition.onRunFailure }),
-    ...(params.definition.alwaysAtEnd === undefined ? {} : { alwaysAtEnd: params.definition.alwaysAtEnd }),
     ...(params.captureProvenance === undefined ? {} : { captureProvenance: params.captureProvenance }),
     ...(params.storeCopy === undefined ? {} : { storeCopy: params.storeCopy }),
     ...(params.storeBundle === undefined ? {} : { storeBundle: params.storeBundle }),
-    ...(params.definition.roles === undefined ? {} : { roles: params.definition.roles }),
-    ...(params.definition.observationFingerprint === undefined ? {} : { observationFingerprint: params.definition.observationFingerprint }),
   };
-  return params.definition.finalOutput === undefined
-    ? withInputs
-    : { ...withInputs, finalOutput: params.definition.finalOutput };
 }
 
 // ---------------------------------------------------------------------------

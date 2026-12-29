@@ -1,5 +1,5 @@
-import { collectWorkflowBlockIds, copyWorkflowBlocks, createWorkflowBlock, createWorkflowLeafBlock, findWorkflowBlockListRef, getWorkflowBlockList, insertWorkflowBlock, resolvePreviousResultInputForInsertion, setWorkflowFinalOutput, workflowListOwnerId, type WorkflowBlockKind, type WorkflowBlockListRef, type WorkflowLeafBlockSeed, type WorkflowDefinitionDraftV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import { workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowInputDefinition, type WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
+import { collectWorkflowBlockIds, copyWorkflowBlocks, createWorkflowBlock, createWorkflowLeafBlock, findWorkflowBlockListRef, getWorkflowBlockList, insertWorkflowBlock, resolvePreviousResultInputForInsertion, setWorkflowFinalOutput, workflowListOwnerId, type WorkflowBlockKind, type WorkflowBlockListRef, type WorkflowLeafBlockSeed } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowInputDefinition, type WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { WorkflowStarterExampleSelection, WorkflowStarterSessionTarget } from '@happier-dev/protocol/workflows/builtins/examples';
 import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
@@ -12,8 +12,9 @@ import { findLast } from '@/utils/findLast';
 /** An unfinished default belongs to the editor buffer until it parses into its declared type. */
 export type WorkflowEditorInput = WorkflowInputDefinition & Readonly<{ unresolvedDefaultText?: string }>;
 
-export type WorkflowEditorDraft = Omit<WorkflowDefinitionDraftV1, 'inputs'> & Readonly<{
+export type WorkflowEditorDraft = Omit<WorkflowDefinitionV1, 'version' | 'inputs'> & Readonly<{
   draftId: string;
+  name: string;
   inputs: readonly WorkflowEditorInput[];
   editability?: WorkflowDefinitionEditabilityV1;
   captureProvenance?: WorkflowDefinitionMetadataV1['captureProvenance'];
