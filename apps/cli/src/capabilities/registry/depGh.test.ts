@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 
 import { GH_DEP_ID } from '@happier-dev/protocol/installables/definitions/gh';
+import { CHECKLIST_IDS } from '../checklistIds';
 
 it('preserves the rate-limit refusal and install log when upgrading GitHub CLI', async () => {
   const home = await mkdtemp(join(tmpdir(), 'happier-gh-capability-'));
@@ -17,7 +18,7 @@ it('preserves the rate-limit refusal and install log when upgrading GitHub CLI',
     const { createCapabilitiesService } = await import('../service');
     const service = createCapabilitiesService({
       capabilities: [ghDepCapability],
-      checklists: {},
+      checklists: { [CHECKLIST_IDS.MACHINE_DETAILS]: [], [CHECKLIST_IDS.NEW_SESSION]: [] },
       buildContext: async () => ({ cliSnapshot: null }),
     });
 

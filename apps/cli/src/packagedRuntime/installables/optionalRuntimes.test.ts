@@ -564,9 +564,11 @@ describe('optional runtime installation through capabilities', () => {
     expect(await readFile(entry, 'utf8')).toContain('export function pipeline');
     const reused = await capability.invoke!({ method: 'install' });
     if (!reused?.ok) throw new Error('Expected the installed runtime to be reusable offline');
-    const logPath = reused.result?.logPath;
-    if (typeof logPath !== 'string') throw new Error('Expected an install log');
-    expect(await readFile(logPath, 'utf8')).toContain('Already installed local-embeddings');
+    const result = reused.result;
+    if (!result || typeof result !== 'object' || !('logPath' in result) || typeof result.logPath !== 'string') {
+      throw new Error('Expected an install log');
+    }
+    expect(await readFile(result.logPath, 'utf8')).toContain('Already installed local-embeddings');
     expect(boundary.requests).toHaveLength(1);
   });
 
