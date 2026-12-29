@@ -756,6 +756,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"deployments.environments.delete","path":["deployments","environments","delete"],"visibility":"canonical","pattern":["deployments","environments","delete"]},
   {"actionId":"deployments.deploy","path":["deployments","deploy"],"visibility":"canonical","pattern":["deployments","deploy"]},
   {"actionId":"deployments.rollback","path":["deployments","rollback"],"visibility":"canonical","pattern":["deployments","rollback"]},
+  {"actionId":"deployments.services.copies","path":["deployments","services","copies"],"visibility":"canonical","pattern":["deployments","services","copies"]},
   {"actionId":"deployments.restart","path":["deployments","restart"],"visibility":"canonical","pattern":["deployments","restart"]},
   {"actionId":"deployments.backups.restore","path":["deployments","backups","restore"],"visibility":"canonical","pattern":["deployments","backups","restore"]},
   {"actionId":"deployments.backups.configure","path":["deployments","backups","configure"],"visibility":"canonical","pattern":["deployments","backups","configure"]},

@@ -2201,6 +2201,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `audience` (select): Audience
 - `cloudDestination` (json): Cloud destination
 - `additionalPreviewArtifactIds` (text_list): Additional preview artifact ids
+- `preferredPreviewArtifactId` (text): Preferred preview artifact id
 
 ## `artifact.public_link.revoke`
 
@@ -7767,6 +7768,24 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `targetLinkId` (json): Target link id — Linked deployment target ID selected for the operation.
 - `expectedTargetLinkRevision` (json): Expected target link revision — Exact target-link revision captured by preparation.
 - `hostedCredential` (json): Hosted credential
+
+## `deployments.services.copies`
+
+**Set copies of a service** — Save the wanted copies per computer and apply them to the serving Compose release.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `api`.
+
+### Input guidance
+
+- `serverId` (text, required): Home
+- `environmentId` (text, required): Environment
+- `service` (text, required): Compose service
+- `copies` (number, required): Copies per computer
+- `expectedRevision` (number, required): Environment revision
 
 ## `deployments.suggestions.catalog`
 
