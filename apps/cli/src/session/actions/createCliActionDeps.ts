@@ -2695,7 +2695,21 @@ export function createCliActionDeps(params: CliActionDepsParams,
           if (isActionExecuteFailure(raw)) throw createActionExecuteFailureError(raw);
           const page = decodeDeploymentReceiptHistoryPageV1(raw, environmentId);
           if (!page.ok) throw failure(page.error);
-          return openReceiptPage(page);
+          return page;
+        },
+        async readReceiptHeader(environmentId, deploymentId) {
+          const raw = await deploymentStorage(DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, { serverId, environmentId, deploymentId }, context);
+          if (isActionExecuteFailure(raw)) {
+            if (raw.errorCode === 'deployment_unavailable') return null;
+            throw createActionExecuteFailureError(raw);
+          }
+          const result = DeploymentReceiptGetResultV1Schema.parse(raw);
+          if (!result.ok) {
+            if (result.error === 'deployment_unavailable') return null;
+            throw failure(result.error);
+          }
+          if (result.deployment.id !== deploymentId || result.deployment.environmentId !== environmentId) throw failure('invalid_response');
+          return result.deployment;
         },
         async listReceiptHeadersBatch(environmentIds, filters) {
           const result = await deploymentStorageDeps.readReceiptHeadersBatch({ serverId, environmentIds, ...filters }, context);

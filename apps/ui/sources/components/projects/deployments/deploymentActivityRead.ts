@@ -34,7 +34,12 @@ export async function readDeploymentActivityPage(lifetime: ServerAccountScopeLif
             },
             async listReceipts(environmentId, cursor, filters) {
                 return DeploymentReceiptHistoryV1Schema.parse(unwrap(await transport.listHistory(scope, environmentId,
-                    { cursor, ...filters }, readOptions)));
+                    { cursor, ...filters, headersOnly: true }, readOptions)));
+            },
+            async readReceiptHeader(environmentId, deploymentId) {
+                const result = await transport.readReceiptHeader(scope, environmentId, deploymentId, readOptions);
+                if (!result.ok && result.failure.code === 'deployment_unavailable') return null;
+                return unwrap(result);
             },
             async listReceiptHeadersBatch(environmentIds, filters) {
                 return unwrap(await transport.listReceiptHeadersBatch(scope,

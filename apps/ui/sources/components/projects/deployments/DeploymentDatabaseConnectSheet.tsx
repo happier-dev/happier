@@ -8,7 +8,6 @@ import {
   deploymentRevisionLabelV1,
   type DeploymentConnectWorkflowInputV1,
   type DeploymentEnvironmentReadDetailV1,
-  type DeploymentReadControllerV1,
 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentCollectionV1, EnvironmentVariableBindingInputV1 } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentBindingsPatchV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
@@ -44,6 +43,7 @@ import { useSavedSecretCatalogEntries } from '@/components/secrets/useSavedSecre
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
 import { DeploymentEnvironmentChooser } from './DeploymentEnvironmentCollection';
+import { useDeploymentAccountController } from './useDeploymentProject';
 import { useDeploymentEnvironmentRecord } from './useDeploymentReads';
 import { useDeploymentWorkflow } from './useDeploymentWorkflow';
 import { deploymentBindingSourceTitle } from './deploymentBindingSource';
@@ -101,7 +101,6 @@ type TemplateData = NonNullable<NonNullable<NonNullable<Detail['content']>['temp
 type ServiceExport = NonNullable<NonNullable<NonNullable<Detail['content']>['ownServer']>['serviceExports']>[number];
 
 export type DeploymentDatabaseConnectSheetProps = Readonly<{
-  controller: DeploymentReadControllerV1;
   source: Detail;
   data: TemplateData;
   lifetime: ServerAccountScopeLifetime;
@@ -126,7 +125,8 @@ const ENGINE_DEFAULT_PORTS: Readonly<Record<TemplateData['engine'], number>> = {
  * through the canonical Workflow owner — never redirecting unshared databases to Settings.
  */
 export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectSheetProps & CustomModalInjectedProps) {
-  const { controller, source, data, lifetime, onClose, setChrome } = props;
+  const { source, data, lifetime, onClose, setChrome } = props;
+  const controller = useDeploymentAccountController(lifetime, true, DEMAND);
   const router = useRouter();
   const { theme } = useUnistyles();
   const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);

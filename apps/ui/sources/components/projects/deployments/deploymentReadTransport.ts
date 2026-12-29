@@ -51,7 +51,7 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import { domainHealthObserver, environmentCollectionHealthObserver, environmentHealthObserver } from './observeEnvironmentHealth';
 import { projectDeploymentReceiptHistoryPageV1, projectDeploymentReceiptUrlFactsV1, projectDeploymentReceiptSourceFactsV1,
     deploymentDataTargetOperands, hasDeploymentRuntimeTargetPlacementV1, readDeploymentDatabaseRuntimeNameV1, selectDeploymentRuntimeTargetLinkV1, selectDeploymentSingleDataMachineV1, isDeploymentDatabaseMoveCandidateV1 } from '@happier-dev/deployments';
-import { DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentDomainServingUrlV1, selectPublicTelemetryCollectorDomainV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import type { DeploymentAppMachineAssociationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
@@ -292,6 +292,8 @@ type UiDeploymentReadTransport = Omit<DeploymentReadTransportV1, 'readEnvironmen
     listReceiptHeadersBatch: (scope: DeploymentReadScopeV1,
         query: Omit<ReadDeploymentReceiptsBatchParams, 'account' | 'signal'>,
         options: DeploymentReadOptionsV1) => Promise<DeploymentReadResultV1<readonly DeploymentReceiptReadBatchItemV1[]>>;
+    readReceiptHeader: (scope: DeploymentReadScopeV1, environmentId: string, deploymentId: string,
+        options: DeploymentReadOptionsV1) => Promise<DeploymentReadResultV1<DeploymentReceiptHeaderV1>>;
     openReceiptHeaders: (scope: DeploymentReadScopeV1,
         receipts: readonly DeploymentReceiptHeaderV1[],
         options: DeploymentReadOptionsV1) => Promise<DeploymentReadResultV1<ReturnType<typeof projectDeploymentReceiptHistoryPageV1>>>;
@@ -630,18 +632,24 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             return failureFromError(error);
         }
     };
+    const readReceiptMetadata = async (environmentId: string, deploymentId: string, options: DeploymentReadOptionsV1) => {
+        const parsed = DeploymentReceiptGetResultV1Schema.safeParse(await execute(DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1,
+            { ...home, environmentId, deploymentId }, { signal: options.signal }));
+        if (!parsed.success) return failure('invalid_response');
+        const receipt = parsed.data;
+        if (!receipt.ok) return failure(receipt.error);
+        if (receipt.deployment.environmentId !== environmentId || receipt.deployment.id !== deploymentId) return failure('invalid_response');
+        return { ok: true as const, value: receipt };
+    };
     const readReceipt = (
         scope: DeploymentReadScopeV1,
         environmentId: string,
         deploymentId: string,
         options: DeploymentReadOptionsV1,
     ) => scoped<DeploymentObservedReceiptV1>(scope, options, async account => {
-        const parsed = DeploymentReceiptGetResultV1Schema.safeParse(await execute('deployments.receipts.get',
-            { ...home, environmentId, deploymentId }, { signal: options.signal }));
-        if (!parsed.success) return failure('invalid_response');
-        const receipt = parsed.data;
-        if (!receipt.ok) return failure(receipt.error);
-        if (receipt.deployment.environmentId !== environmentId || receipt.deployment.id !== deploymentId) return failure('invalid_response');
+        const metadata = await readReceiptMetadata(environmentId, deploymentId, options);
+        if (!metadata.ok) return metadata;
+        const receipt = metadata.value;
         if (!hasDeploymentReceiptContentV1(receipt.deployment)) {
             return { ok: true, value: { deployment: { ...receipt.deployment, contentArtifactId: null }, content: null,
                 ...(receipt.cancellable === undefined ? {} : { cancellable: receipt.cancellable }) } };
@@ -1495,6 +1503,10 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 if (!batch.ok) return failure(batch.error);
                 return { ok: true, value: batch.results };
             }),
+        readReceiptHeader: (scope, environmentId, deploymentId, options) => scopedMetadata(scope, options, async () => {
+            const metadata = await readReceiptMetadata(environmentId, deploymentId, options);
+            return metadata.ok ? { ok: true, value: metadata.value.deployment } : metadata;
+        }),
         openReceiptHeaders: (scope, receipts, options) => receipts.length === 0
             ? Promise.resolve({ ok: true, value: { ok: true, items: [], nextCursor: null } })
             : scoped(scope, options, async account => {

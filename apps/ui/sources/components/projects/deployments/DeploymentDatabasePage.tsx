@@ -627,11 +627,10 @@ export function DeploymentDatabasePage(
   const openSharing = sharing.kind === 'ready' || (sharing.kind === 'unavailable' && sharing.reason === 'repository')
     ? () => props.onNavigate({ tab: 'settings', section: 'sharing' }) : null;
   const sharingBlocked = sharing.kind === 'unavailable' ? privateServiceExportUnavailableReason(sharing.reason) : null;
-  const openConnect = !redacted && database.kind === 'selfHosted' && controller && lifetime && detail.environment.capabilities.manage
+  const openConnect = !redacted && database.kind === 'selfHosted' && lifetime && detail.environment.capabilities.manage
     ? () => showDeploymentSheet({
         component: DeploymentDatabaseConnectSheet,
         props: {
-          controller,
           source: detail,
           data: database.data,
           lifetime,

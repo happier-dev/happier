@@ -483,9 +483,12 @@ selectors. Receipt history applies requester and requested-time predicates in
 the server storage query before pagination. Action operation history applies
 requester and the corresponding created-time predicates at the daemon store
 before pagination. The shared Activity owner merges those pages and keeps a
-receipt as the canonical representation of its observed invocation ID. A retained
-receipt reference alone does not identify the same invocation: repeated teardown
-can have a different operation and requester. Operation-only demand reads one
+receipt as the canonical representation of its observed invocation ID. Mixed
+Activity pages check the referenced receipt header for an unmatched operation,
+including when the receipt belongs to a later page. The receipt must name that
+operation and match the selection. Repeated teardown can reference a receipt with
+a different operation and requester. Receipt headers stay in the page when
+private receipt content is unavailable. Operation-only demand reads one
 receipt page for observed matches; an unobserved older receipt can leave its
 operation visible, without a full receipt census or inferred identity. Pages
 pass selections to this read rather than filtering the rows they already hold.

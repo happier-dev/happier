@@ -3,7 +3,8 @@ import type { ActionOperationListV2Request, ActionOperationSnapshotV1 } from '@h
 import type { DeploymentActivityItemV1, DeploymentActivityPageV1, DeploymentActivityQueryV1, DeploymentActivityCursorV1 } from '@happier-dev/protocol/deployments/deploymentActivityPageV1';
 import type { DeploymentReadScopeV1 } from '../controller/deploymentReadControllerTypes.js';
 import { DeploymentActivityQueryV1Schema } from '@happier-dev/protocol/deployments/deploymentActivityPageV1';
-import { isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1,
+    isDeploymentActionIdV1, isDeploymentRolloutActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 
 type Page<T> = Readonly<{ items: readonly T[]; nextCursor: string | null; coverage?: 'complete' | 'partial' }>;
 type EnvironmentPage = Page<DeploymentEnvironmentHeaderV1> & Readonly<{
@@ -18,7 +19,8 @@ type ReceiptHeaderBatchItem = Readonly<{
 export type DeploymentActivityReadOwnersV1 = Readonly<{
     listEnvironments(cursor?: string): Promise<EnvironmentPage>;
     listReceipts(environmentId: string, cursor?: string,
-        filters?: Pick<DeploymentActivityQueryV1, 'actorAccountId' | 'requestedAtFromMs' | 'requestedAtToMs'>): Promise<Page<Receipt>>;
+        filters?: Pick<DeploymentActivityQueryV1, 'actorAccountId' | 'requestedAtFromMs' | 'requestedAtToMs'>): Promise<Page<DeploymentReceiptHeaderV1>>;
+    readReceiptHeader(environmentId: string, deploymentId: string): Promise<DeploymentReceiptHeaderV1 | null>;
     listReceiptHeadersBatch(environmentIds: readonly string[],
         filters?: Pick<DeploymentActivityQueryV1, 'actorAccountId' | 'requestedAtFromMs' | 'requestedAtToMs'>
             & Readonly<{ limitPerEnvironment?: number }>): Promise<readonly ReceiptHeaderBatchItem[]>;
@@ -42,9 +44,8 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
     const end = query.cursor && Number.isFinite(new Date(query.cursor.requestedAtMs + 1).getTime())
         ? Math.min(query.requestedAtToMs ?? Infinity, query.cursor.requestedAtMs + 1)
         : query.requestedAtToMs;
-    const receiptFilters = { actorAccountId: query.actorAccountId,
-        // Mixed pages still need newer receipts to suppress their corresponding earlier operation.
-        requestedAtFromMs: query.requestedAtFromMs, requestedAtToMs: query.kind === 'receipt' ? end : query.requestedAtToMs };
+    const receiptFilters = { actorAccountId: query.actorAccountId, requestedAtFromMs: query.requestedAtFromMs,
+        requestedAtToMs: query.kind === 'operation' ? query.requestedAtToMs : end };
     const operationFilters = { actorAccountId: query.actorAccountId,
         createdAtFromMs: query.requestedAtFromMs, createdAtToMs: end };
     const items: DeploymentActivityItemV1[] = [];
@@ -63,6 +64,16 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
         const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
             ? error.code : error instanceof Error ? error.name : 'Error';
         reportUnavailable(kind, id, code);
+    };
+    const receiptEdge = (receipt: DeploymentReceiptHeaderV1) =>
+        ({ id: `receipt:${receipt.id}`, requestedAtMs: receipt.requestedAtMs });
+    const openReceiptCandidates = async (headers: readonly DeploymentReceiptHeaderV1[]): Promise<readonly Receipt[]> => {
+        if (headers.length === 0) return [];
+        const opened = await owners.openReceipts(headers);
+        partial ||= opened.coverage === 'partial';
+        const byId = new Map(opened.items.map(receipt => [receipt.id, receipt]));
+        // An unavailable private artifact cannot erase its admitted history row or move the page cursor.
+        return headers.map(header => byId.get(header.id) ?? header);
     };
     const matchesMachine = (receipt: Receipt) => {
         if (!query.machineId) return true;
@@ -113,13 +124,10 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                     let offset = 0;
                     while (offset < candidates.length && matched < query.limit) {
                         signal?.throwIfAborted();
-                        // Refill only the unoccupied slots for unfiltered history.
                         const batchSize = query.machineId ? machineBatchSize : query.limit - matched;
                         const batch = candidates.slice(offset, offset + batchSize);
                         offset += batch.length;
-                        const opened = await owners.openReceipts(batch);
-                        partial ||= opened.coverage === 'partial';
-                        for (const receipt of opened.items) {
+                        for (const receipt of await openReceiptCandidates(batch)) {
                             const environment = environments.get(receipt.environmentId);
                             if (!environment || !matchesMachine(receipt)) continue;
                             if (matched === query.limit) { more = true; break; }
@@ -137,8 +145,7 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                 const batchFilters = {
                     ...(receiptFilters.actorAccountId !== undefined ? { actorAccountId: receiptFilters.actorAccountId } : {}),
                     ...(receiptFilters.requestedAtFromMs !== undefined ? { requestedAtFromMs: receiptFilters.requestedAtFromMs } : {}),
-                    ...((query.kind === 'operation' ? query.requestedAtToMs : end) !== undefined
-                        ? { requestedAtToMs: query.kind === 'operation' ? query.requestedAtToMs : end } : {}),
+                    ...(receiptFilters.requestedAtToMs !== undefined ? { requestedAtToMs: receiptFilters.requestedAtToMs } : {}),
                     limitPerEnvironment: query.limit + (query.cursor ? 1 : 0),
                 };
                 let batch: readonly ReceiptHeaderBatchItem[];
@@ -171,7 +178,7 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                     for (const receipt of entry.items) {
                         representedOperations.add(receipt.actionOperationId);
                         if (query.kind === 'operation') continue;
-                        if (!after({ id: `receipt:${receipt.id}`, requestedAtMs: receipt.requestedAtMs })) continue;
+                        if (!after(receiptEdge(receipt))) continue;
                         candidates.push(receipt);
                     }
                 }
@@ -181,11 +188,6 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                 if (unfinishedSources.length > 0) {
                     const compareDesc = (a: DeploymentActivityCursorV1, b: DeploymentActivityCursorV1) =>
                         b.requestedAtMs - a.requestedAtMs || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
-                    const continuationFilters = {
-                        actorAccountId: receiptFilters.actorAccountId,
-                        requestedAtFromMs: receiptFilters.requestedAtFromMs,
-                        requestedAtToMs: end,
-                    };
                     let activeSources = unfinishedSources;
                     while (activeSources.length > 0) {
                         let pageEdge: DeploymentActivityCursorV1 | null = null;
@@ -205,15 +207,12 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                         const settled = await Promise.all(nextToRead.map(async (source) => {
                             try {
                                 signal?.throwIfAborted();
-                                const page = await owners.listReceipts(source.environment.id, source.cursor, continuationFilters);
+                                const page = await owners.listReceipts(source.environment.id, source.cursor, receiptFilters);
                                 partial ||= page.coverage === 'partial';
-                                for (const receipt of page.items) {
-                                    representedOperations.add(receipt.actionOperationId);
-                                    const row = { id: `receipt:${receipt.id}`, requestedAtMs: receipt.requestedAtMs,
-                                        kind: 'receipt' as const, environment: source.environment, receipt };
-                                    if (!after(row)) continue;
+                                for (const header of page.items) representedOperations.add(header.actionOperationId);
+                                for (const receipt of await openReceiptCandidates(page.items.filter(header => after(receiptEdge(header))))) {
                                     if (!matchesMachine(receipt)) continue;
-                                    items.push(row);
+                                    items.push({ ...receiptEdge(receipt), kind: 'receipt', environment: source.environment, receipt });
                                 }
                                 const nextCursor = page.nextCursor ?? undefined;
                                 if (!nextCursor || nextCursor === source.cursor) return null;
@@ -245,20 +244,19 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                     signal?.throwIfAborted();
                     const page = await owners.listReceipts(environment.id, receiptCursor, receiptFilters);
                     partial ||= page.coverage === 'partial';
-                    for (const receipt of page.items) {
-                        representedOperations.add(receipt.actionOperationId);
-                        if (query.kind === 'operation') continue;
-                        const row = { id: `receipt:${receipt.id}`, requestedAtMs: receipt.requestedAtMs,
-                            kind: 'receipt' as const, environment, receipt };
-                        if (!after(row)) continue;
-                        if (!matchesMachine(receipt)) continue;
-                        if (count === query.limit) { more = true; break; }
-                        items.push(row);
-                        count++;
-                    }
+                    for (const header of page.items) representedOperations.add(header.actionOperationId);
                     // Operation-only reads use one receipt page for invocation dedupe,
                     // without making receipt continuation part of their output demand.
                     if (query.kind === 'operation') break;
+                    const candidates = page.items.filter(header => after(receiptEdge(header)));
+                    const visible = query.machineId ? candidates : candidates.slice(0, query.limit - count);
+                    more ||= visible.length < candidates.length;
+                    for (const receipt of await openReceiptCandidates(visible)) {
+                        if (!matchesMachine(receipt)) continue;
+                        if (count === query.limit) { more = true; break; }
+                        items.push({ ...receiptEdge(receipt), kind: 'receipt', environment, receipt });
+                        count++;
+                    }
                     receiptCursor = page.nextCursor ?? undefined;
                     if (count === query.limit) { more ||= receiptCursor !== undefined; break; }
                 } while (receiptCursor);
@@ -273,6 +271,28 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
         const domain = operation.domainRef;
         return domain?.kind === 'deploymentTargetLink' || domain?.kind === 'deployment'
             ? domain.environmentId : undefined;
+    };
+    const receiptRepresentsOperation = async (operation: ActionOperationSnapshotV1) => {
+        const domain = operation.domainRef;
+        // The RPC is already scoped to this Home. The reference can carry its public identity
+        // while the caller addresses the same Home by a local profile id.
+        if (query.kind === 'operation' || domain?.kind !== 'deployment'
+            || (!isDeploymentRolloutActionIdV1(operation.actionId) && operation.actionId !== DEPLOYMENT_TEARDOWN_ACTION_ID_V1
+                && operation.actionId !== DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1)) return;
+        // A receipt can lie on the other side of the Activity cursor from the operation it replaced.
+        await environmentReads;
+        if (!environments.has(domain.environmentId) || representedOperations.has(operation.operationId)) return;
+        try {
+            const receipt = await owners.readReceiptHeader(domain.environmentId, domain.deploymentId);
+            if (receipt?.actionOperationId === operation.operationId
+                && (query.actorAccountId === undefined || query.actorAccountId === receipt.requestedByAccountId)
+                && (query.requestedAtFromMs === undefined || receipt.requestedAtMs >= query.requestedAtFromMs)
+                && (query.requestedAtToMs === undefined || receipt.requestedAtMs < query.requestedAtToMs)) {
+                representedOperations.add(operation.operationId);
+            }
+        } catch (error) {
+            failed('environment', domain.environmentId, error);
+        }
     };
     const operationCutoffMs = (): number | null => {
         const needsEnvironmentScope = query.environmentId !== undefined
@@ -297,6 +317,7 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
     const operationReads = (async () => {
         let activeMachines = machineIds.map(machineId => ({ machineId, cursor: undefined as string | undefined }));
         while (activeMachines.length > 0) {
+            const newOperations: typeof candidateOperations = [];
             const settled = await Promise.all(activeMachines.map(async entry => {
                 try {
                     signal?.throwIfAborted();
@@ -308,7 +329,7 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                         if (query.environmentId && operationEnvironmentId(operation) !== query.environmentId) continue;
                         const row = { id: `operation:${entry.machineId}:${operation.operationId}`, requestedAtMs: operation.createdAt,
                             kind: 'operation' as const, operation };
-                        if (after(row)) candidateOperations.push({ row, operation });
+                        if (after(row)) newOperations.push({ row, operation });
                     }
                     const nextCursor = page.nextCursor ?? undefined;
                     const lastOperation = page.items.at(-1);
@@ -322,6 +343,8 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                     return null;
                 }
             }));
+            await Promise.all(newOperations.map(({ operation }) => receiptRepresentsOperation(operation)));
+            candidateOperations.push(...newOperations);
             const cutoffMs = operationCutoffMs();
             const nextWave: typeof activeMachines = [];
             for (const result of settled) {
@@ -341,9 +364,7 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
         // A receipt represents its recorded invocation, not every operation
         // that later refers to it (a repeated teardown may reuse the receipt).
         if (representedOperations.has(operation.operationId)) continue;
-        const domain = operation.domainRef;
-        const environmentId = domain?.kind === 'deploymentTargetLink' || domain?.kind === 'deployment'
-            ? domain.environmentId : undefined;
+        const environmentId = operationEnvironmentId(operation);
         if (query.environmentId || query.projectSourceId || scope.projectSourceId) {
             if (!environmentId || !environments.has(environmentId)) continue;
         }

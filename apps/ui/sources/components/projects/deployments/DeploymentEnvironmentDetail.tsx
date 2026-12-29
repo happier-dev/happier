@@ -392,7 +392,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       && detail.runtimeTargetLink?.targetKind === 'ownServer'
       && Boolean(detail.runtimeTargetLink.activeDeploymentId);
     const redactedDataRead = useDeploymentDataServicePage(
-      redactedOwnServer && tab !== 'telemetry' ? props.controller : null,
+      redactedOwnServer && tab !== 'telemetry' && tab !== 'history' ? props.controller : null,
       props.demand,
       { environmentId: props.environmentId },
     );
@@ -433,8 +433,9 @@ export const DeploymentEnvironmentDetail = React.memo(
     const openRailpackSetup = useOpenDeploymentRailpackSetup();
     const settings = tab === 'settings';
     // The header still uses recent attempts for Roll back, Build logs, removal review and first-deploy placement.
-    const needsHistory = overview || settings || activeId !== null || detail?.environment.deletedAtMs !== undefined
-      || !!props.readLogs || !!props.disposition || !!props.deploy;
+    // A guest's page has no such header; its History reads for itself.
+    const needsHistory = detail?.content !== null && (overview || settings || activeId !== null || detail?.environment.deletedAtMs !== undefined
+      || !!props.readLogs || !!props.disposition || !!props.deploy);
     // History's unfiltered page also serves the header. Other tabs read only a bounded prefix of actual attempts.
     const history = useDeploymentHistory(needsHistory ? props.controller : null, props.environmentId, props.demand,
       tab === 'history' ? undefined : { attemptsOnly: true, limit: OVERVIEW_HISTORY_LIMIT });
@@ -787,7 +788,20 @@ export const DeploymentEnvironmentDetail = React.memo(
           {detail.environment.contentRedacted === true ? (
             <ItemGroup surface="none" description={t('projects.deployments.linkGuestScope')} />
           ) : null}
-          {tab !== 'telemetry' ? (
+          <ItemGroup surface="none">
+            {tab === 'history' ? (
+              <Item testID="project-deployments.environment.redacted.overview" title={t('projects.deployments.overview')}
+                onPress={() => onNavigate({ tab: 'overview', section: null })} />
+            ) : (
+              <Item testID="project-deployments.environment.redacted.history" title={t('projects.deployments.history')}
+                onPress={() => onNavigate({ tab: 'history', section: null })} />
+            )}
+          </ItemGroup>
+          {tab === 'history' ? (
+            <DeploymentHistoryPage controller={props.controller} environmentId={props.environmentId} demand={props.demand}
+              accountId={props.accountId} lifetime={props.lifetime ?? null} activeId={activeId} removalSubject={redactedTitle}
+              phone={props.phone} />
+          ) : tab !== 'telemetry' ? (
             <DeploymentDataCard
               scope={{ serverId: props.serverId, accountId: props.accountId }}
               detail={detail}
@@ -799,7 +813,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               {...(discoveredState ? { discoveredState } : {})}
             />
           ) : null}
-          {detail.environment.telemetryMachineId && detail.environment.deletedAtMs === undefined ? (
+          {tab !== 'history' && detail.environment.telemetryMachineId && detail.environment.deletedAtMs === undefined ? (
             <TelemetryExceptionSummary
               active={props.demand.mounted && props.demand.visible}
               environmentId={detail.environment.id}
@@ -2809,14 +2823,14 @@ const DeploymentReceiptRow = React.memo(function DeploymentReceiptRow(
     /** How long ago, as History's clock says it for the row's day group; without one, as of this render. */
     age?: string;
     /** Stable from the producer; the row binds its own id. */
-    onOpen: (deploymentId: string) => void;
+    onOpen?: (deploymentId: string) => void;
   }>,
 ) {
-  const { receipt } = props;
+  const { receipt, onOpen } = props;
   const duration = deploymentDurationMs(receipt);
   const age = props.age ?? formatRelativeTime(deploymentReceiptAtMs(receipt));
   // A settled success says nothing; trouble and work in progress lead the facts line in their tone.
-  const headerOnly = receipt.contentArtifactId === null;
+  const headerOnly = !onOpen || receipt.contentArtifactId === null;
   const lead = receipt.title ? deploymentHistoryLead(receipt, receipt.failure) : null;
   const actor = headerOnly && receipt.requestedByAccountId === null ? t('projects.deployments.receipt.removedPerson') : props.actor;
   const facts = actor ? [actor] : [];
@@ -2841,7 +2855,7 @@ const DeploymentReceiptRow = React.memo(function DeploymentReceiptRow(
       title={deploymentRemovalTitle(receipt, props.removalSubject)
         ?? (receipt.source ? deploymentReceiptTitle(receipt, deploymentRevisionLabel(receipt.source))
           : receipt.title ?? (headerOnly ? deploymentOperationLabel(receipt.operation) : deploymentReceiptTitle(receipt, null)))}
-      accessibilityRole="button"
+      accessibilityRole={onOpen ? 'button' : undefined}
       titleAccessory={
         props.live ? (
           <StatusPill
@@ -2865,7 +2879,7 @@ const DeploymentReceiptRow = React.memo(function DeploymentReceiptRow(
         </View>
       )}
       rightElementYields
-      onPress={() => props.onOpen(receipt.id)}
+      onPress={onOpen ? () => onOpen(receipt.id) : undefined}
     />
   );
 });
@@ -2892,11 +2906,12 @@ function DeploymentHistoryPage(
     /** What a settled removal in this History removed ("Team Wiki Production"), for its row's title. */
     removalSubject: string | null;
     phone: boolean;
-    onOpen: (deploymentId: string) => void;
+    onOpen?: (deploymentId: string) => void;
   }>,
 ) {
   const [filters, setFilters] = React.useState<DeploymentHistoryFilter>(EMPTY_DEPLOYMENT_HISTORY_FILTER);
-  const history = useDeploymentHistory(props.controller, props.environmentId, props.demand, filters);
+  const history = useDeploymentHistory(props.controller, props.environmentId, props.demand,
+    props.onOpen ? filters : { ...filters, headersOnly: true });
   const registry = React.useMemo(() => createDeploymentHistoryFilterRegistry(props.accountId), [props.accountId]);
   const bindings = React.useMemo((): CollectionConditionBindings => ({ fields: {
     state: { label: t('projects.deployments.receipt.state'), icon: 'neutral', valueOptions: registry[0]!.conditions!.valueOptions

@@ -4,7 +4,7 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
 import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -36,6 +36,7 @@ await loadSyncSingletonForTests();
 
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
+const { Item } = await import('@/components/ui/lists/Item');
 const { DeploymentEnvironmentDetail } = await import('./DeploymentEnvironmentDetail');
 const { useDeploymentAccountController } = await import('./useDeploymentProject');
 const { publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
@@ -121,6 +122,15 @@ describe('Q020 Link-only Guest redacted Environment transport & detail view', ()
             body: { ok: true, environment: nonRedactedEnv, targetLinks: [] },
         });
 
+        const grantedReceipts = [300, 200].map(requestedAtMs => createDeploymentReceiptHeaderV1({
+            id: `granted-receipt-${requestedAtMs}`, environmentId: redactedEnv.id, targetLinkId: dataLink.id,
+            requestedAtMs, startedAtMs: requestedAtMs + 1, settledAtMs: requestedAtMs + 2,
+            contentArtifactId: `withheld-receipt-${requestedAtMs}`,
+        }));
+        homes.answer(serverId, `/v1/deployments/environments/${redactedEnv.id}/deployments`, {
+            body: { ok: true, items: grantedReceipts, nextCursor: null },
+        });
+
         const scope = { serverId, accountId: guestAccountId };
         const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const transport = createDeploymentReadTransport(lifetime);
@@ -204,6 +214,15 @@ describe('Q020 Link-only Guest redacted Environment transport & detail view', ()
                 screen.pressByTestId(`project-deployments.environment.data.database.${dataLink.id}`);
             });
             expect(openedDatabases).toEqual([dataLink.id]);
+
+            const requestOffset = homes.requests.length;
+            await screen.pressByTestIdAsync('project-deployments.environment.redacted.history');
+            await vi.waitFor(() => {
+                const rows = screen.findAllByType(Item).filter(node => node.props.testID?.startsWith('project-deployments.receipt.row.'));
+                expect(rows.map(row => row.props.testID)).toEqual(grantedReceipts.map(row => `project-deployments.receipt.row.${row.id}`));
+                expect(rows.every(row => row.props.onPress === undefined && row.props.accessibilityRole !== 'button')).toBe(true);
+            });
+            expect(homes.requests.slice(requestOffset).some(request => request.path === '/v1/artifacts/read')).toBe(false);
         } finally {
             controller.retire();
         }

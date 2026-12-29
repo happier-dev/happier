@@ -170,6 +170,31 @@ type Answers = Readonly<{
 }>;
 
 /** A Postgres Environment opened on its Database page; the receipt keeps a pre-migration backup when asked. */
+async function answerConnectDestination(account: Awaited<ReturnType<typeof captureLazyActionAccountContext>>, serverId: string,
+  destination: Readonly<{
+    environment: ReturnType<typeof createDeploymentEnvironmentDetailV1>['environment'];
+    content: ReturnType<typeof createDeploymentEnvironmentDetailV1>['content'];
+    targetLinks: readonly ReturnType<typeof createDeploymentTargetLinkHeaderV1>[];
+  }>, defer?: Promise<void>) {
+  const { environment, content, targetLinks } = destination;
+  await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
+    header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: content.name }, body: JSON.stringify(content) });
+  for (const link of targetLinks) {
+    await account.createArtifactDocument({ artifactId: link.contentArtifactId,
+      header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: content.name }, body: '{}' });
+  }
+  homes.answer(serverId, 'GET /v1/deployments/environments', { select: (_body, request) => {
+    const projectSourceId = new URL(request.url).searchParams.get('projectSourceId');
+    const included = !projectSourceId || projectSourceId === environment.projectSourceId;
+    return { body: { ok: true, items: included ? [environment] : [], runtimeTargetLinks: included ? targetLinks : [],
+      nextCursor: null, coverage: 'complete' } };
+  } });
+  homes.answer(serverId, `GET /v1/deployments/environments/${environment.id}`, { select: async () => {
+    await defer;
+    return { body: { ok: true, environment, targetLinks } };
+  } });
+}
+
 async function renderDatabase(
   input: Readonly<{
     answers?: Answers;
@@ -215,6 +240,7 @@ async function renderDatabase(
     plainPasswordCredential?: boolean;
     /** Register workflow.run.start for Cross-Machine Connect tests. */
     connectWorkflow?: boolean;
+    connectAcrossProjects?: boolean;
     /** Publish a joined private network with absent base firewall table and answer machines.setup.plan. */
     connectPrivateNetworkBaseSetup?: boolean;
     /** Publish a joined private network on the producer Machine with explicit admin-access policy/observation. */
@@ -940,6 +966,17 @@ async function renderDatabase(
   }
   const publicReadTransport = input.moveDestination || input.movePickerScope || input.readDatabaseAutomations
     ? (await import('./deploymentReadTransport')).createDeploymentReadTransport(account.accountLifetime) : null;
+  if (!input.moveDestination && !input.movePickerScope) {
+    await answerConnectDestination(account, serverId, {
+      environment: { ...detail.environment, id: 'environment-web', serverId: serverIdentityId, revision: 4,
+        projectSourceId: input.connectAcrossProjects ? 'source-web' : detail.environment.projectSourceId,
+        contentArtifactId: 'environment-web-artifact', runtimeTargetLinkId: input.connectConsumerUnlinked ? undefined : 'target-web' },
+      content: { ...detail.content, name: 'Shop web' },
+      targetLinks: input.connectConsumerUnlinked ? [] : [createDeploymentTargetLinkHeaderV1({
+        ...base.targetLinks[0]!.targetLink, id: 'target-web', environmentId: 'environment-web', contentArtifactId: 'target-web-artifact',
+      })],
+    }, input.deferConnectConsumer);
+  }
   const readRetainedReceipt = vi.fn(async () => ({ ok: true as const, value: receipt }));
   const projectOwner = input.redactedEnvironment ? (await import('./useDeploymentProject'))
     .readDeploymentProjectOwner(account.accountLifetime, detail.environment.projectSourceId) : null;
@@ -952,28 +989,14 @@ async function renderDatabase(
     transport: {
       listEnvironments: async () => ({
         ok: true,
-        value: { items: [
-          { environment: detail.environment, title: 'Shop database' },
-          { environment: createDeploymentEnvironmentHeaderV1({ id: 'environment-web', revision: 4,
-            serverId, projectSourceId: detail.environment.projectSourceId }), title: 'Shop web' },
-        ], nextCursor: null },
+        value: { items: [{ environment: detail.environment, title: 'Shop database' }], nextCursor: null },
       }),
       // Move destinations read through the real transport; no test-supplied candidate fact.
       readEnvironment: async (scope, id, options) => {
         if (publicReadTransport && ((id !== environmentId && input.moveDestination) || (id === environmentId && input.countEnvironmentAcquisitions))) {
           return publicReadTransport.readEnvironment(scope, id, options);
         }
-        if (id !== 'environment-web') return { ok: true, value: detail };
-        await input.deferConnectConsumer;
-        const runtimeTargetLinkId = input.connectConsumerUnlinked ? undefined : 'target-web';
-        const fixtureLink = base.targetLinks[0]!;
-        return { ok: true, value: {
-          environment: { ...detail.environment, id, revision: 4, runtimeTargetLinkId },
-          targetLinks: runtimeTargetLinkId ? [{ ...fixtureLink, targetLink: {
-            ...fixtureLink.targetLink, id: runtimeTargetLinkId, environmentId: id,
-          } }] : [],
-          content: { ...detail.content, name: 'Shop web' },
-        } };
+        return { ok: true, value: detail };
       },
       listHistory: async () => ({
         ok: true,
@@ -2970,8 +2993,8 @@ describe('Environment → Data → Database page (P9)', () => {
     }
   });
 
-  it('connects an already-shared database through the one-review composed Workflow', async () => {
-    const view = await renderDatabase({ shared: true, connectWorkflow: true });
+  it('connects a database to an app in another Project through the one-review composed Workflow', async () => {
+    const view = await renderDatabase({ shared: true, connectWorkflow: true, connectAcrossProjects: true });
     try {
       expect(await view.settle(`${page}.history.empty`)).not.toBeNull();
       expect(await view.settle(`${page}.connect`)).not.toBeNull();
@@ -3560,30 +3583,13 @@ describe('Environment → Data → Database page (P9)', () => {
     const sourceReadDetail: DeploymentEnvironmentReadDetailV1 = { ...source,
       runtimeTargetLink: null, builtInUrls: null, memberVersions: {}, secretRevisions: [] };
     const data = source.content.template!.data![0]!;
-    const controller = createDeploymentReadControllerV1({
-      scope: { serverId, accountId: 'account-owner', projectSourceId: source.environment.projectSourceId },
-      transport: {
-        listEnvironments: async () => ({
-          ok: true,
-          value: {
-            items: [
-              { environment: source.environment, title: 'Shop database' },
-              { environment: createDeploymentEnvironmentHeaderV1({ id: 'environment-web', revision: 4, serverId, projectSourceId: source.environment.projectSourceId }), title: 'Shop web' },
-            ],
-            nextCursor: null,
-          },
-        }),
-        readEnvironment: async (_scope, id) => ({
-          ok: true,
-          value: id === source.environment.id ? source : createDeploymentEnvironmentDetailV1({
-            environment: createDeploymentEnvironmentHeaderV1({ id, revision: 4, serverId,
-              projectSourceId: source.environment.projectSourceId, runtimeTargetLinkId: undefined }),
-            targetLinks: [],
-          }),
-        }),
-        listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
-        readReceipt: async () => ({ ok: true, value: createDeploymentReceiptDetailV1() }),
-      },
+    await answerConnectDestination(account, serverId, {
+      environment: createDeploymentEnvironmentHeaderV1({
+        id: 'environment-web', revision: 4, serverId: account.serverIdentityId ?? serverId,
+        projectSourceId: source.environment.projectSourceId, runtimeTargetLinkId: undefined,
+      }),
+      content: { ...source.content, name: 'Shop web' },
+      targetLinks: [],
     });
     // The host merges what the sheet publishes the way CustomModal does, so the last chrome is what the person sees.
     let shown: Parameters<NonNullable<NonNullable<React.ComponentProps<typeof ModalChromeHost>['onChrome']>>>[0] = null;
@@ -3593,7 +3599,6 @@ describe('Environment → Data → Database page (P9)', () => {
       <ModalChromeHost onChrome={(chrome) => { shown = chrome; }}>
         {(setChrome) => (
           <DeploymentDatabaseConnectSheet
-            controller={controller}
             source={sourceReadDetail}
             data={data}
             lifetime={account.accountLifetime}
