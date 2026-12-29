@@ -96,9 +96,11 @@ export function useScmCommitPlan(params: Readonly<{
         await edit({ kind: 'reorderCommitGroups', groupIds: [...without.slice(0, at + 1), id, ...without.slice(at + 1)] }, moved);
     }, [edit]);
 
-    const acceptance = React.useMemo(() => (comparison && plan
+    // The computer accepts a finished proposal only, so there is nothing to create while it is still being written.
+    const planComplete = planOutput?.state === 'complete';
+    const acceptance = React.useMemo(() => (comparison && plan && planComplete
         ? buildCommitPlanAcceptance({ comparison, plan, application })
-        : null), [application, comparison, plan]);
+        : null), [application, comparison, plan, planComplete]);
 
     /** Saved-result push owns progress, including execution after a separate approval. */
     const runApplication = React.useCallback(async (call: () => Promise<ScmCommitPlanOperationResult>) => {

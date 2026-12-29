@@ -314,11 +314,12 @@ export const CommitProposalView = React.memo(function CommitProposalView(props: 
         const createLabel = phone
             ? t('commitProposal.footer.createShort', { count: remaining })
             : hasLanded ? t('commitProposal.outcome.createRest', { count: remaining }) : t('commitProposal.footer.create', { count: remaining });
-        const blocked = proposal.emptyGroupIds.length > 0;
+        const writing = props.isGenerating === true;
+        const blocked = !writing && proposal.emptyGroupIds.length > 0;
         return (
             <FooterBar phone={phone} bottomInset={insets.bottom}>
                 <Text style={[styles.footerText, blocked ? styles.footerWarning : null]} numberOfLines={2}>
-                    {blocked ? t('commitProposal.footer.emptyGroupReason') : phone ? t('commitProposal.footer.phone') : (
+                    {writing ? t('commitProposal.none.writing') : blocked ? t('commitProposal.footer.emptyGroupReason') : phone ? t('commitProposal.footer.phone') : (
                         <>
                             <Text style={styles.footerStrong}>{t('commitProposal.footer.commits', { count: remaining })}</Text>
                             {props.branch ? t('commitProposal.footer.onBranch', { branch: props.branch }) : t('commitProposal.footer.detached')}
@@ -328,12 +329,12 @@ export const CommitProposalView = React.memo(function CommitProposalView(props: 
                 {!phone && actions.onDiscard ? (
                     <RoundButton testID="commit-proposal-discard" size="small" display="inverted" title={t('commitProposal.footer.discard')} onPress={actions.onDiscard} />
                 ) : null}
-                {actions.onCreate ? (
+                {actions.onCreate || writing ? (
                     <RoundButton
                         testID="commit-proposal-create"
                         size={phone ? 'normal' : 'small'}
                         title={createLabel}
-                        disabled={!canCreate || props.busy === true}
+                        disabled={!canCreate || writing || props.busy === true}
                         loading={props.busy === true}
                         accessibilityHint={blocked ? t('commitProposal.footer.emptyGroupReason') : undefined}
                         onPress={actions.onCreate}
