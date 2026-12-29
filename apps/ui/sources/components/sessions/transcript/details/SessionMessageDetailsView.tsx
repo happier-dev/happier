@@ -13,7 +13,7 @@ import { Deferred } from '@/components/ui/forms/Deferred';
 import { Text } from '@/components/ui/text/Text';
 import { useSessionExternalSessionRuntime } from '@/components/sessions/model/useSessionExternalSessionRuntime';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
-import { useSessionRunningExecutionRuns } from '@/hooks/session/useSessionRunningExecutionRuns';
+import { useSessionFinishedExecutionRuns, useSessionRunningExecutionRuns } from '@/hooks/session/useSessionRunningExecutionRuns';
 import type { Message } from "@happier-dev/session-core/messages";
 import {
     deriveAutoRecipientFromFocusedToolTranscript,
@@ -171,12 +171,17 @@ function ToolCallDetailsView(props: Readonly<{
     const executionRunPollingRefreshKey = React.useMemo(() => {
         return deriveExecutionRunPollingRefreshKey(committedMessages);
     }, [committedMessages]);
-    const runningExecutionRuns = useSessionRunningExecutionRuns({
+    const executionRunRoster = {
         sessionId: props.sessionId,
         serverId: props.session.serverId,
         enabled: executionRunPollingEnabled,
-        refreshKey: executionRunPollingRefreshKey,
-    });
+    };
+    const runningExecutionRuns = useSessionRunningExecutionRuns({ ...executionRunRoster, refreshKey: executionRunPollingRefreshKey });
+    const finishedExecutionRuns = useSessionFinishedExecutionRuns(executionRunRoster);
+    const listedExecutionRuns = React.useMemo(
+        () => finishedExecutionRuns.length ? [...runningExecutionRuns, ...finishedExecutionRuns] : runningExecutionRuns,
+        [runningExecutionRuns, finishedExecutionRuns],
+    );
     const externalSessionRuntime = useSessionExternalSessionRuntime({
         sessionId: props.sessionId,
         metadata: ownerMetadata,
@@ -195,10 +200,10 @@ function ToolCallDetailsView(props: Readonly<{
             accountScope,
             session: props.session,
             messages: committedMessages,
-            activeExecutionRuns: runningExecutionRuns,
+            activeExecutionRuns: listedExecutionRuns,
             canControlExecutionRuns,
         });
-    }, [accountScope, canControlExecutionRuns, committedMessages, props.session, runningExecutionRuns]);
+    }, [accountScope, canControlExecutionRuns, committedMessages, props.session, listedExecutionRuns]);
 
     const inferredRecipient = React.useMemo(() => {
         if (!canShowComposer) return null;
@@ -207,11 +212,11 @@ function ToolCallDetailsView(props: Readonly<{
             session: props.session,
             tool: focusedTool,
             messages: committedMessages,
-            activeExecutionRuns: runningExecutionRuns,
+            activeExecutionRuns: listedExecutionRuns,
             focusedMessages: props.message.children,
             canControlExecutionRuns,
         });
-    }, [accountScope, canControlExecutionRuns, canShowComposer, committedMessages, focusedTool, props.message.children, props.session, runningExecutionRuns]);
+    }, [accountScope, canControlExecutionRuns, canShowComposer, committedMessages, focusedTool, props.message.children, props.session, listedExecutionRuns]);
 
     // A mounted Run Details surface already has an exact, server-loaded Run
     // identity. It must not re-infer (and potentially retarget) that destination
@@ -225,9 +230,9 @@ function ToolCallDetailsView(props: Readonly<{
             tool: focusedTool,
             messages: committedMessages,
             focusedMessages: props.message.children,
-            activeExecutionRuns: runningExecutionRuns,
+            activeExecutionRuns: listedExecutionRuns,
         });
-    }, [accountScope, committedMessages, focusedTool, props.message.children, props.session, runningExecutionRuns]);
+    }, [accountScope, committedMessages, focusedTool, props.message.children, props.session, listedExecutionRuns]);
 
     const participantTargets = React.useMemo(() => {
         return props.recipientOverride

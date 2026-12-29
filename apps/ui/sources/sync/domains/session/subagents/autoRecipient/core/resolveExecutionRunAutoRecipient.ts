@@ -86,7 +86,7 @@ export const resolveExecutionRunAutoRecipient: SessionSubagentAutoRecipientResol
         ? matchingSubagent
         : null;
 
-    if (focusedRunSubagent?.status === 'cancelled') {
+    if (focusedRunSubagent && isTerminalSubagentStatus(focusedRunSubagent.status)) {
         return null;
     }
 
@@ -106,13 +106,8 @@ export const resolveExecutionRunAutoRecipient: SessionSubagentAutoRecipientResol
         return { kind: 'execution_run', runId };
     }
 
-    // Terminal authority, strongest first: the derived roster status (which already merges the live
-    // run registry with the transcript) then the focused tool's own outcome.
-    const hasTerminalEvidence = focusedRunSubagent
-        ? isTerminalSubagentStatus(focusedRunSubagent.status)
-        : isTerminalSubagentStatus(focusedRunStatus);
-
-    if (!hasTerminalEvidence && focusedMessagesContainRunningExecutionSignal(context.focusedMessages)) {
+    if ((focusedRunSubagent || !isTerminalSubagentStatus(focusedRunStatus))
+        && focusedMessagesContainRunningExecutionSignal(context.focusedMessages)) {
         return { kind: 'execution_run', runId };
     }
 
