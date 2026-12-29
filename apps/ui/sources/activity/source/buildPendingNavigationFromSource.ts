@@ -1,4 +1,5 @@
-import { comparePendingRequestsByAge, type PendingRequestOccurrence, type SessionPendingRequest } from '@happier-dev/session-core/pending';
+import type { PendingRequestOccurrence, SessionPendingRequest } from '@happier-dev/session-core/pending';
+import { comparePendingOccurrences, type PendingOccurrenceKind, type PendingOccurrenceOrder } from '../presentation/rankPendingOccurrences';
 import { areSessionAddressesEqual, sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { readSessionPersonalAttentionExpirationsForViewer, resolveSessionPersonalAttentionForViewer } from '@/sync/domains/session/readState/sessionViewerAttention';
@@ -14,6 +15,7 @@ export type PendingNavigationTarget = Readonly<{
     address: SessionAddress;
     requestId: string;
     requestKind: SessionPendingRequest['kind'];
+    requestClass: PendingOccurrenceKind;
     requestSource?: string;
     createdAt: number | null;
     occurrence?: PendingRequestOccurrence;
@@ -85,18 +87,15 @@ export function buildPendingNavigationOverviewFromSource(params: Readonly<{
     return { candidates, nextAttentionBoundaryMs };
 }
 
-export function selectPendingNavigationTarget(targets: readonly PendingNavigationTarget[]): PendingNavigationTarget | null {
-    let oldest: PendingNavigationTarget | null = null;
+export function selectPendingNavigationTarget<T extends PendingNavigationTarget>(
+    targets: readonly T[], order?: PendingOccurrenceOrder,
+): T | null {
+    let first: T | null = null;
     for (const target of targets) {
-        if (oldest === null) {
-            oldest = target;
-            continue;
-        }
-        const age = comparePendingRequestsByAge(
-            { id: target.requestId, createdAt: target.createdAt },
-            { id: oldest.requestId, createdAt: oldest.createdAt },
-        );
-        if (age < 0 || (age === 0 && sessionAddressKey(target.address) < sessionAddressKey(oldest.address))) oldest = target;
+        if (!first || comparePendingOccurrences(
+            { ...target.address, kind: target.requestClass, requestId: target.requestId, createdAt: target.createdAt },
+            { ...first.address, kind: first.requestClass, requestId: first.requestId, createdAt: first.createdAt }, order,
+        ) < 0) first = target;
     }
-    return oldest;
+    return first;
 }

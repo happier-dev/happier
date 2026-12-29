@@ -1,15 +1,17 @@
-import type { InboxSessionAttentionEntry } from '@/activity/presentation/buildInboxSessionPresentation';
+import { classifyInboxSessionCandidate, readInboxSessionTopRequest, type InboxSessionAttentionEntry } from '@/activity/presentation/buildInboxSessionPresentation';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { WorkflowRunRow } from '@/sync/store/domains/workflowRuns';
 import { readApprovalArtifactAutomationOrigin, type ListedOpenApproval } from '@/sync/domains/artifacts/approvalArtifactAdmission';
-import { comparePendingRequestsByAge, selectOldestPendingRequest } from '@happier-dev/session-core/pending';
+import { rankPendingRequest, type PendingOccurrenceOrder } from './rankPendingOccurrences';
+import { compareInboxNeedsYouRanks, inboxNeedsYouGroupOf } from '@/components/inbox/inboxItemSelection';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { shallow } from 'zustand/shallow';
 import { areSessionAppearanceColorsEqual } from '@/sync/domains/session/organization/appearanceColor';
-import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
 /**
@@ -73,6 +75,8 @@ export type InboxWorkGroup = Readonly<{
 }>;
 
 export type InboxWorkGroupsInput = Readonly<{
+    order?: PendingOccurrenceOrder;
+    accountServerId?: string | null;
     /** Needs-you and failed session entries from the canonical classifier, in Activity priority order. */
     sessionEntries: readonly InboxSessionAttentionEntry[];
     /** 03's attention window, in server order. */
@@ -320,9 +324,9 @@ export function buildInboxWorkGroups(input: InboxWorkGroupsInput, previous?: rea
 
     const ordered: InboxWorkGroup[] = [];
     for (const [key, group] of groups) {
-        ordered.push({ key, root: group.root, items: sortByRank(group.items) });
+        ordered.push({ key, root: group.root, items: orderWorkItems(group.items, input.order, input.accountServerId) });
     }
-    if (other.length > 0) ordered.push({ key: 'other', root: { kind: 'other' }, items: sortByRank(other) });
+    if (other.length > 0) ordered.push({ key: 'other', root: { kind: 'other' }, items: orderWorkItems(other, input.order, input.accountServerId) });
     if (!previous) return ordered;
     const oldGroups = new Map(previous.map((group) => [group.key, group]));
     const oldItems = new Map(previous.flatMap((group) => group.items.map((item) => [item.key, item] as const)));
@@ -354,7 +358,7 @@ function areInboxWorkItemsEqual(a: InboxWorkItem, b: InboxWorkItem): boolean {
     return sameRequests(a.entry.pendingPermissions, b.entry.pendingPermissions) && sameRequests(a.entry.pendingUserActions, b.entry.pendingUserActions);
 }
 
-function sortByRank(items: InboxWorkItem[]): readonly InboxWorkItem[] {
+function orderWorkItems(items: InboxWorkItem[], order: PendingOccurrenceOrder | undefined, accountServerId?: string | null): readonly InboxWorkItem[] {
     if (items.length <= 1) return items;
     const ranked = items
         .map((item, index) => ({
@@ -368,46 +372,27 @@ function sortByRank(items: InboxWorkItem[]): readonly InboxWorkItem[] {
         }))
         .sort((a, b) => (a.rank - b.rank) || (a.index - b.index))
         .map(({ item }) => item);
-    // Sort only pending-session slots with the same classification and run parent.
-    // Failures, workflow rows and the broader work-group order retain their positions.
-    const slots = new Map<string, Array<{ index: number; item: InboxWorkItem; request: NonNullable<ReturnType<typeof selectOldestPendingRequest>> }>>();
-    let approvalCount = 0;
-    for (let index = 0; index < ranked.length; index += 1) {
-        const item = ranked[index]!;
+    // Keep contextual rows in their slots. The actual requests share the flat Inbox's order.
+    const slots = ranked.flatMap<{ item: InboxWorkItem; index: number; rank: Parameters<typeof compareInboxNeedsYouRanks>[0] }>((item, index) => {
         if (item.kind === 'approval') {
-            approvalCount += 1;
-            continue;
+            const { source } = item.approval;
+            const sourceHome = resolveApprovalHomeServerId(source);
+            const serverId = resolveApprovalHomeServerId(source, item.artifact.sourceServerId ?? accountServerId);
+            const session = normalizeSessionAddress(sourceHome, source.sessionId);
+            return [{ item, index, rank: { kind: 'approval' as const, group: 'approval' as const,
+                createdAt: item.artifact.createdAt, requestId: item.artifact.id,
+                serverId, sessionId: session?.sessionId ?? '' } }];
         }
-        if (item.kind !== 'session') continue;
-        const { pendingPermissions, pendingUserActions } = item.entry;
-        if (pendingPermissions.length === 0 && pendingUserActions.length === 0) continue;
-        const combined = pendingPermissions.length === 0
-            ? pendingUserActions
-            : pendingUserActions.length === 0
-                ? pendingPermissions
-                : [...pendingPermissions, ...pendingUserActions];
-        const request = selectOldestPendingRequest(combined);
-        if (!request) continue;
-        const classification = `${item.entry.candidate.attentionState}:${item.foldedUnderRunId ?? ''}`;
-        const group = slots.get(classification);
-        if (group) group.push({ index, item, request });
-        else slots.set(classification, [{ index, item, request }]);
-    }
-    for (const group of slots.values()) {
-        if (group.length <= 1) continue;
-        const sorted = [...group].sort((a, b) => comparePendingRequestsByAge(a.request, b.request) || a.item.key.localeCompare(b.item.key));
-        for (let position = 0; position < group.length; position += 1) {
-            ranked[group[position]!.index] = sorted[position]!.item;
-        }
-    }
-    // Approval age orders approval slots only; workflow and session priorities keep their places.
-    if (approvalCount > 1) {
-        const approvals = ranked.filter((item): item is Extract<InboxWorkItem, { kind: 'approval' }> => item.kind === 'approval')
-            .sort((a, b) => b.artifact.createdAt - a.artifact.createdAt || a.key.localeCompare(b.key));
-        let approvalIndex = 0;
-        for (let index = 0; index < ranked.length; index += 1) {
-            if (ranked[index]!.kind === 'approval') ranked[index] = approvals[approvalIndex++]!;
-        }
-    }
+        if (item.kind !== 'session') return [];
+        const request = readInboxSessionTopRequest(item.entry);
+        if (!request) return [];
+        const { candidate } = item.entry;
+        const { type, view } = classifyInboxSessionCandidate(candidate, request.questionV1?.type);
+        const group = type && view ? inboxNeedsYouGroupOf({ type, view, source: { kind: 'session' } }) : null;
+        return [{ item, index, rank: { ...rankPendingRequest(request), group,
+            serverId: candidate.address?.serverId ?? candidate.serverId ?? '', sessionId: candidate.sessionId } }];
+    });
+    const ordered = [...slots].sort((a, b) => compareInboxNeedsYouRanks(a.rank, b.rank, order));
+    slots.forEach(({ index }, position) => { ranked[index] = ordered[position]!.item; });
     return ranked;
 }

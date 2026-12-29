@@ -13,6 +13,7 @@ import { buildInboxWorkGroups, type InboxWorkGroup } from '@/activity/presentati
 import { readWorkflowPublicationApprovalRunId } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { readSessionWorkStalled } from '@/components/work/status/sessionWorkStatusFacts';
+import { useSetting } from '@/sync/store/hooks';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -125,6 +126,7 @@ export function deriveInboxSnoozedSessions(
     return snoozed;
 }
 function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, readPendingRequests: boolean) {
+    const order = useSetting('inboxShowFirst');
     const presented = useLayoutPresentationActive();
     const readsDetails = presented || waitForInitialResourceCoverage;
     const { overview } = useActivityOverview();
@@ -238,13 +240,14 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
     const appearanceColorsBySessionKey = useStorage(selectAppearanceColors, appearanceColorsScope);
     const baseSessionPresentation = React.useMemo(
         () => buildInboxSessionPresentation({
+            order,
             appearanceColorsBySessionKey,
             overview,
             resolveMessages: (candidate) => readActivitySourceAttentionMessages(source, candidate.address),
         }),
-        [overview, source.sessionMessagesById, source.sessionsById, appearanceColorsBySessionKey],
+        [order, overview, source.sessionMessagesById, source.sessionsById, appearanceColorsBySessionKey],
     );
-    const sessionPresentation = useInboxPendingRequests(baseSessionPresentation, readPendingRequests && presented);
+    const sessionPresentation = useInboxPendingRequests(baseSessionPresentation, readPendingRequests && presented, order);
 
     const sessionsById = source.sessionsById;
     const resolveInboxSession = React.useCallback((sessionId: string, serverId?: string | null) => {
@@ -283,6 +286,8 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
     const previousWorkGroups = React.useRef<readonly InboxWorkGroup[]>([]);
     const workGroups = React.useMemo(() => {
         const next = buildInboxWorkGroups({
+        order,
+        accountServerId: profileScope?.serverId,
         sessionEntries: sessionPresentation.sessionsNeedingAttention,
         workflowRuns,
         workflowServerId: workflowAttention.serverId,
@@ -297,7 +302,7 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         }, previousWorkGroups.current);
         previousWorkGroups.current = next;
         return next;
-    }, [automationAttention.serverId, automationRuns, openApprovalEntries, sessionPresentation.sessionsNeedingAttention, resolveInboxSession, landings, snoozed, stalledSessions, workflowRuns, workflowAttention.serverId]);
+    }, [order, profileScope?.serverId, automationAttention.serverId, automationRuns, openApprovalEntries, sessionPresentation.sessionsNeedingAttention, resolveInboxSession, landings, snoozed, stalledSessions, workflowRuns, workflowAttention.serverId]);
 
     const { loading: sessionListLoading, retry: retrySessionList, sessionListHasMore } = useInboxSessionSource();
     const membershipLoading = artifactSource.phase === 'loading' || executionRuns.loading
@@ -352,10 +357,10 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         previousMembership.current = next;
         return next;
     }, [workGroups, membershipLoading, membershipComplete, failedRunRead, workflowRunIdsWithOccurrence, workflowRunIdsWithApproval]);
-    return React.useMemo(() => ({ source, overview, openApprovalEntries, artifactSource, profileScope,
+    return React.useMemo(() => ({ order, source, overview, openApprovalEntries, artifactSource, profileScope,
         pluginSessionInbox, executionRuns, workflowAttention, workflowRunOnceDeliveries, automationAttention,
         automationRuns, attentionStandings, sessionsById, sessionPresentation, workGroups, membership, sessionListLoading, retrySessionList, sessionListHasMore }),
-    [source, overview, openApprovalEntries, artifactSource, profileScope, pluginSessionInbox, executionRuns,
+    [order, source, overview, openApprovalEntries, artifactSource, profileScope, pluginSessionInbox, executionRuns,
         workflowAttention, workflowRunOnceDeliveries, automationAttention, automationRuns, attentionStandings,
         sessionsById, sessionPresentation, workGroups, membership, sessionListLoading, retrySessionList, sessionListHasMore]);
 }

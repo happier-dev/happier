@@ -33,41 +33,41 @@ export const DiscussionParticipantRequestLine = React.memo(
     }>,
   ) {
     const router = useRouter();
-    const { session, awareness, oldestPendingRequest, requestHref } =
+    const { session, awareness, firstPendingRequest, requestHref } =
       useSessionAwareness(props.sessionId, props.serverId, undefined, {
         accountLifetime: props.accountLifetime,
         enabled: props.enabled,
       });
     const accountId = props.accountLifetime.scope.accountId;
     const open = React.useCallback(() => {
-      if (!requestHref || !oldestPendingRequest) return;
+      if (!requestHref || !firstPendingRequest) return;
       router.push(requestHref as Href);
       // The Session owns hydration, reveal and the answer; this only says which request to land on.
       setPendingNavigationLanding(
         { serverId: props.serverId, sessionId: props.sessionId },
-        oldestPendingRequest.id,
+        firstPendingRequest.id,
         'pending',
         'prompt',
-        oldestPendingRequest.source,
-        { serverId: props.serverId, sessionId: props.sessionId, requestId: oldestPendingRequest.id, accountId,
-          ...pendingRequestOccurrenceFacts(oldestPendingRequest) },
+        firstPendingRequest.source,
+        { serverId: props.serverId, sessionId: props.sessionId, requestId: firstPendingRequest.id, accountId,
+          ...pendingRequestOccurrenceFacts(firstPendingRequest) },
       );
     }, [
       accountId,
-      oldestPendingRequest,
+      firstPendingRequest,
       props.serverId,
       props.sessionId,
       requestHref,
       router,
     ]);
-    if (!oldestPendingRequest || !requestHref) return null;
+    if (!firstPendingRequest || !requestHref) return null;
     const presented = awareness ? presentSessionAwarenessV1({ ...awareness, viewer: session?.viewer }) : null;
     const status =
       presented &&
       (presented.state === 'permission_required' ||
         presented.state === 'action_required')
         ? presented.statusText
-        : oldestPendingRequest.kind === 'permission'
+        : firstPendingRequest.kind === 'permission'
           ? t('status.permissionRequired')
           : t('status.actionRequired');
     return (

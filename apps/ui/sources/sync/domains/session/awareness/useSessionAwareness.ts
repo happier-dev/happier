@@ -6,7 +6,8 @@ import { derivePendingRequestFlagsFromSession, listPendingSessionRequests } from
 import { readSessionRuntimePresentationFreshnessExpirations } from '../attention/runtimePresentation';
 import { projectUiSessionAwareness, type UiSessionAwarenessProjection } from './sessionAwareness';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { selectOldestPendingRequest, type SessionPendingRequest } from '@happier-dev/session-core/pending';
+import { selectFirstSessionPendingRequest } from '@/activity/presentation/rankPendingOccurrences';
+import type { SessionPendingRequest } from '@happier-dev/session-core/pending';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { buildPermissionToolCallRoute } from '@/utils/sessions/permissions/buildPermissionToolCallRoute';
@@ -25,7 +26,7 @@ type AwarenessBinding<TSession extends Session | null, TAwareness extends UiSess
     turnStartedAtMs: number | null;
     pendingRequests: readonly SessionPendingRequest[];
     /** Existing pending-navigation landing consumes this exact id/source after opening requestHref. */
-    oldestPendingRequest: SessionPendingRequest | null;
+    firstPendingRequest: SessionPendingRequest | null;
     requestHref: string | null;
 }>;
 
@@ -95,8 +96,8 @@ export function useSessionAwareness(sessionId: string, serverId: string | null, 
     const pendingRequests = React.useMemo(() => session && isSessionContentReadable(readSessionContentAvailability(session))
         // Explicit empty transcript prevents a same-id ambient transcript from another Home entering this scoped row.
         ? listPendingSessionRequests(session, []) : NO_PENDING_REQUESTS, [session]);
-    const oldestPendingRequest = React.useMemo(() => selectOldestPendingRequest(pendingRequests), [pendingRequests]);
-    const requestHref = oldestPendingRequest && serverId ? buildPermissionToolCallRoute({ sessionId, serverId, location: null }) : null;
+    const firstPendingRequest = React.useMemo(() => selectFirstSessionPendingRequest(pendingRequests), [pendingRequests]);
+    const requestHref = firstPendingRequest && serverId ? buildPermissionToolCallRoute({ sessionId, serverId, location: null }) : null;
     const contentPending = scopeRequired && currentScope && settledAcquisition !== acquisition;
     return React.useMemo(() => ({
         session,
@@ -104,7 +105,7 @@ export function useSessionAwareness(sessionId: string, serverId: string | null, 
         contentPending,
         turnStartedAtMs,
         pendingRequests,
-        oldestPendingRequest,
+        firstPendingRequest,
         requestHref,
-    }), [awareness, contentPending, oldestPendingRequest, pendingRequests, requestHref, session, turnStartedAtMs]);
+    }), [awareness, contentPending, firstPendingRequest, pendingRequests, requestHref, session, turnStartedAtMs]);
 }

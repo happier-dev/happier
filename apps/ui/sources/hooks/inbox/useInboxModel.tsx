@@ -8,6 +8,7 @@ import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRec
 
 import { useActivityOverview } from '@/activity/source/useActivityOverview';
 
+import type { PendingOccurrenceOrder } from '@/activity/presentation/rankPendingOccurrences';
 import type { InboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
 import { readAccountNoticeArtifactHeader, isOpenAccountNotice,
     type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
@@ -105,6 +106,7 @@ export type AutomationInboxItem = Readonly<{
 }>;
 
 export type InboxModel = Readonly<{
+    order?: PendingOccurrenceOrder;
     noticeInvestigation: ReturnType<typeof createAccountNoticeInvestigation>;
     artifactSource: InboxArtifactSource;
     invokePluginSessionControl: InboxPluginSessionControlInvoker;
@@ -310,7 +312,7 @@ function useCreateInboxModel(
     eventProjections: ReadonlyMap<string, AutomationEventProjection>,
 ): InboxModel {
     const isRecordingVisible = useSessionRecordingVisibility();
-    const { source, overview, workGroups, sessionPresentation, openApprovalEntries, artifactSource, profileScope, pluginSessionInbox,
+    const { order, source, overview, workGroups, sessionPresentation, openApprovalEntries, artifactSource, profileScope, pluginSessionInbox,
         executionRuns, workflowAttention, workflowRunOnceDeliveries, automationAttention, automationRuns,
         attentionStandings, sessionsById, sessionListLoading, retrySessionList, sessionListHasMore } = projection;
     const friends = useInboxFriendRequests();
@@ -435,7 +437,7 @@ function useCreateInboxModel(
         [automationAttentionItems]);
     const previousItems = React.useRef<readonly InboxItem[]>([]);
     const items = React.useMemo(() => {
-        const next = buildInboxItems({ workGroups, sessionPresentation, isRecordingVisible, workflowServerId: workflowAttention.serverId,
+        const next = buildInboxItems({ order, workGroups, sessionPresentation, isRecordingVisible, workflowServerId: workflowAttention.serverId,
             workflowRunOnceDeliveries, automationPresentation,
             accountServerId: profileScope?.serverId ?? null, notices: openAccountNotices, managedComputerNoticeNames, signInDescriptions: signInPresentation.descriptions,
             executionRuns: executionRuns.entries,
@@ -447,7 +449,7 @@ function useCreateInboxModel(
             reviewRequesterNames, viewerAccountId: profileScope?.accountId ?? null }, previousItems.current);
         previousItems.current = next;
         return next;
-    }, [workGroups, sessionPresentation, isRecordingVisible, workflowAttention.serverId, workflowRunOnceDeliveries, automationPresentation, profileScope?.serverId, openAccountNotices, managedComputerNoticeNames, signInPresentation.descriptions, nextBoundaryMs, executionRuns.entries, machineDeletionEntries, machineSignIns, discussionAttention.source, pluginDisplayNames, approvalSourceDisplayNames, reviewRequesterNames, profileScope?.accountId, pluginSessionInbox.rows, sessionsById, source.sessionListRowsByServerId, source.sessionMessagesById, attentionStandings]);
+    }, [order, workGroups, sessionPresentation, isRecordingVisible, workflowAttention.serverId, workflowRunOnceDeliveries, automationPresentation, profileScope?.serverId, openAccountNotices, managedComputerNoticeNames, signInPresentation.descriptions, nextBoundaryMs, executionRuns.entries, machineDeletionEntries, machineSignIns, discussionAttention.source, pluginDisplayNames, approvalSourceDisplayNames, reviewRequesterNames, profileScope?.accountId, pluginSessionInbox.rows, sessionsById, source.sessionListRowsByServerId, source.sessionMessagesById, attentionStandings]);
 
     const spansHomes = React.useMemo(
         () => new Set([
@@ -646,6 +648,7 @@ function useCreateInboxModel(
         dismissAccountNotice,
         setAccountNoticeReminder,
         items,
+        order,
         sessionCandidates: overview.candidates,
         discussionAttention,
         markItemOpened,
@@ -679,6 +682,7 @@ function useCreateInboxModel(
         settle,
         setReminder,
     }), [
+        order,
         noticeInvestigation,
         artifactSource,
         pluginSessionInbox.invokeControl,

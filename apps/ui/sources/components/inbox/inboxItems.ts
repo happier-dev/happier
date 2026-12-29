@@ -4,9 +4,11 @@ import type { useManagedMachineDeletionAttention } from '@/activity/source/useMa
 import { t } from '@/text';
 import { describeManagedProvisionerKind } from '@/components/settings/machines/managed/managedProvisionerKind';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
-import { classifyInboxSessionCandidate, type InboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
+import { classifyInboxSessionCandidate, readInboxSessionTopRequest, type InboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
 import { type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { projectAccountNoticeInboxItemV1, projectOpenUsageNoticeHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { rankPendingRequest, type PendingOccurrenceOrder, type PendingOccurrenceRank } from '@/activity/presentation/rankPendingOccurrences';
+import { compareInboxNeedsYouRanks, inboxNeedsYouRank } from './inboxItemSelection';
 import { shallow } from 'zustand/shallow';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveInboxItemPageRoute, type InboxItemFocus } from './inboxItemFocus';
@@ -156,6 +158,7 @@ export type InboxItem = Readonly<{
     /** Keep an actionable notice's title and consequence readable in a narrow row. */
     wrapNoticeCopy?: true;
     createdAt: number;
+    pending?: PendingOccurrenceRank;
     read: boolean;
     remindAt?: number;
     focus: InboxItemFocus;
@@ -196,6 +199,7 @@ export type InboxItem = Readonly<{
     }>;
 }>;
 export type InboxItemsInput = Readonly<{
+    order?: PendingOccurrenceOrder;
     isRecordingVisible?: SessionRecordingVisibility;
     workGroups: readonly InboxWorkGroup[];
     sessionPresentation: InboxSessionPresentation;
@@ -286,19 +290,20 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             const candidate = item.entry.candidate;
             const serverId = candidate.address?.serverId ?? candidate.serverId;
             if (!serverId) continue;
-            const question = item.entry.pendingUserActions[0];
-            const { type, view, onceDelivery } = classifyInboxSessionCandidate(candidate, question?.questionV1?.type);
+            const pending = readInboxSessionTopRequest(item.entry);
+            const { type, view, onceDelivery } = classifyInboxSessionCandidate(candidate, pending?.questionV1?.type);
             if (type === null || view === null) continue;
             const focus = { kind: 'session', id: candidate.sessionId, serverId,
                 ...(onceDelivery?.transcriptSeq ? { jumpSeq: onceDelivery.transcriptSeq } : {}) } as const;
             rows.push({ key: item.key, producer: 'live', type, view, title: candidate.title,
                 appearanceColor: item.entry.appearanceColor ?? null,
                 context: candidate.subtitle || null, createdAt: candidate.presentationSource?.lifecycle.updatedAt ?? candidate.session.updatedAt, read: false, focus,
+                ...(pending ? { pending: rankPendingRequest(pending) } : {}),
                 workStatus: candidate.workStatus,
                 ...readSessionFacts(candidate.session, serverId, candidate.presentationSource),
-                ...(question?.questionV1 ? { question: { ...question.questionV1, requestId: question.id,
-                    currentHandler: question.currentHandler?.kind === 'session'
-                        ? { kind: 'session' as const, address: { serverId, sessionId: question.currentHandler.sessionId } }
+                ...(pending?.questionV1 ? { question: { ...pending.questionV1, requestId: pending.id,
+                    currentHandler: pending.currentHandler?.kind === 'session'
+                        ? { kind: 'session' as const, address: { serverId, sessionId: pending.currentHandler.sessionId } }
                         : { kind: 'person' as const } } } : {}),
                 pageRoute: resolveInboxItemPageRoute(focus), source: { kind: 'session', id: candidate.sessionId, serverId, displayName: candidate.title,
                     ...(onceDelivery ? { onceDelivery } : {}) } });
@@ -557,8 +562,12 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
         ? isRecordingVisible({ serverId: row.focus.serverId, sessionId: row.focus.id })
         : row.focus.kind === 'execution_run' && row.focus.sessionId
             ? isRecordingVisible({ serverId: row.focus.serverId, sessionId: row.focus.sessionId }) : true);
+    const ordered = visibleRows.map(item => ({ item, rank: item.view === 'needs_you' ? inboxNeedsYouRank(item) : null }));
+    ordered.sort((left, right) => left.rank && right.rank
+        ? compareInboxNeedsYouRanks(left.rank, right.rank, input.order)
+        : left.rank ? -1 : right.rank ? 1 : right.item.createdAt - left.item.createdAt);
     const old = new Map(previous.map(row => [row.key, row]));
-    const reconciled = visibleRows.map(row => {
+    const reconciled = ordered.map(({ item: row }) => {
         const before = old.get(row.key);
         return before && sameItem(before, row) ? before : row;
     });
@@ -640,7 +649,7 @@ function sameItem(left: InboxItem, right: InboxItem): boolean {
     return left.producer === right.producer && left.type === right.type && left.view === right.view && left.title === right.title
         && areSessionAppearanceColorsEqual(left.appearanceColor, right.appearanceColor)
         && left.context === right.context && left.createdAt === right.createdAt && left.read === right.read
-        && left.remindAt === right.remindAt
+        && shallow(left.pending, right.pending) && left.remindAt === right.remindAt
         && left.expectedDuring?.kind === right.expectedDuring?.kind
         && shallow(left.expectedDuring?.operation, right.expectedDuring?.operation)
         && left.pageRoute === right.pageRoute && shallow(left.focus, right.focus)

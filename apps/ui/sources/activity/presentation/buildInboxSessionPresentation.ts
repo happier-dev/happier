@@ -2,10 +2,11 @@ import { resolvePersonalFollowOnceAttentionV1 } from '@happier-dev/protocol/sess
 import { resolveSessionInboxAttentionV1, type SessionInboxAttentionClassificationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { inboxItemViewV1, type InboxItemViewV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
+import { resolvePendingRequestAttentionReasonV1, type SessionPersonalAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionAppearanceColor } from '@/sync/domains/session/organization/appearanceColor';
 import type { Message } from "@happier-dev/session-core/messages";
-import { comparePendingRequestsByAge } from '@happier-dev/session-core/pending';
+import { selectFirstSessionPendingRequest, sortSessionPendingRequests, type PendingOccurrenceOrder } from './rankPendingOccurrences';
 import type {
     ActivityOverviewSnapshot,
     SessionActivityAttention,
@@ -13,17 +14,14 @@ import type {
 import type { SessionBulkActionTarget } from '@/components/sessions/actions/sessionBulkActionTypes';
 import { buildServerScopedSessionKey } from '@/sync/domains/session/navigation/sessionNavigationOrder';
 import { isTranscriptPendingRequestAnswerable } from '@/utils/sessions/deriveTranscriptInteraction';
-import { listSessionListPresentationPermissionRequests, listSessionListPresentationUserActionRequests } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { listSessionListPresentationPendingRequests } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import type { PendingNavigationDetailsResult } from '@/sync/ops/sessionPendingNavigationDetails';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readExternalSessionAttention } from '@/sync/domains/session/external/readExternalSessionAttention';
 import { ownerMetadataForAttention } from '@/sync/domains/session/readState/sessionViewerAttention';
 import { readSessionListPresentationOwnerMetadataField } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
-import {
-    listPendingPermissionRequests,
-    listPendingUserActionRequests,
-    type PendingPermissionRequest,
-} from '@/utils/sessions/sessionUtils';
+import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
+import { listPendingSessionRequests } from '@/sync/domains/session/pending/listPendingSessionRequests';
 
 export type InboxSessionAttentionEntry = Readonly<{
     appearanceColor?: SessionAppearanceColor | null;
@@ -39,6 +37,17 @@ export type InboxSessionAttentionEntry = Readonly<{
     }>;
 }>;
 
+export function readInboxSessionTopRequest(
+    entry: InboxSessionAttentionEntry, scope?: 'readable',
+): PendingPermissionRequest | undefined {
+    const details = scope === 'readable' ? entry.requestDetails : undefined;
+    const permission = (details?.permissions ?? entry.pendingPermissions)[0];
+    const userAction = (details?.userActions ?? entry.pendingUserActions)[0];
+    if (!permission || !userAction) return permission ?? userAction;
+    // The heads are already ordered within their lanes. A permission is always an approval.
+    return selectFirstSessionPendingRequest([permission, userAction]) ?? undefined;
+}
+
 export type InboxSessionPresentation = Readonly<{
     sessionsNeedingAttention: readonly InboxSessionAttentionEntry[];
     readySessions: readonly (SessionActivityAttention & Readonly<{ appearanceColor?: SessionAppearanceColor | null }>)[];
@@ -52,22 +61,33 @@ export type InboxSessionCandidateClassification = SessionInboxAttentionClassific
 
 function buildInboxSessionRequestDetails(
     entry: Pick<InboxSessionAttentionEntry, 'candidate' | 'appearanceColor' | 'requestSession'>,
-    requests: NonNullable<InboxSessionAttentionEntry['requestDetails']>,
+    requests: readonly PendingPermissionRequest[],
+    reasons: readonly SessionPersonalAttentionReasonV1[],
     interaction: Parameters<typeof isTranscriptPendingRequestAnswerable>[0],
+    order?: PendingOccurrenceOrder,
 ): InboxSessionAttentionEntry {
-    return { ...entry, requestDetails: requests,
-        pendingPermissions: requests.permissions.filter(request => isTranscriptPendingRequestAnswerable(interaction, request)),
-        pendingUserActions: requests.userActions.filter(request => isTranscriptPendingRequestAnswerable(interaction, request)) };
+    const permissions: PendingPermissionRequest[] = [];
+    const userActions: PendingPermissionRequest[] = [];
+    const pendingPermissions: PendingPermissionRequest[] = [];
+    const pendingUserActions: PendingPermissionRequest[] = [];
+    for (const request of sortSessionPendingRequests(requests, order)) {
+        if (!reasons.includes(resolvePendingRequestAttentionReasonV1(request))) continue;
+        // A Session Action approval still uses the Session's user-action answer form.
+        const permission = request.kind === 'permission';
+        (permission ? permissions : userActions).push(request);
+        if (isTranscriptPendingRequestAnswerable(interaction, request)) {
+            (permission ? pendingPermissions : pendingUserActions).push(request);
+        }
+    }
+    return { ...entry, requestDetails: { permissions, userActions }, pendingPermissions, pendingUserActions };
 }
 
 export function applyInboxPendingRequestRead(entry: InboxSessionAttentionEntry,
     details: Extract<PendingNavigationDetailsResult, { kind: 'available' }>,
+    order?: PendingOccurrenceOrder,
 ): InboxSessionAttentionEntry {
-    const reasons = entry.candidate.personalAttention.reasons;
-    return buildInboxSessionRequestDetails({ ...entry, requestSession: details.session }, {
-        permissions: reasons.includes('permission_required') ? details.requests.filter(request => request.kind === 'permission').sort(comparePendingRequestsByAge) : [],
-        userActions: reasons.includes('user_action_required') ? details.requests.filter(request => request.kind === 'user_action').sort(comparePendingRequestsByAge) : [],
-    }, details.session);
+    return buildInboxSessionRequestDetails({ ...entry, requestSession: details.session },
+        details.requests, entry.candidate.personalAttention.reasons, details.session, order);
 }
 
 /**
@@ -113,6 +133,7 @@ export function inboxSessionCandidateNeedsRequestDetails(
  * section and builds action targets, but never decides whether attention exists.
  */
 export function buildInboxSessionPresentation(params: Readonly<{
+    order?: PendingOccurrenceOrder;
     appearanceColorsBySessionKey?: ReadonlyMap<string, SessionAppearanceColor>;
     overview: ActivityOverviewSnapshot;
     resolveMessages?: (candidate: SessionActivityAttention) => readonly Message[] | undefined;
@@ -141,26 +162,23 @@ export function buildInboxSessionPresentation(params: Readonly<{
             // Missing exact-Home data must not fall back to the ambient same-id transcript.
             // Failure/blocked-delivery rows have no request details. Materialize a
             // transcript only for the request lanes that consume it below.
-            const messages = inboxSessionCandidateNeedsRequestDetails(candidate, classification)
-                ? params.resolveMessages?.(candidate) ?? [] : [];
-            const permissions = mayShowDetails && reasons.includes('permission_required')
-                ? (candidate.presentationSource ? listSessionListPresentationPermissionRequests(candidate.presentationSource, messages)
-                    : 'agentState' in candidate.session ? listPendingPermissionRequests(candidate.session, messages) : []).sort(comparePendingRequestsByAge)
-                : [];
-            const userActions = mayShowDetails && reasons.includes('user_action_required')
-                ? (candidate.presentationSource ? listSessionListPresentationUserActionRequests(candidate.presentationSource, messages)
-                    : 'agentState' in candidate.session ? listPendingUserActionRequests(candidate.session, messages) : []).sort(comparePendingRequestsByAge)
-                : [];
-            const entry = buildInboxSessionRequestDetails({ appearanceColor, candidate },
-                { permissions, userActions }, interaction);
+            let requests: readonly PendingPermissionRequest[] = [];
+            if (inboxSessionCandidateNeedsRequestDetails(candidate, classification)) {
+                const messages = params.resolveMessages?.(candidate) ?? [];
+                requests = candidate.presentationSource ? listSessionListPresentationPendingRequests(candidate.presentationSource, messages)
+                    : 'agentState' in candidate.session ? listPendingSessionRequests(candidate.session, messages) : [];
+            }
+            const entry = buildInboxSessionRequestDetails({ appearanceColor, candidate }, requests, reasons, interaction, params.order);
             sessionsNeedingAttention.push(entry);
             // A retained row cannot decide request entitlement before its full Session state is acquired.
             const hasRequestState = candidate.presentationSource
                 ? candidate.presentationSource.pending.agentState != null
                 : 'agentState' in candidate.session && candidate.session.agentState != null;
             if (mayShowDetails && candidate.address && (
-                (reasons.includes('permission_required') && entry.pendingPermissions.length === 0)
-                || (reasons.includes('user_action_required') && entry.pendingUserActions.length === 0
+                (reasons.includes('permission_required') && entry.pendingPermissions.length === 0
+                    && !entry.pendingUserActions.some(request => resolvePendingRequestAttentionReasonV1(request) === 'permission_required'))
+                || (reasons.includes('user_action_required')
+                    && !entry.pendingUserActions.some(request => resolvePendingRequestAttentionReasonV1(request) === 'user_action_required')
                     && (!hasRequestState || isTranscriptPendingRequestAnswerable(interaction, { kind: 'user_action' })))
             )) pendingRequestHydrationTargets.push(candidate.address);
             continue;

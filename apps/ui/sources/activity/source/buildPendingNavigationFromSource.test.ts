@@ -68,13 +68,14 @@ describe('pending navigation projection', () => {
             .map((c) => c.address)).toEqual([{ serverId: 'b', sessionId: 'same' }]);
     });
 
-    it('selects by request age across sessions, with stable exact-address ties and unknown times last', () => {
+    it('selects approvals first, then uses age with stable scoped ties and unknown times last', () => {
         const requests = [
-            { address: { serverId: 'a', sessionId: 'newer' }, requestId: 'permission', requestKind: 'permission' as const, createdAt: 200 },
-            { address: { serverId: 'b', sessionId: 'older' }, requestId: 'question', requestKind: 'user_action' as const, createdAt: 100 },
-            { address: { serverId: 'a', sessionId: 'unknown' }, requestId: 'unknown', requestKind: 'user_action' as const, createdAt: null },
+            { address: { serverId: 'a', sessionId: 'newer' }, requestId: 'permission', requestKind: 'permission' as const, requestClass: 'approval' as const, createdAt: 200 },
+            { address: { serverId: 'b', sessionId: 'older' }, requestId: 'question', requestKind: 'user_action' as const, requestClass: 'wait' as const, createdAt: 100 },
+            { address: { serverId: 'a', sessionId: 'unknown' }, requestId: 'unknown', requestKind: 'user_action' as const, requestClass: 'wait' as const, createdAt: null },
         ];
-        expect(selectPendingNavigationTarget(requests)?.address).toEqual({ serverId: 'b', sessionId: 'older' });
+        expect(selectPendingNavigationTarget(requests)?.address).toEqual({ serverId: 'a', sessionId: 'newer' });
+        expect(selectPendingNavigationTarget(requests.slice(1), 'oldest')?.address).toEqual({ serverId: 'b', sessionId: 'older' });
         const sameRequest = requests[1]!;
         const ties = [
             { ...sameRequest, address: { serverId: 'b', sessionId: 'same' } },

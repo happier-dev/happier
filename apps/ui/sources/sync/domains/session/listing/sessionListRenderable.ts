@@ -88,7 +88,7 @@ import {
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '../readSessionOwnerMetadataView';
 import { decideSessionImageInputAvailability, type SessionImageInputAvailability } from '../media/sessionImageInputAvailability';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
-import { selectOldestPendingRequest } from '@happier-dev/session-core/pending';
+import { selectFirstSessionPendingRequest } from '@/activity/presentation/rankPendingOccurrences';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { createCollectionSessionRequestIdentity, areCollectionSessionRequestIdentitiesEqual,
     type CollectionSessionRequestIdentity } from '@/components/ui/lists/collection/collectionRequestRef';
@@ -771,9 +771,9 @@ export function buildSessionListRenderableFromSession(
         // Reuse this derivation's held Agent/shared-action facts and transcript aggregate. Never
         // consult storage or hydrate a Session just to acquire a row's request identity.
         const requests = reason ? listPendingSessionRequests(session, messages ?? [], statesCache) : [];
-        const request = selectOldestPendingRequest(requests.filter(value => resolvePendingRequestAttentionReasonV1(value) === reason));
+        const request = selectFirstSessionPendingRequest(requests.filter(value => resolvePendingRequestAttentionReasonV1(value) === reason));
         const question = reason === 'user_action_required' ? request : pending.hasPendingUserActionRequests
-            ? selectOldestPendingRequest(requests.filter(value => resolvePendingRequestAttentionReasonV1(value) === 'user_action_required'))
+            ? selectFirstSessionPendingRequest(requests.filter(value => resolvePendingRequestAttentionReasonV1(value) === 'user_action_required'))
             : null;
         const topic = question ? buildAgentRequestSemanticSummary({
             kind: question.kind, toolName: question.tool, toolInput: question.arguments, questionV1: question.questionV1,

@@ -35,7 +35,7 @@ it('projects exact scoped native requests from the real store through add, settl
     const pending = { ...base, agentState: { requests: { 'exec-native': request } } };
     await act(async () => { storage.setState({ sessions: { [sessionId]: pending } }); });
     expect(hook.getCurrent().pendingRequests).toEqual([expect.objectContaining({ id: 'exec-native', turnId: 'native-turn' })]);
-    expect(hook.getCurrent().oldestPendingRequest?.id).toBe('exec-native');
+    expect(hook.getCurrent().firstPendingRequest?.id).toBe('exec-native');
     expect(hook.getCurrent().requestHref).toBe(`/session/${sessionId}?serverId=${encodeURIComponent(serverId)}`);
     expect(hook.getCurrent().awareness?.operational.primary).toBe('permission_required');
     const stable = hook.getCurrent().pendingRequests;
@@ -51,7 +51,7 @@ it('projects exact scoped native requests from the real store through add, settl
         requests: { 'exec-native': request }, completedRequests: { 'exec-native': { ...request, completedAt: Date.now() + 1, status: 'approved' } },
     } } } }); });
     expect(hook.getCurrent().pendingRequests).toEqual([]);
-    expect(hook.getCurrent().oldestPendingRequest).toBeNull();
+    expect(hook.getCurrent().firstPendingRequest).toBeNull();
     expect(hook.getCurrent().requestHref).toBeNull();
     await act(async () => { storage.setState({ sessions: { [sessionId]: { ...pending, serverId: 'foreign-home' } } }); });
     expect(hook.getCurrent().pendingRequests).toEqual([]);

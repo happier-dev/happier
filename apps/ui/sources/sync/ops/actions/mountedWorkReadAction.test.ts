@@ -533,3 +533,105 @@ describe('mounted canonical Work reads', () => {
         } finally { first(); second(); }
     });
 });
+
+it('shares the pending occurrence order across Inbox, Next, Voice and inbox.get, then ranks the remaining sibling', async () => {
+    installDisconnectedServerSocketBoundary();
+    const { buildInboxSessionPresentation } = await import('@/activity/presentation/buildInboxSessionPresentation');
+    const { buildSessionActivityAttention } = await import('@/activity/attention/buildSessionActivityAttention');
+    const { buildActivityOverviewFromCandidates } = await import('@/activity/attention/buildActivityOverviewSnapshot');
+    const { nextPendingRequest } = await import('@/activity/source/nextPendingRequest');
+    const { buildInboxItems, selectInboxItemsForView } = await import('@/components/inbox/inboxItems');
+    const { inboxNeedsYouSections } = await import('@/components/inbox/inboxItemSelection');
+    const { buildVoiceBrief } = await import('@/voice/context/buildVoiceBrief');
+    const { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionOwnerViewerFixture }
+        = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const sessions = new Map<string, ReturnType<typeof createSessionFixture>>();
+    const home = await serveSessionActionHome({
+        homes: [{ key: 'main', serverUrl: 'https://rank-inbox.test', accountId: 'rank-reader', accountMode: 'plain', currentAccount: true }],
+        route: request => {
+            if (request.path === '/v1/features') return Response.json({ features: {}, capabilities: {} });
+            const session = sessions.get(request.path.split('/').at(-1) ?? '');
+            if (request.method !== 'GET' || !session) return undefined;
+            const { session: record } = createPlainSessionByIdResponseFixture(session);
+            return Response.json({ session: { ...record, viewer: createSessionOwnerViewerFixture(session) } });
+        },
+    });
+    const disconnect = await home.restoreActiveConnection();
+    const scope = { serverId: home.serverId, accountId: 'rank-reader' };
+    const now = Date.now();
+    const ask = (mode: 'wait' | 'continue', createdAt: number) => ({
+        tool: 'AskUserQuestion', arguments: { questions: [{ question: mode }] }, kind: 'user_action' as const,
+        createdAt, questionV1: mode === 'wait' ? { mode, lasting: false } : { mode, lasting: false, assumption: 'Blue' },
+    });
+    const make = (id: string, requests: NonNullable<ReturnType<typeof createSessionFixture>['agentState']>['requests']) => {
+        const session = createSessionFixture({ id, serverId: scope.serverId, active: true, activeAt: now,
+            updatedAt: id === 'A' ? now : now - 1, metadata: { ...createSessionFixture().metadata!, summary: { text: id, updatedAt: now } },
+            agentState: { requests }, encryptionMode: 'plain',
+            pendingPermissionRequestCount: id === 'approval' ? 1 : 0,
+            pendingUserActionRequestCount: Object.values(requests ?? {}).filter(request => request.kind === 'user_action').length });
+        sessions.set(id, session);
+        return session;
+    };
+    const a = make('A', { continuing: ask('continue', 1000), waiting: ask('wait', 1030) });
+    const b = make('B', { waiting: ask('wait', 1020) });
+    const approval = make('approval', { approve: { kind: 'permission', tool: 'Bash', arguments: { command: 'pwd' }, createdAt: 1100 } });
+    const source = { isDataReady: true, activeServerId: scope.serverId, sessionsById: Object.fromEntries(sessions),
+        audienceScopes: new Map([[scope.serverId, scope]]), sessionListRowsByServerId: {},
+        personalSessionListMembershipByServerId: { [scope.serverId]: [...sessions.keys()] },
+        ordinarySessionListMembershipByServerId: {}, sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {} };
+    const context = { surface: 'ui' as const, serverId: scope.serverId, runtimeAccountId: scope.accountId };
+    try {
+        for (const [order, expected, firstA] of [
+            ['holding_up_work', ['approval', 'B', 'A'], 'waiting'],
+            ['oldest', ['approval', 'A', 'B'], 'continuing'],
+        ] as const) {
+            const overview = buildActivityOverviewFromCandidates([a, b, approval].map(session =>
+                buildSessionActivityAttention({ session, nowMs: now })));
+            const sessionPresentation = buildInboxSessionPresentation({ overview, order });
+            const workGroups = buildInboxWorkGroups({ order, sessionEntries: sessionPresentation.sessionsNeedingAttention,
+                workflowRuns: [], automationRuns: [], automationServerId: null, openApprovals: [],
+                stalledSessions: [], landings: [], snoozed: [], resolveSession: () => null, resolveOriginRunId: () => null });
+            const items = buildInboxItems({ order, workGroups, sessionPresentation, accountServerId: scope.serverId,
+                workflowServerId: null, notices: [] });
+            const model: InboxModel = { ...createInboxAttentionFixture(scope.serverId), order, source, items, sessionPresentation,
+                workGroups, hasContent: true, hasPrimaryAttention: true, showCaughtUp: false, spansHomes: false, isLoading: false,
+                openApprovals: [], openUsageNotices: [], friendRequests: [], actionOperationEntries: [], pendingReadKeys: new Set(),
+                targetBySessionAddress: new Map(), readUnavailableReasonBySessionAddress: new Map(), markAllReadUnavailableReason: null,
+                markAllPending: false, markRead: async () => new Map(), resolveActionOperation: () => {},
+                invokePluginSessionControl: async () => ({ kind: 'unavailable' }), dismissUsageNotice: async () => {},
+                confirmMachineSignIn: async () => { throw new Error('Unexpected sign-in'); }, settle: async () => {}, setReminder: async () => {} };
+            const remove = registerMountedInboxReadOwner({ scope, isCurrent: () => true,
+                read: () => ({ model, liveItemsIncomplete: false }) });
+            try {
+                const queue = selectInboxItemsForView(items, 'needs_you');
+                expect(queue.map(item => item.source.id)).toEqual(expected);
+                expect(inboxNeedsYouSections(items, order).map(section => ({
+                    key: section.key, ids: section.items.map(item => item.source.id),
+                }))).toEqual([
+                    { key: 'approval', ids: ['approval'] },
+                    { key: order === 'oldest' ? 'oldest' : 'decision', ids: expected.slice(1) },
+                ]);
+                expect(buildVoiceBrief({ inbox: model, settings: {} }).items.map(item =>
+                    item.destination.kind === 'session' ? item.destination.address.sessionId : null)).toEqual(expected);
+                const read = AppShellActionOutputSchemas['inbox.get'].parse(await invokeMountedWorkRead({ actionId: 'inbox.get', input: {}, context }));
+                expect(read).toMatchObject({ status: 'ready',
+                    items: expected.map(id => ({ source: { id } })),
+                    groups: [{ items: expected.map(sessionId => ({ sessionId })) }] });
+                for (const [index, id] of expected.entries()) {
+                    expect(await nextPendingRequest({ source, inbox: { ...model, items: queue.slice(index) }, nowMs: now }))
+                        .toMatchObject({ kind: 'target', address: { sessionId: id }, requestId: id === 'A' ? firstA : id === 'B' ? 'waiting' : 'approve' });
+                }
+                const afterApproval = queue.slice(1);
+                const address = { serverId: scope.serverId, sessionId: 'A' };
+                const excludingAnsweredRequests = { address, occurrences: [{ ...address, requestId: firstA,
+                    accountId: scope.accountId, requestCreatedAt: firstA === 'waiting' ? 1030 : 1000 }] };
+                expect(await nextPendingRequest({ source, inbox: { ...model, items: afterApproval }, nowMs: now,
+                    excludingAnsweredRequests }))
+                    .toMatchObject({ kind: 'target', address: { sessionId: 'B' }, requestId: 'waiting' });
+                expect(await nextPendingRequest({ source, inbox: { ...model, items: afterApproval.filter(item => item.source.id === 'A') }, nowMs: now,
+                    excludingAnsweredRequests }))
+                    .toMatchObject({ kind: 'target', address: { sessionId: 'A' }, requestId: firstA === 'waiting' ? 'continuing' : 'waiting' });
+            } finally { remove(); }
+        }
+    } finally { await disconnect(); await home.dispose(); }
+});

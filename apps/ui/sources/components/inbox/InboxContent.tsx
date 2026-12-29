@@ -64,7 +64,8 @@ import { InboxSessionRowMenu } from './workGroups/InboxSessionRowMenu';
 import { InboxWorkItemRow, presentInboxSessionStatus } from './workGroups/InboxWorkItemRow';
 import { buildInboxSessionContextLine } from './workGroups/inboxSessionContextLine';
 import { createInboxItemRoute, isFocusedInboxWorkItem, resolveInboxNoticeOwnPageRoute } from './inboxItemFocus';
-import { INBOX_NEEDS_YOU_GROUPS, inboxNeedsYouGroupOf, selectInboxItemsForView, type InboxItem, type InboxItemType, type InboxItemView, type InboxNeedsYouGroup } from './inboxItems';
+import { inboxNeedsYouSections } from './inboxItemSelection';
+import { inboxNeedsYouGroupOf, selectInboxItemsForView, type InboxItem, type InboxItemType, type InboxItemView, type InboxNeedsYouGroup } from './inboxItems';
 import { InboxWorkRow } from './InboxWorkRow';
 import { InboxPluginSessionLines } from './InboxPluginSessionLines';
 import type { InboxPluginSessionRow } from './inboxItemProjection';
@@ -90,7 +91,6 @@ const ITEM_MARKS: Readonly<Record<InboxItemType, IconName>> = {
 const GROUP_MARKS: Readonly<Record<InboxItemType | InboxNeedsYouGroup, IconName>> = { ...ITEM_MARKS, alert: 'warning' };
 
 /** Needs you reads by what is asked of the person (lab P4): approvals, then decisions, then what is blocked, then alerts. */
-const NEEDS_YOU_TYPES = INBOX_NEEDS_YOU_GROUPS.map(type => ({ type, icon: GROUP_MARKS[type], attention: type === 'approval' || type === 'decision' }));
 
 const BoundReadyRow = React.memo(function BoundReadyRow(props: Readonly<{
     session: SessionPresentationRecord; presentationSource?: SessionListPresentationSource;
@@ -453,9 +453,9 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         workRows,
     ]);
 
-    const needsYouSections = React.useMemo(() => NEEDS_YOU_TYPES
-        .map((entry) => ({ ...entry, items: viewItems.filter((item) => inboxNeedsYouGroupOf(item) === entry.type) }))
-        .filter((entry) => entry.items.length > 0), [viewItems]);
+    const needsYouSections = React.useMemo(() => inboxNeedsYouSections(viewItems, model.order)
+        .map(({ key: type, items }) => ({ type, items, icon: type === 'oldest' ? undefined : GROUP_MARKS[type],
+            attention: type === 'approval' || type === 'decision' })), [viewItems, model.order]);
     // Updates and Mentions read newest first under the day they arrived (lab P4 "Today").
     const presented = useLayoutPresentationActive();
     const dayNowMs = useSessionListRuntimeDeadlineNowMs(startOfNextLocalDayMs, presented && view !== 'needs_you' && viewItems.length > 0);
@@ -588,10 +588,10 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                 <InboxSection
                     key={segment.key}
                     testID={segment.first ? `inbox.type.${section.type}` : `inbox.type.${section.type}:${segment.start}`}
-                    title={segment.first ? t(`inbox.work.types.${section.type}`) : undefined}
+                    title={segment.first && section.type !== 'oldest' ? t(`inbox.work.types.${section.type}`) : undefined}
                     surface={sectionSurface}
                     spacingBefore={segment.first && sectionIndex > 0 ? 'separated' : undefined}
-                    leading={page && segment.first ? (
+                    leading={page && segment.first && section.icon ? (
                         <Icon name={section.icon} size={16}
                             color={section.attention ? theme.colors.state.attention.foreground : theme.colors.text.secondary} />
                     ) : undefined}

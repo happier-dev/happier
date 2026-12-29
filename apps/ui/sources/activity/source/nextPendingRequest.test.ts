@@ -24,7 +24,7 @@ describe('Next through the Inbox Needs you queue', () => {
         const otherHome = item('blocked', 'blocked', { kind: 'session', serverId: 'other', id: 'same' });
         const approval = item('approval', 'approval', { kind: 'approval', serverId: 'home', id: 'artifact' });
         const update = { ...item('update', 'update', { kind: 'notice', serverId: 'home', id: 'news' }), view: 'updates' as const };
-        const inbox = { items: [otherHome, current, update, approval], actionOperationEntries: [] };
+        const inbox = { items: [current, approval, otherHome, update], actionOperationEntries: [] };
         expect(await nextFromInbox({ source, nowMs: 1, inbox, excluding: { serverId: 'home', sessionId: 'same' } }))
             .toMatchObject({ kind: 'item', item: approval });
         expect(await nextFromInbox({ source, nowMs: 1, inbox: { ...inbox, items: [current, otherHome, update] },

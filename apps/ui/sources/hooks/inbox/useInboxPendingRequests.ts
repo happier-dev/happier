@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { PendingOccurrenceOrder } from '@/activity/presentation/rankPendingOccurrences';
 
 import { applyInboxPendingRequestRead, type InboxSessionAttentionEntry, type InboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
 import { isHydratedSessionCurrentForListState } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
@@ -24,6 +25,7 @@ function requestRevision({ candidate }: Pick<InboxSessionAttentionEntry, 'candid
 export function useInboxPendingRequests(
     presentation: InboxSessionPresentation,
     enabled: boolean,
+    order?: PendingOccurrenceOrder,
 ): InboxSessionPresentation {
     const homes = React.useMemo(() => enabled ? presentation.pendingRequestHydrationTargets.map(address => address.serverId) : NO_HOMES,
         [enabled, presentation.pendingRequestHydrationTargets]);
@@ -95,9 +97,9 @@ export function useInboxPendingRequests(
             const { session } = details.result;
             if (!areSessionAddressesEqual(address, normalizeSessionAddress(session.serverId, session.id))
                 || !isHydratedSessionCurrentForListState(session, presentationSource ? () => presentationSource.row : undefined)) return entry;
-            return applyInboxPendingRequestRead(entry, details.result);
+            return applyInboxPendingRequestRead(entry, details.result, order);
         });
         return rows.every((row, index) => row === presentation.sessionsNeedingAttention[index])
             ? presentation : { ...presentation, sessionsNeedingAttention: rows };
-    }, [enabled, reads, presentation]);
+    }, [enabled, reads, presentation, order]);
 }

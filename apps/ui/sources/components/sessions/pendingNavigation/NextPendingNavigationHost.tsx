@@ -30,7 +30,7 @@ const NOTICE_KEY = 'session.pending.next';
 
 type InboxReader = (model: InboxModel) => void;
 
-type NextInbox = Pick<InboxModel, 'items' | 'actionOperationEntries' | 'isComplete'> & Readonly<{
+type NextInbox = Pick<InboxModel, 'items' | 'actionOperationEntries' | 'isComplete' | 'order'> & Readonly<{
     excluding: ReturnType<typeof getFocusedSessionAddress>;
 }>;
 
@@ -83,7 +83,7 @@ export function NextPendingNavigationHost() {
                 excludingItem: options.excludingItem,
             });
             if (model.isLoading && items.length === 0 && model.actionOperationEntries.length === 0) return;
-            finish({ items, actionOperationEntries: model.actionOperationEntries, isComplete: model.isComplete, excluding });
+            finish({ items, order: model.order, actionOperationEntries: model.actionOperationEntries, isComplete: model.isComplete, excluding });
         };
         if (signal.aborted) { resolve(null); return; }
         inboxReaders.add(read);

@@ -4,7 +4,7 @@ import type { SessionPersonalAttentionProjectionV1 } from '@happier-dev/protocol
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { resolveSessionInboxAttentionV1, resolveRequestFollowEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { resolvePersonalFollowOnceAttentionV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
-import { selectOldestPendingRequest } from '@happier-dev/session-core/pending';
+import { selectFirstSessionPendingRequest } from '@/activity/presentation/rankPendingOccurrences';
 import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, readSessionUsageLimitRecoveryFromMetadata, readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
 import { hasProjectedActiveTurn } from '@/sync/domains/session/attention/runtimePresentation';
@@ -79,7 +79,7 @@ export function sessionWorkStatusFactsFromStatus(
     const requestReason = personal.reasons.includes('permission_required') ? 'permission_required'
         : personal.reasons.includes('user_action_required') ? 'user_action_required' : null;
     // The already-held request owner supplies type/handler/mode; rows never hydrate a body here.
-    const request = requestReason && (options.presentationSource || 'agentState' in session) ? selectOldestPendingRequest(
+    const request = requestReason && (options.presentationSource || 'agentState' in session) ? selectFirstSessionPendingRequest(
         (options.presentationSource ? listSessionListPresentationPendingRequests(options.presentationSource, [])
             : 'agentState' in session ? listPendingSessionRequests(session, []) : []).filter(value => resolvePendingRequestAttentionReasonV1(value) === requestReason),
     ) : undefined;

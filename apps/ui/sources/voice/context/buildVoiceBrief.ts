@@ -14,6 +14,7 @@ import { buildInboxSessionReasonLine } from '@/components/inbox/workGroups/inbox
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
+import { readInboxSessionTopRequest } from '@/activity/presentation/buildInboxSessionPresentation';
 import { buildInboxWorkflowReasonFacts } from '@/components/inbox/workGroups/inboxWorkflowReason';
 import { formatAutomationRunCauseLabel, formatAutomationRunStateLabel } from '@/components/automations/list/automationListFormatting';
 import { automationRunTone } from '@/components/automations/home/latestAutomationRuns';
@@ -53,15 +54,21 @@ function freshnessFacts(source: WorkflowAttentionSource) {
 /** Presentation of already-authorized Inbox membership, bounded by its existing source windows. */
 export function buildVoiceBrief(input: Readonly<{ inbox: VoiceBriefSource; settings: unknown }>) {
     const { inbox } = input;
-    const items: VoiceBriefItem[] = [];
+    const needsYouItems = new Map<string, VoiceBriefItem>();
+    const failed: VoiceBriefItem[] = [];
+    const ready: VoiceBriefItem[] = [];
     const shelf = inbox.needsYouShelf;
     const accountBrief = shelf === undefined;
-    const needsYouKeys = new Set(accountBrief
-        ? inbox.items.filter(isInboxNeedsYouItem).map(({ source }) => JSON.stringify([source.kind, source.serverId, source.id]))
-        : shelf?.items.map(item => JSON.stringify(item.type === 'session'
-            ? ['session', item.serverId, item.sessionId] : ['workflow_run', item.serverId, item.runId])));
-    const needsYou = (kind: string, serverId: string | null | undefined, id: string) =>
-        needsYouKeys.has(JSON.stringify([kind, serverId, id]));
+    const sourceKey = (kind: string, serverId: string | null | undefined, id: string) => JSON.stringify([kind, serverId, id]);
+    const inboxKeys = inbox.items.filter(isInboxNeedsYouItem).map(({ source }) => sourceKey(source.kind, source.serverId, source.id));
+    const shelfKeys = shelf?.items.map(item => item.type === 'session'
+        ? sourceKey('session', item.serverId, item.sessionId) : sourceKey('workflow_run', item.serverId, item.runId));
+    const needsYouKeys = new Set(accountBrief ? inboxKeys : shelfKeys);
+    const needsYou = (kind: string, serverId: string | null | undefined, id: string) => needsYouKeys.has(sourceKey(kind, serverId, id));
+    const add = (item: VoiceBriefItem, key: string) => {
+        if (item.category === 'needs_you') needsYouItems.set(key, item);
+        else failed.push(item);
+    };
     const speechByKey = new Map<string, Readonly<{ title?: string; reason?: string; requests?: readonly string[] }>>();
     const privacy = readVoicePrivacySettings(input.settings);
     // Brief is an explicit request, not an automatic Follow update. The Account
@@ -78,11 +85,9 @@ export function buildVoiceBrief(input: Readonly<{ inbox: VoiceBriefSource; setti
     // Inbox already admits readable request details. Notification-preview policy
     // does not hide those details in the app; speech has its own disclosure below.
     const requestReason = (entry: VoiceBriefSource['sessionPresentation']['sessionsNeedingAttention'][number]): string | null => {
-        const permissions = entry.requestDetails?.permissions ?? entry.pendingPermissions;
-        const userActions = entry.requestDetails?.userActions ?? entry.pendingUserActions;
-        const kind = permissions[0] ? 'permission' : userActions[0] ? 'user_action' : null;
-        const request = permissions[0] ?? userActions[0];
-        if (!kind || !request) return null;
+        const request = readInboxSessionTopRequest(entry, 'readable');
+        if (!request) return null;
+        const { kind } = request;
         const semantic = buildAgentRequestSemanticSummary({ kind, toolName: request.tool, toolInput: request.arguments });
         if (kind === 'user_action') return semantic.firstQuestionText;
         if (semantic.permissionTitle && semantic.permissionAction === 'use_tool') return semantic.permissionTitle;
@@ -131,10 +136,10 @@ export function buildVoiceBrief(input: Readonly<{ inbox: VoiceBriefSource; setti
         if (!address || !title) continue;
         const requiresPerson = needsYou('session', address.serverId, address.sessionId);
         if (!requiresPerson && !candidate.personalAttention.reasons.includes('failed')) continue;
-        items.push({ key: sessionAddressKey(address), category: requiresPerson ? 'needs_you' : 'failed',
+        add({ key: sessionAddressKey(address), category: requiresPerson ? 'needs_you' : 'failed',
             title, ...sessionSubtitle(candidate, requestReason(entry)),
             hasRequestControls: entry.pendingPermissions.length + entry.pendingUserActions.length > 0,
-            destination: { kind: 'session', address }, ...(candidate.route ? { route: candidate.route } : {}) });
+            destination: { kind: 'session', address }, ...(candidate.route ? { route: candidate.route } : {}) }, sourceKey('session', address.serverId, address.sessionId));
         const requests = [...(entry.requestDetails?.permissions ?? entry.pendingPermissions).map((request) => ['permission', request.id, request.tool, request.arguments] as const),
             ...(entry.requestDetails?.userActions ?? entry.pendingUserActions).map((request) => ['user_action', request.id, request.tool, request.arguments] as const)];
         // Pending delivery can ask for attention without a permission or question to summarize.
@@ -146,7 +151,7 @@ export function buildVoiceBrief(input: Readonly<{ inbox: VoiceBriefSource; setti
         const address = normalizeSessionAddress(candidate.address?.serverId ?? candidate.serverId, candidate.sessionId);
         const title = sessionTitle(candidate);
         if (!address || !title) continue;
-        items.push({ key: sessionAddressKey(address), category: 'ready', title, ...readySubtitle(candidate), destination: { kind: 'session', address }, ...(candidate.route ? { route: candidate.route } : {}) });
+        ready.push({ key: sessionAddressKey(address), category: 'ready', title, ...readySubtitle(candidate), destination: { kind: 'session', address }, ...(candidate.route ? { route: candidate.route } : {}) });
         projectSessionSpeech(candidate);
     }
     // These rows are already members of the Inbox's server-owned attention window,
@@ -164,7 +169,7 @@ export function buildVoiceBrief(input: Readonly<{ inbox: VoiceBriefSource; setti
             const failure = category === 'failed' && item.row.summary?.errorCode
                 ? presentExecutionRunFailure({ code: item.row.summary.errorCode })?.message : null;
             const subtitle = joinHappierFacts(...buildInboxWorkflowReasonFacts(item)) || failure || t('common.unavailable');
-            items.push({ key: item.key, category, title, subtitle, destination: { kind: 'workflow', runId: item.runId }, route: createWorkflowRunRoute(item.runId, inbox.workflowAttention.serverId) });
+            add({ key: item.key, category, title, subtitle, destination: { kind: 'workflow', runId: item.runId }, route: createWorkflowRunRoute(item.runId, inbox.workflowAttention.serverId) }, sourceKey('workflow_run', inbox.workflowAttention.serverId, item.runId));
             if (privacy.shareSessionSummary && title) speechByKey.set(item.key, { title: safeTitle(title) });
         }
     }
@@ -174,11 +179,15 @@ export function buildVoiceBrief(input: Readonly<{ inbox: VoiceBriefSource; setti
         const category = needsYou('automation_run', inbox.automationAttention.serverId, item.run.id) ? 'needs_you'
             : automationRunTone(item.run.workflowRunState ?? item.run.state) === 'failed' ? 'failed' : null;
         if (!category) continue;
-        items.push({ key: item.key, category, title: item.title, subtitle, destination: { kind: 'automation', route: item.route }, route: item.route });
+        add({ key: item.key, category, title: item.title, subtitle, destination: { kind: 'automation', route: item.route }, route: item.route },
+            sourceKey('automation_run', inbox.automationAttention.serverId, item.run.id));
         if (privacy.shareSessionSummary) speechByKey.set(item.key, { title: safeTitle(item.title) });
     }
-    const rank = { needs_you: 0, failed: 1, ready: 2 } as const;
-    items.sort((a, b) => rank[a.category] - rank[b.category]);
+    const orderedNeedsYou = [...new Set([...inboxKeys, ...(shelfKeys ?? [])])].flatMap(key => {
+        const item = needsYouItems.get(key);
+        return item ? [item] : [];
+    });
+    const items = [...orderedNeedsYou, ...failed, ...ready];
     const sources = [inbox.workflowAttention, inbox.automationAttention];
     const sourceIncomplete = inbox.isLoading || !inbox.source.isDataReady || inbox.source.personalSessionListCoverageComplete !== true
         || Object.values(inbox.source.sessionListHomeObservationByServerId ?? {}).some((home) => home?.phase !== 'ready')

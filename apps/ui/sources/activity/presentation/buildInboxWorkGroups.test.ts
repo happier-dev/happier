@@ -3,6 +3,8 @@ import { ApprovalRequestV2Schema} from '@happier-dev/protocol/approvals/approval
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 
 import { createAutomationRunFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { readOpenApprovalInboxEntry } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import { createInboxApprovalArtifactFixture } from '@/dev/testkit/fixtures/inboxFixtures';
@@ -14,28 +16,25 @@ import type { InboxSessionAttentionEntry } from './buildInboxSessionPresentation
 import { buildInboxWorkGroups, resolveInboxWorkRoot, type InboxWorkGroup } from './buildInboxWorkGroups';
 
 function session(id: string, facts: Readonly<{ lead?: string; managedSessions?: number }> = {}): Session {
-    return {
+    return createSessionFixture({
         id,
         serverId: 'home-a',
-        updatedAt: 1,
+        active: true,
+        activeAt: 1_000,
         ...(facts.lead ? { manager: { sessionId: facts.lead } } : {}),
         ...(facts.managedSessions ? { managedSessions: { total: facts.managedSessions, working: facts.managedSessions, needsYou: 0, stalled: 0, finished: 0, attentionPrimary: null } } : {}),
-    } as Session;
+    });
 }
 
 function entry(target: Session, originRunId: string | null = null): InboxSessionAttentionEntry {
+    const candidate = buildSessionActivityAttention({ session: { ...target, pendingPermissionRequestCount: 1 }, nowMs: 1_000 });
     return {
-        candidate: {
-            sessionId: target.id,
-            serverId: target.serverId,
-            address: { serverId: target.serverId, sessionId: target.id },
-            session: target,
-            awareness: originRunId ? { origin: { kind: 'run_step', runId: originRunId } } : {},
-            personalAttention: { reasons: ['permission_required'], presentation: 'full' },
+        candidate: { ...candidate, awareness: { ...candidate.awareness,
+            ...(originRunId ? { origin: { kind: 'run_step', runId: originRunId } } : {}) },
         },
-        pendingPermissions: [{ id: `permission-${target.id}` }],
+        pendingPermissions: [{ id: `permission-${target.id}`, kind: 'permission', tool: 'Bash', arguments: {}, createdAt: 1 }],
         pendingUserActions: [],
-    } as unknown as InboxSessionAttentionEntry;
+    };
 }
 
 function run(id: string, originSessionId?: string) {
@@ -68,13 +67,13 @@ const readOrigin = (value: InboxSessionAttentionEntry) => (
     (value.candidate.awareness as { origin?: { runId?: string } }).origin?.runId ?? null
 );
 
-it('orders Inbox approvals newest first without mutating the admitted collection', () => {
+it('orders Inbox approvals by the age of the request without mutating the admitted collection', () => {
     const openApprovals = [300, 100, 200].map(createdAt => readOpenApprovalInboxEntry(
         createInboxApprovalArtifactFixture({ id: `ask-${createdAt}`, createdAt }))!);
     const groups = buildInboxWorkGroups({ ...EMPTY, sessionEntries: [], workflowRuns: [], openApprovals,
         resolveSession, resolveOriginRunId: readOrigin });
     expect(groups.flatMap(group => group.items.map(item => item.key))).toEqual([
-        'approval:ask-300', 'approval:ask-200', 'approval:ask-100',
+        'approval:ask-100', 'approval:ask-200', 'approval:ask-300',
     ]);
     expect(openApprovals[0]!.artifact.id).toBe('ask-300');
 });
@@ -176,15 +175,21 @@ describe('buildInboxWorkGroups (ORC R-10)', () => {
         expect(next[0]?.items.find((item) => item.key === 'session:home-a:worker')).toBe(first[0]?.items.find((item) => item.key === 'session:home-a:worker'));
         expect(next[0]?.items.find((item) => item.key === 'session:home-a:grandchild')).not.toBe(first[0]?.items.find((item) => item.key === 'session:home-a:grandchild'));
     });
-    it('orders pending sessions by the oldest question or permission inside each existing work group', () => {
-        const olderQuestion = { ...entry(grandchild), pendingPermissions: [], pendingUserActions: [{ id: 'question', kind: 'user_action' as const, tool: 'AskUserQuestion', arguments: {}, createdAt: 100 }] };
+    it('keeps required approvals ahead of older questions inside each existing work group', () => {
+        const base = entry(grandchild);
+        const olderQuestion = { ...base, candidate: { ...base.candidate,
+            personalAttention: { ...base.candidate.personalAttention, reasons: ['user_action_required' as const] } },
+            pendingPermissions: [], pendingUserActions: [{ id: 'question', kind: 'user_action' as const,
+                tool: 'AskUserQuestion', arguments: {}, createdAt: 100 }],
+        };
         const newerPermission = { ...entry(worker), pendingPermissions: [{ id: 'permission', kind: 'permission' as const, tool: 'Bash', arguments: {}, createdAt: 200 }] };
         const oldestLoose = { ...entry(loose), pendingPermissions: [{ id: 'loose', kind: 'permission' as const, tool: 'Bash', arguments: {}, createdAt: 1 }] };
         const groups = buildInboxWorkGroups({
             ...EMPTY, sessionEntries: [newerPermission, oldestLoose, olderQuestion], workflowRuns: [], resolveSession, resolveOriginRunId: readOrigin,
+            order: 'oldest',
         });
         expect(shape(groups)).toEqual([
-            { root: 'lead:lead', items: ['session:home-a:grandchild', 'session:home-a:worker'] },
+            { root: 'lead:lead', items: ['session:home-a:worker', 'session:home-a:grandchild'] },
             { root: 'other', items: ['session:home-a:loose'] },
         ]);
     });

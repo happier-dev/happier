@@ -3,7 +3,8 @@ import { projectLiveActivityAsk, projectLocalActivityAskFacts, selectLiveActivit
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { readSessionAwarenessWorkStatusV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import type { AttentionPreviewBehavior } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
-import { selectOldestPendingRequest, type SessionPendingRequest } from '@happier-dev/session-core/pending';
+import { selectFirstSessionPendingRequest } from '@/activity/presentation/rankPendingOccurrences';
+import type { SessionPendingRequest } from '@happier-dev/session-core/pending';
 
 import type { SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
 import { resolveAgentIdForPermissionUi } from '@/agents/catalog/resolve';
@@ -60,7 +61,7 @@ function readIdentity(candidate: SessionActivityAttention): LiveActivitySessionF
 export function readLiveActivityAskRequest(candidate: SessionActivityAttention): SessionPendingRequest | null {
     if (candidate.workStatus.bucket !== 'needs_you') return null;
     const { session, presentationSource } = candidate;
-    return selectOldestPendingRequest(presentationSource
+    return selectFirstSessionPendingRequest(presentationSource
         ? listSessionListPresentationPendingRequests(presentationSource)
         : 'agentState' in session ? listPendingSessionRequests(session) : []);
 }
