@@ -159,7 +159,7 @@ export async function publishSavedScmDiffSummaryTurn(params: ExecutionRunProfile
         outputs: { ...saved.result.output.outputs, ...Object.fromEntries(pending.outputs.map(kind => [kind, failure.outputs?.[kind]])) },
       }) : failure;
       const response = await scmDiffSummaryResultStore.publishProgress({ ...saved.scope, expectedRevision: pending.baseRevision,
-        inputId: pending.inputId, output, preserveUndo: hasPriorPublication });
+        inputId: pending.inputId, output, ...(hasPriorPublication ? { preserveUndo: true } : {}) });
       await scmDiffSummaryResultStore.abandonInput({ ...saved.scope, inputId: pending.inputId });
       return publicationNotice(saved.scope, response, saved.result.output, pending.outputs, completion);
     }
