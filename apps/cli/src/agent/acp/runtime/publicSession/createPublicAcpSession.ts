@@ -2737,13 +2737,17 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     }
 
     const nextConfiguration = mergeConfigurationSnapshot(previous, update);
-    if (!applyOptions?.initial && modeChanged && update.mode.value === null && activeTurn) {
+    // Only a declared agent mode the permission mode allows overrides the permission mapping; any other id is Build.
+    const agentModeId = readAgentModeId(nextConfiguration);
+    if (!applyOptions?.initial && activeTurn && (
+      (modeChanged && update.mode.value === null) || (permissionChanged && permissionMapping && agentModeId === null)
+    )) {
       const context = readTurnPermissionContext(activeTurn);
       if (context.causalPermissionAuthority) {
         const savedIntent = nextConfiguration.permissionIntent.value ?? 'default';
         const effective = resolveCausalPermissionMode({ currentPermissionMode: savedIntent, context });
         if (!effective.ok || effective.effectiveMode !== savedIntent) {
-          // Keep the native override until the pending update is retried at the turn boundary.
+          // Keep the native mode until the pending update is retried at the turn boundary.
           return { status: 'rejected', diagnostic: diagnostic('acp_turn_already_active') };
         }
       }
@@ -2751,9 +2755,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     const toolListRefusal = permissionChanged
       ? readToolListRefusal(request.configuration, nextConfiguration.permissionIntent.value, permissionMapping) : null;
     if (toolListRefusal) return { status: 'rejected', diagnostic: diagnostic(toolListRefusal.code, toolListRefusal.message) };
-    // Only a declared agent mode the permission mode allows overrides the permission mapping; any other id is Build.
     const previousAgentModeId = readAgentModeId(previous);
-    const agentModeId = readAgentModeId(nextConfiguration);
     if (permissionChanged && !applyOptions?.initial && !permissionMapping) {
       return {
         status: 'unsupported',

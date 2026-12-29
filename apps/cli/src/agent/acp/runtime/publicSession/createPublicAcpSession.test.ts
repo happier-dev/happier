@@ -6217,6 +6217,89 @@ describe('createPublicAcpSession', () => {
     });
   });
 
+  it.each(['session', 'shared input', 'session-owned run'] as const)(
+    'applies a permission update after a turn that cleared Mode (%s)',
+    async (origin) => {
+      await withTempDir('happier-public-acp-permission-update-', async (dir) => {
+        const fixture = createFixture(dir, 'permission-mode-clear');
+        const configuration: NonNullable<AgentSessionOpenRequest['configuration']> = {
+          mode: { value: 'plan', updatedAtMs: 10 },
+          model: { value: null, updatedAtMs: 10 },
+          permissionIntent: { value: 'read-only', updatedAtMs: 10 },
+          options: {},
+        };
+        const session = await createPublicAcpSession({
+          kind: 'create', sessionId: 'host-permission-update', cwd: dir, configuration,
+        }, {
+          ...fixture.options,
+          definition: {
+            mcp: { policy: 'drop' },
+            permissionModeMapping: { 'read-only': 'ask', yolo: 'bypass', plan: 'plan' },
+          },
+        }, {
+          ...fixture.dependencies,
+          ...(origin === 'session-owned run' ? {
+            executionRunId: 'attached-run', attachedRunPermissionMode: 'yolo',
+          } : {}),
+        });
+        const held = Promise.withResolvers<void>();
+        const respond = fixture.requestInteraction.getMockImplementation()!;
+        fixture.requestInteraction.mockImplementationOnce(async (request, options) => {
+          await held.promise;
+          return respond(request, options);
+        });
+        const events: AgentSessionRuntimeEvent[] = [];
+        const subscription = session.watch(event => { events.push(event); });
+        const clear = { ...configuration, mode: { value: null, updatedAtMs: 20 } };
+        const saved = { ...clear, permissionIntent: { value: 'yolo', updatedAtMs: 30 } } as const;
+        try {
+          const sending = session.send({
+            inputIds: ['input-while-planning'],
+            input: { text: 'Review the draft' },
+            delivery: { kind: 'newTurn', turnId: 'turn-while-planning' },
+            ...(origin === 'session-owned run' ? { verifiedPresentOwner: true } : {}),
+            causalPermissionAuthority: {
+              kind: 'admittedSessionInputV1',
+              admittedPermissionCeiling: 'read-only',
+              ...(origin === 'shared input' ? { sourceAuthority: {
+                kind: 'mediatedExternal' as const, mediatorPluginId: 'acme.channel', sourceRef: 'shared-thread',
+                sourceRevisionOrEpoch: '1', admittedPermissionCeiling: 'read-only' as const, remoteApprovalMaxScope: 'off' as const,
+              } } : {}),
+            },
+          });
+          await vi.waitFor(() => expect(fixture.requestInteraction).toHaveBeenCalledOnce());
+          await expect(session.updateConfiguration?.(clear)).resolves.toEqual({ status: 'applied', changed: ['mode'] });
+          await expect.soft(session.updateConfiguration?.(saved)).resolves.toMatchObject({
+            status: 'rejected', diagnostic: { code: 'acp_turn_already_active' },
+          });
+          held.resolve();
+          await expect(sending).resolves.toEqual({ status: 'admitted' });
+          await collectUntil(events, 'turn-complete');
+          expect.soft(events).toContainEqual(expect.objectContaining({
+            kind: 'message-delta', turnId: 'turn-while-planning', text: expect.stringContaining('"selectedMode":"ask"'),
+          }));
+
+          await expect(session.updateConfiguration?.(saved)).resolves.toEqual({
+            status: 'applied', changed: ['permissionIntent'],
+          });
+          await expect(session.send({
+            inputIds: ['input-after-plan'],
+            input: { text: 'report mode' },
+            delivery: { kind: 'newTurn', turnId: 'turn-after-plan' },
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+          })).resolves.toEqual({ status: 'admitted' });
+          await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+            kind: 'message-delta', turnId: 'turn-after-plan', text: expect.stringContaining('"selectedMode":"bypass"'),
+          })));
+        } finally {
+          held.resolve();
+          subscription.dispose();
+          await session.dispose();
+        }
+      });
+    },
+  );
+
   it('routes ACP tool approval through the public current-session interaction service', async () => {
     await withTempDir('happier-public-acp-permission-', async (dir) => {
       const fixture = createFixture(dir, 'permission');
