@@ -7,6 +7,9 @@ import * as privacyKit from "privacy-kit";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { createWorkflowAccountRunActionOwner } from "@happier-dev/protocol/actions/executor/workflowRunActions";
+import type { ActionExecutorContext } from "@happier-dev/protocol/actions";
+import { projectTriageEntryAutomationSubjectV1 } from "@happier-dev/protocol/automations/automationSubjectV1";
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from "@happier-dev/protocol/tasks/entryRefV1";
 import { createWorkflowActionExecutor } from "@happier-dev/protocol/actions/executor/workflowAccountActions";
 import { createWorkflowDefinitionActions } from "@happier-dev/protocol/actions/executor/workflowDefinitions";
 import { readCompleteActionSpecV1 } from "@happier-dev/protocol/actions/actionCatalog";
@@ -236,10 +239,11 @@ describe("composed saved Workflow start admission", () => {
         { mode: 'plain', miswired: false, omitCleanup: false },
         { mode: 'plain', miswired: true, omitCleanup: false },
         { mode: 'e2ee', miswired: false, omitCleanup: false },
+        { mode: 'e2ee', miswired: false, omitCleanup: false, otherTaskRequester: true },
         { mode: 'plain', miswired: false, omitCleanup: true },
         { mode: 'plain', miswired: false, omitCleanup: false, pressed: true },
         { mode: 'e2ee', miswired: false, omitCleanup: false, pressed: true },
-    ] as const)("starts through materialization, signed Action storage and exact Get ($mode, publisher mis-bound: $miswired, legacy admission: $omitCleanup, pressed: $pressed)", async fixture => {
+    ] as const)("starts through materialization, signed Action storage and exact Get ($mode, publisher mis-bound: $miswired, legacy admission: $omitCleanup, pressed: $pressed, other Task requester: $otherTaskRequester)", async fixture => {
         const { mode, miswired, omitCleanup } = fixture;
         const pressed = 'pressed' in fixture;
         const encryptedPressed = pressed && mode === 'e2ee';
@@ -457,6 +461,12 @@ describe("composed saved Workflow start admission", () => {
                 },
             } }),
             storage: { execute: async (operation, options) => {
+                if (operation.operation === 'list') {
+                    const response = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage",
+                        payload: operation, headers: { authorization: `Bearer ${token}` } });
+                    expect(response.statusCode, response.payload).toBe(200);
+                    return response.json();
+                }
                 if (!storageAuthorization) throw new Error('Expected the actual signed Action transport');
                 const publisherMachineId = options?.publisherMachineId ?? storageAuthorization.binding.machineId;
                 const payload: Record<string, unknown> = { ...operation, publisherMachineId: miswired && operation.operation === "admit" ? randomUUID() : publisherMachineId };
@@ -482,7 +492,15 @@ describe("composed saved Workflow start admission", () => {
             } },
         });
         const execute = createWorkflowActionExecutor({ definitions, runs, isWorkflowFeatureEnabled: () => true });
-        const input = { runId, source: { kind: "saved" as const, definitionId: sourceId, revision: { headerVersion: 1, bodyVersion: 1 } } };
+        const taskSubject = mode === 'e2ee' && !pressed ? {
+            entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(randomUUID()) },
+            sourceInstanceId: randomUUID(),
+        } : undefined;
+        const otherTaskAccountId = taskSubject
+            ? (await db.account.create({ data: { encryptionMode: 'plain' } })).id : undefined;
+        const taskRequesterId = 'otherTaskRequester' in fixture ? otherTaskAccountId : undefined;
+        const input = { runId, source: { kind: "saved" as const, definitionId: sourceId, revision: { headerVersion: 1, bodyVersion: 1 } },
+            ...(taskSubject ? { subject: taskSubject } : {}) };
         const requestId = randomUUID();
         const scopedProviderKey = 'fixture-shared-provider-key-for-this-run';
         const workflowRunProviderSignIns = { providerKeys: [{ ref: 'shared-secret:fixture', content: { value: scopedProviderKey } }] };
@@ -543,7 +561,17 @@ describe("composed saved Workflow start admission", () => {
                     && await verifyCurrentExternalActionPrincipal(proof.binding)),
             } });
         expect(authorization?.requesterAccountProjection).toBeDefined();
-        const context = { surface: "ui" as const, authority: "present_user" as const, actionCaller: { kind: "host" as const }, callerPermissionMode: "default" as const,
+        const context: ActionExecutorContext = { surface: "ui", authority: "present_user", actionCaller: { kind: "host" }, callerPermissionMode: "default",
+            // The Triage observation crosses a host boundary. Start, list and encrypted Home storage are real.
+            ...(taskSubject ? { executeOrdinaryChildAction: async (_id, request) => {
+                expect(request).toMatchObject({ input: { v: 1, ...taskSubject } });
+                return { ok: true, result: { kind: 'observed', entryRef: taskSubject.entryRef,
+                    observation: { outcome: { kind: 'present' } } } };
+            } } : {}),
+            ...(taskRequesterId ? { actionRequestAttributionV1: {
+                requestRef: randomUUID(), requester: { serverId, accountId: taskRequesterId },
+                persona: { serverId, sessionId: randomUUID() }, origin: null,
+            } } : {}),
             serverIdentityId: serverId, runtimeAccountId: account.id, externalActionExecutionAuthorization: authorization ?? undefined,
             externalActionTarget: externalTarget,
             ...(pressed && mode === 'plain' ? { pressedWorkflowEnvelope: plainEnvelope } : {}) };
@@ -771,6 +799,25 @@ describe("composed saved Workflow start admission", () => {
                         .toEqual(definition.blocks.map(block => ({ id: block.id, kind: block.kind })));
                     const encrypted = await db.automationRun.findUniqueOrThrow({ where: { id: runId } });
                     expect(parseWorkflowStoredContentEnvelopeV1(encrypted.workflowAcceptedSnapshotEnvelope!)).toMatchObject({ t: 'encrypted' });
+                    if (!taskSubject || !otherTaskAccountId) throw new Error('Expected the personal Task start fixture');
+                    const reopenedTask = detail.acceptedContext?.subject;
+                    const taskOwnerId = taskRequesterId ?? account.id;
+                    expect(reopenedTask).toEqual({ ...taskSubject.entryRef, collisionScope: `account:${taskOwnerId}` });
+                    if (!reopenedTask) throw new Error('Expected the Run detail Task reference');
+                    expect(encrypted).toMatchObject({ accountId: account.id,
+                        ...projectTriageEntryAutomationSubjectV1(serverId, reopenedTask) });
+                    const listContext: ActionExecutorContext = { surface: 'ui', authority: 'present_user',
+                        callerPermissionMode: 'default', serverIdentityId: serverId, runtimeAccountId: account.id };
+                    const list = (subject?: typeof reopenedTask) => execute({
+                        actionId: 'workflow.run.list', input: { ...(subject ? { subject, includeActiveWaits: true } : {}) }, context: listContext,
+                    });
+                    const expected = { runs: [{ id: runId }] };
+                    await expect(list()).resolves.toMatchObject(expected);
+                    await expect(list(reopenedTask)).resolves.toMatchObject(expected);
+                    await expect(list(taskSubject.entryRef)).resolves.toMatchObject(taskRequesterId ? { runs: [] } : expected);
+                    const sameIdOtherTaskOwnerId = taskRequesterId ? account.id : otherTaskAccountId;
+                    await expect(list({ ...taskSubject.entryRef, collisionScope: `account:${sameIdOtherTaskOwnerId}` }))
+                        .resolves.toMatchObject({ runs: [] });
                     return;
                 }
                 expect(WorkflowActionOutputSchemasV1["workflow.run.get"].parse(read)).toMatchObject({ run: { id: runId, state: "queued" }, acceptedContext: {

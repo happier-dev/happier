@@ -3091,6 +3091,7 @@ definition:
     const priorSettings = ActionsSettingsV1Schema.parse({ v: 1 });
     const currentSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'discussion.invite': { approvalRequiredSurfaces: ['ui'] } } });
     const personalTask = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-exact') };
+    const expectedTask = { ...personalTask, collisionScope: 'account:prior-requester' };
     const acceptedRuns = new Map<string, ReturnType<typeof runSnapshot>>();
     const subjectIndexes = new Map<string, WorkflowRunTriageSubjectIndexV1>();
     prior.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
@@ -3102,7 +3103,7 @@ definition:
         actionRequestAttributionV1: priorCause } },
     }));
     if (replay) acceptedRuns.set(runId, prior);
-    if (caller === 'replay-person') subjectIndexes.set(runId, projectTriageEntryAutomationSubjectV1('home', personalTask));
+    if (caller === 'replay-person') subjectIndexes.set(runId, projectTriageEntryAutomationSubjectV1('home', expectedTask));
     const owner = createWorkflowAccountRunActionOwner({
       ...ownerDeps({ execute: async operation => {
         if (operation.operation === 'get') {
@@ -3179,7 +3180,6 @@ definition:
         .toMatchObject({ kind: 'available', content: { origin: { actionRequestAttributionV1: priorCause } } });
     }
     if (caller === 'replay-person') {
-      const expectedTask = { ...personalTask, collisionScope: 'account:prior-requester' };
       const readSubject = async (id: string) => WorkflowRunGetResultV1Schema.parse(await owner.execute({
         actionId: 'workflow.run.get', input: { runId: id, includeUsage: false }, context,
       })).acceptedContext;
@@ -3193,8 +3193,8 @@ definition:
       const listSubject = async (collisionScope: string) => WorkflowActionOutputSchemasV1['workflow.run.list'].parse(await owner.execute({
         actionId: 'workflow.run.list', input: WorkflowActionInputSchemasV1['workflow.run.list'].parse({ subject: { ...expectedTask, collisionScope } }), context,
       })).runs.map(run => run.id).sort();
-      await expect(listSubject(expectedTask.collisionScope)).resolves.toEqual([admittedRunId, repeatedRunId]);
-      await expect(listSubject('personal')).resolves.toEqual([runId]);
+      await expect(listSubject(expectedTask.collisionScope)).resolves.toEqual([runId, admittedRunId, repeatedRunId]);
+      await expect(listSubject('personal')).resolves.toEqual([]);
       await expect(listSubject('account:account-1')).resolves.toEqual([]);
 
       // Repeating your own Run for your own Task stays in that Task's list.
@@ -3206,10 +3206,10 @@ definition:
           binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: ownRunId },
           acceptedSnapshot: { ...opened.content, subject: personalTask },
         })) });
-      subjectIndexes.set(ownRunId, projectTriageEntryAutomationSubjectV1('home', personalTask));
+      subjectIndexes.set(ownRunId, projectTriageEntryAutomationSubjectV1('home', { ...personalTask, collisionScope: 'account:account-1' }));
       const ownRepeatId = '55555555-5555-4555-8555-555555555555';
       await expect(start(ownRepeatId, ownRunId)).resolves.toMatchObject({ admission: 'created' });
-      await expect(listSubject('personal')).resolves.toEqual([runId, ownRunId, ownRepeatId]);
+      await expect(listSubject('personal')).resolves.toEqual([ownRunId, ownRepeatId]);
     }
     expect(WorkflowRunStartRequestV1Schema.safeParse({ runId, source: { kind: 'inline', definition },
       authenticatedStarterV1: { requestRef: 'forged', requester: { serverId: 'home', accountId: 'victim' } } }).success).toBe(false);

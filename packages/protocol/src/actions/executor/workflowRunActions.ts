@@ -11,7 +11,7 @@ import {
 } from '../../workflows/workflowRunStorageV1.js';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '../actionIds.js';
 import { projectTriageEntryAutomationSubjectV1 } from '../../automations/automationSubjectV1.js';
-import { internalTaskAddressFromRefV1, internalTaskLocalRefV1, INTERNAL_TASK_SOURCE_V1, type TriageEntryRefV1 } from '../../tasks/entryRefV1.js';
+import { internalTaskAddressFromRefV1, internalTaskLocalRefV1, INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1, type TriageEntryRefV1 } from '../../tasks/entryRefV1.js';
 import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '../../workflows/workflowEffectActionIdsV1.js';
 import { artifactSavedByFromActionContextV1 } from '../../artifacts/artifactBinaryV1.js';
 import { isConfirmedActionWriteRefusal } from './actionFailureEnvelope.js';
@@ -590,15 +590,18 @@ function projectAcceptedOrigin(
     ...(origin.discussion ? { discussion: origin.discussion } : {}) } : publicOrigin;
 }
 
+function qualifyRunSubject(subject: TriageEntryRefV1, viewerAccountId: string): TriageEntryRefV1 {
+  const personalTask = subject.collisionScope === 'personal' ? internalTaskAddressFromRefV1(subject, viewerAccountId) : null;
+  return personalTask
+    ? { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(personalTask.taskId, personalTask.ownerAccountId) } : subject;
+}
+
 function qualifyAcceptedRunSubject(accepted: WorkflowRunAcceptedContentV1, runOwnerAccountId: string): TriageEntryRefV1 | undefined {
   const subject = 'subject' in accepted ? accepted.subject : undefined;
   if (subject?.collisionScope !== 'personal') return subject;
   const origin = 'origin' in accepted ? accepted.origin : undefined;
   const requester = (origin?.actionRequestAttributionV1 ?? origin?.authenticatedStarterV1)?.requester;
-  // Personal Task references belong to the Account under which they were admitted.
-  const personalTask = internalTaskAddressFromRefV1(subject, requester?.accountId ?? runOwnerAccountId);
-  return personalTask
-    ? { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(personalTask.taskId, personalTask.ownerAccountId) } : subject;
+  return qualifyRunSubject(subject, requester?.accountId ?? runOwnerAccountId);
 }
 
 function projectAcceptedContext(accepted: WorkflowRunAcceptedContentV1, runOwnerAccountId: string) {
@@ -2617,7 +2620,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...sealMode({ witness: enc.witness, runCrypto: prepared.runCrypto }, deps.randomBytes),
         accountId, runId: input.runId, acceptedSnapshot: accepted,
       });
-      const subjectIndex = await readSubjectIndex(accepted.subject, args.context);
+      const subjectIndex = await readSubjectIndex(qualifyAcceptedRunSubject(accepted, accountId), args.context);
       const requesterScope = { scopeId: input.runId, machineId: accepted.machineId };
       await deps.workflowRequesterCustody?.retain(requesterScope);
       let result: Readonly<Record<string, unknown>>;
@@ -4603,7 +4606,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           });
         };
         const { subject, includeActiveWaits, ...selection } = args.input;
-        const subjectIndex = await readSubjectIndex(subject, args.context);
+        const indexedSubject = subject?.collisionScope === 'personal' && isInternalTaskReferenceV1(subject)
+          ? qualifyRunSubject(subject, readActionPrincipalAccountIdV1(args.context) ?? await deps.resolveAccountId(args.context.signal))
+          : subject;
+        const subjectIndex = await readSubjectIndex(indexedSubject, args.context);
         let cursor = selection.cursor;
         for (;;) {
           args.context.signal?.throwIfAborted();
