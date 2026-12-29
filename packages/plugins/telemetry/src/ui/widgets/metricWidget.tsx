@@ -47,7 +47,7 @@ import {
   TelemetryWidgetStale,
   TelemetryWidgetState,
 } from './telemetryWidgetParts.js';
-import { telemetryComparisonReasons } from '../comparisonReasons.js';
+import { translatedTelemetryComparisonReasons } from '../comparisonReasons.js';
 import { funnelConversionRate } from '../../analytics/funnels.js';
 
 const TEST_ID = 'telemetry.metric';
@@ -247,7 +247,7 @@ function TelemetryMetricContent({ inputs, state, caption, retry }: Readonly<{
           {comparisonResult?.status === 'inconclusive' ? (
             <Stack gap="none" testID={`${TEST_ID}.comparison.inconclusive`}>
               <Text tone="secondary" value={text('plugins.telemetry.comparison.inconclusive', 'Deployment comparison inconclusive')} />
-              {telemetryComparisonReasons(comparisonResult.reasons, (key, fallback) => text(`plugins.telemetry.comparison.${key}`, fallback))
+              {translatedTelemetryComparisonReasons(comparisonResult.reasons, text)
                 .map(reason => <Text key={reason} tone="secondary" value={reason} />)}
             </Stack>
           ) : null}

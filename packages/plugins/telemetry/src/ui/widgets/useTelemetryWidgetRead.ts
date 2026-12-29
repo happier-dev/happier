@@ -8,7 +8,7 @@
  */
 
 import * as React from 'react';
-import { telemetryComparisonReasons } from '../comparisonReasons.js';
+import { translatedTelemetryComparisonReasons } from '../comparisonReasons.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import {
@@ -148,9 +148,7 @@ function settleResult<T>(value: unknown): T {
 }
 
 function telemetryFailureMessage(reason: string, translate: ReturnType<typeof usePluginTranslation>): string {
-  return telemetryComparisonReasons([reason], (key, fallback) =>
-    translate('plugins.telemetry.comparison.' + key, fallback),
-  )[0]!;
+  return translatedTelemetryComparisonReasons([reason], translate)[0]!;
 }
 
 function readFailure(error: unknown): TelemetryWidgetFailureV1 {

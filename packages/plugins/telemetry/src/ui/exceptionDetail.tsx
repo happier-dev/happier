@@ -11,7 +11,7 @@
  * Team-shared issue uses its Issue ID so the collector can admit the read without exposing its grouping value.
  */
 
-import { telemetryComparisonReasons } from './comparisonReasons.js';
+import { translatedTelemetryComparisonReasons } from './comparisonReasons.js';
 import * as React from 'react';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
@@ -241,7 +241,7 @@ function FixVerification({ data, locale, nowMs }: Readonly<{
     const coverage = data.fixVerificationCoverage;
     const reasons = coverage === undefined ? [description.replace('{version}', version)] : [
       text('plugins.telemetry.exceptions.verification.incompleteCoverage', 'Traffic coverage for {version} is incomplete.').replace('{version}', version),
-      ...telemetryComparisonReasons(coverage.reasons, (key, fallback) => text(`plugins.telemetry.comparison.${key}`, fallback)),
+      ...translatedTelemetryComparisonReasons(coverage.reasons, text),
     ];
     const traffic = coverage?.requestCount === undefined ? undefined
       : formatVerificationTraffic(coverage.requestCount, coverage.window, locale, nowMs, text);

@@ -1,24 +1,24 @@
-const reasonFallbacks = {
-  incompleteMeasurements: 'One window is missing comparable measurements.',
-  zeroBaseline: 'Percentage change is unavailable because the baseline is zero.',
-  previousDeploymentRequired: 'There is no previous distinct deployment to compare.',
-  deploymentSourceUnavailable: 'One deployment has no recorded release identity.',
-  previousWindowIncomplete: 'The previous deployment did not run long enough for this window.',
-  emptyWindow: 'One deployment has no observations for this window.',
-  noTraffic: 'One window has too little recorded traffic.',
-  mixedVersions: 'Multiple service versions were observed in one window.',
-  sampledTraffic: 'One window contains sampled traces instead of complete measurements.',
-  missingCoverage: 'One window has gaps in retained telemetry.',
-  incompatibleWindows: 'The recorded measurement windows cannot be compared.',
-  incompatibleMeasurements: 'The windows contain different kinds of measurements.',
-  reset: 'The metric reset during one window.',
-  multipleGaugeSeries: 'Multiple instances reported this metric in one window.',
-  httpStatusMissing: 'One window has requests without reported status codes.',
-  metricsDisabled: 'Turn on Metrics in the Environment’s Telemetry settings.',
-  collectorUnavailable: 'The telemetry collector is unavailable.',
+const reasonMessages = {
+  incompleteMeasurements: ['plugins.telemetry.comparison.incompleteMeasurements', 'One window is missing comparable measurements.'],
+  zeroBaseline: ['plugins.telemetry.comparison.zeroBaseline', 'Percentage change is unavailable because the baseline is zero.'],
+  previousDeploymentRequired: ['plugins.telemetry.comparison.previousDeploymentRequired', 'There is no previous distinct deployment to compare.'],
+  deploymentSourceUnavailable: ['plugins.telemetry.comparison.deploymentSourceUnavailable', 'One deployment has no recorded release identity.'],
+  previousWindowIncomplete: ['plugins.telemetry.comparison.previousWindowIncomplete', 'The previous deployment did not run long enough for this window.'],
+  emptyWindow: ['plugins.telemetry.comparison.emptyWindow', 'One deployment has no observations for this window.'],
+  noTraffic: ['plugins.telemetry.comparison.noTraffic', 'One window has too little recorded traffic.'],
+  mixedVersions: ['plugins.telemetry.comparison.mixedVersions', 'Multiple service versions were observed in one window.'],
+  sampledTraffic: ['plugins.telemetry.comparison.sampledTraffic', 'One window contains sampled traces instead of complete measurements.'],
+  missingCoverage: ['plugins.telemetry.comparison.missingCoverage', 'One window has gaps in retained telemetry.'],
+  incompatibleWindows: ['plugins.telemetry.comparison.incompatibleWindows', 'The recorded measurement windows cannot be compared.'],
+  incompatibleMeasurements: ['plugins.telemetry.comparison.incompatibleMeasurements', 'The windows contain different kinds of measurements.'],
+  reset: ['plugins.telemetry.comparison.reset', 'The metric reset during one window.'],
+  multipleGaugeSeries: ['plugins.telemetry.comparison.multipleGaugeSeries', 'Multiple instances reported this metric in one window.'],
+  httpStatusMissing: ['plugins.telemetry.comparison.httpStatusMissing', 'One window has requests without reported status codes.'],
+  metricsDisabled: ['plugins.telemetry.comparison.metricsDisabled', 'Turn on Metrics in the Environment’s Telemetry settings.'],
+  collectorUnavailable: ['plugins.telemetry.comparison.collectorUnavailable', 'The telemetry collector is unavailable.'],
 } as const;
 
-export type TelemetryComparisonReasonKey = keyof typeof reasonFallbacks;
+export type TelemetryComparisonReasonKey = keyof typeof reasonMessages;
 
 function reasonKey(reason: string): TelemetryComparisonReasonKey {
   switch (reason) {
@@ -49,13 +49,24 @@ function reasonKey(reason: string): TelemetryComparisonReasonKey {
   }
 }
 
-/** Use the collector's reason codes in both the Environment detail and the optional Metric widget. */
+function comparisonReasonKeys(reasons: readonly string[]): readonly TelemetryComparisonReasonKey[] {
+  return reasons.length > 0 ? [...new Set(reasons.map(reasonKey))] : ['incompleteMeasurements'];
+}
+
+/** Format collector reasons with the caller's translation namespace. */
 export function telemetryComparisonReasons(
   reasons: readonly string[],
   text: (key: TelemetryComparisonReasonKey, fallback: string) => string,
 ): readonly string[] {
-  const keys: readonly TelemetryComparisonReasonKey[] = reasons.length > 0
-    ? [...new Set(reasons.map(reasonKey))]
-    : ['incompleteMeasurements'];
-  return keys.map(key => text(key, reasonFallbacks[key]));
+  return comparisonReasonKeys(reasons).map(key => text(key, reasonMessages[key][1]));
+}
+
+export function translatedTelemetryComparisonReasons(
+  reasons: readonly string[],
+  text: (key: string, fallback: string) => string,
+): readonly string[] {
+  return comparisonReasonKeys(reasons).map(reason => {
+    const [key, fallback] = reasonMessages[reason];
+    return text(key, fallback);
+  });
 }
