@@ -105,6 +105,25 @@ it('returns to Home at its last placement instead of measuring its way there aga
     try { expect((await visit()).poses).toBe(2); } finally { setHomeArrivalMotionPending(false); }
 });
 
+it('restores the Horizon offset when the same Home scroller becomes visible again', async () => {
+    const hook = await renderHook(
+        (focused: boolean) => useHomeHeroFrame({ active: true, focused, phone: false }),
+        { initialProps: true },
+    );
+    try {
+        const id = atmosphereStageStore.get().stage!.id;
+        await act(async () => hook.getCurrent().onScroll({
+            nativeEvent: { contentOffset: { x: 0, y: 120 } },
+        } as Parameters<ReturnType<typeof hook.getCurrent>['onScroll']>[0]));
+        expect(atmosphereStageStore.getScrollY(id)).toBe(120);
+        await hook.rerender(false);
+        expect(atmosphereStageStore.get().stage).toBeNull();
+        await hook.rerender(true);
+        expect(atmosphereStageStore.get().stage?.id).toBe(id);
+        expect(atmosphereStageStore.getScrollY(id)).toBe(120);
+    } finally { await hook.unmount(); }
+});
+
 describe('Home atmosphere geometry while the composer is focused', () => {
     it('holds a prefilled draft through shrink and growth, updates on resize, then catches up on blur', async () => {
         const hook = await renderHook(() => useHomeHeroFrame({ active: true, focused: true, phone: true }));
