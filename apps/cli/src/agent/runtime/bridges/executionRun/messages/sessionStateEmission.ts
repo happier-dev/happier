@@ -74,7 +74,7 @@ export function createExecutionRunTranscriptProjection<TRest extends unknown[], 
         // Native SDKs reserve this content-free echo fact before transport acceptance.
         requiresAcceptedInput: !(body.type === 'output' && body.data.type === 'progress'
           && body.data.marker === 'source_fact_consumed' && body.data.reason === 'host_prompt_echo'),
-        write: () => enqueue(provider, { ...body, sidechainId: args.sidechainId }, ...rest),
+        write: () => enqueue(provider, { ...body, sidechainId: body.sidechainId ?? args.sidechainId }, ...rest),
       });
     },
   });

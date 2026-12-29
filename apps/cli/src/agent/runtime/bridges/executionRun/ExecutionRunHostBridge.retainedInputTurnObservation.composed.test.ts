@@ -56,7 +56,9 @@ import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import axios from 'axios';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 import type { CommittedTranscriptMessageOptions } from '@/api/session/transcriptPort';
-import { normalizeRawMessage } from '@happier-dev/session-core/raw';
+import { normalizeRawMessage, normalizeRawMessages } from '@happier-dev/session-core/raw';
+import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
+import { resolveToolTranscriptSidechainId } from '../../../../../../ui/sources/components/tools/shell/views/resolveToolTranscriptSidechainId';
 import { ScmDiffSummaryPublicationReceiptSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
 import { ScmDiffSummaryGenerateOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { HappierMetaEnvelopeSchema } from '@happier-dev/protocol/messages/structured/HappierMetaEnvelope';
@@ -2126,6 +2128,62 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             expect(new Set(answerWrites.map(item => item.localId))).toEqual(new Set(['streamed-answer']));
             expect(answerWrites.at(-1)?.meta).toMatchObject({ happierStreamSegmentV1: { segmentState: 'complete' } });
         } finally { writer.discard(); await attachment.release(); }
+    });
+
+    it.each(['completed', 'cancelled'] as const)('reopens the %s native helper from its attached Run without duplicating or losing its rows', async status => {
+        const { manager, internals, attachment, acceptInput, transcriptPublications } = composeRetainedRun();
+        const transcript = internals.createSessionOwnedRunScope('run-1')!.projectRunTranscriptSession();
+        const stream = createKeyedStreamedTranscriptBridge({ provider: 'test.agent', createSessionForStream: () => transcript });
+        const project = async (event: Record<string, unknown>) => projectRuntimeTranscriptEvent({
+            session: transcript, provider: 'test.agent', runtimeMessageDeltaBridge: stream,
+            event: { sessionId: 'session-1', sequence: 2, emittedAtMs: 2, turnId: 'helper-turn', ...event },
+        });
+        const normalize = (start: number) => normalizeRawMessages(transcriptPublications.slice(start).map(({ body, meta, localId }, offset) => {
+            const index = start + offset;
+            return {
+                id: `committed:${index}`, localId, sidechainId: body.sidechainId,
+                createdAt: index + 1, seq: index + 1,
+                raw: buildAcpAgentMessageEnvelope({ provider: 'test.agent', body, meta }),
+            };
+        }));
+        const live = createReducer();
+        try {
+            await acceptInput('ask-for-helper', 'helper-turn');
+            await project({ kind: 'tool-call', toolName: 'SubAgent', toolCallId: 'launch', input: { sidechainId: 'helper-chain' } });
+            await project({ kind: 'tool-call', toolName: 'Read', toolCallId: 'child-read', input: { path: 'README.md' }, sidechainId: 'helper-chain' });
+            await project({ kind: 'tool-result', toolCallId: 'child-read', output: { content: 'Sentinel' }, isError: false, sidechainId: 'helper-chain' });
+            await project({ kind: 'message-delta', channel: 'assistant', text: 'Child answer', sidechainId: 'helper-chain' });
+            reducer(live, normalize(0), null);
+            const firstBatchLength = transcriptPublications.length;
+            await project({ kind: 'tool-result', toolCallId: 'launch', output: { sidechainId: 'helper-chain', status }, isError: status === 'cancelled' });
+            if (status === 'completed') {
+                await project({ kind: 'transcript-message-committed', role: 'assistant', messageId: 'parent-final', text: 'Parent reply' });
+                await project({ kind: 'turn-complete' });
+            } else {
+                await project({ kind: 'turn-cancelled', cause: 'user' });
+                expect(await manager.stop('run-1')).toMatchObject({ ok: true, status: 'cancelled' });
+            }
+            reducer(live, normalize(firstBatchLength), null);
+            const reloaded = createReducer();
+            reducer(reloaded, normalize(0), null);
+
+            for (const state of [live, reloaded]) {
+                const runRows = projectSidechainMessages(state, 'sidechain-1');
+                const launch = runRows.find(row => row.kind === 'tool-call' && row.tool.name === 'SubAgent');
+                if (launch?.kind !== 'tool-call') throw new Error('The Run lost its helper launch');
+                expect(launch.tool).toMatchObject({ state: status === 'completed' ? 'completed' : 'error', result: { status } });
+                const helperSidechainId = resolveToolTranscriptSidechainId({ tool: launch.tool, normalizedToolName: launch.tool.name });
+                expect(helperSidechainId).toBe('helper-chain');
+                const helperRows = projectSidechainMessages(state, helperSidechainId!);
+                expect(helperRows).toEqual(launch.children);
+                expect(helperRows.filter(row => row.kind === 'agent-text').map(row => row.text)).toEqual(['Child answer']);
+                expect(helperRows.filter(row => row.kind === 'tool-call')).toMatchObject([
+                    { tool: { name: 'Read', state: 'completed', result: { content: 'Sentinel' } } },
+                ]);
+                expect(runRows.filter(row => row.kind === 'agent-text').map(row => row.text)).toEqual(status === 'completed' ? ['Parent reply'] : []);
+                expect(runRows.filter(row => row.kind === 'tool-call')).toEqual([launch]);
+            }
+        } finally { stream.clear(); await attachment.release(); }
     });
 
     it('selects the actual unnamed streamed row after native finalization, preserving its checkpoint identity', async () => {

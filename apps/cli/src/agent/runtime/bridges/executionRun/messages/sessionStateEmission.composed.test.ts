@@ -535,7 +535,7 @@ describe('createExecutionRunControllerMessageHandler', () => {
     ctrl.streamWriter?.discard();
   });
 
-  it('binds native durable facts to the exact sidechain and accepted anchor, then refuses retired custody', async () => {
+  it('preserves an explicit native sidechain after the accepted anchor, then refuses retired custody', async () => {
     let accept!: (value: 'accepted') => void;
     const ctrl = createController();
     ctrl.pendingInputAcceptance = new Promise<'accepted'>((resolve) => { accept = resolve; });
@@ -560,13 +560,13 @@ describe('createExecutionRunControllerMessageHandler', () => {
     await expect(reservation).resolves.toEqual({ persisted: true, delivered: false });
     written.length = 0;
     const publication = projection.enqueueAgentMessageCommitted!('codex', {
-      type: 'message', message: 'Run fact', sidechainId: 'untrusted-sidechain',
+      type: 'message', message: 'Run fact', sidechainId: 'native-helper-sidechain',
     }, options);
     await Promise.resolve();
     expect(written).toEqual([]);
     accept('accepted');
     await expect(publication).resolves.toEqual({ persisted: true, delivered: false });
-    expect(written).toMatchObject([{ sessionId: 'parent-exact', body: { sidechainId: 'sidechain-exact' }, options: { localId: 'native-fact' } }]);
+    expect(written).toMatchObject([{ sessionId: 'parent-exact', body: { sidechainId: 'native-helper-sidechain' }, options: { localId: 'native-fact' } }]);
     current = false;
     await expect(projection.enqueueAgentMessageCommitted!('codex', { type: 'message', message: 'stale' }, options))
       .rejects.toMatchObject({ code: 'execution_run_transcript_custody_unavailable' });
