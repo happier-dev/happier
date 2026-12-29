@@ -581,11 +581,11 @@ describe('Workflow detached Execution Run step execution', () => {
     const send = (localInputId: string, resultContract: NonNullable<Parameters<typeof sendBackendLongLivedRun>[0]['params']['resultContract']> = { kind: 'text' }) => sendBackendLongLivedRun({
       runId: run.runId, params: { message: `Work on ${localInputId}`, delivery: 'prompt',
         localInputId, resultContract }, runs, controllers,
-      budgetRegistry: null, createRuntime: () => runtime, maxTurns: null, getNowMs: () => 2,
+      maxTurns: null, getNowMs: () => 2,
       finishRun: async (runId, next, toolResult) => { await finishExecutionRun({ runId, next, toolResult,
         runs, controllers, budgetRegistry: null, parentProvider: 'daemon.executionRuns', sendAcp: async () => {},
         enqueueMarkerWrite: async () => {}, terminalMarkerWritePromises: new Map() }); },
-      sendAcp: async () => {}, parentProvider: 'daemon.executionRuns', streamedTranscriptSession: null,
+      sendAcp: async () => {}, parentProvider: 'daemon.executionRuns',
       writeActivityMarker: async () => {},
       onPublicStateUpdated: () => {
         const turn = runs.get(run.runId)?.inputTurns?.last;
