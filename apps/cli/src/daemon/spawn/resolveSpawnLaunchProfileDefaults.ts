@@ -34,7 +34,8 @@ export type ResolveSpawnLaunchProfileDefaultsResult =
     options: SpawnSessionOptions;
     environment?: Readonly<Record<string, string>>;
     admittedPreset?: AdmittedPresetSecretBindingsV1;
-    admittedEnvironment?: AdmittedPresetEnvironment;
+    /** Null records that the retained Session has no current Preset literals. */
+    admittedEnvironment?: AdmittedPresetEnvironment | null;
     retainedRole?: ResolvedRoleV1;
   }>
   | Readonly<{ ok: false; result: SpawnSessionResult }>;
@@ -108,8 +109,12 @@ export function projectAdmittedSpawnProfileValues(
   if (admittedScopedProfile?.id === profileId) return projectValues(admittedScopedProfile, options, undefined);
   const profile = readBuiltInSessionPreset(profileId)
     ?? profilesSnapshot?.visibleProfiles.find(candidate => candidate.id === profileId);
-  if (!profile) return { ok: false, result: refuseSpawnLaunchProfile({ profileId, reason: 'profile_resume_unavailable' },
-    `Preset '${profileId}' is unavailable for launch values`) };
+  if (!profile) {
+    // A retained Session supplies its own launch choices and Saved Secret references.
+    if (options.existingSessionId && admittedPreset) return { ok: true, options, admittedPreset, admittedEnvironment: null };
+    return { ok: false, result: refuseSpawnLaunchProfile({ profileId, reason: 'profile_resume_unavailable' },
+      `Preset '${profileId}' is unavailable for launch values`) };
+  }
   // The start's revision belongs to the Preset it names itself.
   if (!admittedPreset?.presetId && !isSpawnProfileRevisionCurrent(profile, options.profileRevision)) {
     return { ok: false, result: refuseSpawnLaunchProfile({ profileId, reason: 'profile_changed' },

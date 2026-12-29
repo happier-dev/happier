@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { ProviderBindingCompatibilityV1Schema } from './compatibility/v1.js';
-import { createProviderErrorV1, ProviderErrorV1Schema, providerErrorFromRpcFailure } from './errors.js';
+import { createProviderErrorV1, createSavedSecretProviderErrorV1, ProviderErrorV1Schema, providerErrorFromRpcFailure } from './errors.js';
 import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import { ExternalActionHttpErrorSchema, projectExternalActionHttpError, projectExternalActionHttpFailureV1 } from '../actions/externalActionHttpError.js';
 import { ProfileRecordIdV1Schema } from '../profiles/v2/profileId.js';
@@ -198,6 +198,21 @@ describe('provider stable errors and compatibility envelopes', () => {
     expect(ProviderErrorV1Schema.safeParse({ ...error, savedSecretReason: 'raw failure' }).success).toBe(false);
     expect(ProviderErrorV1Schema.safeParse({ ...createProviderErrorV1('provider_endpoint_unreachable'),
       savedSecretReason: 'reference_deleted' }).success).toBe(false);
+  });
+
+  it('carries the missing requirement for a selected Preset even when the Preset name is absent', () => {
+    const sourceProfileId = 'launch-profile';
+    const missingPresetSecret = { requirementName: 'RELEASE_TOKEN' };
+    const error = {
+      ...createSavedSecretProviderErrorV1('reference_forbidden', { sourceProfileId }),
+      missingPresetSecret,
+    };
+    expect(ProviderErrorV1Schema.parse(error)).toEqual(error);
+    expect(ProviderErrorV1Schema.safeParse({ ...error, sourceProfileId: undefined }).success).toBe(false);
+    expect(ProviderErrorV1Schema.safeParse({
+      ...createSavedSecretProviderErrorV1('reference_unavailable', { sourceProfileId }),
+      missingPresetSecret,
+    }).success).toBe(false);
   });
 
   it('keeps a temporarily unavailable Provider credential distinct from authoritative absence', () => {

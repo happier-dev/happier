@@ -1,5 +1,5 @@
 import { GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS, GUEST_CLI_LIBATOMIC_MISSING, formatGuestCliLibatomicFailure } from '@happier-dev/protocol/ssh/commandFailure';
-import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, createSavedSecretProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { describeProviderRefusalV1, describeUnreadableConnectionKeyV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, AccountModeDowngradeUnverifiedError, admitReportedSessionMode } from '@happier-dev/sync-client';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
@@ -29,6 +29,23 @@ import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolve
 import { resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it('names the missing Saved Secret in Resume and Action alerts for the requester', () => {
+        const name = 'RELEASE_TOKEN';
+        const providerError = createSavedSecretProviderErrorV1('reference_forbidden', { sourceProfileId: 'original-preset' });
+        const errorCode = providerError.code;
+        const details = { errorDetail: { kind: 'provider_error', providerError: {
+            ...providerError, missingPresetSecret: { requirementName: name },
+        } } };
+        const failure = { ok: false, errorCode, error: errorCode, details };
+        const expected = t('newSession.startSecretUnavailable', { name });
+        expect(resolveActionExecutionFailureMessage(failure, 'Fallback')).toBe(expected);
+        expect(resolveActionExecutionFailureMessage(failure, 'Fallback', { closedCodesOnly: true })).toBe(expected);
+        expect(resolveResumeFailurePresentation({ errorCode, errorMessage: errorCode, details }, 'Fallback'))
+            .toMatchObject({ kind: 'alert', errorCode, message: expected });
+        expect(resolveActionExecutionFailureMessage(failure, 'Fallback', { closedCodesOnly: true, detailsAudience: 'recipient' }))
+            .not.toContain(name);
+    });
+
     it('uses the preset archive recovery for the item share refusal', () => {
         const failure = { ok: false as const, errorCode: 'share_record_unavailable' };
         expect(resolveActionExecutionFailureMessage({ ...failure, details: { actionId: 'machines.presets.archive' } }, 'Fallback'))

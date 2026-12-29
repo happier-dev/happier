@@ -14491,13 +14491,14 @@ Earlier development hosts ignore the extra argument, so the bundled Channels
 observer still receives its wakes and the read reduction requires the updated
 host. Event shapes, persisted state and the wire epoch stay the same.
 
-In unreleased 0.3, a Session start refusal for a missing Saved Secret reference
-can carry the selected Preset's display name and the required environment
-variable name in `providerError.missingPresetSecret`. The two fields contain
-names alone. Workflow Agent steps keep the same names in their private progress
-reason details. Current readers accept earlier results and progress without
-these details. Earlier strict 0.3 readers can reject the enriched result or
-progress, so update the daemon and App together.
+In unreleased 0.3, a Session launch refusal for a missing Saved Secret from
+a selected Preset can carry the required environment variable name in
+`providerError.missingPresetSecret`. The Preset display name is optional and
+is included when a reference is missing and the launch already knows that
+name. Workflow Agent steps keep the same details in their private progress
+reasons. Current readers accept earlier results and progress without these
+details. Earlier strict 0.3 readers can reject the enriched result or progress,
+so update the daemon and App together.
 
 In unreleased 0.3, the bot traffic result can report `requestTracesEnabled`.
 SEO keeps the previous wording when an older Collector omits the field.

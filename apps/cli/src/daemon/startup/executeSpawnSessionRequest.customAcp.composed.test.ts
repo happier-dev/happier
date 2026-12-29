@@ -5225,8 +5225,12 @@ describe('Custom ACP fresh daemon launch composition', () => {
       expect(readinessMethods).toContain(RPC_METHODS.CAPABILITIES_DETECT);
       // A shared reference omitted from a ready catalog is forbidden to this requester.
       expect(spawnResult, !refused.ok ? refused.errorCode : undefined).toMatchObject({
-        type: 'error', errorDetail: { providerError: { code: 'provider_secret_missing', savedSecretReason: 'reference_forbidden' } },
+        type: 'error', errorDetail: { providerError: {
+          code: 'provider_secret_missing', savedSecretReason: 'reference_forbidden',
+          missingPresetSecret: { requirementName: 'TOKEN' },
+        } },
       });
+      expect(spawnResult).not.toHaveProperty('errorDetail.providerError.missingPresetSecret.presetName');
       expect(materialAccounts).toContain(requesterAccountId);
       expect(materialAccounts).not.toContain('df38-owner');
       expect(births).toBe(0);

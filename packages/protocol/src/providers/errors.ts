@@ -128,7 +128,7 @@ const ERROR_DEFAULTS = {
 } as const satisfies Record<ProviderErrorCodeV1, readonly [boolean, ProviderRecoveryActionV1]>;
 
 export const MissingPresetSecretV1Schema = lazyZodSchema(() => z.strictObject({
-  presetName: z.string().check(z.minLength(1)),
+  presetName: z.optional(z.string().check(z.minLength(1))),
   requirementName: EnvVarRequirementSchema.shape.name,
 }));
 
@@ -176,8 +176,8 @@ export const ProviderErrorV1Schema = lazyZodSchema(() => z.strictObject({
     ctx.addIssue({ code: 'custom', path: ['savedSecretReason'], message: 'Saved Secret reason is credential-refusal only' });
   }
   if (value.missingPresetSecret !== undefined && (value.code !== 'provider_secret_missing'
-    || value.savedSecretReason !== 'reference_missing' || value.sourceProfileId === undefined)) {
-    ctx.addIssue({ code: 'custom', path: ['missingPresetSecret'], message: 'Preset secret details require a missing reference in a selected Preset' });
+    || value.sourceProfileId === undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['missingPresetSecret'], message: 'Preset secret details require a selected Preset and a missing Saved Secret' });
   }
 })));
 export type ProviderErrorV1 = z.infer<typeof ProviderErrorV1Schema>;
@@ -241,7 +241,7 @@ export function createProviderErrorV1(
   });
 }
 
-const SAVED_SECRET_REASON_PROVIDER_CODES = {
+export const SAVED_SECRET_REASON_PROVIDER_CODES = {
   reference_missing: 'provider_secret_missing',
   reference_forbidden: 'provider_secret_missing',
   reference_deleted: 'provider_secret_missing',

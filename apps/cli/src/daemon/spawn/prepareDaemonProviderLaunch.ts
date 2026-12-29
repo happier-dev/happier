@@ -91,7 +91,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     resolveManagedPurposeBindingIntentSelection?: import('@/providers/modelManagement/connectedAccountCatalog').ResolveManagedProviderPurposeBindingIntentSelection;
     managedProviderAccountAuthority?: import('@/plugins/runtime/providerBindings/runtimeTypes').ManagedProviderInvocationAccountAuthority | null;
     processEnv: NodeJS.ProcessEnv;
-    admittedPresetEnvironment?: AdmittedPresetEnvironment;
+    admittedPresetEnvironment?: AdmittedPresetEnvironment | null;
     launchProfileArtifacts?: ReadonlyMap<string, ArtifactSharingResourceV1>;
     externalDeploymentOnly?: true;
     /** Null when no Account's Settings apply to this launch; omitted reads the installed Account. */
@@ -137,7 +137,8 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
 
     const appliedPluginRuntimeLease = await input.pluginRuntimeLease.acquire();
 
-    if (typeof input.options.profileId === 'string' && input.options.profileId.trim().length > 0) {
+    if (input.admittedPresetEnvironment !== null
+        && typeof input.options.profileId === 'string' && input.options.profileId.trim().length > 0) {
         const reservedEnvironmentVariableNames = new Set(
             input.catalogAgentId
                 ? readLeasedAgentProviderRequirements({
@@ -211,7 +212,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
                 resolvedAgentId: input.catalogAgentId,
                 savedSecretOperationContext: input.savedSecretOperationContext,
                 profileEnvironmentVariables: input.profileEnvironmentVariables,
-                admittedPresetEnvironment: input.admittedPresetEnvironment,
+                admittedPresetEnvironment: input.admittedPresetEnvironment ?? undefined,
                 savedSecretEnvironmentNames: input.savedSecretEnvironmentNames,
                 allowNativeAccountCredentials: input.allowNativeAccountCredentials,
                 daemonSpawnHooks: input.daemonSpawnHooks,

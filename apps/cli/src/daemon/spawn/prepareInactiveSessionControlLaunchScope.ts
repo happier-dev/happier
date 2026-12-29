@@ -245,7 +245,7 @@ export async function prepareInactiveSessionControlLaunchScope(
       savedSecretOperationContext: admission.savedSecretOperationContext,
       options: connected.options, existingSessionMetadata: adapterParams.metadata, resolvedAgentId: agentId,
       effectiveModelSelection: persisted.selection ?? options.modelSelection, terminal: options.terminal,
-      profileEnvironmentVariables: profileEnvironment, admittedPresetEnvironment: profile.admittedEnvironment,
+      profileEnvironmentVariables: profileEnvironment, admittedPresetEnvironment: profile.admittedEnvironment ?? undefined,
       savedSecretEnvironmentNames, daemonSpawnHooks, pluginRuntimeRegistry: registry,
       processEnv: admission.processEnv, allowNativeAccountCredentials,
       // This scope owns cleanup from materialization onward, including a

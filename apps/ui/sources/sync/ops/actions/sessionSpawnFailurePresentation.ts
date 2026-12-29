@@ -34,7 +34,10 @@ import type { SessionSpawnNewActionResult } from './sessionSpawnNewAction';
 import { describeManagedAcquisitionRefusal } from './managedAcquisitionFailureCopy';
 
 export function presentMissingPresetSecret(details: NonNullable<ProviderErrorV1['missingPresetSecret']>): string {
-    return t('newSession.startPresetSecretMissing', details);
+    const { presetName, requirementName } = details;
+    return presetName === undefined
+        ? t('newSession.startSecretUnavailable', { name: requirementName })
+        : t('newSession.startPresetSecretMissing', { presetName, requirementName });
 }
 
 /** Read the creation owner's refusal directly or inside its Action settlement. */
@@ -368,8 +371,11 @@ function presentSessionCreationRefusal(code: string, cause?: ActionFailureCauseV
     }
 }
 
-/** A creator refusal carried as a spawn error detail (a Fork) reads the same words as a refused Session start. */
+/** A refusal carried as a spawn error detail reads the same words as a refused Session start. */
 export function resolveSessionSpawnErrorDetailFailureMessage(detail: SpawnSessionErrorDetail | undefined): string | null {
+    if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.PROVIDER_ERROR && detail.providerError.missingPresetSecret) {
+        return presentMissingPresetSecret(detail.providerError.missingPresetSecret);
+    }
     if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGED_TARGET_BUSY) {
         return describeManagedAcquisitionRefusal(detail.code);
     }

@@ -20,6 +20,7 @@ import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/m
 import { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { DelegateOutputV1Schema } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { SessionInitialTriggerV1Schema, WorkflowTriggerListResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -716,6 +717,102 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     expect(reopened.values).toEqual(expected);
     // The person chose a Crew, so the member doesn't say it was started from that Preset.
     expect((await owner.readSessionMetadata(memberId)).profileId ?? null).toBeNull();
+  }, 480_000);
+
+  it('resumes with its original Agent, model, permission and instructions after the Preset changes or is deleted', async () => {
+    const instructions = 'Check the release evidence against the signed checklist.';
+    const role = RoleActionOutputSchemasV1['roles.create'].parse(succeeded(await owner.executeReviewed('roles.create', {
+      role: { ...BUILT_IN_ROLES_V1.builder, name: 'Release checklist reviewer', instructions: roleInstructionsFromTextV1(instructions) },
+    }), 'roles.create'));
+    const presetId = randomUUID();
+    const agentTargetKey = buildBackendTargetKeyV2(claude);
+    const modelId = 'claude-sonnet-4-5';
+    const token = randomUUID();
+    const { secretId, secretRef } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(succeeded(
+      await owner.executeReviewed('secrets.create', { name: 'Checklist token', kind: 'token', value: token }), 'secrets.create'));
+    const { secrets: [secret] } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.list'].parse(succeeded(
+      await owner.executeReviewed('secrets.list', { secretId }), 'secrets.list'));
+    if (!secret) throw new Error('The owner could not read the revision of the new saved secret');
+    const now = Date.now();
+    const profile = { v: 3, id: presetId, name: 'Release checklist Preset', createdAt: now, updatedAt: now,
+      startsAs: { kind: 'role', roleId: role.roleId }, preferredAgentTargetKey: agentTargetKey,
+      preferredModelSelection: { v: 2, updatedAt: now, ref: { source: 'native', agentTargetKey, modelId } },
+      defaultPermissionModeByTargetKey: { [agentTargetKey]: 'read-only' },
+      envVarRequirements: [{ name: 'RELEASE_TOKEN', kind: 'secret', required: true }] };
+    const created = succeeded(await owner.executeReviewed('launch_profiles.create', { expectedRevision: 'absent', profile }), 'launch_profiles.create');
+    if (!isRecord(created) || typeof created.revision !== 'number') throw new Error('Preset creation omitted its revision');
+
+    const saved = succeeded(await owner.executeReviewed('launch_profiles.save', { id: presetId, expectedRevision: created.revision,
+      profile, secretBindings: { RELEASE_TOKEN: secretRef } }), 'launch_profiles.save');
+    if (!isRecord(saved) || typeof saved.revision !== 'number') throw new Error('Preset save omitted its revision');
+
+    const started = await owner.executeAsPerson('session.spawn_new', { profileId: presetId, executionTarget: machine.target,
+      directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' } });
+    const birth = await joinSessionStart(owner, machine.target.serverId, started);
+    if (!birth.ok) throw new Error(`Session birth refused: ${JSON.stringify(birth)}`);
+    const sessionId = readSessionId(birth.result);
+    const readSession = () => fetchSessionV2(fixture.server.baseUrl, owner.auth.token, sessionId);
+    let lastInvocationId: unknown;
+    let observedThrough = 0;
+    const turn = async (prompt: string) => {
+      const previousTurnId = (await readSession()).latestTurnId;
+      expect(await owner.executeAsPerson('session.message.send', { sessionId, message: prompt, reply: 'none' }))
+        .toMatchObject({ ok: true, result: { status: 'accepted' } });
+      await waitForFakeClaudeUserText(nativeLog, text => text.includes(prompt), { timeoutMs: turnWaitMs });
+      await waitForApi(async () => {
+        const session = await readSession();
+        return session.latestTurnId !== previousTurnId && session.latestTurnStatus === 'completed';
+      }, { context: 'the original Agent completes the turn', timeoutMs: turnWaitMs });
+      const events = (await readFakeClaudeLogEvents(nativeLog)).slice(observedThrough);
+      observedThrough += events.length;
+      const received = events.find(event => event.type === 'sdk_stdin' && JSON.stringify(event).includes(prompt));
+      expect(received?.invocationId).toBeTypeOf('string');
+      expect(received?.invocationId).not.toBe(lastInvocationId);
+      lastInvocationId = received?.invocationId;
+      expect(events.find(event => event.type === 'invocation' && event.invocationId === lastInvocationId))
+        .toMatchObject({ mode: 'sdk', argv: expect.arrayContaining(['--model', modelId, '--permission-mode', 'plan']),
+          environmentAttestation: { RELEASE_TOKEN: { present: true, sha256: createHash('sha256').update(token).digest('hex') } } });
+      expect(events).toContainEqual(expect.objectContaining({ type: 'startup_instructions', text: expect.stringContaining(instructions) }));
+      expect(await owner.readSessionMetadata(sessionId)).toMatchObject({ profileId: presetId, permissionMode: 'read-only',
+        modelSelectionIntentV2: { ref: { agentTargetKey, modelId } } });
+    };
+    const stop = async () => {
+      expect(await owner.executeAsPerson('session.stop', { sessionId })).toMatchObject({ ok: true });
+      await waitForApi(async () => !(await readSession()).active, { context: 'the Session stops at Home', timeoutMs: turnWaitMs });
+    };
+    const reopen = async () => {
+      const result = await owner.executeAsPerson('session.open', { sessionId, intent: 'resume' });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    };
+
+    await turn('Check the release before the Preset changes.');
+    await stop();
+    const replacementKey = buildBackendTargetKeyV2(codex);
+    const edited = succeeded(await owner.executeReviewed('launch_profiles.save', { id: presetId, expectedRevision: saved.revision,
+      profile: { ...profile, updatedAt: Date.now(), startsAs: { kind: 'role', roleId: 'orchestrator' },
+        preferredAgentTargetKey: replacementKey, preferredModelSelection: { v: 2, updatedAt: Date.now(),
+          ref: { source: 'native', agentTargetKey: replacementKey, modelId: 'gpt-5.3-codex' } },
+        defaultPermissionModeByTargetKey: { [replacementKey]: 'default' } },
+    }), 'launch_profiles.save');
+    if (!isRecord(edited) || typeof edited.revision !== 'number') throw new Error('Preset edit omitted its revision');
+    await reopen();
+    await turn('Continue after changing the Preset.');
+    await stop();
+    expect(succeeded(await owner.executeReviewed('launch_profiles.delete', { id: presetId, expectedRevision: edited.revision }),
+      'launch_profiles.delete')).toMatchObject({ status: 'updated' });
+    await reopen();
+    await turn('Continue after deleting the Preset.');
+    await stop();
+
+    expect(succeeded(await owner.executeReviewed('secrets.delete', { secretId, expectedUpdatedAt: secret.updatedAt }),
+      'secrets.delete')).toMatchObject({ deleted: true });
+    const refused = await owner.executeAsPerson('session.open', { sessionId, intent: 'resume' });
+    expect(refused, JSON.stringify(refused)).toMatchObject({
+      ok: false,
+      details: { errorDetail: { kind: 'provider_error', providerError: {
+        code: 'provider_secret_missing', missingPresetSecret: { requirementName: 'RELEASE_TOKEN' },
+      } } },
+    });
   }, 480_000);
 
   it('attaches the member Role automation with its own Session birth (Presets and Crews U7 and U3, F10)', async () => {

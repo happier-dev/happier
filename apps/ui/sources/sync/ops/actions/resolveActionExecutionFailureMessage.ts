@@ -46,6 +46,7 @@ import { teamsCreateRefusalText } from '@/components/settings/teams/collection/t
 import { DEFAULT_LANGUAGE, getPreferredLanguage, getTranslationValue, t, tLoose } from '@/text';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
+import { normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { readProviderRefusalCodeV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { connectedServiceUxDiagnosticBodyKey } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
 import { describeManagedAcquisitionRefusal } from './managedAcquisitionFailureCopy';
@@ -56,7 +57,7 @@ import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pe
 import { presentExecutionRunStartupUnavailable, presentModelChangeRefusedByAgent, presentRunTeamCredentialRejection, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery, readExecutionRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { isFetchTransportFailure } from '@/sync/runtime/connectivity/transientConnectivityErrors';
-import { presentStartSavedSecretUnavailable, readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage, type SessionSpawnFailureCodePlacement } from './sessionSpawnFailurePresentation';
+import { presentStartSavedSecretUnavailable, readSessionSpawnNewFailure, resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewResultFailureMessage, type SessionSpawnFailureCodePlacement } from './sessionSpawnFailurePresentation';
 import { resolveApprovalNotSupportedDescriptionKey, resolveExternalActionEnvelopeRefusalCopy, resolveMachineAvailabilityReasonCopy, resolveRequesterAccountMaterialCauseCopy, describeSavedContentAuthorshipRefusal, resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy, resolveTeamAuthenticationRefusalCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
 import { getUiFeatureDefinition } from '@/sync/domains/features/featureRegistry';
@@ -324,6 +325,11 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
     if (settings) return t(settings.messageKey);
     const roleLeftOut = readRoleLeftOutV1(options?.detailsAudience === 'recipient' ? undefined : record.details);
     if (roleLeftOut) return t(`workflows.problem.roleLeftOut.${roleLeftOut.reason}`, { role: roleLeftOut.name });
+    if (options?.detailsAudience !== 'recipient') {
+        const detail = normalizeSpawnSessionErrorDetail(asRecord(record.details)?.errorDetail);
+        const spawnFailure = resolveSessionSpawnErrorDetailFailureMessage(detail);
+        if (spawnFailure) return spawnFailure;
+    }
     if (options?.closedCodesOnly) return readFailureFallbackMessage({
         errorCode: code,
         // Only the runtime refusal's closed reason is read from it; its text never becomes the sentence here.
