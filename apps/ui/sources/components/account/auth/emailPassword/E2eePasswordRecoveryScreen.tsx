@@ -305,7 +305,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
                         setPhase('key');
                     }
                     setProblem(!current && problem.messageKey === 'settingsAccount.nativePassword.outcomeUnconfirmed'
-                        ? { field: 'form', messageKey: 'session.startFailure.cause.action_outcome_unknown' }
+                        ? { field: 'form', messageKey: 'settingsAccount.nativePassword.recoveryUnconfirmed' }
                         : problem);
                     return;
                 }

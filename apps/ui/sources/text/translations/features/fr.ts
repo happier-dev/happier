@@ -15089,6 +15089,7 @@ const nativePasswordTranslations = { fr: {
         cancelled: 'Cette tentative a été annulée.',
         approvalPending: 'En attente de ton approbation. Vérifie-la dans la boîte des approbations, puis reviens ici.',
         outcomeUnconfirmed: "Nous n'avons pas pu confirmer si la modification a été appliquée. Nous avons actualisé ce compte : vérifie-le avant de réessayer.",
+        recoveryUnconfirmed: 'Ton nouveau mot de passe est peut-être déjà enregistré. Essaie de te connecter avec, ou saisis à nouveau ta clé de récupération.',
         recoveryKeyRequired: "Saisis ta clé de récupération pour changer le mot de passe de ce compte chiffré de bout en bout. La clé reste sur cet appareil.",
         working: 'En cours…',
         showPassword: 'Afficher le mot de passe',

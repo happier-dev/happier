@@ -14951,6 +14951,7 @@ const nativePasswordTranslations = { es: {
         cancelled: 'Se canceló ese intento.',
         approvalPending: 'Pendiente de tu aprobación. Revísala en la bandeja de aprobaciones y vuelve aquí.',
         outcomeUnconfirmed: 'No pudimos confirmar si el cambio se aplicó. Actualizamos esta cuenta: compruébala antes de volver a intentarlo.',
+        recoveryUnconfirmed: 'Puede que tu nueva contraseña ya esté guardada. Intenta iniciar sesión con ella o vuelve a introducir tu clave de recuperación.',
         recoveryKeyRequired: 'Introduce tu clave de recuperación para cambiar la contraseña de esta cuenta cifrada de extremo a extremo. La clave no sale de este dispositivo.',
         working: 'Trabajando…',
         showPassword: 'Mostrar contraseña',

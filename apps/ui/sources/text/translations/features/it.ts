@@ -15064,6 +15064,7 @@ const nativePasswordTranslations = { it: {
         cancelled: 'Il tentativo è stato annullato.',
         approvalPending: 'In attesa della tua approvazione. Controllala nella casella delle approvazioni, poi torna qui.',
         outcomeUnconfirmed: 'Non siamo riusciti a confermare se la modifica è stata applicata. Abbiamo aggiornato questo account: controllalo prima di riprovare.',
+        recoveryUnconfirmed: 'La nuova password potrebbe essere già salvata. Prova ad accedere con quella oppure inserisci di nuovo la chiave di recupero.',
         recoveryKeyRequired: 'Inserisci la tua chiave di recupero per cambiare la password di questo account crittografato end-to-end. La chiave resta su questo dispositivo.',
         working: 'In corso…',
         showPassword: 'Mostra password',

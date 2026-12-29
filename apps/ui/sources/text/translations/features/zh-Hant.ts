@@ -14972,6 +14972,7 @@ const nativePasswordTranslations = { 'zh-Hant': {
         cancelled: '該操作已取消。',
         approvalPending: '正在等待你的核准。請在核准收件匣中處理，然後返回此處。',
         outcomeUnconfirmed: '我們無法確認該變更是否已生效。我們已重新整理此帳戶，請先查看目前狀態再重試。',
+        recoveryUnconfirmed: '新密碼可能已經儲存。請嘗試用它登入，或重新輸入恢復金鑰。',
         recoveryKeyRequired: '請輸入恢復金鑰以變更此端對端加密帳戶的密碼。金鑰僅保留在此裝置上。',
         working: '處理中…',
         showPassword: '顯示密碼',

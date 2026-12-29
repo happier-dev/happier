@@ -15065,6 +15065,7 @@ const nativePasswordTranslations = { de: {
         cancelled: 'Dieser Versuch wurde abgebrochen.',
         approvalPending: 'Deine Genehmigung steht aus. Prüfe sie im Genehmigungseingang und kehre dann hierher zurück.',
         outcomeUnconfirmed: 'Wir konnten nicht bestätigen, ob die Änderung übernommen wurde. Wir haben dieses Konto aktualisiert – prüfe es, bevor du es erneut versuchst.',
+        recoveryUnconfirmed: 'Dein neues Passwort ist vielleicht schon gespeichert. Versuche, dich damit anzumelden, oder gib deinen Wiederherstellungsschlüssel noch einmal ein.',
         recoveryKeyRequired: 'Gib deinen Wiederherstellungsschlüssel ein, um das Passwort dieses Ende-zu-Ende-verschlüsselten Kontos zu ändern. Der Schlüssel bleibt auf diesem Gerät.',
         working: 'Wird ausgeführt …',
         showPassword: 'Passwort anzeigen',

@@ -15056,6 +15056,7 @@ const nativePasswordTranslations = { ca: {
         cancelled: 'S’ha cancel·lat aquest intent.',
         approvalPending: 'Pendent de la teva aprovació. Revisa-la a la safata d’aprovacions i torna aquí.',
         outcomeUnconfirmed: 'No hem pogut confirmar si el canvi s’ha aplicat. Hem actualitzat aquest compte: comprova’l abans de tornar-ho a provar.',
+        recoveryUnconfirmed: 'Pot ser que la contrasenya nova ja estigui desada. Prova d’iniciar la sessió amb ella o torna a introduir la clau de recuperació.',
         recoveryKeyRequired: 'Introdueix la teva clau de recuperació per canviar la contrasenya d’aquest compte xifrat d’extrem a extrem. La clau es queda en aquest dispositiu.',
         working: 'S’està processant…',
         showPassword: 'Mostra la contrasenya',

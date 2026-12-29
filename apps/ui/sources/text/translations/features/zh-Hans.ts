@@ -14951,6 +14951,7 @@ const nativePasswordTranslations = { 'zh-Hans': {
         cancelled: '该操作已取消。',
         approvalPending: '正在等待你的批准。请在批准收件箱中处理，然后返回此处。',
         outcomeUnconfirmed: '我们无法确认该更改是否已生效。我们已刷新此账户，请先查看当前状态再重试。',
+        recoveryUnconfirmed: '新密码可能已经保存。请尝试用它登录，或重新输入恢复密钥。',
         recoveryKeyRequired: '请输入恢复密钥以更改此端到端加密账户的密码。密钥仅保留在此设备上。',
         working: '处理中…',
         showPassword: '显示密码',

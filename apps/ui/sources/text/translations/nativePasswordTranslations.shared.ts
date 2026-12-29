@@ -38,6 +38,7 @@ export const nativePasswordTranslationsEnglish = { en: {
         cancelled: 'That attempt was cancelled.',
         approvalPending: 'Waiting for your approval. Review it in the approvals inbox, then return here.',
         outcomeUnconfirmed: 'We could not confirm whether that change was applied. We refreshed this account — check it before trying again.',
+        recoveryUnconfirmed: 'Your new password may already be saved. Try signing in with it, or enter your recovery key again.',
         recoveryKeyRequired: 'Enter your recovery key to change the password for this end-to-end encrypted account. The key stays on this device.',
         working: 'Working…',
         showPassword: 'Show password',

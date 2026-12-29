@@ -15050,6 +15050,7 @@ const nativePasswordTranslations = { pt: {
         cancelled: 'Essa tentativa foi cancelada.',
         approvalPending: 'Aguardando sua aprovação. Revise-a na caixa de aprovações e volte aqui.',
         outcomeUnconfirmed: 'Não foi possível confirmar se a alteração foi aplicada. Atualizamos esta conta: verifique antes de tentar de novo.',
+        recoveryUnconfirmed: 'Sua nova senha talvez já esteja salva. Tente entrar com ela ou digite novamente a chave de recuperação.',
         recoveryKeyRequired: 'Digite sua chave de recuperação para alterar a senha desta conta com criptografia de ponta a ponta. A chave permanece neste dispositivo.',
         working: 'Processando…',
         showPassword: 'Mostrar senha',

@@ -221,6 +221,7 @@ it('returns to key proof when the Home cannot reconcile the reset', async () => 
     } });
     await replacePassword();
     await waitForHomeGovernance(() => expect(screen!.findByTestId('restore-manual-secret-input')).not.toBeNull());
+    expect(screen!.getTextContent()).toContain(t('settingsAccount.nativePassword.recoveryUnconfirmed'));
     expect(screen!.findByTestId('e2ee-password-recovery-password')).toBeNull();
     expect(homes.requestsFor(SECURITY)).toHaveLength(2);
     expect(homes.requestsFor(CHANGE)).toHaveLength(1);
