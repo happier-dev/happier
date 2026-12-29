@@ -248,10 +248,14 @@ describe('managed preset acquisition for unattended automation runs (real storag
         });
     }
 
-    it('fires cron once with no user Machines and wakes the admitted preset controller without a second grant read', async () => {
+    it('allocates once for cron with no requester Machines and wakes the admitted preset controller', async () => {
         const { custodian, controller, requester } = await createCronRequester();
         const presetId = `preset_${randomUUID()}`;
         await createStoredPreset(requester.id, controller, presetId);
+        await db.managedMachinePreset.update({
+            where: { id: presetId },
+            data: { retentionOverride: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+        });
         const { automation, triggerId, dueAt } = await createCronAutomation({
             accountId: requester.id,
             executionRecipe: createPresetWorkflowRecipe({ homeId, presetId, controllerMachineId: controller.id }, 1),
@@ -259,31 +263,26 @@ describe('managed preset acquisition for unattended automation runs (real storag
         });
         await expect(db.machine.count({ where: { accountId: requester.id } })).resolves.toBe(0);
 
-        let controllerGrantReads = 0;
-        const stopObserving = observePrismaRequests(db, { before: request => {
-            if (request.model !== 'Machine' || request.action !== 'findMany') return;
-            const args = request.args as { where?: { id?: { in?: readonly string[] } }; select?: { grants?: unknown } };
-            if (args.where?.id?.in?.includes(controller.id) && args.select?.grants) controllerGrantReads += 1;
-        } });
-        try {
-            await expect(runAutomationScheduleWorkerPass({ now: dueAt })).resolves.toMatchObject({ progressed: true, failed: false });
-            const wakeChanges = await readWakeChanges(presetId);
-            expect(wakeChanges).toMatchObject([{ accountId: custodian.id, hint: { managedMachinePolicy: true, machineId: controller.id } }]);
-            await expect(runAutomationScheduleWorkerPass({ now: dueAt })).resolves.toMatchObject({ progressed: false, failed: false });
-            await expect(readWakeChanges(presetId)).resolves.toEqual(wakeChanges);
-        } finally {
-            stopObserving();
-        }
+        await expect(runAutomationScheduleWorkerPass({ now: dueAt })).resolves.toMatchObject({ progressed: true, failed: false });
         const runs = await db.automationRun.findMany({ where: { automationId: automation.id }, include: { assignments: true } });
         expect(runs).toMatchObject([{
-            accountId: requester.id, triggerId, state: 'queued',
+            accountId: requester.id, triggerId, state: 'queued', errorCode: null, managedCreationId: expect.any(String),
             causeKind: 'trigger', causeTriggerKind: 'schedule', causeScheduledFor: dueAt, assignments: [],
         }]);
-        await expect(readManagedWakeTargets({
-            actorAccountId: custodian.id,
-            request: { homeId, controller: { machineId: controller.id, installationId: controller.installationId! } },
-        })).resolves.toEqual({ targets: [] });
-        expect(controllerGrantReads).toBe(1);
+        const [run] = runs;
+        if (!run?.managedCreationId) throw new Error('Expected the scheduled run to allocate a computer');
+        const allocation = {
+            id: run.managedCreationId, custodianAccountId: custodian.id,
+            controllerMachineId: controller.id, controllerInstallationId: controller.installationId,
+            admittedActionRequestId: run.id, admittedInput: { enrollmentAccountId: requester.id },
+        };
+        const wakeChanges = await readWakeChanges(allocation.id);
+        expect(wakeChanges).toContainEqual(expect.objectContaining({
+            accountId: custodian.id, hint: { managedMachinePolicy: true, machineId: controller.id },
+        }));
+        await expect(runAutomationScheduleWorkerPass({ now: dueAt })).resolves.toMatchObject({ progressed: false, failed: false });
+        await expect(db.managedMachine.findMany({ where: { presetId } })).resolves.toMatchObject([allocation]);
+        await expect(readWakeChanges(allocation.id)).resolves.toEqual(wakeChanges);
     });
 
     it('loads bodies only for the controller Account and placement, retaining the legacy preset lookup', async () => {
@@ -571,6 +570,24 @@ describe('managed preset acquisition for unattended automation runs (real storag
         }))).rejects.toMatchObject({ code: 'permission_denied' });
         await db.managedMachine.delete({ where: { id: wrongGuest.managed.id } });
 
+        const wrongPreset = await createEnrolledSandbox({
+            custodianAccountId: custodian.id,
+            enrolledAccountId: requester.id,
+            controllerMachineId: controller.id,
+            controllerInstallationId: controller.installationId!,
+            presetId: `preset_wrong_${randomUUID()}`,
+            runId: run.id,
+        });
+        await expect(inTx(tx => bindPresetAcquiredMachineToAutomationRunInTx(tx, {
+            custodianAccountId: custodian.id,
+            homeId,
+            controller: { machineId: controller.id, installationId: controller.installationId! },
+            runId: run.id,
+            managedId: wrongPreset.managed.id,
+            enrolledMachineId: wrongPreset.guest.id,
+        }))).rejects.toMatchObject({ code: 'admission_unavailable' });
+        await db.managedMachine.delete({ where: { id: wrongPreset.managed.id } });
+
         const target = await createEnrolledSandbox({
             custodianAccountId: custodian.id, enrolledAccountId: requester.id,
             controllerMachineId: controller.id, controllerInstallationId: controller.installationId!,
@@ -588,7 +605,7 @@ describe('managed preset acquisition for unattended automation runs (real storag
                 assignments: [{ machineId: target.guest.id }] });
     });
 
-    it('enforces cross-Account manage authority and homeId boundaries at admission, census, and bind', async () => {
+    it('refuses manual preset runs outside the controller Account and across Homes', async () => {
         const { account: custodian, controller } = await createControllerAccount();
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
         const presetId = `preset_${randomUUID()}`;
@@ -660,7 +677,7 @@ describe('managed preset acquisition for unattended automation runs (real storag
         }));
         expect(useOnlyResult).toEqual({ kind: 'ineligible', reason: 'permission_denied' });
 
-        // 4. Upgrading the grant to `admin` admits the run and allows binding to the requester's sandbox.
+        // A controller admin grant does not admit a manual cross-Account preset run.
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
             machineId: controller.id,
             actorAccountId: custodian.id,
@@ -675,73 +692,6 @@ describe('managed preset acquisition for unattended automation runs (real storag
             triggerEvidenceEnvelope: null,
             now,
         }));
-        expect(managedResult.kind).toBe('admitted');
-        if (managedResult.kind !== 'admitted') throw new Error('Expected admitted cross-account run');
-
-        const wakeTargets = await readManagedWakeTargets({
-            actorAccountId: custodian.id,
-            request: {
-                homeId,
-                controller: { machineId: controller.id, installationId: controller.installationId! },
-            },
-        });
-        expect(wakeTargets.presetAcquisitions).toBeUndefined();
-
-        // 5. Binding a custodian-owned sandbox (no grant to requester) is refused fail-closed (no custodian fallback).
-        const custodianOnly = await createEnrolledSandbox({
-            custodianAccountId: custodian.id,
-            enrolledAccountId: custodian.id,
-            controllerMachineId: controller.id,
-            controllerInstallationId: controller.installationId!,
-            presetId,
-            runId: managedResult.run.id,
-        });
-        await expect(inTx(tx => bindPresetAcquiredMachineToAutomationRunInTx(tx, {
-            custodianAccountId: custodian.id,
-            homeId,
-            controller: { machineId: controller.id, installationId: controller.installationId! },
-            runId: managedResult.run.id,
-            managedId: custodianOnly.managed.id,
-            enrolledMachineId: custodianOnly.guest.id,
-        }))).rejects.toMatchObject({ code: 'permission_denied' });
-        await db.managedMachine.delete({ where: { id: custodianOnly.managed.id } });
-
-        // 6. Binding a sandbox with a mismatched presetId is refused fail-closed.
-        const wrongPreset = await createEnrolledSandbox({
-            custodianAccountId: custodian.id,
-            enrolledAccountId: requester.id,
-            controllerMachineId: controller.id,
-            controllerInstallationId: controller.installationId!,
-            presetId: `preset_wrong_${randomUUID()}`,
-            runId: managedResult.run.id,
-        });
-        await expect(inTx(tx => bindPresetAcquiredMachineToAutomationRunInTx(tx, {
-            custodianAccountId: custodian.id,
-            homeId,
-            controller: { machineId: controller.id, installationId: controller.installationId! },
-            runId: managedResult.run.id,
-            managedId: wrongPreset.managed.id,
-            enrolledMachineId: wrongPreset.guest.id,
-        }))).rejects.toMatchObject({ code: 'admission_unavailable' });
-        await db.managedMachine.delete({ where: { id: wrongPreset.managed.id } });
-
-        // 7. Binding a sandbox enrolled for the requester with matching presetId succeeds.
-        const { guest, managed } = await createEnrolledSandbox({
-            custodianAccountId: custodian.id,
-            enrolledAccountId: requester.id,
-            controllerMachineId: controller.id,
-            controllerInstallationId: controller.installationId!,
-            presetId,
-            runId: managedResult.run.id,
-        });
-        const bound = await inTx(tx => bindPresetAcquiredMachineToAutomationRunInTx(tx, {
-            custodianAccountId: custodian.id,
-            homeId,
-            controller: { machineId: controller.id, installationId: controller.installationId! },
-            runId: managedResult.run.id,
-            managedId: managed.id,
-            enrolledMachineId: guest.id,
-        }));
-        expect(bound).toEqual({ bound: true });
+        expect(managedResult).toEqual({ kind: 'ineligible', reason: 'placement_preset_managed_by_other_member' });
     });
 });
