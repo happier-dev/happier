@@ -14,13 +14,8 @@ import {
 import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 
-type LandingState = Readonly<{ kind: 'opening' }> | Exclude<LocalServicePublicPreviewAdmission, { kind: 'admitted' }>;
-
-function openAdmissionUrl(url: string): void {
-    // The admission URL is one-use; replacing the landing keeps it out of history.
-    if (Platform.OS === 'web' && typeof window !== 'undefined') window.location.replace(url);
-    else void Linking.openURL(url);
-}
+type LandingState = Readonly<{ kind: 'opening' | 'opened' }>
+    | Exclude<LocalServicePublicPreviewAdmission, { kind: 'admitted' }>;
 
 /**
  * The link a people share hands out. Signed in, the Home decides once whether this Account is in
@@ -36,10 +31,24 @@ export function LocalServicePreviewLanding(props: Readonly<{ exposureId: string 
         if (!isAuthenticated) return;
         let current = true;
         setState({ kind: 'opening' });
-        void requestLocalServicePublicPreviewAdmission(props.exposureId).then((result) => {
+        void requestLocalServicePublicPreviewAdmission(props.exposureId).then(async (result) => {
             if (!current) return;
-            if (result.kind === 'admitted') openAdmissionUrl(result.admissionUrl);
-            else setState(result);
+            if (result.kind !== 'admitted') {
+                setState(result);
+                return;
+            }
+            // The admission URL is one-use; replacing the landing keeps it out of history.
+            if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                window.location.replace(result.admissionUrl);
+                return;
+            }
+            try {
+                await Linking.openURL(result.admissionUrl);
+            } catch {
+                if (current) setState({ kind: 'unavailable' });
+                return;
+            }
+            if (current) setState({ kind: 'opened' });
         });
         return () => { current = false; };
     }, [attempt, isAuthenticated, props.exposureId]);
@@ -61,6 +70,9 @@ export function LocalServicePreviewLanding(props: Readonly<{ exposureId: string 
         case 'opening':
             return <ItemList><SurfaceStateCard testID={`${testID}-opening`} kind="loading" title={title}
                 reason={t('localServices.publicPreview.landing.opening')} /></ItemList>;
+        case 'opened':
+            return <ItemList><SurfaceStateCard testID={`${testID}-opened`} kind="success" title={title}
+                action={openHappier('opened')} /></ItemList>;
         case 'no_access':
             return <ItemList><SurfaceStateCard testID={`${testID}-no-access`} kind="denied" title={title}
                 reason={t('localServices.publicPreview.landing.noAccess')} action={openHappier('no-access')} /></ItemList>;

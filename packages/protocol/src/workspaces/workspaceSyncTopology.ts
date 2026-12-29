@@ -196,7 +196,8 @@ export function resolveWorkspaceSyncRelationshipTransferDirection(input: Readonl
   return null;
 }
 
-function componentRelationships(
+/** Group definitions by connected WorkspaceRefs before resolving their endpoints. */
+export function groupWorkspaceSyncConnectedRelationships(
   relationships: readonly WorkspaceSyncRelationshipV1[],
 ): readonly (readonly WorkspaceSyncRelationshipV1[])[] {
   const byRef = new Map<string, WorkspaceSyncRelationshipV1[]>();
@@ -320,7 +321,7 @@ export function deriveWorkspaceSyncTopology(input: Readonly<{
     }
   }
 
-  for (const component of componentRelationships(input.relationships)) {
+  for (const component of groupWorkspaceSyncConnectedRelationships(input.relationships)) {
     const relationshipIds = component.map(({ relationshipId }) => relationshipId);
     const workspaceRefIds = [...new Set(component.flatMap((relationship) => [
       relationship.alphaWorkspaceRefId,

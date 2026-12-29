@@ -1095,6 +1095,26 @@ describe('DetectedLocalServicesPane', () => {
         expect(collectText(screen.findByTestId('probe-header.subtitle')!)).not.toContain('Nothing running');
     });
 
+    it('counts listeners while an admitted service is still starting', async () => {
+        const service = LocalServiceLaunchTargetV1Schema.parse({
+            id: 'managed:starting', source: 'managed_service', machineId: 'machine-a',
+            title: 'Starting worker', confidence: 'high', state: 'starting', serviceState: 'starting',
+            actions: [],
+        });
+        const view = (target: typeof service) => inHeaderHost(
+            <DetectedLocalServicesPane inventoryState={buildLocalServiceInventoryState({ rows: [] })}
+                launcherState={launcherStateWith([openableTarget, target])} machine={MACBOOK_ONLINE}
+                scope="machine" testID="local-services-pane" />,
+        );
+        const screen = await renderScreen(view(service));
+        try {
+            expect(screen.findByTestId('local-services-pane-row:managed:starting')).toBeTruthy();
+            expect(collectText(screen.findByTestId('probe-header.subtitle')!)).toContain('1 running');
+            await screen.update(view({ ...service, state: 'available', serviceState: 'running' }));
+            expect(collectText(screen.findByTestId('probe-header.subtitle')!)).toContain('2 running');
+        } finally { await screen.unmount(); }
+    });
+
     it('claims nothing about what runs while the first scan is loading or has failed', async () => {
         for (const refreshState of ['refreshing', 'error'] as const) {
             const screen = await renderScreen(inHeaderHost(

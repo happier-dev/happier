@@ -36,7 +36,7 @@ import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 
 import { LocalServiceActionFailureNotice } from './LocalServiceActionFailureNotice';
 import { ServiceOutputDisclosure } from './ServiceOutputDisclosure';
-import { describeLocalServiceStartFailure, describeRetainedLocalServiceStartFailure, useLocalServiceActionRunner, type LocalServiceActionFailure } from './localServiceActionOutcome';
+import { describeLocalServiceStartFailure, describeRetainedLocalServiceStartFailure, useLocalServiceActionRunner, type LocalServiceActionFailure, type LocalServiceActionOutcome } from './localServiceActionOutcome';
 import type { LocalServiceActionInvocationOptions } from './localServiceActionAdmission';
 import { serviceTerminalCloseConfirmation } from './terminalCloseConfirmation';
 import {
@@ -68,7 +68,7 @@ export type ServiceRowManagedControlHandler = (target: LocalServiceLaunchTarget,
 export type ServiceRowCopyUrlHandler = (
     target: LocalServiceLaunchTarget,
     value: string,
-) => Promise<boolean>;
+) => Promise<LocalServiceActionOutcome>;
 
 /** The gap between the expansion's controls, shared with their press frames. */
 const ROW_ACTION_GAP_PX = 8;

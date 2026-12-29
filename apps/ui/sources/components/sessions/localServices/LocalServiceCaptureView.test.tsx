@@ -290,6 +290,36 @@ describe('LocalServiceCaptureView', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('can clear a zero-result filter on retained Logs when capture is off', async () => {
+    const logs = [
+      { id: 'api', worktree: 'checkout-main', kind: 'log', source: 'otlp', at: 300, serviceName: 'api', severityNumber: 9, bodyPrefix: 'api ready', bodyPrefixTruncated: false },
+      { id: 'web', worktree: 'checkout-main', kind: 'log', source: 'otlp', at: 200, serviceName: 'web', severityNumber: 17, bodyPrefix: 'web failed', bodyPrefixTruncated: false },
+    ];
+    const { invoke } = machine(call => {
+      if (call.actionId.endsWith('/capture/status')) return { ok: true, source, coverage, enabled: false };
+      const input = call.input as { serviceName?: string; severityNumber?: number };
+      return { ok: true, source, items: logs.filter(log => (!input.serviceName || log.serviceName === input.serviceName)
+        && (input.severityNumber === undefined || log.severityNumber === input.severityNumber)) };
+    });
+    const screen = await renderScreen(view(invoke, 'logs'));
+    try {
+      await settle();
+      expect(screen.getTextContent()).toContain('api ready');
+      expect(screen.getTextContent()).toContain('web failed');
+      // Both options come from real rows. The collector can return an empty page if the
+      // selected service's oldest row expires from retention between opening and choosing.
+      await screen.pressByTestIdAsync('telemetry.capture.logs.service');
+      logs.shift();
+      await screen.pressByTestIdAsync('telemetry.capture.logs.service:api');
+      await settle();
+      expect(screen.getTextContent()).not.toContain('web failed');
+      await screen.pressByTestIdAsync('telemetry.capture.logs.service');
+      await screen.pressByTestIdAsync('telemetry.capture.logs.service:__all__');
+      await settle();
+      expect(screen.getTextContent()).toContain('web failed');
+    } finally { await screen.unmount(); }
+  });
+
   it('opens the Trace a captured log line belongs to through the finite Trace read and returns to the same Logs', async () => {
     const request = { id: 'request-span', worktree: 'checkout-main', kind: 'span', source: 'otlp', at: 300, traceId: 'a1b2c3d4e5f60718',
       spanId: 'root', spanKind: 2, serviceName: 'api', endpointMethod: 'GET', endpointRoute: '/invoices/:id', httpStatusCode: 500 };

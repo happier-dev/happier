@@ -39,6 +39,7 @@ import {
     buildLocalServiceRows,
     groupLocalServiceRowsBySection,
     type DescribeServiceDeclaration,
+    selectLocalServiceRunningCount,
     selectRunningOpenTargetOnPort,
     type ServiceRow,
     type ServiceRowSection,
@@ -68,7 +69,6 @@ import { SessionRunningProgramRow } from './SessionRunningProgramsPill';
 import { backgroundProgramStopTarget, projectBackgroundProgramOccurrences, readBackgroundProgramRestartTarget, toBackgroundProgramItem } from './sessionBackgroundProgramPresentation';
 import type { LocalServiceCapabilityDisabledReasons } from './useLocalServicePublicPreviewFeature';
 import {
-    formatServiceRowDisplayAddress,
     ServiceRowView,
     type ServiceRowCopyUrlHandler,
     type ServiceRowForgetHandler,
@@ -76,7 +76,6 @@ import {
     type ServiceRowOpenHandler,
     type ServiceRowStartHandler,
 } from './ServiceRowView';
-import type { LocalServiceOpenApp } from './LocalServiceCaptureView';
 
 const NO_PROGRAM_ACTIONS = {};
 /** Above a pinned section title; the rest of the section gap scrolls away. */
@@ -446,10 +445,10 @@ type DetectedLocalServicesPaneProps = Readonly<{
     /** The host's Servers · Endpoints · Traces · Logs bar, when this checkout's capture can be read. */
     viewTabs?: React.ReactNode;
     /**
-     * A capture view's body in place of the Servers list; the page header and the bar stay. It receives this
-     * checkout's running app to open, from the same row model the Servers list draws.
+     * A capture view's body in place of the Servers list, with the same rows the list draws.
+     * The page header and scope bar stay.
      */
-    viewBody?: ((openApp: LocalServiceOpenApp | null, serviceRows: readonly ServiceRow[]) => React.ReactNode) | null;
+    viewBody?: ((serviceRows: readonly ServiceRow[]) => React.ReactNode) | null;
     publicPreviewState?: LocalServicePublicPreviewState | null;
     /** The preview-access snapshot, when the host already holds it (a specimen); rows read the shared store otherwise. */
     previewState?: LocalServicePreviewState;
@@ -593,25 +592,14 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
     }, [occurrences.byRowId, onRestartBackgroundProgram, onTerminateDetectedService]);
     const hasPrograms = unlistedPrograms.length > 0;
     const hasKnownRows = hasLauncherTargets || hasPrograms;
-    // The running server people open to make traffic: the first open action the Servers list offers.
-    const onOpenServiceInBrowser = props.onOpenServiceInBrowser;
-    const openApp = React.useMemo((): LocalServiceOpenApp | null => {
-        if (!onOpenServiceInBrowser) return null;
-        const row = rows.find((candidate) => candidate.status === 'running' && candidate.primaryAction?.kind === 'open');
-        if (row?.primaryAction?.kind !== 'open') return null;
-        const target = row.primaryAction.openTarget;
-        return { name: row.title, address: formatServiceRowDisplayAddress(row) ?? row.title,
-            open: async () => onOpenServiceInBrowser(target) };
-    }, [onOpenServiceInBrowser, rows]);
     const findRunningOpenTarget = React.useCallback(
         (port: number, failedTarget: LocalServiceLaunchTarget) => selectRunningOpenTargetOnPort(rows, port, failedTarget),
         [rows],
     );
-    // The header counts what the groups below list as live (Running, and Elsewhere on a machine view), so the
-    // line never says "nothing running" over a Running group, nor "1 running" over a row that is still starting.
-    const runningCount = React.useMemo(() => sections
-        .filter((entry) => entry.section === 'running' || entry.section === 'elsewhere')
-        .reduce((count, entry) => count + entry.rows.length, unlistedPrograms.length), [sections, unlistedPrograms.length]);
+    const runningCount = React.useMemo(
+        () => selectLocalServiceRunningCount(rows) + unlistedPrograms.length,
+        [rows, unlistedPrograms.length],
+    );
     const machineName = props.machine?.name ?? null;
     // Only a machine we know about and cannot reach is offline; an unknown one (a shared Session)
     // keeps today's behaviour rather than claiming an outage.
@@ -913,7 +901,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
                     {pageHeader}
                     {scopeBar}
                     {props.effectReview ? <View style={styles.effectReview}>{props.effectReview}</View> : null}
-                    {props.viewBody(openApp, rows)}
+                    {props.viewBody(rows)}
                 </ConstrainedScreenContent>
             </ScrollView>
         );

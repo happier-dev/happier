@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { createLocalServiceActionConfirmationNonceV1, LocalServiceActionResultV1Schema, LocalServiceCopyUrlResultV1Schema, LocalServiceManagedServiceActionTargetV1Schema, type LocalServiceActionKindV1, type LocalServiceActionRequestV1, type LocalServiceManagedServiceActionTargetV1 } from '@happier-dev/protocol/local/services/actions/v1';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveLocalServiceActionKindForRuntimeActionId } from '@happier-dev/protocol/actions/specs/localServices';
 import type { FrontDoorRuntimeActionExecute as RuntimeActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { DaemonLocalServiceLauncherHistoryClearResponseV1Schema, DaemonLocalServiceLauncherLeafRequestV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -11,9 +12,9 @@ import { publishPresentationNotice, retirePresentationNotice } from '@/component
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { t } from '@/text';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
-import { writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
-import { readLocalServiceActionOutcome } from './localServiceActionOutcome';
+import { useClipboardWriteResult } from '@/hooks/ui/useClipboardWrite';
+import { isClipboardWriteCopied, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
+import { readLocalServiceActionOutcome, type LocalServiceActionOutcome } from './localServiceActionOutcome';
 import { cancelLocalServiceAction, executeLocalServiceActionWithAdmission, isLocalServiceActionAdmissionCurrent, readLocalServiceSetupConsentReview, useLocalServiceActionExecutor, type LocalServiceActionAdmission, type LocalServiceActionInvocationOptions } from './localServiceActionAdmission';
 
 /** History is a scoped presentation mutation, never a process lifecycle control. */
@@ -415,6 +416,10 @@ export function useDetectedLocalServiceForgetAction(
     }, [execute, expectedAccountId, machineId, runtimeActionExecute, serverId, sessionId, workspaceId]);
 }
 
+function readLocalServiceClipboardOutcome(result: ActionExecuteResult): LocalServiceActionOutcome {
+    return readLocalServiceActionOutcome(result.ok && !isClipboardWriteCopied(result) ? false : result);
+}
+
 /**
  * The single owner of "copy a local service URL" (G14, second half).
  *
@@ -432,31 +437,34 @@ export function useLocalServiceCopyUrlAction(
         sessionId?: string | null;
         workspaceId?: string | null;
         serverId?: string | null;
-        copyToClipboard?: (value: string) => Promise<boolean>;
+        copyToClipboard?: (value: string) => Promise<ActionExecuteResult>;
     }> & LocalServiceActionAdmission,
-): (target: LocalServiceLaunchTarget, value: string) => Promise<boolean> {
+): (target: LocalServiceLaunchTarget, value: string) => Promise<LocalServiceActionOutcome> {
     const machineId = normalizeNonEmptyString(context.machineId);
     const sessionId = normalizeNonEmptyString(context.sessionId);
     const workspaceId = normalizeNonEmptyString(context.workspaceId);
     const serverId = normalizeNonEmptyString(context.serverId);
     const runtimeActionExecute = useLocalServiceActionExecutor(context);
-    const writeClipboard = useClipboardWrite(serverId);
+    const writeClipboard = useClipboardWriteResult(serverId);
     const copyToClipboard = context.copyToClipboard ?? writeClipboard;
 
-    return React.useCallback(async (target: LocalServiceLaunchTarget, value: string) => {
+    return React.useCallback(async (target: LocalServiceLaunchTarget, value: string): Promise<LocalServiceActionOutcome> => {
         const inventoryEntryId = readInventoryEntryIdFromTarget(target);
         const managed = readManagedServiceActionTarget(target);
         // A malformed or temporarily unreachable managed target must not gain
         // an unaudited clipboard path merely because its Action port is missing.
-        if (target.source === 'managed_service' && (!managed || !runtimeActionExecute || !isManagedServiceHomeCurrent(target, serverId))) return false;
+        if (target.source === 'managed_service' && (!managed || !runtimeActionExecute || !isManagedServiceHomeCurrent(target, serverId))) {
+            return readLocalServiceActionOutcome(false);
+        }
         const actionServerId = managed ? target.workspace?.serverId ?? serverId : serverId;
         const dispatchable = Boolean(runtimeActionExecute)
             && (Boolean(managed) || (Boolean(machineId) && target.source === 'inventory_entry' && Boolean(inventoryEntryId)));
         if (!dispatchable) {
-            return await copyToClipboard(value);
+            return readLocalServiceClipboardOutcome(await copyToClipboard(value));
         }
-        return await writeResolvedClipboardTextFromUi(async () => {
-            const result = await runtimeActionExecute!({
+        let result: unknown;
+        const clipboard = await writeResolvedClipboardTextFromUi(async () => {
+            result = await runtimeActionExecute!({
                 actionId: 'localServices.actions.copyUrl',
                 input: managed ? buildLocalServiceCopyUrlRequest({ target: managed }) : buildLocalServiceCopyUrlRequest({
                     inventoryEntryId: inventoryEntryId!,
@@ -472,5 +480,7 @@ export function useLocalServiceCopyUrlAction(
             });
             return readLocalServiceCopyDestination(result, managed?.declaration ? undefined : value);
         }, copyToClipboard);
+        const outcome = readLocalServiceActionOutcome(result);
+        return outcome.kind === 'succeeded' ? readLocalServiceClipboardOutcome(clipboard) : outcome;
     }, [copyToClipboard, machineId, runtimeActionExecute, serverId, sessionId, workspaceId]);
 }

@@ -38,5 +38,6 @@ export function useTelemetryCaptureLogFilters(reads: TelemetryCaptureReads | nul
         : { ...selection, severityNumber: Number(id) } }),
     }];
   };
-  return { selection, filtersFor };
+  const hasSelection = selection.serviceName !== undefined || selection.severityNumber !== undefined;
+  return { selection, hasSelection, filtersFor };
 }

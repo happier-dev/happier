@@ -559,6 +559,56 @@ describe('LocalServicesSurfaceHost', () => {
     } finally { await screen.unmount(); storage.setState(previous, true); }
   });
 
+  it('offers Open from Capture only for a running service of its checkout', async () => {
+    const homeId = await home.addHome({ localServicesEnabled: true, name: 'Capture Home', serverUrl: 'https://capture-open.test',
+      serverIdentityId: `srv_${'8'.repeat(32)}`, accountId: 'capture-account', currentAccount: true });
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    const serverId = resolveServerProfileScopeIdForIdentifier(homeId);
+    const scope = { serverId, accountId: 'capture-account' };
+    const previous = storage.getState();
+    const checkout = { id: 'accepted', serverId, machineId: 'machine-a', rootPath: '/repo', createdAtMs: 1, projectKey: 'accepted-project' };
+    storage.setState({ profileScope: scope, projectAccountRows: createProjectAccountRowsFixture(scope, { workspaceRefs: [checkout] }) });
+    const appliedRuntime = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    appliedRuntime.publishAppliedActiveServerSnapshot((await import('@/sync/domains/server/serverRuntime')).getActiveServerSnapshot());
+    const capture = { pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, id: DATABASE_CAPTURE_RESOURCE_REF_V1.contributionId };
+    pluginProjectionState.scoped = { ...pluginProjectionState.scoped, machineId: 'machine-a', serverId,
+      pluginUiProjection: { resourcesById: { [buildQualifiedPluginContributionKey({ pluginId: capture.pluginId, localId: capture.id })]: capture } } };
+    const { TelemetryCaptureFixtureProvider } = await import('@/dev/testkit/fixtures/telemetryCaptureFixtures');
+    const source = { kind: 'worktree', serverId, machineId: 'machine-a', projectId: checkout.projectKey, workspaceId: checkout.id };
+    const invoke = async (call: Readonly<{ actionId: string }>) => call.actionId.endsWith('/capture/status')
+      ? { ok: true, source, coverage: { lostObservations: 0, reason: null }, enabled: true } : { ok: true, source, items: [] };
+    const service = (workspaceId: string, rootPath: string, port: number) => LocalServiceLaunchTargetV1Schema.parse({
+      id: `inventory:${workspaceId}`, source: 'inventory_entry',
+      sourceClass: { kind: 'inventory_entry', inventoryEntryId: workspaceId },
+      machineId: 'machine-a', workspaceId, workspace: { serverId, machineId: 'machine-a', workspaceId, rootPath },
+      title: workspaceId, subtitle: `localhost:${port}`, confidence: 'high', state: 'available', actions: ['open'],
+      browserTarget: { kind: 'externalUrl', targetId: workspaceId, url: `http://localhost:${port}`,
+        display: { title: workspaceId, addressLabel: `localhost:${port}` } },
+    });
+    const other = service('other', '/other', 4001);
+    const accepted = service(checkout.id, checkout.rootPath, 4002);
+    const view = (targets: readonly LocalServiceLaunchTarget[]) => (
+      <TelemetryCaptureFixtureProvider invoke={invoke}><LocalServicesSurfaceHost machineId="machine-a" serverId={serverId}
+        workspaceRoot={checkout.rootPath} workspaceRefId={checkout.id} scope="machine"
+        onOpenServiceInBrowser={async () => undefined}
+        inventoryState={buildLocalServiceInventoryState({ rows: [] })}
+        launcherState={applyLocalServiceLauncherSnapshot(createLocalServiceLauncherState(), {
+          v: 1, machineId: 'machine-a', updatedAt: 1, targets: [...targets],
+        })}
+        testID="capture-checkout" /></TelemetryCaptureFixtureProvider>
+    );
+    const screen = await renderScreen(view([other, accepted]));
+    try {
+      await flushHookEffects();
+      await import('./LocalServiceCaptureView');
+      act(() => { screen.pressByTestId('capture-checkout-view:endpoints'); });
+      await waitForHomeGovernance(() => expect(screen.getTextContent(), 'Capture should offer its own listener').toContain('4002'));
+      await screen.update(view([other]));
+      expect(screen.findByTestId('capture-checkout-capture-waiting')).toBeTruthy();
+      expect(screen.findAllByTestId('capture-checkout-capture-open-app')).toHaveLength(0);
+    } finally { await screen.unmount(); appliedRuntime.publishAppliedActiveServerRuntimeAvailability(false); storage.setState(previous, true); }
+  });
+
   it('restarts every running dev server of the checkout when capture is turned on from its page', async () => {
     const homeId = await home.addHome({ localServicesEnabled: true, name: 'Capture Home', serverUrl: 'https://capture-turn-on.test',
       serverIdentityId: `srv_${'7'.repeat(32)}`, accountId: 'capture-account', currentAccount: true });

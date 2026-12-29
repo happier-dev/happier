@@ -284,6 +284,7 @@ export function LocalServiceCaptureView(
       : failed && data === null
         ? 'unavailable'
         : enabled === false && data && data.items.length === 0 && !state.reading
+            && !(data.list === 'logs' && logFilters.hasSelection)
           ? 'off'
           : enabled === true && fault && data && data.items.length === 0 && !state.reading
             ? 'fault'
