@@ -1,7 +1,9 @@
 import { z } from '../zodRuntimePolicy.js';
-import { lazyZodSchema } from '../lazyZodSchema.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
+import type { LeveledSettingChoicesV1 } from './leveledSettingChoicesV1.js';
 import { ACCOUNT_SETTING_DEFINITIONS, type AccountSettingKey } from '../account/settings/accountSettings.js';
+
+export { LeveledSettingChoicesV1Schema, type LeveledSettingChoicesV1 } from './leveledSettingChoicesV1.js';
 
 /** Whether a choice counts for the whole job or for the one Agent whose setup is admitted. */
 type LeveledSettingScopeV1 = 'job' | 'agent';
@@ -34,14 +36,6 @@ export type LeveledSettingValueV1<Id extends LeveledSettingIdV1> = z.infer<(type
 export function isLeveledSettingIdV1(id: string): id is LeveledSettingIdV1 {
   return Object.hasOwn(LEVELED_SETTINGS_V1, id);
 }
-
-/**
- * What one place chose, and nothing else. An id or value of a newer release stays in the record; the chooser
- * reads a value through its declaration, and the edit that sets one validates it.
- */
-export const LeveledSettingChoicesV1Schema = lazyZodSchema(() =>
-  z.record(z.string().check(z.minLength(1)), StrictJsonValueSchema));
-export type LeveledSettingChoicesV1 = z.infer<typeof LeveledSettingChoicesV1Schema>;
 
 export const LEVELED_SETTING_IDS_V1 = Object.freeze(Object.keys(LEVELED_SETTINGS_V1).filter(isLeveledSettingIdV1));
 

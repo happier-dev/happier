@@ -8,7 +8,7 @@ import { SessionModelSelectionSchema } from '../../providers/selection/schemas.j
 import { AgentSessionConfigurationSnapshotV1Schema } from '../../runtime/agentSessionConfigurationV1.js';
 import { LaunchProfilePlacementPreferenceV1Schema } from '../../profiles/launchPreferencesV1.js';
 import { SessionAuthoringSelectionFieldsV1 } from '../authoring/selectionFieldsV1.js';
-import { LeveledSettingChoicesV1Schema } from '../../teams/leveledSettingsV1.js';
+import { LeveledSettingChoicesV1Schema } from '../../teams/leveledSettingChoicesV1.js';
 import { SESSION_PERMISSION_MODES } from '../metadata/sessionPermissionModes.js';
 
 const SetupModelSelectionV1Schema = lazyZodSchema(() => z.pipe(z.transform<z.input<typeof SessionModelSelectionSchema>, unknown>((raw: unknown) => {

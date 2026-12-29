@@ -11,7 +11,7 @@ import { SessionMachinePlacementV1Schema, SessionPresetPlacementV1Schema } from 
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { createStoredReadSchema, replaceStoredObject } from '../json/storedReadSchema.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
-import { LeveledSettingChoicesV1Schema } from './leveledSettingsV1.js';
+import { LeveledSettingChoicesV1Schema } from './leveledSettingChoicesV1.js';
 
 export const ManagedSessionPlacementV1Schema = lazyZodSchema(() => z.union([
   SessionMachinePlacementV1Schema,
