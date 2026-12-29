@@ -8,7 +8,10 @@ import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { SESSION_RPC_METHODS, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { createProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { projectSocketRpcTargetAcknowledgementV1, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { createRequestOrigin, encodeRequestOrigin } from '@happier-dev/protocol/telemetryRequestOrigin';
@@ -94,7 +97,7 @@ import { captureProcessBirthWitness, type ProcessBirthWitness } from '@/daemon/p
 import type { RpcLocalActionContext } from '@/api/rpc/types';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
-import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { requesterActionContext, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createBuiltInQualifiedRefreshHarness } from '@/daemon/connectedServices/refresh/ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
 import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, serializeConnectedServiceChildSelectionValues } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
@@ -356,12 +359,17 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       accountEncryptionMode: mode, serverIdentityId: 'home', machineId: 'machine-1', installationId: 'installation-1',
       actionId: EXECUTION_RUN_START_ACTION_ID_V1, requestId: 'start-1', requestEnvelopeDigest: 'a'.repeat(43), target,
     } });
-    const externalActionExecutionAuthorization = { ...admitted, requesterAccountProjection: { [requesterActionContext]: {
-      authorization: admitted, credentials, serverHttpBaseUrl: 'https://home.test',
-      isCurrent: async () => true, resolveEncryption: async () => null,
-    } } };
-    const runtimeAccountContext = { surface: 'ui' as const, authority: 'present_user' as const,
-      externalActionExecutionAuthorization, externalActionTarget: target };
+    const isCurrent = async () => true;
+    const requester = { authorization: admitted, credentials, serverHttpBaseUrl: 'https://home.test',
+      isCurrent, resolveEncryption: async () => null } satisfies RequesterAccountActionTransportContext;
+    const requesterAccountProjection = {
+      [requesterActionContext]: requester, accountId, serverId: 'home', accountEncryptionMode: mode, isCurrent,
+      projectAccountRowCipher: createProjectAccountRowReaderV1({ mode, material: resolveCliAccountScopedCryptoMaterial(credentials) }),
+      readArtifact: async () => { throw new Error('Unexpected artifact read'); },
+    };
+    const externalActionExecutionAuthorization = { ...admitted, requesterAccountProjection } satisfies ExternalActionExecutionAuthorizationV1;
+    const runtimeAccountContext = { surface: 'ui', authority: 'present_user',
+      externalActionExecutionAuthorization, externalActionTarget: target } satisfies ActionExecutorContext;
     // The guest's browser opened the Session with its provisioned custody. The daemon's
     // Account sign-in can read the stored record but does not open the browser's envelope.
     const dataEncryptionKey = guest ? Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy',

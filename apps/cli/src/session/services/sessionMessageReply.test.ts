@@ -8,7 +8,8 @@ import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/proto
 import { sealSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { UserMessageSchema } from '@/api/types';
 import { deriveSessionMessageReplyReturnLocalIdV1, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
-import { projectSessionMessageReplyOutcome, readSessionMessageReplyCapability, recoverSessionMessageRepliesForMachine } from './sessionMessageReply';
+import { projectSessionMessageReplyOutcome, readSessionMessageReplyCapability, recoverSessionMessageRepliesForMachine,
+  type DiscussionReplyReturnPublisher } from './sessionMessageReply';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -527,7 +528,10 @@ it.each([
       id: requestSessionId, encryptionMode: 'e2ee', active: false, dataEncryptionKey: null,
     }) } };
     if (url.endsWith(`/messages/by-local-id/${localId}`)) {
-      if (retained && config?.params?.include !== 'retainedInput') {
+      const params = config?.params;
+      const includesRetainedInput = typeof params === 'object' && params !== null
+        && 'include' in params && params.include === 'retainedInput';
+      if (retained && !includesRetainedInput) {
         throw new axios.AxiosError('Message not found', undefined, undefined, undefined, {
           status: 404, data: { error: 'Message not found' },
         } as ConstructorParameters<typeof axios.AxiosError>[4]);
@@ -539,7 +543,15 @@ it.each([
     if (url.endsWith('/pending')) return { status: 200, data: { pending: [] } };
     throw new Error(`Unexpected Home read ${url}`);
   });
-  const publishDiscussionReply = vi.fn(async () => ({ v: 1, ok: true }) as const);
+  const publishDiscussionReply = vi.fn<DiscussionReplyReturnPublisher>(async publication => {
+    if (!('message' in publication)) throw new Error('Expected a Session reply');
+    return { v: 1, ok: true, value: { messageSeq: 3, message: {
+      id: 'answer', discussionId: publication.discussion.discussionId, localId: 'reply', seq: 3,
+      authorAccountId: 'account', accountActor: { v: 1, accountId: 'account', profile: null }, producerV1: null,
+      content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: publication.message }] } },
+      mentionedAccountIds: [], createdAt: 2,
+    } } };
+  });
   await recoverSessionMessageRepliesForMachine({
     credentials: { token: 'token', encryption: { type: 'legacy', secret: key } }, machineId: 'machine', serverId: 'home',
     signal: new AbortController().signal, isCurrent: async () => true, publishDiscussionReply,

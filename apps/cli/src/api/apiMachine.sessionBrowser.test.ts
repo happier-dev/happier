@@ -272,8 +272,8 @@ it.each([
     boundary.identity = { version: 1, installationId, createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
         privateKey: Buffer.from(keys.secretKey).toString('base64url') };
     const secret = new Uint8Array(32).fill(8);
-    boundary.credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.fixture`,
-        encryption: accountMode === 'e2ee' ? { type: 'legacy', secret } : null };
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.fixture`;
+    boundary.credentials = { token, encryption: accountMode === 'e2ee' ? { type: 'legacy', secret } : null };
     const sessionId = 'c' + '8'.repeat(24), machineId = 'machine', artifactId = 'requester-ask';
     const encryption = sessionMode === 'e2ee' ? { mode: 'e2ee' as const, ctx: { encryptionKey: secret, encryptionVariant: 'legacy' as const } }
         : { mode: 'plain' as const };
@@ -293,9 +293,11 @@ it.each([
         } };
         throw new Error(`Unexpected Home read ${path}`);
     });
-    const client = new ApiMachineClient(boundary.credentials.token, { id: machineId, encryptionMode: accountMode,
+    const client = new ApiMachineClient(token, { id: machineId,
         metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
-        ...(accountMode === 'e2ee' ? { encryptionKey: secret, encryptionVariant: 'legacy' as const } : {}),
+        ...(accountMode === 'e2ee'
+            ? { encryptionMode: accountMode, encryptionKey: secret, encryptionVariant: 'legacy' as const }
+            : { encryptionMode: accountMode }),
     }, undefined, { readLiveSessionRpcEncryption: async () => local ? { mode: 'plain' } : 'not_local' });
     onTestFinished(() => client.shutdown());
     const manager = Reflect.get(client, 'rpcHandlerManager') as RpcHandlerManager;

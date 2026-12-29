@@ -30,9 +30,9 @@ export async function createSavedSecretsCliHttpFixture(options: Readonly<{ loseC
     'secrets.create': ['cli'], 'secrets.update': ['cli'], 'secrets.delete': ['cli'], 'secrets.shared.list': ['cli'], 'secrets.shared.grants.set': ['cli'],
     'registries.sources.create': ['cli'], 'registries.sources.token.set': ['cli'],
   } } };
-  const resources = new Map<string, { resourceId: string; displayName: string; kind: 'apiKey' | 'token' | 'password' | 'other';
-    encryptionMode: 'plain' | 'e2ee'; revision: number; storedContent: ReturnType<typeof sealSavedSecretResourceStoredContentV1>;
-    keyEnvelopes?: SharedSavedSecretCreateInputV1['keyEnvelopes'] }>();
+  type Resource = Pick<SharedSavedSecretCreateInputV1,
+    'resourceId' | 'displayName' | 'kind' | 'encryptionMode' | 'storedContent' | 'keyEnvelopes'> & { revision: number };
+  const resources = new Map<string, Resource>();
   resources.set('resource-id', { resourceId: 'resource-id', displayName: 'Acme', kind: 'token', encryptionMode: 'plain', revision: 37,
     storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'resource-id', mode: 'plain',
       content: { v: 1, name: 'Acme', kind: 'token', value: 'incumbent-value' } }) });
@@ -43,9 +43,9 @@ export async function createSavedSecretsCliHttpFixture(options: Readonly<{ loseC
     id: 'catalog-id', title: 'Acme catalog', format: 'happier-catalog', kinds: ['plugin'], url: 'https://catalog.example/catalog.json',
     enabled: true, addedAt: 1, npmRegistryProfileId: 'old-profile',
   }] } });
-  const entry = (resource: (typeof resources extends Map<string, infer R> ? R : never)) => SavedSecretCatalogEntryV1Schema.parse({
+  const entry = (resource: Resource) => SavedSecretCatalogEntryV1Schema.parse({
     ref: formatSharedSavedSecretRefV1(resource.resourceId), source: 'shared_resource', relationship: 'owner', ownerAccountId: 'account-cli-fixture',
-    name: resource.displayName, kind: resource.kind, revision: resource.revision, materialStatus: 'ready',
+    name: resource.displayName ?? null, kind: resource.kind, revision: resource.revision, materialStatus: 'ready',
     audience: { accounts: [], teams: options.shared ? [{ kind: 'team', teamId: 'team-a', name: 'Team' }] : [], groups: [] },
     capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
   });
