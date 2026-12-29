@@ -882,6 +882,38 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
     expect(pendingRecords()).toHaveLength(1);
   });
 
+  it('says one send receipt and answers the question in the same Local turn', async () => {
+    const { sendVoiceTextTurn } = await loadSendVoiceTextTurnWithProductionBinding();
+    const settings = buildAccountSettings();
+    const config = readLocalConversationVoiceSettings(settings.voice);
+    const spokenSettings = { ...settings, voice: { ...settings.voice, providers: { ...settings.voice.providers,
+      local_conversation: { schemaVersion: 1, config: { ...config, tts: { autoSpeakReplies: true, provider: 'device' } } },
+    } } };
+    speech.speak.mockReset();
+    speech.speak.mockImplementation((_text, options) => { options.onStart?.(); options.onDone?.(); });
+    turnReplies = (index, message) => {
+      if (index === 0) return { assistantText: 'I will send that now.', actions: [
+        { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'check ticket 966' } },
+      ] };
+      expect(parseVoiceToolResultsFollowUp(message)).toMatchObject({
+        toolResults: [{ t: 'sendSessionMessage', result: { ok: true, status: 'accepted' } }],
+      });
+      return { assistantText: 'Two plus two is four.', actions: [] };
+    };
+
+    await sendVoiceTextTurn({
+      sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+      settings: spokenSettings,
+      userText: 'Send check ticket 966 to this Session, and tell me what two plus two is.',
+      playbackController: createVoicePlaybackController(),
+      voiceAgentSessions,
+    });
+
+    expect(sessionSends).toMatchObject([{ sessionId: 's1', message: 'check ticket 966' }]);
+    expect(speech.speak.mock.calls.map(call => call[0])).toEqual([expect.stringMatching(/^Sent\b/), 'Two plus two is four.']);
+    expectNoSyntheticTranscript();
+  });
+
   it('normalizes sendSessionMessage preambles without creating synthetic tool transcript rows', async () => {
     const { sendVoiceTextTurn } = await loadSendVoiceTextTurnWithProductionBinding();
 

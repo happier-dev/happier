@@ -7,14 +7,22 @@ import axios from 'axios';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import type { AgentRuntime, AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { SessionTurnMutationV1Schema } from '@happier-dev/protocol';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { VOICE_ACTION_FUNCTION_NAME } from '@happier-dev/protocol/voice/actions';
+import { formatVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
 import { MessageAckResponseSchema } from '@happier-dev/protocol/updates';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import {
-  SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1, SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
+  SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1, SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1, SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
+  SessionTranscriptObservationBatchAckV1Schema, SessionTranscriptObservationBatchInputV1Schema,
   SessionTranscriptObservationCapabilityAckSchema, SessionTranscriptObservationCapabilityRequestSchema,
   SessionTranscriptObservationInputSchema, SessionTranscriptObservationAckV1Schema,
 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 
+import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
+import { bindDirectVoiceTurn, type DirectVoiceTurn } from '../../../voice/agent/directVoiceTurn';
 import { VoiceAgentManager } from '../../../voice/agent/VoiceAgentManager';
 import { createVoiceSessionRuntimeThroughNativeFactory } from './testkit/nativeSessionContext';
 import { ApiSessionClient } from '@/api/session/sessionClient';
@@ -57,6 +65,7 @@ function createVoiceAgentController(voiceAgentId: string, persistenceMode: 'pers
 async function createTurnStreamFixture(options: Readonly<{
   persistenceMode?: 'persistent' | 'ephemeral';
   reply?: (prompt: string, index: number) => string;
+  direct?: DirectVoiceTurn;
   onSend?: (request: AgentSessionSendRequest, publish: (event: ProviderEvent) => void) => void;
   beforeMarkerRename?: () => Promise<void>;
   nowMs?: number;
@@ -66,11 +75,12 @@ async function createTurnStreamFixture(options: Readonly<{
   const credentials = { token: 'voice-turnstream-token', encryption: null };
   const sessionSnapshot = createPlainSessionFixture({ id: sessionId });
   const sessionRecord = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: JSON.stringify(sessionSnapshot.metadata) });
+  const homeMessages: SessionMessageV1[] = [];
   const http = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
     if (path === `/v2/sessions/${sessionId}` || path === `/v1/sessions/${sessionId}`) return { status: 200, data: { session: sessionRecord } };
-    if (path === `/v1/sessions/${sessionId}/messages`) return { status: 200, data: { messages: [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null } };
+    if (path === `/v1/sessions/${sessionId}/messages`) return { status: 200, data: { messages: homeMessages, hasMore: false, nextBeforeSeq: null, nextAfterSeq: null } };
     return { status: 404, data: {} };
   });
   const home = createSessionRuntimeActivityHomeStub({ machineId });
@@ -133,6 +143,7 @@ async function createTurnStreamFixture(options: Readonly<{
         && typeof payload.localId === 'string' && 'message' in payload) {
         const content = SessionStoredMessageContentSchema.parse(payload.message);
         const messageSeq = ++seq;
+        homeMessages.push({ id: `message-${messageSeq}`, seq: messageSeq, localId: payload.localId, content, createdAt: Date.now() });
         currentSocket.trigger('update', { id: `echo-${messageSeq}`, createdAt: Date.now(), body: {
           t: 'new-message', delivery: 'full' as const, sid: sessionId, message: { id: `message-${messageSeq}`, seq: messageSeq,
             localId: payload.localId, content, ...('messageRole' in payload ? { messageRole: payload.messageRole } : {}),
@@ -144,10 +155,22 @@ async function createTurnStreamFixture(options: Readonly<{
         SessionTranscriptObservationCapabilityRequestSchema.parse(payload);
         return SessionTranscriptObservationCapabilityAckSchema.parse({ ok: true, capability: 'session-transcript-observation-v1' });
       }
-      if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
-        const observation = SessionTranscriptObservationInputSchema.parse(payload);
+      if (event === SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1) {
+        const batch = SessionTranscriptObservationBatchInputV1Schema.parse(payload);
+        return SessionTranscriptObservationBatchAckV1Schema.parse({ ok: true, acks: batch.observations.map(observe) });
+      }
+      if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) return observe(payload);
+      const activity = home.answer(event, payload);
+      if (activity) return activity;
+      const message = payload && typeof payload === 'object' && 'localId' in payload ? payload : null;
+      return { ok: true, id: `message-${++seq}`, seq, localId: message?.localId };
+
+      function observe(input: unknown) {
+        const observation = SessionTranscriptObservationInputSchema.parse(input);
         observations.push(observation);
         const messageSeq = ++seq;
+        homeMessages.push({ id: `message-${messageSeq}`, seq: messageSeq, localId: observation.localId,
+          content: observation.content, messageRole: observation.messageRole, createdAt: Date.now() });
         if (observation.messageRole === 'user') {
           currentSocket.trigger('update', { id: `echo-${messageSeq}`, createdAt: Date.now(), body: { t: 'new-message', delivery: 'full' as const, sid: sessionId, message: {
             id: `message-${messageSeq}`, seq: messageSeq, localId: observation.localId,
@@ -159,10 +182,6 @@ async function createTurnStreamFixture(options: Readonly<{
           localId: observation.localId, didWrite: true, ingestedAt: 200,
         });
       }
-      const activity = home.answer(event, payload);
-      if (activity) return activity;
-      const message = payload && typeof payload === 'object' && 'localId' in payload ? payload : null;
-      return { ok: true, id: `message-${++seq}`, seq, localId: message?.localId };
     },
   });
   // Observation only: the real registration body, handlers, and writer remain installed.
@@ -217,9 +236,16 @@ async function createTurnStreamFixture(options: Readonly<{
         async dispose() { listeners.clear(); },
       };
     } } };
-    manager = new VoiceAgentManager({ createRuntime: () => createVoiceSessionRuntimeThroughNativeFactory({
-      runtime: sdk, session: actualSession, modelId: 'chat-model', capabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true },
-    }) });
+    manager = new VoiceAgentManager({ createRuntime: ({ modelRole }) => {
+      const runtime = createVoiceSessionRuntimeThroughNativeFactory({
+        runtime: sdk, session: actualSession, modelId: 'chat-model', capabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true },
+      });
+      if (modelRole !== 'chat' || !options.direct) return runtime;
+      const directRuntime: typeof runtime = Object.create(runtime, {
+        streamDirectVoiceTurn: { value: options.direct },
+      });
+      return directRuntime;
+    } });
     const actualManager = manager;
     const startedAgent = await actualManager.start({
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, chatModelId: 'chat-model', commitModelId: 'chat-model',
@@ -242,6 +268,7 @@ async function createTurnStreamFixture(options: Readonly<{
     return {
       ...base, manager: actualManager, session: actualSession, ctrl, socket, requests, order, observations, journalTurns, journalMessages,
       getOpenCount: () => openCount, writeStarted, releaseWrite,
+      readHistory: () => fetchEncryptedTranscriptMessagesPage({ token: credentials.token, sessionId, limit: 10 }),
       setStorage: (value: typeof storage) => { storage = value; },
       start: (params: Parameters<typeof startVoiceAgentTurnStream>[0]['params']) => startVoiceAgentTurnStream({ ...base, params }),
       read: (streamId: string, params: Omit<Parameters<typeof readVoiceAgentTurnStream>[0]['params'], 'streamId'> = { cursor: 0 }) =>
@@ -336,6 +363,67 @@ describe('voiceAgentTurnStreams', () => {
       expect([...fixture.journalMessages.values()].filter((row) => row.messageRole === 'agent')).toMatchObject([{ localId: `${streamId}:assistant` }]);
       expect(fixture.journalTurns.size).toBe(0);
     } finally { await fixture.dispose(); }
+  });
+
+  it('reopens the Local send-and-question turn with the original input and final answer', async () => {
+    const original = 'Send check ticket 966 to this Session, and tell me what two plus two is.';
+    const answer = 'Two plus two is four.';
+    const features = FeaturesResponseSchema.parse({
+      features: { sharing: { pendingQueueV2: { enabled: true } } },
+      capabilities: { session: { runtimeActivity: { protocolVersion: 2 }, pendingInput: { protocolVersion: 3 }, publisherAuthority: { protocolVersion: 1 } } },
+    });
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(features));
+    let fixture: Awaited<ReturnType<typeof createTurnStreamFixture>> | undefined;
+    try {
+      const connected = await createTurnStreamFixture({ direct: bindDirectVoiceTurn(() => async turn => {
+        if ('text' in turn) {
+          expect(turn.text).toContain(original);
+          return { text: '', toolCalls: [{ id: 'check-966', name: VOICE_ACTION_FUNCTION_NAME, args: {
+            t: 'sendSessionMessage', args: { sessionTitle: null, message: 'check ticket 966' },
+          } }] };
+        }
+        expect(turn.toolResults).toEqual([{ id: 'check-966', output: JSON.stringify({ ok: true, status: 'accepted' }) }]);
+        return { text: answer, toolCalls: [] };
+      }) });
+      fixture = connected;
+      const localId = 'mixed-local-input';
+      await expect(commitVoiceAgentUserTranscript({ ...connected, text: original, localId })).resolves.toEqual({ ok: true });
+      const first = requireStream(await connected.start({ message: original, userTranscript: { mode: 'suppress', localId, personInput: true } }));
+      const readFinal = (streamId: string) => vi.waitFor(async () => {
+        const value = await connected.read(streamId);
+        if (!value.ok || !value.done) throw new Error('Voice turn has not completed');
+        expect(value.events).not.toContainEqual(expect.objectContaining({ t: 'error' }));
+        return value;
+      });
+      const proposed = (await readFinal(first)).events.flatMap(event => event.t === 'voice_output' && event.output.kind === 'side_effect'
+        ? [event.output.action] : []);
+      expect(proposed).toMatchObject([{ t: 'sendSessionMessage', args: { message: 'check ticket 966' } }]);
+      // The App's Action transport has settled. Use the actual stream proposal to
+      // correlate the provider result, as the App does before asking for the rest.
+      const followUp = formatVoiceToolResultsFollowUp({
+        toolResults: proposed.map(action => ({ ...action, result: { ok: true, status: 'accepted' } })),
+      });
+      const second = requireStream(await connected.start({ message: followUp, userTranscript: { mode: 'suppress' } }));
+      await readFinal(second);
+      expect(connected.journalMessages.get(`${second}:assistant`)?.content).toMatchObject({
+        t: 'plain', v: { content: { type: 'acp', data: { message: answer } } },
+      });
+
+      await connected.manager.dispose();
+      await connected.session.flushDurableMutationDelivery();
+      await vi.waitFor(async () => {
+        const { messages } = await connected.readHistory();
+        const text = messages.flatMap(({ content }) => {
+          if (content.t !== 'plain') throw new Error('Expected the Plain Account fixture');
+          const value = readRecord(readRecord(content.v).content);
+          const text = value.text ?? readRecord(value.data).message;
+          return typeof text === 'string' && text ? [text] : [];
+        });
+        expect(text).toEqual([original, answer]);
+      });
+    } finally {
+      try { await fixture?.dispose(); } finally { fetch.mockRestore(); }
+    }
   });
 
   it('keeps persisted turn metadata keyed by the manager voiceAgentId rather than the execution run id', async () => {

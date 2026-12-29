@@ -91,15 +91,13 @@ function AttemptVisualControls({ attemptId, scope, canUseBrowserTools, processor
     if (computerShare) {
         const name = computerShare.title ?? t('computerUse.presentation.tabFallback');
         const status = t('computerUse.request.shared', { target: name });
-        const confirmedInterruption = controlResult?.ok && controlResult.value.status === 'interrupted'
-            && controlResult.value.completion === 'known';
         const controlStatus = !controlResult ? null
             : !controlResult.ok ? resolveActionExecutionFailureMessage(
                 controlResult.actionFailure ?? { ok: false, errorCode: controlResult.code }, t('common.requestFailed'),
             )
             : controlResult.value.status === 'interrupted'
                 ? (controlResult.value.completion === 'unknown' ? t('computerUse.presentation.inputUnknown')
-                    : t('computerUse.strip.pausedDetail', { target: controlResult.value.targetLabel ?? t('computerUse.presentation.tabFallback') }))
+                    : null)
                 : controlResult.value.status === 'failed'
                     ? resolveActionExecutionFailureMessage({ ok: false, errorCode: controlResult.value.code }, t('common.requestFailed'))
                     : controlResult.value.status === 'target_selection_required' ? t('computerUse.request.choose') : null;
@@ -116,7 +114,7 @@ function AttemptVisualControls({ attemptId, scope, canUseBrowserTools, processor
             {computerShare.imageDestination && <Text variant="meta">
                 {t('computerUse.picker.voiceShareScreenshots', { agent: computerShare.imageDestination })}
             </Text>}
-            {controlStatus && !confirmedInterruption && <Text variant="meta">{controlStatus}</Text>}
+            {controlStatus && <Text variant="meta">{controlStatus}</Text>}
             {watchStatus ? <Text variant="meta">{watchStatus}</Text> : null}
             <PoliteAccessibilityStatus statusTestID="voice-computer-share-announcement"
                 transitionKey={controlStatus ?? 'computer-shared'} announcement={controlStatus ?? status} />

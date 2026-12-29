@@ -186,7 +186,9 @@ describe('VoiceGlance', () => {
                 status: 'interrupted', completion: 'known', sourceId: share.sourceId, target: share.source.target,
             } }));
             const paused = t('computerUse.strip.pausedDetail', { target: t('computerUse.presentation.tabFallback') });
-            expect(screen.findByTestId('voice-computer-share-announcement')?.findAll(node => node.props.children === paused).length)
+            const announcement = screen.findByTestId('voice-computer-share-announcement')!;
+            expect(announcement.findAll(node => node.props.children === paused)).toHaveLength(0);
+            expect(announcement.findAll(node => node.props.children === t('computerUse.request.shared', { target: 'Stock Ledger' })).length)
                 .toBeGreaterThan(0);
             expect(screen.findAll(node => node.props.variant === 'meta' && node.props.children === paused)).toHaveLength(0);
             await act(async () => feature.publishComputerControlResult(share, { ok: false, code: 'permission_denied' }));
