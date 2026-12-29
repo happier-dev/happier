@@ -233,7 +233,7 @@ async function activeScheduledSocialRunInTx(
         : readCloudSocialScheduledPostIds(run)?.includes(id));
 }
 
-/** Check the reviewed one-shot and finish projecting any activated draft before admitting the Run. */
+/** Check the one-shot for an active manual Run and project any activated draft before admitting another. */
 export async function projectActivatedScheduledSocialDraftInTx(
     tx: Tx, accountId: string, automationId: string, id: string, reviewedRevision?: number,
 ): Promise<'currentness_conflict' | 'target_unavailable' | undefined> {
@@ -241,6 +241,8 @@ export async function projectActivatedScheduledSocialDraftInTx(
     if (!row || row.value.automationId !== automationId) {
         return reviewedRevision === undefined ? undefined : 'target_unavailable';
     }
+    // A previously admitted manual Run can still read this post at claim time.
+    if (await activeScheduledSocialRunInTx(tx, accountId, id, automationId, 'manual')) return 'currentness_conflict';
     if (!row.value.approvedDrafts && reviewedRevision === undefined) return;
     const schedule = await tx.automationTrigger.findFirst({
         where: { automationId, kind: 'schedule', scheduleKind: 'once', deletedAt: null },
@@ -254,8 +256,6 @@ export async function projectActivatedScheduledSocialDraftInTx(
         || (row.value.activeDraftRevision !== undefined && schedule.revision <= row.value.activeDraftRevision)) return;
     const outcome = row.value.outcome;
     if (outcome && typeof outcome === 'object' && 'status' in outcome && outcome.status === 'cancelled') return;
-    // A previously admitted manual Run reads this projection at claim time.
-    if (await activeScheduledSocialRunInTx(tx, accountId, id, automationId, 'manual')) return 'currentness_conflict';
     const next = withScheduledOutcome(row.value, selectedScheduledOutcome(row.value, schedule.revision), schedule.revision);
     const key = scheduledSocialKey(id);
     const updated = await tx.userKVStore.updateMany({

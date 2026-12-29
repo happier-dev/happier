@@ -1681,6 +1681,7 @@ describe('Growth worker SQLite execution', () => {
         { failure: 'activation', manual: true },
         { failure: 'edit before admission', manual: true },
         { failure: 'second staged press', manual: true },
+        { failure: 'second unchanged press', manual: true },
         { failure: 'group moved without this post', manual: true },
     ] as const)(
         'checks the Cloud Social copy across $failure (manual: $manual)', async ({ failure, manual }) => {
@@ -1720,6 +1721,7 @@ describe('Growth worker SQLite execution', () => {
                 cloudCredential: credential, automationId: automation.id, scheduledAt: startingTime, outcome: null })).toMatchObject({ ok: true });
 
             let refuseActivation = failure === 'activation';
+            let firstManualRequest: ReturnType<typeof WorkflowTriggerRunNowRequestV1Schema.parse> | undefined;
             let beforeManualAdmission: (() => Promise<unknown>) | undefined;
             let beforeEditActivation: (() => Promise<unknown>) | undefined;
             const local = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id }).collection;
@@ -1762,6 +1764,7 @@ describe('Growth worker SQLite execution', () => {
                     }] };
                     if (action === 'workflow.trigger.run_now') {
                         const request = WorkflowTriggerRunNowRequestV1Schema.parse(raw);
+                        firstManualRequest ??= request;
                         const beforeAdmission = beforeManualAdmission;
                         beforeManualAdmission = undefined;
                         await beforeAdmission?.();
@@ -1807,7 +1810,7 @@ describe('Growth worker SQLite execution', () => {
                 host.invokeAction('scheduled-update', { scheduledPostId: id, account: ref, ...patch }, context);
             try {
                 if (failure === 'edit before admission' || failure === 'group moved without this post'
-                    || failure === 'second staged press') {
+                    || failure === 'second staged press' || failure === 'second unchanged press') {
                     await worker.stop();
                     const sent: string[] = [];
                     vi.spyOn(globalThis, 'fetch').mockImplementation(async (_request, init) => {
@@ -1823,13 +1826,31 @@ describe('Growth worker SQLite execution', () => {
                             where: { id: runId }, select: { state: true, errorCode: true },
                         })).toEqual({ state: 'succeeded', errorCode: null }), { timeout: 3_000 });
                     };
-                    if (failure === 'second staged press') {
+                    if (failure === 'second staged press' || failure === 'second unchanged press') {
                         let firstRunId: string | undefined;
-                        beforeEditActivation = async () => { firstRunId = (await publish('Original copy')).runId; };
-                        await expect(update({ parts: [{ text: 'New copy' }], scheduledAt: firstEditTime })).rejects.toBeDefined();
-                        expect((await readAutomation()).triggers[0]?.scheduledAt?.getTime()).toBe(firstEditTime);
+                        if (failure === 'second staged press') {
+                            beforeEditActivation = async () => { firstRunId = (await publish('Original copy')).runId; };
+                            await expect(update({ parts: [{ text: 'New copy' }], scheduledAt: firstEditTime })).rejects.toBeDefined();
+                            expect((await readAutomation()).triggers[0]?.scheduledAt?.getTime()).toBe(firstEditTime);
+                        } else {
+                            firstRunId = (await publish('Original copy')).runId;
+                        }
                         expect(firstRunId).toBeDefined();
                         await withAuthenticatedTestApp(automationRoutes, async app => {
+                            if (failure === 'second unchanged press') {
+                                const { automationId, idempotencyKey, ...payload } = firstManualRequest!;
+                                const submit = (key: string) => app.inject({
+                                    method: 'POST', url: '/v3/automations/' + automationId + '/run-now',
+                                    headers: { 'x-test-user-id': owner.id, 'idempotency-key': key },
+                                    payload,
+                                });
+                                const replay = await submit(idempotencyKey);
+                                expect(replay.statusCode, replay.body).toBe(200);
+                                expect(replay.json()).toMatchObject({ run: { id: firstRunId } });
+                                const reviewedPress = await submit(randomUUID());
+                                expect.soft(reviewedPress.statusCode, reviewedPress.body).toBe(409);
+                                expect.soft(reviewedPress.json()).toMatchObject({ error: 'currentness_conflict' });
+                            }
                             const result = await app.inject({
                                 method: 'POST', url: '/v3/automations/' + automation.id + '/run-now',
                                 headers: { 'x-test-user-id': owner.id, 'idempotency-key': randomUUID() },
