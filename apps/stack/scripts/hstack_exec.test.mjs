@@ -60,7 +60,8 @@ case "$*" in *MemAvailable*|*memory.max*) echo 64 ;; *) exec ${awk} "$@" ;; esac
   mkdirSync(join(base, 'worker-bin'));
   writeFileSync(join(base, 'worker-bin/hostname'), '#!/bin/sh\necho worker\n', { mode: 0o755 });
   // The outer worker owns its scratch. This checkout launches independent test runs.
-  const { CI, HSTACK_RUNNING, HAPPIER_DEV_TARGET_EXECUTION, HAPPIER_STACK_TEST_ISOLATED_ROOT, ...env } = process.env;
+  // NODE_OPTIONS: the test runner's own source loader doesn't know the packages of this small repository.
+  const { CI, NODE_OPTIONS, HSTACK_RUNNING, HAPPIER_DEV_TARGET_EXECUTION, HAPPIER_STACK_TEST_ISOLATED_ROOT, ...env } = process.env;
   env.PATH = `${join(base, 'bin')}:${env.PATH}`;
   const args = [join(repo, 'apps/stack/bin/hstack-exec')];
   return {
