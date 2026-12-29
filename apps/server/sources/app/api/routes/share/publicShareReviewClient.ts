@@ -1,6 +1,5 @@
 /// <reference lib="dom" />
 
-import { resolveBuildCatalogServiceUrl } from '@happier-dev/cli-common/happierCloud';
 
 import {
     decodeBase64, deriveMessageReactionEqualityTokenV1, encodeBase64, openPublicShareDataKeyV1, openSessionDataKeyBundleV0,
@@ -86,7 +85,8 @@ export type PublicShareReviewClient = Readonly<{
 
 /** The guest's comment requests on one admitted link: the same credential-free fetch as the content read, plus the guest secret. */
 export function createPublicShareReviewClient(input: Readonly<{
-    origin: string; homeCommunitySourceId?: string; lookupId: string; guestSecret: string; fragmentSecret: string; consent: boolean; encrypted: boolean;
+    origin: string; homeCommunitySourceId?: string; buildCatalogServiceUrl?: string;
+    lookupId: string; guestSecret: string; fragmentSecret: string; consent: boolean; encrypted: boolean;
     review: PublicShareReviewOpenV1; fetch: typeof fetch; randomBytes: (length: number) => Uint8Array;
 }>): PublicShareReviewClient {
     let review = input.review;
@@ -218,7 +218,7 @@ export function createPublicShareReviewClient(input: Readonly<{
             const { sourceId } = address;
             const sourceOrigin = sourceId === null || sourceId === input.homeCommunitySourceId
                 ? input.origin
-                : sourceId === HAPPIER_COMMUNITY_SOURCE_ID ? resolveBuildCatalogServiceUrl() : null;
+                : sourceId === HAPPIER_COMMUNITY_SOURCE_ID ? input.buildCatalogServiceUrl : null;
             if (!sourceOrigin) return [fallback];
             const url = new URL(address.path, sourceOrigin).href;
             return [{

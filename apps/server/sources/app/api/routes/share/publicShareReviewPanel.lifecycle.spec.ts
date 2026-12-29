@@ -49,7 +49,8 @@ it.each(["plain", "e2ee"] as const)("renders an owner's exact published sticker 
   };
   const publicPack = encrypted ? `${HAPPIER_COMMUNITY_SOURCE_ID}/release-pack` : "release-pack";
   const exactPath = `${COMMUNITY_INDEX_HTTP_PATH_V1}/assets/release-pack/versions/2/ship-it`;
-  const exactAsset = new URL(exactPath, encrypted ? "https://api.happier.dev" : origin).href;
+  const buildCatalogServiceUrl = "https://api-alpha.happier.dev";
+  const exactAsset = new URL(exactPath, encrypted ? buildCatalogServiceUrl : origin).href;
   const commentsUrl = new URL("/v1/public-shares/link/comments", origin).href;
   const requests: { url: string; credentials?: RequestCredentials; guestHeader: string | null }[] = [];
   const assetReply = createDeferred<Response>();
@@ -62,7 +63,7 @@ it.each(["plain", "e2ee"] as const)("renders an owner's exact published sticker 
   ]);
   const client = createPublicShareReviewClient({
     origin, lookupId: "link", guestSecret: "guest-secret", fragmentSecret, consent: false,
-    encrypted, review, randomBytes,
+    encrypted, review, randomBytes, buildCatalogServiceUrl,
     fetch: async (target, options) => {
       const url = String(target);
       requests.push({ url, credentials: options?.credentials, guestHeader: new Headers(options?.headers).get("x-public-share-guest-secret") });

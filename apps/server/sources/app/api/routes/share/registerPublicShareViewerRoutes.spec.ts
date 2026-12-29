@@ -160,6 +160,23 @@ describe('public share landing recovery through the HTTP owner', () => {
         });
     });
 
+    it.each(['isolated-origin', 'main-origin'] as const)('hands the alpha catalog to the %s landing', async mode => {
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL', 'alpha');
+        if (mode === 'main-origin') {
+            vi.stubEnv('HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN', '');
+            vi.stubEnv('HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH', '1');
+        }
+        const origin = resolveStoredContentPublicShareSubjectOrigin(share)!;
+        await withAuthenticatedTestApp(registerPublicShareViewerRoutes, async app => {
+            const headers = { host: new URL(origin).host, ...(mode === 'main-origin' ? { cookie: 'account=fixture' } : {}) };
+            const landing = await app.inject({ method: 'GET', url: '/s/' + lookupId, headers });
+            expect(landing.statusCode).toBe(200);
+            expect(String(landing.headers['content-security-policy']).split(';').find(part => part.trim().startsWith('connect-src')))
+                .toContain('https:');
+            expect(landing.body.match(/data-build-catalog-service="([^"]+)"/u)?.[1]).toBe('https://api-alpha.happier.dev');
+        });
+    });
+
     it('leaves the content request bucket untouched by repeated static landings and assets', async () => {
         vi.stubEnv('HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_CHECKER', 'fixed_window');
         vi.stubEnv('HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_MAX_REQUESTS', '1');

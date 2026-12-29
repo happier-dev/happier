@@ -612,7 +612,8 @@ export interface PublicShareViewerRenderOptions {
     renderText?: (text: string, document?: Readonly<{ title: string; mime: unknown }>) => string;
     loadArtifactViewer?: (kind: string) => Promise<ArtifactReadOnlyViewerV1> | undefined;
     /** The browser services guest comments use; absent, a link's comments are not offered. */
-    review?: Readonly<{ fetch: typeof fetch; origin: string; homeCommunitySourceId?: string; storage: Pick<Storage, 'getItem' | 'setItem'> | null;
+    review?: Readonly<{ fetch: typeof fetch; origin: string; homeCommunitySourceId?: string; buildCatalogServiceUrl?: string;
+        storage: Pick<Storage, 'getItem' | 'setItem'> | null;
         randomBytes: (length: number) => Uint8Array }>;
 }
 

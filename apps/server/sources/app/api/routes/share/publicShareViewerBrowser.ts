@@ -20,6 +20,7 @@ if (root) {
         review: {
             fetch: globalThis.fetch.bind(globalThis), origin: location.origin, storage, randomBytes,
             homeCommunitySourceId: root.getAttribute('data-home-community-source') ?? undefined,
+            buildCatalogServiceUrl: root.getAttribute('data-build-catalog-service') ?? undefined,
         },
     };
     const guestSecret = (lookupId: string) => readPublicShareGuestSecret(storage, lookupId, randomBytes);

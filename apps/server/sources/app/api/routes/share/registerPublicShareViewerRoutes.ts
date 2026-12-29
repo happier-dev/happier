@@ -1,4 +1,5 @@
 import { z } from "zod/mini";
+import { resolveBuildCatalogServiceUrl } from '@happier-dev/cli-common/happierCloud';
 import type { Fastify } from "../../types";
 import { createHomeCommunitySourceV1 } from '@happier-dev/protocol/registries/registrySourcesV1';
 import { resolveConfiguredPublicServerUrl, resolveEffectiveWebappBaseUrl } from '@/app/serverUrls/effectiveServerUrls';
@@ -64,6 +65,7 @@ export function registerPublicShareViewerRoutes(app: Fastify): void {
             const publicUrl = resolveConfiguredPublicServerUrl(configEnv);
             const html = renderPublicShareViewerLandingHtml({
                 entryUrl, delivery: delivery.mode, appUrl: resolveEffectiveWebappBaseUrl(configEnv),
+                buildCatalogServiceUrl: resolveBuildCatalogServiceUrl(),
                 ...(publicUrl ? { homeCommunitySourceId: createHomeCommunitySourceV1({ indexUrl: publicUrl, title: '' }).id } : {}),
             });
             return reply.type("text/html; charset=utf-8").send(html);
