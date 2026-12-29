@@ -21507,6 +21507,7 @@ const russian: TeamsTranslationRoot = {
             unavailableShort: {
                 connectionOff: 'Выключено',
                 brokerOffline: 'Машина не в сети',
+                modelsUnavailable: 'Модели недоступны',
                 sourceRemoved: 'Источник удалён',
                 updateNeeded: 'Нужно обновление',
                 notAllowed: 'Не разрешено',

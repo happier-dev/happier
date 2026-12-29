@@ -60,7 +60,7 @@ describe('Team catalog private labels in the settings groups', () => {
 });
 
 describe('Team catalog private labels in the model picker', () => {
-    it('explains why an offline Direct share needs the lender’s computer for a Plain Account', async () => {
+    it.each(['offline', 'catalog_unavailable'] as const)('shows readable Direct share names and the lender when %s', async outcome => {
         const agentTargetKey = 'agent:happier.agent.pi/pi';
         const serverId = await home.addHome({ name: 'Provider Home', serverUrl: 'https://direct-labels.example.test',
             accountId: 'recipient', accountEncryptionMode: 'plain', teamsEnabled: true, credentialResourcesEnabled: true });
@@ -71,6 +71,7 @@ describe('Team catalog private labels in the model picker', () => {
             displayName: index === 0 ? { content: { t: 'plain', v: 'Research models' }, recipientEnvelope: null, legacyPlaintext: true }
                 : { content: { t: 'encrypted', c: locked }, recipientEnvelope: null },
             readiness: { kind: 'broker_unavailable', reason: 'projection_unavailable' }, recoveryAction: 'retry',
+            ...(outcome === 'catalog_unavailable' ? { deliveryUnavailableReason: 'provider_catalog_unavailable' } : {}),
             mayBroker: false, mayReceiveDirect: true, allowedRoutes: ['direct'], directMaterialState: 'never_delivered',
             sessionUsePolicy: 'personal_allowed', providerModels: [], sourcePresentation: null,
         }));
@@ -83,8 +84,9 @@ describe('Team catalog private labels in the model picker', () => {
                 teamCredentialResources={catalog.resources} teamCredentialDisplayNames={catalog.displayNames} />;
         }
         const screen = await renderScreen(<Picker />);
-        const disclosure = `selection-list-section-disclosure:unavailable:${t('teams.credentials.unavailableShort.brokerOffline')}`;
-        await waitForHomeGovernance(() => expect(screen.findByTestId(disclosure)).toBeTruthy());
+        const reason = outcome === 'offline' ? t('teams.credentials.unavailableShort.brokerOffline') : 'Models unavailable';
+        const disclosure = `selection-list-section-disclosure:unavailable:${reason}`;
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(`${reason} (2)`));
         await screen.pressByTestIdAsync(disclosure);
         await waitForHomeGovernance(() => {
             const rendered = screen.getTextContent();
@@ -92,7 +94,12 @@ describe('Team catalog private labels in the model picker', () => {
             expect(rendered).toContain('Shared by Grace Hopper');
             expect(rendered).toContain('Shared by Alan Turing');
             expect(rendered).not.toContain(locked);
-            expect(rendered.split('This share needs the lender’s computer online to deliver the key.')).toHaveLength(3);
+            if (outcome === 'offline') {
+                expect(rendered.split('This share needs the lender’s computer online to deliver the key.')).toHaveLength(3);
+            } else {
+                expect(rendered).toContain('Models unavailable');
+                expect(rendered).not.toContain(t('teams.credentials.unavailableShort.brokerOffline'));
+            }
         });
     });
 

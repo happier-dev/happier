@@ -891,7 +891,6 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
     });
 
     it.each([
-        { machineId: 'machine-1', reason: 'active_turn' as const, label: 'connectedServices.authSwitch.activeTurnDisabled' },
         { machineId: 'machine-1', reason: 'read_only' as const, label: 'connectedServices.authSwitch.readOnlyDisabled' },
         { machineId: null, reason: null, label: 'session.collaboration.readiness.cause.machineMissing' },
     ])('keeps usable personal accounts outside Unavailable while switching is blocked by $reason / $machineId', async ({ machineId, reason, label }) => {

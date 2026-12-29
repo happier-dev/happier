@@ -39,6 +39,7 @@ export function readSharedConnectionName(
 
 function teamCredentialDeliveryUnavailableReason(reason: ProviderErrorCodeV1, connection: SharedConnectionName | null,
     deliveryMode?: TeamCredentialProviderModelSelectionV1['deliveryMode'], short = false): string {
+    if (reason === 'provider_catalog_unavailable') return t('teams.credentials.unavailableShort.modelsUnavailable');
     if (short) return t(presentProviderError(reason).titleKey);
     if (reason === 'provider_secret_unavailable' && connection) return describeSharedUnreadableKey(connection);
     if (deliveryMode === 'vendor-native' && reason === 'provider_credential_transport_unavailable') {

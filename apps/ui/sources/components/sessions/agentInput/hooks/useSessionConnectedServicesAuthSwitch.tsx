@@ -110,9 +110,7 @@ import {
     type PartialAuthSwitchApplicationNotice,
 } from './sessionAuthSwitchPartialStatusBadges';
 
-type SessionConnectedServicesAuthSwitchDisabledReason =
-    | 'active_turn'
-    | 'read_only';
+type SessionConnectedServicesAuthSwitchDisabledReason = 'read_only';
 
 export type SessionConnectedServicesAuthSwitchResult = Readonly<{
     routePresentation: ReturnType<typeof resolveSessionRoutePresentation> | null;
@@ -1028,9 +1026,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         };
         if (params.switchingDisabledReason) return {
             disabled: true, availability: 'available' as const,
-            subtitle: t(params.switchingDisabledReason === 'active_turn'
-                ? 'connectedServices.authSwitch.activeTurnDisabled'
-                : 'connectedServices.authSwitch.readOnlyDisabled'),
+            subtitle: t('connectedServices.authSwitch.readOnlyDisabled'),
         };
         return {};
     }, [

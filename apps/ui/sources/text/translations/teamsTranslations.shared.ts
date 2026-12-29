@@ -1294,6 +1294,7 @@ export const english = {
             unavailableShort: {
                 connectionOff: 'Turned off',
                 brokerOffline: 'Machine offline',
+                modelsUnavailable: 'Models unavailable',
                 sourceRemoved: 'Source removed',
                 updateNeeded: 'Update needed',
                 notAllowed: 'Not allowed',

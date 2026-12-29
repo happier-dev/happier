@@ -24,6 +24,7 @@ import {
 } from '@/sync/domains/plugins/ui/projection';
 import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
 import { createPluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
+import { createConnectedServiceOptionId } from '@/components/sessions/new/components/buildNewSessionConnectedServicesSelectionListModel';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import 'fake-indexeddb/auto';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -1491,7 +1492,7 @@ describe('SessionView header action menu visibility', () => {
     });
   });
 
-  it('passes the current qualified Agent and current Team Connected Service choices to auth switching', async () => {
+  it('sends personal and current Team account choices while the Session is answering', async () => {
     sessionMachineControlTargetState.target = { machineId: 'machine-1', basePath: '/repo', confidence: 'reachable' };
     const connectedAccount = {
       purpose: 'primary',
@@ -1594,9 +1595,22 @@ describe('SessionView header action menu visibility', () => {
       'resource-provider-only': 'Provider-only Team resource',
     };
 
-    sessionState.session = createSessionFixture({ ...sessionState.session, serverId: account.home.id, encryptionMode: 'plain' });
+    const activeAt = Date.now();
+    sessionState.session = createSessionFixture({
+      ...sessionState.session,
+      serverId: account.home.id,
+      encryptionMode: 'plain',
+      active: true,
+      activeAt,
+      presence: 'online',
+      thinking: false,
+      thinkingAt: 0,
+      latestTurnStatus: 'in_progress',
+      latestTurnStatusObservedAt: activeAt,
+    });
     // The Session's computer says which accounts it can switch to.
     const serviceKey = 'happier.agent.codex/openai-codex';
+    const personalBinding = { source: 'connected', selection: 'profile', profileId: 'alternate' } as const;
     const machineRpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
     const originalMachineRpc = machineRpc.machineRpcWithServerScope;
     const readOptions = vi.fn();
@@ -1612,13 +1626,25 @@ describe('SessionView header action menu visibility', () => {
       if (params.method !== RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS) return originalMachineRpc<R, A>(params);
       params.onIssued?.();
       readOptions(params.payload);
-      return { ok: true, options: [currentResource, staleResource].map(resource => ({
-        label: resource.displayName.content.v,
-        routing: {
-          agentId: 'codex', selectedServiceId: serviceKey,
-          bindings: { v: 2, bindingsByServiceId: { [serviceKey]: resource.connectedServiceSelections[0] } },
-        },
-      })) } as R;
+      return {
+        ok: true,
+        options: [
+          ...[currentResource, staleResource].map(resource => ({
+            label: resource.displayName.content.v,
+            routing: {
+              agentId: 'codex', selectedServiceId: serviceKey,
+              bindings: { v: 2, bindingsByServiceId: { [serviceKey]: resource.connectedServiceSelections[0] } },
+            },
+          })),
+          {
+            label: 'Personal account',
+            routing: {
+              agentId: 'codex', selectedServiceId: serviceKey,
+              bindings: { v: 2, bindingsByServiceId: { [serviceKey]: personalBinding } },
+            },
+          },
+        ],
+      } as R;
     });
     const restoreExecutor = await installRealActionExecutorModuleLoader();
     onTestFinished(() => { restoreExecutor(); machineRpcSpy.mockRestore(); });
@@ -1635,7 +1661,8 @@ describe('SessionView header action menu visibility', () => {
     const chip = connectedServicesAuthSwitchResultSpy.mock.calls.at(-1)?.[0].connectedServicesAuthChip;
     const renderContent = chip?.collapsedContentPopover?.renderContent;
     if (typeof renderContent !== 'function') throw new Error('Expected the real Connected Account picker');
-    const picker = await renderScreen(<>{renderContent({ requestClose: vi.fn(), maxHeight: 500 })}</>, {
+    const requestClose = vi.fn();
+    const picker = await renderScreen(<>{renderContent({ requestClose, maxHeight: 500 })}</>, {
       wrapper: AppPaneProviderWrapper,
     });
     await vi.waitFor(() => expect(picker.getTextContent()).toContain('Current Team account'));
@@ -1647,16 +1674,25 @@ describe('SessionView header action menu visibility', () => {
     expect(currentOption, options.map(option => option.label).join(' | ')).toBeDefined();
     expect(currentOption?.disabled).toBe(false);
     expect(staleOption).toBeDefined();
-    expect(staleOption?.subtitle).toContain('teams.unavailable.retry');
+    expect(staleOption?.subtitle).toContain('Try again');
     expect(options.some((option) => option.label === 'Provider-only Team resource')).toBe(false);
     modalConfirmSpy.mockClear();
-    routerPushSpy.mockClear();
     staleOption?.onSelect?.();
-    expect(routerPushSpy.mock.calls.at(-1)?.[0]).toBe(`/settings/teams/${account.home.id}/team-current/credentials/resource-stale`);
+    expect(requestClose).toHaveBeenCalledOnce();
     expect(switchAccount).not.toHaveBeenCalled();
     expect(connectedServicesAuthSwitchResultSpy.mock.calls.at(-1)?.[0].connectedServicesAuthChip?.collapsedContentPopover?.label)
       .toBe(chip?.collapsedContentPopover?.label);
-    // Choosing the Team's account applies at once, without a second question.
+    const personalOptionId = createConnectedServiceOptionId(serviceKey, personalBinding.profileId);
+    const personalRow = `new-session.connected-services.selection-list:new-session-connected-services-root:option:${personalOptionId}`;
+    const renderedPersonalRow = picker.findByTestId(personalRow);
+    expect(renderedPersonalRow).not.toBeNull();
+    expect(picker.getTextContent(renderedPersonalRow ?? undefined)).toContain('Personal account');
+    await picker.pressByTestIdAsync(personalRow);
+    await vi.waitFor(() => expect(switchAccount).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 's1',
+      bindings: { v: 2, bindingsByServiceId: { [serviceKey]: personalBinding } },
+    })));
+    // A newer choice also reaches the computer without a second question.
     await act(async () => { currentOption?.onSelect?.(); });
     await vi.waitFor(() => expect(switchAccount).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 's1',
@@ -2133,27 +2169,5 @@ describe('SessionView header action menu visibility', () => {
     expect(hitArea.height).toBeGreaterThanOrEqual(44);
     expect(routerPushSpy).not.toHaveBeenCalled();
     expect(routerBackSpy).toHaveBeenCalledTimes(1);
-  });
-
-  it('disables connected-services auth switching until an in-progress turn reaches terminal projection', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(1_000_000));
-    sessionState.session = {
-      ...sessionState.session,
-      encryptionMode: 'plain',
-      encryptedContentAvailability: 'ready',
-      active: true,
-      activeAt: 999_000,
-      presence: 'online',
-      thinking: false,
-      thinkingAt: 0,
-      latestTurnStatus: 'in_progress',
-      latestTurnStatusObservedAt: 999_000,
-    } as any;
-
-    await renderSessionView();
-
-    expect(connectedServicesAuthSwitchSpy).toHaveBeenCalled();
-    expect(connectedServicesAuthSwitchSpy.mock.calls.at(-1)?.[0]?.switchingDisabledReason).toBe('active_turn');
   });
 });

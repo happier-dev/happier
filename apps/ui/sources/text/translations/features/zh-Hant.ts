@@ -21365,6 +21365,7 @@ const traditionalChinese: TeamsTranslationRoot = {
             unavailableShort: {
                 connectionOff: '已關閉',
                 brokerOffline: '機器離線',
+                modelsUnavailable: '模型無法使用',
                 sourceRemoved: '來源已移除',
                 updateNeeded: '需要更新',
                 notAllowed: '不允許',

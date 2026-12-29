@@ -21344,6 +21344,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
             unavailableShort: {
                 connectionOff: '已关闭',
                 brokerOffline: '机器离线',
+                modelsUnavailable: '模型不可用',
                 sourceRemoved: '来源已移除',
                 updateNeeded: '需要更新',
                 notAllowed: '不允许',

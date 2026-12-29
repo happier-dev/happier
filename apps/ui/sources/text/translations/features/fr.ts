@@ -21541,6 +21541,7 @@ const french: TeamsTranslationRoot = {
             unavailableShort: {
                 connectionOff: 'Désactivée',
                 brokerOffline: 'Machine hors ligne',
+                modelsUnavailable: 'Modèles indisponibles',
                 sourceRemoved: 'Source supprimée',
                 updateNeeded: 'Mise à jour requise',
                 notAllowed: 'Non autorisé',

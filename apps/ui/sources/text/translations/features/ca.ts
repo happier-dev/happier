@@ -21481,6 +21481,7 @@ const catalan: TeamsTranslationRoot = {
             unavailableShort: {
                 connectionOff: 'Desactivada',
                 brokerOffline: 'Màquina fora de línia',
+                modelsUnavailable: 'Models no disponibles',
                 sourceRemoved: 'Font eliminada',
                 updateNeeded: 'Cal actualitzar',
                 notAllowed: 'No permès',

@@ -6292,11 +6292,7 @@ export function useSessionComposerController({
                 connectedServicesDefaultProfileByServiceId: settings.connectedServicesDefaultProfileByServiceId,
                 connectedServicesProviderStateSharingSettingsV1: settings.connectedServicesProviderStateSharingSettingsV1,
             },
-            switchingDisabledReason: isReadOnly
-                ? 'read_only'
-                : isRuntimeFreshActiveTurn
-                    ? 'active_turn'
-                    : null,
+            switchingDisabledReason: isReadOnly ? 'read_only' : null,
             sessionActive: session.active === true,
             intentionalRestartSignals,
             applyBinding: applySessionConnectedServicesAuthBinding,

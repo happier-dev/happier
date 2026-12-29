@@ -21468,6 +21468,7 @@ const italian: TeamsTranslationRoot = {
             unavailableShort: {
                 connectionOff: 'Disattivata',
                 brokerOffline: 'Macchina offline',
+                modelsUnavailable: 'Modelli non disponibili',
                 sourceRemoved: 'Fonte rimossa',
                 updateNeeded: 'Aggiornamento necessario',
                 notAllowed: 'Non consentito',

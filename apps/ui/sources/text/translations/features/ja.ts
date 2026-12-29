@@ -21404,6 +21404,7 @@ const japanese: TeamsTranslationRoot = {
             unavailableShort: {
                 connectionOff: 'オフ',
                 brokerOffline: 'マシンがオフライン',
+                modelsUnavailable: 'モデルを利用できません',
                 sourceRemoved: 'ソースが削除されました',
                 updateNeeded: '更新が必要',
                 notAllowed: '許可されていません',

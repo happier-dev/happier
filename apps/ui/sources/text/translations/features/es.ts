@@ -21403,6 +21403,7 @@ const spanish: TeamsTranslationRoot = {
             unavailableShort: {
                 connectionOff: 'Desactivada',
                 brokerOffline: 'Máquina sin conexión',
+                modelsUnavailable: 'Modelos no disponibles',
                 sourceRemoved: 'Fuente eliminada',
                 updateNeeded: 'Requiere actualización',
                 notAllowed: 'No permitido',

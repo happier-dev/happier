@@ -21496,6 +21496,7 @@ const polish: TeamsTranslationRoot = {
             unavailableShort: {
                 connectionOff: 'Wyłączone',
                 brokerOffline: 'Maszyna offline',
+                modelsUnavailable: 'Modele niedostępne',
                 sourceRemoved: 'Źródło usunięte',
                 updateNeeded: 'Wymaga aktualizacji',
                 notAllowed: 'Niedozwolone',
