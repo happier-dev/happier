@@ -2202,9 +2202,9 @@ describe('createSpawnedSession settlement', () => {
   });
 
   it.each([
-    RPC_ERROR_CODES.METHOD_NOT_FOUND,
-    RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-  ])('maps Provider-bound current-only receiver absence (%s) to typed daemon unavailability without fallback', async (rpcErrorCode) => {
+    { rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND, reason: 'spawn_rpc_unavailable' },
+    { rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, reason: 'daemon_rpc_unavailable' },
+  ])('preserves the Provider-bound start refusal $rpcErrorCode without fallback', async ({ rpcErrorCode, reason }) => {
     callMachineRpc.mockRejectedValue(createRpcCallError({
       error: 'RPC method unavailable',
       errorCode: rpcErrorCode,
@@ -2232,8 +2232,7 @@ describe('createSpawnedSession settlement', () => {
 
     expect(error).toMatchObject({
       code: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
-      message: 'Provider-bound session creation is unavailable because the selected machine does not support this request',
-      details: { incompatibleTarget: { reason: 'spawn_rpc_unavailable' } },
+      details: { incompatibleTarget: { reason } },
     });
     expect(error).not.toHaveProperty('rpcErrorCode');
     expect(JSON.stringify(error)).not.toContain('provider-action-2');

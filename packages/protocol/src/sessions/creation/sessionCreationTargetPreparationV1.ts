@@ -105,6 +105,16 @@ export function readSessionCreationTargetPreparationResultV1(raw: unknown):
     incompatibleTarget: { reason: 'target_preparation_invalid_result' } } };
 }
 
+/** Distinguish a missing method from a receiver that is temporarily unavailable. */
+export function projectSessionCreationRpcMethodUnavailableReasonV1(
+  code: unknown,
+  missingReason: 'target_preparation_rpc_unavailable' | 'spawn_rpc_unavailable',
+): 'daemon_rpc_unavailable' | typeof missingReason | null {
+  if (code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) return 'daemon_rpc_unavailable';
+  if (code === RPC_ERROR_CODES.METHOD_NOT_FOUND) return missingReason;
+  return null;
+}
+
 /** Raw UI replies and CLI transport exceptions carry the same classified refusal. */
 export function projectSessionCreationTargetPreparationRpcFailureV1(
   error: unknown,
@@ -133,10 +143,10 @@ export function projectSessionCreationTargetPreparationRpcFailureV1(
   if (code === RPC_ERROR_CODES.FORBIDDEN || httpStatus === 401 || httpStatus === 403) {
     return { type: 'error', code: 'permission_denied', retryable: false, ...failureEvidence };
   }
-  if (code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE || code === RPC_ERROR_CODES.METHOD_NOT_FOUND) {
+  const reason = projectSessionCreationRpcMethodUnavailableReasonV1(code, 'target_preparation_rpc_unavailable');
+  if (reason) {
     return { type: 'error', code: 'incompatible_target', retryable: false, ...failureEvidence,
-      incompatibleTarget: { reason: code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
-        ? 'daemon_rpc_unavailable' : 'target_preparation_rpc_unavailable' } };
+      incompatibleTarget: { reason } };
   }
   if (code === 'checkout_failed' || code === 'checkout_unavailable') {
     return { ...projectSessionCreationTargetPreparationFailureV1({ ok: false, code }), ...failureEvidence };

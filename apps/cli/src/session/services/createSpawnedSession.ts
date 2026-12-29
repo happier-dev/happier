@@ -24,7 +24,8 @@ import type { SessionSpawnNewInitialInputV1 } from '@happier-dev/protocol/sessio
 import type { SessionCreationHostContinuationV1 } from '@happier-dev/protocol/actions/executor/types';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
+import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { projectSessionCreationRpcMethodUnavailableReasonV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { randomUUID } from 'node:crypto';
 import { isDefiniteSpawnPreAdmissionRejection, waitsForAgentSignIn } from './spawnPreAdmissionRejection';
 import { settleCommittedSessionLaunchFailure } from './settleCommittedSessionLaunchFailure';
@@ -1664,13 +1665,15 @@ async function createSpawnedSessionInTransportScope(
           ...(params.signal ? { signal: params.signal } : {}),
         });
     } catch (error) {
-      if (isRpcMethodNotAvailableError(error) || isRpcMethodNotFoundError(error)) {
+      const reason = projectSessionCreationRpcMethodUnavailableReasonV1(readRpcErrorCode(error), 'spawn_rpc_unavailable');
+      if (reason) {
+        const creation = isProviderBound ? 'Provider-bound session creation' : 'Exact-machine session creation';
         throw createCodedError(
-          isProviderBound
-            ? 'Provider-bound session creation is unavailable because the selected machine does not support this request'
-            : 'Exact-machine session creation is unavailable because the selected machine does not support this request',
+          reason === 'daemon_rpc_unavailable'
+            ? `${creation} is temporarily unavailable on the selected machine`
+            : `${creation} is unavailable because the selected machine does not support this request`,
           SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
-          { incompatibleTarget: { reason: 'spawn_rpc_unavailable' } },
+          { incompatibleTarget: { reason } },
         );
       }
       const requestDisposition = readMachineRpcRequestDisposition(error);
