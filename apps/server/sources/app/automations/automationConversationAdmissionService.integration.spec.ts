@@ -51,6 +51,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { encodePlainAutomationOccurrenceEvidence } from "./automationOccurrencePersistence";
 import {
     createAutomationTrigger,
+    deleteAutomation,
     getAutomation,
 } from "./automationCrudService";
 import { runAutomationScheduleWorkerPass } from "./automationScheduleWorker";
@@ -1374,6 +1375,23 @@ describe("Automation Conversation admission database boundary", () => {
             checkpointSafe: false,
         });
         await expect(db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).resolves.toBe(1);
+    });
+
+    it("refuses a deleted Workflow binding without holding the ingress checkpoint", async () => {
+        await configurePlainExistingSessionTarget();
+        await expect(verifyAutomationConversationTargetV1({
+            accountId: ACCOUNT_ID, caller, input: { automationId: AUTOMATION_ID, resultDelivery: "finalResult" },
+        })).resolves.toEqual({ kind: "verified" });
+        await expect(deleteAutomation({
+            accountId: ACCOUNT_ID, automationId: AUTOMATION_ID,
+        })).resolves.toEqual({ removedRevision: expect.any(Number) });
+
+        await expect(admitAutomationConversationV1({
+            accountId: ACCOUNT_ID,
+            caller,
+            input: conversationInput({ resultDelivery: { kind: "none" } }),
+        })).resolves.toEqual({ kind: "refused", reason: "targetUnavailable", checkpointSafe: true });
+        await expect(db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).resolves.toBe(0);
     });
 
     it("omits a hosted Data View before paging and refuses its stale conversation binding", async () => {

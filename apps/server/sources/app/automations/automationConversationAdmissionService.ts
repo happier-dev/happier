@@ -511,7 +511,7 @@ async function createConversationRunTx(params: Readonly<{
         select: { targetType: true, scopeSessionId: true, cloudJobKind: true },
     });
     if (!automation) {
-        return blocked("temporarilyUnavailable");
+        return refused("targetUnavailable");
     }
     const scopeRefusal = await scopedAdmissionRefusalTx({
         tx,
