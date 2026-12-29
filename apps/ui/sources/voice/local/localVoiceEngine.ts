@@ -1428,6 +1428,7 @@ function surfaceRecordedAudioCleanupFailure(
 async function stopAndSendRecordedTurn(
   admission: LocalVoiceCaptureAdmission,
   captureAttempt: LocalVoiceCaptureAttempt,
+  handOffHeldInput?: () => Promise<boolean>,
 ): Promise<void> {
   const sessionId = captureAttempt.controlSessionId;
   if (
@@ -1536,6 +1537,7 @@ async function stopAndSendRecordedTurn(
       }
       return;
     }
+    if (handOffHeldInput && !await handOffHeldInput()) return;
     const currentUiContext = admission.currentUiContext;
     const questionContext = activeNativePermissionInput?.readQuestionContext();
     await runVoiceTurnWithSendFailureHandling(sessionId, (signal) =>
@@ -1565,6 +1567,7 @@ async function stopSttAndSend(
   provider: Extract<LocalVoiceCaptureProvider, 'device' | 'local_neural'>,
   playbackInput?: 'stop_only' | 'submit',
   stoppedInput?: StoppedLocalVoiceInput,
+  handOffHeldInput?: () => Promise<boolean>,
 ): Promise<void> {
   const sessionId = captureAttempt.controlSessionId;
   if (!isCaptureAttemptCurrent(admission, captureAttempt)) {
@@ -1640,6 +1643,7 @@ async function stopSttAndSend(
     return;
   }
 
+  if (handOffHeldInput && !await handOffHeldInput()) return;
   const questionContext = activeNativePermissionInput?.readQuestionContext();
   await runVoiceTurnWithSendFailureHandling(sessionId, (signal) =>
     dispatch({
@@ -2237,7 +2241,11 @@ export async function toggleLocalVoiceTurn(
 /** Submit only the current capture; a stale Send can never start a microphone. */
 export async function commitLocalVoiceInput(
   sessionId: string,
-  held?: Readonly<{ handle: VoiceCaptureHold; stoppedInput?: StoppedLocalVoiceInput }>,
+  held?: Readonly<{
+    handle: VoiceCaptureHold;
+    stoppedInput?: StoppedLocalVoiceInput;
+    handOff: () => Promise<boolean>;
+  }>,
 ): Promise<void> {
   const current = getCurrentLocalRuntimeCompatState();
   if (current.status !== 'recording' || current.sessionId !== sessionId) return;
@@ -2255,8 +2263,8 @@ export async function commitLocalVoiceInput(
     localVoiceCaptureOwner.clearHandsFree({ provider, sessionId });
   }
   const operation = (provider === 'recorded_audio'
-    ? stopAndSendRecordedTurn(admission, captureAttempt)
-    : stopSttAndSend(admission, captureAttempt, provider, undefined, held?.stoppedInput)).finally(() => {
+    ? stopAndSendRecordedTurn(admission, captureAttempt, held?.handOff)
+    : stopSttAndSend(admission, captureAttempt, provider, undefined, held?.stoppedInput, held?.handOff)).finally(() => {
     if (inFlight === operation) inFlight = null;
   });
   if (!precedingTurn) inFlight = operation;
@@ -2267,9 +2275,10 @@ export function canHoldLocalVoiceInput(sessionId: string): boolean {
   const admission = readCaptureAdmission(sessionId);
   if (!admission || admission.captureAttempt.toComposer) return false;
   const current = getCurrentLocalRuntimeCompatState();
-  return !!admission.heldInput || (current.sessionId === sessionId
+  if (admission.heldInput) return admission.heldInput.blocksReadout();
+  return current.sessionId === sessionId
     && (current.status === 'idle' || current.status === 'recording'
-      || current.status === 'sending' || current.status === 'speaking'));
+      || current.status === 'sending' || current.status === 'speaking');
 }
 
 export function readLocalVoiceHold(sessionId: string) {
@@ -2343,28 +2352,46 @@ export function beginLocalVoiceHold(sessionId: string): VoiceCaptureHold | null 
     return closing;
   };
 
+  const restoreMute = async () => {
+    const muted = voiceConversationRuntimeMachine.getSnapshot().micMuted;
+    await localVoiceCaptureOwner.setMuted({ sessionId, muted });
+    return muted;
+  };
+
+  const handOff = async () => {
+    if (!isCurrent() || privacy.aborted) return false;
+    await localVoiceCaptureOwner.stopSession(sessionId, { mode: 'read_aloud' });
+    if (!isCurrent() || privacy.aborted) return false;
+    await restoreMute();
+    if (!isCurrent() || privacy.aborted) return false;
+    // The released words now belong to the ordinary reply, which can be interrupted.
+    admission.heldInput = undefined;
+    return true;
+  };
+
+  const resumePreviousCapture = () => voiceConversationRuntimeMachine.rearmListening({
+    controlSessionId: sessionId,
+    startListening: signal => startCaptureForAdmission(admission, captureAttempt, signal),
+  });
+
   const finish = (release: boolean) => finishing ??= (async () => {
     const closed = closeCapture();
     try {
       const [wasOpened] = await Promise.all([ready, closed]);
       if (release && wasOpened && isCurrent() && !privacy.aborted) {
-        await commitLocalVoiceInput(sessionId, { handle: hold, ...(stoppedInput ? { stoppedInput } : {}) });
+        await commitLocalVoiceInput(sessionId, { handle: hold, stoppedInput, handOff });
       }
     } finally {
-      if (isCurrent()) {
+      if (isCurrent() && admission.heldInput === hold) {
         try {
           await localVoiceCaptureOwner.stopSession(sessionId, { mode: 'read_aloud' });
           if (isCurrent()) {
-            const muted = voiceConversationRuntimeMachine.getSnapshot().micMuted;
-            await localVoiceCaptureOwner.setMuted({ sessionId, muted });
+            const muted = await restoreMute();
             if (isCurrent() && !voiceConversationRuntimeMachine.getSnapshot().error) {
               admission.heldInput = undefined;
               const resumedReadout = await activeNativePermissionInput?.resumeReadout();
               if (!resumedReadout && wasCapturing && !muted && isCaptureInputEnabled(admission, captureAttempt)) {
-                await voiceConversationRuntimeMachine.rearmListening({
-                  controlSessionId: sessionId,
-                  startListening: signal => startCaptureForAdmission(admission, captureAttempt, signal),
-                });
+                await resumePreviousCapture();
               } else if (!resumedReadout) {
                 transitionVoiceRuntimeToIdle({ controlSessionId: sessionId });
                 if (interruptsReply && !muted) await resumeNativeVoiceListening(admission, captureAttempt);
@@ -2376,6 +2403,11 @@ export function beginLocalVoiceHold(sessionId: string): VoiceCaptureHold | null 
         } finally {
           if (admission.heldInput === hold) admission.heldInput = undefined;
         }
+      } else if (wasCapturing && isCaptureInputEnabled(admission, captureAttempt)
+        && getCurrentLocalRuntimeCompatState().status === 'idle'
+        && !voiceConversationRuntimeMachine.getSnapshot().micMuted
+        && !voiceConversationRuntimeMachine.getSnapshot().error) {
+        await resumePreviousCapture();
       }
     }
   })();

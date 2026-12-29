@@ -1,11 +1,15 @@
 import * as React from 'react';
+import { readStoredSessionMessagesFromStateLike } from '@happier-dev/session-core/messages';
 import { shallow } from 'zustand/shallow';
 
 import { readSessionListRowForServerId, readSessionListRowsForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
 import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/storage';
 import { isVoiceConversationHistorySessionMetadata } from '@/voice/persistence/voiceConversationSystemSessionLookup';
 import { getVoiceSessionSnapshot, subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
+
+import { hasRetainedVoiceInputAndReply } from './voiceSetupFacts';
 
 /** A connected call writes this device's own note first; what was said and its answer come after it. */
 const ROWS_OF_A_CALL_THAT_ANSWERED = 3;
@@ -17,7 +21,8 @@ function readNoCall(): boolean {
 
 /**
  * Whether a Voice call has finished: with none running, a kept Voice conversation in which something was said and answered.
- * A service that ends its own conversation leaves no current one to read the first turn from. It reads loaded rows only.
+ * A service that ends its own conversation leaves no current one to read the first turn from. Loaded words decide; a
+ * conversation whose words aren't loaded here goes by its row count, so a reload doesn't offer setup again.
  */
 export function useFinishedVoiceCall(): boolean {
     const serverId = useActiveServerAccountScope()?.serverId ?? '';
@@ -26,9 +31,15 @@ export function useFinishedVoiceCall(): boolean {
     const rowsScope = React.useMemo(() => ({ sessionListRowsByServerId: homeKeys }), [homeKeys]);
     const hiddenIds = useStorage(React.useCallback(state => Object.values(readSessionListRowsForServerId(state.sessionListRowsByServerId, serverId) ?? {})
         .flatMap(row => row.metadata?.hiddenSystemSession === true && (row.seq ?? 0) >= ROWS_OF_A_CALL_THAT_ANSWERED ? [row.id] : []), [serverId]), rowsScope, shallow);
-    const keptScope = React.useMemo(() => ({ sessionListRowsByServerId: homeKeys, sessions: hiddenIds }), [hiddenIds, homeKeys]);
-    const kept = useStorage(React.useCallback(state => hiddenIds.some(sessionId =>
-        isVoiceConversationHistorySessionMetadata(readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId)?.metadata)
-        || isVoiceConversationHistorySessionMetadata(readVoiceSessionOwnerMetadataFromState(state, { serverId, sessionId }))), [hiddenIds, serverId]), keptScope);
+    const keptScope = React.useMemo(() => ({
+        sessionListRowsByServerId: homeKeys, sessions: hiddenIds, sessionMessages: hiddenIds,
+    }), [hiddenIds, homeKeys]);
+    const kept = useStorage(React.useCallback(state => hiddenIds.some(sessionId => {
+        const address = { serverId, sessionId };
+        if (!isVoiceConversationHistorySessionMetadata(readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId)?.metadata)
+            && !isVoiceConversationHistorySessionMetadata(readVoiceSessionOwnerMetadataFromState(state, address))) return false;
+        const transcript = readStoredSessionTranscriptForAddress(state, address);
+        return !transcript?.isLoaded || hasRetainedVoiceInputAndReply(readStoredSessionMessagesFromStateLike(transcript));
+    }), [hiddenIds, serverId]), keptScope);
     return noCall && kept;
 }

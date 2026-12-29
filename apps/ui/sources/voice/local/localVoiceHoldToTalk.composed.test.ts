@@ -4,11 +4,13 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import {
+    acknowledgeLocalVoicePendingEnqueue,
     emitSpeechRecEvent,
     getStorage,
     localVoiceHomeId,
     localVoicePendingEnqueue,
     localVoiceSpeechTranscription,
+    publishLocalVoiceSubmittedUserMessage,
     registerLocalVoiceEngineHarnessHooks,
     speechRecAbort,
     speechRecStart,
@@ -27,7 +29,7 @@ afterAll(() => { restoreLoader(); locks.restore(); });
 describe('hold to talk through the Local Voice controls', () => {
     registerLocalVoiceEngineHarnessHooks();
 
-    it.each(['recorded', 'streaming'] as const)('sends one %s turn on release and discards a cancelled turn', async (input) => {
+    it.each(['recorded', 'streaming'] as const)('interrupts a pending reply with a new %s hold and discards cancelled capture', async (input) => {
         const storage = await getStorage();
         const settings = storage.getState().settings;
         const voice = settings.voice;
@@ -37,6 +39,7 @@ describe('hold to talk through the Local Voice controls', () => {
                 local_conversation: { schemaVersion: 1, config: {
                     ...local,
                     ...(input === 'streaming' ? { stt: { ...local.stt, provider: 'device' } } : {}),
+                    tts: { ...local.tts, autoSpeakReplies: true, provider: 'device' },
                     handsFree: { ...local.handsFree, enabled: true },
                 } },
             },
@@ -84,17 +87,22 @@ describe('hold to talk through the Local Voice controls', () => {
             expect(hook.getCurrent().isActionCurrent()).toBe(true);
             expect(hook.getCurrent().canHoldToTalk).toBe(true);
         });
+        const transcription = createDeferred<string>();
+        localVoicePendingEnqueue.mockImplementation(async request => {
+            await publishLocalVoiceSubmittedUserMessage(request);
+            return acknowledgeLocalVoicePendingEnqueue(request);
+        });
         try {
             await waitForHoldControl();
             const early = hook.getCurrent().beginHoldToTalk();
             expect(early).not.toBeNull();
             await vi.waitFor(() => expect(lifecycle.getSnapshot().status).toBe('connecting'));
             await act(async () => {
-                const releasing = early!.release();
+                const cancelling = early!.cancel();
                 await vi.waitFor(() => expect(lifecycle.getSnapshot().status).toBe('disconnected'));
                 registerVoiceAdapters([createLocalConversationVoiceAdapter()]);
                 activating.resolve();
-                await releasing;
+                await cancelling;
                 expect(await early!.ready).toBe(false);
             });
             expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(0);
@@ -106,7 +114,9 @@ describe('hold to talk through the Local Voice controls', () => {
             });
             const attemptId = hook.getCurrent().publicPresentation.attemptId;
             expect(attemptId).toBeTruthy();
-            expect(hook.getCurrent()).toMatchObject({ muted: false, canCommitInput: false });
+            await act(async () => { await early!.release(); });
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', mode: 'listening', inputHeld: true });
+            expect(hook.getCurrent()).toMatchObject({ publicPresentation: { attemptId }, muted: false, canCommitInput: false });
             const capture = (transcript: string) => {
                 if (input === 'streaming') {
                     stoppingTranscript = transcript;
@@ -114,34 +124,46 @@ describe('hold to talk through the Local Voice controls', () => {
                     localVoiceSpeechTranscription.mockResolvedValueOnce(transcript);
                 }
             };
-            await act(async () => { capture('Check the forecast.'); });
+            if (input === 'recorded') {
+                localVoiceSpeechTranscription.mockImplementationOnce(() => transcription.promise);
+            } else {
+                capture('Check the forecast.');
+            }
             expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(0);
-            await act(async () => { await held!.release(); await held!.release(); });
-            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });
-            expect(hook.getCurrent()).toMatchObject({ publicPresentation: { attemptId }, muted: true });
-            expect(localVoicePendingEnqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            let released: Promise<void>;
+            await act(async () => {
+                released = held!.release();
+                if (input === 'recorded') {
+                    await vi.waitFor(() => expect(localVoiceSpeechTranscription).toHaveBeenCalledTimes(1));
+                }
+            });
+            if (input === 'recorded') {
+                expect(lifecycle.getSnapshot()).toMatchObject({ mode: 'transcribing', canHoldToTalk: false });
+                expect(lifecycle.getSnapshot().inputHeld).not.toBe(true);
+                expect(hook.getCurrent().beginHoldToTalk()).toBeNull();
+                await act(async () => { transcription.resolve('Check the forecast.'); });
+            }
+            await vi.waitFor(() => expect(localVoicePendingEnqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
                 sessionId: 's1', body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
                     role: 'user', content: { type: 'text', text: 'Check the forecast.' },
                 }) } }),
-            }));
-            const { voiceConversationRuntimeMachine: machine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
-            const controlSessionId = lifecycle.getSnapshot().sessionId!;
-            for (const phase of ['thinking', 'speaking'] as const) {
-                await act(async () => {
-                    if (phase === 'thinking') machine.transitionToThinking({ controlSessionId });
-                    else machine.transitionToSpeaking({ controlSessionId });
-                });
-                expect(lifecycle.getSnapshot().mode).toBe(phase);
-                const interrupting = hook.getCurrent().beginHoldToTalk();
-                expect(interrupting).not.toBeNull();
-                await act(async () => {
-                    expect(await interrupting!.ready).toBe(true);
-                    expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', mode: 'listening', inputHeld: true });
-                    await interrupting!.cancel();
-                });
-                expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(1);
-            }
-            await act(async () => { machine.transitionToConnected({ controlSessionId }); });
+            })));
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', mode: 'thinking', micMuted: true });
+            expect(hook.getCurrent()).toMatchObject({ publicPresentation: { attemptId }, muted: true });
+
+            const interrupting = hook.getCurrent().beginHoldToTalk();
+            expect(interrupting).not.toBeNull();
+            await act(async () => {
+                expect(await interrupting!.ready).toBe(true);
+                expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', mode: 'listening', inputHeld: true });
+                capture('Discard the second recording.');
+                await interrupting!.cancel();
+                await released!;
+                await held!.release();
+            });
+            expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(1);
+            await waitForHoldControl();
+
             await act(async () => { await hook.getCurrent().onToggleMute(); });
             expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canCommitInput: true });
             const cancelled = hook.getCurrent().beginHoldToTalk();
@@ -156,6 +178,7 @@ describe('hold to talk through the Local Voice controls', () => {
             expect(hook.getCurrent()).toMatchObject({ publicPresentation: { attemptId }, muted: false });
             expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(1);
         } finally {
+            transcription.resolve('Check the forecast.');
             activating.resolve();
             await hook.unmount();
             unsubscribe();
