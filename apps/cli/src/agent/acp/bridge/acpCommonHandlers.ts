@@ -1,29 +1,6 @@
-import type { MessageBuffer } from '@/ui/ink/messageBuffer';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 
 type AgentPayload = ACPMessageData;
-type MessageBufferForModelOutput = Pick<MessageBuffer, 'removeLastMessage' | 'addMessage' | 'updateLastMessage'>;
-
-export function handleAcpModelOutputDelta(params: {
-  delta: string;
-  messageBuffer: MessageBufferForModelOutput;
-  getIsResponseInProgress: () => boolean;
-  setIsResponseInProgress: (value: boolean) => void;
-  appendToAccumulatedResponse: (delta: string) => void;
-}): void {
-  const delta = params.delta ?? '';
-  if (!delta) return;
-
-  if (!params.getIsResponseInProgress()) {
-    params.messageBuffer.removeLastMessage('system');
-    params.messageBuffer.addMessage(delta, 'assistant');
-    params.setIsResponseInProgress(true);
-  } else {
-    params.messageBuffer.updateLastMessage(delta, 'assistant');
-  }
-
-  params.appendToAccumulatedResponse(delta);
-}
 
 export function handleAcpStatusRunning(params: {
   getTaskStartedSent: () => boolean;
