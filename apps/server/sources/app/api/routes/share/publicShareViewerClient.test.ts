@@ -43,6 +43,7 @@ interface ElementBoundary {
     getBoundingClientRect(): { height: number };
     setAttribute(name: string, value: string): void;
     hasAttribute(name: string): boolean;
+    querySelector?(selector: string): ElementBoundary | null;
     toggleAttribute(name: string, force?: boolean): boolean;
     removeAttribute(name: string): void;
     addEventListener(type: string, callback: () => void, options?: AddEventListenerOptions | boolean): void;
@@ -67,6 +68,11 @@ function createBrowserBoundary(delivery?: string) {
         value: '', hidden: false, disabled: false,
         style: { cssText: '' }, attributes: {}, childNodes: [],
         get firstElementChild() { return this.childNodes[0] ?? null; },
+        querySelector(selector) {
+            const attribute = /^\[([\w-]+)\]$/u.exec(selector)?.[1];
+            if (!attribute) throw new Error(`Unsupported test DOM selector: ${selector}`);
+            return attachedElements(this.childNodes).find(child => child.hasAttribute(attribute)) ?? null;
+        },
         append(...children) { this.childNodes.push(...children); },
         replaceChildren(...children) { this.childNodes.splice(0, this.childNodes.length, ...children); },
         insertBefore(child, next) { this.childNodes.splice(this.childNodes.indexOf(next), 0, child); },

@@ -710,6 +710,47 @@ function appendOpenApp(slot: HTMLElement, appUrl: string | undefined, caption?: 
     } else slot.append(open);
 }
 
+function renderArtifactDownload(
+    root: HTMLElement,
+    binary: NonNullable<Extract<PublicShareViewerResult, { status: 'ready' }>['binary']>,
+    title: string,
+    delivery: PublicShareViewerRenderOptions['delivery'],
+): HTMLElement[] {
+    const document = root.ownerDocument;
+    // Only inert browser-native formats receive their MIME. SVG, HTML and
+    // other active documents are download-only, even if opened in a tab.
+    const mime = binary.mime.toLowerCase();
+    const image = /^(?:image\/(?:png|jpeg|gif|webp|avif|bmp))$/u.test(mime);
+    const pdf = mime === 'application/pdf' && delivery === 'isolated-origin';
+    const url = URL.createObjectURL(new Blob([new Uint8Array(binary.bytes)], { type: image || pdf ? mime : 'application/octet-stream' }));
+    binaryObjectUrls.set(root, url);
+    const download = document.createElement('a');
+    download.href = url;
+    download.download = title;
+    download.textContent = 'Download file';
+    let bodyNodes: HTMLElement[];
+    if (image) {
+        const preview = document.createElement('img');
+        preview.src = url;
+        preview.alt = title;
+        preview.style.cssText = 'max-width:100%;height:auto';
+        bodyNodes = [preview, download];
+    } else if (pdf) {
+        const preview = document.createElement('object');
+        preview.type = 'application/pdf';
+        preview.data = url;
+        preview.setAttribute('aria-label', title);
+        preview.style.cssText = 'width:100%;height:80vh';
+        preview.textContent = 'Download this PDF to open it if your browser cannot preview it.';
+        bodyNodes = [preview, download];
+    } else {
+        const notice = document.createElement('p');
+        notice.textContent = 'Download this file to open it.';
+        bodyNodes = [notice, download];
+    }
+    return bodyNodes;
+}
+
 export function renderPublicShareViewer(root: HTMLElement, result: PublicShareViewerResult, action?: () => void, options: PublicShareViewerRenderOptions = {}): void {
     if (result.status !== 'ready' || !result.messages) disposePublicShareViewerContent(root);
     const document = root.ownerDocument;
@@ -724,24 +765,48 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
             return;
         }
         // Guest comments sit beside any Artifact surface (a sheet under it on phones) while the owner keeps them on.
-        const reviewed = result.review && result.review.open.commentMode !== 'off' && options.review ? result.review : null;
-        const mountReviewedSurface = (surface: HTMLElement) => {
+        const { review: reviewed } = result;
+        const { review: reviewOptions } = options;
+        const mountReviewedSurface = reviewed && reviewOptions && reviewed.open.commentMode !== 'off' ? (surface: HTMLElement) => {
+            surface.setAttribute('data-artifact-viewer', '');
             const controller = new AbortController();
             const presentation: { controller: AbortController; dispose?: () => void } = { controller };
             artifactPresentations.set(root, presentation);
             const header = renderPublicShareHeader(document, title, result);
-            const review = mountReviewPanel(root, header.head, surface, result.encrypted === true, reviewed!, options.review!, controller);
+            const review = mountReviewPanel(root, header.head, surface, result.encrypted === true, reviewed, reviewOptions, controller);
             return { controller, presentation, header, review };
+        } : undefined;
+        const renderText = () => result.text
+            ? renderOpenedText(document, result.text, options.renderText, { title: result.title, mime: result.mime })
+            : Object.assign(document.createElement('p'), { textContent: 'This shared content is empty.' });
+        const renderReviewedReading = (surface: HTMLElement, { controller, presentation, review }: ReturnType<NonNullable<typeof mountReviewedSurface>>) => {
+            const reading = document.createElement('div');
+            reading.setAttribute('data-public-share-reading', '');
+            surface.replaceChildren(reading);
+            if (result.binary) {
+                reading.append(...renderArtifactDownload(root, result.binary, result.title, options.delivery));
+                return;
+            }
+            const openedText = renderText();
+            reading.append(openedText);
+            const anchors = createMarkdownReviewAnchorsV1(openedText, {
+                onPick: review?.pick ? (anchor, label) => review.pick?.(anchor, label) : undefined,
+                signal: controller.signal,
+            });
+            review?.connect(anchors);
+            const unobserve = review?.observePins(pins => {
+                if (!pins.some(pin => pin.selected)) anchors.clearHighlight();
+            });
+            presentation.dispose = () => {
+                unobserve?.();
+                anchors.dispose();
+            };
         };
         if (result.widgetDefinition) {
             const definition = result.widgetDefinition;
             const surface = document.createElement('div');
-            if (reviewed) {
-                surface.setAttribute('data-artifact-viewer', '');
-                mountReviewedSurface(surface);
-            } else {
-                root.replaceChildren(title, surface);
-            }
+            if (mountReviewedSurface) mountReviewedSurface(surface);
+            else root.replaceChildren(title, surface);
             const presentation: { active: boolean; dispose?: () => void } = { active: true };
             widgetPresentations.set(root, presentation);
             surface.textContent = 'Opening visual…';
@@ -752,9 +817,8 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
             return;
         }
         if (result.html) {
-            if (reviewed && options.review) {
+            if (mountReviewedSurface) {
                 const surface = document.createElement('div');
-                surface.setAttribute('data-artifact-viewer', '');
                 try { renderArtifactHtmlViewer(surface, result.html, result.title, { networkOff: result.networkOff }); }
                 catch { renderPublicShareViewer(root, { status: 'invalid_content' }); return; }
                 mountReviewedSurface(surface);
@@ -774,28 +838,35 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
                 opening.setAttribute('data-public-share-opening', '');
                 opening.textContent = 'Opening preview…';
                 surface.append(opening);
-                let controller: AbortController;
-                let presentation: { controller: AbortController; dispose?: () => void };
-                let pageHeader: PublicShareHeader;
-                let review: ArtifactReadOnlyViewerInputV1['review'];
-                if (reviewed && options.review) {
-                    ({ controller, presentation, header: pageHeader, review } = mountReviewedSurface(surface));
-                } else {
-                    controller = new AbortController();
-                    presentation = { controller };
+                const mounted = mountReviewedSurface?.(surface);
+                const controller = mounted?.controller ?? new AbortController();
+                const presentation: { controller: AbortController; dispose?: () => void } = mounted?.presentation ?? { controller };
+                const pageHeader = mounted?.header ?? renderPublicShareHeader(document, title, result);
+                if (!mounted) {
                     artifactPresentations.set(root, presentation);
-                    pageHeader = renderPublicShareHeader(document, title, result);
                     root.replaceChildren(pageHeader.head, surface);
                 }
+                // A failed per-kind mount can abort its listeners while the review remains active.
+                const viewerController = mounted ? new AbortController() : controller;
+                if (mounted) controller.signal.addEventListener('abort', () => viewerController.abort(),
+                    { once: true, signal: viewerController.signal });
                 const fallback = () => {
-                    if (!controller.signal.aborted) renderPublicShareViewer(root, result, action, { ...options, loadArtifactViewer: undefined });
+                    if (controller.signal.aborted) return;
+                    if (!mounted) {
+                        renderPublicShareViewer(root, result, action, { ...options, loadArtifactViewer: undefined });
+                        return;
+                    }
+                    viewerController.abort();
+                    pageHeader.describe();
+                    pageHeader.slot.replaceChildren();
+                    renderReviewedReading(surface, mounted);
                 };
                 void viewer.then(module => {
                     if (controller.signal.aborted) return;
                     pageHeader.describe(module.label);
                     surface.replaceChildren();
                     const dispose = module.mount(surface, { title: result.title, header, body,
-                        networkOff: result.networkOff ?? false, signal: controller.signal, ...(review ? { review } : {}),
+                        networkOff: result.networkOff ?? false, signal: viewerController.signal, ...(mounted ? { review: mounted.review } : {}),
                         page: { headerSlot: pageHeader.slot, ...(options.appUrl ? { appUrl: options.appUrl } : {}) } });
                     if (dispose) presentation.dispose = dispose;
                     else fallback();
@@ -803,76 +874,16 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
                 return;
             }
         }
-        if (result.binary) {
-            // Only inert browser-native formats receive their MIME. SVG, HTML and
-            // other active documents are download-only, even if opened in a tab.
-            const mime = result.binary.mime.toLowerCase();
-            const image = /^(?:image\/(?:png|jpeg|gif|webp|avif|bmp))$/u.test(mime);
-            const pdf = mime === 'application/pdf' && options.delivery === 'isolated-origin';
-            const url = URL.createObjectURL(new Blob([new Uint8Array(result.binary.bytes)], { type: image || pdf ? mime : 'application/octet-stream' }));
-            binaryObjectUrls.set(root, url);
-            const download = document.createElement('a');
-            download.href = url;
-            download.download = result.title;
-            download.textContent = 'Download file';
-            let bodyNodes: HTMLElement[];
-            if (image) {
-                const preview = document.createElement('img');
-                preview.src = url;
-                preview.alt = result.title;
-                preview.style.cssText = 'max-width:100%;height:auto';
-                bodyNodes = [preview, download];
-            } else if (pdf) {
-                const preview = document.createElement('object');
-                preview.type = 'application/pdf';
-                preview.data = url;
-                preview.setAttribute('aria-label', result.title);
-                preview.style.cssText = 'width:100%;height:80vh';
-                preview.textContent = 'Download this PDF to open it if your browser cannot preview it.';
-                bodyNodes = [preview, download];
-            } else {
-                const notice = document.createElement('p');
-                notice.textContent = 'Download this file to open it.';
-                bodyNodes = [notice, download];
-            }
-            if (reviewed && options.review) {
-                const surface = document.createElement('div');
-                surface.setAttribute('data-artifact-viewer', '');
-                const reading = document.createElement('div');
-                reading.setAttribute('data-public-share-reading', '');
-                reading.append(...bodyNodes);
-                surface.append(reading);
-                mountReviewedSurface(surface);
-            } else {
-                root.replaceChildren(title, ...bodyNodes);
-            }
-            return;
-        }
-        content = result.text
-            ? renderOpenedText(document, result.text, options.renderText, { title: result.title, mime: result.mime })
-            : Object.assign(document.createElement('p'), { textContent: 'This shared content is empty.' });
-        if (reviewed && options.review) {
+        if (mountReviewedSurface) {
             const surface = document.createElement('div');
-            surface.setAttribute('data-artifact-viewer', '');
-            const reading = document.createElement('div');
-            reading.setAttribute('data-public-share-reading', '');
-            reading.append(content);
-            surface.append(reading);
-            const { controller, presentation, review } = mountReviewedSurface(surface);
-            const anchors = createMarkdownReviewAnchorsV1(content, {
-                onPick: review?.pick ? (anchor, label) => review.pick?.(anchor, label) : undefined,
-                signal: controller.signal,
-            });
-            review?.connect(anchors);
-            const unobserve = review?.observePins(pins => {
-                if (!pins.some(pin => pin.selected)) anchors.clearHighlight();
-            });
-            presentation.dispose = () => {
-                unobserve?.();
-                anchors.dispose();
-            };
+            renderReviewedReading(surface, mountReviewedSurface(surface));
             return;
         }
+        if (result.binary) {
+            root.replaceChildren(title, ...renderArtifactDownload(root, result.binary, result.title, options.delivery));
+            return;
+        }
+        content = renderText();
     } else {
         title.textContent = "Shared content";
         const copy = {

@@ -2049,6 +2049,70 @@ it("removes a revealed Markdown highlight as soon as paging narrows the audience
   }
 });
 
+it("keeps a guest reply and its prepared ID when the lazy preview falls back", async () => {
+  const root = document.body.appendChild(document.createElement("main"));
+  const preview = createDeferred<never>();
+  const parent = plainComment("parent", "Review this version", 2);
+  type Post = { localId: string; replyTo: string; content: typeof parent.content };
+  const saved = new Map<string, typeof parent & { replyTo: string }>();
+  const posts: Post[] = [];
+  const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+    if (init?.method !== "POST") {
+      return Response.json({ ...openReview, nextBeforeSeq: null, comments: [parent, ...saved.values()] });
+    }
+    const post: Post = JSON.parse(String(init.body));
+    posts.push(post);
+    const reply = saved.get(post.localId) ?? {
+      id: `reply-${saved.size + 1}`, mine: true, createdAt: 3, replyTo: post.replyTo, content: post.content,
+    };
+    saved.set(post.localId, reply);
+    if (posts.length === 1) throw new TypeError("Reply response lost after saving");
+    return Response.json({ comment: reply });
+  });
+  const result = {
+    status: "ready", title: "Shared preview", text: "Preview source",
+    artifact: { kind: "design_preview", header: {}, body: { kind: "text", text: "Preview source" } },
+    nextBeforeSeq: null, messagesAccessToken: null,
+    review: { open: openReview, lookupId: "link", fragmentSecret: "", guestSecret: "guest-secret", consent: false },
+  } as const;
+  const options = { loadArtifactViewer: () => preview.promise, review: {
+    origin: "https://viewer.example.test", fetch, storage: null, randomBytes: (length: number) => new Uint8Array(length),
+  } };
+  try {
+    renderPublicShareViewer(root, result, undefined, options);
+    await vi.waitFor(() => expect(root.querySelector("[data-comment-thread=parent]")).not.toBeNull());
+    expect(root.querySelector("[data-public-share-opening]")).not.toBeNull();
+    const thread = () => threadFor(root, "Review this version");
+    clickButton(thread(), "Reply");
+    const name = root.querySelector<HTMLInputElement>('input[autocomplete="name"]')!;
+    name.value = "Guest";
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    const reply = thread().querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')!;
+    reply.value = "My unconfirmed reply";
+    reply.dispatchEvent(new Event("input", { bubbles: true }));
+    const submit = () => thread().querySelector<HTMLButtonElement>("[data-primary]")!.click();
+    submit();
+    await vi.waitFor(() => expect(root.querySelector("[data-comments-status]")?.textContent).toContain("Try again"));
+
+    preview.reject(new Error("Preview module unavailable"));
+    await vi.waitFor(() => expect(root.querySelector("[data-public-share-reading] pre")?.textContent).toBe("Preview source"));
+    expect(root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')?.value).toBe("My unconfirmed reply");
+    submit();
+    await vi.waitFor(() => expect(thread().querySelector("[data-comment-reply]")?.textContent).toContain("My unconfirmed reply"));
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toEqual(posts[0]);
+    expect(saved.size).toBe(1);
+
+    renderPublicShareViewer(root, { ...result, review: { ...result.review, lookupId: "another-link" } }, undefined, {
+      review: { ...options.review, fetch: async () => Response.json({ ...openReview, comments: [], nextBeforeSeq: null }) },
+    });
+    expect(root.querySelector("[data-comment-thread=parent]")).toBeNull();
+  } finally {
+    disposePublicShareViewerContent(root);
+    root.remove();
+  }
+});
+
 async function forceGcAndSettle(): Promise<void> {
   for (let i = 0; i < 4; i += 1) {
     global.gc?.();
