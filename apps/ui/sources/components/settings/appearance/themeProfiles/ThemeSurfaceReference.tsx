@@ -26,7 +26,7 @@ export function useThemeSurfaceReference(input: Readonly<{
     await editor?.flushPendingChange();
     const current = editor?.getValue() ?? source;
     const separated = current.endsWith('\n') || current.length === 0;
-    onChange(`${current}${separated ? '' : '\n'}[data-surface="${surface}"] {\n  \n}\n`);
+    onChange(`${current}${separated ? '' : '\n'}[data-surface="${surface}"][data-part="root"] {\n  \n}\n`);
     reveal(current.split('\n').length + (separated ? 0 : 1));
   }, [editorRef, onChange, readonly, reveal, source]);
   return { surfaces, onInsertSelector: readonly ? undefined : onInsertSelector };

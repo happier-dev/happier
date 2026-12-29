@@ -494,7 +494,7 @@ describe('theme profile library Action ingress', () => {
             await vi.waitFor(() => expect(screen.findAllByProps({ testID: 'settings-appearance-customCss-save' }).length).toBeGreaterThan(0));
             const editor = screen.findAllByProps({ testID: 'settings-appearance-customCss-editor' })
                 .find(node => typeof node.props.onChange === 'function')!;
-            expect(editor.props.value).toContain('[data-surface="composer"] {');
+            expect(editor.props.value).toContain('[data-surface="composer"][data-part="root"] {');
         } finally { standardCleanup(); await account.dispose(); }
     });
 });
