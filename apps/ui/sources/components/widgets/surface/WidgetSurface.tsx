@@ -195,7 +195,7 @@ function AuthoredHtmlBody(props: WidgetSurfaceProps & Readonly<{
     if (!runtime || !props.isCurrent() || (checkout && !projectTarget)) return <UnavailableInstalledWidget
         unresolved={{ state: 'unavailable', reasonCode: 'widget_scope_unavailable' }} testID={props.testID} />;
     // A saved definition mounts once its writers fact is known, so its first request is classified.
-    if (savedDefinition && props.definitionOthersCanWrite === undefined) return <UnavailableInstalledWidget
+    if (savedDefinition && props.othersCanWrite !== true && props.definitionOthersCanWrite === undefined) return <UnavailableInstalledWidget
         unresolved={{ state: 'loading', reasonCode: 'widget_scope_unavailable' }} testID={props.testID} />;
     return <HostedHtmlSurfaceAdapter sessionId={sessionId} title={props.definition.name} recordRevision={props.recordRevision}
         approvalSubject={`widget:${props.definition.id}:${props.instance.id}`} source={props.body.source}
@@ -211,7 +211,10 @@ function AuthoredHtmlBody(props: WidgetSurfaceProps & Readonly<{
 
 function AuthoredInstanceBody(props: WidgetSurfaceProps): React.ReactElement {
     const opened = useWidgetDefinition(props.scope, props.instance.definition, props.enabled !== false, props.admittedViewer, props.addressed, props.accountLifetime);
-    const definitionOthersCanWrite = useWidgetDefinitionOthersCanWrite(props.instance.definition, opened.definition, opened.artifact, props.accountLifetime, props.enabled !== false);
+    const definitionOthersCanWrite = useWidgetDefinitionOthersCanWrite(
+        props.instance.definition, opened.definition, opened.artifact, props.accountLifetime,
+        props.enabled !== false && props.othersCanWrite !== true,
+    );
     React.useEffect(() => {
         props.onDefinitionRead?.(opened.state);
     }, [props.onDefinitionRead, opened.state]);

@@ -1131,6 +1131,7 @@ it.each([
     ['HTML on a Board of a Session the viewer does not own', 'foreign-session', true],
     // An editor of a surface or a library definition can write the HTML its owner then opens.
     ['the owner\'s own HTML on their own surface another Account can edit', 'own-editable-surface', true],
+    ['saved HTML on a Project dashboard another Account can edit', 'own-editable-surface-saved', true],
     ['the owner\'s HTML from a library definition shared for editing', 'own-shared-definition', true],
     ['the owner\'s own HTML on their own Work Board that an editor can write', 'own-shared-work-board', true],
     ['the owner\'s own HTML on their own Work Board whose writers are unknown', 'own-unknown-work-board', true],
@@ -1159,7 +1160,9 @@ it.each([
         provenance: { source: { kind: 'authored' } },
         body: { kind: 'html', source: artifactHtmlBundleFromBodyV1('<main>Sessions</main>'),
             requestedCapabilities: { network: 'open', hostMethods: ['context', 'executeAction'], actions: ['session.list'] } } });
-    const library = shape === 'own-shared-definition' || shape === 'own-view-shared-definition' || shape === 'own-private-definition'
+    const rosterHeld = createDeferred<void>();
+    let rosterReads = 0;
+    const library = shape === 'own-editable-surface-saved' || shape === 'own-shared-definition' || shape === 'own-view-shared-definition' || shape === 'own-private-definition'
         || shape === 'own-downgraded-definition' || shape === 'own-revoked-definition'
         ? createLayoutArtifactHttpBoundary('viewer', { artifactId: definition.id, kind: 'widget-definition.v1',
             defaultLayout: definition, parseLayout: value => WidgetDefinitionV1Schema.parse(value), buildHeader: buildWidgetDefinitionArtifactHeaderV1 })
@@ -1171,7 +1174,14 @@ it.each([
     // The server marked the definition when the editor wrote it; a grant change does not clear the mark.
     if (shape === 'own-downgraded-definition' || shape === 'own-revoked-definition') library?.setWrittenByOthers(true);
     const connection = await restoreServerAccountForTest({ serverUrl: `https://html-audience-${shape}.test`, serverIdentityId: `srv_html-audience-${shape}`, accountId: 'viewer',
-        request: (input, init) => library && new URL(String(input)).pathname.startsWith('/v1/artifacts') ? library.request(input, init) : http.request(input, init) });
+        request: async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (shape === 'own-editable-surface-saved' && path.endsWith('/access/grants')) {
+                rosterReads += 1;
+                await rosterHeld.promise;
+            }
+            return library && path.startsWith('/v1/artifacts') ? library.request(input, init) : http.request(input, init);
+        } });
     const viewer = getActiveServerAccountScope();
     if (!viewer) throw new Error('Expected restored viewer Account');
     const disposeActionLoader = await installRealActionExecutorModuleLoader();
@@ -1185,7 +1195,7 @@ it.each([
         : shape === 'own-unknown-work-board' ? { ...viewer, owner: { kind: 'workBoard', boardId: 'unknown-board' } }
         : { ...viewer, owner: { kind: 'project', projectId: 'mine' } };
     // WidgetArea hands over its read's fact; the Work Board store learns it from the same read that delivers the body.
-    let othersCanWrite = shape === 'own-editable-surface' ? true : shape === 'own-view-only-surface' || shape === 'foreign-account' ? false : undefined;
+    let othersCanWrite = shape === 'own-editable-surface' || shape === 'own-editable-surface-saved' ? true : shape === 'own-view-only-surface' || shape === 'foreign-account' ? false : undefined;
     if (scope.owner.kind === 'workBoard') {
         const persistence = createWorkBoardArtifactBoundary({ v: 1, boards: ['edited-board', 'viewed-board', 'unknown-board', 'private-board']
             .map(id => createWorkBoardV1({ id, name: id })) });
@@ -1220,6 +1230,7 @@ it.each([
             await flushHookEffects();
             expect(frames.length, JSON.stringify(screen.tree.toJSON())).toBeGreaterThan(0);
         }, { timeout: 10_000 });
+        if (shape === 'own-editable-surface-saved') expect(rosterReads).toBe(0);
         const guest = readGuestFrame(frames.at(-1)!);
         let result: unknown;
         await React.act(async () => {
@@ -1236,7 +1247,8 @@ it.each([
                 sessions: [{ id: listedSession.id }],
             } } });
         }
-    } finally { await screen.unmount(); await connection.dispose(); disposeActionLoader(); vi.unstubAllGlobals(); }
+    } finally {
+        rosterHeld.resolve(); await screen.unmount(); await connection.dispose(); disposeActionLoader(); vi.unstubAllGlobals(); }
 });
 
 it.each([
