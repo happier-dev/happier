@@ -1094,6 +1094,37 @@ describe('Bots roster', () => {
     expect(screen.findByTestId('bots-roster.from-template')).toBeNull();
   });
 
+  it.each([
+    { state: 'roster', wearPet: undefined, newBot: 'bots-roster.empty.new-bot' },
+    { state: 'pet chooser', wearPet: { pet: { kind: 'builtIn' as const, petId: 'milo' }, name: 'Milo' }, newBot: 'bots-roster.wear.new-bot' },
+  ])('with Bots switched off, the empty $state says so and opens the switch that turns them on', async ({ wearPet, newBot }) => {
+    serveHealthyOrdinarySnapshot = true;
+    const { sync } = await import('@/sync/sync');
+    await sync.refreshSessions({ awaitSessionListHydration: true });
+    const close = vi.fn();
+    const { BotsPopoverContent } = await import('./BotsPopoverContent');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+      <BotsPopoverContent close={close} maxHeight={520} wearPet={wearPet} />
+    </InjectedAuthProvider>);
+    await vi.waitFor(async () => {
+      await flushHookEffects();
+      expect(screen.findByTestId(newBot), await describeRosterState(screen)).not.toBeNull();
+    });
+    expect(screen.getTextContent()).toContain(t('bots.empty.title'));
+    expect(screen.findByTestId('bots-roster.open-features')).toBeNull();
+
+    await waitForHomeGovernance(() => expect(storage.getState().settingsVersion).toBe(1));
+    await act(async () => { storage.getState().applySettingsLocal({ featureToggles: { bots: false } }); });
+    expect(screen.findByTestId(newBot)).toBeNull();
+    expect(screen.getTextContent()).not.toContain(t('bots.empty.title'));
+    expect(screen.getTextContent()).not.toContain(t('bots.empty.body'));
+    expect(screen.findByTestId('bots-roster.open-features')).not.toBeNull();
+    expect(screen.getTextContent()).toContain(t('bots.off.title'));
+    await pressNativeBoundary(screen, 'bots-roster.open-features');
+    expect(navigate).toHaveBeenCalledWith('/settings/features?setting=features.bots');
+    expect(close).toHaveBeenCalled();
+  });
+
   it('explains unreadable candidates neutrally without offering an ineffective retry', async () => {
     serveHealthyOrdinarySnapshot = true;
     ordinarySessions = [

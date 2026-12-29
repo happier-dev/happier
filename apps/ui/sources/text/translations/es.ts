@@ -24548,6 +24548,7 @@ settingsSession: {
         title: 'Bots', pin: 'Fijar en la barra lateral', unpin: 'Desfijar de la barra lateral',
         new: 'Nuevo bot',
         empty: { title: 'Dale a una sesión una tarea continua', body: 'Crea un bot o convierte una sesión existente en un bot.' },
+        off: { title: 'Los bots están desactivados', body: 'Actívalos para crear uno.' },
         loading: 'Cargando tus bots…', partial: 'No se pudieron cargar algunos bots.',
         unreadable: 'Algunas sesiones no se pueden leer en este dispositivo, por lo que puede faltar un bot.',
         offline: (params: { home: string }) => `${params.home} no responde. Se muestran tus últimos bots conocidos.`,

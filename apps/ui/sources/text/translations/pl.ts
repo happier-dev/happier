@@ -24367,6 +24367,7 @@ settingsSession: {
         title: 'Boty', pin: 'Przypnij do paska bocznego', unpin: 'Odepnij od paska bocznego',
         new: 'Nowy bot',
         empty: { title: 'Daj sesji stałe zadanie', body: 'Utwórz bota albo zamień istniejącą sesję w bota.' },
+        off: { title: 'Boty są wyłączone', body: 'Włącz je, aby utworzyć bota.' },
         loading: 'Wczytywanie botów…', partial: 'Nie udało się wczytać niektórych botów.',
         unreadable: 'Niektórych sesji nie można odczytać na tym urządzeniu, więc może brakować bota.',
         offline: (params: { home: string }) => `${params.home} nie odpowiada. Wyświetlane są ostatnio znane boty.`,

@@ -28040,6 +28040,7 @@ export const en: TranslationStructure = {
     unpin: 'Unpin from rail',
     new: 'New bot',
     empty: { title: 'Give a session an ongoing job', body: 'Create a bot, or make an existing session a bot.' },
+    off: { title: 'Bots are off', body: 'Turn them on to create one.' },
     loading: 'Loading your bots…',
     partial: "Some bots couldn't be loaded.",
     unreadable: "Some sessions can't be read on this device, so a bot may be missing.",

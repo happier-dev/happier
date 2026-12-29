@@ -18902,6 +18902,7 @@ settingsSession: {
         title: '機器人', pin: '固定到側邊欄', unpin: '從側邊欄取消固定',
         new: '新機器人',
         empty: { title: '給工作階段一份持續的工作', body: '建立機器人，或將現有工作階段變成機器人。' },
+        off: { title: '機器人已關閉', body: '開啟後即可建立機器人。' },
         loading: '正在載入你的機器人…', partial: '部分機器人無法載入。',
         unreadable: '此裝置無法讀取部分工作階段，因此可能有機器人未顯示。',
         offline: (params: { home: string }) => `${params.home} 沒有回應。正在顯示你上次已知的機器人。`,

@@ -24174,6 +24174,7 @@ settingsSession: {
         title: '机器人', pin: '固定到侧边栏', unpin: '从侧边栏取消固定',
         new: '新机器人',
         empty: { title: '给会话一份持续的工作', body: '创建机器人，或将现有会话变成机器人。' },
+        off: { title: '机器人已关闭', body: '开启后即可创建机器人。' },
         loading: '正在加载你的机器人…', partial: '部分机器人无法加载。',
         unreadable: '此设备无法读取部分会话，因此可能有机器人未显示。',
         offline: (params: { home: string }) => `${params.home} 没有响应。正在显示你上次已知的机器人。`,

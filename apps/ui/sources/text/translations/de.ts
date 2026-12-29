@@ -24665,6 +24665,7 @@ settingsSession: {
         title: 'Bots', pin: 'In der Seitenleiste anheften', unpin: 'Aus der Seitenleiste lösen',
         new: 'Neuer Bot',
         empty: { title: 'Gib einer Session eine dauerhafte Aufgabe', body: 'Erstelle einen Bot oder mache eine bestehende Session zum Bot.' },
+        off: { title: 'Bots sind ausgeschaltet', body: 'Schalte sie ein, um einen zu erstellen.' },
         loading: 'Deine Bots werden geladen…', partial: 'Einige Bots konnten nicht geladen werden.',
         unreadable: 'Einige Sessions können auf diesem Gerät nicht gelesen werden. Daher fehlt möglicherweise ein Bot.',
         offline: (params: { home: string }) => `${params.home} antwortet nicht. Es werden deine zuletzt bekannten Bots angezeigt.`,

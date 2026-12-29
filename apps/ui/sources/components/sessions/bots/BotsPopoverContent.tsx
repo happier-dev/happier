@@ -79,7 +79,9 @@ import { openNewBotChooser } from './newBot/openNewBotChooser';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { requestBotFaceWear } from './botFaceWearIntent';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { useBotNewWorkEnabled } from '@/hooks/server/useFeatureDecision';
+import { useBotNewWorkEnabled, useFeatureDecision } from '@/hooks/server/useFeatureDecision';
+import { useOpenAppSection } from '@/components/appShell/workspace/destinationRoute';
+import { resolveFeatureToggleHref } from '@/components/settings/features/featuresSettings';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useSetting } from '@/sync/store/settingsReadHooks';
 
@@ -379,6 +381,12 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
     && identityConflictHomeIds.length === 0;
 
   const canCreateBot = useBotNewWorkEnabled();
+  const botsDecision = useFeatureDecision('bots');
+  const experimentsEnabled = useSetting('experiments') === true;
+  // Only the person's own switch leads to Features; a Home that offers no Bots cannot be repaired there.
+  const botsSettingHref = botsDecision?.state === 'disabled' && botsDecision.blockedBy === 'local_policy'
+    ? resolveFeatureToggleHref('bots', experimentsEnabled) : undefined;
+  const openSection = useOpenAppSection();
   const offerVisible = useAskHappierOfferVisible() && canCreateBot;
   const offer = useAskHappierOfferChoices();
   const openAskHappier = useAskHappierOpener();
@@ -388,6 +396,11 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
   const fromTemplate = React.useCallback(() => {
     fireAndForget(openStoreBots(), { tag: 'BotsRoster.fromTemplate' });
   }, [openStoreBots]);
+  const openBotsSetting = React.useCallback(() => {
+    if (!botsSettingHref) return;
+    openSection(botsSettingHref);
+    close();
+  }, [botsSettingHref, close, openSection]);
   const wearPet = props.wearPet?.pet;
   const Bridge = useCurrentUiContextCommandBridge();
   const newBot = React.useCallback(() => {
@@ -481,6 +494,9 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
     },
   ] : NO_ACTIONS;
 
+  const emptyTitle = t(botsSettingHref ? 'bots.off.title' : 'bots.empty.title');
+  const emptyBody = t(botsSettingHref ? 'bots.off.body' : 'bots.empty.body');
+
   if (empty && props.wearPet) {
     // The roster's own empty row, then New bot wearing the pet (R12 `r12-face-E`).
     return (
@@ -496,11 +512,17 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
             subtitle: t('bots.face.wearNewBot', { name: props.wearPet.name }),
             icon: <Icon name="plus" size={MENU_ROW_METRICS.iconGlyphSizePx} color={iconColor} />,
             onPress: newBot,
+          }] : botsSettingHref ? [{
+            id: 'open-features',
+            testID: 'bots-roster.open-features',
+            label: t('voice.readiness.actions.open_features'),
+            icon: <Icon name="gear" size={MENU_ROW_METRICS.iconGlyphSizePx} color={iconColor} />,
+            onPress: openBotsSetting,
           }] : NO_ACTIONS}
         >
           <View style={styles.wearEmpty} testID="bots-roster.empty">
-            <Text variant="label" emphasis="semiBold">{t('bots.empty.title')}</Text>
-            <Text variant="meta" style={styles.wearNote}>{t('bots.empty.body')}</Text>
+            <Text variant="label" emphasis="semiBold">{emptyTitle}</Text>
+            <Text variant="meta" style={styles.wearNote}>{emptyBody}</Text>
           </View>
         </RailPopoverRoster>
         {freshnessLine}
@@ -515,8 +537,8 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
           layout="centered"
           size="details"
           iconName={BOTS_GLYPH}
-          title={t('bots.empty.title')}
-          subtitle={t('bots.empty.body')}
+          title={emptyTitle}
+          subtitle={emptyBody}
           testID="bots-roster.empty"
           // One primary per view: with the offer showing, its Start is the primary.
           action={canCreateBot ? (
@@ -537,6 +559,13 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
                 />
               }
               onPress={newBot}
+            />
+          ) : botsSettingHref ? (
+            <RoundButton
+              testID="bots-roster.open-features"
+              size="small"
+              title={t('voice.readiness.actions.open_features')}
+              onPress={openBotsSetting}
             />
           ) : undefined}
         />
