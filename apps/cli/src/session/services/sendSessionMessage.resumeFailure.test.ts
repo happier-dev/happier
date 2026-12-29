@@ -12,7 +12,6 @@ import { SessionMessageContentSchema } from '@/api/types';
 import { buildSessionStopHoldV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createSocketTransportAdapter, markRpcRequestDisposition, socketRpcCodec } from '@happier-dev/sync-client';
@@ -499,7 +498,8 @@ describe('a message send after Stop', () => {
         expect(stdout.json()).toMatchObject(scenario === 'denied Resume' ? { ok: false, error: { code: 'session_input_target_unavailable',
             message: expect.stringContaining('could not be started'),
             details: { status: 'rejected', failureCause: { errorCode: 'target_unavailable' } } } }
-          : scenario === 'refused start' ? { ok: false, error: { code: 'resume_failed', message: expect.stringContaining(describeProviderRefusalV1(providerError)),
+          : scenario === 'refused start' ? { ok: false, error: { code: 'resume_failed',
+            message: expect.stringMatching(/happier providers enable connection-1 --machine machine-1.*Re-queue.*Not sent/u),
             details: { status: 'failed', errorDetail } } }
           : { ok: true, data: { status: 'accepted' } });
       } finally {
