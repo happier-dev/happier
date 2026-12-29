@@ -39,11 +39,15 @@ const cases = (['plain', 'e2ee'] as const).flatMap(mode =>
             { mode, operationState: 'missing' as const, existingFailure: false, providerHandoff: false, retry: false, restart: 'outcome_unknown' as const, activationStarted: false },
             { mode, operationState: 'running' as const, existingFailure: false, providerHandoff: false, retry: false, restart: 'running' as const, activationStarted: false },
             { mode, operationState: 'missing' as const, existingFailure: false, providerHandoff: false, retry: false, restart: 'outcome_unknown' as const, activationStarted: true },
-        ]).map(testCase => ({ ...testCase, offlineDuringSettle: false })));
+        ]).map(testCase => ({ ...testCase, offlineDuringSettle: false, sourceOnly: false, stopRequested: false })));
 cases.push({ mode: 'plain', operationState: 'missing', existingFailure: false, providerHandoff: false, retry: false,
-    restart: 'running', activationStarted: false, offlineDuringSettle: true });
+    restart: 'running', activationStarted: false, offlineDuringSettle: true, sourceOnly: false, stopRequested: false });
+cases.push({ mode: 'plain', operationState: 'missing', existingFailure: false, providerHandoff: false, retry: false,
+    restart: 'running', activationStarted: false, offlineDuringSettle: false, sourceOnly: true, stopRequested: false });
+cases.push({ mode: 'plain', operationState: 'missing', existingFailure: false, providerHandoff: false, retry: false,
+    restart: 'outcome_unknown', activationStarted: false, offlineDuringSettle: false, sourceOnly: true, stopRequested: true });
 it.each(cases)(
-    'recovers interrupted execution ($mode / $operationState / existing reason: $existingFailure / provider: $providerHandoff / identical Promote retry: $retry / daemon startup: $restart / activation: $activationStarted / offline during settle: $offlineDuringSettle)', async ({ mode, operationState, existingFailure, providerHandoff, retry, restart, activationStarted, offlineDuringSettle }) => {
+    'recovers interrupted execution ($mode / $operationState / existing reason: $existingFailure / provider: $providerHandoff / identical Promote retry: $retry / daemon startup: $restart / activation: $activationStarted / source only: $sourceOnly / offline during settle: $offlineDuringSettle / Stop requested: $stopRequested)', async ({ mode, operationState, existingFailure, providerHandoff, retry, restart, activationStarted, offlineDuringSettle, sourceOnly, stopRequested }) => {
     const token = `h.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.s`;
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
         : { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
@@ -82,16 +86,17 @@ it.each(cases)(
     const link = createDeploymentTargetLinkHeaderV1({ id: receipt.deployment.targetLinkId, environmentId: environment.id,
         ...(restart ? { activeDeploymentId: undefined, state: 'configured' } : {}) });
     if (restart) {
-        Object.assign(receipt.deployment, { operation: 'deploy', state: restart });
+        Object.assign(receipt.deployment, { operation: 'deploy', state: restart,
+            ...(stopRequested ? { cancelRequestedAtMs: 42 } : {}) });
         receipt.content = { ...receipt.content, images: [], machineResults: [],
-            steps: [{ id: 'build', label: 'Build images', state: 'running' }],
+            steps: sourceOnly ? [] : [{ id: 'build', label: 'Build images', state: 'running' }],
             ownServer: { approvedInputBasis: { v: 1, environmentId: environment.id, environmentRevision: environment.revision,
                 targetLinkId: link.id, targetLinkRevision: link.revision, sourceIntent: receipt.content.sourceIntent,
                 manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1',
                 services: ['app'], profiles: [], members: [{ machineId: 'machine-a', installationId: identity.installationId }],
                 bindings: [], images: [], buildServices: ['app'] },
             stageLogs: [{ machineId: 'machine-a', installationId: identity.installationId,
-                relativePath: '.happier/deploy.log', steps: [{ ref: 'build', range: { start: 0, end: null } },
+                relativePath: '.happier/deploy.log', steps: [{ ref: sourceOnly ? 'source' : 'build', range: { start: 0, end: null } },
                     ...(activationStarted ? [{ ref: 'activate', range: { start: 10, end: null } }] : [])] }] } };
         DeploymentContentV1Schema.parse(receipt.content);
     }
@@ -184,13 +189,14 @@ it.each(cases)(
             expect(receipt.deployment.state).toBe(restart);
             expect(writtenContent).toBeUndefined();
         } else {
-            expect(receipt.deployment.state).toBe('failed');
+            expect(receipt.deployment.state).toBe(stopRequested ? 'cancelled' : 'failed');
             expect(writtenContent).toMatchObject({ kind: 'settle', expectedRevision: offlineDuringSettle ? 3 : 2, actionOperationId: 'old-operation' });
             const stored = writtenContent!.contentUpdate!.body!;
             const opened = resource.mode === 'plain' ? decodePlainArtifactStoredContent(stored)
                 : decryptWithDataKey(Buffer.from(stored, 'base64'), resource.dataKey);
             expect(DeploymentContentV1Schema.parse(JSON.parse(z.object({ body: z.string() }).parse(opened).body))).toMatchObject({
-                steps: [{ id: 'build', state: 'failed' }], failure: { phase: 'build', effectAttempted: false },
+                steps: sourceOnly ? [] : [{ id: 'build', state: 'failed' }],
+                failure: stopRequested ? { code: 'cancelled', phase: 'source' } : { phase: sourceOnly ? 'source' : 'build', effectAttempted: false },
             });
         }
         return;

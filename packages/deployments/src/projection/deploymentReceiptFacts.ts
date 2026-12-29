@@ -228,7 +228,9 @@ export function readFailedDeploymentActivationV1(link: DeploymentTargetLinkHeade
     const member = link.members[0]!;
     const observed = receipt?.content.machineResults.find(result => result.machineId === member.machineId
         && result.installationId === member.installationId);
-    if (observed?.activation !== 'succeeded' || observed.restoration !== undefined || observed.health !== 'unhealthy') return null;
+    if (!observed || observed.restoration !== undefined || observed.health !== 'unhealthy') return null;
+    if (observed.activation === 'failed' && observed.incumbentStopped && !observed.currentDeploymentId) return { runningDeploymentId: null };
+    if (observed.activation !== 'succeeded') return null;
     return { runningDeploymentId: observed.currentDeploymentId === latest.id ? latest.id : null };
 }
 

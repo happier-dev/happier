@@ -33,7 +33,7 @@ export async function settleInterruptedDeploymentReceiptForHost(request: Readonl
         // The same receipt intent can only rejoin or conflict at that owner.
         if (request.nextAction && header.operation === request.nextAction.operation && header.requestKey === request.nextAction.requestKey) continue;
         const startup = !request.nextAction;
-        if (startup && (header.operation !== 'deploy' || header.cancelRequestedAtMs !== undefined
+        if (startup && (header.operation !== 'deploy'
             || (header.state !== 'running' && header.state !== 'outcome_unknown'))) continue;
         const operation = await host.readOperation(header.actionOperationId, request.context);
         if (operation && operation.state !== 'failed' && operation.state !== 'cancelled' && operation.state !== 'succeeded') continue;
@@ -46,9 +46,6 @@ export async function settleInterruptedDeploymentReceiptForHost(request: Readonl
         let retryNativeObservation = false;
         if (startup) {
             const retained = receipt.content;
-            const builder = header.acceptedExecution?.builder;
-            const building = builder && retained.ownServer?.stageLogs?.some(log => log.machineId === builder.machineId
-                && log.installationId === builder.installationId && log.steps?.some(step => step.ref === 'build' && step.range.end === null));
             if (operation) continue;
             if (hasNativeDeploymentCommitStartedV1(retained)) {
                 if (!host.observeNative) continue;
@@ -65,10 +62,17 @@ export async function settleInterruptedDeploymentReceiptForHost(request: Readonl
                     state = 'outcome_unknown';
                     if (header.state !== state) content = { ...retained,
                         failure: { code: 'deployment_activation_not_observed', phase: 'observe' } };
-                } else if (observation === 'not_switched') {
+                } else if (observation === 'not_switched' || observation === 'no_workload') {
                     state = 'failed';
-                    content = { ...retained, steps: settleRunningDeploymentSteps(retained.steps, 'failed'),
-                        failure: { code: 'deployment_activation_not_observed', phase: 'activate' } };
+                    const steps = settleRunningDeploymentSteps(retained.steps, 'failed');
+                    content = { ...retained, steps, failure: { code: 'deployment_activation_not_observed', phase: 'activate' } };
+                    if (observation === 'no_workload') {
+                        const previous = retained.machineResults.find(result => result.machineId === request.machineId);
+                        const { currentDeploymentId: _current, restoration: _restoration, incumbentStopped: _stopped, ...member } = previous ?? {};
+                        content = { ...content, machineResults: [{ ...member, ...controller,
+                            actionOperationId: header.actionOperationId, steps, activation: 'failed', health: 'unhealthy',
+                            ...(header.predecessorDeploymentId !== undefined ? { incumbentStopped: true } : {}) }] };
+                    }
                 } else {
                     const { health, currentDeploymentId } = observation;
                     const { failure: _previousFailure, ...known } = retained;
@@ -83,12 +87,23 @@ export async function settleInterruptedDeploymentReceiptForHost(request: Readonl
                     ...(health === 'unhealthy' ? { failure: { code: 'deployment_health_check_failed', phase: 'activate' } } : {}) };
                 }
             } else {
-                if (!building) continue;
-                state = 'failed';
-                content = { ...retained, steps: settleRunningDeploymentSteps(retained.steps, 'failed'),
-                    failure: { code: 'machine_unavailable', phase: 'build', effectAttempted: false,
-                        failureCause: { phase: 'deployment.controller', errorClass: 'RpcError',
-                            errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, httpStatus: null } } };
+                const builder = header.acceptedExecution?.builder;
+                const preparationSteps = retained.ownServer?.stageLogs?.flatMap(log =>
+                    (log.machineId === controller.machineId && log.installationId === controller.installationId)
+                    || (builder && log.machineId === builder.machineId && log.installationId === builder.installationId)
+                        ? log.steps ?? [] : []);
+                const phase = preparationSteps?.some(step => step.ref === 'build') ? 'build'
+                    : preparationSteps?.some(step => step.ref === 'source') ? 'source' : undefined;
+                if (!phase) continue;
+                // The native child must publish its commit marker against the
+                // same revision before it can change what runs.
+                const stopped = header.cancelRequestedAtMs !== undefined;
+                state = stopped ? 'cancelled' : 'failed';
+                content = { ...retained, steps: settleRunningDeploymentSteps(retained.steps, state),
+                    failure: stopped ? { code: 'cancelled', phase } : retained.failure
+                        ?? { code: 'machine_unavailable', phase, effectAttempted: false,
+                            failureCause: { phase: 'deployment.controller', errorClass: 'RpcError',
+                                errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, httpStatus: null } } };
             }
         } else if (state === 'outcome_unknown' && !receipt.content.failure) {
             content = { ...receipt.content, failure: { code: 'deployment_activation_not_observed', phase: 'observe' } };

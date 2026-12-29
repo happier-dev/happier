@@ -132,8 +132,10 @@ export async function readColdNativeComposeTargetsForHost(input: ColdTargetInput
     if (input.candidateForDeploymentId !== undefined)
         projects.add(resolveNativeComposeCandidateProjectName(input.projectName, input.candidateForDeploymentId));
     for (const projectName of projects) {
-        const targets = await readColdNativeComposeProjectTargets({ ...input, projectName });
-        if (!targets) return null;
+        const inventory = await readColdNativeComposeProjectInventoryForHost({ ...input, projectName },
+            input.composeServices.length === 1 ? input.composeServices[0] : undefined);
+        if (!inventory) return null;
+        const { targets } = inventory;
         if (!targets.some(Boolean)) continue;
         if (selected) throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_conflict',
             error: 'Native service generation is ambiguous' });
@@ -142,13 +144,17 @@ export async function readColdNativeComposeTargetsForHost(input: ColdTargetInput
     return selected ?? input.composeServices.map(() => null);
 }
 
-async function readColdNativeComposeProjectTargets(input: ColdTargetInput): Promise<readonly (ColdTarget | null)[] | null> {
+/** Read the whole project unless the caller only needs a specific service's inventory. */
+export async function readColdNativeComposeProjectInventoryForHost(input: ColdTargetInput, onlyComposeService?: string): Promise<Readonly<{
+    hasContainers: boolean;
+    targets: readonly (ColdTarget | null)[];
+}> | null> {
     const listed = await input.run(['ps', '--all', '--no-trunc', '--filter', `label=com.docker.compose.project=${input.projectName}`,
-        ...(input.composeServices.length === 1 ? ['--filter', `label=com.docker.compose.service=${input.composeServices[0]}`] : []),
+        ...(onlyComposeService !== undefined ? ['--filter', `label=com.docker.compose.service=${onlyComposeService}`] : []),
         '--format', '{{.ID}}']);
     const ids = listed.stdout.trim().split('\n').filter(Boolean);
     if (listed.exitCode !== 0 || ids.some(id => !/^[a-f0-9]{64}$/u.test(id)) || new Set(ids).size !== ids.length) return null;
-    if (!ids.length) return input.composeServices.map(() => null);
+    if (!ids.length) return { hasContainers: false, targets: input.composeServices.map(() => null) };
     const inspected = await input.run(['inspect', '--type', 'container', ...ids]);
     if (inspected.exitCode !== 0) return null;
     let rows: unknown;
@@ -160,11 +166,12 @@ async function readColdNativeComposeProjectTargets(input: ColdTargetInput): Prom
     const inspectedRows: readonly unknown[] = rows;
     const containers = projectNativeComposeContainers(inspectedRows, input.projectName);
     if (!containers || containers.length !== ids.length || containers.some(row => !ids.includes(row.id))) return null;
-    return input.composeServices.map(composeService => {
+    const targets = input.composeServices.map(composeService => {
         const target = readNativeComposeLogTargetForHost(containers, { ...input, composeService });
         return target ? { ...target, configuration: readColdConfiguration(inspectedRows, target, composeService),
             containers: containers.filter(row => target.containerIds.includes(row.id)),
             ...(input.observeTelemetryRelay ? { telemetryRelayCandidates: readTelemetryRelayCandidates(inspectedRows, target.containerIds) } : {}),
         } : null;
     });
+    return { hasContainers: true, targets };
 }

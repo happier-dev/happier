@@ -20,6 +20,8 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/ma
 import { createDeploymentEnvironmentHeaderV1,
     createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DeploymentTransitionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { projectOpenedDeploymentHistoryEntryV1, readFailedDeploymentActivationV1 } from '@happier-dev/deployments';
+import { DeploymentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { configuration } from '@/configuration';
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
@@ -78,7 +80,7 @@ import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity }
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopped' | 'removed' | 'partially-removed' = 'running',
-    homeInventoryMode?: 'plain' | 'e2ee' | 'plainInterruptedBuild' | 'plainInterruptedHealth' | 'plainInterruptedBeforeSwitch', sourceCase?: 'reused-container' | 'foreign-environment' | 'mixed-service-sources', publishedPorts = true, noHealthcheck = false,
+    homeInventoryMode?: 'plain' | 'e2ee' | 'plainInterruptedBuild' | 'plainInterruptedHealth' | 'plainInterruptedHealthAfterStop' | 'plainInterruptedBeforeSwitch' | 'plainInterruptedServiceRename', sourceCase?: 'reused-container' | 'foreign-environment' | 'mixed-service-sources', publishedPorts = true, noHealthcheck = false,
     primaryService = 'app', appliedServiceExports: DeploymentServiceExportV1[] = [], restoration = false, prepareReadRole = false,
     referencePublication?: Readonly<{ host: string; port: string }>, includeUnreadableEnvironment = false, readTelemetryCollectorEndpoint?: () => string | null,
     nestedCompose = false, collectorDomain = false) {
@@ -97,8 +99,10 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
     } });
     // Installed identity is an OS-file boundary; all source and service owners remain real.
     const interruptedBuild = homeInventoryMode === 'plainInterruptedBuild';
-    const interruptedHealth = homeInventoryMode === 'plainInterruptedHealth';
-    const interruptedBeforeSwitch = homeInventoryMode === 'plainInterruptedBeforeSwitch';
+    const stopRequested = homeInventoryMode === 'plainInterruptedHealthAfterStop';
+    const interruptedHealth = homeInventoryMode === 'plainInterruptedHealth' || stopRequested;
+    const serviceRenamed = homeInventoryMode === 'plainInterruptedServiceRename';
+    const interruptedBeforeSwitch = homeInventoryMode === 'plainInterruptedBeforeSwitch' || serviceRenamed;
     const interrupted = interruptedBuild || interruptedHealth || interruptedBeforeSwitch;
     const installationKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
     const installation = { machineId: 'machine-a', installationId: 'installation-a',
@@ -212,9 +216,11 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
     const interruptedId = 'deployment-newer-failed';
     let interruptedRelease: Pick<typeof receipt.content, 'sourceIntent' | 'images' | 'ownServer' | 'steps'> | undefined;
     if (interruptedHealth || interruptedBeforeSwitch) {
-        const image = await docker.registerImage(primaryService, 'next');
-        const nextDocument = document.replace(images[0]!.registryReference, image.registryReference);
-        const nextDefinition = { ...definition, document: nextDocument,
+        const nextService = serviceRenamed ? 'renamed-app' : primaryService;
+        const image = await docker.registerImage(nextService, 'next');
+        const nextDocument = document.replace(JSON.stringify(primaryService), JSON.stringify(nextService))
+            .replace(images[0]!.registryReference, image.registryReference);
+        const nextDefinition = { ...definition, services: [nextService], document: nextDocument,
             composeDigest: `sha256:${createHash('sha256').update(nextDocument).digest('hex')}` };
         const nextAdmission = { ...admission, deploymentId: interruptedId, definition: nextDefinition };
         const nextSource = await createDeploymentSourceMaterializationPort({ registry: createScmBackendRegistry([]),
@@ -234,7 +240,7 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
         interruptedRelease = { sourceIntent: nextDefinition, images: [image],
             steps: [{ id: 'health', label: 'Wait for health', state: 'running' }],
             ownServer: { sources: [nextRetained], approvedInputBasis: {
-                ...receipt.content.ownServer!.approvedInputBasis!, sourceIntent: nextDefinition, images: [image],
+                ...receipt.content.ownServer!.approvedInputBasis!, sourceIntent: nextDefinition, images: [image], services: [nextService],
                 configInputDigests: [{ path: 'compose.yaml', digest: nextDefinition.composeDigest }],
                 manifestFingerprint: nextSource.manifestFingerprint },
             stageLogs: [{ machineId: installation.machineId, installationId: installation.installationId,
@@ -248,6 +254,7 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
     let inventoryReads = 0;
     let interruptedBuildState: string | undefined;
     let interruptedContent: unknown;
+    let readInterruptedActivation: (() => ReturnType<typeof readFailedDeploymentActivationV1>) | undefined;
     const unreadableReads: string[] = [];
     const noticeRows = new Map<string, { id: string } & Record<string, unknown>>();
     const healthLog = vi.spyOn(logger, 'warnLocalFile');
@@ -275,8 +282,10 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
         if (!ownServer) throw new Error('Expected the retained own-server receipt');
         const newer = createDeploymentReceiptDetailV1({ deployment: receiptHeader({
             environmentId: environment.id, id: interruptedId, state: interrupted ? 'outcome_unknown' : 'failed', revision: 2,
+            predecessorDeploymentId: servingDeploymentId,
             contentArtifactId: 'artifact-newer-failed', requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002,
-            ...(interrupted ? { requestedByAccountId: 'owner', acceptedExecution: { v: 1, controller, builder: controller } } : {}) }),
+            ...(interrupted ? { requestedByAccountId: 'owner', acceptedExecution: { v: 1, controller, builder: controller } } : {}),
+            ...(stopRequested ? { cancelRequestedAtMs: 2003 } : {}) }),
             content: { ...receipt.content, machineResults: [], ...interruptedRelease,
                 ...(interruptedBuild ? { steps: [{ id: 'build', label: 'Build images', state: 'running' as const }],
                     ownServer: { ...ownServer, stageLogs: [{ machineId: installation.machineId, installationId: installation.installationId,
@@ -294,6 +303,10 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
                     const stored = decodePlainArtifactStoredContent(transition.contentUpdate.body);
                     if (stored && typeof stored === 'object' && 'body' in stored && typeof stored.body === 'string') {
                         interruptedContent = JSON.parse(stored.body);
+                        readInterruptedActivation = () => readFailedDeploymentActivationV1(link, projectOpenedDeploymentHistoryEntryV1({
+                            deployment: { ...newer.deployment, state: transition.state },
+                            content: DeploymentContentV1Schema.parse(interruptedContent),
+                        }, 'Replacement'));
                     }
                 }
                 return { status: 200, data: { ok: true, environmentId: environment.id, revision: environment.revision,
@@ -443,6 +456,7 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
         targetLinkId: link.id, installationId: 'installation-a', service };
     return { docker, runtime, reads, context, readInput, service, serviceFor, networkId, relayKey, engineId: `recovery-${home}`, get interruptedBuildState() { return interruptedBuildState; },
         get interruptedContent() { return interruptedContent; },
+        readInterruptedActivation: () => readInterruptedActivation?.(),
         async startExporter() {
             await promisify(execFile)(docker.executablePath, ['compose', '--project-name', identity.projectName, 'start', primaryService]);
         },
@@ -1253,8 +1267,46 @@ describe('retained Environment service recovery on first use', () => {
             await fixture.runtime.ensureEnvironmentServices();
             expect(fixture.interruptedBuildState).toBe('failed');
             expect(fixture.interruptedContent).toMatchObject({ failure: { code: 'deployment_activation_not_observed' } });
+            expect(fixture.readInterruptedActivation()).toBeNull();
             expect(fixture.readHandle()).toMatchObject({ deploymentId: 'deployment-a' });
             expect((await fixture.docker.readInvocations()).filter(call => call.args.includes('up'))).toHaveLength(1);
+        } finally { await fixture.dispose(); }
+    }, 20_000);
+
+    it('settles the interrupted activation when Docker reports no surviving containers', async () => {
+        const fixture = await createRestartedEnvironmentFixture('removed', 'plainInterruptedBeforeSwitch');
+        try {
+            await fixture.runtime.ensureEnvironmentServices();
+            expect(fixture.interruptedBuildState).toBe('failed');
+            expect(fixture.interruptedContent).toMatchObject({ failure: { code: 'deployment_activation_not_observed', phase: 'activate' } });
+            expect(fixture.readInterruptedActivation()).toEqual({ runningDeploymentId: null });
+            expect(fixture.readHandle()).toBeNull();
+            expect((await fixture.docker.readInvocations()).filter(call => call.args.includes('up'))).toHaveLength(1);
+        } finally { await fixture.dispose(); }
+    }, 20_000);
+
+    it('does not report an empty project when the incumbent service has a different name', async () => {
+        const fixture = await createRestartedEnvironmentFixture('running', 'plainInterruptedServiceRename');
+        try {
+            await expect(fixture.runtime.ensureEnvironmentServices()).rejects.toMatchObject({
+                errorCode: 'deployment_activation_not_observed',
+            });
+            expect(fixture.interruptedBuildState).toBeUndefined();
+            expect((await fixture.docker.readInvocations()).filter(call => call.args.includes('up'))).toHaveLength(1);
+        } finally { await fixture.dispose(); }
+    }, 20_000);
+
+    it('settles the serving replacement after a late Stop and daemon restart', async () => {
+        const fixture = await createRestartedEnvironmentFixture('running', 'plainInterruptedHealthAfterStop');
+        try {
+            await fixture.docker.changeNativeHealth('app', 'healthy');
+            await fixture.runtime.ensureEnvironmentServices();
+            expect(fixture.interruptedBuildState).toBe('succeeded');
+            expect(fixture.interruptedContent).toMatchObject({
+                machineResults: [{ currentDeploymentId: 'deployment-newer-failed', health: 'healthy' }],
+            });
+            expect(fixture.readHandle()).toMatchObject({ deploymentId: 'deployment-newer-failed' });
+            expect((await fixture.docker.readInvocations()).filter(call => call.args.includes('up'))).toHaveLength(2);
         } finally { await fixture.dispose(); }
     }, 20_000);
 

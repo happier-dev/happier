@@ -2,7 +2,7 @@ import { tmpdir } from 'node:os';
 import { configuration } from '@/configuration';
 import type { DeploymentContentV1, DeploymentReceiptHeaderV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import { authorizePluginExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
-import { readColdNativeComposeTargetsForHost } from '@/daemon/local/services/launch/nativeComposeDiscovery';
+import { readColdNativeComposeProjectInventoryForHost } from '@/daemon/local/services/launch/nativeComposeDiscovery';
 import { readNativeComposeEngine } from '@/daemon/local/services/launch/nativeComposeEngine';
 import { waitForColdDockerEngineConnection } from '@/daemon/local/services/launch/dockerEngineObservation';
 import { createNativeComposeImageIdentity, normalizeNativeComposePlatform } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
@@ -14,7 +14,7 @@ import { resolveOwnServerDeploymentIdentityForHost } from './paths';
 export type InterruptedOwnServerDeploymentObservation = Readonly<{
     health: 'healthy' | 'unverified' | 'unhealthy';
     currentDeploymentId?: string;
-}> | 'not_switched' | 'unavailable' | 'unsupported';
+}> | 'not_switched' | 'no_workload' | 'unavailable' | 'unsupported';
 
 /** Recover the effect from surviving Docker objects, using the existing native readiness wait. */
 export async function observeInterruptedOwnServerDeployment(input: Readonly<{
@@ -46,16 +46,18 @@ export async function observeInterruptedOwnServerDeployment(input: Readonly<{
             if (result.exitCode !== 0) nativeReadFailed = true;
             return result;
         };
-        const discover = () => readColdNativeComposeTargetsForHost({ ...identity, projectName: projection.physicalProjectName,
+        const discover = () => readColdNativeComposeProjectInventoryForHost({ ...identity, projectName: projection.physicalProjectName,
             composeServices: projection.services, run });
-        let targets = await discover();
-        if (!targets && nativeReadFailed) {
+        let inventory = await discover();
+        if (!inventory && nativeReadFailed) {
             // Release admission while the existing Engine observer reconnects.
             await input.markUnconfirmed();
             await waitForColdDockerEngineConnection(launch, signal);
-            targets = await discover();
+            inventory = await discover();
         }
-        if (!targets) return 'unavailable';
+        if (!inventory) return 'unavailable';
+        if (!inventory.hasContainers) return 'no_workload';
+        const { targets } = inventory;
         if (link.activeDeploymentId && link.activeDeploymentId !== deployment.id && targets.every(target => target !== null
             && target.deploymentId === link.activeDeploymentId
             && target.containers.every(row => row.state === 'running'))) return 'not_switched';
