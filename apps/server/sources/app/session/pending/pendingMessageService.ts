@@ -161,7 +161,7 @@ import { readSessionMachineBindingStateInTx } from '@/app/accessKeys/sessionMach
 import { assertManagedWakeOriginCurrentInTx } from '@/app/machines/managed/managedWake';
 import { readManagedSessionInputLifecycleInTx } from '@/app/machines/managed/managedWakeBinding';
 import { readManagedWakeForPendingReplayInTx } from '@/app/machines/managed/managedWakePlacement';
-import { ManagedMachineError } from '@/app/machines/managed/managedRows';
+import { ManagedMachineError, readManagedCurrentRequestId } from '@/app/machines/managed/managedRows';
 import type { PendingActivationAuthorizationV1, PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { SessionMessageReplyAdmissionV1Schema, SessionMessageReplyProgressV1Schema,
     deriveSessionMessageReplyReturnLocalIdV1, type SessionMessageReplyAdmissionV1, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -4595,7 +4595,11 @@ export async function markPendingActivationFailed(params: Readonly<{
     failureCode: PendingActivationFailureCodeV1;
     failureDetails?: PendingActivationFailureDetailsV1;
     /** Only the installation-proof HTTP owner supplies this authenticated authority. */
-    managedController?: Readonly<{ custodianAccountId: string; target: ManagedWakeTargetV1 }>;
+    managedController?: Readonly<{
+        custodianAccountId: string;
+        target: ManagedWakeTargetV1;
+        refusedWakeClaim?: Readonly<{ requestId: string; intentRevision: number }>;
+    }>;
     /** Only the machine socket supplies this, from what it proved: the computer a guest's start waits for. */
     guestStartComputer?: ProvenMachineInstallation;
     /** Authenticated route facts only; an Account bearer has no Machine identity. */
@@ -4623,9 +4627,11 @@ export async function markPendingActivationFailed(params: Readonly<{
             await acquireSessionAccountCursorLocksInTx(tx, [params.sessionId]);
             let retainQueueForManualStart = false;
             if (params.managedController) {
-                const { target, custodianAccountId } = params.managedController;
+                const { target, custodianAccountId, refusedWakeClaim } = params.managedController;
                 const row = await tx.managedMachine.findUnique({ where: { id: target.managedId } });
                 if (!row || custodianAccountId !== params.actorUserId || row.custodianAccountId !== custodianAccountId
+                    || (refusedWakeClaim && (row.intentRevision !== refusedWakeClaim.intentRevision
+                        || readManagedCurrentRequestId(row) !== refusedWakeClaim.requestId))
                     || target.origin.kind !== 'session-input' || target.origin.session.sessionId !== params.sessionId
                     || target.origin.pendingRequestId !== params.requestId || target.origin.requestedAt !== params.requestedAt) {
                     throw new ManagedMachineError('permission_denied');

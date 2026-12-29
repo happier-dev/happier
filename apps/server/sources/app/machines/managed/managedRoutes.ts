@@ -15,6 +15,7 @@ import { isSessionSpawnNewActionIdV1, getManagedBoundSetupReportActionIdsV1, SES
 import { ExternalActionRetainedWorkflowRootV1Schema, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ManagedControllerResizeReportV1Schema, ManagedGetBatchInputV1Schema, ManagedGetBatchOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { reportManagedResize } from './managedMutations';
+import { canTakeManagedWakeInTx, matchesManagedWakeTakeoverTarget } from './managedWakeTakeover';
 import { isManagedEnrollmentRecoveryChildV1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_CANCEL_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_HTTP_EFFECT_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { FastifyRequest, FastifyReply } from "fastify";
 import { z } from 'zod/mini';
@@ -39,12 +40,12 @@ import { admitManagedAcquire, workflowRunSandboxClaimWhere } from "./managedAcqu
 import { readPluginInstallationPublisherHeaderValue } from '@/app/plugins/installations/publisherProof';
 import { DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES, resolveWorkflowAutomationWorkerPublisher } from '@/app/api/routes/automations/automationWorkerPublisher';
 import { submitManagedAcquire, reportManagedAcquire, createManagedBootstrapCredential, requireManagedEnrollmentRowInTx, admitManagedControl, submitManagedIntent, reportManagedIntent, admitManagedPolicy, prepareManagedPolicy, reportManagedStoppedObservationInTx } from "./managedMutations";
-import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, requireManagedControllerFromFacts, requireManagedHomeInTx, sameManagedInput, readManagedCurrentRequestId, readManagedSettledRebuildRequestId, isAcceptedManagedDelete, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment, readManagedJsonEqualityOperand, type ManagedPairingBinding, type StoredManagedMachine } from "./managedRows";
+import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, requireManagedControllerFromFacts, requireManagedHomeInTx, sameManagedInput, readManagedCurrentRequestId, readManagedSettledRebuildRequestId, isAcceptedManagedDelete, readManagedAdmissionState, readManagedController, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment, readManagedJsonEqualityOperand, type ManagedPairingBinding, type StoredManagedMachine } from "./managedRows";
 import { isHomeProvidedMachine, isHomeRunManagedMachine } from "./managedMachineProjection";
 import { getManagedMachine, getManagedMachineBatch, listManagedMachines, cancelManagedCreation, cancelManagedWaitingRun, admitsManagedTargetInTx, hasManagedRequesterRepositoryCacheInTx, readManagedPairingBinding, revokePendingManagedPairingInTx } from "./managedRead";
 import { readHostedForegroundPairingManagedId } from "./hostedForegroundPairing";
 import { isPairingPresentUserSignIn } from "@/app/api/utils/requirePresentUser";
-import { bindPresetAcquiredMachineToAutomationRunInTx, readAdmittedManagedWakeTargetsInTx, readManagedWakeTargets } from './managedWake';
+import { admitManagedWakeOriginInTx, bindPresetAcquiredMachineToAutomationRunInTx, readAdmittedManagedWakeTargetsInTx, readManagedWakeTargets } from './managedWake';
 import { markPendingActivationFailed } from '@/app/session/pending/pendingMessageService';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
 import { resolveMachineSetup, reportMachineSetup, recordManagedBootstrapInstalledInTx, skipManagedMachineSetup } from './machineSetup';
@@ -259,7 +260,7 @@ async function requireSignedManagedEnrollmentInTx(tx: Tx, request: FastifyReques
 }
 
 /** Same installation identity authenticates policy-owned HTTP effects; it never mints a public Action envelope. */
-export async function requireManagedPolicyRequest(request: FastifyRequest, path: string, input: Readonly<{ homeId: string; managedId: string; requestId?: string }>, phase: 'admit' | 'current' | 'submit' | 'report' | 'reconcile' | 'read' | 'activation-failure' | 'observe-stop' | 'report-workspace-cli', publicationTx?: Tx) {
+export async function requireManagedPolicyRequest(request: FastifyRequest, path: string, input: Readonly<{ homeId: string; managedId: string; requestId?: string; controller?: { machineId: string; installationId: string } }>, phase: 'admit' | 'current' | 'submit' | 'report' | 'reconcile' | 'read' | 'activation-failure' | 'observe-stop' | 'report-workspace-cli', publicationTx?: Tx) {
     const raw = request.headers[MANAGED_POLICY_PROOF_HEADER];
     if (typeof raw !== 'string') throw new ManagedMachineError('permission_denied');
     const carrier = decodeManagedPolicyProofV1(raw);
@@ -298,7 +299,21 @@ export async function requireManagedPolicyRequest(request: FastifyRequest, path:
         const expectedResourceDigest = structuralProof ? managedPolicyDigestV1('resource', null)
             : nativeTarget && managedPolicyDigestV1('resource', nativeTarget);
         const acceptedSource = carrier.purpose.kind === 'accepted-input-start' ? carrier.purpose.target : undefined;
+        const wakeTakeover = (phase === 'read' || phase === 'admit') && !carrier.actionOrigin
+            && !!acceptedSource && !currentSigner && matchesManagedWakeTakeoverTarget(row, acceptedSource)
+            && sameManagedInput(input.controller, binding.controller)
+            && binding.controller.machineId === carrier.payload.machineId && binding.controller.installationId === carrier.payload.installationId
+            && binding.expectedIntentRevision === row.intentRevision;
+        const movedWakeFailure = phase === 'activation-failure' && admittedPolicyRequest && !!acceptedSource
+            && currentAdmission?.kind === 'policy' && sameManagedInput(currentAdmission.request.purpose, carrier.purpose)
+            && !sameManagedInput(acceptedSource.controller, currentAdmission.request.controller)
+            && row.intentRevision === binding.expectedIntentRevision
+            && binding.expectedIntentRevision === acceptedSource.expectedIntentRevision + 1
+            && binding.controller.machineId === carrier.payload.machineId && binding.controller.installationId === carrier.payload.installationId
+            && sameManagedInput(binding.controller, currentAdmission.request.controller)
+            && (currentSigner || !pending && sameManagedInput(acceptedSource.controller, machine.controller));
         const activationFailureSigner = phase === 'activation-failure' && acceptedSource
+            && sameManagedInput(acceptedSource.controller, machine.controller)
             && acceptedSource.homeId === row.homeId && acceptedSource.managedId === row.id && acceptedSource.enrolledMachineId === row.enrolledMachineId
             && carrier.payload.machineId === acceptedSource.controller?.machineId && carrier.payload.installationId === acceptedSource.controller?.installationId
             && binding.expectedIntentRevision === acceptedSource.expectedIntentRevision && sameManagedInput(binding.controller, acceptedSource.controller);
@@ -312,7 +327,7 @@ export async function requireManagedPolicyRequest(request: FastifyRequest, path:
             && (!controller?.managedResource || (carrier.purpose.kind === 'retention'
                 && machine.retention.kind !== 'until-delete' && machine.retention.effect === 'stop'));
         if (request.userId !== row.custodianAccountId || carrier.payload.accountId !== row.custodianAccountId
-            || !(currentSigner || (!targetFact && (submittedSigner || activationFailureSigner || accountExecutor))) || binding.homeId !== row.homeId || binding.managedId !== row.id
+            || !(currentSigner || (!targetFact && (submittedSigner || activationFailureSigner || movedWakeFailure || accountExecutor || wakeTakeover))) || binding.homeId !== row.homeId || binding.managedId !== row.id
             || binding.purpose !== carrier.purpose.kind || binding.purposeDigest !== managedPolicyPurposeDigestV1(carrier.purpose, carrier.actionOrigin)
             || binding.method !== 'POST' || binding.path !== path || binding.bodyDigest !== managedPolicyDigestV1('body', request.body)
             || binding.resourceDigest !== expectedResourceDigest
@@ -325,13 +340,20 @@ export async function requireManagedPolicyRequest(request: FastifyRequest, path:
             requireManagedControllerFromFacts({ custodianAccountId: row.custodianAccountId,
                 controller: { machineId: carrier.payload.machineId, installationId: carrier.payload.installationId } }, controller);
         }
+        if (phase === 'read' && wakeTakeover && acceptedSource) {
+            if (!await canTakeManagedWakeInTx(tx, row, acceptedSource, binding.controller, { candidate: controller ?? undefined })) {
+                throw new ManagedMachineError('admission_unavailable');
+            }
+            const origin = await admitManagedWakeOriginInTx(tx, { row, target: acceptedSource, takeover: true });
+            if (!origin.acceptedWork) throw new ManagedMachineError('admission_unavailable');
+        }
         if (phase === 'current' || phase === 'submit' || cleanupReconciliation) {
             if (!admittedPolicyRequest || (cleanupReconciliation && binding.requestId !== input.requestId)) throw new ManagedMachineError('request_conflict');
             // Signed installation/Account/target custody above authenticates
             // this call. Admission owns policy; follow-ups consume its request,
             // including after the source guest retires during finite work.
         }
-        return { carrier, custodianAccountId: row.custodianAccountId, row };
+        return { carrier, custodianAccountId: row.custodianAccountId, row, wakeTakeover, movedWakeFailure };
     };
     return publicationTx ? verify(publicationTx) : inTx(verify, { readOnly: true });
 }
@@ -480,11 +502,13 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
         return inReadSnapshot(async tx => {
             const current = await requireSignedManagedPolicyControllerInTx(tx, request.body, request.userId);
             const wakeRequest = { actorAccountId: request.userId, request: { homeId, controller } };
-            const wakeRead = selectedIds ? { targets: [], presetAcquisitions: undefined } : await readAdmittedManagedWakeTargetsInTx(tx, wakeRequest);
+            const nativeCredentials = request.body.includeNativeCredentialBindings;
+            const wakeRead = target || (selectedIds && nativeCredentials) ? { targets: [], presetAcquisitions: undefined }
+                : await readAdmittedManagedWakeTargetsInTx(tx, { ...wakeRequest, managedIds: selectedIds,
+                    ...(!nativeCredentials ? { signedInstallation: current } : {}) });
             const targets = wakeRead.targets;
             const presetAcquisitions = wakeRead.presetAcquisitions;
             const installedController = { controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId };
-            const nativeCredentials = request.body.includeNativeCredentialBindings;
             const accountAccess = !nativeCredentials && selectedIds
                 && await resolveSignedManagedAccountExecutorInTx(tx, {
                     ...current,
@@ -515,12 +539,12 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
             } else {
                 rows.push(...await readRows(placement));
             }
-            if (!selectedIds && !nativeCredentials) {
+            if (!target && !nativeCredentials) {
                 const included = new Set(rows.map(row => row.id));
-                const wakeIds = [...new Set(targets.filter(target => !target.controller && !included.has(target.managedId))
-                    .map(target => target.managedId))];
+                const wakeIds = [...new Set(targets.filter(wake => !included.has(wake.managedId)
+                    && (wake.controller || !selectedIds)).map(wake => wake.managedId))];
                 for (const ids of portableQueryChunks({ values: wakeIds, bindingsPerValue: 1, fixedBindings: 10 })) {
-                    rows.push(...await readRows(controllerless, ids));
+                    rows.push(...await readRows({}, ids));
                 }
             }
             const retentionContinuations = rows.flatMap(row => {
@@ -562,10 +586,8 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
             const targetPresetContent = target?.includePresetContent && targetAdmitted && targetRow?.controllerMachineId
                 && targetMachine && isManagedOpaquePresetMachineV1(targetMachine)
                 ? readManagedOpaquePresetContent(targetRow) : undefined;
-            // Exact scheduling reads discover origins only for rows selected by the signed census.
-            const wakeTargets = selectedIds && !target && !nativeCredentials && machines.length > 0
-                ? (await readAdmittedManagedWakeTargetsInTx(tx, { ...wakeRequest, managedIds: machines.map(machine => machine.id) })).targets
-                : targets;
+            const machineIds = new Set(machines.map(machine => machine.id));
+            const wakeTargets = targets.filter(wake => machineIds.has(wake.managedId));
             return { machines, retentionContinuations, targets: wakeTargets,
                 ...(presetAcquisitions && presetAcquisitions.length > 0 ? { presetAcquisitions } : {}),
                 ...(targetAdmitted === undefined ? {} : { targetAdmitted }),
@@ -617,13 +639,19 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
             if (verified.carrier.purpose.kind !== 'accepted-input-start'
                 || !sameManagedInput(verified.carrier.purpose.target, request.body.target)) throw new ManagedMachineError('permission_denied');
             const target = verified.carrier.purpose.target;
-            if (target.origin.kind !== 'session-input') throw new ManagedMachineError('permission_denied');
+            if (target.origin.kind !== 'session-input' || verified.movedWakeFailure && request.body.failureCode !== 'managed_start_refused') {
+                throw new ManagedMachineError('permission_denied');
+            }
             const result = await markPendingActivationFailed({ actorUserId: request.userId,
                 sessionId: target.origin.session.sessionId, requestId: target.origin.pendingRequestId,
                 requestedAt: target.origin.requestedAt, failureCode: request.body.failureCode,
                 diagnosticContext: { route: '/v1/machines/managed/controller/activation-failed', callerMachineId: verified.carrier.payload.machineId,
                     callerInstallationId: verified.carrier.payload.installationId },
-                managedController: { target, custodianAccountId: verified.custodianAccountId } });
+                managedController: { target: verified.movedWakeFailure
+                    ? { ...target, controller: readManagedController(verified.row) } : target,
+                    custodianAccountId: verified.custodianAccountId,
+                    ...(verified.movedWakeFailure ? { refusedWakeClaim: { requestId: verified.carrier.payload.managedPolicy!.requestId,
+                        intentRevision: verified.row.intentRevision } } : {}) } });
             if (!result.ok) return reply.code(result.error === 'session-not-found' ? 404
                 : result.error === 'forbidden' ? 403 : result.error === 'invalid-params' ? 400 : 500).send({ error: result.error });
             if (result.didFail) await emitPendingChanged({ sessionId: target.origin.session.sessionId,
@@ -860,8 +888,9 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                 throw new ManagedMachineError('permission_denied');
             }
             const requestId = requestAuthority === 'creation' ? row.admittedActionRequestId : readManagedCurrentRequestId(row);
-            const current = await requireCurrentManagedMachineRowInTx(tx, row, { ...request.body, requestId },
-                { requestAuthority, allowInactiveCurrentIntent: requestAuthority === 'intent' });
+            const current = await requireCurrentManagedMachineRowInTx(tx, row, { ...request.body, requestId,
+                ...('wakeTakeover' in proof && proof.wakeTakeover ? { controller: readManagedController(row)! } : {}),
+            }, { requestAuthority, allowInactiveCurrentIntent: requestAuthority === 'intent' });
             if (request.externalActionEffectActionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1
                 || 'accountContext' in proof && proof.accountContext) {
                 requireReviewedManagedOneOffEnrollment(current);

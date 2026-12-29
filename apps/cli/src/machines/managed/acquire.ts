@@ -3,7 +3,7 @@ import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machin
 import { projectAdmittedManagedMachinePresetForRecipientV1, type ManagedAdmissionPresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentCarrierV1';
 import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import type { ManagedWorkspaceLocatorV2, ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { isManagedPowerAsleepV1, resolveMachineRetentionPolicyV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { isManagedPowerAsleepV1, resolveMachineRetentionPolicyV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { managedMachineSetupHasWorkV1, prepareManagedOpaquePresetAcquireV1 } from '@happier-dev/cli-common/machines/managed';
 import { resolvePublicReleaseRingLabelForId } from '@happier-dev/release-runtime/releaseRings';
 import { createExternalActionRequesterServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
@@ -33,7 +33,7 @@ import { readManagedMachineFull } from './readManagedMachine';
 import { ManagedAdmissionInputV1Schema, isManagedPresetAcquireInputV1, managedWorkspaceAttachmentIdV1, ManagedControlAdmissionInputV1Schema, MANAGED_CONTROL_ACTION_IDS_V1, resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh/shellQuote';
 import { ManagedIntentResultSchema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, isManagedMetadataControlActionIdV1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, isManagedMetadataControlActionIdV1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedMetadataControlAdmissionOutputV1Schema, projectManagedMetadataControlResultV1,
     type ManagedDeleteTailnetWarningV1, type ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { settleManagedMachineResize } from '@happier-dev/cli-common/machines/managed';
@@ -58,7 +58,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/actions/pro
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readInputPath } from '@happier-dev/protocol/inputs';
 import { computeManagedNativeResourceIdentityCommitmentV1 } from '@happier-dev/protocol/machines/managed/nativeResourceIdentityCommitmentV1';
-import { ManagedBootstrapCarrierV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { ManagedBootstrapCarrierV1Schema, ProviderObservationV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { captureManagedPendingNativeIdentity, captureManagedSubmittedNativeIdentity, normalizeRemoteFirstPartyHomeDir, readManagedIssuedNativeFact,
     type CapturedManagedNativeIdentity } from '@happier-dev/cli-common/machines/managed/reconcile';
 import { createManagedNativeInvocation, reconcileManagedMachine, resolveManagedRoleCredentialAuthorizations, resolveManagedRoleRuntime, type WorkspaceTrustTask } from './reconcile';
@@ -924,12 +924,12 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
             && machine.observation.power === 'running' && machine.observation.nativeExpiry !== undefined);
     async function openPolicyMachine(machine: ManagedMachineV1, options: Pick<ManagedMachineExecutionOptions, 'requestId' | 'signal' | 'context' | 'policyPurpose' | 'policyMachine'>,
         action: ManagedMachineActionIdV1, hydrator: ManagedPresetHydrator, sessionId?: string): Promise<ManagedMachineFullV1> {
-        if (!isManagedOpaquePresetMachineV1(machine)) {
-            return machine;
-        }
+        const foreignWake = options.policyPurpose?.kind === 'accepted-input-start'
+            && machine.controller && !isDeepStrictEqual(machine.controller, input.controller);
+        if (!isManagedOpaquePresetMachineV1(machine) && !foreignWake) return machine;
         // Signed effects without preset bytes use their bound context edge.
         const client = createManagedMachineControllerClient(input, options, action, hydrator);
-        client.assertConnection(machine);
+        client.assertConnection(options.policyMachine ?? machine);
         const context = await client.post('/v1/machines/managed/controller/context', {
             homeId: machine.homeId, managedId: machine.id, expectedIntentRevision: machine.intentRevision,
             controller: input.controller, ...(sessionId ? { sessionId } : {}),
@@ -939,7 +939,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
             || retained.machine.intentRevision !== machine.intentRevision) {
             throw new ManagedMachineControllerError('intent_changed');
         }
-        client.assertConnection(retained.machine);
+        if (!isDeepStrictEqual(retained.machine.controller, machine.controller)) throw new ManagedMachineControllerError('intent_changed');
         return retained.machine;
     }
     async function openTarget(request: ManagedSessionTargetRequest): Promise<ManagedSessionTarget>;
@@ -1328,18 +1328,44 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                 invoke: invocation.invoke, signal: options.signal });
             if (result.kind !== 'confirmed') throw new ManagedMachineControllerError(result.code);
         },
+        async qualifyWakeTakeover(structuralMachine: ManagedMachineV1, purpose: ManagedPolicyPurposeV1,
+            options: Pick<ManagedMachineExecutionOptions, 'requestId' | 'signal'>) {
+            if (purpose.kind !== 'accepted-input-start' || purpose.target.origin.kind !== 'session-input'
+                || !structuralMachine.controller || isDeepStrictEqual(structuralMachine.controller, input.controller)) return;
+            const hydrator = createManagedPresetHydrator(input);
+            const readOptions = { ...options, policyPurpose: purpose,
+                policyMachine: { ...structuralMachine, controller: input.controller } };
+            try {
+                const machine = await openPolicyMachine(structuralMachine, readOptions, MANAGED_INSPECT_ACTION_ID_V1, hydrator);
+                if (!machine.resource) return;
+                const provisioner = resolveRetainedMachineProvisioner(input.runtimeRegistry.contributes.machineProvisioners, machine.launch)?.definition;
+                if (!provisioner || provisioner.billing.location !== 'cloud' || !provisioner.actions.power
+                    || readMachineProvisionerSessionPlacementV1(provisioner, machine.launch.choices)?.kind === 'controller-local'
+                    || !resolveMachineWakeNativeIntentV1(machine.observation?.power, provisioner.retention.supportedIntents)) return;
+                const native = createManagedNativeInvocation({ input, options, machine, action: MANAGED_INSPECT_ACTION_ID_V1 }, () => machine);
+                if (machine.bootstrapCredentialRef) await native.bootstrapCredential.read(machine);
+                const observed = ProviderObservationV1Schema.parse(await native.invoke('inspect', { resource: machine.resource.value }));
+                if (observed.availability !== 'present' || observed.storage === 'lost' || !isManagedPowerAsleepV1(observed.power)) return;
+                return { machine, hydrator };
+            } catch {
+                options.signal?.throwIfAborted();
+                // Opening and inspecting are availability checks for an optional controller.
+                return;
+            }
+        },
         async executePolicy(structuralMachine: ManagedMachineV1, purpose: ManagedPolicyPurposeV1,
-            callerOptions: ManagedMachineExecutionOptions): Promise<JsonValue> {
+            callerOptions: ManagedMachineExecutionOptions,
+            qualification?: Readonly<{ machine: ManagedMachineFullV1; hydrator: ManagedPresetHydrator }>): Promise<JsonValue> {
             // Going on with somebody's Delete, a Stop must hold like one of their own call.
             const options = purpose.kind === 'creation-cleanup' && structuralMachine.creationState === 'active'
                 ? holdManagedDeleteStop(callerOptions) : callerOptions;
-            const hydrator = createManagedPresetHydrator(input);
+            const hydrator = qualification?.hydrator ?? createManagedPresetHydrator(input);
             if (!options.context?.operationAcceptance?.operationId || !options.context.operationOwnerUpdate
                 || options.context.externalActionCredential || options.context.externalActionExecutionAuthorization) {
                 throw new ManagedMachineControllerError('admission_unavailable');
             }
             const contextOptions = { ...options, policyPurpose: purpose, policyMachine: structuralMachine };
-            const machine = await openPolicyMachine(structuralMachine, contextOptions,
+            const machine = qualification?.machine ?? await openPolicyMachine(structuralMachine, contextOptions,
                 structuralMachine.desired === 'delete' ? 'machines.managed.delete' : 'machines.managed.power.set', hydrator);
             if (purpose.kind === 'accepted-input-start' && purpose.target.origin.kind === 'finite-command') {
                 const origin = options.actionOrigin?.binding;
@@ -1383,13 +1409,14 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                         guestAsleep = !await wait(guestAsleep ? undefined : changes);
                     }
                 }
-                const admissionOptions = { ...options, policyPurpose: prepared.purpose, policyMachine: machine };
+                const candidateView = qualification ? { ...structuralMachine, controller: input.controller } : machine;
+                const admissionOptions = { ...options, policyPurpose: prepared.purpose, policyMachine: candidateView };
                 const admissionClient = createManagedMachineControllerClient(input, admissionOptions,
                     purpose.kind === 'creation-cleanup' ? 'machines.managed.delete' : 'machines.managed.power.set', hydrator);
-                admissionClient.assertConnection(machine);
+                admissionClient.assertConnection(candidateView);
                 // Ask may settle before admit-policy runs. The original signed
                 // target is already sufficient for the pending owner's exact CAS.
-                failureClient = admissionClient;
+                if (!qualification) failureClient = admissionClient;
                 const policyInput = ManagedPolicyAdmissionInputV1Schema.parse({ ...admissionClient.correlation(machine), purpose: prepared.purpose });
                 // The controller opens the preview for execution. Action review consumes the
                 // existing public read shape and receives only its own recipient envelope.
@@ -1450,6 +1477,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                     options.context!.operationOwnerUpdate!.update({ domainRef: { kind: 'managedMachine', id: admitted.machine.id } });
                     currentOptions.context?.operationAcceptance?.accept(accepted);
                     ownerStarted = true;
+                    if (qualification) failureClient = createManagedMachineControllerClient(input, currentOptions, action, hydrator);
                     return await reconcileManagedIntent({ input: { ...input, ...(prepared.bridge ? { managedGuestActivity: prepared.bridge } : {}) },
                         options: currentOptions, client, machine: admitted.machine, action,
                         onDeleteWarning: warning => { deleteWarning = warning; } });
@@ -1479,9 +1507,13 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                             : code === 'approval_expired' ? 'managed_start_expired'
                                 : code === 'approval_canceled' || code === 'action_disabled' || code === 'permission_denied'
                                     ? 'managed_start_refused' : 'managed_start_failed';
-                    await failureClient.post('/v1/machines/managed/controller/activation-failed', ManagedPendingActivationFailureRequestV1Schema.parse({
+                    const report = failureClient.post('/v1/machines/managed/controller/activation-failed', ManagedPendingActivationFailureRequestV1Schema.parse({
                         target: purpose.target, failureCode,
                     }), PendingActivationFailureResponseV1Schema, null);
+                    if (qualification) await report.catch(reportError => logger.warnLocalFile('[managed-policy.activation-failure-report]', {
+                        managedId: machine.id, code: reportError instanceof ManagedMachineControllerError ? reportError.code : 'admission_unavailable',
+                    }));
+                    else await report;
                 }
                 throw error;
             } finally {

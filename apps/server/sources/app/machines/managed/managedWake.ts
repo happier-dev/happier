@@ -50,6 +50,8 @@ import { PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1 } from '@/app/plugins/w
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { canHomeStartManagedMachine, isManagedMachineObservedAsleep } from './managedMachineProjection';
 import { admitManagedControl } from './managedMutations';
+import { isOnlineFullWakeInstallation, matchesManagedWakeTakeoverTarget, readManagedWakeOffersInTx, readManagedWakeTakeoverRecipientsInTx } from './managedWakeTakeover';
+import type { ManagedProjectionController } from './managedRows';
 import { readMachineAudienceAccountIdsForMachinesInTx } from '@/app/machines/machineRecipientWork';
 import { ManagedMachineError, hasBoundManagedLifecycle, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedAdmissionState, readManagedController, readManagedEnrollmentAccountId, resolveManagedMachineRoleInTx, type StoredManagedMachine } from './managedRows';
 import { forwardRpcCall } from '@/app/api/socket/rpc/forwardRpcCall';
@@ -63,7 +65,7 @@ import { serializeMachinePresence } from '@/app/machines/machineSerialization';
 import { isManagedWakeOwnPressActionId, isManagedWakeStartedForRequesterActionId } from '@happier-dev/protocol/actions/agentStartActions';
 import { hasManagedWakeAuthority, isManagedWakeGuestReachableInTx, isManagedWakeMessageActionId, mayMemberStillStartInTx, readManagedWakeTargetBindingInTx, readManagedWakeTargetBindingsInTx, readManagedSessionInputLifecycleInTx } from './managedWakeBinding';
 import { readManagedWakeSessionIdsForGuestsInTx, readManagedWakeSessionsInTx, readPendingManagedWakeTargetsInTx,
-    readPendingManagedWakeInputTarget, readSessionContextWakePlacementsInTx, type ContextWakePlacementScope } from './managedWakePlacement';
+    readPendingManagedWakeInputTarget, readSessionContextWakePlacementsInTx, readStoredPendingManagedWakeTarget, type ContextWakePlacementScope } from './managedWakePlacement';
 import { readPendingSessionInputAdmission } from '@/app/session/pending/pendingInputAdmission';
 import { pendingNativeAnswerWhere } from '@/app/session/pending/pendingQueueVisibility';
 import { readRetainedPendingNativeAnswerReceipt } from '@/app/session/pending/retainedPendingNativeAnswerReceipt';
@@ -441,8 +443,13 @@ export async function publishManagedWakeChangeInTx(tx: Tx, target: ManagedWakeTa
     // must reach the existing policy classifier, including after a lost live hint.
     // A controllerless computer may be the Home's own to start; its worker reads the same accepted work.
     if (!target.controller) afterTx(tx, () => emitHostedPresetWake({ kind: 'machine', machineId: target.enrolledMachineId, acceptedWork: true }));
+    const row = target.controller && target.origin.kind === 'session-input'
+        ? await tx.managedMachine.findUnique({ where: { id: target.managedId } }) : null;
+    const wakeMachineIds = row && row.custodianAccountId === accountId && matchesManagedWakeTakeoverTarget(row, target)
+        ? await readManagedWakeTakeoverRecipientsInTx(tx, row) : [];
     return markAccountChanged(tx, { accountId, kind: 'account', entityId: target.managedId,
-        hint: { managedMachinePolicy: true, ...(target.controller ? { machineId: target.controller.machineId } : {}) } });
+        hint: { managedMachinePolicy: true, ...(target.controller ? { machineId: target.controller.machineId } : {}),
+            ...(wakeMachineIds.length ? { wakeMachineIds } : {}) } });
 }
 
 /** An answer can wake its enrolled computer. Its Session needs the original runner. Without a target, says whether the computer is off. */
@@ -927,6 +934,7 @@ export async function assertManagedWakeOriginCurrentInTx(tx: Tx, input: Readonly
     actionOrigin?: ExternalActionExecutionAuthorizationV1;
     /** Definite native refusal may itself establish unavailable storage. It never authorizes a native effect. */
     allowUnavailableObservation?: true;
+    takeover?: true;
 }>): Promise<void> {
     await admitManagedWakeOriginInTx(tx, input);
 }
@@ -946,6 +954,7 @@ async function assertManagedWakeOriginCurrentInternalInTx(tx: Tx, input: Readonl
     row: StoredManagedMachine; target: ManagedWakeTargetV1;
     actionOrigin?: ExternalActionExecutionAuthorizationV1;
     allowUnavailableObservation?: true;
+    takeover?: true;
     contextDelivery?: NonNullable<Awaited<ReturnType<typeof readManagedContextDeliveryWakeInTx>>>;
 }>, verifiedBinding?: VerifiedExternalActionBinding): Promise<AdmittedManagedWakeOrigin> {
     const target = ManagedWakeTargetV1Schema.parse(input.target);
@@ -981,6 +990,10 @@ async function assertManagedWakeOriginCurrentInternalInTx(tx: Tx, input: Readonl
         actorAccountId = session.accountId;
         // A followed Session's text is its source's. Input a computer passed on names its author only when Home verified one.
         const receipt = pending && readPendingSessionInputAdmission({ sessionId: session.id, accountId: session.accountId, pending });
+        if (input.takeover && (answer || actorAccountId !== row.custodianAccountId
+            || !receipt || receipt.actorAccountId !== row.custodianAccountId || receipt.followDeliveryV1)) {
+            throw new ManagedMachineError('admission_unavailable');
+        }
         causedByAccountId = answer?.authorization.actor.accountId ?? (receipt && !receipt.followDeliveryV1 ? receipt.actorAccountId ?? null : null);
         startsByItself = answer !== undefined
             || mayInputStartComputer(receipt ?? undefined, { actorAccountId, custodianAccountId: row.custodianAccountId });
@@ -1101,13 +1114,16 @@ async function readAcceptedWorkWakeTargetsInTx(tx: Tx, input: Readonly<{
     settledWakeRevisions: ReadonlyMap<string, number>;
     /** By guest: leaves out work that was already there when its computer went to sleep. A message only ever waits for one that is off. */
     asleepSince?: ReadonlyMap<string, number>;
+    takeover?: Readonly<{ accountId: string; managedIds: ReadonlySet<string> }>;
 }>): Promise<ManagedWakeTargetV1[]> {
     const isNewWork = (machineId: string, at: Date) => at.getTime() >= (input.asleepSince?.get(machineId) ?? 0);
     const isServedController = (controller: ManagedWakeTargetV1['controller']) => !controller
         || controller.machineId === input.controller?.machineId && controller.installationId === input.controller.installationId;
-    const candidateMachineIds = new Set(input.managedIdByGuest.keys());
     const managedIds = new Set(input.managedIdByGuest.values());
+    const candidateMachineIds = new Set([...input.managedIdByGuest].flatMap(([guest, id]) =>
+        input.takeover?.managedIds.has(id) ? [] : [guest]));
     const targets: ManagedWakeTargetV1[] = [];
+    const takeoverTargets: ManagedWakeTargetV1[] = [];
     // Accepted origins retain their original controller. Select by immutable
     // managed identity; the current row remains the controller-custody authority.
     const waitingSessionIds: string[] = [];
@@ -1128,13 +1144,14 @@ async function readAcceptedWorkWakeTargetsInTx(tx: Tx, input: Readonly<{
     if (waitingSessionIds.length > 0) {
         const wakeSessions = await readManagedWakeSessionsInTx(tx, waitingSessionIds);
         // An installed controller asks its owner about input that may not start the computer. The Home has nobody to ask.
-        const currentTargets = await readPendingManagedWakeTargetsInTx(tx, wakeSessions, { onlyStartingByItself: !input.controller });
-        for (const sessionId of waitingSessionIds) {
-            const current = currentTargets.get(sessionId);
-            if (current && current.homeId === input.homeId
-                && isServedController(current.controller)) {
-                targets.push(current);
-            }
+        const currentTargets = await readPendingManagedWakeTargetsInTx(tx, wakeSessions, {
+            onlyStartingByItself: !input.controller, takeoverAccountId: input.takeover?.accountId,
+            takeoverManagedIds: input.takeover?.managedIds,
+        });
+        for (const current of currentTargets.values()) {
+            if (current.homeId !== input.homeId) continue;
+            if (input.takeover?.managedIds.has(current.managedId)) takeoverTargets.push(current);
+            else if (isServedController(current.controller)) targets.push(current);
         }
     }
     const nativeAnswers: NonNullable<ReturnType<typeof readQueuedNativeAnswerWakeOrigin>>[] = [];
@@ -1244,7 +1261,8 @@ async function readAcceptedWorkWakeTargetsInTx(tx: Tx, input: Readonly<{
             assignedTargets.push(target);
         }
     }
-    return [...targets, ...assignedTargets].filter(target => managedIds.has(target.managedId));
+    return [...targets, ...assignedTargets].filter(target => managedIds.has(target.managedId)
+        && !input.takeover?.managedIds.has(target.managedId)).concat(takeoverTargets);
 }
 
 const homeWokenMachineWhere = { controllerMachineId: null, presetId: { not: null }, archivedAt: null, creationState: 'active', allocation: 'bound',
@@ -1334,12 +1352,16 @@ export async function hasMachineWorkSinceInTx(tx: Tx, input: Readonly<{ homeId: 
 /** Consumes the installed controller's admission in this transaction. */
 export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; request: ManagedWakeTargetsReadRequestV1; managedIds?: readonly string[];
+    signedInstallation?: ManagedProjectionController;
 }>) {
     const { request } = input;
-    const readRows = (ids?: readonly string[]) => tx.managedMachine.findMany({ where: { homeId: request.homeId,
+    const signed = input.signedInstallation;
+    const offerTakeover = signed && isOnlineFullWakeInstallation(signed, input.actorAccountId);
+    const readRows = (ids?: readonly string[], takeover = false) => tx.managedMachine.findMany({ where: { homeId: request.homeId,
         ...(ids ? { id: { in: [...ids] } } : {}),
-        OR: [{ controllerMachineId: request.controller.machineId, controllerInstallationId: request.controller.installationId },
-            { controllerMachineId: null }],
+        ...(takeover ? { controllerMachineId: { not: request.controller.machineId }, desired: { in: ['stop', 'suspend'] } }
+            : { OR: [{ controllerMachineId: request.controller.machineId, controllerInstallationId: request.controller.installationId },
+                { controllerMachineId: null }] }),
         custodianAccountId: input.actorAccountId, enrolledMachineId: { not: null }, archivedAt: null,
         creationState: 'active', allocation: 'bound', wakeOnAcceptedMessage: true },
         include: { enrolledMachine: { select: { active: true, lastActiveAt: true } } } });
@@ -1353,8 +1375,26 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
     } else {
         managedRows = await readRows();
     }
+    const takeoverRows: typeof managedRows = [];
+    if (offerTakeover) {
+        const selected = input.managedIds && new Set(input.managedIds);
+        const waiting = await tx.session.findMany({ where: { accountId: input.actorAccountId, archivedAt: null,
+            pendingActivationStatus: 'waiting', pendingActivationRequestId: { not: null },
+            pendingActivationManagedTarget: jsonPathEquals(['homeId'], request.homeId) },
+            select: { id: true, pendingActivationStatus: true, pendingActivationRequestId: true,
+                pendingActivationRequestedAt: true, pendingActivationManagedTarget: true } });
+        const ids = new Set(waiting.flatMap(session => {
+            const target = readStoredPendingManagedWakeTarget(session);
+            return target?.controller && target.controller.machineId !== signed.id
+                && (!selected || selected.has(target.managedId)) ? [target.managedId] : [];
+        }));
+        for (const chunk of portableQueryChunks({ values: [...ids], bindingsPerValue: 1, fixedBindings: 10 })) {
+            takeoverRows.push(...await readRows(chunk, true));
+        }
+    }
+    const takeoverIds = new Set(takeoverRows.map(row => row.id));
     // The Home starts its own computers itself.
-    managedRows = managedRows.filter(row => !canHomeStartManagedMachine(row));
+    managedRows = [...managedRows, ...takeoverRows].filter(row => !canHomeStartManagedMachine(row));
     const settledWakeRevisions = new Map<string, number>();
     const candidateIds = new Set(managedRows.flatMap(row => {
         const projected = projectManagedMachine(row);
@@ -1372,7 +1412,8 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
             && !projected.submittedNativeEffect && resolveManagedMachineRuntimeV1(projected, null).ready
             && admission.request.purpose.target.enrolledMachineId === row.enrolledMachineId
             && sameManagedInput(admission.request.controller, request.controller)
-            && sameManagedInput(admission.request.purpose.target.controller, projected.controller)) {
+            && (sameManagedInput(admission.request.purpose.target.controller, projected.controller)
+                || sameManagedInput(admission.request.controller, projected.controller))) {
             settledWakeRevisions.set(row.id, admission.request.purpose.target.expectedIntentRevision);
         }
         return [row.id];
@@ -1385,8 +1426,17 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
     const originAccountIds = await resolveCurrentMachineRecipientAccountIdsInTx(tx, request.controller.machineId);
     // A computer made for a Team member waits for that member's work too; they needn't have access to this controller.
     const enrolledAccountIds = managedRows.flatMap(row => candidateIds.has(row.id) ? [readManagedEnrollmentAccountId(row)] : []);
-    const targets = await readAcceptedWorkWakeTargetsInTx(tx, { homeId: request.homeId, controller: request.controller,
-        managedIdByGuest, originAccountIds: [...new Set([...originAccountIds, ...enrolledAccountIds])], settledWakeRevisions });
+    let targets = await readAcceptedWorkWakeTargetsInTx(tx, { homeId: request.homeId, controller: request.controller,
+        managedIdByGuest, originAccountIds: [...new Set([...originAccountIds, ...enrolledAccountIds])], settledWakeRevisions,
+        ...(takeoverIds.size ? { takeover: { accountId: input.actorAccountId, managedIds: takeoverIds } } : {}) });
+    if (offerTakeover && takeoverRows.length > 0) {
+        const waiting = new Map(targets.map(target => [target.managedId, target]));
+        const offered = await readManagedWakeOffersInTx(tx, takeoverRows.filter(row => {
+            const target = waiting.get(row.id);
+            return target && matchesManagedWakeTakeoverTarget(row, target);
+        }), signed);
+        targets = targets.filter(target => !takeoverIds.has(target.managedId) || offered.has(target.managedId));
+    }
     const presetAcquisitions: ManagedPresetAcquisitionWakeV1[] = [];
     if (!input.managedIds) {
         const { machineId, installationId } = request.controller;

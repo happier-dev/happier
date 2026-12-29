@@ -47,9 +47,19 @@ export async function readManagedMachinePolicyCensus(input: Readonly<{
         throw new ManagedMachineControllerError(refusal.success ? refusal.data.code : 'admission_unavailable', response.status);
     }
     const census = ManagedPolicyCensusOutputV1Schema.parse(response.data);
-    if ([...census.machines, ...census.targets, ...(census.presetAcquisitions ?? [])].some(item => item.homeId !== body.homeId
-        || item.controller && (item.controller.machineId !== body.controller.machineId
-            || item.controller.installationId !== body.controller.installationId))) {
+    const matchesController = (controller: ManagedControllerV1 | undefined) => !controller
+        || isDeepStrictEqual(controller, body.controller);
+    const isWakeOffer = (machine: ManagedMachineV1) => !body.target && !body.includeNativeCredentialBindings
+        && census.targets.some(target => target.origin.kind === 'session-input' && target.managedId === machine.id
+            && target.expectedIntentRevision === machine.intentRevision && target.enrolledMachineId === machine.enrolledMachineId
+            && isDeepStrictEqual(target.controller, machine.controller));
+    if ([...census.machines, ...census.targets, ...(census.presetAcquisitions ?? [])].some(item => item.homeId !== body.homeId)
+        || census.machines.some(machine => !matchesController(machine.controller) && !isWakeOffer(machine))
+        || census.targets.some(target => !matchesController(target.controller)
+            && !census.machines.some(machine => machine.id === target.managedId && isWakeOffer(machine)
+                && target.origin.kind === 'session-input' && target.expectedIntentRevision === machine.intentRevision
+                && isDeepStrictEqual(target.controller, machine.controller)))
+        || census.presetAcquisitions?.some(item => !matchesController(item.controller))) {
         throw new ManagedMachineControllerError('controller_unavailable');
     }
     return census;
@@ -151,12 +161,26 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
             if (enrolledId && managedIdByEnrolledMachineId.get(enrolledId) === id) managedIdByEnrolledMachineId.delete(enrolledId);
             enrollments.delete(id);
         }
-        for (const machine of census.machines) if (machine.enrolledMachineId) {
+        const isForeign = (machine: ManagedMachineV1) => params.executorMachineId !== undefined
+            && !!machine.controller && machine.controller.machineId !== params.executorMachineId;
+        for (const machine of census.machines) if (machine.enrolledMachineId && !isForeign(machine)) {
             enrollments.set(machine.id, machine.enrolledMachineId);
             managedIdByEnrolledMachineId.set(machine.enrolledMachineId, machine.id);
         }
         const current = new Set<string>();
         async function reconcileRow(machine: ManagedMachineV1) {
+            const foreign = isForeign(machine);
+            const prior = active.get(machine.id);
+            if (!foreign && prior?.signature.purpose === 'accepted-input-start' && !prior.cancel.signal.aborted
+                && params.executorMachineId !== undefined && machine.controller?.machineId === params.executorMachineId
+                && prior.signature.controller && prior.signature.controller.machineId !== params.executorMachineId
+                && machine.enrolledMachineId === prior.signature.enrolledMachineId && !machine.archivedAt
+                && isDeepStrictEqual(machine.resource, prior.signature.resource)) {
+                // Publication of this driver's claim can beat the admission response.
+                current.add(machine.id);
+                return;
+            }
+            if (foreign && !firstWakeTargets.has(machine.id)) return;
             const continuationRequestId = retentionContinuations.get(machine.id);
             // An admitted retention driver keeps its own Delete while it is here.
             // After a restart, the managing computer resumes the same request as cleanup.
@@ -174,7 +198,7 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
             let renewalEligible: boolean | undefined;
             // A controller may have missed host/native power changes while down.
             // Inspect once at this connection boundary, never on our own report push.
-            if (refreshObservations && machine.controller && machine.creationState === 'active' && bound
+            if (!foreign && refreshObservations && machine.controller && machine.creationState === 'active' && bound
                 && params.reconcileObservation) {
                 try {
                     machine = await params.reconcileObservation(machine, lifetime.signal, eligible => { renewalEligible = eligible; });
@@ -185,7 +209,7 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
                 lifetime.signal.throwIfAborted();
             }
             const scheduleNew = schedulingIds === null || schedulingIds.has(machine.id);
-            if (scheduleNew && machine.creationState === 'active' && bound
+            if (!foreign && scheduleNew && machine.creationState === 'active' && bound
                 && (nativeManagedIds === null || nativeManagedIds.has(machine.id))) {
                 try {
                     await params.reconcileNativeCredentials?.(machine, lifetime.signal);
@@ -225,7 +249,6 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
                 enrolledMachineId: machine.enrolledMachineId, retention: machine.retention,
                 wakeOnAcceptedMessage: machine.wakeOnAcceptedMessage, purpose: purpose.kind,
                 ...(purpose.kind === 'accepted-input-start' ? { origin: purpose.target.origin } : {}) };
-            const prior = active.get(machine.id);
             const runningDelete = unstartedDelete ? readRunningManagedDelete(machine.homeId, machine.id) : undefined;
             if (runningDelete) {
                 // Usually their own request is still at it. Look again when it has ended.

@@ -8737,7 +8737,8 @@ export class ApiMachineClient {
                 const managedPolicyIds = changes.flatMap(change => {
                     if (change.kind !== 'account' || asRecord(change.hint)?.managedMachinePolicy !== true) return [];
                     const hint = ManagedMachinePolicyChangeHintV1Schema.safeParse(change.hint);
-                    if (!hint.success || (hint.data.machineId !== undefined && hint.data.machineId !== this.machine.id)) return [];
+                    if (!hint.success || (hint.data.machineId !== undefined && hint.data.machineId !== this.machine.id
+                        && !hint.data.wakeMachineIds?.includes(this.machine.id))) return [];
                     if (hint.data.presetAcquisition) {
                         hasPresetAcquisitionChange = true;
                         return [];

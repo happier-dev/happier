@@ -39,13 +39,14 @@ import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGua
 import { NEVER_REPORTED_MACHINE, readQueuedUnassignedHostedRunIds } from './hostedPresetController';
 import { applyMachineReplacement } from "@/app/machines/applyMachineReplacement";
 import { admitManagedWakeOriginInTx } from './managedWake';
+import { canTakeManagedWakeInTx } from './managedWakeTakeover';
 import { doesManagedNativeObservationSettleIntent } from './managedNativeObservation';
 import {
     ManagedControllerDeclarationError, ManagedMachineError, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, resolveManagedRowDeclarationInTx, resolveManagedDeclarationInTx,
     requireActiveManagedResizeInTx, readManagedIntentReportAuthority,
     projectManagedMachine, invalidateManagedMachineInTx, sameManagedInput, matchesManagedEnrollmentResource,
     createManagedMachineRetainedSchema,
-    readManagedLaunchSnapshot,
+    readManagedLaunchSnapshot, readManagedLaunchReadableByHome,
     requireManagedControllerInTx,
     readManagedMachineInTx,
     type StoredManagedMachine, type ManagedDeclarationBodies, type PrivateProvisionRenewalRefusal,
@@ -136,7 +137,7 @@ async function isSetupLeftUndoneInTx(tx: Tx, row: StoredManagedMachine, admitted
 }
 
 /** Policy execution consumes committed row intent, guest drain or an accepted origin, never caller ids alone. */
-export async function requireManagedPolicyPurposeInTx(tx: Tx, row: StoredManagedMachine, purpose: ManagedPolicyPurposeV1, options: Readonly<{ admission?: boolean; actionOrigin?: ExternalActionExecutionAuthorizationV1 }> = {}): Promise<Readonly<{
+export async function requireManagedPolicyPurposeInTx(tx: Tx, row: StoredManagedMachine, purpose: ManagedPolicyPurposeV1, options: Readonly<{ admission?: boolean; actionOrigin?: ExternalActionExecutionAuthorizationV1; takeover?: ManagedPolicyAdmissionInputV1["controller"] }> = {}): Promise<Readonly<{
     intent: 'start' | 'resume' | 'stop' | 'suspend' | 'delete';
     /** The accepted work comes from the computer's own Account. */
     causedByCustodian?: true;
@@ -162,12 +163,20 @@ export async function requireManagedPolicyPurposeInTx(tx: Tx, row: StoredManaged
     if (purpose.kind === 'accepted-input-start') {
         if ((!machine.wakeOnAcceptedMessage && purpose.target.origin.kind !== 'finite-command')
             || machine.desired === 'delete') throw new ManagedMachineError('intent_changed');
-        const { causedByAccountId, acceptedWork } = await admitManagedWakeOriginInTx(tx, { row, target: purpose.target, actionOrigin: options.actionOrigin });
+        const target = !options.admission && admission?.kind === 'policy' && sameManagedInput(admittedPurpose, purpose)
+            ? { ...purpose.target, controller: machine.controller } : purpose.target;
+        const { causedByAccountId, acceptedWork } = await admitManagedWakeOriginInTx(tx, {
+            row, target, actionOrigin: options.actionOrigin, takeover: options.takeover ? true : undefined,
+        });
+        if (options.takeover && !acceptedWork) throw new ManagedMachineError('admission_unavailable');
         if (options.admission && purpose.target.expectedIntentRevision !== row.intentRevision) throw new ManagedMachineError('intent_changed');
         const cause = { ...(causedByAccountId === row.custodianAccountId ? { causedByCustodian: true as const } : {}),
             ...(acceptedWork ? { acceptedWork: true as const } : {}) };
         if (isStoredOpaquePresetMachine(row)) return { intent: machine.desired === 'resume' ? 'resume' : 'start', ...cause };
-        const declaration = await resolveManagedRowDeclarationInTx(tx, row);
+        const launch = options.takeover ? readManagedLaunchReadableByHome(row) : undefined;
+        const declaration = launch && options.takeover ? await resolveManagedDeclarationInTx(tx, {
+            homeId: row.homeId, custodianAccountId: row.custodianAccountId, controller: options.takeover, provider: launch.provider,
+        }) : await resolveManagedRowDeclarationInTx(tx, row);
         if (!options.admission && machine.desired === 'resume' && declaration?.retention.supportedIntents.includes('resume')) return { intent: 'resume', ...cause };
         const intent = resolveMachineWakeNativeIntentV1(machine.observation?.power, declaration?.retention.supportedIntents ?? []);
         if (!intent) throw new ManagedMachineError('provider_unavailable');
@@ -231,8 +240,12 @@ async function readOrAdmitManagedPolicy(params: Readonly<{ custodianAccountId: s
     const { input } = params;
     const execute = async (tx: Tx) => {
         const row = await readManagedMachineInTx(tx, input);
-        if (row.custodianAccountId !== params.custodianAccountId || (row.controllerMachineId !== null
-            && (row.controllerMachineId !== input.controller.machineId || row.controllerInstallationId !== input.controller.installationId))) throw new ManagedMachineError('permission_denied');
+        if (row.custodianAccountId !== params.custodianAccountId) throw new ManagedMachineError('permission_denied');
+        const takeover = row.controllerMachineId !== null && !sameManagedInput(readManagedController(row), input.controller);
+        if (takeover && (input.purpose.kind !== 'accepted-input-start' || params.actionOrigin
+            || !await canTakeManagedWakeInTx(tx, row, input.purpose.target, input.controller, admit ? { claim: true } : {}))) {
+            throw new ManagedMachineError('admission_unavailable');
+        }
         await requireManagedHomeInTx(tx, input.homeId);
         const admitted = readManagedAdmissionState(row.admittedInput);
         const pending = admitted.submittedEffect;
@@ -247,28 +260,36 @@ async function readOrAdmitManagedPolicy(params: Readonly<{ custodianAccountId: s
             && input.purpose.kind === 'retention') {
             return { ...projectManagedAdmissionCarrier(row), requestId: readManagedCurrentRequestId(row), replayed: true };
         }
-        if (input.purpose.kind === 'accepted-input-start'
+        if (!takeover && input.purpose.kind === 'accepted-input-start'
             && previousPurpose?.kind === 'accepted-input-start' && (row.desired === 'start' || row.desired === 'resume')
             && sameManagedInput(previousPurpose.target.origin, input.purpose.target.origin)) {
             await requireManagedPolicyPurposeInTx(tx, row, previousPurpose, { actionOrigin: params.actionOrigin });
             return { ...projectManagedAdmissionCarrier(row), requestId: readManagedCurrentRequestId(row), replayed: true };
         }
-        await requireManagedControllerInTx(tx, { ...input, custodianAccountId: params.custodianAccountId });
+        if (!takeover) await requireManagedControllerInTx(tx, { ...input, custodianAccountId: params.custodianAccountId });
         if (row.intentRevision !== input.expectedIntentRevision) throw new ManagedMachineError('intent_changed');
         // The managing computer goes on with the person's own request: nothing new is admitted, so whichever of
         // the two submits it first is the only one, and the person's call isn't displaced.
         if (input.purpose.kind === 'creation-cleanup' && isAcceptedManagedDelete(row) && isManagedMachineDeleteUnstartedV1(projectManagedMachine(row))) {
             return { ...projectManagedAdmissionCarrier(row), requestId: readManagedCurrentRequestId(row), replayed: true };
         }
-        const { intent, ...cause } = await requireManagedPolicyPurposeInTx(tx, row, input.purpose, { admission: true, actionOrigin: params.actionOrigin });
+        const { intent, ...cause } = await requireManagedPolicyPurposeInTx(tx, row, input.purpose, {
+            admission: true, actionOrigin: params.actionOrigin, ...(takeover ? { takeover: input.controller } : {}),
+        });
         const machine = projectManagedMachine(row);
-        const declaration = await resolveManagedRowDeclarationInTx(tx, row);
-        if (!isStoredOpaquePresetMachine(row) && !declaration?.retention.supportedIntents.includes(intent)) throw new ManagedMachineError('provider_unavailable');
-        if (!admit) return { ...projectManagedAdmissionCarrier(row, { ...machine, desired: intent, desiredWhen: 'now' as const, desiredAfterMs: undefined }),
+        if (!takeover && !isStoredOpaquePresetMachine(row)) {
+            const declaration = await resolveManagedRowDeclarationInTx(tx, row);
+            if (!declaration?.retention.supportedIntents.includes(intent)) throw new ManagedMachineError('provider_unavailable');
+        }
+        if (!admit) return { ...projectManagedAdmissionCarrier(row, { ...machine, ...(takeover ? { controller: input.controller } : {}),
+            desired: intent, desiredWhen: 'now' as const, desiredAfterMs: undefined }),
             requestId: input.requestId, replayed: false, ...cause };
         const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: input.expectedIntentRevision,
-            controllerMachineId: row.controllerMachineId, controllerInstallationId: row.controllerInstallationId, admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } },
+            controllerMachineId: row.controllerMachineId, controllerInstallationId: row.controllerInstallationId,
+            ...(takeover ? { observation: { equals: readManagedJsonEqualityOperand(row.observation) } } : {}),
+            admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } },
             data: { desired: intent, desiredWhen: 'now', desiredAfterMs: null, intentRevision: { increment: 1 },
+                ...(takeover ? { controllerMachineId: input.controller.machineId, controllerInstallationId: input.controller.installationId } : {}),
                 admittedInput: { ...admitted, currentAdmission },
                 ...(intent === 'delete' ? { cleanup: { disposition: 'pending', reason: 'delete_requested' } } : {}) } });
         if (changed.count !== 1) throw new ManagedMachineError('intent_changed');
@@ -277,7 +298,7 @@ async function readOrAdmitManagedPolicy(params: Readonly<{ custodianAccountId: s
         await invalidateManagedMachineInTx(tx, row);
         return { ...projectManagedAdmissionCarrier(current), requestId: readManagedCurrentRequestId(current), replayed: false };
     };
-    return admit ? inManagedMachinePublicationTx(input, execute) : inReadSnapshot(execute);
+    return admit ? inManagedMachinePublicationTx({ ...input, nextControllerMachineId: input.controller.machineId }, execute) : inReadSnapshot(execute);
 }
 
 export function hasActiveBoundManagedLifecycle(
@@ -937,6 +958,22 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             }
             return retained;
         };
+        const releaseRefusedWakeManager = (data: Prisma.ManagedMachineUncheckedUpdateManyInput): void => {
+            const current = admitted.currentAdmission;
+            const observation = currentObservation ?? previousObservation;
+            if (canonical.result.kind !== 'refused' || !admitted.submittedEffect
+                || current?.kind !== 'policy' || current.request.purpose.kind !== 'accepted-input-start'
+                || row.intentRevision !== pending.expectedIntentRevision || current.request.requestId !== pending.requestId
+                || !sameManagedInput(current.request.controller, readManagedController(row))
+                || (pending.intent !== 'start' && pending.intent !== 'resume')
+                || observation?.availability !== 'present' || observation.storage === 'lost'
+                || (observation.power !== 'stopped' && observation.power !== 'suspended')) return;
+            const former = current.request.purpose.target.controller;
+            if (!former || sameManagedInput(former, current.request.controller)) return;
+            data.controllerMachineId = former.machineId;
+            data.controllerInstallationId = former.installationId;
+            data.desired = observation.power === 'suspended' ? 'suspend' : 'stop';
+        };
         const recordWakeRetention = async (data: Prisma.ManagedMachineUncheckedUpdateManyInput, observedSettlement: boolean) => {
             if (!observedSettlement || canonical.result.kind === 'refused'
                 || (pending.intent !== 'start' && pending.intent !== 'resume')
@@ -1075,6 +1112,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             } else {
                 await recordWakeRetention(data, observedSettlement);
                 const settledAdmission = settleSubmittedEffect(observedSettlement ? currentObservation : undefined);
+                releaseRefusedWakeManager(data);
                 data.admittedInput = confirmedAbsent
                     ? withoutHostedTeardownCopyDataKey(settledAdmission)
                     : settledAdmission;
@@ -1214,6 +1252,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
         } else {
             await recordWakeRetention(data, observedSettlement);
             data.admittedInput = settleSubmittedEffect(observedSettlement ? currentObservation : undefined);
+            releaseRefusedWakeManager(data);
             // A terminal native Delete refusal leaves the bound resource as the retry target.
             if (pending.intent === 'delete' && row.allocation === 'bound'
                 && canonical.result.kind === 'refused' && canonical.result.code === 'native_action_failed') {

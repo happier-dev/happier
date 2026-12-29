@@ -34,6 +34,7 @@ export const ManagedControllerWorkspaceCliReportOutputV1Schema = lazyZodSchema((
 export const ManagedMachinePolicyChangeHintV1Schema = lazyZodSchema(() => z.strictObject({
   managedMachinePolicy: z.literal(true),
   machineId: z.optional(z.string().check(z.minLength(1))),
+  wakeMachineIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   presetAcquisition: z.optional(z.literal(true)),
 }));
 export type ManagedMachinePolicyChangeHintV1 = z.infer<typeof ManagedMachinePolicyChangeHintV1Schema>;
