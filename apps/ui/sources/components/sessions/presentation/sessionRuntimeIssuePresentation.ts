@@ -45,7 +45,7 @@ import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { describeAgentReadinessCause } from '@/components/sessions/model/sessionReadinessPresentation';
 import { readSessionModelTransitionFailureStatus, type SessionModelTransitionFailureStatusV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
-import { EXECUTION_RUN_OWN_AGENT_UNAVAILABLE, EXECUTION_RUN_TOOL_REFUSED, ExecutionRunErrorSchema, type ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { EXECUTION_RUN_OWN_AGENT_UNAVAILABLE, EXECUTION_RUN_TOOL_REFUSED, ExecutionRunErrorSchema, type ExecutionRunError, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readHappierActionToolPayload } from '@happier-dev/protocol/actions/happierActionToolResult';
 import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema, type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
@@ -573,10 +573,39 @@ export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInpu
     return presented ? { summary: presented.message.split('\n')[0]!, reset: presented.reset } : null;
 }
 
+type ExecutionRunTurnState = Pick<ExecutionRunPublicState, 'inputTurns'> & Readonly<{ status?: string | null }>;
+
+export function readExecutionRunIdleInputTurn(run: ExecutionRunTurnState) {
+    return run.status === 'running' && !run.inputTurns?.current ? run.inputTurns?.last : undefined;
+}
+
+function isExecutionRunOutputLimit(code: string | undefined): code is string {
+    return code === AGENT_TURN_OUTPUT_LIMIT || code?.endsWith('_output_limit') === true;
+}
+
+type ExecutionRunOutcome = ExecutionRunTurnState & Pick<ExecutionRunPublicState, 'error'>;
+
+export function readExecutionRunCompletionError(run: ExecutionRunOutcome, turn = readExecutionRunIdleInputTurn(run)) {
+    if (turn?.state === 'completed') return turn.error;
+    return run.status === 'succeeded' ? run.error : undefined;
+}
+
+export function readExecutionRunLimitedAnswer(run: ExecutionRunOutcome) {
+    const turn = readExecutionRunIdleInputTurn(run);
+    const error = run.status === 'failed' ? run.error : readExecutionRunCompletionError(run, turn);
+    const code = error?.code;
+    if (!isExecutionRunOutputLimit(code)) return undefined;
+    const result = run.status === 'failed' && run.inputTurns?.last?.error?.code === code
+        ? run.inputTurns.last.result
+        : turn?.result;
+    const text = result?.kind === 'text' ? result.value.trim() : '';
+    return text ? { code, text } : { code };
+}
+
 /** A succeeded Run can carry the Agent's notice or a transcript publishing issue beside its answer. */
 export function presentExecutionRunCompletionNotice(error: ExecutionRunFailureInput | null | undefined): string | null {
     if (!error || error.code === 'execution_run_transcript_custody_unavailable') return null;
-    if (error.code === AGENT_TURN_OUTPUT_LIMIT || error.code.endsWith('_output_limit')) {
+    if (isExecutionRunOutputLimit(error.code)) {
         return t('session.runtimeFailure.outputLimit');
     }
     if (error.runtimeIssueV1?.source === 'usage_limit') {

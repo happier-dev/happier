@@ -5,6 +5,8 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
 type SidechainMessageLike = Readonly<{
+    role?: 'user' | 'agent';
+    isThinking?: boolean;
     text?: string | null;
     tool?: Readonly<{
         name?: string | null;
@@ -36,6 +38,7 @@ export function deriveSessionSubagentActivityPreview(params: Readonly<{
 
     for (let index = sidechainMessages.length - 1; index >= 0; index -= 1) {
         const message = sidechainMessages[index];
+        if (params.subagent.outputLimit && (message?.role !== 'agent' || message.isThinking || message.tool)) continue;
         const textPreview = normalizePreviewText(message?.text);
         if (textPreview) {
             if (!shouldIgnoreProviderSessionSubagentActivityPreviewText({
@@ -48,6 +51,7 @@ export function deriveSessionSubagentActivityPreview(params: Readonly<{
             }
         }
 
+        if (params.subagent.outputLimit) continue;
         const descriptionPreview = normalizePreviewText(message?.tool?.description);
         if (descriptionPreview) return descriptionPreview;
 

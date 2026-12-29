@@ -7,6 +7,7 @@ import { useSessionSubagentMenu } from '@/components/sessions/agents/actions/use
 import { SessionAgentActivitySummary } from '@/components/sessions/agents/presentation/SessionAgentActivitySummary';
 import { resolveSessionAgentActivityPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import type { SessionAgentActivityRow } from '@/components/sessions/agents/presentation/sessionAgentActivityRows';
+import { presentExecutionRunCompletionNotice } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { useWorkTheme } from '@/components/work/workTheme';
 import { Item } from '@/components/ui/lists/Item';
 import { Text } from '@/components/ui/text/Text';
@@ -76,6 +77,9 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
         onOpenAdvanced: props.onOpenAdvanced,
     });
 
+    const notice = presentExecutionRunCompletionNotice(subagent.outputLimit);
+    const preview = subagent.outputLimit?.text
+        ?? (notice || presentation.phase === 'live' ? props.activityPreview : null);
     const body = (
         <>
             <SessionAgentActivitySummary
@@ -83,13 +87,18 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
                 presentation={presentation}
                 showTime
             />
-            {presentation.phase === 'live' && props.activityPreview ? (
+            {preview ? (
                 <Text
                     testID={`session-subagent-activity:${subagent.id}`}
                     numberOfLines={1}
                     style={styles.activity}
                 >
-                    {props.activityPreview}
+                    {preview}
+                </Text>
+            ) : null}
+            {notice ? (
+                <Text testID={`session-subagent-notice:${subagent.id}`} style={styles.activity}>
+                    {notice}
                 </Text>
             ) : null}
         </>

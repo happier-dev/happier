@@ -28,6 +28,7 @@ function selectPreviewSidechainIds(
     const sidechainIds = new Set<string>();
     for (const row of rows) {
         if (sidechainIds.size >= previewLimit) break;
+        if (row.subagent.outputLimit?.text) continue;
         const sidechainId = row.subagent.transcript.sidechainId?.trim() ?? '';
         if (sidechainId) sidechainIds.add(sidechainId);
     }
@@ -75,6 +76,7 @@ export function useSessionAgentActivityPreviews(params: Readonly<{
         if (params.rows.length === 0) return EMPTY_PREVIEWS;
         const previews = new Map<string, string>();
         for (const { subagent } of params.rows) {
+            if (subagent.outputLimit?.text) continue;
             const preview = deriveSessionSubagentActivityPreview({
                 accountScope,
                 subagent,
@@ -85,6 +87,7 @@ export function useSessionAgentActivityPreviews(params: Readonly<{
                 previews.set(subagent.id, preview);
                 continue;
             }
+            if (subagent.outputLimit) continue;
             const sidechainId = subagent.transcript.sidechainId?.trim() ?? '';
             if (!previewSidechainIdSet.has(sidechainId)) continue;
             const fallback = resolvePreviewFallback(sidechainHydration.bySidechainId[sidechainId]?.status);

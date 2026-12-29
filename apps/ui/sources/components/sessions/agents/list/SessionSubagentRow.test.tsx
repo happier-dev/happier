@@ -12,6 +12,11 @@ import { createSessionAgentActivityRowForTest, createUnloadedRunHelperForTest, i
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 installSessionSubagentCommonModuleMocks({
+    storage: async () => {
+        const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+        const { useSessionListRowAndDetailSelector } = await vi.importActual<typeof import('@/sync/domains/state/storage')>('@/sync/domains/state/storage');
+        return createStorageModuleStub({ useSessionListRowAndDetailSelector });
+    },
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
         return createTextModuleMock({ translate: (key: string, values?: Record<string, unknown>) => {
@@ -30,6 +35,31 @@ const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
 const { SessionSubagentRow } = await import('./SessionSubagentRow');
 
 describe('SessionSubagentRow', () => {
+    it.each(['bounded', 'long_lived'] as const)('shows the limited answer and its warning on a %s Run row', async (runClass) => {
+        const error = { code: 'agent_turn_output_limit' };
+        const answer = 'Only the first part arrived.';
+        const sameSessionRun = {
+            runId: 'run_limited', intent: 'agent', runClass, status: runClass === 'bounded' ? 'failed' : 'running',
+            turnInFlight: false,
+            ...(runClass === 'bounded' ? { error } : { inputTurns: { occurrenceId: 'run-instance', last: {
+                turnId: 'limited-turn', inputIds: ['sent-input'], state: 'completed' as const,
+                result: { kind: 'text' as const, value: answer }, error,
+            } } }),
+        };
+        const [subagent] = deriveSessionSubagents({
+            session: { metadata: { flavor: 'opencode' } } as Parameters<typeof deriveSessionSubagents>[0]['session'],
+            messages: [], activeExecutionRuns: [sameSessionRun],
+        });
+        expect(subagent).toBeDefined();
+        const screen = await renderScreen(<SessionSubagentRow sessionId="s1"
+            row={createSessionAgentActivityRowForTest(subagent)}
+            activityPreview={runClass === 'bounded' ? answer : 'An earlier activity line'}
+            onPress={vi.fn()} onOpenFull={null} onOpenAdvanced={null} />);
+        expect(screen.findByTestId('session-subagent-activity:execution_run:run_limited')?.props.children).toBe(answer);
+        expect(screen.findByTestId('session-subagent-notice:execution_run:run_limited')?.props.children)
+            .toBe('The agent stopped at its output limit.');
+    });
+
     it.each([false, true])('opens the original text-only teammate transcript (shut down: %s)', async (terminated) => {
         const spawn: ToolCallMessage = {
             kind: 'tool-call', id: 'spawn', localId: null, createdAt: 1, seq: 1,

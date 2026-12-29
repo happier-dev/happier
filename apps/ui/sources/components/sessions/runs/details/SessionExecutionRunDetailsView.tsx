@@ -143,7 +143,7 @@ import { readRuntimeIssueMessageMeta } from '@/components/sessions/transcript/ev
 import { VisibleSessionStartFailureContext } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { providerConnectionRouteTargetForAddress } from '@/components/settings/providers/collection/providerCollectionModel';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
-import { formatSessionFailureLine, presentExecutionRunCompletionNotice, presentExecutionRunFailure, readExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { formatSessionFailureLine, presentExecutionRunCompletionNotice, presentExecutionRunFailure, readExecutionRunCompletionError, readExecutionRunIdleInputTurn, readExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { SessionUsageLimitRecoveryCard } from '@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { confirmSessionDelete } from '@/components/sessions/actions/confirmSessionDelete';
@@ -1156,8 +1156,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const submitRunMessage = state.status === 'loaded' && state.run.intent === 'scm_diff_summary'
         ? submitScmConversationMessage : props.sessionId === null || sendWithResume ? submitRunConversationMessage : undefined;
     const expressionAttachmentDelivery = submitRunMessage ? 'unavailable' as const : undefined;
-    const lastIdleTurn = state.status === 'loaded' && state.run.status === 'running' && !state.run.inputTurns?.current
-        ? state.run.inputTurns?.last : undefined;
+    const lastIdleTurn = state.status === 'loaded' ? readExecutionRunIdleInputTurn(state.run) : undefined;
     const failedTurn = lastIdleTurn?.state === 'failed' ? lastIdleTurn : null;
     const stoppedDetachedTurn = props.sessionId === null && lastIdleTurn?.state === 'cancelled';
     const runFailed = state.status === 'loaded' && state.run.status === 'failed';
@@ -1166,8 +1165,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const failedBeforeReply = runFailed && unfinishedAnswer === null && !structuredCard
         && runTranscriptMessages.every(message => message.kind === 'user-text');
     const renderMarker = transcriptMessage?.kind === 'tool-call' && !failedBeforeReply;
-    const completionNotice = presentExecutionRunCompletionNotice(lastIdleTurn?.state === 'completed' ? lastIdleTurn.error
-        : state.status === 'loaded' && state.run.status === 'succeeded' ? state.run.error : undefined);
+    const completionNotice = presentExecutionRunCompletionNotice(
+        state.status === 'loaded' ? readExecutionRunCompletionError(state.run, lastIdleTurn) : undefined,
+    );
     const runError = failedTurn?.error
         ?? (runFailed ? state.run.error ?? markerFailure?.error ?? { code: 'execution_run_failed' } : undefined);
     const turnIssue = runError?.runtimeIssueV1;
