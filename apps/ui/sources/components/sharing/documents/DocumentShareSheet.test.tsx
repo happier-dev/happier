@@ -3842,6 +3842,47 @@ describe('DocumentShareSheet', () => {
         expect(hook.getCurrent().shareUrl).toBeNull();
     });
 
+    it('keeps the surviving Design address when Update discovers the selected sibling link is gone', async () => {
+        vi.useRealTimers();
+        host.document = { header: { kind: 'design_preview.v1', title: 'Review', unsplashPhotoDelivery: 'embedded' }, body: '{}' };
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const first = { key: 'work-1', list: async () => [{ artifactId: 'wf-1' }], prepare: async () => 'wf-1' };
+        const both = { ...first, list: async () => [{ artifactId: 'wf-1' }, { artifactId: 'visual' }] };
+        const updatePreview = async () => ({ ok: true as const, result: { revision: { headerVersion: 1, bodyVersion: 1 } } });
+        function PreviewLinks({ subject }: { subject: typeof first }) {
+            const link = useDocumentPublicLinkController({ scope, subject, enabled: true, canManage: true });
+            return <DocumentPublicLinkSection link={link} idPrefix="" kind="design_preview.v1" updatePreview={updatePreview} />;
+        }
+        const screen = await renderScreen(<PreviewLinks subject={first} />);
+        try {
+            const qr = 'session-public-link-qr';
+            const picker = 'document-share-public-link-select';
+            const create = 'session-public-link-options-create';
+            await waitForHomeGovernance(() => expect(Boolean(screen.findByTestId(create))).toBe(true));
+            await screen.pressByTestIdAsync(create);
+            await waitForHomeGovernance(() => expect(Boolean(screen.findByTestId(qr))).toBe(true));
+
+            host.siblingPreviewShare = { ...host.publicShare!, id: 'sibling-share', subject: { kind: 'artifact', id: 'visual' } };
+            await screen.update(<PreviewLinks subject={both} />);
+            await waitForHomeGovernance(() => expect(Boolean(screen.findByTestId(picker))).toBe(true));
+            await screen.pressByTestIdAsync(picker);
+            const sibling = `${picker}:visual`;
+            await waitForHomeGovernance(() => expect(Boolean(screen.findByTestId(sibling))).toBe(true));
+            await screen.pressByTestIdAsync(sibling);
+            await waitForHomeGovernance(() => expect(Boolean(screen.findByTestId(qr))).toBe(false));
+
+            host.siblingPreviewShare = null;
+            await screen.pressByTestIdAsync('document-share-public-link-update-preview');
+            await waitForHomeGovernance(() => {
+                expect(Boolean(screen.findByTestId('document-share-public-link-gone'))).toBe(true);
+                expect(Boolean(screen.findByTestId('session-public-link-turn-off'))).toBe(true);
+            });
+            expect(Boolean(screen.findByTestId(qr))).toBe(true);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each([false, true])('late answer of a left link: the kept address and the chosen link stay right (gone: %s)', async gone => {
         host.document = { header: { kind: 'design_preview.v1', title: 'Review', unsplashPhotoDelivery: 'embedded' }, body: '{}' };
         host.publicShare = { id: 'share-a', subject: { kind: 'artifact', id: 'wf-1' }, expiresAt: null, maxUses: null, useCount: 0,

@@ -415,7 +415,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
         setGone(true);
         targetArtifact.current = null;
         if (issued.current?.shareId === shareId) issued.current = null;
-        apply(null);
+        apply(null, { activeDesignLinks: state.activeDesignLinks?.filter(row => row.id !== shareId) });
         if (subject) await refreshRef.current();
     };
     const recordPreviewFailure = async (shareId: string, failure: unknown) => {
