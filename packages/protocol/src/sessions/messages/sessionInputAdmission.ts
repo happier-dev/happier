@@ -745,8 +745,7 @@ export function supportsAccountPendingForSessionInput(input: Readonly<{
   const returnsToPerson = !input.cliSession && input.reply === 'return' && input.request?.v === 1
     && input.request.replyIntent?.mode === 'return' && input.request.replyIntent.humanOrigin !== undefined
     && recipient?.kind !== 'execution_run';
-  const supportsRecipient = input.recipient === undefined || (recipient !== undefined
-    && (recipient.kind !== 'execution_run' || !input.cliSession || input.cliSession.role === 'owner'));
+  const supportsRecipient = input.recipient === undefined || recipient !== undefined;
   return (!input.cliSession || usesCliAccountPending)
     && (input.reply === undefined || input.reply === 'none' || observesReply && input.reply === 'wait' || returnsToPerson)
     && input.wait !== true

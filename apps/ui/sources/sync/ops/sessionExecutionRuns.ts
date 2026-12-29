@@ -286,7 +286,7 @@ function notifyExecutionRunMutationSuccess(
 }
 
 export type SharedSessionRunDraftStart = Pick<ExecutionRunStartRequest,
-    'intent' | 'backendTarget' | 'retentionPolicy' | 'runClass' | 'ioMode' | 'display' | 'launchOrigin'>;
+    'intent' | 'retentionPolicy' | 'runClass' | 'ioMode' | 'display' | 'launchOrigin'>;
 
 type SessionRunStartOptions = Readonly<{
     serverId?: string | null;

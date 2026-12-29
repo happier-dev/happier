@@ -581,6 +581,59 @@ it('reads and waits for an attached Run after its Session host exits on SQLite',
   }
 });
 
+it('starts and follows up an attached Run from the App using only a Session share', async () => {
+  const testDir = run.testDir('colleague-run-session-share');
+  const project = await startProjectDaemonFixture({
+    testDir, dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal',
+    serverEnv: {
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+      HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
+    },
+  });
+  try {
+    const owner = await project.createAccount('colleague-run-owner', { encryptionMode: 'plain' });
+    const colleague = await project.createAccount('colleague-run-editor', { encryptionMode: 'plain' });
+    const ownerId = readAccountIdFromToken(owner.credentials.token);
+    const colleagueId = readAccountIdFromToken(colleague.credentials.token);
+    if (!ownerId || !colleagueId || ownerId === colleagueId) throw new Error('Distinct Accounts required');
+    const baseUrl = project.server.baseUrl;
+    await setUsername(baseUrl, owner.auth.token, 'colleague_run_owner');
+    await setUsername(baseUrl, colleague.auth.token, 'colleague_run_editor');
+    await addFriend(baseUrl, owner.auth.token, colleagueId);
+    await addFriend(baseUrl, colleague.auth.token, ownerId);
+    const vendor = await createIsolatedFakeClaudeControlShim({
+      testDir, scenario: 'echo-user-text', captureEnvironmentKeys: [], logFullStdin: true,
+    });
+    const machine = await project.enrollDaemon(owner, { env: { HAPPIER_CLAUDE_PATH: vendor.executablePath } });
+    const { sessionId } = await project.assertKnownGoodSessionControl(owner, machine);
+    const subject = { kind: 'account', accountId: colleagueId };
+    expect(await owner.withPersonActionClient(execute => execute('session.access.grant.set', {
+      sessionId, subject, accessLevel: 'edit', canApprovePermissions: false,
+    }), { surface: 'coreAction' })).toMatchObject({ ok: true });
+    const machines = await fetchJson<unknown>(`${baseUrl}/v1/machines`, {
+      headers: { authorization: `Bearer ${colleague.auth.token}` },
+    });
+    expect(machines).toMatchObject({ status: 200, data: [] });
+    expect(await fetchSessionV2(baseUrl, colleague.auth.token, sessionId)).toMatchObject({ id: sessionId, active: true });
+
+    await colleague.withPersonActionClient(async (execute, compose, openSession) => {
+      const session = await openSession(sessionId);
+      try {
+        const started = await execute('execution.run.start', {
+          sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived',
+          ioMode: 'request_response', instructions: 'Reply when this attached Run is ready.',
+        });
+        if (!started.ok) throw new Error(`Colleague App Start refused: ${JSON.stringify(started)}`);
+        const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+        const followUp = `The colleague follows up in the attached Run ${randomUUID()}`;
+        await compose(sessionId, followUp, undefined, { kind: 'execution_run', runId });
+        await waitForFakeClaudeUserText(vendor.logPath, prompt => prompt.includes(followUp));
+      } finally { session.close(); }
+    }, { surface: 'coreAction' });
+  } finally { await project.stop(); }
+});
+
 it('claims approved ordinary plugin input and stores its reply under the same Account', async () => {
   const testDir = run.testDir('ordinary-plugin-input-transcript');
   const project = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal',

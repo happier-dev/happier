@@ -175,6 +175,15 @@ describe('retained metadata projection', () => {
     expect(SessionSharedMetadataV1Schema.safeParse({ v: 1, ...retained }).success).toBe(false);
   });
 
+  it('shows a recipient the current model of a Session that keeps an older applied-model record', () => {
+    const agentPresentation = { agentId: 'codex' };
+    const sessionAppliedModelV1 = { v: 1, provider: 'codex', updatedAt: 1, modelId: 'model-before' };
+    expect(projectSessionSharedMetadataV1({ metadata: { agentPresentation, sessionAppliedModelV1,
+      sessionModelsV1: { currentModelId: 'model-now' } } }).agentPresentation).toEqual({ ...agentPresentation, modelId: 'model-now' });
+    expect(projectSessionSharedMetadataV1({ metadata: { agentPresentation, sessionAppliedModelV1 } }).agentPresentation)
+      .toEqual({ ...agentPresentation, modelId: 'model-before' });
+  });
+
   it('separates retained legacy owner conversion from fresh metadata admission', () => {
     const metadata = { work: { memoryEnabled: true, viewPreferences: { toolCalls: 'shown' } },
       sessionModesV2: { v: 2, agentId: 'codex', updatedAt: 10, currentModeId: null,

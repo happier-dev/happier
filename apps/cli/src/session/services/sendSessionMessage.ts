@@ -2488,12 +2488,14 @@ export async function sendSessionMessage(
         suppressed: false,
       };
     } else if (executionRunRecipient) {
-      const targetMachineId = resolveSessionInputTargetMachineId({
+      // Account Pending already owns this admission. A recipient's projection does not select the Run's computer.
+      const homeSelectsRunTarget = sessionRole === 'recipient' && !params.targetMachineId;
+      const targetMachineId = homeSelectsRunTarget ? null : resolveSessionInputTargetMachineId({
         decryptedMetadata,
         rawSession: sessionTarget.rawSession as Readonly<Record<string, unknown>>,
         ...(params.targetMachineId ? { targetMachineId: params.targetMachineId } : {}),
       });
-      if (!targetMachineId) {
+      if (!targetMachineId && !homeSelectsRunTarget) {
         return { ok: false, code: 'admission_rejected',
           admissionResult: rejectUnavailableSessionInputV1('session.message.run_machine_target') };
       }
@@ -2501,7 +2503,7 @@ export async function sendSessionMessage(
         executionAuthority: params.executionAuthority,
         token: params.credentials.token, sessionId, recipient: executionRunRecipient,
         timeoutMs: params.timeoutMs,
-        body: { v: 1, localId, targetMachineId, content, usageTimingV1, messageRole: 'user', requestedAction,
+        body: { v: 1, localId, ...(targetMachineId ? { targetMachineId } : {}), content, usageTimingV1, messageRole: 'user', requestedAction,
           ...(replyAdmission ? { reply: replyAdmission } : {}) },
         ...(params.resolveAuthorizationHeaders
           ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }

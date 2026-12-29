@@ -42,6 +42,8 @@ import { projectExecutionRunResolvedSelection } from '@happier-dev/protocol/exec
 import { resolveConnectedServicesAuthLabel } from '@/components/settings/connectedServices/model/resolveConnectedServicesAuthLabel';
 import { t } from '@/text';
 
+import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+
 const LAUNCH_SETTINGS_KEYS = ['backendEnabledByTargetKey', 'secrets', 'executionRunsNotifyParentOnCompletionDefault'] as const;
 
 /** Exact Account, Session and Machine admission shared by every Run launcher presentation. */
@@ -49,6 +51,8 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
     workspace?: Readonly<{ machineId: string; cwd: string }>, detachedProtocolRequired = sessionId === null) {
     const storedSession = useSessionViewShellSession(sessionId ?? '', serverId);
     const session = sessionId ? storedSession : null;
+    const recipient = session !== null && isSessionAccessRecipient(session.access, session.accessLevel);
+    const machineSessionId = recipient ? '' : sessionId ?? '';
     const executorOptions = React.useMemo(() => ({ resolveServerIdForSessionId: () => serverId }), [serverId]);
     const executor = useMountedActionExecution(serverId, { executorOptions });
     const accountBinding = executor.binding;
@@ -68,8 +72,8 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
     }, [accountBinding]);
     const settings = exactSettings ?? settingsDefaults;
     const enabledAgentIds = React.useMemo(() => getEnabledAgentIds({ backendEnabledByTargetKey: settings.backendEnabledByTargetKey }), [settings.backendEnabledByTargetKey]);
-    const defaultBackend = React.useMemo(() => session ? resolveSessionActionDefaultBackend({ session, enabledAgentIds,
-        fallbackAgentId: readSessionPresentationAgentId(session) }) : null, [enabledAgentIds, session]);
+    const defaultBackend = React.useMemo(() => session ? resolveSessionActionDefaultBackend({ session, enabledAgentIds: recipient ? undefined : enabledAgentIds,
+        fallbackAgentId: readSessionPresentationAgentId(session) }) : null, [enabledAgentIds, recipient, session]);
     const backendTarget = React.useMemo(() => resolveSessionActionDefaultTarget(defaultBackend), [defaultBackend]);
     const inheritedSelection = React.useMemo(() => {
         if (!session || !backendTarget || !defaultBackend?.defaultAgentId) return null;
@@ -141,7 +145,7 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
             sources: providerConnections.map(connection => readProviderConnectionRouteSource(connection)),
             ...(provider ? { appliedProviderSource: { connectionId: provider.connectionId, ...provider.displaySnapshot } } : {}) });
     }, [session, inheritedRouteSelection, inheritedTeamCredentialModel, inheritedConnectedServicesSelection, inheritedSourceLabel, providerConnections]);
-    const { target: sessionMachineTarget, startsAsleepMachine } = useSessionStartMachineTarget(sessionId ?? '', serverId);
+    const { target: sessionMachineTarget, startsAsleepMachine } = useSessionStartMachineTarget(machineSessionId, serverId);
     const workspaceMachine = useMachinePresenceSummary(serverId, sessionId ? null : workspace?.machineId);
     const workspaceMachineKnown = workspaceMachine.reachability !== 'unknown';
     const machineTarget = React.useMemo(() => sessionId ? sessionMachineTarget
@@ -154,8 +158,8 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
         return machine?.isShared === true && machine.accessClass === 'full';
     });
     const { resumeCapabilityOptions } = useResumeCapabilityOptions({ agentId: defaultBackend?.defaultAgentId ?? null,
-        machineId, serverId, accountScope: accountBinding?.scope ?? null, settings, enabled: session?.active === false || startsAsleepMachine });
-    const sessionReachability = useSessionMachineReachability(sessionId ?? '', serverId);
+        machineId, serverId, accountScope: accountBinding?.scope ?? null, settings, enabled: !recipient && (session?.active === false || startsAsleepMachine) });
+    const sessionReachability = useSessionMachineReachability(machineSessionId, serverId);
     const machineReachable = sessionId ? sessionReachability.machineReachable : workspaceMachine.reachability === 'reachable';
     /** The presence owner's answer. `unknown` is not yet observed, so callers never present it as offline. */
     const machineReachability = sessionId ? sessionReachability.machineReachability : workspaceMachine.reachability;
@@ -213,13 +217,13 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
         if (!sessionId) throw new Error(t('common.unavailable'));
         await admitExactTarget({ secretReferenceOverlay: false, teamCredentialModel: false }, readinessOperationId, undefined, true);
         const result = await sessionExecutionRunStart(sessionId, input, {
-            usesSessionSelection: true, serverId, expectedMachineId: machineId, scope: accountLifetime?.scope,
+            usesSessionSelection: true, serverId, scope: accountLifetime?.scope,
             signal: executor.getSignal(),
         });
         return 'ok' in result
             ? { ...result, errorCode: result.errorCode ?? 'action_failed' }
             : { ok: true, result };
-    }, [accountLifetime, admitExactTarget, executor.getSignal, machineId, serverId, sessionId]);
+    }, [accountLifetime, admitExactTarget, executor.getSignal, serverId, sessionId]);
     return { session, accountBinding, accountLifetime, exactSettings, settings, profileCatalogReady, acpCatalogReady, acpCatalogSnapshot, enabledAgentIds, defaultBackend, detachedProtocol,
         backendTarget, inheritedModelSelection, inheritedConnectedAccountModel, inheritedOptionValues, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedConnectedServicesSelection, inheritedRoutePresentation, machineTarget, machineId, machineReachable, machineReachability, bringsOwnAgents, admitExactTarget, prepareStartInput, startAction, startSharedSessionDraft,
         executeAction: executor.execute,

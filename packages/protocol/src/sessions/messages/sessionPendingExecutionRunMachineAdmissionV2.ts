@@ -23,7 +23,8 @@ export const SessionExecutionRunPendingEnqueueRequestV1Schema = lazyZodSchema(()
   ...SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1,
   v: z.literal(1),
   localId: PendingLocalIdSchema,
-  targetMachineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
+  // Without an explicit target, Home admits input on the Session's committed computer.
+  targetMachineId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
   content: StrictSessionStoredMessageContentEnvelopeSchema,
   usageTimingV1: UsageWriteTimingBoundsV1Schema,
   messageRole: z.optional(z.unknown()),

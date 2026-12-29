@@ -491,7 +491,7 @@ beforeEach(async ({ task }) => {
             }
             if (request.method === 'POST' && request.path === '/v2/sessions/s1/execution-runs/run_1/pending') {
                 const input = SessionExecutionRunPendingEnqueueRequestV1Schema.parse(request.body);
-                if (input.targetMachineId !== sharedMachineId) return Response.json({ error: 'forbidden' }, { status: 403 });
+                if (input.targetMachineId !== undefined && input.targetMachineId !== sharedMachineId) return Response.json({ error: 'forbidden' }, { status: 403 });
                 const recipient = { kind: 'execution_run', runId: 'run_1' } as const;
                 const record = input.content.t === 'plain' ? RawRecordSchema.parse(input.content.v) : undefined;
                 const message = record?.role === 'user' && record.content.type === 'text' ? record.content.text : undefined;
@@ -2440,43 +2440,15 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(calls(RPC_METHODS.STOP_SESSION)).toHaveLength(0);
     });
 
-    it.each(['before its transcript marker', 'from its transcript marker'] as const)(
-        'tells a guest before they write that the Run is on a computer that isn’t shared with them (opened %s)', async opened => {
+    it.each([null, 'm1'])('sends the editor’s Run message through Home with computer projection %s', async machineId => {
         runState = liveRun({ intent: 'delegate', turnInFlight: true });
-        if (opened === 'from its transcript marker') publishMarker();
-        shareWithGuest();
+        shareWithGuest(machineId);
         await mount(); await loaded();
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('runPage.machineNotShared'));
-        expect(screen.findAllByType(AgentInput)).toHaveLength(0);
-
-        // What they had already written stays readable, and can't be sent.
-        const { writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
-        await act(async () => writeExistingSessionDraft({ scope: { serverId, accountId: 'account-1' }, sessionId: 's1', runId: 'run_1',
-            patch: { text: 'Look at the logs too' } }));
-        await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput))).toBe('Look at the logs too'));
-        expect(composer()).toHaveLength(1);
-        expect(composer()[0]!.props.isSendDisabled).toBe(true);
-        expect(screen.getTextContent()).toContain('runPage.machineNotShared');
-        expect(screen.getTextContent()).not.toContain('sessionWork.notify.runFinished');
-    });
-
-    it('says why, and keeps the words, when the computer stops being shared with a guest who is writing', async () => {
-        runState = liveRun({ intent: 'delegate', turnInFlight: true });
-        shareWithGuest('m1');
-        await mount(); await loaded();
-        await vi.waitFor(() => expect(composer().some(node => node.props.canSendMessages === true)).toBe(true));
-        expect(screen.getTextContent()).not.toContain('runPage.machineNotShared');
+        await vi.waitFor(() => expect(composer()[0]?.props.canSendMessages).toBe(true));
         await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: 'Look at the logs too' }));
-        await vi.waitFor(() => expect(sentMessages, JSON.stringify(vi.mocked(Modal.alert).mock.calls)).toEqual([expect.objectContaining({
-            message: 'Look at the logs too', recipient: { kind: 'execution_run', runId: 'run_1' }, targetMachineId: 'm1' })]));
-
-        sharedMachineId = null;
-        const input = screen.findAllByTestId('session-composer-input').find(node => typeof node.props.onChangeText === 'function')!;
-        await act(async () => input.props.onChangeText('Also check the links'));
-        await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: 'Also check the links' }));
-        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', 'runPage.machineNotShared'));
-        expect(readComposerText(screen.findByType(AgentInput))).toBe('Also check the links');
-        expect(sentMessages).toHaveLength(1);
+        await vi.waitFor(() => expect(sentMessages).toEqual([{
+            message: 'Look at the logs too', recipient: { kind: 'execution_run', runId: 'run_1' }, targetMachineId: undefined,
+        }]));
     });
 
     /** What the Session waits for: this Run's question, another Run's, and its own Agent's. */
@@ -3619,6 +3591,24 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(boundary.requests.filter(request => request.method === RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST)).toEqual([
             { serverUrl: home.homes.home!.serverUrl, targetId: 'm1', method: RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST, payload: {} },
         ]);
+    });
+    it('restores a Run and its editor’s composer after Home reconnects without a new transcript event', async () => {
+        shareWithGuest();
+        runState = liveRun();
+        publishMarker('succeeded');
+        getReply = async () => ({ ok: false, error: 'Run target unavailable', errorCode: 'execution_run_target_unavailable' });
+        await mount({ serverId });
+        await loaded();
+        expect(info().run.status).toBe('succeeded');
+        expect(composer()).toHaveLength(0);
+
+        getReply = async () => wireResult();
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        await act(async () => publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true }));
+        await vi.waitFor(() => {
+            expect(info().run.status).toBe('running');
+            expect(composer()).toHaveLength(1);
+        });
     });
     it('opens retained evidence when an attached Run host is unavailable', async () => {
         runState = liveRun();

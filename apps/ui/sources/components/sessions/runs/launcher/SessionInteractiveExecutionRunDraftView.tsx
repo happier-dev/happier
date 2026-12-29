@@ -121,6 +121,7 @@ import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -359,7 +360,11 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const launcher = useExecutionRunLaunchContext(props.sessionId, serverId, workspace, runtimeSessionId === null);
     const { session, accountBinding, accountLifetime, exactSettings, settings, profileCatalogReady, acpCatalogSnapshot, enabledAgentIds, defaultBackend,
         backendTarget, inheritedModelSelection, inheritedConnectedAccountModel, inheritedOptionValues, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedRoutePresentation, inheritedConnectedServicesSelection, machineId, machineReachable, machineReachability, bringsOwnAgents, startAction, startSharedSessionDraft, detachedProtocol } = launcher;
-    const usesSessionSelection = !intent && session != null && isSessionAccessRecipient(session.access, session.accessLevel);
+    const sharedSession = session != null && isSessionAccessRecipient(session.access, session.accessLevel);
+    const usesSessionSelection = !intent && sharedSession;
+    const sharedMetadata = React.useMemo(() => usesSessionSelection
+        ? StoredSessionSharedMetadataV1Schema.safeParse(session?.metadata).data : undefined, [session?.metadata, usesSessionSelection]);
+    const sharedAgent = sharedMetadata?.agentPresentation;
     const [mountedComposerRef, setMountedComposerRef] = React.useState<Extract<ComposerRefV1, { kind: 'participantMessage' | 'newSession' }> | null>(null);
     const initialComposerFocusApplied = React.useRef(false);
     const sessionLaunchability = useSessionExecutionRunLaunchability(
@@ -782,9 +787,9 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         }
         const selectionCapture = launcherDraft.captureSelection();
         const structuredInput = readHappierStructuredInputV1FromMeta(submission.metaOverrides);
-        const startOptions = usesSessionSelection && backendTarget
+        const startOptions = usesSessionSelection
             ? { ok: true as const, options: { intent: 'delegate' as const, retentionPolicy: 'resumable' as const,
-                runClass: 'long_lived' as const, ioMode: 'streaming' as const, backendTarget } }
+                runClass: 'long_lived' as const, ioMode: 'streaming' as const } }
             : options.selectedBackendChoice
             ? resolveRowlessExecutionRunStartOptions({
                 choice: options.selectedBackendChoice,
@@ -965,7 +970,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         } finally {
             submitInFlightRef.current = false;
         }
-    }, [accountLifetime, actionInput, childChoice.begin, childChoice.offer, startAction, startSharedSessionDraft, findCorrelatedRun, identity, notifyRunStarted, options.selectedBackendChoice, props.launchOrigin, props.sessionId, secretOverlayState.overlay, secretOverlayState.readiness.ok, selectionContext, serverId, teamCredential.available, backendTarget, usesSessionSelection]);
+    }, [accountLifetime, actionInput, childChoice.begin, childChoice.offer, startAction, startSharedSessionDraft, findCorrelatedRun, identity, notifyRunStarted, options.selectedBackendChoice, props.launchOrigin, props.sessionId, secretOverlayState.overlay, secretOverlayState.readiness.ok, selectionContext, serverId, teamCredential.available, usesSessionSelection]);
 
     submitConversationStartRef.current = submitConversationStart;
 
@@ -994,10 +999,11 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         : canLaunchExecutionRuns !== true ? t('runPage.launcher.unavailableReason')
         : null;
     const reviewerNeeded = options.targetRequirement !== null ? t('agentStart.chips.reviewerNeeded') : null;
-    const unavailableReason = exactSettings === null || !profileCatalogReady || (props.sessionId !== null && !session) ? t('common.loading')
-        : !canSendMessages ? t('errors.permissionDenied')
+    const unavailableReason = (!usesSessionSelection && (exactSettings === null || !profileCatalogReady))
+        || (props.sessionId !== null && !session) ? t('common.loading')
+        : !canSendMessages || sharedSession && !usesSessionSelection ? t('errors.permissionDenied')
         : canLaunchExecutionRuns !== true ? blockedReason ?? t('runPage.launcher.unavailableReason')
-        : usesSessionSelection && !intent ? backendTarget ? null : t('common.unavailable')
+        : usesSessionSelection ? null
         : reviewerNeeded ?? reviewStartBlock
             ?? (!secretOverlayState.readiness.ok ? t('secrets.catalog.operationFailed')
                 : !teamCredential.available ? t('newSession.temporaryComputer.blocked.modelUnavailable')
@@ -1728,14 +1734,13 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     <Text style={{ color: theme.colors.text.primary }}>{t('sessionDrafts.startAnother')}</Text>
                 </HappierPressable>
             ) : null}
-            {usesSessionSelection && backendTarget ? (
+            {usesSessionSelection ? (
                 <Text testID="execution-run-session-selection" style={styles.foot}>
-                    {[resolveExecutionRunBackendLabel(backendTarget, acpCatalogSnapshot),
-                        resolveExecutionRunRouteChoice({
-                            inherits: true, inheritedSelection: inheritedModelSelection ?? null,
-                            inheritedTeamCredentialModel, inheritedRoutePresentation: inheritedRoutePresentation ?? null,
-                            inheritedModelLabel: resolveInheritedModelLabel(inheritedModelSelection ?? null),
-                        }).inheritDetail].filter(Boolean).join(' · ')}
+                    {[sharedAgent?.label
+                        ?? (backendTarget ? resolveExecutionRunBackendLabel(backendTarget, acpCatalogSnapshot) : sharedAgent?.agentId),
+                        sharedAgent?.modelId,
+                        sharedAgent?.permissionMode ? getPermissionModeLabel(sharedAgent.permissionMode) : null,
+                    ].filter(Boolean).join(' · ')}
                 </Text>
             ) : null}
             {startQuestion}
@@ -1797,7 +1802,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 error={reviewError}
                 failure={reviewFailure}
                 onRetry={reviewProfileRefusal ? reviewInventory.refresh : comparisonReview.fields.onRetry} /> : null}
-            {intent === 'review' && !credentialSelectionOnly ? <ReviewStartBody input={actionInput}
+            {usesSessionSelection ? null : intent === 'review' && !credentialSelectionOnly ? <ReviewStartBody input={actionInput}
                 onChange={setActionInput} source={contextualSource} choices={options.backendChoices} costConsents={reviewCostConsents} rememberedOptions={rememberableReviewOptions} counts={reviewCounts}
                 inheritedModel={reviewInheritedModel} inventory={reviewEngineInventory}
                 consumerSessionId={props.sessionId} session={session} stepDetails={reviewStepDetails}
@@ -1812,7 +1817,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     render: close => rolesRail.renderDetailContent?.({ onRequestClose: close }) ?? null }}
                 details={agentDetails}
                 whoContent={intent === 'review' && credentialSelectionOnly ? teamCredential.picker : null} />}
-            {intent !== 'review' || credentialSelectionOnly ? reviewOptions.controls : null}
+            {!usesSessionSelection && (intent !== 'review' || credentialSelectionOnly) ? reviewOptions.controls : null}
         </StartForm>
     );
 });

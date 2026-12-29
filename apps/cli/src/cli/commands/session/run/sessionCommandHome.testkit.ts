@@ -9,6 +9,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { ExternalActionMachineBootstrapV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
@@ -36,6 +37,7 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
   mode?: 'e2ee' | 'plain';
   active?: boolean;
   archived?: boolean;
+  recipientAccess?: 'edit' | 'view';
   /** Another person's Account that owns the Session's Machine; the signed-in person is its guest. */
   machineOwner?: string;
   actions?: Readonly<Record<string, unknown>>;
@@ -56,7 +58,8 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
   const contentKey = new Uint8Array(32).fill(3);
   const machineKey = new Uint8Array(32).fill(8);
   const settings = { schemaVersion: 2, actionsSettingsV1: { v: 1, actions: options.actions ?? {} } };
-  const metadata = { path: '/tmp', flavor: 'claude', machineId: SESSION_MACHINE_ID, ...options.metadata };
+  const ownerMetadata = { path: '/tmp', flavor: 'claude', machineId: SESSION_MACHINE_ID, ...options.metadata };
+  const metadata = options.recipientAccess ? projectSessionSharedMetadataV1({ metadata: ownerMetadata }) : ownerMetadata;
   const dataEncryptionKey = encrypted ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
     purpose: 'session', suite: 'legacy', dataKey: contentKey, recipientPublicKey: deriveBoxPublicKeyFromSeed(machineKey),
     randomBytes: (length) => new Uint8Array(length).fill(5),
@@ -103,7 +106,10 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
     id: options.sessionId, seq: 1, createdAt: 1, updatedAt: 2, active: home.active, activeAt: 0,
     ...(home.archived ? { archivedAt: 3 } : {}),
     metadataVersion: 0, agentStateVersion: 0, pendingCount: 0, pendingVersion: 0,
-    ...(encrypted ? {} : { encryptionMode: 'plain' }), dataEncryptionKey, machineId: SESSION_MACHINE_ID, share: null,
+    ...(encrypted ? {} : { encryptionMode: 'plain' }), dataEncryptionKey,
+    ...(options.recipientAccess
+      ? { share: { accessLevel: options.recipientAccess, canApprovePermissions: false }, metadataLayoutVersion: 1 }
+      : { machineId: SESSION_MACHINE_ID, share: null }),
   });
   const machine = ExternalActionMachineBootstrapV1Schema.parse({
     id: SESSION_MACHINE_ID, kind: 'persistent', ...(options.machineOwner ? { installationId: 'installation-integration-1' } : {}), active: true, revokedAt: null, replacedByMachineId: null,
@@ -121,8 +127,8 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
       case 'GET /v1/account/encryption': return { mode, updatedAt: 1 };
       case 'GET /v1/account/encryption/currentness':
         return createAccountEncryptionCurrentnessFixture({ mode, version: 1, updatedAt: 1 });
-      case 'GET /v1/machines': return [machine];
-      case `GET /v1/machines/${SESSION_MACHINE_ID}`: return { machine: { ...machine, ...machineName,
+      case 'GET /v1/machines': return options.recipientAccess ? [] : [machine];
+      case `GET /v1/machines/${SESSION_MACHINE_ID}`: return options.recipientAccess ? undefined : { machine: { ...machine, ...machineName,
         // A request to someone else's Machine is sealed for its installation.
         ...(options.machineOwner ? { installationPublicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64') } : {}) } };
       case `POST /v2/sessions/${options.sessionId}/unarchive`:

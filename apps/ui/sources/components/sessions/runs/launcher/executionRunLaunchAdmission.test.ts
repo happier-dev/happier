@@ -17,7 +17,8 @@ import { ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/model-selection';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
-import { StoredSessionSharedMetadataV1Schema, createSessionOwnerMetadataV1, projectAdmittedSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionExecutionRunPendingEnqueueRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
+import { StoredSessionSharedMetadataV1Schema, createSessionOwnerMetadataV1, projectAdmittedSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { MetadataSchema } from '@happier-dev/session-core/state';
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ReviewEngineListItemSchema } from '@happier-dev/protocol/reviews/reviewEngines';
@@ -82,6 +83,7 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsCatalogV1Schema,
     ProviderConnectionsRowReadResponseV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 
+import { useSessionAgentLauncher } from '@/components/sessions/agents/launch/useSessionAgentLauncher';
 import { admitExecutionRunLaunchTarget } from './executionRunLaunchAdmission';
 import { useExecutionRunLaunchContext } from './useExecutionRunLaunchContext';
 
@@ -177,13 +179,13 @@ const supportedCapabilities = capabilityResponse({ secretReferenceOverlay: true,
 const supportedDescribeCapabilities = describeCapabilityResponse({ secretReferenceOverlay: true, runScopedAgentBindings: true });
 
 /** Home HTTP remains below the real requester admission and resume owners. */
-function installLaunchHomeHttpBoundary(request?: RuntimeFetch) {
+function installLaunchHomeHttpBoundary(request?: RuntimeFetch, recipient = false) {
     const sessionHttp = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
     setRuntimeFetch(createSessionReadBatchFetchBoundary(async (url, init) => {
         boundary.httpPaths.push(new URL(String(url)).pathname);
         const handled = await request?.(url, init);
         if (handled && handled.status !== 404) return handled;
-        const inventoryResponse = await reviewInventoryBoundary?.handle(new URL(String(url)), init);
+        const inventoryResponse = recipient ? undefined : await reviewInventoryBoundary?.handle(new URL(String(url)), init);
         if (inventoryResponse) return inventoryResponse;
         const path = new URL(String(url)).pathname;
         if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
@@ -192,18 +194,22 @@ function installLaunchHomeHttpBoundary(request?: RuntimeFetch) {
         }
         if (path === '/v1/features' || path === '/v1/features/authenticated') {
             return Response.json(createRootLayoutFeaturesResponse({
-                capabilities: { serverIdentity: { serverIdentityId: 'srv_launch_admission' } },
+                capabilities: { serverIdentity: { serverIdentityId: 'srv_launch_admission' },
+                    ...(recipient ? { session: { pendingInput: { protocolVersion: 3 } } } : {}) },
             }));
         }
         const machine = reviewInventoryBoundary?.machine ?? createPlainMachineRowFixture({ id: 'launch-machine', accountId: boundary.accountId });
-        if (path === '/v1/machines') return Response.json([machine]);
+        if (path === '/v1/machines') return Response.json(recipient ? [] : [machine]);
         if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
-            id => id === machine.id ? machine : null);
-        if (path === '/v1/machines/launch-machine') return Response.json({ machine });
+            id => !recipient && id === machine.id ? machine : null);
+        if (path === '/v1/machines/launch-machine' && !recipient) return Response.json({ machine });
         if (path === '/v2/sessions/rejoined-session') {
             const session = storage.getState().sessions['rejoined-session'];
-            return session ? Response.json(createPlainSessionByIdResponseFixture(session))
-                : Response.json({ error: 'Session not found' }, { status: 404 });
+            if (!session) return Response.json({ error: 'Session not found' }, { status: 404 });
+            const response = createPlainSessionByIdResponseFixture(session);
+            return Response.json(recipient ? {
+                ...response, session: { ...response.session, metadata: JSON.stringify(session.metadata) },
+            } : response);
         }
         const sessionResponse = sessionHttp.handle(url, init);
         if (sessionResponse) return sessionResponse;
@@ -224,7 +230,7 @@ function activeProfileCatalog(profile: ReturnType<typeof AIBackendProfileSchema.
             migratedLogicalRevision: 1, inventory: [{ kind: 'account_row', id: profile.id, revision: 1 }] } } };
 }
 
-async function launchFixture(credentials?: AuthCredentials) {
+async function launchFixture(credentials?: AuthCredentials, recipient = false) {
     homeHarness = createHomeGovernanceHarness();
     const serverId = await homeHarness.addHome({ serverUrl: 'https://launch-admission.example.test', name: 'Launch test Home',
         serverIdentityId: 'srv_launch_admission', accountId: boundary.accountId, currentAccount: true, active: false,
@@ -232,7 +238,7 @@ async function launchFixture(credentials?: AuthCredentials) {
     const profile = getServerProfileById(serverId);
     if (!profile) throw new Error('Launch fixture Home identity was not admitted');
     const home = { id: resolveServerProfileScopeIdForIdentifier(serverId), profileId: serverId, serverUrl: profile.serverUrl };
-    reviewInventoryBoundary = await createExternalActionAccountHttpBoundary({
+    reviewInventoryBoundary = recipient ? undefined : await createExternalActionAccountHttpBoundary({
         serverUrl: home.serverUrl, serverIdentityId: 'srv_launch_admission', accountId: boundary.accountId,
         machineId: 'launch-machine', actionId: 'review.engines.list', tokenEpoch: 0, requesterInvocation: 'none',
         execute: () => ({ sessionId: null, items: [ReviewEngineListItemSchema.parse({
@@ -246,11 +252,17 @@ async function launchFixture(credentials?: AuthCredentials) {
     if (!accountLifetime) throw new Error('Credential boundary did not bind the test Account');
     applyAcpCatalogSnapshot(accountLifetime.scope, { status: 'ready', revision: 1, record: { v: 1, definitions: [] } }, true);
     const session = createSessionFixture({
-        id: 'rejoined-session', serverId: home.id, active: false,
-        metadata: {
+        id: 'rejoined-session', serverId: home.id, active: recipient,
+        ...(recipient ? { accessLevel: 'edit', metadataLayoutVersion: 1, metadata: MetadataSchema.parse(
+            projectSessionSharedMetadataV1({ metadata: {
+                agentPresentation: { agentId: 'opencode', label: 'OpenCode' },
+                sessionModelsV1: { currentModelId: 'selected-model' },
+                permissionMode: 'plan',
+            } })),
+        } : { metadata: {
             path: '/work/rejoined', host: 'test-host', homeDir: '/work', machineId: 'launch-machine',
             flavor: 'claude', claudeSessionId: 'retained-vendor-session',
-        },
+        } }),
     });
     const machine = createHydratedPlainMachineFixture({ id: 'launch-machine', accountId: boundary.accountId, machine: { activeAt: Date.now(), metadata: {
         host: 'test-host', platform: 'linux', happyCliVersion: '0.0.0-test', homeDir: '/work', happyHomeDir: '/work/.happier',
@@ -260,8 +272,8 @@ async function launchFixture(credentials?: AuthCredentials) {
         // retain the chooser's credential scope instead of borrowing this one.
         profileScope: { serverId: home.id, accountId: 'focused-other-account' },
         settingsScope: { serverId: home.id, accountId: 'focused-other-account' },
-        sessions: { [session.id]: session }, machines: { [machine.id]: machine },
-        machineListByServerId: { [home.id]: [machine] },
+        sessions: { [session.id]: session }, machines: recipient ? {} : { [machine.id]: machine },
+        machineListByServerId: { [home.id]: recipient ? [] : [machine] },
     });
     const input = {
         sessionId: session.id, serverId: home.id, session,
@@ -272,8 +284,8 @@ async function launchFixture(credentials?: AuthCredentials) {
         requirements: { secretReferenceOverlay: true, teamCredentialModel: true },
         readinessOperationId: 'review-selection',
     } satisfies Parameters<typeof admitExecutionRunLaunchTarget>[0];
-    installLaunchHomeHttpBoundary();
-    await publishMachineInventoryForTest(accountLifetime.scope, [machine]);
+    installLaunchHomeHttpBoundary(undefined, recipient);
+    await publishMachineInventoryForTest(accountLifetime.scope, recipient ? [] : [machine]);
     return { home, bindingHook, input, session, machine };
 }
 
@@ -301,6 +313,52 @@ async function retainInteractiveLaunchHome(home: Awaited<ReturnType<typeof launc
     mountedConcurrentHome = true;
     await vi.waitFor(() => expect(isConcurrentOrdinarySessionListHome(home.id)).toBe(true));
 }
+
+it('opens and sends the recipient’s conversation using only its Session projection', async () => {
+    const { home, input, session } = await launchFixture(undefined, true);
+    await retainInteractiveLaunchHome(home);
+    storage.setState({ settingsScope: input.accountLifetime.scope, settingsVersion: 1, settings: settingsDefaults,
+        sessions: { [session.id]: session } });
+    await ensureSessionDraftRepositoryHydrated(input.accountLifetime.scope);
+    boundary.sessionRpc.mockResolvedValue({ runId: 'run-shared', callId: 'call-shared', sidechainId: 'call-shared' });
+    const onRunStarted = vi.fn();
+    const pendingInputs: unknown[] = [];
+    installLaunchHomeHttpBoundary(async (url, init) => {
+        if (new URL(String(url)).pathname !== `/v2/sessions/${session.id}/execution-runs/run-shared/pending`
+            || init?.method !== 'POST') return Response.json({}, { status: 404 });
+        const input = SessionExecutionRunPendingEnqueueRequestV1Schema.parse(JSON.parse(String(init.body)));
+        pendingInputs.push(input);
+        const recipient = { kind: 'execution_run', runId: 'run-shared' };
+        return Response.json({ didWrite: true, recipient, pendingVersion: 1, requestedAction: input.requestedAction,
+            pending: { localId: input.localId, recipient, messageRole: input.messageRole, content: input.content,
+                requestedAction: input.requestedAction, status: 'queued', position: 0, createdAt: 1, updatedAt: 1 },
+        });
+    }, true);
+    const screen = await renderScreen(React.createElement(SessionInteractiveExecutionRunDraftView, {
+        sessionId: session.id, serverId: home.id, initialText: 'Ask the Session’s Agent', onRunStarted,
+    }));
+    expect(screen.findByTestId('execution-run-session-selection'), screen.getTextContent()).not.toBeNull();
+    expect(screen.getTextContent()).toContain('OpenCode · selected-model · Plan');
+    expect(screen.getTextContent()).not.toContain('Checking which agents can run here');
+    expect(screen.findByTestId('execution-run-start-blocked')).toBeNull();
+    await screen.pressByTestIdAsync('session-composer-send');
+    await vi.waitFor(() => expect(boundary.sessionRpc).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: session.id, method: SESSION_RPC_METHODS.EXECUTION_RUN_START,
+    })));
+    await vi.waitFor(() => expect(onRunStarted).toHaveBeenCalledWith('run-shared', undefined, expect.anything()));
+    expect(pendingInputs).toEqual([expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+        content: expect.objectContaining({ text: 'Ask the Session’s Agent' }),
+    }) } })]);
+    expect(pendingInputs[0]).not.toHaveProperty('targetMachineId');
+});
+
+it('offers a recipient no Agent work that only the owner can start', async () => {
+    const { home, session } = await launchFixture(undefined, true);
+    const launcher = await renderHook(() => useSessionAgentLauncher({
+        sessionId: session.id, serverId: home.id, scopeId: 'recipient-launcher', session, subagents: [],
+    }));
+    expect(launcher.getCurrent()).toMatchObject({ unavailableReason: null, intents: [] });
+});
 
 it('admits an exact detached workspace without resuming or acquiring a Session', async () => {
     const { input, bindingHook } = await launchFixture();

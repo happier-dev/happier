@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { startSessionCommandHome } from './sessionCommandHome.testkit';
 
 const { mockIo } = vi.hoisted(() => ({ mockIo: vi.fn() }));
@@ -9,12 +10,23 @@ type Home = Awaited<ReturnType<typeof startSessionCommandHome>>;
 describe('happier session run start (plaintext integration)', () => {
   const sessionId = 'sess_integration_run_start_plain_123';
   let home: Home;
+  let recipientHome: Home | undefined;
 
   beforeEach(async () => {
     home = await startSessionCommandHome(mockIo, { sessionId, mode: 'plain', active: true,
       answer: () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }) });
   });
-  afterEach(async () => { await home.stop(); });
+  afterEach(async () => { await recipientHome?.stop(); recipientHome = undefined; await home.stop(); });
+
+  it('starts on the live Session for an editor with no computer access', async () => {
+    recipientHome = await startSessionCommandHome(mockIo, { sessionId, mode: 'plain', active: true,
+      recipientAccess: 'edit', answer: () => ({ runId: 'run_shared', callId: 'call_shared', sidechainId: 'call_shared' }) });
+    const parsed = await recipientHome.run(['run', 'start', sessionId, '--intent', 'delegate', '--agent', 'agent:claude', '--instructions', 'Ask the Session Agent']);
+
+    expect(parsed, JSON.stringify(parsed)).toMatchObject({ ok: true, kind: 'session_run_start', data: { runId: 'run_shared' } });
+    expect(recipientHome.calls).toEqual([{ method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`,
+      params: expect.objectContaining({ intent: 'delegate' }) }]);
+  });
 
   it('returns a session_run_start JSON envelope', async () => {
     const backendTarget = { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' };

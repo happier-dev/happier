@@ -879,7 +879,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       const machineId = readExecutionRunTransportMachineId(transport);
       const role = readSessionAccessProjectionRoleV1(transport.rawSession);
       const usesSessionSelection = role === 'recipient' && (request.intent === 'delegate' || request.intent === 'agent');
-      if (isSessionMachineNotSharedV1({ role, machineId })) {
+      if (!usesSessionSelection && isSessionMachineNotSharedV1({ role, machineId })) {
         const refusal = refuseSessionMachineNotSharedV1();
         return { ok: false, code: refusal.errorCode, message: refusal.error,
           details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };

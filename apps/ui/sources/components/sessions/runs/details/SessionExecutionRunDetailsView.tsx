@@ -79,6 +79,7 @@ import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef
 import { resolveTranscriptMessageDisplayText } from '@/components/sessions/transcript/messageDisplayText';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { applyExecutionRunActivityState } from '@/sync/runtime/executionRuns/executionRunActivityState';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { subscribeExecutionRunActivity, type ExecutionRunActivityNotification } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import { getSessionDraftDocumentField } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
@@ -624,6 +625,14 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         }
         void load();
     }, [load, observeRun, presented, reloadTranscriptFallback, sessionMessagesLoaded, source, transcriptFallback]);
+    const retryHistoryReadOnReconnect = presented && props.sessionId !== null && hasQualifiedSession
+        && state.status === 'loaded' && state.source === 'transcript_fallback';
+    React.useEffect(() => {
+        if (!pendingScopeServerId || !retryHistoryReadOnReconnect) return;
+        return subscribeHomeAccountChange(event => {
+            if (event.source === 'connected') void load();
+        }, { serverIds: [pendingScopeServerId], reconnect: { readNotCurrent: () => true } });
+    }, [load, pendingScopeServerId, retryHistoryReadOnReconnect]);
     React.useEffect(() => () => {
         lastAutomaticLoad.current = null;
         loadControllerRef.current?.abort();
@@ -721,10 +730,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     });
     const walkthroughConversation = state.status === 'loaded' && state.run.intent === 'scm_diff_summary';
     const canSendRunMessages = props.sessionId === null ? actionScopeIsCurrent() : interaction.canSendMessages;
-    // The Session's guest can read this Run, but nothing they write reaches the owner's computer.
     const machineNotShared = useSessionMachineNotShared(props.sessionId, explicitServerId ?? session?.serverId);
     const executionRunRoutingControls = useSessionAgentInputRoutingControls({
-        isReadOnly: !canSendRunMessages || machineNotShared,
+        isReadOnly: !canSendRunMessages,
         participantTargets: executionRunParticipantTargets,
         recipientState: executionRunRecipientState,
         showExecutionRunRequestedAction: !walkthroughConversation
@@ -905,14 +913,14 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         && !walkthroughConversation && !interactionAffordances.canSend && canSendRunMessages && props.showSendComposer !== false;
     const composingResumeInput = resumeNeedsInput && resumeInputAddress === runAddressKey;
     const showResume = !machineNotShared && (interactionAffordances.canResume || resumeNeedsInput && !composingResumeInput);
-    const canSend = (interactionAffordances.canSend || composingResumeInput) && !machineNotShared;
+    const canSend = interactionAffordances.canSend || composingResumeInput && !machineNotShared;
     // What a person wrote but had not sent stays in the box when the Run finishes first, or was never theirs to write to.
     const keepSendDraft = state.status === 'loaded' && (props.sessionId === null
         ? retainedDraftAddressRef.current === runAddressKey
-        : hasAttachedDraft && !canSend && (sessionWriteDenied || machineNotShared || isExecutionRunTerminalStatus(state.run.status)));
+        : hasAttachedDraft && !canSend && (sessionWriteDenied || isExecutionRunTerminalStatus(state.run.status)));
     const canShowSendComposer = props.showSendComposer !== false && (canSend || keepSendDraft);
     const keptDraftRunFinished = state.status === 'loaded' && keepSendDraft && isExecutionRunTerminalStatus(state.run.status);
-    const keptDraftClosed = keptDraftRunFinished || keepSendDraft && machineNotShared;
+    const keptDraftClosed = keptDraftRunFinished;
     const composerShown = canShowSendComposer && (!structuredCard || keptDraftClosed || composingResumeInput);
     const composerSendDisabled = !canSend || keptDraftClosed;
     const runRecipientSelected = executionRunRecipientState.recipient?.kind === 'execution_run'
@@ -931,9 +939,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         });
         if (submitted) fireAndForget(submitted, { tag: 'SessionExecutionRunDetailsView.suggestedReply' });
     });
-    // Said in place of the composer, wherever the Run itself would take a message.
+    // Reopening a recoverable Run may have to wake the computer.
     const showMachineNotShared = machineNotShared && props.showSendComposer !== false
-        && (interactionAffordances.canSend || interactionAffordances.canResume || resumeNeedsInput);
+        && !canSend && (interactionAffordances.canResume || resumeNeedsInput);
     // The conversation this Run was started from (Ask Agent), named in the header and shown as the
     // body's context chip. Its source is qualified by the captured Home.
     const discussionOrigin = state.status === 'loaded' ? readRunDiscussionOrigin(state.run.launchOrigin, explicitServerId ?? session?.serverId) : null;

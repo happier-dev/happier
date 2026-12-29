@@ -2778,7 +2778,6 @@ async function enqueuePendingMessageV2Owned(params: {
         if (showsThinking()) storage.getState().clearSessionOptimisticThinking(sessionId);
         throw new Error('Persisted pending outbox row is quarantined');
     }
-    if (recipient && !existingOutboxRow && !params.targetMachineId) throw createPendingTargetUpdateRequiredError();
     const sessionEncryptionMode: 'e2ee' | 'plain' = session.encryptionMode === 'plain' ? 'plain' : 'e2ee';
     let initialRawRecord: Extract<RawRecord, { role: 'user' }> | undefined;
     if (!existingOutboxRow && params.initialContent !== undefined) {

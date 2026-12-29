@@ -36,6 +36,7 @@ import { SessionDisplayProjectionV1Schema } from './sessionDisplaySchemasV1.js';
 import { TranscriptViewPreferencesSchema } from './transcriptToolCalls.js';
 import { SideChatCurrentUiRouteV1Schema } from '../../plugins/ui/currentUiContextRoute.js';
 export { SessionDisplayProjectionV1Schema, validateSessionDisplayProjectionV1 } from './sessionDisplaySchemasV1.js';
+import { parseSessionPermissionModeAlias } from './sessionPermissionModes.js';
 import { readSessionModelsMetadata } from './sessionControlMetadataAliases.js';
 import { readSessionTitleInMetadata } from './sessionTitle.js';
 export { hasSessionTitleInMetadata } from './sessionTitle.js';
@@ -75,7 +76,7 @@ import {
 import { ConnectedAccountSessionModelSelectionV2Schema } from '../../providers/selection/schemas.js';
 import { SessionModelSelectionV2Schema } from '../../providers/selection/v2.js';
 import { SessionProviderBindingMetadataV1Schema } from '../../providers/sessions/bindingMetadataV1.js';
-import { SessionActiveModelSelectionV2Schema } from '../../providers/selection/activeSelectionSchema.js';
+import { SessionActiveModelSelectionSchema } from '../../providers/selection/activeSelectionSchema.js';
 import {
   EXTERNAL_SESSION_OPERATION_METADATA_KEY,
   EXTERNAL_SESSION_OPERATION_PRESENTATION_METADATA_KEY,
@@ -1767,19 +1768,30 @@ export function projectSessionSummaryV1(summary: unknown, legacyName?: unknown):
 
 function projectAgentPresentation(
   metadata: UnknownRecord,
+  activeModelId: string | null | undefined,
 ): SessionSharedAgentPresentationV1 | null {
   const explicit = createStoredReadSchema(SessionSharedAgentPresentationV1Schema).safeParse(
     metadata.agentPresentation,
   );
-  if (explicit.success) return explicit.data;
+  const previous = explicit.success ? explicit.data : null;
+  const appliedModel = SessionAppliedModelV1Schema.safeParse(metadata.sessionAppliedModelV1);
+  // The applied-model record is history of an earlier version; what the Session reports now comes first.
+  const modelId = projectSessionObservedControlsV1(metadata)?.model?.id ?? activeModelId
+    ?? (appliedModel.success ? appliedModel.data.modelId : undefined) ?? previous?.modelId;
+  const permissionMode = (typeof metadata.permissionMode === 'string' ? parseSessionPermissionModeAlias(metadata.permissionMode) : null)
+    ?? previous?.permissionMode;
 
   const runtimeDescriptor = readRecord(metadata.runtimeDescriptorV1);
   const legacyRuntimeDescriptor = readRecord(metadata.agentRuntimeDescriptorV1);
   const externalSession = readRecord(metadata.externalSessionV1);
   const directSession = readRecord(metadata.directSessionV1);
   const parsed = SessionSharedAgentPresentationV1Schema.safeParse({
+    ...(previous ?? {}),
+    ...(modelId && modelId.length <= 256 ? { modelId } : {}),
+    ...(permissionMode ? { permissionMode } : {}),
     agentId:
-      runtimeDescriptor?.agentId
+      previous?.agentId
+      ?? runtimeDescriptor?.agentId
       ?? legacyRuntimeDescriptor?.agentId
       ?? legacyRuntimeDescriptor?.providerId
       ?? externalSession?.agentId
@@ -1854,8 +1866,8 @@ export function projectSessionSharedMetadataV1(params: Readonly<{
     metadata.summary,
     params.sourceMetadataLayoutVersion === 0 ? metadata.name : undefined,
   );
-  const agentPresentation = projectAgentPresentation(metadata);
-  const appliedModel = SessionActiveModelSelectionV2Schema.safeParse(readRecord(metadata.sessionModelsV1)?.activeSelectionV1);
+  const appliedModel = SessionActiveModelSelectionSchema.safeParse(readRecord(metadata.sessionModelsV1)?.activeSelectionV1);
+  const agentPresentation = projectAgentPresentation(metadata, appliedModel.data?.selection.modelId);
   const modelChoiceByOwner = (appliedModel.success && 'connectedAccountSelection' in appliedModel.data)
     || SessionProviderBindingMetadataV1Schema.safeParse(metadata.providerBindingV1).success
     || ConnectedAccountSessionModelSelectionV2Schema.safeParse(metadata.modelSelectionIntentV2).success;
