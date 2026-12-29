@@ -82,8 +82,12 @@ it('lets a visitor read the steps as a map, a list or a sentence with one open s
 
     // Previous and next walk the steps in the order they run, into and out of the branch.
     expect(page.button('Previous step')?.disabled).toBe(true);
-    await page.press('Next step');
-    await page.press('Next step');
+    const next = page.button('Next step')!;
+    next.focus();
+    await act(async () => next.click());
+    expect(document.activeElement).toBe(next);
+    await act(async () => next.click());
+    expect(document.activeElement).toBe(next);
     expect(page.details()).toContain('Approve the notes');
     expect(page.details()).toContain('When this step runs');
     expect(page.details()).toContain('Ship these notes?');

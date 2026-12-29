@@ -102,7 +102,9 @@ function StepInspector(props: Readonly<{
                 <button type="button" className="wfv-icon" aria-label={t('workflowPreview.next')} disabled={props.onNext === undefined} onClick={props.onNext}><Glyph name="caret-right" /></button>
             </nav>
         </header>
-        {details.sections.map((section, index) => <Section key={`${section.id}-${index}`} section={section} />)}
+        <React.Fragment key={details.blockId}>
+            {details.sections.map((section, index) => <Section key={`${section.id}-${index}`} section={section} />)}
+        </React.Fragment>
     </div>;
 }
 
@@ -215,6 +217,6 @@ export function WorkflowReadOnlyView(props: Readonly<{ definition: WorkflowDefin
             </div>
             {page !== undefined && compact ? <Handoff definition={definition} appUrl={page.appUrl} boxed /> : null}
         </div>
-        {compact ? null : <aside key={selected ?? ''} className="wfv-side" aria-label={t('workflowPreview.details')}>{inspector(false)}</aside>}
+        {compact ? null : <aside className="wfv-side" aria-label={t('workflowPreview.details')}>{inspector(false)}</aside>}
     </div>;
 }
