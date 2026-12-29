@@ -97,8 +97,8 @@ describe('QA overview', () => {
 
     it('reads one checkout of each listed Project, on a computer that answers', async () => {
         const { read, executeAction } = fixture({ projects: [
-            projectRow('ledger', '/work/asleep/ledger', { reachable: false, machineId: 'laptop' }),
-            projectRow('ledger', '/work/ledger'),
+            projectRow('ledger', '/work/asleep/ledger', { reachable: false, machineId: 'laptop', sourceId: 'source-ledger' }),
+            projectRow('ledger', '/work/ledger', { sourceId: undefined }),
             projectRow('hidden', '/work/hidden', { hidden: true }),
             projectRow('brought-by-a-session', '/tmp/x', { listed: false }),
         ] });

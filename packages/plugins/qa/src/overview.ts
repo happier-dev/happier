@@ -16,7 +16,7 @@ export type QaProject = Readonly<{
     key: string;
     label: string;
     /** The Account's own row for this checkout: the Workflow page finds the folder by it. */
-    sourceId?: string;
+    workspaceId: string;
     /** Missing when the Project has no computer to read its files from. */
     target?: NonNullable<ActionOptions['externalActionTarget']>;
 }>;
@@ -87,7 +87,7 @@ function projectLabel(label: string | null | undefined, rootPath: string): strin
 async function readProjects(hostApi: QaHostApi, serverId: string, signal: AbortSignal): Promise<readonly QaProject[]> {
     const page = ProjectsListOutputV1Schema.parse(await hostApi.executeAction('projects.list', { serverId }, { signal }));
     type Row = (typeof page.items)[number];
-    // The same files stand in every checkout of a Project, so one is read: one that answers, then one the Account holds.
+    // The same files stand in every checkout of a Project, so one is read: one that answers, then one linked to a Source.
     const rank = (row: Row) => (row.machineId ? 4 : 0) + (row.reachable === false ? 0 : 2) + (row.sourceId ? 1 : 0);
     const chosen = new Map<string, Row>();
     for (const row of page.items) {
@@ -95,12 +95,12 @@ async function readProjects(hostApi: QaHostApi, serverId: string, signal: AbortS
         const current = chosen.get(row.project.projectKey);
         if (!current || rank(row) > rank(current)) chosen.set(row.project.projectKey, row);
     }
-    return [...chosen.values()].map(({ project, label, rootPath, machineId, sourceId }): QaProject => ({
+    return [...chosen.values()].map(({ project, label, rootPath, machineId, workspaceAddress }): QaProject => ({
         key: project.projectKey,
         label: projectLabel(label, rootPath),
-        ...(sourceId ? { sourceId } : {}),
+        workspaceId: workspaceAddress.workspaceId,
         ...(machineId ? { target: { kind: 'machine', machineId,
-            project: { machineId, directory: rootPath, ...(sourceId ? { workspaceRefId: sourceId } : {}) } } } : {}),
+            project: { machineId, directory: rootPath, workspaceRefId: workspaceAddress.workspaceId } } } : {}),
     }));
 }
 

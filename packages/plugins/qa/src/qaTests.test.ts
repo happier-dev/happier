@@ -58,7 +58,8 @@ describe('QA tests', () => {
 
     it('addresses the Workflow page and the Run page on the Home the page is open for', async () => {
         const tests = listQaTests(await overviewOf({ ...LEDGER_AND_STORE, projects: [
-            projectRow('ledger', '/work/ledger'), projectRow('storefront', '/work/storefront', { sourceId: undefined }),
+            projectRow('ledger', '/work/ledger', { sourceId: 'source-ledger' }),
+            projectRow('storefront', '/work/storefront', { sourceId: undefined }),
         ] }));
         const hrefOf = (title: string) => {
             const open = tests.find(test => test.title === title)?.open;
@@ -68,8 +69,9 @@ describe('QA tests', () => {
         expect(Object.fromEntries(new URL(hrefOf('export-as-csv')!, 'https://happier.invalid').searchParams)).toEqual({
             serverId: 'home', projectSourceId: 'ref-ledger', workflow: fileRow('export-as-csv').workflow,
         });
-        // No row of the Account finds this folder, so no page can open the file.
-        expect(hrefOf('add-to-cart')).toBeUndefined();
+        expect(Object.fromEntries(new URL(hrefOf('add-to-cart')!, 'https://happier.invalid').searchParams)).toEqual({
+            serverId: 'home', projectSourceId: 'ref-storefront', workflow: fileRow('add-to-cart').workflow,
+        });
         expect(qaRunHref('run 1', 'home')).toBe('/workflows/runs/run%201?serverId=home');
     });
 });

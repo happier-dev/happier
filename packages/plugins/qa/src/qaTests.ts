@@ -12,7 +12,7 @@ export type QaStatus = (typeof QA_STATUSES)[number];
 
 export type QaOpen =
     | Readonly<{ kind: 'saved'; definitionId: string }>
-    | Readonly<{ kind: 'repository'; workflow: string; sourceId: string }>;
+    | Readonly<{ kind: 'repository'; workflow: string; workspaceId: string }>;
 
 export type QaTest = Readonly<{
     key: string;
@@ -22,8 +22,7 @@ export type QaTest = Readonly<{
     project: Readonly<{ key: string; label: string }> | null;
     /** The file it is kept in. */
     path?: string;
-    /** Missing when the Account holds no row for the checkout, so no page can find its folder. */
-    open?: QaOpen;
+    open: QaOpen;
     /** Absent while nothing is known about its Runs. */
     status?: QaStatus;
     lastRun?: Readonly<{ runId: string; at: string }>;
@@ -89,7 +88,7 @@ export function listQaTests(overview: QaOverview): readonly QaTest[] {
             key: `project:${project.key}:${definition.workflow}`, purpose: definition.purpose,
             title: fileTitle(definition.path), path: definition.path,
             project: { key: project.key, label: project.label }, runBy: [],
-            ...(project.sourceId ? { open: { kind: 'repository', workflow: definition.workflow, sourceId: project.sourceId } } : {}),
+            open: { kind: 'repository', workflow: definition.workflow, workspaceId: project.workspaceId },
             ...(definition.consent === 'trusted' ? {} : { consent: definition.consent }),
         })));
     return [...saved, ...repository].sort(compareQaTests);
@@ -99,7 +98,7 @@ export function listQaTests(overview: QaOverview): readonly QaTest[] {
 export function qaTestHref(open: QaOpen, serverId: string | undefined): string {
     const home = serverId === undefined ? '' : `serverId=${encodeURIComponent(serverId)}`;
     if (open.kind === 'saved') return `/workflows/${encodeURIComponent(open.definitionId)}${home && `?${home}`}`;
-    return `/workflows/new?${home && `${home}&`}projectSourceId=${encodeURIComponent(open.sourceId)}&workflow=${encodeURIComponent(open.workflow)}`;
+    return `/workflows/new?${home && `${home}&`}projectSourceId=${encodeURIComponent(open.workspaceId)}&workflow=${encodeURIComponent(open.workflow)}`;
 }
 
 export function qaRunHref(runId: string, serverId: string | undefined): string {
