@@ -4077,6 +4077,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.historicalVersion'
     | 'plugins.design.ui.history'
     | 'plugins.design.ui.historyCouldNotBeOpened'
+    | 'plugins.design.ui.historySavedByMember'
+    | 'plugins.design.ui.historySavedByUser'
+    | 'plugins.design.ui.historySavedByYou'
     | 'plugins.design.ui.home'
     | 'plugins.design.ui.horizontal'
     | 'plugins.design.ui.horizontalAutoLayout'
@@ -16062,6 +16065,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.historicalVersion",
   "plugins.design.ui.history",
   "plugins.design.ui.historyCouldNotBeOpened",
+  "plugins.design.ui.historySavedByMember",
+  "plugins.design.ui.historySavedByUser",
+  "plugins.design.ui.historySavedByYou",
   "plugins.design.ui.home",
   "plugins.design.ui.horizontal",
   "plugins.design.ui.horizontalAutoLayout",
