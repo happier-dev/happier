@@ -321,7 +321,7 @@ it.each(['yolo', 'safe-yolo'])('uses the offered native choice when %s automatic
 });
 
 it.each([['Bash', { command: 'git push' }], ['think', {}]] as const)(
-  'approves %s once in a full-auto Run that lists it, whether or not the Agent also offers a lasting choice', (tool, input) => {
+  'approves a listed %s once in Default and full-auto Runs', (tool, input) => {
   const once = { decision: 'approved',
     nativeChoice: { requirementId: nativeChoices.requirementId, choiceId: 'one-native-choice' } };
   const lasting: NativePermissionChoicesV1 = { ...nativeChoices, choices: [...nativeChoices.choices,
@@ -331,7 +331,8 @@ it.each([['Bash', { command: 'git push' }], ['think', {}]] as const)(
     .getImmediateDecision('listed', tool, input, { nativeChoices: offered });
   expect(decide('yolo', nativeChoices)).toEqual(once);
   expect(decide('yolo', lasting)).toEqual(once);
-  expect(decide('default', nativeChoices)).toBeNull();
+  expect(decide('default', nativeChoices)).toEqual(once);
+  expect(decide('default', lasting)).toEqual(once);
 });
 
 it.each([

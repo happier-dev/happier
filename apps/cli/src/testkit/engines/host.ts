@@ -791,6 +791,7 @@ export async function startRun(
   engine: SimulatedEngine,
   text: string,
   runOptions?: Readonly<{ bounded?: true; permissionMode?: 'default' | 'workspace_write' | 'read_only' | 'yolo'; observeMessage?: ExecutionRunHostRuntimeMessageHandler;
+    allowedTools?: Parameters<ExecutionRunHostBridge['start']>[0]['allowedTools'];
     /** The Workflow whose step started the Run. */
     workflowRunId?: string;
     review?: true;
@@ -921,6 +922,7 @@ export async function startRun(
       : { retentionPolicy: 'resumable', runClass: 'long_lived' } as const),
     ...(startsWithPendingInput ? { initialInput: { kind: 'deferred_session_pending' as const } } : {}),
     ...(runOptions?.resultContract ? { resultContract: runOptions.resultContract } : {}),
+    allowedTools: runOptions?.allowedTools,
     acpSessionModeId: engine.acpSessionModeId,
     notifyParentOnCompletion: runOptions?.notifyParentOnCompletion,
     ...(runOptions?.delegatedByParent && session ? { intent: 'delegate' as const, launchOrigin: { kind: 'session' as const, sessionId: session.sessionId } } : {}),

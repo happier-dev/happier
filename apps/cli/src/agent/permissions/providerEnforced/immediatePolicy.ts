@@ -258,6 +258,8 @@ export function resolveImmediateToolPermission(input: Readonly<{
 
   const lower = toolName.trim().toLowerCase();
   const shell = lower === 'bash' || lower === 'shell' || lower === 'execute';
+  // The Run's own list covers this call. A native answer must not remember a broader grant in the Agent.
+  const approveListed = () => native({ decision: context?.nativeChoices ? 'approved' : 'approved_for_session' }, 'tool_list');
   if (deniesHostMediatedFsWrites(mode)) {
     // Loading a native skill does not write to the workspace, but its own tool permissions can matter.
     if (!run && isNativeSkillPermissionToolName(toolName)) return null;
@@ -266,7 +268,7 @@ export function resolveImmediateToolPermission(input: Readonly<{
       return session?.isAlwaysAutoApproved() ? native({ decision: 'approved' }) : null;
     }
     if (isSharedPermissionSafeToolName(toolName)) {
-      return native({ decision: listed && context?.runToolPolicy ? 'approved_for_session' : 'approved' });
+      return listed && (context?.nativeChoices || context?.runToolPolicy) ? approveListed() : native({ decision: 'approved' });
     }
     if (listed && lower.startsWith('mcp__')) return native({ decision: 'approved_for_session' });
     const command = shell ? extractShellCommand(toolInput) : null;
@@ -288,15 +290,17 @@ export function resolveImmediateToolPermission(input: Readonly<{
     if ((mode === 'yolo' || mode === 'bypassPermissions') && resolveAgentRequestKind(toolName) === 'permission') {
       const listedRead = confinement === 'listed' && session?.acceptsListedToolApproval
         && context?.source === NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE && isDefaultReadOnlyToolName(toolName);
-      return native({ decision: 'approved' }, listedRead ? 'session_tool_list' : undefined);
+      return native({ decision: 'approved' }, listedRead ? 'tool_list' : undefined);
     }
     return session?.isAlwaysAutoApproved() ? native({ decision: 'approved' }) : null;
   }
   const automatic = mode === 'yolo' || mode === 'safe-yolo';
   // With the Agent's own choices, an automatic mode decides a listed tool like an unlisted one.
   const ignoresList = automatic && Boolean(context?.nativeChoices);
-  if (!ignoresList && isSharedPermissionSafeToolName(toolName)) return native({ decision: listed && context?.runToolPolicy ? 'approved_for_session' : 'approved' });
-  if (!ignoresList && listed) return native({ decision: 'approved_for_session' });
+  if (!ignoresList && isSharedPermissionSafeToolName(toolName)) {
+    return listed && (context?.nativeChoices || context?.runToolPolicy) ? approveListed() : native({ decision: 'approved' });
+  }
+  if (!ignoresList && listed) return approveListed();
   if (automatic) {
     if (mode === 'safe-yolo' && shell) {
       const command = extractShellCommand(toolInput);

@@ -44,6 +44,58 @@ function open(engine: SimulatedEngine, scope: Scope, permissionMode: Mode) {
   });
 }
 
+const listedCommand = 'printf note > notes.txt';
+
+function requestCommand(engine: SimulatedEngine, command: string) {
+  return engine.vendor.requestAcpExtension!('session/request_permission', {
+    toolCall: { toolCallId: command, kind: 'execute', title: `Run ${command}`, rawInput: { command } },
+    options,
+  });
+}
+
+it.each(['attached Run', 'detached kept Run', 'one-time Run'] as const)(
+  'uses Allow once for the command listed by a %s', { timeout: 25_000 },
+  scope => withGrokEngine(async engine => {
+    const run = await startRun(engine, 'Write a short note', {
+      ...(scope === 'attached Run' ? { attached: createRunParentSession(engine) } : {}),
+      ...(scope === 'one-time Run' ? { bounded: true } : {}),
+      allowedTools: [`Bash(${listedCommand})`],
+    });
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await expect(withPersonAnswer(run, requestCommand(engine, listedCommand)))
+        .resolves.toMatchObject({ outcome: { outcome: 'selected', optionId: 'allow' } });
+      expect(run.asked).toBe(0);
+
+      await expect(withPersonAnswer(run, requestCommand(engine, 'printf other > other.txt')))
+        .resolves.toMatchObject({ outcome: { outcome: 'selected', optionId: 'allow' } });
+      expect(run.asked).toBe(1);
+    } finally { await run.dispose(); }
+  }),
+);
+
+it('refuses a listed writing command in a read-only Run', { timeout: 25_000 }, () => withGrokEngine(async engine => {
+  const run = await startRun(engine, 'Inspect the workspace', {
+    permissionMode: 'read_only', allowedTools: [`Bash(${listedCommand})`],
+  });
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await expect(requestCommand(engine, listedCommand))
+      .resolves.toMatchObject({ outcome: { outcome: 'selected', optionId: 'deny' } });
+    expect(run.asked).toBe(0);
+  } finally { await run.dispose(); }
+}));
+
+it('still asks about the same command in the main Session', { timeout: 25_000 }, () => withGrokEngine(async engine => {
+  const session = await openSession(engine, 'Write a short note');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await expect(withPersonAnswer(session, requestCommand(engine, listedCommand)))
+      .resolves.toMatchObject({ outcome: { outcome: 'selected', optionId: 'allow' } });
+    expect(session.asked).toBe(1);
+  } finally { await session.dispose(); }
+}));
+
 it.each(scopes.flatMap(scope => modes.flatMap(mode =>
   (mode === 'read_only' ? [false] : [true, false]).map(asksFirst => ({ scope, mode, asksFirst })),
 )))('$scope handles a target workspace write in $mode (native offer: $asksFirst)', { timeout: 25_000 },
@@ -110,7 +162,11 @@ it.each(['read-only', 'plan'] as const)('decides native ACP workspace requests i
     })).resolves.toMatchObject({ outcome: { outcome: 'selected', optionId: 'deny' } });
     expect(session.asked).toBe(0);
     expect(Object.values(session.readAppTranscriptSources().agentState.completedRequests ?? {}))
-      .toContainEqual(expect.objectContaining({ reason: 'permission_exceeds_ceiling' }));
+      .toContainEqual(expect.objectContaining({
+        toolCallId: 'edit-note',
+        decision: 'denied',
+        reason: expect.any(String),
+      }));
   } finally { await session.dispose(); }
 }));
 
