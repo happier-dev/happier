@@ -38,7 +38,9 @@ it('fits and reaches the personal replacement by keyboard at 390 px while leavin
         await home.addOwnerResource('plain', 'personal-layout');
         await home.addOwnerResource('plain', 'shared-layout');
         const [personal, shared] = home.resources;
-        if (!personal || !shared) throw new Error('Expected both Owner resources');
+        if (!personal || !shared || !('resourceId' in personal) || !('resourceId' in shared)) {
+            throw new Error('Expected both Owner resources with material');
+        }
         home.resources[0] = { ...personal, entry: { ...personal.entry, audience: { accounts: [], teams: [], groups: [] } } };
         home.resources[1] = { ...shared, entry: { ...shared.entry, audience: {
             accounts: [], teams: [{ kind: 'team', teamId: 'team-layout', name: 'Team' }], groups: [],

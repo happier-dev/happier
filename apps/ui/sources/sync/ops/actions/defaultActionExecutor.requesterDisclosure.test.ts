@@ -56,6 +56,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { SessionSetupBodyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 
@@ -1785,7 +1786,9 @@ describe('requester credential disclosure at the human Action front door', () =>
                     sessionRolesV1: snapshotSessionRolesAtSpawnV1({ roles: {}, crew: {
                     source: { kind: 'account' }, rows: [{
                         rowId: 'worker', as: 'session', label: 'Worker', job: 'Read the diff',
-                        setup: { kind: 'custom', setup: { placement: { fixed: { serverId, machineId: machine.id }, directory: '/workspace/project' } } },
+                        setup: { kind: 'custom', setup: SessionSetupBodyV1Schema.parse({
+                            placement: { fixed: { serverId, machineId: machine.id }, directory: '/workspace/project' },
+                        }) },
                     }],
                 } }) } };
             const session = createPlainSessionCurrentProjectionRecordFixture({ id: leadId, active: true, metadata });
@@ -1818,7 +1821,8 @@ describe('requester credential disclosure at the human Action front door', () =>
                 startValues: { crewLeadMemoryEnabled: includesMemory } });
         }
         if (includesMemory) {
-            const envelope = minted[0]!;
+            const envelope = minted[0];
+            if (envelope?.v !== 1) throw new Error('Expected the plain requester’s authorization envelope');
             expect(envelope.startValues?.prompts?.sessionBlocks).toEqual(expect.arrayContaining([expect.stringContaining(memoryFact)]));
             const input = SessionSpawnNewMachineActionInputV2Schema.parse(envelope.input);
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-spawn', binding: {

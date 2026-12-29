@@ -1621,7 +1621,8 @@ describe('createDefaultActionExecutor approvals', () => {
             const row = createPlainSessionWithDisplayRecordFixture({ id, metadata: { machineId, path: '/repo', host: machineId } });
             if (row.ownerMetadata?.t !== 'plain') throw new Error('Expected fixture owner metadata');
             const [metadata] = await new AES256Encryption(key).encrypt([JSON.parse(row.metadata)]);
-            const session = plain ? row : { ...row, encryptionMode: 'e2ee',
+            if (plain) return row;
+            return { ...row, encryptionMode: 'e2ee' as const,
                 metadata: encodeBase64(metadata!),
                 displayProjectionV1: undefined,
                 dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'self', purpose: 'session' })),
@@ -1629,7 +1630,6 @@ describe('createDefaultActionExecutor approvals', () => {
                     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     ownerMetadata: { ...row.ownerMetadata.v, ...nameSessionInOwnerMetadataV1(id, recordKey) }, randomBytes }),
             };
-            return session;
         };
         const answerSession = (session: Awaited<ReturnType<typeof makeSession>>) => {
             for (const suffix of ['', '?accessProjectionVersion=1']) {
@@ -1698,7 +1698,9 @@ describe('createDefaultActionExecutor approvals', () => {
             expect(result).toMatchObject({ ok: false, errorCode: 'content_unavailable', effectAttempted: false });
             expect(homes.requestsFor(messagesPath)).toEqual([]);
             expect(queued).toEqual([]);
-            const stored = await codec.decryptBody(artifactStore.read(artifactId)!.body!);
+            const body = artifactStore.read(artifactId)?.body;
+            if (typeof body !== 'string') throw new Error('Expected an inline encrypted approval body');
+            const stored = await codec.decryptBody(body);
             expect(ApprovalRequestV2Schema.parse(JSON.parse(stored!.body!)).status).toBe('open');
             return;
         }

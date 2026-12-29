@@ -39,10 +39,15 @@ vi.mock('@/modal', async () => {
     const show = module.Modal.show;
     module.Modal.show = vi.fn((config) => {
         if (config.chrome?.testID === 'app-shell-transient-interaction-dialog') {
-            const props = config.props as { onConfirm(): void; onCancel(): void };
+            const props = config.props;
+            if (!props || !('onConfirm' in props) || typeof props.onConfirm !== 'function'
+                || !('onCancel' in props) || typeof props.onCancel !== 'function') {
+                throw new Error('Expected the confirmation dialog to supply both callbacks');
+            }
+            const { onConfirm, onCancel } = props;
             queueMicrotask(() => { void userConfirmation().then(confirmed => {
-                if (confirmed) props.onConfirm();
-                else props.onCancel();
+                if (confirmed) onConfirm();
+                else onCancel();
             }); });
         }
         return show(config);
