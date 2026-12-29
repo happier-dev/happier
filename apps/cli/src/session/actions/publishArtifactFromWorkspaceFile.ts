@@ -115,12 +115,14 @@ type ReadArtifactWorkspaceFileInput = Readonly<{
 }>;
 
 /** Every Artifact file input uses the same confined workspace transfer owner and its byte budget. */
-export async function readArtifactWorkspaceFile(params: ReadArtifactWorkspaceFileInput) {
+export async function readArtifactWorkspaceFile(params: ReadArtifactWorkspaceFileInput, admittedSource?: WorkspaceSource) {
   params.signal?.throwIfAborted();
   if ((!params.caller.sessionId && !params.caller.rootPath) || !params.caller.machineId || !isAbsolute(params.caller.directory)) {
     throw Object.assign(new Error('artifact_source_unavailable'), { code: 'artifact_source_unavailable' });
   }
-  return await runInCallerWorkspace(params.caller, workspace => readArtifactFromSource(params, workspace));
+  return admittedSource
+    ? await readArtifactFromSource(params, admittedSource)
+    : await runInCallerWorkspace(params.caller, workspace => readArtifactFromSource(params, workspace));
 }
 
 async function readArtifactFromSource(params: ReadArtifactWorkspaceFileInput, workspace: WorkspaceSource) {

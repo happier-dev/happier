@@ -1,3 +1,4 @@
+import { usesBrowserActionSessionTarget } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { isDeploymentCiStepCommand } from '../actions/discoveryRouting';
 import { randomUUID } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
@@ -63,6 +64,7 @@ const ACTION_CLI_SESSION_TARGET_FLAG = '--session-id' as const;
 
 function usesSeparateSessionTarget(spec: ActionSpec): boolean {
   return spec.id === SECRET_REQUEST_ACTION_ID_V1
+    || usesBrowserActionSessionTarget(spec.id)
     || spec.originalExecution?.sessionReceiver === 'linked_source_machine';
 }
 
@@ -502,6 +504,10 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   const isSecretRequest = localInvocation?.actionId === SECRET_REQUEST_ACTION_ID_V1;
   const separateSessionTarget = localInvocation && usesSeparateSessionTarget(localInvocation.spec);
   const executionTarget = readActionCliExecutionTarget(args, machineId);
+  if (localInvocation && usesBrowserActionSessionTarget(localInvocation.actionId)
+      && executionTarget && readFlagValue(args, ACTION_CLI_SESSION_TARGET_FLAG) !== null) {
+    invalidInvokeArguments('Choose one Browser Action target: --session-id or another explicit target.', supportsWait);
+  }
   if (localInvocation && executionTarget?.kind === 'machine' && isProviderActionIdV1(localInvocation.actionId)) {
     const { bindProviderActionMachineV1 } = await import('@happier-dev/protocol/providers/providerActionsV1');
     const bound = bindProviderActionMachineV1(localInvocation.actionId, localInput, executionTarget.machineId);

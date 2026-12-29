@@ -1,5 +1,7 @@
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { BrowserRequestRulesReadInputV1Schema, BrowserRequestRulesSetInputV1Schema } from '@happier-dev/protocol/browser/requestRules/v1';
+import { projectActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { readArtifactWorkspaceFile } from '@/session/actions/publishArtifactFromWorkspaceFile';
 import { ACTION_ID_FAMILIES_V1, isBrowserBridgeActionIdV1, isBrowserExtensionActionIdV1, isBrowserProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
@@ -222,11 +224,13 @@ async function executeBrowserControlAction(
       signal: args.context.signal,
       retainForRun: run?.retain,
       readRecording: async path => {
-        const caller = run
-          ? { rootPath: run.workspace.directory, directory: run.workspace.directory, machineId: run.workspace.machineId }
-          : await args.context.resolveBrowserRequestRulesWorkspace?.();
-        if (!caller) throw new Error('Workspace unavailable');
-        return (await readArtifactWorkspaceFile({ caller, path, signal: args.context.signal })).bytes;
+        if (run) {
+          const { directory, machineId } = run.workspace;
+          return (await readArtifactWorkspaceFile({ caller: { rootPath: directory, directory, machineId },
+            path, signal: args.context.signal })).bytes;
+        }
+        if (!args.context.defaultSessionId || !control.readRequestRulesRecording) throw new Error('Workspace unavailable');
+        return await control.readRequestRulesRecording(path, args.context);
       },
     });
   }
@@ -463,9 +467,14 @@ export function createBrowserDaemonRuntimeActionExecutor(
         }
         const reviewed = await control.har.review(browserSessionId, harOwner);
         const { recordingFile } = args.input as PublicActionInputById['browser.har.record.save'];
-        return reviewed && control.saveReviewedHar
-          ? await control.saveReviewedHar({ recordingFile, bytes: reviewed.bytes }, args.context)
-          : harFailure('browser_har_unavailable');
+        if (!reviewed || !control.saveReviewedHar) return harFailure('browser_har_unavailable');
+        try {
+          return await control.saveReviewedHar({ recordingFile, bytes: reviewed.bytes }, args.context);
+        } catch (error) {
+          if (!isPluginError(error)) throw error;
+          return projectActionExecuteFailure({ ...harFailure(error.code, error.message), details: error.data.details,
+            effectAttempted: error.data.effectAttempted, failureCause: error.data.failureCause });
+        }
       }
       if ((MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS as readonly string[]).includes(args.actionId)) {
         const view = args.input as Readonly<{ browserSessionId: string; viewId: string }>;

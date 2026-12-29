@@ -108,7 +108,8 @@ export type FilesystemEffectAdmission = Readonly<{
     ownerEffect: () => Promise<unknown>, projectFailure: (failure: FilesystemEffectFailure) => unknown,
     source?: WorkspaceSource): Promise<unknown>;
   /** The workspace source of this admitted request: this Machine's disk or the Session's target. */
-  selectWorkspaceSource(context: FilesystemEffectSessionContext | undefined, input: unknown, requireControllerAgent?: true): Promise<WorkspaceSource>;
+  selectWorkspaceSource(context: FilesystemEffectSessionContext | undefined, input: unknown, requireControllerAgent?: true,
+    admittedWorkspace?: Readonly<{ sessionId: string; workspace: RetainedSessionWorkspace }>): Promise<WorkspaceSource>;
 }>;
 
 /** Admission belongs to ingress; admitted filesystem work observes local cancellation. */
@@ -173,12 +174,17 @@ export function createFilesystemEffectAdmission(params: Readonly<{
       if (origin && bootstrap && bootstrap.getBoundSessionId() !== origin.caller.sessionId)
         return { identity: { kind: 'unknown', reason: 'session_requester_unavailable' }, dispose };
       const policy = await import('@/daemon/agentIsolation/agentIsolationLaunchPolicy');
-      const identity = policy.selectHostRequesterExecutionIdentity({ ...input, hostHomeServerIdentityId,
+      const selectedIdentity = policy.selectHostRequesterExecutionIdentity({ ...input, hostHomeServerIdentityId,
         ...(bootstrap ? { sessionRequester: bootstrap.attribution,
           sessionRequesterHomeServerIdentityId: bootstrap.homeServerIdentityId,
           sessionCustodianAccountId: host?.custodianAccountId } : {}),
         ...(params.resolveHostIdentity ? { hostCustodianAccountId: host?.custodianAccountId ?? null,
           ...(host ? { hostExecutionTarget: { machineId: host.machineId, installationId: host.installationId } } : {}) } : {}) });
+      // A private Session Workspace operation can carry the owner's custody without inheriting person placement.
+      const action = input.actionContext;
+      const identity = action?.authenticatedLocalRootCustody && action.authority === 'account_automation'
+        && action.authorization?.kind === 'session.write'
+        ? policy.resolveHostRequesterAgentExecutionIdentity(selectedIdentity) : selectedIdentity;
       return { identity, dispose, get canExecuteWorkspaceOnDaemon() {
         return policy.canReadRequesterCheckoutOnDaemonForHost(identity, params.readAgentIsolation);
       } };
@@ -237,11 +243,13 @@ export function createFilesystemEffectAdmission(params: Readonly<{
     }
   };
   return { rpc: (rpcContext, source) => admit({ rpcContext }, undefined, source),
-    selectWorkspaceSource: async (context, input, requireControllerAgent) => selectWorkspaceSource({
+    selectWorkspaceSource: async (context, input, requireControllerAgent, admittedWorkspace) => selectWorkspaceSource({
       ...readFilesystemEffectPlacement(context, input), ...(requireControllerAgent ? { requireControllerAgent } : {}),
     },
-      params.resolveWorkspaceTarget, params.readRetainedSessionWorkspace
-        ? (sessionId, rootPath) => params.readRetainedSessionWorkspace!(sessionId, context?.signal, rootPath, context) : undefined,
+      params.resolveWorkspaceTarget, admittedWorkspace || params.readRetainedSessionWorkspace
+        ? async (sessionId, rootPath) => admittedWorkspace?.sessionId === sessionId ? admittedWorkspace.workspace
+          : await params.readRetainedSessionWorkspace?.(sessionId, context?.signal, rootPath, context) ?? null
+        : undefined,
       params.restoreManagedWorkspaceTarget ? workspace => params.restoreManagedWorkspaceTarget!(workspace, context) : undefined),
     action: (actionContext, alreadySelectedIdentity, source) => admit({ actionContext }, alreadySelectedIdentity, source),
     actionOnHostWorkspace: actionContext => admit({ actionContext, requireHostWorkspace: true }),

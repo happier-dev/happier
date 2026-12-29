@@ -51,6 +51,11 @@ export function isBrowserHarActionIdV1(actionId: string): actionId is typeof BRO
   return (BROWSER_HAR_ACTION_IDS as readonly string[]).includes(actionId);
 }
 
+// These Machine Actions can use an admitted Session as their Browser recording or Workspace owner.
+export function usesBrowserActionSessionTarget(actionId: string): boolean {
+  return isBrowserHarActionIdV1(actionId) || actionId === BROWSER_REQUEST_RULES_ACTION_IDS_V1.set;
+}
+
 /** Companion browser extension bridge actions (distinct from managed-profile browser.extensions.*). */
 export const BROWSER_BRIDGE_ATTACH_TAB_ACTION_ID = 'browser.bridge.attachTab';
 export const BROWSER_BRIDGE_CONTROL_ACTION_IDS = [

@@ -838,6 +838,11 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
             browserControlRoutes = createBrowserDaemonControlRoutes({
               requestRules: browserSidecarControlAdapterResult.requestRules,
               har: browserSidecarControlAdapterResult.har,
+              readRequestRulesRecording: async (path, context) => {
+                const machine = params.getApiMachineForSessions();
+                if (!machine) throw new Error('Workspace is unavailable');
+                return await machine.readBrowserRequestRulesRecording(path, context);
+              },
               saveReviewedHar: (review, context) =>
                 params.getApiMachineForSessions()?.saveReviewedBrowserHar(review, context)
                 ?? Promise.resolve({ ok: false, errorCode: 'workspace_target_unavailable', error: 'Workspace is unavailable' }),

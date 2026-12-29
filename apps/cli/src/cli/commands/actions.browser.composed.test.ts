@@ -48,3 +48,38 @@ it.each([
     : { ok: false, kind: 'actions_invoke', error: { code: 'user_revoked' } });
   expect(daemonRequests).toEqual([{ actionId, input: parsedInput, surface: 'cli' }]);
 });
+
+it('refuses competing Machine and Session selectors before dispatching a Browser HAR Action', async () => {
+  vi.stubEnv(SESSION_MCP_CONTEXT_FILE_ENV, '');
+  const output = captureStdoutJsonOutput<unknown>();
+  const resolveSessionTarget = vi.fn(async () => ({ ok: true as const, sessionId: 'session' }));
+  const execute = vi.fn(async () => ({ ok: true as const, result: { ok: true } }));
+  await handleActionsCommand(['invoke', 'browser.har.record.start', '--machine-id', 'another-machine',
+    '--session-id', 'session', '--input-json', JSON.stringify({
+      browserSessionId: 'session', origins: ['https://example.test'],
+    }), '--json'], {
+    readCredentialsFn: async () => ({ token: 'browser-cli-fixture', encryption: null }),
+    createExecutorFn: () => ({ execute, resolveSessionTarget }),
+  });
+  expect(output.json(), output.chunks.join('')).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it('carries the exact Session target and caller context when starting HAR from the CLI', async () => {
+  vi.stubEnv(SESSION_MCP_CONTEXT_FILE_ENV, '');
+  const output = captureStdoutJsonOutput<unknown>();
+  const input = { browserSessionId: 'session-exact', origins: ['https://example.test'] };
+  const resolveSessionTarget = vi.fn(async () => ({ ok: true as const, sessionId: 'session-exact' }));
+  const execute = vi.fn(async () => ({ ok: true as const, result: { ok: true } }));
+  await handleActionsCommand(['invoke', 'browser.har.record.start', '--session-id', 'session-prefix',
+    '--input-json', JSON.stringify(input), '--json'], {
+    readCredentialsFn: async () => ({ token: 'browser-cli-fixture', encryption: null }),
+    createExecutorFn: () => ({ execute, resolveSessionTarget }),
+  });
+  expect(output.json(), output.chunks.join('')).toMatchObject({ ok: true, data: { ok: true } });
+  expect(resolveSessionTarget).toHaveBeenCalledWith('session-prefix');
+  expect(execute).toHaveBeenCalledWith('browser.har.record.start', input, expect.objectContaining({
+    defaultSessionId: 'session-exact',
+    externalActionTarget: { kind: 'session', sessionId: 'session-exact' },
+  }));
+});

@@ -1,3 +1,5 @@
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { parseActionExecuteFailure, projectActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecuteFailure, BrowserRequestRulesV1, BrowserUnansweredRequestV1 } from '@happier-dev/protocol';
 import { createPreparedBrowserRequests, materializeBrowserRequestRules, type PreparedBrowserRequests } from './preparedRequests';
 
@@ -23,9 +25,12 @@ export function createBrowserRequestRulesOwner(input: {
             let materialized: BrowserRequestRulesV1;
             try {
                 materialized = await materializeBrowserRequestRules(rules, options.readRecording);
-            } catch {
+            } catch (error) {
                 options.signal?.throwIfAborted();
-                return fail('browser_request_rules_recording_unavailable');
+                return parseActionExecuteFailure(error) ?? (isPluginError(error)
+                    ? projectActionExecuteFailure({ ok: false, errorCode: error.code, error: error.message,
+                        details: error.data.details, effectAttempted: error.data.effectAttempted, failureCause: error.data.failureCause })
+                    : fail('browser_request_rules_recording_unavailable'));
             }
             options.signal?.throwIfAborted();
             if (input.isOpen(browserSessionId)) return fail('browser_request_rules_browser_open');

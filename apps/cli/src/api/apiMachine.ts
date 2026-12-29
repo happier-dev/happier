@@ -3786,36 +3786,86 @@ export class ApiMachineClient {
         return boundWorkspaceSource() ?? await this.filesystemEffectAdmission.selectWorkspaceSource(context, request);
     }
 
+    /** Browser recordings use the owned Session's Workspace or the admitted Run's checkout. */
+    private async selectBrowserRecordingWorkspace(context: RpcActionExecutorContext, signal: AbortSignal) {
+        if (context.executionRunWorkflowRunId) {
+            const baseline = context.agentStartContext?.baseline;
+            if (baseline?.machineId !== this.machine.id || !isAbsolute(baseline.directory)) return null;
+            const rootPath = baseline.directory;
+            return { rootPath, context, source: await this.selectActionWorkspaceSource(context, { rootPath }) };
+        }
+        const sessionId = context.defaultSessionId;
+        const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
+        const bootstrap = context.requesterSessionBootstrap;
+        const accountId = readFilesystemEffectRequesterAccountId(context) ?? context.authenticatedLocalRootCustody?.accountId;
+        const retainedAccountId = requester?.authorization.binding.accountId ?? bootstrap?.attribution.accountId;
+        if (!sessionId || !accountId || retainedAccountId && retainedAccountId !== accountId) return null;
+        const runtime = requester ?? bootstrap ?? await this.resolveInstalledAccountRuntime(signal, accountId);
+        if (!runtime) return null;
+        const { readOwnSessionMachineWorkspace } = await import('@/session/machineControlLocality');
+        const workspace = await readOwnSessionMachineWorkspace({
+            credentials: runtime.credentials, serverHttpBaseUrl: runtime.serverHttpBaseUrl,
+            sessionId, machineId: this.machine.id, signal, useRetainedFolder: true,
+            currentMachineHost: this.machine.metadata?.host ?? '', currentMachineHomeDir: this.machine.metadata?.homeDir ?? '',
+        });
+        if (!workspace || !isAbsolute(workspace.rootPath)) return null;
+        // The metadata read proved that this requester owns this exact Session on this Machine.
+        const effectContext: RpcActionExecutorContext = { ...context, authorization: { kind: 'session.write', sessionId } };
+        const rootPath = workspace.rootPath;
+        const source = boundWorkspaceSource() ?? await this.filesystemEffectAdmission.selectWorkspaceSource(
+            effectContext, { rootPath }, undefined, { sessionId, workspace });
+        if (source.kind === 'local' && workspace.requiresManagedTarget) return null;
+        return { rootPath, source, context: effectContext };
+    }
+
+    async readBrowserRequestRulesRecording(path: string, context: RpcActionExecutorContext): Promise<Uint8Array> {
+        const unavailable = () => createActionExecuteFailureError({
+            ok: false, errorCode: 'workspace_target_unavailable', error: 'workspace_target_unavailable',
+        });
+        const signal = context.signal ?? new AbortController().signal;
+        const workspace = await this.selectBrowserRecordingWorkspace(context, signal);
+        if (!workspace) throw unavailable();
+        const { source, rootPath } = workspace;
+        const { readArtifactWorkspaceFile } = await import('@/session/actions/publishArtifactFromWorkspaceFile');
+        const read = async () => (await readArtifactWorkspaceFile({
+            caller: { rootPath, directory: rootPath, machineId: this.machine.id }, path, signal,
+        }, currentWorkspaceSource())).bytes;
+        if (source.kind !== 'local') {
+            const failure = await this.filesystemEffectAdmission.action(workspace.context, undefined, source);
+            if (failure) throw createActionExecuteFailureError({ ok: false, ...failure });
+            return await runWithWorkspaceSourceDemand(source, read);
+        }
+        const placement = await this.filesystemEffectAdmission.resolveActionEffectPlacement?.(workspace.context);
+        if (!placement) throw unavailable();
+        if (placement.kind === 'unavailable') throw createActionExecuteFailureError({ ok: false, ...placement.failure });
+        if (placement.kind === 'daemon') return await runWithWorkspaceSourceDemand(source, read);
+        const channel = await this.openNativeFilesystemChannel({
+            releaseRequester: placement.requester.dispose, identity: placement.identity, signal,
+            operationKey: context.operationAcceptance?.operationId ?? context.actionRequestId ?? '',
+            allowMemberPreparation: false,
+            ingress: { ...workspace.context, signal, callerAuthority: context.authority,
+                callerInputAuthorization: context.externalActionExecutionAuthorization },
+        });
+        try {
+            const { FilesystemReadFileOutputSchema } = await import('@happier-dev/protocol/actions/filesystemActionFamily');
+            const result = FilesystemReadFileOutputSchema.parse(await channel.request({
+                kind: 'action', actionId: 'daemon.filesystem.readFile', input: { rootPath, path },
+            }));
+            if (!result.success) throw createActionExecuteFailureError({ ok: false,
+                errorCode: result.errorCode ?? 'browser_request_rules_recording_unavailable', error: result.error, details: result.details });
+            return Buffer.from(result.content, 'base64');
+        } finally { await closeFilesystemEffectAfterResult(channel.dispose, context.actionRequestId); }
+    }
+
     async saveReviewedBrowserHar(input: Readonly<{ recordingFile: string; bytes: string }>, context: RpcActionExecutorContext) {
         const { harFailure, writeReviewedHar } = await import('@/daemon/browser/diagnostics/saveHar');
         if (context.workspaceWrites === 'deny') return harFailure('access_denied');
         const signal = context.signal ?? new AbortController().signal;
-        const run = context.executionRunWorkflowRunId;
-        const baseline = context.agentStartContext?.baseline;
-        const origin = context.defaultSessionId;
-        const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization) ?? context.requesterSessionBootstrap;
-        const accountId = readFilesystemEffectRequesterAccountId(context) ?? context.runtimeAccountId;
-        let rootPath: string | undefined;
-        let requiresManagedTarget = false;
-        if (run) {
-            if (baseline?.machineId === this.machine.id) rootPath = baseline.directory;
-        } else if (origin && accountId) {
-            const runtime = requester ?? await this.resolveInstalledAccountRuntime(signal, accountId);
-            if (runtime) {
-                const { readOwnSessionMachineWorkspace } = await import('@/session/machineControlLocality');
-                const workspace = await readOwnSessionMachineWorkspace({
-                    credentials: runtime.credentials, serverHttpBaseUrl: runtime.serverHttpBaseUrl,
-                    sessionId: origin, machineId: this.machine.id, signal, useRetainedFolder: true,
-                    currentMachineHost: this.machine.metadata?.host ?? '', currentMachineHomeDir: this.machine.metadata?.homeDir ?? '',
-                });
-                rootPath = workspace?.rootPath;
-                requiresManagedTarget = workspace?.requiresManagedTarget === true;
-            }
-        }
-        if (!rootPath || !isAbsolute(rootPath)) return harFailure('workspace_target_unavailable');
-        const source = await this.selectActionWorkspaceSource(context, { rootPath });
+        const workspace = await this.selectBrowserRecordingWorkspace(context, signal);
+        if (!workspace) return harFailure('workspace_target_unavailable');
+        const { rootPath, source } = workspace;
+        context = workspace.context;
         if (source.kind === 'local') {
-            if (requiresManagedTarget) return harFailure('workspace_target_unavailable');
             const placement = await this.filesystemEffectAdmission.resolveActionEffectPlacement?.(context);
             if (!placement) return harFailure('workspace_target_unavailable');
             if (placement.kind === 'unavailable') return { ok: false, ...placement.failure };

@@ -1,4 +1,4 @@
-import { chmod, readdir, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { chmod, readdir, mkdir, readFile, symlink, truncate, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, join, relative } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -394,6 +394,21 @@ describe('native filesystem mounted byte corridor', () => {
         await expect(invoke('listDirectory', { path: member })).resolves.toMatchObject({
           success: true, entries: [expect.objectContaining({ name: 'owned.txt' })],
         });
+        const readRootedFile = (path: string) => channel.request({
+          kind: 'action', actionId: 'daemon.filesystem.readFile', input: { rootPath: member, path },
+        });
+        if (process.platform !== 'win32') {
+          await symlink('owned.txt', join(member, 'in-root.txt'));
+          await symlink(join(neighbor, 'private.txt'), join(member, 'out-of-root.txt'));
+          await expect(readRootedFile('in-root.txt')).resolves.toMatchObject({
+            success: true, content: Buffer.from('native alias fixture').toString('base64'),
+          });
+          await expect(readRootedFile('out-of-root.txt')).resolves.toMatchObject({ success: false, errorCode: 'access_denied' });
+        }
+        const oversizedFile = join(member, 'oversized.txt');
+        await writeFile(oversizedFile, '');
+        await truncate(oversizedFile, configuration.filesReadMaxBytes + 1);
+        await expect(readRootedFile('oversized.txt')).resolves.toMatchObject({ success: false });
         await expect(invoke('writeFile', { path: join(member, 'written.txt'), content: Buffer.from('native write').toString('base64') }))
           .resolves.toMatchObject({ success: true });
         expect(await readFile(join(member, 'written.txt'), 'utf8')).toBe('native write');

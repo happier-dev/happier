@@ -67,6 +67,7 @@ import {
   BrowserRuntimeActionControlRequestSchema,
   BrowserRuntimeActionControlResponseSchema,
 } from './browser/actions/controlTransport';
+import { usesBrowserActionSessionTarget } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { LEND_TERMINAL_PATH, LENT_TERMINAL_READY_PATH } from './controlTokenHeader';
 import { getDaemonAgentInstallJobOwner } from '@/capabilities/installJobs/agentInstallJobOwner';
 import { DaemonAgentInstallStartRequestSchema, DaemonAgentInstallStartResponseSchema, DaemonAgentInstallReadRequestSchema, DaemonAgentInstallReadResponseSchema, DaemonAgentInstallCancelRequestSchema, DaemonAgentInstallCancelResponseSchema, DaemonAgentInstallListRequestSchema, DaemonAgentInstallListResponseSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
@@ -1657,15 +1658,29 @@ export function createDaemonControlApp({
       // Whom the Session acts for: its requester, else this daemon's Account. A guest without a sign-in here stays unnamed.
       const starterAccountId = (requester?.bootstrap.attribution ?? attribution ?? tracked?.scopedSessionRequester?.attribution)?.accountId;
       const accountId = starterAccountId ?? (tracked ? externalActionApi?.currentAccountId : undefined);
+      const addressesSessionWorkspace = usesBrowserActionSessionTarget(request.body.actionId);
+      const bootstrap = requester?.bootstrap;
+      const retainedAdmission = bootstrap?.savedSecretOperationContext.machineAdmission;
+      const admittedRequester = addressesSessionWorkspace && tracked && bootstrap && retainedAdmission
+        && bootstrap.getBoundSessionId() === request.body.sessionId
+        && retainedAdmission.actorAccountId === bootstrap.attribution.accountId
+        ? { ...retainedAdmission, machineId: bootstrap.attribution.machineId,
+            installationId: bootstrap.attribution.installationId, role: retainedAdmission.role ?? 'use' as const,
+            encryptionMode: bootstrap.accountEncryptionMode }
+        : undefined;
+      const machineAdmission = guest ?? admittedRequester;
+      const localOwner = addressesSessionWorkspace && tracked && !bootstrap && !attribution
+        && !tracked.scopedSessionRequester ? await readLocalOwnerCustody(lifetime.signal) : undefined;
       const result = await (runtimeActionExecute ?? createUnavailableRuntimeActionExecutor())({
         actionId: request.body.actionId,
         input: request.body.input,
         context: { defaultSessionId: request.body.sessionId, signal: lifetime.signal,
           authority: 'account_automation',
           ...(accountId && !guest ? { runtimeAccountId: accountId } : {}),
-          ...(requester ? { requesterSessionBootstrap: requester.bootstrap } : {}),
-          // The admission holds for as long as this exact Session is tracked here.
-          ...(guest ? { machineAdmission: guest,
+          ...(bootstrap ? { requesterSessionBootstrap: bootstrap } : {}),
+          ...(localOwner ? { authenticatedLocalRootCustody: localOwner } : {}),
+          // The retained admission belongs to this exact Session's live process.
+          ...(machineAdmission ? { machineAdmission,
             verifyMachineAdmissionCurrent: async () => getChildren().some(child => child === tracked) } : {}),
           ...(request.body.approvalAdmitted ? { bypassApprovals: true } : {}),
           ...(request.body.actionRequestAttributionV1 ? { actionRequestAttributionV1: request.body.actionRequestAttributionV1 } : {}) },

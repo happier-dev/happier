@@ -10,6 +10,7 @@ import { createBrowserStoragePartitionOwner } from '../storage/partitions';
 import { createBrowserDaemonControlBroker } from '../control/broker';
 import { createBrowserDaemonControlRoutes } from '../control/routes';
 import { createBrowserDaemonRuntimeActionExecutor } from '../actions/runtimeActionExecutor';
+import { readArtifactWorkspaceFile } from '@/session/actions/publishArtifactFromWorkspaceFile';
 import { writeReviewedHar } from '../diagnostics/saveHar';
 import type { RuntimeActionIdV1 } from '@happier-dev/protocol';
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
@@ -84,7 +85,10 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('managed browser
             const broker = createBrowserDaemonControlBroker();
             broker.registerAdapter(runtime.adapter);
             const routes = createBrowserDaemonControlRoutes({ broker, har: runtime.har, requestRules: runtime.requestRules,
-                saveReviewedHar: (review, context) => writeReviewedHar({ ...review, rootPath: root, signal: context.signal }) });
+                saveReviewedHar: (review, context) => writeReviewedHar({ ...review, rootPath: root, signal: context.signal }),
+                readRequestRulesRecording: async (path, context) => (await readArtifactWorkspaceFile({
+                    caller: { rootPath: root, directory: root, machineId: 'har-fixture' }, path, signal: context.signal,
+                })).bytes });
             const execute = createBrowserDaemonRuntimeActionExecutor({ control: routes,
                 featureGate: { isEnabled: () => true, refresh: async () => {} } });
             const action = (actionId: RuntimeActionIdV1, input: unknown, account = 'fixture-owner') => execute({
@@ -162,8 +166,7 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('managed browser
             const replay = { browserSessionId: 'har-replay', viewId: 'page' };
             expect(await execute({
                 actionId: BROWSER_REQUEST_RULES_ACTION_IDS_V1.set,
-                context: { surface: 'cli', runtimeAccountId: 'fixture-owner',
-                    resolveBrowserRequestRulesWorkspace: async () => ({ rootPath: root, directory: root, machineId: 'har-fixture' }) },
+                context: { surface: 'cli', runtimeAccountId: 'fixture-owner', defaultSessionId: replay.browserSessionId },
                 input: { browserSessionId: replay.browserSessionId, rules: { v: 1, services: [
                     { id: 'catalog', name: 'Catalog', mode: 'answers', origins: [origin], recordingFile: 'answers.har' },
                 ] } },

@@ -48,7 +48,8 @@ export function browserCommandScope(context?: Pick<RpcActionExecutorContext,
     ...(sessionBrowserAccess || admission || context?.requesterSessionBootstrap || requester || signedRoot || localRoot ? { requester: {
       actorAccountId: sessionBrowserAccess?.actorAccountId ?? admission?.actorAccountId
         ?? signedRoot?.accountId ?? context?.requesterSessionBootstrap?.attribution.accountId ?? localRoot?.accountId,
-      custodianAccountId: sessionBrowserAccess?.custodianAccountId ?? admission?.custodianAccountId ?? signedRoot?.custodianAccountId,
+      custodianAccountId: sessionBrowserAccess?.custodianAccountId ?? admission?.custodianAccountId
+        ?? signedRoot?.custodianAccountId ?? localRoot?.accountId,
       role: admission?.role,
     } } : {}) };
 }

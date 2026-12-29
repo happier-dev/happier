@@ -36,6 +36,7 @@ export type BrowserDaemonControlRoutes = Readonly<{
   requestRules?: import('../sidecar/requestRulesOwner').BrowserRequestRulesOwner;
   har?: BrowserSidecarHarSurface;
   saveReviewedHar?: SaveReviewedHar;
+  readRequestRulesRecording?: (path: string, context: ActionExecutorContext) => Promise<Uint8Array>;
 }>;
 
 /** The input owner's reason, in the same codes the Automation Actions use, with what helps next. */
@@ -61,6 +62,7 @@ export function createBrowserDaemonControlRoutes(input: Readonly<{
   requestRules?: import('../sidecar/requestRulesOwner').BrowserRequestRulesOwner;
   har?: BrowserSidecarHarSurface;
   saveReviewedHar?: SaveReviewedHar;
+  readRequestRulesRecording?: (path: string, context: ActionExecutorContext) => Promise<Uint8Array>;
 }>): BrowserDaemonControlRoutes {
   async function dispatchToBroker(command: BrowserCommandV1, context?: Parameters<BrowserDaemonControlRoutes['dispatchCommand']>[1]): Promise<BrowserCommandDispatchResultV1> {
     if ((command.kind === 'openView' || command.kind === 'setTarget') && command.engineOverride === 'userBrowser'
@@ -91,6 +93,7 @@ export function createBrowserDaemonControlRoutes(input: Readonly<{
     requestRules: input.requestRules,
     har: input.har,
     saveReviewedHar: input.saveReviewedHar,
+    readRequestRulesRecording: input.readRequestRulesRecording,
     listViews(browserSessionId, context) {
       return projectBrowserDaemonViews(input.broker.listViews?.(browserSessionId, browserCommandScope(context)) ?? [], input.captureRegistry);
     },
