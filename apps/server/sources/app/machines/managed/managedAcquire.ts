@@ -8,7 +8,7 @@ import { readSessionPresetControllerV1 } from '@happier-dev/protocol/auth/apiTok
 import type { ExternalActionSessionPresetAcquisitionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { canHomeStartManagedMachine, isManagedMachineObservedAsleep, isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
-import { ManagedAdmissionPresetContentV1Schema, resolveManagedAcquireReviewV1, managedWorkspaceAttachmentIdV1, type ManagedAdmissionInputV1, type ManagedAdmissionOutputV1, type ManagedAdmissionPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedAdmissionPresetContentV1Schema, resolveManagedAcquireReviewV1, managedWorkspaceAttachmentIdV1, type ManagedAdmissionInputV1, type ManagedAdmissionOutputV1, type ManagedAdmissionPresetContentV1, type ManagedPresetAcquireInputWithoutRevisionV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetStoredContentV1Schema, resolveManagedMachinePresetAcquireOverrideV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { reportRefusedComputeSpendingLimit } from '@/app/sandboxes/computeNotices';
 import { homeComputerContent, loadHomeCompute, requireHomeComputerStartInTx, reserveHomeComputerInTx } from '@/app/sandboxes/homeComputeProviders';
@@ -69,12 +69,10 @@ type OpaquePresetContent = ManagedAdmissionPresetContentV1;
 type ManagedAcquireAdmissionResult = ManagedAdmissionOutputV1;
 
 type PresetAcquireInput = Extract<ManagedAdmissionInputV1['input'], { selection: { kind: 'preset' } }>;
-type HostedPresetAcquireInput = Omit<PresetAcquireInput, 'selection'> & {
-    selection: Omit<PresetAcquireInput['selection'], 'revision'> & { revision?: never };
-};
-type AcquireInput = ManagedAdmissionInputV1['input'] | HostedPresetAcquireInput;
+type AcquireInput = ManagedAdmissionInputV1['input'] | ManagedPresetAcquireInputWithoutRevisionV1;
+type AdmissionInputWithoutPresetRevision = Omit<ManagedAdmissionInputV1, 'input'> & { input: ManagedPresetAcquireInputWithoutRevisionV1 };
 
-function isPresetAcquire(input: AcquireInput): input is PresetAcquireInput | HostedPresetAcquireInput {
+function isPresetAcquire(input: AcquireInput): input is PresetAcquireInput | ManagedPresetAcquireInputWithoutRevisionV1 {
     return input.selection.kind === 'preset';
 }
 
@@ -173,7 +171,8 @@ type ManagedAcquireParams = Readonly<{
     /** Home makes the computer itself where it can read and pay for the Preset. The person's own App leaves the Start with it; an Agent's computer starts the Session itself, and waits for this computer. */
     homeCreation?: Readonly<{ agentStart?: ManagedAcquireStartV1; required?: true; keepReady?: true }>;
 }> & (Readonly<{ input: ManagedAdmissionInputV1; hostedPreset?: false }>
-    | Readonly<{ input: Omit<ManagedAdmissionInputV1, 'input'> & { input: HostedPresetAcquireInput }; hostedPreset: true; hostedEscrowArmingGrantId?: string; privateProvisionAllocationId?: string }>);
+    | Readonly<{ input: AdmissionInputWithoutPresetRevision; hostedPreset?: false; homeCreation: Readonly<{ required: true; keepReady: true }> }>
+    | Readonly<{ input: AdmissionInputWithoutPresetRevision; hostedPreset: true; hostedEscrowArmingGrantId?: string; privateProvisionAllocationId?: string }>);
 
 export type ResolvedManagedAcquirePreset = Extract<Awaited<ReturnType<typeof resolveMachinePresetForAcquireInTx>>, { kind: 'ready' }>;
 

@@ -603,12 +603,18 @@ export const ManagedAcquireInputV1Schema: z.ZodMiniUnion<readonly [
     /** Asks the Home to fill its current Pool target, including computers still being created. */
     keepReady: z.optional(z.literal(true)) }),
 ]));
+type ManagedPresetAcquireInputV1 = Extract<ManagedAcquireInputV1, { selection: { kind: 'preset' } }>;
+export type ManagedPresetAcquireInputWithoutRevisionV1 = Omit<ManagedPresetAcquireInputV1, 'selection'> & {
+  selection: Omit<ManagedPresetAcquireInputV1['selection'], 'revision'> & { revision?: never };
+};
+type ManagedAcquireReviewInputV1 = ManagedAcquireInputV1 | ManagedPresetAcquireInputWithoutRevisionV1;
+
 /** Selection kind owns the branch; optional policy and sealed deltas do not identify it. */
-export function isManagedPresetAcquireInputV1<T extends ManagedAcquireInputV1>(input: T): input is Extract<T, { selection: { kind: 'preset' } }> {
+export function isManagedPresetAcquireInputV1<T extends ManagedAcquireReviewInputV1>(input: T): input is Extract<T, { selection: { kind: 'preset' } }> {
   return input.selection.kind === 'preset';
 }
 /** One-off effects live in the selection; preset requests carry the separately reviewed policy. */
-export function resolveManagedAcquireReviewV1(input: ManagedAcquireInputV1) {
+export function resolveManagedAcquireReviewV1(input: ManagedAcquireReviewInputV1) {
   if (isManagedPresetAcquireInputV1(input)) return { homeId: input.selection.homeId, ...(input.controller === undefined ? {} : { controller: input.controller }),
     retention: input.retention, wakeOnAcceptedMessage: input.wakeOnAcceptedMessage };
   return { homeId: input.selection.homeId, ...(input.selection.controller === undefined ? {} : { controller: input.selection.controller }),
