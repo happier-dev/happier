@@ -694,7 +694,8 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
         ids.add(repliedSessionId);
     }
     const participants = await tx.discussionParticipant.findMany({ where: { discussionId: input.discussionId, removedAt: null,
-        OR: [{ sessionId: { in: [...ids] } }, { answerPolicy: 'watches_and_speaks_up', sessionId: { not: null } },
+        OR: [{ sessionId: { in: [...ids] } },
+            ...(!input.workflowQuestion ? [{ answerPolicy: 'watches_and_speaks_up', sessionId: { not: null } }] : []),
             ...(askEveryMessage ? [{ answerPolicy: 'every_message', sessionId: { not: null } }] : [])] },
         select: { sessionId: true, answerPolicy: true, session: { select: { archivedAt: true } } } });
     if ([...mentions].some(id => !participants.some(participant => participant.sessionId === id))) return discussionFailure('discussion_invalid_mention');
