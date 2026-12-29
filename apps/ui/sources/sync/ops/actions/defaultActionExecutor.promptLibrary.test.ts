@@ -1263,7 +1263,15 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
             expect(listed).toMatchObject({ ok: true, result: { items: expect.arrayContaining(pluginSkills.map(skill => expect.objectContaining({ skillId: skill.skillId, provenance: skill.provenance }))) } });
             expect(homes.requestsFor('/v1/actions/skills.list')).toHaveLength(1);
             expect(homes.requestsFor('/v1/actions/skills.read')).toHaveLength(0);
-            expect(await executor.execute('skills.read', { skillId: pluginSkills[0]!.skillId }, context)).toMatchObject({ ok: true, result: { name: 'acme-check' } });
+            const addressedSkillId = pluginSkills[0]!.skillId;
+            const selected = await executor.execute('skills.list', { skillIds: [addressedSkillId] }, context);
+            expect.soft(selected).toMatchObject({ ok: true, result: { items: [
+                expect.objectContaining({ skillId: addressedSkillId, name: 'acme-check', provenance: pluginSkills[0]!.provenance }),
+            ] } });
+            expect(homes.requestsFor('/v1/actions/skills.list')).toHaveLength(2);
+            expect.soft(homes.requestsFor('/v1/actions/skills.read')).toHaveLength(0);
+            expect(await executor.execute('skills.read', { skillId: addressedSkillId }, context)).toMatchObject({ ok: true, result: { name: 'acme-check' } });
+            expect(homes.requestsFor('/v1/actions/skills.read')).toHaveLength(1);
             wrongSkill = true;
             expect(await executor.execute('skills.read', { skillId: pluginSkills[0]!.skillId }, context)).toMatchObject({ ok: false });
             wrongSkill = false;
