@@ -46,6 +46,7 @@ describe('PlanProfile', () => {
     expect(res.structuredMeta).toMatchObject({ payload: {
       summary: 'Ok',
       tasks: [{ id: 'verify', title: 'Verify the result' }],
+      checks: [{ name: 'Regression suite', measure: 'All pass' }],
     } });
     expect((res.toolResultMeta as any)?.happier?.kind).toBe('plan_output.v1');
   });

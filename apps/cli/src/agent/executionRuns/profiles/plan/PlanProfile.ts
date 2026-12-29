@@ -1,6 +1,6 @@
 import { z } from 'zod/mini';
 
-import { PlanOutputTasksV1Schema, PlanOutputV1Schema } from '@happier-dev/protocol/messages/structured/planOutputV1';
+import { PlanOutputChecksV1Schema, PlanOutputTasksV1Schema, PlanOutputV1Schema } from '@happier-dev/protocol/messages/structured/planOutputV1';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol';
 
 import type {
@@ -23,13 +23,14 @@ function buildPlanGuidanceBlock(): string {
     '- End your response with a single JSON object (no markdown fences).',
     '- The JSON must be the last thing in the output.',
     '',
-    'JSON format. Tasks and recommendedBackendId are optional.',
+    'JSON format. Tasks, checks, and recommendedBackendId are optional. Use checks for observable success criteria.',
     '{',
     '  "summary": "string",',
     '  "sections": [{ "title": "string", "items": ["string", "..."] }],',
     '  "risks": ["string", "..."],',
     '  "milestones": [{ "title": "string", "details": "string (optional)" }],',
     '  "tasks": [{ "id": "string", "title": "string", "details": "string (optional)", "blockedBy": ["earlier task id"], "baseFromTaskId": "blocker id (optional)" }],',
+    '  "checks": [{ "name": "string", "measure": "string (optional)" }],',
     '  "recommendedBackendId": "string (optional)"',
     '}',
   ].join('\n');
@@ -60,6 +61,7 @@ function normalizePlanBoundedCompletion(params: Readonly<{
       details: z.optional(z.string()),
     }))),
     tasks: z.optional(PlanOutputTasksV1Schema),
+    checks: z.optional(PlanOutputChecksV1Schema),
     recommendedBackendId: z.optional(z.string()),
   });
   const parsedModel = ModelOutputSchema.safeParse(parsedJson);
@@ -83,6 +85,7 @@ function normalizePlanBoundedCompletion(params: Readonly<{
     ...('risks' in model ? { risks: model.risks } : {}),
     ...('milestones' in model ? { milestones: model.milestones } : {}),
     ...('tasks' in model ? { tasks: model.tasks } : {}),
+    ...('checks' in model ? { checks: model.checks } : {}),
     recommendedBackendId,
     generatedAtMs: params.finishedAtMs,
   });

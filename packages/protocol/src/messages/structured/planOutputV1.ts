@@ -48,6 +48,12 @@ export const PlanOutputTasksV1Schema = lazyZodSchema(() => z.array(z.strictObjec
 })));
 export type PlanOutputTaskV1 = z.infer<typeof PlanOutputTasksV1Schema>[number];
 
+export const PlanOutputChecksV1Schema = lazyZodSchema(() => z.array(z.looseObject({
+  name: z.string().check(z.minLength(1)),
+  measure: z.optional(z.string()),
+})));
+export type PlanOutputCheckV1 = z.infer<typeof PlanOutputChecksV1Schema>[number];
+
 export const PlanOutputV1Schema = lazyZodSchema(() => z.looseObject({
   runRef: ExecutionRunStructuredRunRefSchema,
   summary: z.string().check(z.minLength(1), z.maxLength(20_000)),
@@ -55,6 +61,7 @@ export const PlanOutputV1Schema = lazyZodSchema(() => z.looseObject({
   risks: z.optional(z.array(z.string().check(z.minLength(1), z.maxLength(2_000))).check(z.maxLength(30))),
   milestones: z.optional(z.array(PlanOutputMilestoneV1Schema).check(z.maxLength(30))),
   tasks: z.optional(PlanOutputTasksV1Schema),
+  checks: z.optional(PlanOutputChecksV1Schema),
   recommendedBackendId: z.optional(z.string().check(z.minLength(1), z.maxLength(200))),
   generatedAtMs: z.number().check(z.int(), z.nonnegative()),
 }));
