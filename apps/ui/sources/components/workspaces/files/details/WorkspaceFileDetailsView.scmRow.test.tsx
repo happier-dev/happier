@@ -129,7 +129,7 @@ it('loads the next SCM page when continuing from a directly opened changed file'
         pane = useAppPaneScope(scopeId);
         return <PaneRegionProvider region="details">
             <WorkspaceFileDetailsView scopeId={scopeId} scope={fixture.scope} filePath={filePath}
-                sessionIdForAugmentation={fixture.session.id} initialView={{ view: 'changes', changesScope }} />
+                sessionIdForAugmentation={fixture.session.id} initialView={{ view: 'changes' }} />
         </PaneRegionProvider>;
     }
     const screen = await fixture.render(<PluginSurfaceFocusEligibilityProvider active><KeyboardShortcutProvider handlers={{}}>

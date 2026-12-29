@@ -302,7 +302,7 @@ describe('Capture permission route', () => {
     });
 
     it.each(['recording', 'failed', 'undone'] as const)('finishes or undoes a %s discard through its real action', async scenario => {
-        const phase = scenario === 'failed' ? 'failed' : 'recording';
+        const phase = scenario === 'failed' ? 'failed' as const : 'recording' as const;
         browser = new JSDOM('<!doctype html><body></body>', { url: 'http://capture.test' });
         vi.stubGlobal('window', browser.window);
         vi.stubGlobal('document', browser.window.document);
