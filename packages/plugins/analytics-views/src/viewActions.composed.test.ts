@@ -421,6 +421,18 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                 expect(executedStatements()).toBe(count + 2);
                 expect(sourceActions.slice(actionCount)).toEqual(Array(3).fill(databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1)));
             }
+            if (declaresRange === true) {
+                const reader = bindRequester('chart-viewer');
+                const parameters = ['50', '90', '100'].map(value => ({ type: 'integer', value }));
+                const count = executedStatements();
+                await expect.soft(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { ...filtered, parameters }, reader))
+                    .rejects.toMatchObject({ code: 'database_saved_query_parameters_unexpected' });
+                await expect.soft(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.create, { ...definition, presentation: { kind: 'table' } },
+                    bindRequester(surface.accountId))).resolves.toMatchObject({ artifactId });
+                await expect.soft(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { ...filtered, parameters }, reader))
+                    .rejects.toMatchObject({ code: 'database_saved_query_parameters_unexpected' });
+                expect(executedStatements()).toBe(count);
+            }
             if (declaresRange !== true) {
                 const agent = bindRequester('agent-account', 'agent-session');
                 const result = await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, filtered, agent);
