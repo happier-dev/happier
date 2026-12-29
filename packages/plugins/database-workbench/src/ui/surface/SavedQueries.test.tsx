@@ -143,8 +143,15 @@ async function settle(rounds = 10) {
 async function daemon(
   setup?: (database: ReturnType<typeof openSqliteDatabaseSync>) => void,
   holdSqliteConnection = false,
-  postgresAddress?: string,
+  connectionAddress?: string,
 ) {
+  const contributedEngine = bigQueryManifest.contributes.databaseEngines?.find(engine =>
+    connectionAddress?.startsWith(`${engine.id}://`));
+  const databaseEngines = contributedEngine ? {
+    ...computerOwnerEngines,
+    list: () => [{ ...contributedEngine, capabilities: contributedEngine.capabilities.map(capability =>
+      DatabaseCapabilityV1Schema.parse(capability)) }],
+  } : computerOwnerEngines;
   const directory = await mkdtemp(join(tmpdir(), 'dbw-saved-query-ui-'));
   const path = join(directory, 'billing.sqlite');
   const database = openSqliteDatabaseSync(path);
@@ -162,7 +169,7 @@ async function daemon(
   await connectionRows.put(
     {
       ...connectionRef,
-      engine: postgresAddress ? 'postgresql' : 'sqlite',
+      engine: contributedEngine?.id ?? (connectionAddress ? 'postgresql' : 'sqlite'),
       label: 'billing_dev',
       savedSecretRef: 'opaque-ref',
       placement: 'machine',
@@ -239,7 +246,7 @@ async function daemon(
   };
   const storage = { ...createMemoryDaemonStorageFixture().storage, account };
   const secrets = {
-    readSavedSecret: async () => postgresAddress ?? pathToFileURL(path).href,
+    readSavedSecret: async () => connectionAddress ?? pathToFileURL(path).href,
     saveShared: unexpected,
     status: unexpected,
     get: unexpected,
@@ -265,7 +272,7 @@ async function daemon(
   const kit = await createPluginTestkit({
     manifest: plugin.manifest,
     module: plugin,
-    services: { databaseEngines: computerOwnerEngines,
+    services: { databaseEngines,
       logger: {
         debug: vi.fn(),
         info: vi.fn(),
@@ -955,6 +962,75 @@ describe('saved queries in the Console', () => {
     expect(await remote.invoke(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, ref(saved))).toMatchObject({
       ...ref(verified), label: 'Renamed report', status: 'verified', sql, parameters,
     });
+  });
+
+  it.each([
+    {
+      dialect: 'BigQuery positional', address: 'bigquery://fixture',
+      sql: 'SELECT ? AS period, ? AS region',
+      aliasEdit: 'SELECT ? AS selected_period, ? AS region',
+      placeholderEdit: "SELECT ? AS selected_period, '?' AS region",
+      retained: [0], added: [], positional: true,
+    },
+    {
+      dialect: 'BigQuery named', address: 'bigquery://fixture',
+      sql: 'SELECT @period AS period, @region AS region, @limit_value AS row_limit',
+      aliasEdit: 'SELECT @period AS selected_period, @region AS region, @limit_value AS row_limit',
+      placeholderEdit: "SELECT @`region` AS region, @period AS selected_period, @category AS category, '''it's @limit_value''' AS row_limit",
+      retained: [1, 0], added: [], positional: false,
+    },
+    {
+      dialect: 'SQLite named', address: undefined,
+      sql: 'SELECT :period AS period, :region AS region, :limit_value AS row_limit',
+      aliasEdit: 'SELECT :period AS selected_period, :region AS region, :limit_value AS row_limit',
+      placeholderEdit: "SELECT :region AS region, :period AS selected_period, :category AS category, ':limit_value' AS row_limit",
+      retained: [1, 0], added: [{ name: 'category' }], positional: false,
+    },
+  ])('reopens edited $dialect drafts with the matching parameter definitions', async ({
+    address, sql, aliasEdit, placeholderEdit, retained, added, positional,
+  }) => {
+    const remote = await daemon(undefined, false, address);
+    const listing = await remote.invoke(databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1), {
+      scope: { kind: 'catalog', projectKey: 'project' },
+    }) as { targets: DatabaseDescriptorV1[] };
+    const descriptor = listing.targets[0];
+    expect(descriptor?.engine).toBe(address ? 'bigquery' : 'sqlite');
+    const { page, control, instance, targetKey } = await mountConsole({ sql, remote, descriptor });
+    const console = instance.console(targetKey);
+    const read = SavedDatabaseQueryReadResultV1Schema;
+    const ref = ({ ownerAccountId, rowId, revision }: ReturnType<typeof read.parse>) => ({ ownerAccountId, rowId, revision });
+    const parameters = [
+      { name: 'period', defaultValue: { type: 'integer', value: '7' } },
+      { name: 'region', defaultValue: { type: 'text', value: 'north' } },
+      ...(!positional ? [{ name: 'limit_value', defaultValue: { type: 'integer', value: '20' } }] : []),
+    ];
+    const first = read.parse(await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+      label: 'Report', connectionRef, sql, parameters,
+    }));
+    const open = async (query: ReturnType<typeof read.parse>) => {
+      const saved = read.parse(await remote.invoke(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, ref(query)));
+      if (saved.sql === undefined) throw new Error('Expected the saved SQL');
+      const savedSql = saved.sql;
+      await act(async () => { await console.openSaved({ ...saved, sql: savedSql }); });
+      await settle();
+    };
+    const saveEdit = async (text: string) => {
+      await act(async () => console.setEditorText(text));
+      await page.press(await page.getByRole('button', { name: 'Save query' }));
+      await settle();
+      await act(async () => control.press('Save query'));
+      await settle();
+      const saved = read.parse(console.saved.get('saved'));
+      return read.parse(await remote.invoke(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, ref(saved)));
+    };
+    await open(first);
+    const aliasRevision = await saveEdit(aliasEdit);
+    expect.soft(aliasRevision).toMatchObject({ revision: 2, status: 'draft', sql: aliasEdit, parameters });
+    // Reopen the original revision so the second edit checks removal and reordering independently.
+    await open(first);
+    const next = await saveEdit(placeholderEdit);
+    expect(next).toMatchObject({ revision: 3, status: 'draft', sql: placeholderEdit,
+      parameters: [...retained.map(index => parameters[index]), ...added] });
   });
 
   it('saves edited SQL from the older Verified tab as the next draft', async () => {

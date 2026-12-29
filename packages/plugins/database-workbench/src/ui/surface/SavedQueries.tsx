@@ -52,6 +52,8 @@ import {
   canAttestSavedQuery,
   isOwnSavedQuery,
   listedSavedQueryRevisions,
+  retainBigQueryParameters,
+  savedQueryParameterKey,
   savedQueryRowKey,
   listSavedQueries,
   listSavedQueryTeams,
@@ -255,10 +257,11 @@ export function SaveQueryFlow(
   const sql = console.text.get().sql;
   const own = saved ? isOwnSavedQuery(saved) : false;
   const savedSql = own ? saved?.sql : undefined;
-  const savedSlots = React.useMemo(
-    () => savedSql === undefined ? undefined : readConsoleStatementLayout(savedSql, descriptor.engine)[0]?.parameterSlots,
-    [savedSql, descriptor.engine],
-  );
+  const savedDefinitions = React.useMemo(() => {
+    if (!saved || savedSql === undefined) return undefined;
+    const slots = readConsoleStatementLayout(savedSql, descriptor.engine)[0]?.parameterSlots;
+    return new Map(slots?.map((slot, position) => [savedQueryParameterKey(slot, descriptor.engine), saved.parameters[position]]));
+  }, [saved, savedSql, descriptor.engine]);
   const [label, setLabel] = React.useState(saved?.label ?? '');
   const [editedDefaults, setEditedDefaults] = React.useState<ConsoleParameterInputs>();
   const [editedNames, setEditedNames] = React.useState<Readonly<Record<number, string>>>({});
@@ -283,13 +286,10 @@ export function SaveQueryFlow(
   const shownDefaults: ConsoleParameterInput[] = [];
   const shownNames: Record<number, string> = {};
   let invalidDefault = false;
-  const slotParameters = slots.map((slot, position) => {
+  const slotParameters = slots.map(slot => {
     const index = slot.index - 1;
     const override = defaults?.[index];
-    // Saved definitions follow native bind order, and their names can describe a role such as from or to.
-    const savedSlot = savedSlots?.[position];
-    const previous = savedSlot?.index === slot.index && savedSlot.placeholder === slot.placeholder
-      ? saved?.parameters[position] : undefined;
+    const previous = savedDefinitions?.get(savedQueryParameterKey(slot, descriptor.engine));
     const defaultName = defaultParameterName(slot.placeholder);
     const savedName = previous?.name ?? defaultName;
     shownNames[index] = editedNames[index] ?? (savedName === defaultName ? '' : savedName);
@@ -307,9 +307,11 @@ export function SaveQueryFlow(
       ...(value ? { defaultValue: value } : {}),
     };
   });
-  // Contributed dialects can have saved definitions even when the editor has no slots for them.
-  const parameters = slots.length === 0 && saved && statement === savedSql
-    ? saved.parameters : slotParameters;
+  // BigQuery has no editable Console slots. Keep applicable definitions supplied by the saved revision.
+  const parameters = slots.length === 0 && saved && savedSql !== undefined
+    ? descriptor.engine === 'bigquery' ? retainBigQueryParameters(savedSql, statement, saved.parameters)
+      : statement === savedSql ? saved.parameters : slotParameters
+    : slotParameters;
   const team = Array.isArray(teams)
     ? teams.find((candidate) => candidate.id === audience)
     : undefined;
