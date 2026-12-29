@@ -700,7 +700,7 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                     title={t(compact ? 'connectedServicesPool.manage' : 'connectedServicesPool.manageMembers')}
                     leading={compact ? undefined : <Icon name="users" size={14} color={theme.colors.text.primary} />}
                     disabled={disabled}
-                    onPress={toggle}
+                    onPress={() => toggle()}
                 />
             )}
         />
