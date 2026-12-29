@@ -216,8 +216,8 @@ export async function listDatabaseConnectionDescriptors(
 /** A checkout list has no continuation: visit the indexed project pages to find every exact origin. */
 export async function listCheckoutDatabaseConnections(
     scope: Extract<ConnectionOrigin, { kind: 'worktree' }>, context: AccountDataContext,
-): Promise<Pick<DatabaseTargetsListResultV1, 'targets' | 'completeness'> | undefined> {
-    if (!context.services.storage.account) return undefined;
+): Promise<Pick<DatabaseTargetsListResultV1, 'targets' | 'completeness'>> {
+    if (!context.services.storage.account) return { targets: [], completeness: { complete: false, reason: 'transport_unproven' } };
     const origin = createCanonicalJsonSigningInput(scope);
     const targets: DatabaseDescriptorV1[] = [];
     let cursor: string | undefined;
@@ -230,7 +230,8 @@ export async function listCheckoutDatabaseConnections(
             cursor = page.nextCursor;
         } while (cursor);
     } catch (error) {
-        if (!isPluginError(error) || error.code !== 'requester_account_material_unavailable') throw error;
+        if (!isPluginError(error) || (error.code !== 'requester_account_material_unavailable'
+            && error.code !== 'plugin_account_storage_unavailable')) throw error;
         complete = false;
     }
     return { targets, completeness: complete ? { complete: true } : { complete: false, reason: 'transport_unproven' } };

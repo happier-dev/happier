@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { databaseActionOperationClass, databaseActionLocalIdV1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import {
     DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_CONNECTION_RESOURCE_ID_V1,
@@ -8,7 +9,7 @@ import {
 } from '@happier-dev/database-protocol';
 import { DatabaseStatementReadSavedQueryInputV1Schema } from '@happier-dev/database-protocol/v1';
 import {
-    DatabaseTargetsListInputV1Schema, DatabaseTargetV1Schema, type DatabaseOperationClassV1, type DatabaseOperationInputV1, type DatabaseTargetV1,
+    DatabaseTargetsListInputV1Schema, DatabaseTargetsListResultV1Schema, DatabaseTargetV1Schema, type DatabaseOperationClassV1, type DatabaseOperationInputV1, type DatabaseTargetV1,
 } from '@happier-dev/plugin-sdk/database';
 import {
     defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion,
@@ -20,12 +21,12 @@ import {
     SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_UNSHARE_ACTION_LOCAL_ID_V1,
     SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
 } from './actionIdsSavedQueries.js';
-import { DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1 } from './actionIdsDatabaseConnections.js';
+import { DATABASE_CHECKOUT_SAVED_TARGETS_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1 } from './actionIdsDatabaseConnections.js';
 import {
     admitConnection, connectionActionContext, connectionOriginMachine, connectionPlacement, databaseConnectionId, databaseConnections,
-    originPlacement, ownedConnection, readConnectionSavedSecretAction,
+    listCheckoutDatabaseConnections, originPlacement, ownedConnection, readConnectionSavedSecretAction,
 } from './connectionRecords.js';
-import { projectDatabaseTargetsList } from './descriptor.js';
+import { projectDatabaseDescriptor, projectDatabaseTargetsList } from './descriptor.js';
 import { databaseOperationActions } from './operationActions.js';
 import { listSavedCatalogue, verifySavedDatabaseQueryAction } from './savedCatalogue.js';
 import {
@@ -163,6 +164,31 @@ async function nameRequestData({ actionId, resourceId, input, computer, agentCal
 
 /** For a computer that can't open the person's Account: what a request needs of their connections and saved queries. */
 export const databaseRequestDataActions = {
+    [DATABASE_CHECKOUT_SAVED_TARGETS_ACTION_LOCAL_ID_V1]: {
+        title: { key: 'plugins.database.catalogue.title', fallback: 'Databases' },
+        surfaces: ['ui', 'plugin'],
+        scopes: ['global'],
+        personOnly: true,
+        dangerLevel: 'safe',
+        readOnly: true,
+        hostAccess: [DATABASE_ACCOUNT_STORAGE_ACCESS_ID],
+        execution: { target: 'account', account: { artifactId: 'database-account-runtime', exportName: 'activate' }, invokingUi: true },
+        inputSchema: DatabaseTargetsListInputV1Schema,
+        resultSchema: DatabaseTargetsListResultV1Schema,
+        async run({ scope }: ReturnType<typeof DatabaseTargetsListInputV1Schema.parse>, context: PluginAccountActionContext) {
+            // Account Actions may run on a Machine. Only the invoking App receives the saved list.
+            if (!context.ui) return { targets: [], completeness: { complete: false as const, reason: 'transport_unproven' as const } };
+            const accountId = context.accountScope?.accountId;
+            if (scope.kind !== 'worktree' || !accountId || scope.accountId !== accountId) {
+                throw new PluginError({ code: 'database_target_unavailable' });
+            }
+            const saved = await listCheckoutDatabaseConnections(scope, {
+                requesterAccount: { accountId }, agentCaller: false, authority: 'present_user',
+                services: { storage: context.services.storage }, signal: context.signal, invokedAtMs: context.invokedAtMs,
+            });
+            return { ...saved, targets: saved.targets.map(projectDatabaseDescriptor) };
+        },
+    },
     'request-data': {
         title: 'Name the saved connections and queries a request needs',
         description: 'The App runs this itself before a request to another computer.',

@@ -5,9 +5,10 @@ import { createDatabaseActions } from './actions.js';
 import {
     DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1,
     DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1,
-    DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1,
+    DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1, DATABASE_ENGINE_CAPABILITIES_ACTION_LOCAL_ID_V1,
 } from './actionIdsDatabaseConnections.js';
 import { DATABASE_ACCOUNT_DEFINITION } from './accountDefinition.js';
+import { databaseEngineCapabilitiesInput, databaseEngineCapabilitiesResult, listContributedDatabaseCapabilities } from './capabilities.js';
 import { DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
 import {
     admitConnection, connectionActionContext, connectDatabasePrivately, databaseConnections,
@@ -282,6 +283,20 @@ export const plugin = definePlugin({
             return removeOwnedDatabaseConnection(input.target, context);
         },
     }), ...openWorkbenchActions, [DATABASE_FINDING_SETUP_LOCAL_ID]: databaseFindingEventSetupAction,
+        [DATABASE_ENGINE_CAPABILITIES_ACTION_LOCAL_ID_V1]: {
+            title: { key: 'plugins.database.catalogue.title', fallback: 'Databases' },
+            execution: { target: 'daemon' },
+            scopes: ['global'], surfaces: ['ui', 'plugin'], personOnly: true, dangerLevel: 'safe', readOnly: true,
+            inputSchema: databaseEngineCapabilitiesInput,
+            resultSchema: databaseEngineCapabilitiesResult,
+            run(input, { chosenMachine, services }) {
+                const { machineId, installationId } = databaseEngineCapabilitiesInput.parse(input);
+                if (chosenMachine?.machineId !== machineId || chosenMachine.installationId !== installationId) {
+                    throw new PluginError({ code: 'database_target_unavailable' });
+                }
+                return listContributedDatabaseCapabilities(services.databaseEngines);
+            },
+        },
         [DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1]: readConnectionSavedSecretAction,
         [DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1]: saveDatabaseConnectionForTeamAction,
         [DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1]: shareDatabaseConnectionReadOnlyAction,

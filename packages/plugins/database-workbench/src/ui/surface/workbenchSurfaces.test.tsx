@@ -6504,7 +6504,7 @@ describe('Database workbench surfaces', () => {
         if (discovery === 'legacy' && input.include) throw new PluginError({ code: 'invalid_input', message: 'Unrecognized key: "include"' });
         const asked = input.include === 'dotenvDiscovery';
         if (discovery === 'partial') return { targets: [descriptor], dotenvFilesRead: ['.env.local'],
-          completeness: { complete: false, reason: 'transport_unproven' }, dotenvUnavailable: [{
+          completeness: { complete: true }, dotenvUnavailable: [{
             code: 'project_environment_binding_unavailable',
             details: { file: '.env.local', name: 'BROKEN_DATABASE_URL', code: 'unresolved_dotenv_reference' },
           }] };
@@ -6521,7 +6521,7 @@ describe('Database workbench surfaces', () => {
       reachable = true;
       await fixture.press(await fixture.findByRole('button', { name: 'Try again' }));
       if (discovery === 'partial') {
-        expect(await fixture.getByText('Some database connections could not be read.')).toBeTruthy();
+        expect(await fixture.queryByText('Some database connections could not be read.')).toBeUndefined();
         expect(await fixture.getByText(descriptor.label)).toBeTruthy();
         await fixture.press(await fixture.findByRole('button', { name: 'Unavailable database bindings, 1' }));
         expect(await fixture.getByText('.env.local · BROKEN_DATABASE_URL')).toBeTruthy();
