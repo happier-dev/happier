@@ -6364,8 +6364,8 @@ it.each([
       const member = (blockId: keyof typeof childRefs, outcome: string) =>
         ({ blockId, outcome, workflowRef: childRefs[blockId], at,
           ...(outcome === 'not_run' ? {} : { invocationId: rowFor(storage, blockId, runCrypto)!.id }),
-          ...(outcome === 'failed' ? { errorCode: 'workflow_tests_failed', failedStepTitle: checkTitle } : {}),
-          ...(outcome === 'not_set_up' ? { errorCode: 'workflow_not_set_up', failedStepTitle: setupTitle } : {}),
+          ...(outcome === 'failed' ? { errorCode: 'workflow_tests_failed', failedStepTitle: checkTitle, failedStepInvocationId: rowFor(storage, 'check', runCrypto)!.id } : {}),
+          ...(outcome === 'not_set_up' ? { errorCode: 'workflow_not_set_up', failedStepTitle: setupTitle, failedStepInvocationId: rowFor(storage, 'readiness', runCrypto)!.id } : {}),
         });
       const reads = vi.fn(async (...args: Parameters<typeof storage.execute>) => await storage.execute(...args));
       const home = 'http://workflow-home.test';
@@ -6399,6 +6399,7 @@ it.each([
           : { execute: reads })).resolves.toEqual({ runSummaries: [{ runId, purpose: 'suite', at: storage.run().finishedAt,
           outcome: scenario === 'mixed tests' ? 'failed' : 'not_set_up',
           errorCode: expected.reason, failedStepTitle: scenario === 'mixed tests' ? checkTitle : setupTitle,
+          failedStepInvocationId: rowFor(storage, scenario === 'mixed tests' ? 'check' : 'readiness', runCrypto)!.id,
           memberResults: scenario === 'mixed tests'
             ? [member('red', 'failed'), member('unready', 'not_set_up'), member('green', 'passed')]
             : [member('green', 'not_run')],
@@ -6421,6 +6422,7 @@ it.each([
     if (scenario === 'standalone') {
       await expect(readSummary()).resolves.toEqual({ runSummaries: [{
         runId, purpose: 'test', outcome: 'failed', errorCode: 'workflow_tests_failed', failedStepTitle: checkTitle, at: storage.run().finishedAt,
+        failedStepInvocationId: rowFor(storage, 'check')!.id,
       }] });
     }
     if (scenario === 'loop') {

@@ -8482,6 +8482,7 @@ definition:
     if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
     const finishedAt = stored.run.updatedAt;
     const reasons = ['selector_not_found', 'selector_ambiguous', 'navigation_failed'];
+    const origin = { kind: 'automation', automationId: 'automation-1' } as const;
     const page = { runs: [] as unknown[], acceptedEnvelopesByRunId: {} as Record<string, unknown>, keyCensusByRunId: {} as Record<string, unknown>,
       rootProgressByRunId: {} as Record<string, unknown>, invocationProgressByRunId: {} as Record<string, unknown> };
     for (const id of reasons) {
@@ -8497,7 +8498,7 @@ definition:
         })) };
       };
       const root = row(`${id}-root`, null, '0', { blockKind: 'root', invocationPath: { blockId: '$root', scope: [] }, reason: { code: 'workflow_tests_failed' } });
-      page.runs.push({ ...stored.run, id, state: 'failed', finishedAt });
+      page.runs.push({ ...stored.run, id, state: 'failed', finishedAt, ...(id === 'navigation_failed' ? { origin } : {}) });
       page.acceptedEnvelopesByRunId[id] = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
         ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.ownerAccountId, runId: id },
         acceptedSnapshot: accepted.snapshot }));
@@ -8513,9 +8514,9 @@ definition:
     });
     const failed = { purpose: 'test', outcome: 'failed', errorCode: 'workflow_tests_failed', failedStepTitle: 'Save the filter', at: finishedAt };
     expect(await owner.execute({ actionId: 'workflow.run.summaries', input: { runIds: reasons }, context: {} })).toEqual({ runSummaries: [
-      { runId: 'selector_not_found', ...failed, missingControl: { locator, ambiguous: false } },
-      { runId: 'selector_ambiguous', ...failed, missingControl: { locator, ambiguous: true } },
-      { runId: 'navigation_failed', ...failed },
+      { runId: 'selector_not_found', ...failed, failedStepInvocationId: 'selector_not_found-step', missingControl: { locator, ambiguous: false } },
+      { runId: 'selector_ambiguous', ...failed, failedStepInvocationId: 'selector_ambiguous-step', missingControl: { locator, ambiguous: true } },
+      { runId: 'navigation_failed', ...failed, failedStepInvocationId: 'navigation_failed-step', origin, ownerAccountId: census.ownerAccountId },
     ] });
     expect(requests).toHaveLength(1);
     expect(JSON.stringify(requests)).not.toContain('Save filter');

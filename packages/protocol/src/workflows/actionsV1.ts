@@ -664,6 +664,8 @@ const testSummaryFailureFields = () => ({
   errorCode: z.optional(z.string().check(z.minLength(1))),
   /** Private authored content, projected only after opening the accepted definition. */
   failedStepTitle: z.optional(z.string().check(z.minLength(1))),
+  /** The record of that step, also when it has no title. */
+  failedStepInvocationId: z.optional(WorkflowInvocationRecordIdSchema),
   /** The control that step couldn't find, or found more than once, when a repair can name another one. Private like the title. */
   missingControl: z.optional(z.strictObject({ locator: WorkflowLocatorV1Schema, ambiguous: z.boolean() })),
 });
@@ -687,6 +689,9 @@ export const WorkflowRunAddressedSummariesResultV1Schema = lazyZodSchema(() => z
     ...testSummaryFailureFields(),
     /** When a finished test or suite ended. */
     at: z.optional(z.string().check(z.iso.datetime())),
+    /** Whose Run it is and what started it, for a Run of an Automation: its page is addressed by them. */
+    origin: z.optional(WorkflowRunSummaryV1Schema.shape.origin),
+    ownerAccountId: z.optional(WorkflowRunSummaryV1Schema.shape.ownerAccountId),
     memberResults: z.optional(z.array(WorkflowSuiteMemberResultV1Schema)),
   })),
   nextCursor: z.optional(CursorSchema),

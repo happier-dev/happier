@@ -12938,8 +12938,9 @@ and suite member result. The authorized caller opens the retained definition and
 progress. For encrypted Accounts, Home still serves the sealed page. Earlier
 strict addressed-result readers require a matching caller build. The storage
 request, response and saved formats keep their shapes.
-The same answer can carry `at`, when a finished test or suite ended, and
-`missingControl` (`locator`, `ambiguous`) for a failed step whose control a
+The same answer can carry `at`, when a finished test or suite ended;
+`failedStepInvocationId`, the record of the failed step; `origin` and
+`ownerAccountId` for a Run of an Automation; and `missingControl` (`locator`, `ambiguous`) for a failed step whose control a
 repair can replace. The locator is private content like the step title: the
 caller reads it from the opened definition, and Home never receives it.
 

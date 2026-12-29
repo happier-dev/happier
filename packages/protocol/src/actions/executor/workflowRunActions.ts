@@ -2958,7 +2958,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const roots = (children.get(null) ?? []).map(openRow);
       const finished = isTerminalAutomationRunStateV3(run.state);
       const locate = createWorkflowAuthoredOccurrenceLocatorV1(accepted.definition, accepted.frozenChildren);
-      type FailedStep = NonNullable<ReturnType<typeof locate>> & Readonly<{ progress: WorkflowProgressEnvelopeV1 }>;
+      type FailedStep = NonNullable<ReturnType<typeof locate>> & Readonly<{ id: string; progress: WorkflowProgressEnvelopeV1 }>;
       const failureByRow = new Map<string, FailedStep | undefined>();
       // Reuse the same retained page and opened facts for the Run and its members.
       const firstFailedStep = (row: RetainedRow): FailedStep | undefined => {
@@ -2971,7 +2971,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           const { blockKind, invocationPath } = progress;
           if (blockKind === 'step' || blockKind === 'action' || blockKind === 'code' || blockKind === 'wait') {
             const authored = locate(invocationPath);
-            if (authored?.block.kind === blockKind && !authored.inCleanup) first = { ...authored, progress };
+            if (authored?.block.kind === blockKind && !authored.inCleanup) first = { ...authored, id: index.id, progress };
           }
         }
         for (const child of children.get(index.id) ?? []) {
@@ -2992,12 +2992,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           failedStep.progress.invocationPath, reason);
         return { current: current?.index, summary: { outcome,
           ...(errorCode ? { errorCode } : {}), ...(failedStepTitle ? { failedStepTitle } : {}),
+          ...(failedStep ? { failedStepInvocationId: failedStep.id } : {}),
           ...(repairable ? { missingControl: { locator: repairable.locator, ambiguous: reason === 'selector_ambiguous' } } : {}),
         } };
       };
       const { summary } = summarize(roots, finished ? run : undefined);
-      const at = finished && run.finishedAt ? { at: run.finishedAt } : {};
-      if (purpose === 'test') return { runId, purpose, ...summary, ...at };
+      const runFacts = { ...(finished && run.finishedAt ? { at: run.finishedAt } : {}),
+        ...(run.origin.kind === 'automation' ? { origin: run.origin, ownerAccountId: run.ownerAccountId } : {}) };
+      if (purpose === 'test') return { runId, purpose, ...summary, ...runFacts };
 
       type Scope = WorkflowInvocationPathV1['scope'];
       const pathKey = (blockId: string, scope: Scope) => JSON.stringify([blockId, scope.map(marker => marker.kind === 'iteration'
@@ -3063,7 +3065,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }
       };
       visit(workflowDefinitionInvocationBlocksV1(accepted.definition), []);
-      return { runId, purpose, ...summary, ...at, memberResults };
+      return { runId, purpose, ...summary, ...runFacts, memberResults };
     }));
     return WorkflowRunAddressedSummariesResultV1Schema.parse({ runSummaries, nextCursor: page.nextCursor });
   };
