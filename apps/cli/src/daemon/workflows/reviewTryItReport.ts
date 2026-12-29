@@ -50,7 +50,7 @@ export function joinReviewTryItReport(input: Readonly<{
     if (!targets.some(target => target.targetId === step.targetId)) return [];
     const { requestIds, ...reported } = step;
     const visibleActions = views.get(step.targetId)?.actions ?? [];
-    const actions = [];
+    const actions: ReviewTryItActionV1[] = [];
     const missing: string[] = [];
     let check: BrowserCheckOutcomeV1 | undefined;
     for (const id of new Set(requestIds)) {

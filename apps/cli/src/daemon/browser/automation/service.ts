@@ -203,7 +203,9 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
         chapterId: entry.automationRequestId,
         ...(actionId ? { actionId } : {}),
         actionKind: entry.actionKind,
-        status: entry.status,
+        // A chapter knows how an action ended, not every refusal; the reason carries that.
+        status: entry.status === 'timed_out' || entry.status === 'stale' || entry.status === 'policy_denied'
+          || entry.status === 'unsupported' ? 'failed' : entry.status,
         requesterClass: projectAutomationRequesterToController(entry.requesterKind),
         ...(entry.reasonCode ? { reason: entry.reasonCode } : {}),
         diagnosticsRefs: [],

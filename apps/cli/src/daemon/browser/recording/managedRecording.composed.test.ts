@@ -75,6 +75,7 @@ async function setup(options: { startupFrame?: boolean; missingEncoder?: boolean
             dispatchInputCommand: async () => ({ ok: true }),
             dispatchPageQuery: async ({ actionKind }) => {
                 if (actionKind !== 'getInteractionState') now += 20;
+                if (actionKind === 'waitFor') return { ok: false, errorCode: 'timed_out' };
                 return actionKind === 'queryElements' ? { ok: false, errorCode: 'selector_not_found' } : { ok: true, data: {} };
             },
         } }),
@@ -228,10 +229,10 @@ async function startRecording(runtime: Awaited<ReturnType<typeof setup>>) {
 }
 
 function automate(runtime: Awaited<ReturnType<typeof setup>>, automationRequestId: string,
-    actionKind: 'snapshot' | 'queryElements' | 'getInteractionState' = 'snapshot', viewId = 'view') {
+    actionKind: 'snapshot' | 'queryElements' | 'getInteractionState' | 'waitFor' = 'snapshot', viewId = 'view') {
     return runtime.automation.execute({ v: 1, browserSessionId: 'session', viewId,
         navigationGeneration: 0, automationRequestId, requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'tester' },
-        actionKind, payload: actionKind === 'queryElements' ? { locator: '#missing' } : {}, timeoutMs: 5_000 });
+        actionKind, payload: actionKind === 'queryElements' || actionKind === 'waitFor' ? { locator: '#missing' } : {}, timeoutMs: 5_000 });
 }
 
 describe('managed recording Action → private daemon IPC → capture → Session media', () => {
@@ -308,6 +309,18 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
             expect.soft(saved?.[0]).not.toHaveProperty('targetSummary');
             expect.soft(saved?.[1]).not.toHaveProperty('targetSummary');
             expect.soft(saved?.[1]).not.toHaveProperty('actionId');
+        } finally { await runtime.dispose(); }
+    });
+
+    it('saves the recording when an action during it times out', async () => {
+        const runtime = await setup({ automationChapters: true });
+        try {
+            const recordingId = await startRecording(runtime);
+            runtime.frame();
+            await expect(automate(runtime, 'slow', 'waitFor')).resolves.toMatchObject({ status: 'timed_out' });
+            runtime.setNow(1_500);
+            const stored = recordingResult(await runtime.execute('browser.recording.stop', { recordingId, navigationGenerationEnd: 0 }));
+            expect(stored.actionChapters).toMatchObject([{ actionKind: 'waitFor', status: 'failed', reason: 'timed_out' }]);
         } finally { await runtime.dispose(); }
     });
 
