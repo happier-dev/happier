@@ -6,6 +6,9 @@ import { hashBytes } from './postHash.js';
 import { activateAccount } from './socialAccountRuntime.js';
 import { selectedScheduledDraft, type SavedPostValue, scheduledPosts } from './postRecords.js';
 import { SOCIAL_ACTIONS } from './actionIds.js';
+import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
+import { describeBrokerSocialPart } from './brokerSchedule.js';
+import { publishBrokerScheduledGroup } from './brokerScheduledPublication.js';
 
 const account = { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'alice' };
 const project = { machineId: 'machine-1', directory: '/repo' };
@@ -88,7 +91,7 @@ function harness(location: 'broker' | 'local' = 'broker') {
             signal: new AbortController().signal,
         } as unknown as PluginInvocationContext;
     }
-    return { cloudPosts, materialize, context, execute, select: (account: typeof binding) => { binding = account; }, isEnabled: () => enabled, active: () => ({ triggerRevision, cloudGrowth }) };
+    return { cloudPosts, materialize, context, execute, select: (account: typeof binding) => { binding = account; }, isEnabled: () => enabled, active: () => ({ triggerRevision, scheduledAt, cloudGrowth }) };
 }
 
 it('saves a Broker-reviewed Cloud draft through the existing schedule Action without requesting the provider grant', async () => {
@@ -191,6 +194,78 @@ it.each(['plugin_collection_conflict', 'outcome_unknown'] as const)(
         }
     },
 );
+
+it.each([
+    { title: 'saves a different time after definite refusal', code: 'plugin_collection_conflict', retryAt: 4000 },
+    { title: 'saves the same time after definite refusal', code: 'plugin_collection_conflict', retryAt: 3000 },
+    { title: 'keeps the exact proposal after an unclear answer', code: 'outcome_unknown', retryAt: 3000 },
+    { title: 'keeps the approved draft while trigger update awaits approval', code: 'approval_required', retryAt: 3000 },
+    { title: 'fires the original schedule if the person leaves after definite refusal', code: 'plugin_collection_conflict', retryAt: null },
+] as const)('$title', async ({ code, retryAt }) => {
+    const fixture = harness();
+    const context = fixture.context(1000);
+    const original = { permissionId: 'original', permissionDigest: 'original-digest' };
+    const stop = { t: 'plain' as const, v: null };
+    const reviewed = (permission: typeof original) => ({ brokerId: 'broker-1', permission, stop, entryDigests: ['entry-1'] });
+    const review = vi.fn()
+        .mockResolvedValueOnce(reviewed(original))
+        .mockResolvedValueOnce(reviewed({ permissionId: 'proposal', permissionDigest: 'proposal-digest' }))
+        .mockResolvedValueOnce(reviewed({ permissionId: 'retry', permissionDigest: 'retry-digest' }));
+    const withdraw = vi.fn(async () => {});
+    let refuseUpdate = true;
+    const execute = async (id: string, value: Record<string, unknown>, options: ActionExecutionOptions) => {
+        if (id === 'workflow.trigger.update' && refuseUpdate) {
+            refuseUpdate = false;
+            if (code === 'approval_required') {
+                return { kind: 'approval_request_created', artifactId: 'approval-1', actionId: id };
+            }
+            throw new PluginError({ code });
+        }
+        return fixture.execute(id, value, options);
+    };
+    const press = { ...context, services: { ...context.services,
+        actions: { execute, cloudSocialSchedule: { review, withdraw } },
+    } } as unknown as PluginAccountActionContext;
+    const parts = [{ text: 'Ready to ship' }];
+    const { scheduledPostId } = await actions[SOCIAL_ACTIONS.schedule].run({
+        account, project, siteId: 'site-1', parts, scheduledAt: 2000,
+    }, press);
+    const move = (scheduledAt: number) => actions[SOCIAL_ACTIONS.scheduledUpdate].run({ scheduledPostId, scheduledAt }, press);
+    await expect(move(3000)).rejects.toMatchObject({ code });
+    expect(fixture.active()).toMatchObject({ triggerRevision: 0, scheduledAt: 2000 });
+    expect(withdraw).not.toHaveBeenCalled();
+
+    if (retryAt === null) {
+        const { triggerRevision, scheduledAt } = fixture.active();
+        const saved = fixture.cloudPosts.get(scheduledPostId)!;
+        const due = selectedScheduledDraft(saved.value, triggerRevision);
+        expect(due).toMatchObject({ scheduledAt, parts, brokerPublication: { permission: original } });
+        const request = vi.fn(async ({ url }: HttpRequest) => ({
+            status: 201, headers: {}, finalUrl: url, body: Buffer.from(JSON.stringify({ data: { id: 'published-original' } })),
+        }));
+        const { entryDigest } = due!.brokerPublication!;
+        await expect(publishBrokerScheduledGroup({
+            credentials: [{ entryDigest, ref: account, grant: JSON.stringify({ token: 'access',
+                identity: { id: 'alice', handle: 'alice', displayName: 'Alice', profileUrl: 'https://x.com/alice' } }) }],
+            input: { targets: [{ entryDigest, destination: account, parts: due!.parts.map(describeBrokerSocialPart) }] },
+            http: { request }, signal: context.signal, operationId: 'due-operation', publishProgress: async () => {},
+        })).resolves.toMatchObject({ targets: [{ outcome: { status: 'published', posts: [{ id: 'published-original' }] } }] });
+        expect(request).toHaveBeenCalledTimes(1);
+        return;
+    }
+    if (code === 'outcome_unknown' || code === 'approval_required') {
+        await expect(move(4000)).rejects.toMatchObject({ code: 'scheduled_post_revision_conflict' });
+        expect(fixture.active()).toMatchObject({ triggerRevision: 0, scheduledAt: 2000 });
+    }
+    await expect(move(retryAt)).resolves.toMatchObject({ scheduledPostId, scheduledAt: retryAt });
+    expect(fixture.active()).toMatchObject({ triggerRevision: 1, scheduledAt: retryAt });
+    expect(withdraw).toHaveBeenCalledExactlyOnceWith({ brokerId: 'broker-1', permission: original, stop });
+    if (code === 'outcome_unknown' || code === 'approval_required') {
+        expect(review).toHaveBeenCalledTimes(2);
+        expect(fixture.cloudPosts.get(scheduledPostId)?.value.brokerPublication?.permission)
+            .toEqual({ permissionId: 'proposal', permissionDigest: 'proposal-digest' });
+    }
+});
 
 it('publishes the pinned bytes of a prepared immediate attachment and records the post', async () => {
     const context = harness().context(1000);

@@ -405,21 +405,23 @@ export async function updateScheduleDraft(request: ReturnType<typeof updateInput
             if (isPluginActionApprovalRequestCreated(result)) throw refusal('approval_required');
             activatedTriggerRevision = result.triggerRevision;
         } catch (error) {
-            if (pin) {
-                if (signal.aborted || !isPluginError(error) || !isActionOutcomeUnknownErrorCodeV1(error.code)) throw error;
-                const current = await readSchedule(automation.automationId, context).catch(() => undefined);
-                if (isPluginActionApprovalRequestCreated(current)) throw error;
-                const active = oneShotSchedule(current);
-                if (active?.revision !== nextTriggerRevision || active.schedule.kind !== 'once'
-                    || active.schedule.scheduledAt !== next.scheduledAt) throw error;
-                activatedTriggerRevision = active.revision;
-            } else {
-                if (signal.aborted || !isPluginError(error) || isActionOutcomeUnknownErrorCodeV1(error.code)) throw error;
+            if (signal.aborted || !isPluginError(error)) throw error;
+            // A deferred trigger update can still be replayed against this draft.
+            if (pin && error.code === 'approval_required') throw error;
+            if (!isActionOutcomeUnknownErrorCodeV1(error.code)) {
+                // A definite refusal releases only drafts written by this attempt.
                 const results = await Promise.allSettled(staged.filter(stage => stage.written).map(({ previous, updated }) =>
                     store.put(previous.value, updated.revision)));
                 const failed = results.find(result => result.status === 'rejected');
                 throw failed ? withSecondaryFailure(error, 'social_schedule_rollback_failed', historyError(failed.reason)) : error;
             }
+            if (!pin) throw error;
+            const current = await readSchedule(automation.automationId, context).catch(() => undefined);
+            if (isPluginActionApprovalRequestCreated(current)) throw error;
+            const active = oneShotSchedule(current);
+            if (active?.revision !== nextTriggerRevision || active.schedule.kind !== 'once'
+                || active.schedule.scheduledAt !== next.scheduledAt) throw error;
+            activatedTriggerRevision = active.revision;
         }
         if (activatedTriggerRevision !== nextTriggerRevision) throw refusal('scheduled_post_revision_conflict');
         // The Home owns the cutover. The shared Broker occurrence also protects it
