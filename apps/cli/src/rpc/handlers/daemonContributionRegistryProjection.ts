@@ -66,6 +66,7 @@ import {
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import type { ScopedSettingsService } from '@happier-dev/plugin-sdk/settings';
 import { computePluginUiArtifactSha256DigestV1, isPluginUiHermesBytecodeArtifactV1, verifyPluginUiArtifactFileSetIntegrityV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
+import { sha256Bytes } from '@/utils/crypto/sha256Bytes';
 import { PluginUiSurfaceBindingV1Schema, selectPluginUiRendererChainMemberV1 } from '@happier-dev/protocol/plugins/contributions/ui/surfaceRegistry';
 import { projectPluginUiTargetedContributionIdentityV1, projectPluginUiTargetedContributionsV1, projectPluginUiTargetedContributionsWireV1 } from '@happier-dev/protocol/plugins/ui/targetedContributions';
 import { shareDaemonPluginUiTargetedContributionsReadResponse, type DaemonPluginUiTargetedContributionsSharedReadResponse } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -2532,7 +2533,9 @@ async function readVerifiedGeneratedPluginUiArtifactGraph(params: Readonly<{
             try {
                 const bytes = await fileReader(resolved.absolutePath);
                 params.signal?.throwIfAborted();
-                const digest = bytes.byteLength === file.byteSize ? computePluginUiArtifactSha256DigestV1(bytes) : null;
+                const digest = bytes.byteLength === file.byteSize
+                    ? await computePluginUiArtifactSha256DigestV1(bytes, sha256Bytes)
+                    : null;
                 if (digest === null || digest !== file.digest) {
                     return Object.freeze({
                         ok: false,
@@ -2566,7 +2569,7 @@ async function readVerifiedGeneratedPluginUiArtifactGraph(params: Readonly<{
         loadedFiles.push(outcome.value.file);
     }
 
-    const integrity = verifyPluginUiArtifactFileSetIntegrityV1({
+    const integrity = await verifyPluginUiArtifactFileSetIntegrityV1({
         files: loadedFiles,
         integrity: {
             digest: params.graph.digest,
@@ -2574,7 +2577,8 @@ async function readVerifiedGeneratedPluginUiArtifactGraph(params: Readonly<{
             contributionId: params.contributionId,
             artifactKind: params.artifactKind,
         },
-    });
+    }, sha256Bytes);
+    params.signal?.throwIfAborted();
     if (!integrity.ok) {
         return Object.freeze({
             ok: false,

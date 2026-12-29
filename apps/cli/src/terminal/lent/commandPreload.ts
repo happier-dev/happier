@@ -27,4 +27,6 @@ export async function preloadTypedCommand(): Promise<void> {
     import('@/mcp/runtime/sessionMcpToolsBridge'),
     import('@/prompts/skills/store/skillStore'),
   ]);
+  // Its first use builds the large settings schema, about 0.1 s of a typed start.
+  (await import('@happier-dev/protocol/account/settings/accountSettings')).accountSettingsParse({});
 }

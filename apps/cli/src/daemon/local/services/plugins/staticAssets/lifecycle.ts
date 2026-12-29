@@ -4,6 +4,7 @@ import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actio
 import { logger } from '@/ui/logger';
 
 import {
+    readVerifiedArtifactFiles,
     startHostedWebStaticAssetServer,
     type HostedWebStaticAssetServerHandle,
     type StartHostedWebStaticAssetServerInput,
@@ -63,6 +64,7 @@ type ActiveServer = Readonly<{
     fingerprint: string;
     contribution: HostedWebStaticAssetLifecycleContribution;
     digest: string;
+    page: string;
     handle: HostedWebStaticAssetServerHandle;
 }>;
 
@@ -72,6 +74,8 @@ type ResolvedDesiredServer = Readonly<{
     contribution: HostedWebStaticAssetLifecycleContribution;
     serverInput: Omit<StartHostedWebStaticAssetServerInput, 'verifyArtifact' | 'registerPreview' | 'unregisterPreview'>;
     digest: string;
+    /** The installed files it serves, whichever Session shows them. */
+    page: string;
 }>;
 
 function normalizeIdentityPart(value: string): string {
@@ -222,6 +226,7 @@ export function createHostedWebStaticAssetLifecycle(
                 fingerprint,
                 contribution,
                 digest: runtime.digest,
+                page: JSON.stringify([contribution.installedRoot, runtime.assetRootId, runtime.digest, runtime.files]),
                 serverInput: Object.freeze({
                     installedRoot: contribution.installedRoot,
                     assetRootId: runtime.assetRootId,
@@ -292,10 +297,22 @@ export function createHostedWebStaticAssetLifecycle(
             return !(active && active.fingerprint === desired.fingerprint);
         });
         if (toStart.length > 0) {
+            // Every Session has its own server; those of one installed page share its verified bytes.
+            const verifiedFilesByPage = new Map([...activeByKey.values()]
+                .map((active) => [active.page, Promise.resolve(active.handle.verifiedFiles)] as const));
+            const readVerifiedFiles = (desired: ResolvedDesiredServer) => {
+                let files = verifiedFilesByPage.get(desired.page);
+                if (!files) {
+                    files = readVerifiedArtifactFiles({ ...desired.serverInput, verifyArtifact: input.verifyArtifact });
+                    verifiedFilesByPage.set(desired.page, files);
+                }
+                return files;
+            };
             const startOutcomes = await Promise.all(toStart.map(async (desired) => {
                 try {
                     const handle = await startServer({
                         ...desired.serverInput,
+                        verifiedFiles: await readVerifiedFiles(desired),
                         verifyArtifact: input.verifyArtifact,
                         registerPreview: input.registerPreview,
                         unregisterPreview: input.unregisterPreview,
@@ -312,6 +329,7 @@ export function createHostedWebStaticAssetLifecycle(
                         fingerprint: outcome.desired.fingerprint,
                         contribution: outcome.desired.contribution,
                         digest: outcome.desired.digest,
+                        page: outcome.desired.page,
                         handle: outcome.handle,
                     }));
                 } else {

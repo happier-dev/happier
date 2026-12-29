@@ -21,7 +21,10 @@ export type HostedWebStaticAssetServerVerifyResult =
     | Readonly<{ ok: true }>
     | Readonly<{ ok: false; reasonCode: string }>;
 
+export type VerifiedHostedWebArtifactFiles = readonly Readonly<{ relativePath: string; bytes: Uint8Array }>[];
+
 export type HostedWebStaticAssetServerHandle = Readonly<{
+    verifiedFiles: VerifiedHostedWebArtifactFiles;
     baseUrl: string;
     endpoint: LocalServicePreviewTargetV1;
     previewResource: Omit<LocalServicePreviewResourceV1, 'browserTarget'>;
@@ -32,6 +35,8 @@ export type HostedWebStaticAssetServerHandle = Readonly<{
 export type StartHostedWebStaticAssetServerInput =
     Omit<HostedWebStaticAssetResolveInput, 'requestPath'> & Readonly<{
         host?: string;
+        /** The checked files when another server already holds them; without it the server reads and checks its own. */
+        verifiedFiles?: VerifiedHostedWebArtifactFiles;
         verifyArtifact: (input: Readonly<{
             files: readonly Readonly<{
                 relativePath: string;
@@ -114,9 +119,9 @@ function rawRequestPath(request: IncomingMessage): string {
 
 const VERIFY_READ_CONCURRENCY = 16;
 
-async function readVerifiedArtifactFiles(
-    input: StartHostedWebStaticAssetServerInput,
-): Promise<readonly Readonly<{ relativePath: string; bytes: Uint8Array }>[]> {
+export async function readVerifiedArtifactFiles(
+    input: Pick<StartHostedWebStaticAssetServerInput, 'installedRoot' | 'assetRootId' | 'files' | 'digest' | 'verifyArtifact'>,
+): Promise<VerifiedHostedWebArtifactFiles> {
     const declaredFiles = input.files;
     const files = new Array<Readonly<{ relativePath: string; bytes: Uint8Array }>>(declaredFiles.length);
     let nextIndex = 0;
@@ -173,7 +178,7 @@ export async function startHostedWebStaticAssetServer(
     if (!isLoopbackHostname(host)) {
         throw new Error(`Hosted-web static asset server must bind loopback only, received '${host}'`);
     }
-    const verifiedArtifactFiles = await readVerifiedArtifactFiles(input);
+    const verifiedArtifactFiles = input.verifiedFiles ?? await readVerifiedArtifactFiles(input);
     const verifiedBytesByRelativePath = new Map(
         verifiedArtifactFiles.map((file) => [file.relativePath, file.bytes] as const),
     );
@@ -264,6 +269,7 @@ export async function startHostedWebStaticAssetServer(
     };
 
     return Object.freeze({
+        verifiedFiles: verifiedArtifactFiles,
         baseUrl: `${endpoint.scheme}://${endpoint.host}:${endpoint.port}`,
         endpoint,
         previewResource,

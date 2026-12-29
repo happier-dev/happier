@@ -158,26 +158,33 @@ export function verifyPluginUiArtifactBytesIntegrityV1(input: Readonly<{
   };
 }
 
-export function verifyPluginUiArtifactFileSetIntegrityV1(input: Readonly<{
+type VerifyPluginUiArtifactFileSetIntegrityV1Input = Readonly<{
   files: readonly PluginUiArtifactFileSetEntryV1[];
   integrity: PluginUiArtifactIntegrityBindingV1;
-}>): VerifyPluginUiArtifactBytesIntegrityV1Result {
+}>;
+
+export function verifyPluginUiArtifactFileSetIntegrityV1(
+  input: VerifyPluginUiArtifactFileSetIntegrityV1Input,
+): VerifyPluginUiArtifactBytesIntegrityV1Result;
+export function verifyPluginUiArtifactFileSetIntegrityV1(
+  input: VerifyPluginUiArtifactFileSetIntegrityV1Input,
+  sha256Bytes: (bytes: Uint8Array) => Promise<Uint8Array>,
+): Promise<VerifyPluginUiArtifactBytesIntegrityV1Result>;
+export function verifyPluginUiArtifactFileSetIntegrityV1(
+  input: VerifyPluginUiArtifactFileSetIntegrityV1Input,
+  sha256Bytes?: (bytes: Uint8Array) => Promise<Uint8Array>,
+): VerifyPluginUiArtifactBytesIntegrityV1Result | Promise<VerifyPluginUiArtifactBytesIntegrityV1Result> {
   const expectedDigest = input.integrity.digest.trim().toLowerCase();
   if (!SHA256_HEX_DIGEST_PATTERN.test(expectedDigest)) {
-    return { ok: false, reasonCode: 'unsupported_digest' };
+    const unsupported = { ok: false, reasonCode: 'unsupported_digest' } as const;
+    return sha256Bytes ? Promise.resolve(unsupported) : unsupported;
   }
 
-  const actualDigest = computePluginUiArtifactFileSetSha256DigestV1(input.files);
-  if (actualDigest !== expectedDigest) {
-    return {
-      ok: false,
-      reasonCode: 'digest_mismatch',
-      actualDigest,
-    };
-  }
-
-  return {
-    ok: true,
-    digest: actualDigest,
-  };
+  const compare = (actualDigest: PluginUiArtifactDigestV1): VerifyPluginUiArtifactBytesIntegrityV1Result =>
+    actualDigest === expectedDigest
+      ? { ok: true, digest: actualDigest }
+      : { ok: false, reasonCode: 'digest_mismatch', actualDigest };
+  return sha256Bytes
+    ? computePluginUiArtifactFileSetSha256DigestV1(input.files, sha256Bytes).then(compare)
+    : compare(computePluginUiArtifactFileSetSha256DigestV1(input.files));
 }

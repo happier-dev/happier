@@ -279,8 +279,7 @@ import type { TeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isRpcMethodNotAvailableError } from '@happier-dev/protocol/rpcErrors';
-import { PluginUiArtifactDigestV1Schema } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
-import { verifyPluginUiArtifactFileSetIntegrityV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
+import { verifyHostedWebStaticAssetArtifact } from '@/daemon/local/services/plugins/staticAssets/verifyArtifact';
 import { COMPOSER_SOURCE_REF_PRIVATE_META_FIELD_V1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import {
   type TerminalHostAdapter,
@@ -973,34 +972,6 @@ function resolveTrackedSessionNotificationTitle(
   return getSessionNotificationTitle(
     () => tracked?.happySessionMetadataFromLocalWebhook ?? null,
   );
-}
-
-function verifyHostedWebStaticAssetArtifact(
-  input: Readonly<{
-    files: readonly Readonly<{
-      relativePath: string;
-      bytes: Uint8Array;
-    }>[];
-    digest: string;
-  }>,
-): Readonly<{ ok: true }> | Readonly<{ ok: false; reasonCode: string }> {
-  const digest = PluginUiArtifactDigestV1Schema.safeParse(input.digest);
-  if (!digest.success) {
-    return { ok: false, reasonCode: 'digest_invalid' };
-  }
-  const result = verifyPluginUiArtifactFileSetIntegrityV1({
-    files: input.files,
-    integrity: {
-      digest: digest.data,
-      pluginId: 'hosted-web-static-assets',
-      contributionId: 'static-asset-file-set',
-      artifactKind: 'hostedWebAsset',
-    },
-  });
-  if (result.ok) {
-    return { ok: true };
-  }
-  return { ok: false, reasonCode: result.reasonCode };
 }
 
 async function resolveOwnedRetainedDevRequestAuthCapabilityPaths(
