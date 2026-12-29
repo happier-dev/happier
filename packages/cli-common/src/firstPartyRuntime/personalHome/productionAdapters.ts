@@ -7,7 +7,7 @@ import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRi
 import { resolveRelayRuntimeDefaults } from '../relayRuntime.js';
 import { applyEnvOverridesToEnvText, parseEnvText } from '../selfHostServerEnv.js';
 import { readSqliteMigrationCatalog, type SqliteMigrationCatalogEntry } from '../sqliteMigrationCatalog.js';
-import { resolvePersonalHomeRuntimeLayout, type PersonalHomeRuntimeLayout } from './layout.js';
+import { readConfiguredPersonalHomeRuntimeLayout, type PersonalHomeRuntimeLayout } from './layout.js';
 import {
   createPersonalHomeOperations,
   PersonalHomeOperationsError,
@@ -172,13 +172,7 @@ export async function resolveCanonicalPersonalHomeRuntimeLayout(params: Readonly
   const mode = params.mode ?? 'user';
   const channel = params.channel ?? 'stable';
   const defaults = resolveRelayRuntimeDefaults({ platform, mode, channel, homeDir: params.homeDir });
-  const envPath = join(defaults.configDir, 'server.env');
-  const envText = await readFile(envPath, 'utf8').catch((error: NodeJS.ErrnoException) => {
-    if (params.allowMissingConfiguration && error.code === 'ENOENT') return '';
-    throw error;
-  });
-  const persisted = parseEnvText(envText);
-  const layout = resolvePersonalHomeRuntimeLayout({ env: persisted, homeDir: params.homeDir, platform, mode, channel });
+  const layout = await readConfiguredPersonalHomeRuntimeLayout({ ...params, platform, defaults });
   await validateCanonicalPersonalHomeLayout(layout, { ...defaults, homeDir: params.homeDir });
   return layout;
 }

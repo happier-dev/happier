@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
 import { readLocalHostIdentity } from '@happier-dev/cli-common/process';
+import { localRelayRuntimeHostsHome } from '@happier-dev/cli-common/firstPartyRuntime';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
@@ -622,6 +623,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   organizationPolicySummaryV1?: MachineMetadata['organizationPolicySummaryV1'];
   /** K5 (plan R13): this daemon's CLI update facts, published with its daemon-owned metadata. */
   readCliUpdateFacts?: () => CliUpdateFacts | undefined;
+  resolveCurrentServerIdentityId?: () => string | null;
   /**
    * Calls `onChange` whenever an update attempt records its end (`last-update.json`), so a remote
    * update that ended without restarting this daemon is republished; returns the stop function.
@@ -2725,9 +2727,25 @@ export async function bootstrapMachineSyncRuntime(
             ...(cliUpdate ? { cliUpdate } : {}),
           });
         }, { agentInventoryObservation: { snapshot: cliSnapshot, checkedAt: agentInventoryCheckedAt } });
-        if (outcome !== 'suppressed') {
-          didRefreshMachineMetadata = true;
-          publishedCliUpdateFacts = JSON.stringify(cliUpdate ?? null);
+        if (outcome !== 'published' && outcome !== 'unchanged') return;
+        didRefreshMachineMetadata = true;
+        publishedCliUpdateFacts = JSON.stringify(cliUpdate ?? null);
+
+        // Older Homes can refuse this optional field after the ordinary metadata has settled.
+        if (!params.resolveCurrentServerIdentityId) return;
+        try {
+          const homeServerIdentityId = params.resolveCurrentServerIdentityId();
+          const hostsHome = homeServerIdentityId !== null && await localRelayRuntimeHostsHome(os.homedir(), homeServerIdentityId);
+          const snapshot = connectedApiMachine.getMachineMetadataSnapshot();
+          if (snapshot.status !== 'ready' || (snapshot.metadata.hostsHome === true) === hostsHome) return;
+          await connectedApiMachine.updateMachineMetadata(metadata => {
+            const current = metadata ?? snapshot.metadata;
+            if (hostsHome) return { ...current, hostsHome: true };
+            const { hostsHome: _previous, ...remaining } = current;
+            return remaining;
+          }, { settleWhenDisconnected: true });
+        } catch (error) {
+          logger.debug('[DAEMON RUN] Home placement metadata publication failed', error);
         }
       }).catch((error) => {
         logger.warn('[DAEMON RUN] Failed to refresh machine metadata on reconnect', error);

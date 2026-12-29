@@ -42,6 +42,24 @@ describe('writeStartupReceiptFromEnvironment', () => {
         }
     });
 
+    it('records the serving Home identity for a native runtime without Personal Home readiness', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-server-startup-identity-'));
+        const path = join(root, 'startup.json');
+        try {
+            await expect(writeStartupReceiptFromEnvironment({
+                HAPPIER_SERVER_STARTUP_RECEIPT_PATH: path,
+                HAPPIER_SERVER_STARTUP_RECEIPT_NONCE: 'activation-nonce',
+            }, {
+                server: { address: () => ({ address: '127.0.0.1', family: 'IPv4', port: 43123 }) },
+            }, null, 'srv_native_home')).resolves.toBe(true);
+            const receipt = await readFile(path, 'utf8').then(JSON.parse);
+            expect(receipt).toMatchObject({ homeServerIdentityId: 'srv_native_home', pid: process.pid });
+            expect(receipt).not.toHaveProperty('personalHomeReadiness');
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('does nothing unless both private activation values are valid', async () => {
         await expect(writeStartupReceiptFromEnvironment({}, null)).resolves.toBe(false);
         await expect(writeStartupReceiptFromEnvironment({

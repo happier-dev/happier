@@ -504,7 +504,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             onShutdown('presence-redis-worker', () => presenceWorker.stop());
             return presenceWorker;
         };
-        await initializeServerIdentityCache(process.env);
+        const serverIdentityId = await initializeServerIdentityCache(process.env);
 
         // Redis is optional unless a scale feature needs it. A worker reads its stored work without it and its
         // wakes reconnect by themselves; an API can't own a computer's connection without Redis.
@@ -745,7 +745,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             && isPersonalHomeRuntimePurpose(process.env.HAPPIER_MANAGED_RELAY_PURPOSE)
             ? await (await import('@/app/runtime/personalHomeReadiness')).createPersonalHomeAuthenticatedReadiness(process.env)
             : null;
-        await writeStartupReceiptFromEnvironment(process.env, apiListenerOwner, personalHomeReadiness);
+        await writeStartupReceiptFromEnvironment(process.env, apiListenerOwner, personalHomeReadiness, serverIdentityId);
         log('Ready');
         startupCompleted = true;
         await awaitShutdown();

@@ -512,6 +512,7 @@ export function createDaemonMachineBootstrapRuntime(
     ...(params.organizationPolicySummaryV1 ? { organizationPolicySummaryV1: params.organizationPolicySummaryV1 } : {}),
     // K5 (plan R13): published with the daemon-owned metadata and republished on each update outcome.
     readCliUpdateFacts: readCliUpdateFactsForThisCli,
+    ...(params.resolveCurrentServerIdentityId ? { resolveCurrentServerIdentityId: params.resolveCurrentServerIdentityId } : {}),
     watchCliUpdateRecord: (onChange) => watchLastCliUpdateResult({
       channel: configuration.publicReleaseRing,
       processEnv: { ...process.env, HAPPIER_HOME_DIR: configuration.happyHomeDir },

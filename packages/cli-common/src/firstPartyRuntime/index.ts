@@ -304,6 +304,7 @@ export type { PersonalHomeRelocationDestinationMaintenanceAdmission } from './pe
 export { PersonalHomeArchiveError, withVerifiedPersonalHomeRestoreArchive } from './personalHome/archive.js';
 export { PersonalHomeRestoreError } from './personalHome/restore.js';
 export {
+  localRelayRuntimeHostsHome,
   parsePersonalHomeAuthenticatedReadiness,
   readPersonalHomeStartupReadiness,
   removePersonalHomeStartupReadiness,

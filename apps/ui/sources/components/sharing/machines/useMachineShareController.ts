@@ -144,7 +144,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
     const nextMutationTokenRef = React.useRef(0);
     const postMutationLoadRef = React.useRef<Readonly<{ token: number; promise: Promise<boolean> }> | null>(null);
     const response = identity !== null && responseIdentity.current === identity ? state.response : null;
-    const isCustodian = response?.custodian.accountId === scope?.accountId;
+    const isCustodian = response !== null && response.custodian.accountId === scope?.accountId;
     const groupLabelInputs = React.useMemo(() => response ? [
         ...response.grants.flatMap(row => row.principal.kind === 'group' && row.display.groupName !== undefined
             ? [{ id: row.principal.groupId, name: row.display.groupName }]
@@ -161,7 +161,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         ? groupDisplayNames.get(source.principal.groupId) ?? null
         : source.displayName;
     const guestExecution = useMachineGuestExecution({ machineId, scope, execute, canManage: response?.canManage === true });
-    const hostsHome = useMachineHostsHome(scope?.serverId ?? null, machineId);
+    const hostsHome = useMachineHostsHome(scope?.serverId ?? null, machineId, isCustodian);
     // The grant confirmation is worded after commit; it reads the current placement, not a render-time copy.
     const trustRef = React.useRef({ guestExecution, hostsHome });
     trustRef.current = { guestExecution, hostsHome };

@@ -99,6 +99,8 @@ export const MachinePublishedMetadataV1Schema = lazyZodSchema(() => z.strictObje
   serviceWatchesV1: z.optional(MachineServiceWatchesV1Schema),
   reachabilityPosture: z.optional(MachineReachabilityPostureV1Schema),
   accessProviderSelections: z.optional(z.array(AccessProviderSelectionV1Schema)),
+  /** The daemon confirmed that its bound Home runs on the same computer. Absence means unknown. */
+  hostsHome: z.optional(z.boolean()),
   host: z.string(),
   platform: z.string(),
   happyCliVersion: z.string(),
@@ -221,6 +223,7 @@ export const MachinePublishedDaemonStateV1Schema = lazyZodSchema(() => z.strictO
 export const StoredMachinePublishedMetadataV1Schema = lazyZodSchema(() => z.extend(createStoredReadSchema(MachinePublishedMetadataV1Schema), {
   // A malformed owner statement never grants access or hides the rest of the Machine's metadata.
   ownerShareStatement: z.catch(MachinePublishedMetadataV1Schema.shape.ownerShareStatement, undefined),
+  hostsHome: z.catch(MachinePublishedMetadataV1Schema.shape.hostsHome, undefined),
   // The released UI treats a malformed optional update projection as absent.
   cliUpdate: z.catch(z.optional(createStoredReadSchema(CliUpdateFactsSchema)), undefined),
   agentInventory: z.catch(z.optional(createStoredReadSchema(MachinePublishedAgentInventoryV1Schema)), undefined),
