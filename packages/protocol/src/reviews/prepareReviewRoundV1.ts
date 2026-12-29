@@ -1,5 +1,6 @@
 import { formatScmPullRequestRepository, ScmComparisonSourceSchema, ScmRevisionRangeV1Schema, type ScmComparison, type ScmComparisonSource } from '../scm/comparison.js';
 import type { ScmLogListRequest, ScmLogListResponse } from '../scm/index.js';
+import { isFirstPartyGitScmBackendId } from '../scm/backendIdentity.js';
 import type { ScmComparisonCaptureInput, ScmComparisonCaptureOutput } from '../scm/diffSummary.js';
 import { RpcError } from '../rpc/errors.js';
 import { isJsonObject } from '../json/strictJsonValue.js';
@@ -30,13 +31,20 @@ export async function resolveReviewComparisonSourceV1(input: Pick<ReviewStartInp
   & Partial<Pick<ReviewStartInput, 'scope' | 'comparisonId' | 'scmPullRequestReviewScope' | 'source' | 'headRef'>>,
   readSnapshot?: () => Promise<Pick<ScmWorkingSnapshot, 'branch' | 'repo'> | undefined>): Promise<ScmComparisonSource | undefined> {
   if (input.scope === 'repository') return undefined;
-  if (input.source !== undefined) return ScmComparisonSourceSchema.parse(input.source);
-  if (input.comparisonId || input.scmPullRequestReviewScope) return undefined;
-  if (input.changeType === 'committed') {
+  const source = input.source === undefined ? undefined : ScmComparisonSourceSchema.parse(input.source);
+  if (input.comparisonId || input.scmPullRequestReviewScope) return source;
+  if (source && (source.kind !== 'branch' || source.head !== 'HEAD')) return source;
+  if (source || input.changeType === 'committed') {
+    const head = source?.head ?? input.headRef ?? 'HEAD';
     const explicit = resolveReviewBaseRefV1(input.base);
-    const base = explicit.ref ? explicit : resolveReviewBaseRefV1(input.base, await readSnapshot?.());
+    const snapshot = head === 'HEAD' || !explicit.ref ? await readSnapshot?.() : undefined;
+    if (head === 'HEAD' && snapshot?.branch.head && isFirstPartyGitScmBackendId(snapshot.repo.backendId) && !snapshot.branch.headOid) {
+      throw new RpcError('This repository has no commit yet. Make one commit, then start the Review.', 'scm_status_unavailable');
+    }
+    if (source) return source;
+    const base = explicit.ref ? explicit : resolveReviewBaseRefV1(input.base, snapshot);
     if (!base.ref) throw new RpcError('Select a base for the committed Review; the repository has no upstream or default branch.', 'invalid_parameters');
-    return { kind: 'branch', head: input.headRef ?? 'HEAD', base: base.ref };
+    return { kind: 'branch', head, base: base.ref };
   }
   // Everything not committed yet, staged or not: the tools that read the checkout can't leave staged changes out.
   return { kind: 'workingTree', area: 'both' };

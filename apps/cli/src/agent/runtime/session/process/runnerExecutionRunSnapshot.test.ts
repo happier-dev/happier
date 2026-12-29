@@ -23,7 +23,7 @@ import { createRunnerExecutionRunSnapshots } from '@/daemon/agentRuntime/runnerE
 import { resolveRunnerAgentSessionDescriptorForLease } from '@/daemon/spawn/prepareAgentRuntimeSessionBridge';
 import { type AgentRuntimeDaemonServiceResponseV1, AgentRuntimeDaemonServiceRequestV1Schema } from './agentRuntimeDaemonServiceProtocol';
 import { resolveExecutionRunIntentProfileFromCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
-import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
+import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 // OS process inspection is the boundary; authority parsing/currentness and
@@ -52,6 +52,7 @@ describe('Runner pinned Execution Run snapshot', () => {
     const runner = { pid: process.pid, processStartTimeMs: 1_717_171_717_000,
       processCommandHash: hashProcessCommand(command), snapshotIdentity: `path:${process.cwd()}` };
     processIdentity.mockResolvedValue({ pid: runner.pid, processStartTimeMs: runner.processStartTimeMs, command });
+    let reviewCwd = repo.rootPath;
     let beforeSnapshotReply: (() => Promise<unknown>) | undefined;
     let refuseAcquisition = false;
     let dropAcquisitionConnection = false;
@@ -109,7 +110,7 @@ describe('Runner pinned Execution Run snapshot', () => {
           };
           const result = providerResult() ?? await snapshots.dispatch(parsed, {
             sessionId, runner, retainedAgent,
-            invocationContext: { cwd: repo.rootPath, environment: {}, providerBindingActive: false },
+            invocationContext: { cwd: reviewCwd, environment: {}, providerBindingActive: false },
             trackedSession: { trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid,
               startedBy: 'daemon', happySessionId: sessionId },
             isCurrent: async () => true,
@@ -177,13 +178,33 @@ describe('Runner pinned Execution Run snapshot', () => {
         runId: 'kept-review', backgroundTaskDirect: true, expectedAccountSettingsScopeKey: 'fixture-account',
       });
       const profile = resolveExecutionRunIntentProfileFromCatalog(kept.profileCatalog, 'review');
-      const prepareReviewRound = () => profile.prepareStartParams!({ cwd: repo.rootPath, sessionId,
+      const prepareReviewRound = (intentInput: Record<string, unknown> = { scope: 'changes', changeType: 'uncommitted' }) =>
+        profile.prepareStartParams!({ cwd: reviewCwd, sessionId,
         request: { intent: 'review', sessionId, backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
           instructions: 'Review the latest changes.', permissionMode: 'read_only',
           retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
-          intentInput: { scope: 'changes', changeType: 'uncommitted' } } });
+          intentInput } });
       await writeFile(join(repo.rootPath, repo.trackedPath), 'first round\n');
       await expect(prepareReviewRound()).resolves.toMatchObject({ intentInput: { scmReviewScope: { status: 'supported', selectedPaths: [repo.trackedPath] } } });
+      const unborn = await createTempDir('review-unborn-');
+      try {
+        runScmExecutable(unborn, 'git', ['init', '-b', 'main']);
+        reviewCwd = unborn;
+        await expect(prepareReviewRound({ scope: 'changes', changeType: 'committed' })).rejects.toMatchObject({
+          code: 'scm_status_unavailable',
+          message: 'This repository has no commit yet. Make one commit, then start the Review.',
+        });
+        await expect(prepareReviewRound({ scope: 'repository' })).resolves.toMatchObject({
+          intentInput: { scmReviewScope: { status: 'supported', scope: 'repository' } },
+        });
+        await writeFile(join(unborn, 'pending.txt'), 'first change\n');
+        await expect(prepareReviewRound()).resolves.toMatchObject({
+          intentInput: { scmReviewScope: { status: 'supported', selectedPaths: ['pending.txt'] } },
+        });
+      } finally {
+        reviewCwd = repo.rootPath;
+        await removeTempDir(unborn);
+      }
       const admittedWith = acquisitions.at(-1);
       const acquisitionsBefore = acquisitions.length;
       const old = server;

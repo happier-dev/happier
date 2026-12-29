@@ -4,13 +4,14 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, createWorkflowAccountRunActionOwner, createWorkflowActionExecutor } from '@happier-dev/protocol/actions';
-import { ActionIdSchema, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { AutomationRunCauseSchema, AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationRunCause';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol';
 import { isJsonObject, projectNativeJsonValueForTransport, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { collectWorkflowLeavesV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
@@ -69,6 +70,54 @@ const reviewer = { kind: 'engine' as const, engineId: 'codex' };
 
 describe('Review captured comparison transport', () => {
   const reviewWorkflowAuthorization = { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' } as const;
+
+  it('explains why committed Review cannot start before the first Git commit', async () =>
+    runWithScmAccountScope('review-unborn', () => runWithRealGitScmRuntime(async () => {
+      const cwd = await mkdtemp(join(tmpdir(), 'review-unborn-'));
+      const sessionId = 'unborn-review-session';
+      const machineId = 'capture-machine';
+      const registry = createScmBackendRegistry([createGitBackend()]);
+      const records = createInMemoryReviewRecordPortV1();
+      const captures = new Set<string>();
+      const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+      const model = { kind: 'model', launch: { agentTarget, executionTarget: { serverId: 'home', machineId },
+        directory: { kind: 'path', path: cwd } } } as const;
+      try {
+        runScmExecutable(cwd, 'git', ['init', '-b', 'main']);
+        const executor = createActionExecutor({
+          reviewRecords: () => records,
+          resolveApiTokenGrantSessionMachineId: async () => machineId,
+          scmActionExecute: async request => {
+            const result = await executeScmActionOperation({
+              actionId: request.actionId, workingDirectory: cwd, input: request.input, registry,
+              authorizeSession: async id => id === sessionId,
+            });
+            const capture = ScmComparisonCaptureOutputSchema.safeParse(result);
+            if (capture.success && capture.data.success) captures.add(capture.data.comparison.id);
+            return result;
+          },
+          reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+          executionRunStart: async () => ({ runId: 'review-run', callId: 'call', sidechainId: 'sidechain' }),
+          agentsBackendsList: async () => ({ items: [{ targetKey: buildBackendTargetKeyV2(agentTarget),
+            agentTarget, label: 'Codex', enabled: true }] }),
+          workflowAction: async () => { throw new Error('Review must refuse before launching a workflow'); },
+        });
+        const start = (input: Record<string, unknown>, reviewers: readonly [typeof reviewer | typeof model] = [reviewer]) =>
+          executor.execute(REVIEW_START_ACTION_ID_V1, { cwd, sessionId, instructions: 'Review the changes.', reviewers, ...input },
+            { surface: 'ui', serverId: 'home', executionRunTargetMachineId: machineId });
+        const refusal = { ok: false, errorCode: 'scm_status_unavailable',
+          error: 'This repository has no commit yet. Make one commit, then start the Review.' };
+        expect.soft(await start({ scope: 'changes', changeType: 'committed',
+          source: { kind: 'branch', head: 'HEAD', base: 'main' } })).toMatchObject(refusal);
+        expect.soft(await start({ scope: 'changes', changeType: 'committed' }, [model])).toMatchObject(refusal);
+        expect(await start({ scope: 'repository' })).toMatchObject({ ok: true });
+        await writeFile(join(cwd, 'pending.txt'), 'first change\n');
+        expect(await start({ scope: 'changes', changeType: 'uncommitted' })).toMatchObject({ ok: true });
+      } finally {
+        for (const comparisonId of captures) await deleteCapturedScmComparison({ cwd, sessionId, comparisonId });
+        await rm(cwd, { recursive: true, force: true });
+      }
+    })));
 
   it('refuses an ordinary commit-range Review with an explicitly selected path outside the capture', async () =>
     runWithScmAccountScope('review-range-validation', () => runWithRealGitScmRuntime(async () => {
@@ -546,11 +595,12 @@ describe('Review captured comparison transport', () => {
             resolveApiTokenGrantSessionMachineId: async () => 'capture-machine',
             // Machine transport remains a boundary; real SCM and Review owners run below it.
             scmActionExecute: async request => {
-              const result = ScmComparisonCaptureOutputSchema.parse(await executeScmActionOperation({
+              const result = await executeScmActionOperation({
                 actionId: request.actionId, input: request.input, workingDirectory: fixture.rootPath, registry,
                 authorizeSession: async id => id === 'capture-session',
-              }));
-              if (result.success) captures.add(result.comparison.id);
+              });
+              const captured = ScmComparisonCaptureOutputSchema.safeParse(result);
+              if (captured.success && captured.data.success) captures.add(captured.data.comparison.id);
               return result;
             },
             reviewEnginesList: async () => ({ items: [{ value: 'coderabbit', label: 'CodeRabbit' }] }),
@@ -1128,9 +1178,10 @@ describe('Review captured comparison transport', () => {
     }
   }));
 
-  it('admits a branch comparison larger than one socket response and prepares its retained round', async () => runWithScmAccountScope('review-capture-test', async () => {
+  it('admits a branch comparison larger than one socket response and prepares its retained round', async () => runWithScmAccountScope('review-capture-test', () => runWithRealGitScmRuntime(async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-large-capture-' });
     const records = createInMemoryReviewRecordPortV1();
+    const registry = createScmBackendRegistry([createGitBackend()]);
     const capturedIds = new Set<string>();
     const bindings: { reviewId: string; roundOrdinal: number }[] = [];
     try {
@@ -1139,23 +1190,21 @@ describe('Review captured comparison transport', () => {
       runScmExecutable(fixture.rootPath, 'git', ['add', '--', 'large-0.txt', 'large-1.txt', 'large-2.txt', 'large-3.txt']);
       runScmExecutable(fixture.rootPath, 'git', ['commit', '-m', 'large branch comparison']);
       const source = { kind: 'branch' as const, base: fixture.headCommit, head: 'HEAD' };
-      const operation = async (input: unknown) => {
-        const result = ScmComparisonCaptureOutputSchema.parse(await executeScmActionOperation({
-          actionId: 'scm.diffSummary.capture', workingDirectory: fixture.rootPath, input,
+      const operation = async (actionId: Parameters<typeof executeScmActionOperation>[0]['actionId'], input: unknown) => {
+        const result = await executeScmActionOperation({
+          actionId, workingDirectory: fixture.rootPath, input, registry,
           authorizeSession: async sessionId => sessionId === undefined || sessionId === 'capture-session',
-        }));
-        if (result.success) capturedIds.add(result.comparison.id);
+        });
+        const captured = ScmComparisonCaptureOutputSchema.safeParse(result);
+        if (captured.success && captured.data.success) capturedIds.add(captured.data.comparison.id);
         return result;
       };
-      expect(await operation({ cwd: fixture.rootPath, source })).toMatchObject({ success: false,
+      expect(await operation('scm.diffSummary.capture', { cwd: fixture.rootPath, source })).toMatchObject({ success: false,
         errorCode: 'DIFF_UNAVAILABLE', error: expect.stringContaining('socket response limit') });
       const executor = createActionExecutor({ reviewRecords: () => records,
         resolveApiTokenGrantSessionMachineId: async () => 'capture-machine',
         // SCM and execution cross Machine transport; keep real capture/projection beneath that boundary.
-        scmActionExecute: async request => {
-          expect(request.actionId).toBe('scm.diffSummary.capture');
-          return operation(request.input);
-        },
+        scmActionExecute: async request => operation(request.actionId, request.input),
         reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
         executionRunStart: async (_sessionId, input) => {
           const round = input.intentInput?.reviewRound;
@@ -1192,7 +1241,7 @@ describe('Review captured comparison transport', () => {
       }
       await rm(fixture.rootPath, { recursive: true, force: true });
     }
-  }));
+  })));
 
   it.each(['complete', 'incomplete'] as const)('marks a socket-paged %s index incomplete without discarding its retained identity or source reasons', async state => {
     const records = createInMemoryReviewRecordPortV1();

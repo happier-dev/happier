@@ -82,10 +82,11 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
     if (!captured && scmReviewScope.comparison) {
       captured = await readCapturedScmComparison({ cwd, comparisonId: scmReviewScope.comparison.id, ...(sessionId ? { sessionId } : {}) });
     }
+    const diagnostic = scmReviewScope.diagnostics[0];
     if (scmReviewScope.status === 'unsupported'
       && (existing.comparisonId !== undefined || existing[SCM_PULL_REQUEST_REVIEW_SCOPE_INPUT_KEY] !== undefined
-        || existing.selectedPaths !== undefined || existing.selectedFiles !== undefined)) {
-      const diagnostic = scmReviewScope.diagnostics[0];
+        || existing.selectedPaths !== undefined || existing.selectedFiles !== undefined
+        || (existing.scope !== 'repository' && existing.changeType === 'committed' && diagnostic?.code === 'scm_status_unavailable'))) {
       throw Object.assign(new Error(diagnostic?.message ?? 'The selected review scope is unavailable.'), {
         code: diagnostic?.code ?? 'scm_status_unavailable',
       });
