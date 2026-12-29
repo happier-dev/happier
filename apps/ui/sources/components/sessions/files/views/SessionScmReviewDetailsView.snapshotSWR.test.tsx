@@ -29,7 +29,7 @@ let respondToMessage: NonNullable<Parameters<typeof createSessionFilesViewFixtur
 function sendableSession(session: Awaited<ReturnType<typeof createSessionFilesViewFixture>>['session']) {
     return { ...session, pendingCount: 0, pendingVersion: 0 };
 }
-let pendingSnapshotResponses: Array<() => void> = [];
+let snapshotReply: ReturnType<typeof createDeferred<{ success: true; snapshot: ReturnType<typeof fileViewSnapshot> }>>;
 const tabKey = 'scmReview:working';
 await prepareSessionFilesViewTestkit();
 const { SessionScmReviewDetailsView } = await import('./SessionScmReviewDetailsView');
@@ -39,14 +39,13 @@ beforeEach(async () => {
     servedGrants = [];
     homeRequests = [];
     requests = [];
-    pendingSnapshotResponses = [];
+    const reply = createDeferred<{ success: true; snapshot: ReturnType<typeof fileViewSnapshot> }>();
+    snapshotReply = reply;
     respondToMessage = undefined;
     fixture = await createSessionFilesViewFixture({ rootPath: '/tmp/repo',
         sendMessage: payload => respondToMessage?.(payload) ?? Promise.resolve({ status: 'rejected', code: 'session_input_unauthorized' }),
         // Hold only the network response; store-driven cases keep the refresh owner real.
-        rpc: (request) => request.method === 'scm.status.snapshot' ? new Promise((resolve) => {
-            pendingSnapshotResponses.push(() => resolve({ success: true, snapshot: fileViewSnapshot({ rootPath: '/tmp/repo' }) }));
-        }) : undefined,
+        rpc: (request) => request.method === 'scm.status.snapshot' ? reply.promise : undefined,
         request: async (url, init) => {
             const requestUrl = new URL(String(url));
             const path = requestUrl.pathname;
@@ -87,7 +86,8 @@ beforeEach(async () => {
 });
 afterEach(async () => {
     vi.useRealTimers();
-    for (const complete of pendingSnapshotResponses) complete();
+    // This also releases a read dispatched while the test fixture unmounts.
+    snapshotReply.resolve({ success: true, snapshot: fileViewSnapshot({ rootPath: '/tmp/repo' }) });
     await flushHookEffects({ cycles: 20 });
     standardCleanup();
     await fixture?.dispose();
@@ -176,9 +176,13 @@ describe('SessionScmReviewDetailsView (snapshot SWR)', () => {
 
     it('uses the auto-refresh lease for the initial review snapshot warm-up', async () => {
         await render();
-        expect(fixture.requests.filter((request) => request.method === 'scm.status.snapshot')).toEqual([
-            expect.objectContaining({ targetId: 'm1', payload: expect.objectContaining({ cwd: '/tmp/repo' }) }),
-        ]);
+        await vi.waitFor(() => expect(fixture.requests).toContainEqual(
+            expect.objectContaining({ method: 'scm.status.snapshot', targetId: 'm1', payload: expect.objectContaining({ cwd: '/tmp/repo' }) }),
+        ));
+        const snapshot = fileViewSnapshot({ rootPath: '/tmp/repo' });
+        snapshotReply.resolve({ success: true, snapshot: { ...snapshot, branch: { ...snapshot.branch, head: 'fresh-branch' } } });
+        await vi.waitFor(() => expect(fixture.storage.getState().getSessionProjectScmSnapshot('s1', fixture.scope.serverId)?.branch.head)
+            .toBe('fresh-branch'));
     });
 
     it('enables review comments for SCM review diffs when the session has a workspace scope', async () => {
@@ -268,7 +272,10 @@ describe('SessionScmReviewDetailsView (snapshot SWR)', () => {
     });
 
     it('offers the canonical per-file staging action directly in the session review list', async () => {
-        fixture.storage.getState().applySettingsLocal({ scmCommitStrategy: 'git_staging' });
+        const { sync } = await import('@/sync/sync');
+        await act(async () => {
+            sync.applySettings({ scmCommitStrategy: 'git_staging' }, { expectedSettingsScope: fixture.storage.getState().settingsScope });
+        });
         const snapshot = fileViewSnapshot({ rootPath: '/tmp/repo', capabilities: { writeCommit: true, writeInclude: true, writeExclude: true } });
         fixture.setSnapshot(snapshot);
         const { ScmCommitSelectionToggleButton } = await import('@/components/sessions/sourceControl/commitSelection/ScmCommitSelectionToggleButton');
