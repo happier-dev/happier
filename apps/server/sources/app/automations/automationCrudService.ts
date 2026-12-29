@@ -1565,6 +1565,7 @@ export type AutomationAccountEncryptionMigrationPostStateResult =
 
 const automationMigrationDefinitionSelect = {
     ...automationActionIndexSelect,
+    cloudJobKind: true,
     targetType: true,
     templateCiphertext: true,
     triggers: {
