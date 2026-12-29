@@ -806,22 +806,26 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
           mutation = false;
           const agent = await host.readAgentProviderRequirements?.(request.input.agentTargetKey) ?? null;
           const { sourceConnectionId } = request.input;
-          const machineAccess = notAsked && settings.connections.map(connection => {
-            const source = sourceFor(connection, definitions);
-            const { error } = readMachineGrantState(settings, connection, source, notAsked);
-            const credential = source?.definition.credential;
-            return { connection, error: error ?? (credential?.required && resolveSavedSecretSlotBindingIdV1(
-              readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id), notAsked.machineId, credential.slotId) === null
-              ? createProviderErrorV1('provider_secret_missing', { connectionId: connection.id, machineId: notAsked.machineId }) : null) };
-          });
+          const machineAccess = notAsked && new Map<ProviderConnectionV1['id'], ProviderErrorV1 | null>();
+          if (notAsked && machineAccess) {
+            for (const connection of settings.connections) {
+              const source = sourceFor(connection, definitions);
+              const { error } = readMachineGrantState(settings, connection, source, notAsked);
+              const credential = source?.definition.credential;
+              machineAccess.set(connection.id, error ?? (credential?.required && resolveSavedSecretSlotBindingIdV1(
+                readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id), notAsked.machineId, credential.slotId) === null
+                ? createProviderErrorV1('provider_secret_missing', { connectionId: connection.id, machineId: notAsked.machineId }) : null));
+            }
+          }
           // Public observations use the Account's consent. A machine-only endpoint stays with that machine.
           const observeSavedCatalogs = agent && readingInApp && (request.input.observeSavedCatalogs
             || (notAsked && !sourceConnectionId && (request.input.mode === undefined || request.input.mode === 'picker')));
           const observations = observeSavedCatalogs
-            ? await Promise.all((notAsked && machineAccess ? machineAccess.flatMap(({ connection, error }) => {
+            ? await Promise.all((notAsked && machineAccess ? settings.connections.filter(connection => {
               const slots = readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id);
-              return error || readOwnRecordValue(connection.endpointOverridesByMachineId, notAsked.machineId)?.length
-                || readOwnRecordValue(slots?.byMachineId, notAsked.machineId) ? [] : [connection];
+              return !machineAccess.get(connection.id)
+                && !readOwnRecordValue(connection.endpointOverridesByMachineId, notAsked.machineId)?.length
+                && !readOwnRecordValue(slots?.byMachineId, notAsked.machineId);
             }) : settings.connections).filter(connection => !sourceConnectionId || connection.id === sourceConnectionId)
               .flatMap(connection => {
                 const source = sourceFor(connection, definitions);
@@ -839,12 +843,12 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
           const projection = projectAccountProviderModelsV1({ catalog: captured.catalog, definitions, agent, request: request.input,
             ...(observeSavedCatalogs ? { observedCatalogs } : {}),
             ...(notAsked && machineAccess ? { machine: { machineId: notAsked.machineId,
-              readError: connection => machineAccess.find(access => access.connection.id === connection.id)!.error } } : {}) });
+              readError: connection => machineAccess.get(connection.id) ?? null } } : {}) });
           // The picker drops sources without selectable rows. Carry their machine refusal in the
           // same channel as other source failures so the person can still open the existing recovery.
           if (machineAccess && !sourceConnectionId && (request.input.mode === undefined || request.input.mode === 'picker')) {
-            for (const { connection, error } of machineAccess) {
-              if (error?.code === 'provider_not_enabled_on_machine') refreshFailures.push({ connectionId: connection.id, error });
+            for (const [connectionId, error] of machineAccess) {
+              if (error?.code === 'provider_not_enabled_on_machine') refreshFailures.push({ connectionId, error });
             }
           }
           output = projection.status === 'success' && refreshFailures.length > 0 ? { ...projection, refreshFailures } : projection;
