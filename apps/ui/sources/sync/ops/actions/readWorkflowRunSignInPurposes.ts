@@ -19,10 +19,12 @@ import { createUiStartPromptPorts } from './readUiStartPrompts';
 import { readUiStartProjectKey, readUiStartSkillRules } from './readUiStartSkillRules';
 
 type RunStartChoicesRequest = Pick<WorkflowRunStartRequestV1, 'source' | 'inputs' | 'roleOverrides'>;
+/** The choice readers check the source themselves. */
+type RunChoicesToRead = Readonly<Omit<RunStartChoicesRequest, 'source'> & { source: unknown }>;
 
 /** What the original Run brought: a repeat sends those choices again, not the ones its Workflow would pick today. */
 async function readOriginalRunChoices(account: LazyActionAccountContext, request: RunStartChoicesRequest, machineId: string, signal?: AbortSignal): Promise<Readonly<{
-    request: RunStartChoicesRequest;
+    request: RunChoicesToRead;
     signInChoices?: NonNullable<Awaited<ReturnType<typeof prepareAccountWorkflowReplaySource>>>['signInChoices'];
     secretNames?: readonly string[];
 }> | undefined> {
@@ -52,8 +54,8 @@ async function readOriginalRunChoices(account: LazyActionAccountContext, request
 export async function readWorkflowRunSignInPurposes(account: LazyActionAccountContext, started: RunStartChoicesRequest,
     { machineId, directory }: Readonly<{ machineId: string; directory?: string | null }>, signal?: AbortSignal): Promise<readonly string[]> {
     const original = await readOriginalRunChoices(account, started, machineId, signal);
-    const request = original?.request ?? started;
-    const savedSources = await readWorkflowRunSavedSourcesV1(readWorkflowRunMaterializationSourceV1(request.source),
+    const request: RunChoicesToRead = original?.request ?? started;
+    const savedSources = await readWorkflowRunSavedSourcesV1(readWorkflowRunMaterializationSourceV1(started.source),
         artifactId => account.workflowArtifacts.read(artifactId, { signal, prepareRecipientKeys: false }), account.accountId);
     const sources = { request, savedSources };
     const launches = await Promise.all(readWorkflowRunLaunchSelectionsV1(sources).map(async selection => {
