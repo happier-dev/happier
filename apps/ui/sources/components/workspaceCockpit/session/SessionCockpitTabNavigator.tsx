@@ -393,6 +393,8 @@ export function SessionCockpitSceneNavigationBoundary({ cockpit, surface = 'chat
                 current.goBack();
                 return true;
             }
+            // Files can be the first surface of a newly opened Session. Its Back belongs to the opening route.
+            if (latest.current.surface === 'browse') return false;
             current.navigate('chat');
             latest.current.commitSurface('chat');
             return true;

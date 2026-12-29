@@ -74,7 +74,7 @@ function isPresented(nodes: readonly ReactTestInstance[]): boolean {
     });
 }
 
-it.each(['clean', 'file', 'retained', 'stash', 'chat-file'] as const)('returns from phone Files through Chat to the list that opened the Session (%s)', async (entry) => {
+it.each(['clean', 'file', 'retained', 'stash', 'chat-file', 'board-retained-files', 'board-explicit-files'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
     const { Platform } = await import('react-native');
     const platform = Platform.OS;
     Object.assign(Platform, { OS: 'web' });
@@ -88,6 +88,9 @@ it.each(['clean', 'file', 'retained', 'stash', 'chat-file'] as const)('returns f
 
     const rootPath = '/tmp/repo';
     const fromChat = entry === 'chat-file';
+    const fromBoard = entry === 'board-retained-files' || entry === 'board-explicit-files';
+    const retainedSurface = entry === 'board-retained-files' ? 'browse' : 'chat';
+    const boardHref = '/boards/release';
     const fileName = entry === 'retained' ? 'untracked.txt' : fromChat ? 'note-a.txt' : 'README.md';
     const filePath = fromChat ? `notes/${fileName}` : fileName;
     const { toTestIdSafeValue } = await import('@/utils/ui/toTestIdSafeValue');
@@ -155,9 +158,16 @@ it.each(['clean', 'file', 'retained', 'stash', 'chat-file'] as const)('returns f
     const { registerWorkspaceRouteContext } = await import('@/components/appShell/workspace/workspaceRouteContext');
     registerWorkspaceRouteContext(key => {
         if (key === './(app)/index.tsx' || key === './(app)/sessions.tsx') return { WorkspaceRouteBody: () => null };
+        if (key === './(app)/boards/[boardId].tsx') return import('@/app/(app)/boards/[boardId]');
         throw new Error(`Unexpected workspace route: ${key}`);
     });
     const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
+    const { useNavigateToSession } = await import('@/hooks/session/useNavigateToSession');
+    const { usePersistSessionLastMobileSurface } = await import('@/sync/store/hooks');
+    const { sessionLastMobileSurfaceState } = await import('@/sync/domains/state/navigationUiState');
+    const { replacePersistentUiStateForTest } = await import('@/dev/testkit/harness/persistentUiState');
+    const previousSurfaces = sessionLastMobileSurfaceState.readAll();
+    if (fromBoard) onTestFinished(() => replacePersistentUiStateForTest(sessionLastMobileSurfaceState, previousSurfaces));
     const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
     const { SessionCockpitChromeRegistryProvider } = await import('./SessionCockpitChromeRegistry');
     const { MobileBottomChromeHost } = await import('@/components/navigation/mobile/chrome/MobileBottomChromeHost');
@@ -173,17 +183,23 @@ it.each(['clean', 'file', 'retained', 'stash', 'chat-file'] as const)('returns f
         setChromeMounted = setMounted;
         return mounted ? <MobileBottomChromeHost /> : null;
     }
-    const screen = await fixture.render(
-        <InboxSummaryProvider><MainAppTabStateProvider><SessionCockpitChromeRegistryProvider>
-            <WorkspaceProvider enabled={false} phone catalog={catalog}>{navigation => {
-                workspace = navigation;
-                return <>
-                    <WorkspaceShell catalog={catalog} />
-                    <PhoneChrome />
-                </>;
-            }}</WorkspaceProvider>
-        </SessionCockpitChromeRegistryProvider></MainAppTabStateProvider></InboxSummaryProvider>,
-    );
+    let openSearchResult!: () => Promise<void>;
+    function BoardSearchResult() {
+        const navigateToSession = useNavigateToSession();
+        const persistSurface = usePersistSessionLastMobileSurface();
+        React.useLayoutEffect(() => {
+            persistSurface('s1', retainedSurface, fixture.home.id);
+        }, [persistSurface]);
+        openSearchResult = () => navigateToSession('s1', { serverId: fixture.home.id });
+        return null;
+    }
+    const page = <InboxSummaryProvider><MainAppTabStateProvider><SessionCockpitChromeRegistryProvider>
+        <WorkspaceProvider enabled={false} phone catalog={catalog}>{navigation => {
+            workspace = navigation;
+            return <><WorkspaceShell catalog={catalog} /><PhoneChrome />{fromBoard && <BoardSearchResult />}</>;
+        }}</WorkspaceProvider>
+    </SessionCockpitChromeRegistryProvider></MainAppTabStateProvider></InboxSummaryProvider>;
+    const screen = await fixture.render(page);
     const settle = async () => {
         await act(async () => {
             for (const host of screen.tree.findAll(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function')) {
@@ -215,6 +231,29 @@ it.each(['clean', 'file', 'retained', 'stash', 'chat-file'] as const)('returns f
 
     await settle();
     const params = new URLSearchParams({ serverId: fixture.home.id });
+    if (fromBoard) {
+        await act(async () => { workspace.openHref(boardHref); });
+        await settle();
+        expect(window.location.pathname).toBe(boardHref);
+        await act(async () => { await openSearchResult(); });
+        await settle();
+        expect(window.location.pathname).toBe('/session/s1');
+        expect(new URL(window.location.href).searchParams.get('mobileSurface')).toBeNull();
+        await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId(`session-cockpit-scene:${retainedSurface}`))).toBe(true));
+        if (entry === 'board-explicit-files') {
+            await openFiles();
+            await screen.pressByTestIdAsync('session-header-back');
+            await settle();
+            expect(window.location.pathname).toBe('/session/s1');
+            expect(new URL(window.location.href).searchParams.get('mobileSurface')).toBe('chat');
+            expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:chat'))).toBe(true);
+        }
+        await screen.pressByTestIdAsync('session-header-back');
+        await settle();
+        expect(window.location.pathname).toBe(boardHref);
+        expect(route.back).not.toHaveBeenCalled();
+        return;
+    }
     await act(async () => { workspace.openHref(`/session/s1?${params}`); });
     await settle();
     await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:chat'))).toBe(true));
@@ -304,6 +343,7 @@ it.each(['clean', 'file', 'retained', 'stash', 'chat-file'] as const)('returns f
             });
         }
     }
+
 
     await screen.pressByTestIdAsync('session-header-back');
     await settle();
