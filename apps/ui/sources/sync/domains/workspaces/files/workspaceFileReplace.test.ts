@@ -292,7 +292,10 @@ describe('useWorkspaceReplace', () => {
         await hook.rerender({ target: second });
         await waitForHomeGovernance(() => expect(rpc.call.mock.calls.some(([request]) =>
             request.method === 'daemon.workspaceFiles.replace.preview.v1' && request.payload.workspace?.managedId === 'guest-b')).toBe(true));
-        await act(async () => { expect(await hook.getCurrent().undoOnClose?.run()).toMatchObject({ restored: 1 }); });
+        await act(async () => {
+            const close = await hook.getCurrent().settleOnClose();
+            expect(await close?.undo?.(() => {})).toMatchObject({ restored: 1 });
+        });
         expect(rpc.call.mock.calls.filter(([request]) => request.method === 'workspace.files.replace')
             .map(([request]) => ({ workspace: request.payload.workspace, kind: request.payload.operation.kind })))
             .toEqual([{ workspace, kind: 'replace' }, { workspace, kind: 'restore' }]);
@@ -561,8 +564,9 @@ describe('useWorkspaceReplace', () => {
         });
         expect(hook.getCurrent().results).toBeNull();
         expect(hook.getCurrent().canUndo).toBe(false);
-        if (changed === 'account') expect(hook.getCurrent().undoOnClose).toBeNull();
-        else expect(hook.getCurrent().undoOnClose?.machineId).toBe('mac');
+        const close = await hook.getCurrent().settleOnClose();
+        if (changed === 'account') expect(close).toBeNull();
+        else expect(close?.machineId).toBe('mac');
         await act(async () => { expect(await hook.getCurrent().undo()).toBeNull(); });
         // A foreign projected Account is rejected by Action admission before Machine RPC.
         // Neither it nor selecting another target may send the retained operation's Undo.
@@ -730,7 +734,7 @@ describe('useWorkspaceReplace', () => {
             .mockResolvedValueOnce({ ok: true, results: [{ path: doc.path, status: 'restored', hash: hash('b') }] });
         const hook = await renderHook(() => {
             const model = useWorkspaceReplace({ scope, accountLifetime: account, matcher, unsavedPaths: [] });
-            useReplaceUndoOnClose(model, 'Machine');
+            useReplaceUndoOnClose(model, new Map([['mac', 'Machine']]));
             return model;
         });
         await waitForHomeGovernance(() => expect(hook.getCurrent().canApply).toBe(true));
@@ -767,16 +771,16 @@ describe('useWorkspaceReplace', () => {
         await hook.rerender({ rootPath: '/other' });
         await waitForHomeGovernance(() => expect(rpc.call).toHaveBeenCalledTimes(3));
         await homes.requireUiApproval(scope.serverId, 'workspace.files.replace');
-        const offer = hook.getCurrent().undoOnClose;
-        expect(offer).not.toBeNull();
+        const undo = (await hook.getCurrent().settleOnClose())?.undo;
+        expect(undo).toBeDefined();
         const question = holdNativeConfirmation();
-        let undoing: ReturnType<NonNullable<typeof offer>['run']> | undefined;
-        await act(async () => { undoing = offer!.run(); });
+        let undoing: ReturnType<NonNullable<typeof undo>> | undefined;
+        await act(async () => { undoing = undo!(() => {}); });
         await waitForHomeGovernance(() => expect(question.presented).toHaveLength(1));
         expect(rpc.call).toHaveBeenCalledTimes(3);
         await act(async () => { question.settle(true); expect(await undoing).toMatchObject({ restored: 1 }); });
         expect(rpc.call.mock.lastCall?.[0]).toMatchObject({ payload: { rootPath: '/repo', operation: { kind: 'restore' } } });
-        expect(hook.getCurrent().undoOnClose).toBeNull();
+        expect((await hook.getCurrent().settleOnClose())?.undo).toBeNull();
     });
 
     it('applies the reviewed selection, skips unsaved files, and undoes with the recorded edits', async ({ onTestFinished }) => {

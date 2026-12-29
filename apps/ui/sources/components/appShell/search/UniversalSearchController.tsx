@@ -1107,9 +1107,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         accountLifetime: selectedCredentialIsCurrent ? selectedCredentialBinding : null,
         matcher: replaceMatcher, unsavedPaths,
     });
-    useReplaceUndoOnClose(replaceModel, replaceModel.undoOnClose
-        ? machineNameById.get(replaceModel.undoOnClose.machineId) ?? t('universalSearch.thisMachine')
-        : machineLabel);
+    useReplaceUndoOnClose(replaceModel, machineNameById);
     const reviewActive = replaceMatcher !== null;
     const commits = React.useMemo<UniversalSearchSource>(() => {
         // An offline folder is said once, under Text in files (lab ST "Machine offline"); this group steps aside.

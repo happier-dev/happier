@@ -370,12 +370,6 @@ export type WorkspaceReplaceModel = Readonly<{
   approval: WorkspaceReplaceApproval | null;
   canApply: boolean;
   canUndo: boolean;
-  /** The one retained operation's Undo, including when another folder is currently selected. */
-  undoOnClose: Readonly<{
-    machineId: string;
-    results: readonly WorkspaceReplaceFileResult[];
-    run: () => Promise<WorkspaceReplaceUndoOutcome | null>;
-  }> | null;
   /** Close cancels cooperatively and retains the same operation's terminal receipt, even after unmount. */
   settleOnClose: () => Promise<WorkspaceReplaceCloseOutcome | null>;
   toggleFile: (path: string) => void;
@@ -1021,11 +1015,6 @@ export function useWorkspaceReplace(
     (path?: string) => canUndo ? restore(path, true) : Promise.resolve(null),
     [canUndo, restore],
   );
-  const undoOnClose = React.useMemo(() => canRestore && resultState ? {
-    machineId: resultState.scope.machineId,
-    results: undoable,
-    run: () => restore(),
-  } : null, [canRestore, restore, resultState, undoable]);
 
   const settleOnClose = React.useCallback(async (): Promise<WorkspaceReplaceCloseOutcome | null> => {
     const operation = pendingApply.current;
@@ -1078,7 +1067,6 @@ export function useWorkspaceReplace(
     approval,
     canApply,
     canUndo,
-    undoOnClose,
     settleOnClose,
     toggleFile,
     toggleMatch,
@@ -1089,6 +1077,6 @@ export function useWorkspaceReplace(
     resetResults,
     retry,
   }),
-    [apply, applyError, applying, approval, canApply, canUndo, cancelApply, currentError, excluded, files, loadMore, loading, loadingMore, preview, resetResults, results, retry, settleOnClose, stale, toggleFile, toggleMatch, totals, undo, undoOnClose, undoing, unsavedFiles],
+    [apply, applyError, applying, approval, canApply, canUndo, cancelApply, currentError, excluded, files, loadMore, loading, loadingMore, preview, resetResults, results, retry, settleOnClose, stale, toggleFile, toggleMatch, totals, undo, undoing, unsavedFiles],
   );
 }

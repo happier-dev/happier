@@ -77,6 +77,7 @@ let account: ServerAccountScopeLifetime = {
   onRetire: () => ({ dispose: () => {} }),
 };
 const unsavedPaths: string[] = [];
+const machineNameById = new Map([['mac', 'NLDW3']]);
 let actionRequestId: string | undefined;
 
 function useSurface() {
@@ -86,7 +87,7 @@ function useSurface() {
     matcher,
     unsavedPaths,
   });
-  useReplaceUndoOnClose(model, 'NLDW3');
+  useReplaceUndoOnClose(model, machineNameById);
   return model;
 }
 
@@ -195,7 +196,7 @@ describe('useReplaceUndoOnClose', () => {
       .mockResolvedValueOnce({ ok: true, results: [{ path: file.path, status: 'restored', hash: hash('a') }] });
     const hook = await renderHook((currentScope: typeof scope) => {
       const model = useWorkspaceReplace({ scope: currentScope, accountLifetime: account, matcher, unsavedPaths });
-      useReplaceUndoOnClose(model, 'NLDW3');
+      useReplaceUndoOnClose(model, machineNameById);
       return model;
     }, { initialProps: scope });
     await waitForHomeGovernance(() => expect(hook.getCurrent().canApply).toBe(true));
@@ -216,6 +217,44 @@ describe('useReplaceUndoOnClose', () => {
     });
     expect(rpc.call.mock.lastCall?.[0]).toMatchObject({ machineId: 'mac', serverId: scope.serverId, accountId: 'acct',
       payload: { rootPath: '/repo', operation: { kind: 'restore', files: [{ path: file.path, expectedHash: hash('d'), edits }] } } });
+  });
+
+  it('names the Machine that started Apply when the outcome is unknown after closing', async () => {
+    const observeTerminal = Promise.withResolvers<void>();
+    const terminal = Promise.withResolvers<unknown>();
+    rpc.call.mockImplementation(async ({ method }) => {
+      if (method === 'daemon.workspaceFiles.replace.preview.v1') return {
+        ok: true, files: [file], skipped: { notText: 0 }, hasMore: false, coverage: 'complete',
+      };
+      if (method === ACTION_OPERATION_RPC_METHODS_V2.get) {
+        observeTerminal.resolve();
+        return await terminal.promise;
+      }
+      if (method === ACTION_OPERATION_RPC_METHODS_V1.cancel) return { kind: 'requested' };
+      return { operation: { operationId: 'replace-closing' } };
+    });
+    const machineNames = new Map([[scope.machineId, 'Origin Machine'], ['other-machine', 'Other Machine']]);
+    const hook = await renderHook((currentScope: typeof scope) => {
+      const model = useWorkspaceReplace({ scope: currentScope, accountLifetime: account, matcher, unsavedPaths });
+      useReplaceUndoOnClose(model, machineNames);
+      return model;
+    }, { initialProps: scope });
+    await waitForHomeGovernance(() => expect(hook.getCurrent().canApply).toBe(true));
+    let applying: Promise<void> = Promise.resolve();
+    try {
+      await act(async () => { applying = hook.getCurrent().apply(); });
+      await observeTerminal.promise;
+      await hook.rerender({ ...scope, machineId: 'other-machine' });
+      await hook.unmount();
+      await act(async () => {
+        terminal.resolve({ kind: 'not_found' });
+        await applying;
+      });
+      expect(readPresentationNotice()?.message).toBe(
+        t('universalSearch.replace.outcomeUnknown', { machine: 'Origin Machine' }));
+    } finally {
+      terminal.resolve({ kind: 'not_found' });
+    }
   });
 
   it('hands Undo to a sticky notice only when the surface closes while Undo is still possible', async () => {
@@ -293,7 +332,7 @@ describe('useReplaceUndoOnClose', () => {
     async function closeAfterReplace(rootPath: string, lifetime: ServerAccountScopeLifetime) {
       const hook = await renderHook(() => {
         const model = useWorkspaceReplace({ scope: { ...scope, rootPath }, accountLifetime: lifetime, matcher, unsavedPaths });
-        useReplaceUndoOnClose(model, 'Machine');
+        useReplaceUndoOnClose(model, machineNameById);
         return model;
       });
       await waitForHomeGovernance(() => expect(hook.getCurrent().canApply).toBe(true));

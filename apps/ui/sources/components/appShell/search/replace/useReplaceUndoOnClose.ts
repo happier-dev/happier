@@ -77,14 +77,16 @@ function publishClosedOutcome(outcome: WorkspaceReplaceCloseOutcome, machine: st
  */
 export function useReplaceUndoOnClose(
   model: WorkspaceReplaceModel,
-  machineLabel: string,
+  machineNameById: ReadonlyMap<string, string>,
 ): void {
-  const latest = React.useRef({ model, machineLabel });
-  latest.current = { model, machineLabel };
+  const latest = React.useRef({ model, machineNameById });
+  latest.current = { model, machineNameById };
   React.useEffect(
     () => () => {
-      const { model: closing, machineLabel: machine } = latest.current;
-      void closing.settleOnClose().then(outcome => { if (outcome) publishClosedOutcome(outcome, machine); });
+      const { model: closing, machineNameById: names } = latest.current;
+      void closing.settleOnClose().then(outcome => {
+        if (outcome) publishClosedOutcome(outcome, names.get(outcome.machineId) ?? t('universalSearch.thisMachine'));
+      });
     },
     [],
   );
