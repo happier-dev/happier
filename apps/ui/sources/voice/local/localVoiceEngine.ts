@@ -1,3 +1,4 @@
+import type { VoiceCaptureHold } from '@/voice/runtime/controller/VoiceConversationController';
 import { mergeAbortSignals } from '@happier-dev/protocol/abortSignal';
 import { isPrivateEntryOpen, readPrivateEntryMediaSignal, subscribeToPrivateEntry } from '@/components/ui/forms/privateEntry';
 import type { VoiceAgentSelectionObserver } from '@/voice/binding/voiceConversationBindingTypes';
@@ -140,12 +141,15 @@ type LocalVoiceCaptureAttempt = Readonly<{
   executionMachineId: string | null;
 }>;
 
+type StoppedLocalVoiceInput = Awaited<ReturnType<LocalVoiceCaptureOwner['stopEndpointDrivenCapture']>>;
+
 type LocalVoiceCaptureAdmission = {
   controlSessionId: string;
   lease: VoiceCaptureAdmissionLease;
   captureAttempt: LocalVoiceCaptureAttempt;
   captureAbortController: AbortController;
   inputEnabled: boolean;
+  heldInput?: VoiceCaptureHold & Readonly<{ isOpen: () => boolean; blocksReadout: () => boolean }>;
   speechTurnSeq?: number;
   currentUiContext?: VoiceCurrentUiToolPort;
   currentUiContextRetirementController?: AbortController;
@@ -181,7 +185,7 @@ const localVoiceCaptureOwner = createLocalVoiceCaptureOwner({
   },
   onSpeechCandidateStart: ({ controlSessionId }) => {
     const admission = readCaptureAdmission(controlSessionId);
-    if (!admission || isPrivateEntryOpen()) return;
+    if (!admission || admission.heldInput || isPrivateEntryOpen()) return;
     admission.speechTurnSeq ??= readLocalVoiceSpokenDecisionLedger(voiceAgentSessions)?.beginPersonTurn();
     bargeInController.onUserSpeechCandidate({
       sessionId: controlSessionId,
@@ -226,7 +230,10 @@ const localVoiceCaptureOwner = createLocalVoiceCaptureOwner({
 subscribeToPrivateEntry(() => {
   const admission = captureAdmission;
   if (!admission) return;
-  fireAndForget(localVoiceCaptureOwner.setMuted({ sessionId: admission.controlSessionId }).catch(async () => {
+  const applyingPrivacy = admission.heldInput && isPrivateEntryOpen()
+    ? admission.heldInput.cancel()
+    : localVoiceCaptureOwner.setMuted({ sessionId: admission.controlSessionId });
+  fireAndForget(applyingPrivacy.catch(async () => {
     if (captureAdmission === admission) await stopLocalVoiceSession();
   }), { tag: 'localVoiceEngine.privateEntry' });
 });
@@ -384,7 +391,7 @@ function isCaptureInputEnabled(
   admission: LocalVoiceCaptureAdmission,
   captureAttempt: LocalVoiceCaptureAttempt,
 ): boolean {
-  return admission.inputEnabled && isCaptureAttemptCurrent(admission, captureAttempt);
+  return admission.inputEnabled && !admission.heldInput && isCaptureAttemptCurrent(admission, captureAttempt);
 }
 
 function readCaptureCurrentUiContext(controlSessionId: string): VoiceCurrentUiToolPort | undefined {
@@ -454,14 +461,18 @@ async function startCaptureForAdmission(
   admission: LocalVoiceCaptureAdmission,
   captureAttempt: LocalVoiceCaptureAttempt,
   signal?: AbortSignal,
+  heldInput?: VoiceCaptureHold,
 ): Promise<void> {
-  if (!isCaptureInputEnabled(admission, captureAttempt) || signal?.aborted) return;
+  const enabled = heldInput
+    ? admission.heldInput === heldInput && isCaptureAttemptCurrent(admission, captureAttempt)
+    : isCaptureInputEnabled(admission, captureAttempt);
+  if (!enabled || signal?.aborted) return;
   localVoiceTtsController.stopSay();
   await startCaptureWithInputLevel({
     sessionId: captureAttempt.controlSessionId,
     provider: captureAttempt.provider,
     capturePurpose: 'conversation',
-    handsFree: captureAttempt.handsFree,
+    handsFree: !heldInput && captureAttempt.handsFree,
     ...(captureAttempt.localNeuralExecution
       ? { localNeuralExecution: captureAttempt.localNeuralExecution }
       : {}),
@@ -817,7 +828,7 @@ async function controlSpokenSharedWork(
   const { captureVisualTools } = await import('@/voice/visual/voiceVisualTurn');
   const shared = await captureVisualTools(scope);
   if (!shared || (shared.computer ?? shared.browser)?.access !== 'use'
-    || !isCaptureInputEnabled(admission, captureAttempt) || isPrivateEntryOpen()) return false;
+    || !admission.inputEnabled || !isCaptureAttemptCurrent(admission, captureAttempt) || isPrivateEntryOpen()) return false;
   if (control === 'continue') {
     return await shared.feature.controlSharedWork(control, { continueOnlyIfHeld: true }) === true;
   }
@@ -860,7 +871,7 @@ function stopSpokenSharedWork(): void {
 function handleRuntimeOwnedEndpointSignal(signal: TurnEndpointSignal): boolean {
   const current = getCurrentLocalRuntimeCompatState();
   const admission = readCaptureAdmission(signal.sessionId);
-  if (!admission?.inputEnabled || isPrivateEntryOpen()) return false;
+  if (!admission || !isCaptureInputEnabled(admission, admission.captureAttempt) || isPrivateEntryOpen()) return false;
   const captureAttempt = admission.captureAttempt;
   const { settings, provider } = captureAttempt;
 
@@ -1098,6 +1109,7 @@ async function readNativeTurnMessage(
         onTextOnly?.();
         return;
       }
+      if (admission.heldInput?.blocksReadout()) return;
       if (!duplex && localVoiceCaptureOwner.isCaptureActive(sessionId)) {
         await localVoiceCaptureOwner.stopSession(sessionId);
         if (!isCurrent()) break;
@@ -1151,7 +1163,8 @@ async function readNativeTurnMessage(
   if (spoken) voiceConversationRuntimeMachine.transitionToThinking({ controlSessionId: sessionId });
   // The running turn opens the microphone again when it ends.
   if (!isPromptCurrent() && activeTurnAbortSessionId === sessionId) return;
-  if (!listen || (!spoken && (duplex || isPromptCurrent())) || !isCaptureInputEnabled(admission, captureAttempt)) return;
+  if (!listen || (!spoken && (duplex || isPromptCurrent())) || !isCaptureInputEnabled(admission, captureAttempt)
+    || voiceConversationRuntimeMachine.getSnapshot().micMuted) return;
   if (localVoiceCaptureOwner.isCaptureActive(sessionId)) {
     voiceConversationRuntimeMachine.transitionToListening({ controlSessionId: sessionId });
     return;
@@ -1192,11 +1205,11 @@ function startNativePermissionInput(admission: LocalVoiceCaptureAdmission, captu
     signal: admission.captureAbortController.signal,
     readVoiceAgentHandle: () => voiceAgentSessions.readVoiceAgentHandle(sessionId),
     isConversationTurnPending: () => activeTurnAbortSessionId === sessionId,
-    readOut: async (text, listen, isCurrent, onStarted, onTextOnly, waitForQuiet) => {
+    readOut: async (text, listen, isCurrent, onStarted, onTextOnly, onCompleted, waitForQuiet) => {
       const waitUntilQuiet = waitForQuiet ? () => waitForQuietMoment(admission) : undefined;
       await waitUntilQuiet?.();
       await readNativeTurnMessage(admission, captureAttempt, text, listen, isCurrent, onStarted, undefined, onTextOnly,
-        undefined, waitUntilQuiet);
+        onCompleted, waitUntilQuiet);
     },
     commitTranscript: (text, localId) => voiceAgentSessions.commitUserTranscript(sessionId, text, localId),
     onResponding: () => voiceConversationRuntimeMachine.transitionToThinking({ controlSessionId: sessionId }),
@@ -1282,7 +1295,8 @@ async function submitVoiceTurn(
     const ttsSettings = admission
       ? parseLocalVoiceTtsSettings(resolveLocalVoiceAdapterSettings(admission.captureAttempt.settings).config?.tts)
       : null;
-    startsPlaybackCapture = !!admission && admission.inputEnabled && isEndpointDrivenCaptureProvider(admission.captureAttempt.provider)
+    startsPlaybackCapture = !!admission && isCaptureInputEnabled(admission, admission.captureAttempt)
+      && isEndpointDrivenCaptureProvider(admission.captureAttempt.provider)
       && isVoiceBargeInEnabled(admission.captureAttempt.settings)
       && ttsSettings?.autoSpeakReplies !== false
       && !localVoiceCaptureOwner.isCaptureActive(sessionId);
@@ -1550,6 +1564,7 @@ async function stopSttAndSend(
   captureAttempt: LocalVoiceCaptureAttempt,
   provider: Extract<LocalVoiceCaptureProvider, 'device' | 'local_neural'>,
   playbackInput?: 'stop_only' | 'submit',
+  stoppedInput?: StoppedLocalVoiceInput,
 ): Promise<void> {
   const sessionId = captureAttempt.controlSessionId;
   if (!isCaptureAttemptCurrent(admission, captureAttempt)) {
@@ -1569,7 +1584,7 @@ async function stopSttAndSend(
   const permissionResponse = activeNativePermissionInput?.captureResponse(speechTurnSeq);
   voiceConversationRuntimeMachine.transitionToTranscribing({ controlSessionId: sessionId });
 
-  const endpointDecision = await localVoiceCaptureOwner.stopEndpointDrivenCapture({
+  const endpointDecision = stoppedInput ?? await localVoiceCaptureOwner.stopEndpointDrivenCapture({
     adaptiveConfig: resolveAdaptiveInterruptionConfig(),
     provider,
     sessionId,
@@ -1958,7 +1973,8 @@ export async function setLocalVoiceMuted(sessionId: string, muted: boolean): Pro
   if (current.sessionId !== resolvedSessionId) return;
 
   try {
-    if (!await localVoiceCaptureOwner.setMuted({ muted, sessionId: resolvedSessionId })) return;
+    if (!readCaptureAdmission(resolvedSessionId)?.heldInput
+      && !await localVoiceCaptureOwner.setMuted({ muted, sessionId: resolvedSessionId })) return;
   } catch (error) {
     // Provider-managed capture could not prove the requested physical mute.
     // Retire the existing attempt through its canonical owner rather than
@@ -1973,7 +1989,8 @@ export async function setLocalVoiceMuted(sessionId: string, muted: boolean): Pro
     attemptId: null,
     micMuted: muted,
   });
-  if (!muted && readCaptureAdmission(resolvedSessionId)?.inputEnabled === false) {
+  const admission = readCaptureAdmission(resolvedSessionId);
+  if (!muted && !admission?.heldInput && admission?.inputEnabled === false) {
     await startLocalVoiceCapture({ sessionId: resolvedSessionId });
   }
 }
@@ -2218,16 +2235,20 @@ export async function toggleLocalVoiceTurn(
 }
 
 /** Submit only the current capture; a stale Send can never start a microphone. */
-export async function commitLocalVoiceInput(sessionId: string): Promise<void> {
+export async function commitLocalVoiceInput(
+  sessionId: string,
+  held?: Readonly<{ handle: VoiceCaptureHold; stoppedInput?: StoppedLocalVoiceInput }>,
+): Promise<void> {
   const current = getCurrentLocalRuntimeCompatState();
   if (current.status !== 'recording' || current.sessionId !== sessionId) return;
+  const admission = readCaptureAdmission(sessionId);
+  if (!admission || admission.heldInput !== held?.handle) return;
   const precedingTurn = inFlight;
   if (precedingTurn && !activeNativePermissionInput?.canAccept()) {
-    await precedingTurn;
+    // An interrupted prompt is read again after the hold. Its carrier still needs an answer.
+    if (!held) await precedingTurn;
     return;
   }
-  const admission = readCaptureAdmission(sessionId);
-  if (!admission) return;
   const captureAttempt = admission.captureAttempt;
   const provider = captureAttempt.provider;
   if (provider === 'device' || provider === 'local_neural') {
@@ -2235,11 +2256,138 @@ export async function commitLocalVoiceInput(sessionId: string): Promise<void> {
   }
   const operation = (provider === 'recorded_audio'
     ? stopAndSendRecordedTurn(admission, captureAttempt)
-    : stopSttAndSend(admission, captureAttempt, provider)).finally(() => {
+    : stopSttAndSend(admission, captureAttempt, provider, undefined, held?.stoppedInput)).finally(() => {
     if (inFlight === operation) inFlight = null;
   });
   if (!precedingTurn) inFlight = operation;
   await operation;
+}
+
+export function canHoldLocalVoiceInput(sessionId: string): boolean {
+  const admission = readCaptureAdmission(sessionId);
+  if (!admission || admission.captureAttempt.toComposer) return false;
+  const current = getCurrentLocalRuntimeCompatState();
+  return !!admission.heldInput || (current.sessionId === sessionId
+    && (current.status === 'idle' || current.status === 'recording'
+      || current.status === 'sending' || current.status === 'speaking'));
+}
+
+export function readLocalVoiceHold(sessionId: string) {
+  return readCaptureAdmission(sessionId)?.heldInput;
+}
+
+export function beginLocalVoiceHold(sessionId: string): VoiceCaptureHold | null {
+  const admission = readCaptureAdmission(sessionId);
+  if (!admission || admission.heldInput || isPrivateEntryOpen() || !canHoldLocalVoiceInput(sessionId)) return null;
+  const { status } = getCurrentLocalRuntimeCompatState();
+  const interruptsReply = status === 'sending' || status === 'speaking';
+  if (!interruptsReply && inFlight && !activeNativePermissionInput?.canAccept()) return null;
+  const captureAttempt = admission.captureAttempt;
+  const { provider } = captureAttempt;
+  const privacy = readPrivateEntryMediaSignal();
+  const wasCapturing = localVoiceCaptureOwner.isCaptureActive(sessionId);
+  const opening = new AbortController();
+  const isCurrent = () => isCaptureAttemptCurrent(admission, captureAttempt);
+  let opened = false;
+  let closing: Promise<void> | undefined;
+  let stoppedInput: StoppedLocalVoiceInput | undefined;
+  let finishing: Promise<void> | undefined;
+
+  const ready = Promise.resolve().then(async () => {
+    if (opening.signal.aborted || !isCurrent()) return false;
+    if (interruptsReply) {
+      const reading = activeNativePermissionInput?.interruptReadout();
+      if (reading) {
+        interruptPlaybackForBargeIn();
+        await reading;
+      } else if (!activeNativePermissionInput?.canAccept()) {
+        await abortLocalVoiceTurn(sessionId, true);
+      }
+    }
+    if (!isCurrent() || opening.signal.aborted) return false;
+    if (wasCapturing) await localVoiceCaptureOwner.stopSession(sessionId, { mode: 'read_aloud' });
+    if (!isCurrent() || opening.signal.aborted) return false;
+    admission.speechTurnSeq = undefined;
+    await localVoiceCaptureOwner.setMuted({ sessionId, muted: false });
+    if (!isCurrent() || opening.signal.aborted) return false;
+    await voiceConversationRuntimeMachine.rearmListening({
+      controlSessionId: sessionId,
+      startListening: async signal => {
+        const input = mergeAbortSignals([signal, opening.signal]);
+        try {
+          await startCaptureForAdmission(admission, captureAttempt, input.signal, hold);
+          opened = !input.signal.aborted && isCurrent() && localVoiceCaptureOwner.isCaptureActive(sessionId);
+        } finally {
+          input.dispose();
+        }
+      },
+    });
+    return opened && !closing;
+  });
+
+  const closeCapture = () => {
+    if (closing) return closing;
+    if (!opened) opening.abort();
+    closing = (async () => {
+      if (!opened || !isCurrent()) return;
+      if (provider === 'recorded_audio') {
+        await localVoiceCaptureOwner.setMuted({ sessionId, muted: true });
+      } else {
+        // A recognizer can finalize its buffered words when stopped.
+        stoppedInput = await localVoiceCaptureOwner.stopEndpointDrivenCapture({
+          adaptiveConfig: resolveAdaptiveInterruptionConfig(), provider, sessionId,
+        });
+      }
+      resetInputLevel();
+    })();
+    return closing;
+  };
+
+  const finish = (release: boolean) => finishing ??= (async () => {
+    const closed = closeCapture();
+    try {
+      const [wasOpened] = await Promise.all([ready, closed]);
+      if (release && wasOpened && isCurrent() && !privacy.aborted) {
+        await commitLocalVoiceInput(sessionId, { handle: hold, ...(stoppedInput ? { stoppedInput } : {}) });
+      }
+    } finally {
+      if (isCurrent()) {
+        try {
+          await localVoiceCaptureOwner.stopSession(sessionId, { mode: 'read_aloud' });
+          if (isCurrent()) {
+            const muted = voiceConversationRuntimeMachine.getSnapshot().micMuted;
+            await localVoiceCaptureOwner.setMuted({ sessionId, muted });
+            if (isCurrent() && !voiceConversationRuntimeMachine.getSnapshot().error) {
+              admission.heldInput = undefined;
+              const resumedReadout = await activeNativePermissionInput?.resumeReadout();
+              if (!resumedReadout && wasCapturing && !muted && isCaptureInputEnabled(admission, captureAttempt)) {
+                await voiceConversationRuntimeMachine.rearmListening({
+                  controlSessionId: sessionId,
+                  startListening: signal => startCaptureForAdmission(admission, captureAttempt, signal),
+                });
+              } else if (!resumedReadout) {
+                transitionVoiceRuntimeToIdle({ controlSessionId: sessionId });
+                if (interruptsReply && !muted) await resumeNativeVoiceListening(admission, captureAttempt);
+              }
+            }
+          }
+        } catch (error) {
+          if (isCurrent()) await surfaceLocalVoiceTurnFailure(sessionId, error, admission, captureAttempt).catch(() => undefined);
+        } finally {
+          if (admission.heldInput === hold) admission.heldInput = undefined;
+        }
+      }
+    }
+  })();
+
+  const hold = {
+    ready, closeCapture, release: () => finish(true), cancel: () => finish(false),
+    isOpen: () => opened && !closing,
+    blocksReadout: () => !closing,
+  };
+  admission.heldInput = hold;
+  void ready.catch(() => { void hold.cancel().catch(() => undefined); });
+  return hold;
 }
 
 export async function stopLocalVoiceSession(reason?: 'continued_elsewhere', signal?: AbortSignal): Promise<void> {

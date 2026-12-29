@@ -27,7 +27,7 @@ export function projectLocalVoiceSurfaceCapabilities(
     const config = VoiceLocalDirectSchema.safeParse(envelope.config);
     return config.success ? {
       allowsGlobalStart: false, controlSessionScope: 'surface', requiresVoiceAgentFeature: false,
-      bargeInEnabled: config.data.tts.bargeInEnabled, cancelResponse: 'immediate',
+      bargeInEnabled: config.data.tts.bargeInEnabled, cancelResponse: 'immediate', holdToTalk: true,
     } : null;
   }
   if (readVoiceProviderSettingsConfig(voice, providerId) === null) return null;
@@ -41,7 +41,8 @@ export function projectLocalVoiceSurfaceCapabilities(
     allowsGlobalStart: agentMode, controlSessionScope: agentMode ? 'global' : 'surface',
     ...(agentMode ? { canUseBrowserTools: true } : {}),
     requiresVoiceAgentFeature: agentMode, bargeInEnabled: config.tts.bargeInEnabled !== false,
-    cancelResponse: 'immediate', textReplies: true, ...(agentRuntime ? { agentRuntime } : {}),
+    cancelResponse: 'immediate', textReplies: true,
+    holdToTalk: agentMode || config.transcriptDelivery !== 'composer', ...(agentRuntime ? { agentRuntime } : {}),
   };
 }
 

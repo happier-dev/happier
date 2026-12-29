@@ -1114,18 +1114,28 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
                 await vi.waitFor(() => expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canHoldToTalk: true }));
             });
 
-            // Use an already-open conversation to exercise native cancellation.
-            const beforeCancel = sent().length;
-            await act(async () => {
-                hold('press');
-                await vi.waitFor(() => expect(lifecycle.getSnapshot().inputHeld).toBe(true));
-            });
-            await act(async () => {
-                hold('cancel');
-                await vi.waitFor(() => expect(lifecycle.getSnapshot().inputHeld).toBeFalsy());
-            });
-            expect(sent().slice(beforeCancel).some(event => event.type === 'input_audio_buffer.commit')).toBe(false);
-            expect(lifecycle.getSnapshot().status).toBe('connected');
+            // A late key-up must not send after the shell loses focus or Escape cancels the gesture.
+            for (const cancel of [
+                () => hold('cancel'),
+                () => {
+                    desktopEvents.get('tauri://focus')!({ payload: null });
+                    desktopEvents.get('tauri://blur')!({ payload: null });
+                },
+                () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })),
+            ]) {
+                const beforeCancel = sent().length;
+                await act(async () => {
+                    hold('press');
+                    await vi.waitFor(() => expect(lifecycle.getSnapshot().inputHeld).toBe(true));
+                });
+                await act(async () => {
+                    cancel();
+                    await vi.waitFor(() => expect(lifecycle.getSnapshot().inputHeld).toBeFalsy());
+                    hold('release');
+                });
+                expect(sent().slice(beforeCancel).some(event => event.type === 'input_audio_buffer.commit')).toBe(false);
+                expect(lifecycle.getSnapshot().status).toBe('connected');
+            }
 
             const sessionId = lifecycle.getSnapshot().sessionId!;
             await act(async () => { await lifecycle.setMuted(sessionId, true); });

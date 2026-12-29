@@ -1196,7 +1196,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
-  it.each(['idle Stop', 'playback only', 'spoken overlap', 'protected correction', 'unconfirmed overlap', 'acoustic false start'] as const)(
+  it.each(['idle Stop', 'playback only', 'spoken overlap', 'protected correction',
+    'unconfirmed overlap', 'acoustic false start', 'hold while thinking', 'hold while speaking'] as const)(
     'keeps Hosted playback and transport consistent during %s', async mode => {
       const context = new TestVoiceAudioContext();
       const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => context as unknown as AudioContext });
@@ -1259,12 +1260,33 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         emit({ type: 'input_audio_buffer.committed', event_id: 'initial_input_commit', item_id: 'initial_user' });
         emit({ type: 'conversation.item.input_audio_transcription.completed', event_id: 'initial_input_final',
           item_id: 'initial_user', transcript: 'Please answer my first question' });
+        const verifyHeldInputInterruptsReply = async () => {
+          const beforeHold = sentTypes().length;
+          const hold = composed!.adapter.beginHoldToTalk?.({ sessionId: composed!.controlSessionId });
+          expect(hold).toBeTruthy();
+          expect(await hold!.ready).toBe(true);
+          expect(composed!.adapter.getSnapshot()).toMatchObject({ status: 'connected', inputHeld: true });
+          await vi.waitFor(() => expect(sentTypes().slice(beforeHold)).toContain('response.cancel'));
+          await hold!.cancel();
+          expect(sentTypes().slice(beforeHold)).toContain('input_audio_buffer.clear');
+        };
         emit({ type: 'response.created', event_id: 'created', response: { id: 'response', status: 'in_progress' } });
+        if (mode === 'hold while thinking') {
+          await vi.waitFor(() => expect(composed!.adapter.getSnapshot().mode).toBe('thinking'));
+          await verifyHeldInputInterruptsReply();
+          return;
+        }
         emit({ type: 'response.output_audio.delta', event_id: 'audio', response_id: 'response', item_id: 'assistant',
           delta: Buffer.from(voicedOutput.buffer).toString('base64') });
         await vi.waitFor(() => expect(context.sources).toHaveLength(1));
         const source = context.sources[0]!;
         await vi.waitFor(() => expect(source.start).toHaveBeenCalled());
+        if (mode === 'hold while speaking') {
+          expect(composed.adapter.getSnapshot().mode).toBe('speaking');
+          await verifyHeldInputInterruptsReply();
+          await vi.waitFor(() => expect(source.stop).toHaveBeenCalled());
+          return;
+        }
         stage = 'attach the shared microphone to WebVAD';
         await vi.waitFor(() => expect(hostedVadBoundary.start).toHaveBeenCalledOnce());
         const assistantReply = 'Here is the whole answer before you continue';

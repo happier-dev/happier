@@ -2,9 +2,11 @@ import * as React from 'react';
 
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
+import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { getDesktopHostWindowLabel, isDesktopHost } from '@/utils/platform/desktopHost';
 import { DESKTOP_VOICE_HOLD, DESKTOP_VOICE_TOGGLE, emitDesktopWindowActionResult, executeDesktopWindowActionWithResult, listenDesktopWindowAction } from '@/utils/platform/desktopWindowActionBridge';
+import { readHostWindowFocus, subscribeToHostWindowFocus } from '@/utils/runtime/readHostWindowFocus';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { VoiceHeldInput } from '@/voice/runtime/controller/VoiceConversationController';
 import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
@@ -30,23 +32,35 @@ function PrimaryVoiceKeyboardControls({ enabled }: Readonly<{ enabled: boolean }
     const control = useVoiceAttemptControl(VOICE_ATTEMPT_IDLE_TARGET_DEFAULT);
     const current = React.useRef({ enabled, control });
     current.current = { enabled, control };
+    const held = React.useRef<VoiceHeldInput | null>(null);
+    const finishHold = React.useCallback((phase: 'release' | 'cancel') => {
+        const gesture = held.current;
+        held.current = null;
+        if (!gesture) return false;
+        fireAndForget(gesture[phase](), { tag: 'VoiceKeyboardRuntime.hold' });
+        return true;
+    }, []);
+    useEscapeLayer({
+        enabled: isDesktopHost(),
+        priority: ESCAPE_LAYER_PRIORITIES.voiceHold,
+        allowEditableTarget: true,
+        passive: true,
+        onEscape: () => finishHold('cancel'),
+    });
     React.useEffect(() => {
         if (!isDesktopHost()) return;
         let disposed = false;
         let stop: (() => void) | undefined;
-        let held: VoiceHeldInput | null = null;
-        const finishHold = (phase: 'release' | 'cancel') => {
-            const gesture = held;
-            held = null;
-            if (gesture) fireAndForget(gesture[phase](), { tag: 'VoiceKeyboardRuntime.hold' });
-        };
+        const stopWatchingFocus = subscribeToHostWindowFocus(() => {
+            if (readHostWindowFocus() === false) finishHold('cancel');
+        });
         fireAndForget(listenDesktopWindowAction(request => {
             if (disposed) return;
             const { enabled: available, control: latest } = current.current;
             if (!request.requestId && request.windowLabel === 'main') {
                 if (request.actionIdentifier === DESKTOP_VOICE_HOLD) {
                     const phase = request.data?.phase;
-                    if (phase === 'press' && !held && (available || latest.canStop)) held = latest.beginHoldToTalk();
+                    if (phase === 'press' && !held.current && (available || latest.canStop)) held.current = latest.beginHoldToTalk();
                     else if (phase === 'release' || phase === 'cancel') finishHold(phase);
                 } else if (request.actionIdentifier === DESKTOP_VOICE_TOGGLE && (available || latest.canStop)) {
                     fireAndForget(Promise.resolve(latest.onToggle()), { tag: 'VoiceKeyboardRuntime.toggle' });
@@ -61,8 +75,8 @@ function PrimaryVoiceKeyboardControls({ enabled }: Readonly<{ enabled: boolean }
                     phase: 'settled', ok: ok === true, ...(ok ? {} : { errorCode: 'target_unavailable', error: 'target_unavailable' }) });
             })(), { tag: 'VoiceKeyboardRuntime.toggle' });
         }).then(release => { if (disposed) release(); else stop = release; }), { tag: 'VoiceKeyboardRuntime.listen' });
-        return () => { disposed = true; stop?.(); finishHold('cancel'); };
-    }, []);
+        return () => { disposed = true; stop?.(); stopWatchingFocus(); finishHold('cancel'); };
+    }, [finishHold]);
     // A gate changing during an admitted attempt must not remove the way to End it.
     useKeyboardShortcutHandlers(enabled || control.canStop ? { 'voice.toggle': control.onToggle } : {});
     return null;

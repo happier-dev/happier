@@ -37,6 +37,7 @@ export type NativeVoicePermissionInput = Readonly<{
   beginTurn(): void;
   waitForPendingReadout(): Promise<boolean>;
   resumeReadout(): Promise<boolean>;
+  interruptReadout(): Promise<void> | null;
   captureResponse(speechTurnSeq?: number): ((text: string) => Promise<boolean>) | null;
   waitForResponseSettlement(): Promise<NativePermissionDecision | null>;
   dispose(): void;
@@ -50,7 +51,7 @@ export function createNativeVoicePermissionInput(params: Readonly<{
   signal: AbortSignal;
   readVoiceAgentHandle: () => VoiceAgentHandle | undefined;
   isConversationTurnPending: () => boolean;
-  readOut: (text: string, listen: boolean, isCurrent: () => boolean, onStarted: () => void, onTextOnly: () => void, waitForQuiet?: true) => Promise<void>;
+  readOut: (text: string, listen: boolean, isCurrent: () => boolean, onStarted: () => void, onTextOnly: () => void, onCompleted: () => void, waitForQuiet?: true) => Promise<void>;
   commitTranscript: (text: string, localId: string) => Promise<void>;
   onResponding: () => void;
   onResponseSettled: (result: SettledPermission | Readonly<{ ok: false; error: unknown }>) => Promise<void>;
@@ -132,8 +133,9 @@ export function createNativeVoicePermissionInput(params: Readonly<{
     const played = listen && key ? ledger.reserveReadout(key) : null;
     const presentation = params.readOut(text, listen,
       () => !disposed && !params.signal.aborted && prompt === selected,
-      () => { played?.(); selected.ready = listen; selected.needsReadout = false; },
+      () => { played?.(); selected.ready = listen; if (!permission) selected.needsReadout = false; },
       () => { if (!permission) played?.(); selected.needsReadout = false; },
+      () => { selected.needsReadout = false; },
       permission ? undefined : true,
     ).finally(() => {
       if (reading !== presentation) return;
@@ -225,6 +227,12 @@ export function createNativeVoicePermissionInput(params: Readonly<{
       // synthesis/playback and listening rearm ahead of the model's final reply.
       await reading;
       return prompt?.request.kind === 'permission';
+    },
+    interruptReadout() {
+      if (!reading || prompt?.request.kind !== 'permission' || !prompt.needsReadout) return null;
+      prompt.ready = false;
+      ledger.reserveReadout(requestKey(prompt.address, prompt.request), true);
+      return reading;
     },
     async resumeReadout() {
       if (disposed || params.signal.aborted) return false;

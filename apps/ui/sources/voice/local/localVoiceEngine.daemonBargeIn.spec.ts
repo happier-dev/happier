@@ -212,6 +212,18 @@ describe('browser playback interrupted by daemon recognition', () => {
             sharedStream: browser.micStream, micTrack: browser.micTrack };
     }
 
+    it('stops a playing reply for a hold and discards the cancelled input', async () => {
+        const reply = await startReply();
+        const hold = reply.engine.beginLocalVoiceHold('s1');
+        expect(hold).not.toBeNull();
+        expect(await hold!.ready).toBe(true);
+        expect(reply.source.stop).toHaveBeenCalled();
+        await reply.turn;
+        await hold!.cancel();
+        expect(reply.engine.getLocalVoiceState().sessionId).toBe('s1');
+        expect(localVoicePendingEnqueue).toHaveBeenCalledOnce();
+    });
+
     it('sends only Yes after speech interrupts the readout and a typed turn takes over', async () => {
         const reply = await startReply(false);
         await reply.setTime(1_000);

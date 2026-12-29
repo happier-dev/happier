@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { readReanimatedFrameCallbacks, resetReanimatedFrameCallbacks } from '@/dev/testkit/mocks/reanimated';
 import { VoiceEnergyProvider } from '@/components/voice/light/useVoiceEnergy';
+import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { getStorage } from '@/sync/domains/state/storage';
 import { resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import { voiceRuntimeLevelStore } from '@/voice/runtime/levels/voiceRuntimeLevelStore';
@@ -39,11 +40,29 @@ describe('VoiceComposerPlanetMount retained presentation', () => {
         resetVoiceSessionStoreForTests();
     });
 
-    it('keeps tap available without offering a Hold gesture for an unsupported conversation', async () => {
-        getStorage().setState(state => ({ localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: true } }));
+    it.each([
+        { transcriptDelivery: 'composer', showsHint: true },
+        { transcriptDelivery: 'send', showsHint: false },
+    ] as const)('shows the unsupported Hold hint only for Local delivery to $transcriptDelivery', async ({ transcriptDelivery, showsHint }) => {
+        getStorage().setState(state => {
+            const voice = state.settings.voice;
+            return {
+                localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: true },
+                settings: { ...state.settings, voice: {
+                    ...voice, providerId: 'local_conversation', providers: { ...voice.providers,
+                        local_conversation: { schemaVersion: 1, config: {
+                            ...readLocalConversationVoiceSettings(voice), conversationMode: 'direct_session', transcriptDelivery,
+                        } },
+                    },
+                } },
+            };
+        });
+        setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'session-1',
+            status: 'connected', mode: 'transcribing', canStop: true, micMuted: false, canHoldToTalk: false });
         const screen = await renderScreen(scene(true));
         try {
             const planet = screen.findByType(VoiceComposerPlanet);
+            expect(planet.props.tooltip.includes('\n')).toBe(showsHint);
             expect(planet.props.beginHoldToTalk).toBeUndefined();
             expect(planet.props.onPress).toBeTypeOf('function');
             expect(screen.findByTestId('session-composer-voice-gesture')).toBeNull();

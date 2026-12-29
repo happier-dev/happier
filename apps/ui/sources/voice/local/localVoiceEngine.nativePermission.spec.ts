@@ -595,6 +595,12 @@ describe('native Voice permission input', () => {
     { label: 'Run admitted ON then preference OFF', enabled: true, preferenceAfterAdmission: false, answer: 'Yes.', approved: null, end: false, replaceRequest: false, delegated: true, carrierSettled: true },
     { label: 'Run admitted OFF then preference ON', enabled: false, preferenceAfterAdmission: true, answer: 'Yes.', approved: null, end: false, replaceRequest: false, delegated: true, carrierSettled: true },
     { label: 'RUN120 command preview with argument sharing off', enabled: true, answer: 'YES ALLOW THE COMMAND', approved: true, end: false, replaceRequest: false, delegated: true, carrierSettled: true, nativeOffer: true, run120: true },
+    { label: 'muted held Yes after the full readout', heldAnswer: 'complete' as const, mutedHold: 'complete' as const, enabled: true, answer: 'Yes.', approved: true, end: false, replaceRequest: false },
+    { label: 'muted held Yes after releasing an interrupted readout', heldAnswer: 'interrupted' as const, mutedHold: 'release' as const, enabled: true, answer: 'Yes.', approved: true, end: false, replaceRequest: false },
+    { label: 'muted held Yes after cancelling an interrupted readout', heldAnswer: 'interrupted' as const, mutedHold: 'cancel' as const, enabled: true, answer: 'Yes.', approved: true, end: false, replaceRequest: false },
+    { label: 'held Yes after the full readout', heldAnswer: 'complete' as const, enabled: true, answer: 'Yes.', approved: true, end: false, replaceRequest: false },
+    { label: 'held Yes before the full readout', heldAnswer: 'interrupted' as const, enabled: true, answer: 'Yes.', approved: null, end: false, replaceRequest: false },
+    { label: 'held Yes with spoken approvals off', heldAnswer: 'complete' as const, enabled: false, answer: 'Yes.', approved: null, end: false, replaceRequest: false },
     { label: 'Yes', enabled: true, answer: 'Yes.', approved: true, end: false, replaceRequest: false },
     { label: 'Codex offered Yes after carrier settlement', enabled: true, answer: 'Yes.', approved: true, end: false, replaceRequest: false, delegated: true, carrierSettled: true, nativeOffer: true },
     { label: 'Codex offered No', enabled: true, answer: "NO DON'T", approved: false, end: false, replaceRequest: false, delegated: true, nativeOffer: true },
@@ -650,7 +656,7 @@ describe('native Voice permission input', () => {
     { label: 'an unclear decision after the carrier settles', enabled: true, answer: 'Maybe.', approved: null, end: false, replaceRequest: false, delegated: true, carrierSettled: true },
     { label: 'End', enabled: true, answer: '', approved: null, end: true, replaceRequest: false },
     { label: 'a replacement request while ASR is pending', enabled: true, answer: 'Yes.', approved: null, end: false, replaceRequest: true },
-  ])('reads a native permission aloud and respects $label', async ({ label, enabled, preferenceAfterAdmission, answer, approved, end, replaceRequest, turnError, continues, endAfterResponse, providerFailure, delegated, carrierSettled, responseFailure, uiAnswer, retarget, replacedReadout, emptyFollowUp, startedReadout, nonStreaming, readoutCompleteBeforeFinal, readoutFailure, syncedResult, nativeOffer, nativeStop, run111, run120, readyOnly, resultPrivacyOff, stoppedReady, ordinaryQuestion, continuedQuestion, typedQuestion }) => {
+  ])('reads a native permission aloud and respects $label', async ({ label, heldAnswer, mutedHold, enabled, preferenceAfterAdmission, answer, approved, end, replaceRequest, turnError, continues, endAfterResponse, providerFailure, delegated, carrierSettled, responseFailure, uiAnswer, retarget, replacedReadout, emptyFollowUp, startedReadout, nonStreaming, readoutCompleteBeforeFinal, readoutFailure, syncedResult, nativeOffer, nativeStop, run111, run120, readyOnly, resultPrivacyOff, stoppedReady, ordinaryQuestion, continuedQuestion, typedQuestion }) => {
     const textOnly = label === 'a text-only prompt during an empty native turn';
     const quotaRetryAtMs = Date.now() + 60 * 60 * 1000;
     const offeredChoices = run120 ? run120Choices : run111 ? run111Choices : nativeStop ? run107Choices : codexChoices;
@@ -748,6 +754,7 @@ describe('native Voice permission input', () => {
     const target = { serverId: localVoiceHomeId, sessionId: 's1' };
     let submitted: Promise<{ result: unknown } | { error: unknown }> | undefined;
     let finishReadout: (() => void) | undefined;
+    const heldReadout = mutedHold || heldAnswer === 'interrupted' ? localVoiceSpeechOutputBoundary.holdNextPlayback('device') : null;
     try {
       await lifecycle.toggle(target);
       expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', mode: 'listening', canCommitInput: true });
@@ -873,6 +880,12 @@ describe('native Voice permission input', () => {
         expect(voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId: binding.controlSessionId })?.targetSessionAddress)
           .toEqual({ serverId: target.serverId, sessionId: 'delegated-next' });
       }
+      if (mutedHold) {
+        await lifecycle.setMuted(binding.controlSessionId, true);
+        expect(lifecycle.getSnapshot().micMuted).toBe(true);
+      }
+      const recordingStarts = localVoiceSpeechOutputBoundary.fileRecording.start;
+      const precedingRecordingCount = recordingStarts.mock.calls.length;
       const precedingSpeechCount = expoSpeechSpeak.mock.calls.length;
       const actualRequestSessionId = retarget ? 'delegated-next' : requestSessionId;
       if (readoutFailure) expoSpeechSpeak.mockImplementationOnce((_text, options) => {
@@ -969,6 +982,66 @@ describe('native Voice permission input', () => {
         expect(transcript.find(message => message.kind === 'agent-text' && message.text === spoken),
           'A spoken permission question must be an acknowledged saved conversation row')
           .toMatchObject({ seq: expect.any(Number) });
+      }
+      if (heldAnswer) {
+        if (heldReadout) {
+          await heldReadout.started;
+          expect(lifecycle.getSnapshot().mode).toBe('speaking');
+          if (mutedHold === 'complete') {
+            heldReadout();
+            await waitForTestEvent(lifecycle.subscribe, lifecycle.getSnapshot, snapshot => snapshot.mode !== 'speaking');
+          }
+        } else {
+          await waitForTestEvent(lifecycle.subscribe, lifecycle.getSnapshot, snapshot => snapshot.canCommitInput === true);
+        }
+        const permissionResponses = () => sessionRpcWithServerScope.mock.calls
+          .map(([request]) => request).filter(request => request.method === RPC_METHODS.SESSION_PERMISSION_RESPOND);
+        const beginHold = async () => {
+          const hold = lifecycle.beginHoldToTalk(binding.controlSessionId);
+          if (!hold) throw new Error('Expected to open the permission answer hold');
+          expect(await hold.ready).toBe(true);
+          return hold;
+        };
+        let expectedRecordingCount = precedingRecordingCount;
+        if (mutedHold === 'release' || mutedHold === 'cancel') {
+          const interruptingHold = await beginHold();
+          expectedRecordingCount++;
+          if (mutedHold === 'cancel') await interruptingHold.cancel();
+          else await interruptingHold.release();
+          expect(permissionResponses()).toHaveLength(0);
+          expect(expoSpeechSpeak.mock.calls.slice(precedingSpeechCount).map(([text]) => text))
+            .toEqual([expect.stringContaining('permission'), expect.stringContaining('permission')]);
+          expect(lifecycle.getSnapshot().micMuted).toBe(true);
+          expect(recordingStarts).toHaveBeenCalledTimes(expectedRecordingCount);
+        }
+        const hold = await beginHold();
+        // Opening the hold discards the previous recorder and its file.
+        const { File } = await import('expo-file-system');
+        const uri = 'file:///tmp/held-native-permission-answer.m4a';
+        new File(uri).writeSync(new Uint8Array([1, 2, 3]));
+        setRecorderUri(uri);
+        expect(permissionResponses()).toHaveLength(0);
+        await hold.release();
+        await hold.release();
+        if (approved) {
+          expect(permissionResponses()).toEqual([expect.objectContaining({
+            sessionId: actualRequestSessionId, payload: expect.objectContaining({ id: 'native-write', approved: true }),
+          })]);
+          expect(storage.getState().sessions[actualRequestSessionId]?.agentState?.completedRequests?.['native-write'])
+            .toMatchObject({ status: 'approved' });
+          await submitted;
+          if (mutedHold) {
+            expect(lifecycle.getSnapshot().micMuted).toBe(true);
+            expect(recordingStarts).toHaveBeenCalledTimes(expectedRecordingCount + 1);
+          }
+        } else {
+          expect(permissionResponses()).toHaveLength(0);
+          expect(storage.getState().sessions[actualRequestSessionId]?.agentState?.requests).toHaveProperty('native-write');
+          expect(expoSpeechSpeak.mock.calls.slice(precedingSpeechCount)).toHaveLength(2);
+          expect(lifecycle.getSnapshot().canCommitInput).toBe(true);
+        }
+        expect(sessionRpcWithServerScope.mock.calls.some(([request]) => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_CANCEL)).toBe(false);
+        return;
       }
       if (readoutFailure) {
         await vi.waitFor(() => expect(lifecycle.getSnapshot()).toMatchObject({
@@ -1248,6 +1321,7 @@ describe('native Voice permission input', () => {
       await expectNextCommitAccepted();
       if (!readoutFailure) expect(originalResult).toHaveProperty('result');
     } finally {
+      heldReadout?.();
       asrHeld.resolve(answer);
       waiting.resolve();
       finishReadout?.();

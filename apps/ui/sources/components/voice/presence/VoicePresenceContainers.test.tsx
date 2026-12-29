@@ -608,6 +608,20 @@ describe('VoiceTopBarPresence', () => {
         expect(screen.findByTestId('voice-top-bar-label')).toBeTruthy();
     });
 
+    it('leaves the top bar unheld when hold admission is refused', async () => {
+        await act(async () => { getStorage().setState(state => ({ localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: true } })); });
+        const hold = { canHoldToTalk: true, beginHoldToTalk: vi.fn(() => null) };
+        const idle = { ...projection('idle'), ...hold };
+        screen = await renderScreen(<VoiceTopBarPresence voice={idle} />);
+        const mark = screen.findAllByTestId('voice-top-bar-rest').find(node => typeof node.props.onLongPress === 'function')!;
+        await act(async () => { mark.props.onPressIn(); mark.props.onLongPress(); });
+        expect(hold.beginHoldToTalk).toHaveBeenCalledOnce();
+        await screen.update(<VoiceTopBarPresence voice={{ ...projection('listening'), ...hold }} />);
+        expect(screen.findByTestId('voice-top-bar-hold-status')).toBeNull();
+        expect(screen.findByTestId('voice-top-bar-label')).toBeTruthy();
+        expect(idle.onPrimaryAction).not.toHaveBeenCalled();
+    });
+
     it('grows into the live pill whose mark ends and whose admitted presentation opens the section', async () => {
         const voice = projection('listening');
         screen = await renderScreen(<VoiceTopBarPresence voice={voice} />);
