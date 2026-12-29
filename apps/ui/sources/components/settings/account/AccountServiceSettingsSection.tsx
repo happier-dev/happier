@@ -316,6 +316,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
         const previousServiceKey = previousServiceKeyRef.current;
         previousServiceKeyRef.current = serviceKey;
         if (previousServiceKey !== null && previousServiceKey !== serviceKey) {
+            automaticallyHydratedServiceKeyRef.current = null;
             void invalidateAttempts();
             setChangingService(false);
         }
@@ -415,7 +416,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
     }, [beginAttempt, connected, directoryRefreshing, directorySessionBinding, discovery, endpoint.url, serviceKey]);
 
     React.useEffect(() => {
-        // The Homes are read once per service, as soon as the service is known to be usable.
+        // The Homes are read once per service selection, as soon as the service is known to be usable.
         if (!connected || !discovery || directoryRefreshing) return;
         if (automaticallyHydratedServiceKeyRef.current === serviceKey) return;
         automaticallyHydratedServiceKeyRef.current = serviceKey;

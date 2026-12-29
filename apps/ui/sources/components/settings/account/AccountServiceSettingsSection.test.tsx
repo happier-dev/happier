@@ -278,6 +278,39 @@ describe('Account Service settings continuation composition', () => {
         expect(identity()?.props.subtitle).toContain('@ada');
     });
 
+    it('restores the account name and linked Homes on return from a signed-out service', async () => {
+        const selected = resolveSelectedAccountServiceEndpoint();
+        const other = { url: 'https://other-accounts.test', serverIdentityId: 'srv_other_accounts', source: 'user' as const };
+        boundary.request.mockImplementation((endpoint: string, path: string, init?: RequestInit) => {
+            if (endpoint === other.url && path === '/v1/features') {
+                return Response.json(createRootLayoutFeaturesResponse({
+                    capabilities: {
+                        serverIdentity: { serverIdentityId: other.serverIdentityId },
+                        server: { canonicalServerUrl: other.url },
+                        accountDirectory: fixture.service.capability,
+                        auth: { keyChallenge: { v2: true } },
+                    },
+                }));
+            }
+            return fixture.request(endpoint, path, init);
+        });
+        screen = await renderScreen(<AccountServiceSettingsSection />);
+        const expectSignedInDirectory = () => {
+            const identity = screen!.findAll((node) => node.props?.testID === 'settings-account-service-identity' && 'title' in node.props)[0];
+            expect(identity?.props.title).toBe(fixture.state.me.displayName);
+            expect(screen!.findByTestId('settings-account-service-home-srv_home_b')).not.toBeNull();
+        };
+        await vi.waitFor(expectSignedInDirectory);
+
+        await act(async () => { await setAccountServiceEndpoint(other); });
+        await vi.waitFor(() => expect(screen!.findByTestId('settings-account-service-method-key_challenge-login-keyed')).not.toBeNull());
+        expect(screen.findByTestId('settings-account-service-identity')).toBeNull();
+        expect(screen.findByTestId('settings-account-service-home-srv_home_b')).toBeNull();
+
+        await act(async () => { await setAccountServiceEndpoint(selected); });
+        await vi.waitFor(expectSignedInDirectory);
+    });
+
     it('keeps showing who is signed in when the service cannot be reached, and says the Homes could not be read', async () => {
         boundary.request.mockImplementation(async (requestEndpoint: string, path: string, init?: RequestInit) => {
             if (requestEndpoint === fixture.service.endpointUrl && path === '/v1/features') throw new TypeError('Failed to fetch');
