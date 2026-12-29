@@ -177,7 +177,7 @@ if (failed.length) { console.error('WorkspacePackageBuildError: pnpm failed (cod
   assert.deepEqual([await builds(), entry.failures, entry.unbuilt, asked()], [[], {}, undefined, ['a b other reader']]);
   assert.deepEqual([await builds(), asked()], [[], []], 'nothing landed');
 
-  write('packages/a/build.sh', "echo \"src/a.ts(3,1): error TS2883: No name without '$TMPDIR/tmp/happier-workspace-capture.1.2/repo/packages/b'.\"; exit 1\n");
+  write('packages/a/build.sh', "echo \"src/a.ts(3,1): error TS2883: No name without '$TMPDIR/tmp/happier-workspace-capture.1.2/repo/packages/b'.\"; echo '[workspace-build] a: undeclared; the JavaScript is new, 1 declarations could not be written: src/a.ts'\n");
   write('packages/a/src/a.ts', 'export const value = 2;\n');
   write('packages/b/build.sh', 'echo "Error: no page was made"; exit 1\n');
   commit('feat: break two builds', 'TWO');

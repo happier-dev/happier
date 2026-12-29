@@ -791,7 +791,7 @@ export async function buildTypeScriptPackageDist({
       });
       if (undeclared) {
         await fillMissingDeclarations({ outputDir: stagedDistDir, publishedDir: join(sourcePackage ?? resolvedPackageDir, 'dist') });
-        process.stderr.write(`[workspace-build] ${packageJson.name}: the JavaScript is new, ${undeclared.errorCount} declarations could not be written: ${undeclared.files.join(', ')}\n`);
+        process.stderr.write(`[workspace-build] ${packageJson.name}: undeclared; the JavaScript is new, ${undeclared.errorCount} declarations could not be written: ${undeclared.files.join(', ')}\n`);
       }
 
       await runStagedOutputScripts({

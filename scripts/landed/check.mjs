@@ -388,7 +388,8 @@ export async function builds({ entry, sha, tell }) {
   const said = run.output.split('\n');
   const ends = said.flatMap((line, at) => {
     const [, name, how] = /^\[workspace-build\] (\S+): (\S+);/u.exec(line) ?? [];
-    return folders.has(name) ? [{ at, folder: folders.get(name), failed: how === 'failed' }] : [];
+    // One is built although a declaration of it could not be written: that is told like a failure, and those that need it are built.
+    return folders.has(name) ? [{ at, folder: folders.get(name), failed: ['failed', 'undeclared'].includes(how) }] : [];
   });
   // What was killed says nothing about the code.
   const killed = [75, 124, 137].includes(run.code) || /sig(?:nal)?[= ]SIG|ENOSPC|out of memory/iu.test(run.output);
