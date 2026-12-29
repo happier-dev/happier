@@ -1,6 +1,7 @@
-import { copyFile, lstat, mkdir, open, readdir, readFile, realpath } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { constants, copyFile, lstat, mkdir, open, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, isAbsolute, join, relative } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { writeAtomicJsonFile } from '@happier-dev/plugin-sdk/fs';
@@ -282,10 +283,12 @@ async function upsertGeminiProjectMapping(params: Readonly<{
 
 export async function importGeminiChatSessionForResume(params: Readonly<{
   targetHomeDir: string;
-  sourceEnv: Readonly<Record<string, string | undefined>>;
   cwd: string | null;
   vendorResumeId: string | null;
-}>): Promise<GeminiChatSessionImportResult> {
+}> & (
+  | Readonly<{ sourceEnv: Readonly<Record<string, string | undefined>> }>
+  | Readonly<{ checkpointFile: string }>
+)): Promise<GeminiChatSessionImportResult> {
   const sessionId = asNonEmptyString(params.vendorResumeId);
   if (!sessionId) return { imported: false, reason: 'no_vendor_resume_id' };
   const cwd = asNonEmptyString(params.cwd);
@@ -293,20 +296,33 @@ export async function importGeminiChatSessionForResume(params: Readonly<{
 
   const existing = await findGeminiChatSessionFile({ geminiDir: targetGeminiDir, sessionId, cwd });
   if (existing) {
-    if (cwd) await upsertGeminiProjectMapping({ geminiDir: targetGeminiDir, cwd, slug: existing.projectSlug });
+    if (cwd && 'sourceEnv' in params) {
+      await upsertGeminiProjectMapping({ geminiDir: targetGeminiDir, cwd, slug: existing.projectSlug });
+    }
     return { imported: false, reason: 'already_present', destinationPath: existing.filePath };
   }
 
   let sourceFilePath: string | null = null;
   let sourceSlug: string | null = null;
-  const sourceMatch = await findGeminiChatSessionFile({
-    geminiDir: resolveGeminiDirForEnv(params.sourceEnv),
-    sessionId,
-    cwd,
-  });
-  if (sourceMatch) {
-    sourceFilePath = sourceMatch.filePath;
-    sourceSlug = sourceMatch.projectSlug;
+  if ('checkpointFile' in params) {
+    if (await readGeminiChatSessionFileSessionId(params.checkpointFile) === sessionId) {
+      sourceFilePath = params.checkpointFile;
+      if (cwd) {
+        const projects = await readGeminiProjectWorkspaces(targetGeminiDir, { knownCwd: cwd });
+        sourceSlug = [...projects].find(([, workspaces]) => workspaces.length === 1 && workspaces[0] === cwd)?.[0]
+          ?? `happier-${createHash('sha256').update(cwd).digest('hex')}`;
+      }
+    }
+  } else {
+    const sourceMatch = await findGeminiChatSessionFile({
+      geminiDir: resolveGeminiDirForEnv(params.sourceEnv),
+      sessionId,
+      cwd,
+    });
+    if (sourceMatch) {
+      sourceFilePath = sourceMatch.filePath;
+      sourceSlug = sourceMatch.projectSlug;
+    }
   }
   if (!sourceFilePath) return { imported: false, reason: 'source_session_file_not_found' };
 
@@ -315,8 +331,36 @@ export async function importGeminiChatSessionForResume(params: Readonly<{
 
   const destinationDir = join(targetGeminiDir, 'tmp', slug, 'chats');
   await mkdir(destinationDir, { recursive: true });
-  const destinationPath = join(destinationDir, basename(sourceFilePath));
-  await copyFile(sourceFilePath, destinationPath);
+  const checkpoint = 'checkpointFile' in params;
+  const destinationPath = join(destinationDir, checkpoint
+    ? `session-happier-${basename(dirname(sourceFilePath))}-${sessionId.slice(0, 8).replace(/[^a-zA-Z0-9-]/g, '-')}.jsonl`
+    : basename(sourceFilePath));
+  if (checkpoint && cwd) {
+    await writeFile(join(dirname(destinationDir), '.project_root'), cwd, { flag: 'wx' }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EEXIST') throw error;
+    });
+  }
+  await copyFile(sourceFilePath, destinationPath, checkpoint ? constants.COPYFILE_EXCL : 0);
   if (cwd) await upsertGeminiProjectMapping({ geminiDir: targetGeminiDir, cwd, slug });
   return { imported: true, destinationPath };
+}
+
+/** cli-v0.2.29 kept the ordinary local conversation here after deleting its launch home. */
+export async function restoreReleasedGeminiChat(params: Readonly<{
+  activeServerDir: string;
+  targetHomeDir: string;
+  sessionId: string;
+  vendorResumeId: string;
+  cwd: string;
+}>): Promise<void> {
+  const configHome = resolveGeminiDirForEnv({ GEMINI_CLI_HOME: params.targetHomeDir });
+  const checkpointKey = createHash('sha256').update(JSON.stringify([params.sessionId, configHome])).digest('hex');
+  const checkpointFile = join(params.activeServerDir, 'gemini-journals', checkpointKey, 'session-happier.jsonl');
+  try {
+    if (!(await lstat(checkpointFile)).isFile()) return;
+    await importGeminiChatSessionForResume({ targetHomeDir: params.targetHomeDir, cwd: params.cwd,
+      vendorResumeId: params.vendorResumeId, checkpointFile });
+  } catch {
+    // Missing or unreadable local state leaves the native Continue path in charge.
+  }
 }

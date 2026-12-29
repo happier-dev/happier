@@ -4,10 +4,12 @@ import {
   type AgentRuntimeContext,
   type AgentRuntimeFactory,
   type AgentExecutionRunOpenRequest,
+  type AgentExecutionRunRuntimeContextV1,
   type AgentExecutionRunConversationEventV1,
   type AgentExecutionRunConversationRuntimeV1,
   type AgentSessionOpenRequest,
   type AgentSessionRuntimeFactory,
+  type AgentSessionRuntimeContext,
   type AgentSessionRuntime,
   type AgentSessionRuntimeEvent,
   AgentRuntimeJsonValueSchema,
@@ -27,6 +29,7 @@ import {
   resolveGeminiAuthConfig,
 } from '../auth/resolution.js';
 import { prepareGeminiNativeMcpShaping } from '../mcp/shaping.js';
+import { restoreReleasedGeminiChat } from '../connectedServices/chatSessionFiles.js';
 import { createGeminiConnectedServiceRuntimeAuthAdapter } from '../connectedServices/runtimeAuthAdapter.js';
 import { GEMINI_NATIVE_CONFIG_SOURCE_ENV_KEY, GEMINI_NATIVE_PATH_ENV_KEYS, readGeminiNativePathEnvironment, resolveGeminiSessionHome } from '../utils/configPaths.js';
 
@@ -65,15 +68,15 @@ function ignoredGeminiAcpAuthControlEnv(env: Readonly<Record<string, string | un
 
 function openGeminiConversation(
   request: AgentSessionOpenRequest,
-  host: AgentRuntimeContext,
+  host: AgentSessionRuntimeContext,
 ): Promise<AgentSessionRuntime>;
 function openGeminiConversation(
   request: AgentExecutionRunOpenRequest,
-  host: AgentRuntimeContext,
+  host: AgentExecutionRunRuntimeContextV1,
 ): Promise<AgentExecutionRunConversationRuntimeV1>;
 async function openGeminiConversation(
   request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
-  host: AgentRuntimeContext,
+  host: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1,
 ): Promise<AgentSessionRuntime | AgentExecutionRunConversationRuntimeV1> {
   if ('runId' in request) {
     const open = requireAcpExecutionRunConversation(host.protocols.acp);
@@ -104,7 +107,7 @@ async function openGeminiAcpRuntime<
   Runtime extends Readonly<{ dispose(): void | Promise<void> }> & Partial<Pick<AgentSessionRuntime, 'updateConfiguration'>>,
 >(
   request: Request,
-  context: Pick<AgentRuntimeContext, 'services' | 'signal'>,
+  context: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1,
   open: (
     request: Request,
     options: Parameters<AgentRuntimeContext['protocols']['acp']['open']>[1],
@@ -137,6 +140,11 @@ async function openGeminiAcpRuntime<
     ? nativeConfigSource : journalHome;
   const configSourceEnv = configSourceHome ? { ...sourceEnv, GEMINI_CLI_HOME: configSourceHome } : sourceEnv;
   const journal = journalHome ? { home: journalHome, logger: context.services.logger } : undefined;
+  const activeServerDir = context.session?.services.activeServerDir;
+  if (!('runId' in request) && request.kind === 'resume' && journalHome && activeServerDir) {
+    await restoreReleasedGeminiChat({ activeServerDir, targetHomeDir: journalHome,
+      sessionId: request.sessionId, vendorResumeId: request.providerSessionId, cwd: request.cwd });
+  }
   let shaping: Awaited<ReturnType<typeof prepareGeminiNativeMcpShaping>>;
   let skillsDelivered = request.skills ? true : undefined;
   try {

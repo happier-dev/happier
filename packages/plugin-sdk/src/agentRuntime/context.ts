@@ -745,6 +745,8 @@ export type AgentSessionSubagentObservationPublisher = Readonly<{
  * bag rather than duplicating it.
  */
 export type AgentSessionHostServices = Readonly<{
+  /** Local storage for this Session's active Happier Home, when the host owns it. */
+  activeServerDir?: string;
   /** Optional, content-free Session progress detail through the existing awareness publication. */
   publishWorkStatus?(status: SessionRuntimeWorkStatusV1 | null): void;
   /** The host consumes turn usage observations for this Session. */

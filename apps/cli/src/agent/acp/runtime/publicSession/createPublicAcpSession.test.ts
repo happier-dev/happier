@@ -4,10 +4,12 @@ import { createFiniteAcpRunFixture } from '../../testkit/createFiniteAcpRunFixtu
 import { describe, expect, it, vi, type Mock } from 'vitest';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:net';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rmdir, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk/unstable';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { writeProtectedLocalStateFileAtomic } from '@/utils/fs/protectedLocalState';
 import axios, { AxiosError, type AxiosAdapter } from 'axios';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fetchRecentTranscriptTextItemsForAcpImportFromServer } from '@/api/session/transcriptQueries';
@@ -35,6 +37,7 @@ import { PLUGIN_MANIFEST as OH_MY_PI_PLUGIN_MANIFEST } from '../../../../../../.
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import type { AgentAcpTerminalEvidence, AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createGeminiAgentRuntime } from '../../../../../../../packages/plugins/gemini/src/agent/runtime/factory';
+import { findGeminiChatSessionFile } from '../../../../../../../packages/plugins/gemini/src/agent/connectedServices/chatSessionFiles';
 import { createCustomAcpAgentRuntime } from '../../../../../../../packages/plugins/custom-acp/src/agent/runtime/factory';
 import { createKiloAgentRuntime } from '../../../../../../../packages/plugins/kilo/src/agent/runtime/factory';
 import { PLUGIN_MANIFEST as KILO_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/kilo/src/manifest';
@@ -208,7 +211,7 @@ function writePublicComposerAgent(dir: string): string {
     dir,
     fileName: 'public-composer-agent.mjs',
     source: `
-      import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+      import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
       import { join } from 'node:path';
       import { createHash } from 'node:crypto';
       const decoder = new TextDecoder();
@@ -612,7 +615,7 @@ function writePublicComposerAgent(dir: string): string {
                       ? { loadSession: true, sessionCapabilities: { resume: {} } }
                     : scenario.startsWith('history-fork')
                       || scenario.startsWith('agy-api-key-')
-                      || scenario === 'resume-replay'
+                      || scenario === 'resume-replay' || scenario === 'gemini-released-journal'
                       || scenario.startsWith('configuration-update')
                       || scenario.startsWith('sidechain-')
                       || scenario.startsWith('resume-extension-notification')
@@ -889,6 +892,27 @@ function writePublicComposerAgent(dir: string): string {
             retainedPreviousInput = retained.previousInput;
             if (nativeOpenMethod === 'session/load') userUpdate(retained.id, retainedPreviousInput);
             ok(request.id, { modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] } });
+          } else if (scenario === 'gemini-released-journal' && request.method === 'session/load') {
+            const { cwd, sessionId } = request.params;
+            const root = join(process.env.GEMINI_CLI_HOME, '.gemini', 'tmp');
+            const expected = [JSON.stringify({ sessionId }), JSON.stringify({ type: 'message', content: 'Saved history for ' + sessionId }), ''].join('\\n');
+            const journals = readdirSync(root).flatMap(project => {
+              const projectDir = join(root, project);
+              const projectRoot = join(projectDir, '.project_root');
+              const chats = join(projectDir, 'chats');
+              if (!existsSync(projectRoot) || readFileSync(projectRoot, 'utf8').trim() !== cwd || !existsSync(chats)) return [];
+              return readdirSync(chats).filter(name => name.endsWith('.jsonl'))
+                .map(name => readFileSync(join(chats, name), 'utf8')).filter(contents => contents.startsWith(expected));
+            });
+            const journal = journals.length === 1;
+            const newerHistory = journal ? journals[0].slice(expected.length) : '';
+            writeFileSync(join(cwd, 'gemini-load-witness.json'), JSON.stringify({ sessionId, root: realpathSync(root), journal,
+              ...(newerHistory ? { newerHistory } : {}) }));
+            if (!journal) {
+              send({ jsonrpc: '2.0', id: request.id, error: { code: -32603, message: 'Released Gemini checkpoint is absent from the opened native home' } });
+              continue;
+            }
+            ok(request.id, {});
           } else if (request.method === 'session/load' || (scenario.startsWith('retained-qwen-native-fork') || scenario === 'retained-fx-native-fork' || scenario === 'retained-auggie-native-fork' || (scenario === 'retained-copilot-native-fork' || scenario.startsWith('retained-copilot-selected-fork'))) && request.method === 'session/resume') {
             if (scenario.startsWith('retained-qwen-native-fork')) {
               if (!loadedQwenForkSource) {
@@ -5053,6 +5077,150 @@ describe('createPublicAcpSession', () => {
         unsubscribe();
         await operations.resetOrDisposeRuntime();
       }
+    });
+  });
+
+  function withReleasedGeminiCheckpointHome(run: (fixture: {
+    dir: string;
+    open(selectedHome: string, happierSessionId: string, providerSessionId: string): Promise<void>;
+    witness(): unknown;
+    checkpoint(selectedHome: string, happierSessionId: string): string;
+    history(providerSessionId: string): string;
+  }) => Promise<void>): Promise<void> {
+    return withTempDir('happier-gemini-released-journal-', async dir => {
+      vi.stubEnv('HAPPIER_HOME_DIR', path.join(dir, 'happier-home'));
+      vi.stubEnv('HAPPIER_SERVER_URL', 'https://gemini-released-fixture.test');
+      vi.stubEnv('HAPPIER_ACTIVE_SERVER_ID', 'gemini-released-fixture');
+      reloadConfiguration();
+      try {
+        expect(configuration.activeServerDir).toBe(path.join(dir, 'happier-home', 'servers', 'gemini-released-fixture'));
+        await run({ dir, open, witness, checkpoint, history });
+      } finally {
+        vi.unstubAllEnvs();
+        reloadConfiguration();
+      }
+
+      function checkpoint(selectedHome: string, happierSessionId: string): string {
+        const configHome = path.join(selectedHome, '.gemini');
+        const checkpointKey = createHash('sha256').update(JSON.stringify([happierSessionId, configHome])).digest('hex');
+        return path.join(configuration.activeServerDir, 'gemini-journals', checkpointKey, 'session-happier.jsonl');
+      }
+
+      function history(providerSessionId: string): string {
+        return [JSON.stringify({ sessionId: providerSessionId }),
+          JSON.stringify({ type: 'message', content: 'Saved history for ' + providerSessionId }), ''].join('\n');
+      }
+
+      function witness(): unknown {
+        return JSON.parse(readFileSync(path.join(dir, 'gemini-load-witness.json'), 'utf8'));
+      }
+
+      async function open(selectedHome: string, happierSessionId: string, providerSessionId: string): Promise<void> {
+        const metadata = { geminiSessionId: providerSessionId };
+        const session = createNativeSessionClientTestPort(happierSessionId, {
+          getServerBinding: () => ({ serverId: configuration.activeServerId, serverUrl: configuration.apiServerUrl }),
+          getMetadataSnapshot: () => metadata,
+        });
+        const fixture = createFixture(dir, 'gemini-released-journal');
+        const { launch } = await fixture.resolve();
+        const pluginId = GEMINI_PLUGIN_MANIFEST.id;
+        const agent = PluginAgentContributionV2Schema.parse(GEMINI_PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'gemini'));
+        if (!('primary' in agent) || agent.primary !== 'sessions') throw new Error('Expected the Gemini Session Agent');
+        const lease = { ...createLease(agent.id), pluginId };
+        const runtime = await createGeminiAgentRuntime({
+          plugin: { id: pluginId, version: GEMINI_PLUGIN_MANIFEST.version }, agent: { id: agent.id }, signal: lease.retirementSignal,
+        });
+        const services = createUnavailablePluginServices();
+        const base = createExternalContributionFixtures(agent.id);
+        const bundledSource = { pluginId, provenance: 'first_party', source: { kind: 'bundled' } } as const;
+        const plan = await createNativeAgentRuntimeSessionPlanFixture({
+          backend: { ...base.backend, ...bundledSource },
+          agent: { ...base.agent, ...bundledSource, richDefinition: {
+            provenance: 'first_party', definition: { ...base.agent.richDefinition.definition, capabilities: agent.capabilities },
+          } },
+          runtime, lease,
+          createSessionHostServiceOwners: createSessionHostServiceOwners,
+          createInvocationServices: async ({ signal }) => ({ ...services, exec: createStablePluginExecService({
+            signal, isOccurrenceCurrent: () => true, inheritedEnvironment: {},
+            resolveExecutable: async () => ({ command: process.execPath, args: ['-e', 'process.stdout.write("--acp")', '--'] }),
+            resolvePath: async () => dir, prepareAgentNativeLaunch: async () => undefined,
+          }) }),
+          resolveAcpHostLaunch: () => ({
+            command: launch.executablePath, args: launch.args, env: launch.env, unsetEnv: [], timeouts: {},
+          }),
+          sessionInput: buildPluginSessionBindingInput({
+            credentials: { token: 'test-token', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
+            directory: dir, resume: providerSessionId, backendTarget: { kind: 'backend', backendId: agent.id }, permissionMode: 'read-only',
+            environmentVariables: { HOME: selectedHome, GEMINI_CLI_HOME: selectedHome, GEMINI_API_KEY: 'fixture-gemini-key' },
+          }),
+        });
+        const { operations } = await plan.config.createSessionRuntime({
+          directory: dir, metadata, machineId: 'machine-1', session,
+          transcriptSession: {}, messageBuffer: {}, mcpServers: {}, permissionHandler: {},
+          getPermissionMode: () => 'read-only', setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
+        } as never);
+        await operations.resetOrDisposeRuntime();
+      }
+    });
+  }
+
+  it('resumes a released Gemini checkpoint in the selected native home', async () => {
+    await withReleasedGeminiCheckpointHome(async ({ dir, open, witness, checkpoint, history }) => {
+      const selectedHome = path.join(dir, 'selected-gemini-home');
+      const geminiConfigDir = path.join(selectedHome, '.gemini');
+      const happierSessionId = 'gemini-released-happier-session';
+      const providerSessionId = '076c2c07-49e8-4547-b990-0f65cb3927c7';
+      const legacy = checkpoint(selectedHome, happierSessionId);
+      await mkdir(selectedHome);
+      await writeProtectedLocalStateFileAtomic(legacy, history(providerSessionId));
+      expect(existsSync(path.join(geminiConfigDir, 'tmp'))).toBe(false);
+
+      await open(selectedHome, happierSessionId, providerSessionId);
+      expect(witness()).toEqual({ sessionId: providerSessionId, root: path.join(geminiConfigDir, 'tmp'), journal: true });
+
+      const native = await findGeminiChatSessionFile({ cwd: dir, geminiDir: geminiConfigDir, sessionId: providerSessionId });
+      if (!native) throw new Error('The restored Gemini chat is missing');
+      const newerHistory = JSON.stringify({ type: 'message', content: 'New native turn after Continue' }) + '\n';
+      const updated = history(providerSessionId) + newerHistory;
+      await writeFile(native.filePath, updated);
+      await open(selectedHome, happierSessionId, providerSessionId);
+      expect(witness()).toEqual({ sessionId: providerSessionId, root: path.join(geminiConfigDir, 'tmp'), journal: true, newerHistory });
+      expect(readFileSync(native.filePath, 'utf8')).toBe(updated);
+      expect(readFileSync(legacy, 'utf8')).toBe(history(providerSessionId));
+    });
+  });
+
+  it('keeps released Gemini checkpoints scoped to their Session and selected native home', async () => {
+    await withReleasedGeminiCheckpointHome(async ({ dir, open, witness, checkpoint, history }) => {
+      const firstHome = path.join(dir, 'first-gemini-home');
+      const secondHome = path.join(dir, 'second-gemini-home');
+      const firstSessionId = 'gemini-first-happier-session';
+      const secondSessionId = 'gemini-second-happier-session';
+      const firstVendorId = '07bd980e-7dc1-4cba-9c6b-244561a52e34';
+      const secondVendorId = '3de8f88e-fe81-4f3d-b8bf-85063a74c274';
+      await Promise.all([mkdir(firstHome), mkdir(secondHome)]);
+      await writeProtectedLocalStateFileAtomic(checkpoint(firstHome, firstSessionId), history(firstVendorId));
+
+      await expect(open(secondHome, firstSessionId, firstVendorId)).rejects.toThrow();
+      expect(witness()).toEqual({ sessionId: firstVendorId, root: path.join(secondHome, '.gemini', 'tmp'), journal: false });
+      await expect(open(firstHome, secondSessionId, firstVendorId)).rejects.toThrow();
+      expect(witness()).toEqual({ sessionId: firstVendorId, root: path.join(firstHome, '.gemini', 'tmp'), journal: false });
+
+      const secondCheckpoint = checkpoint(secondHome, secondSessionId);
+      // A directory at the exact pathname is unreadable as a checkpoint.
+      await mkdir(secondCheckpoint, { recursive: true, mode: 0o700 });
+      await expect(open(secondHome, secondSessionId, secondVendorId)).rejects.toThrow();
+      expect(witness()).toEqual({ sessionId: secondVendorId, root: path.join(secondHome, '.gemini', 'tmp'), journal: false });
+      await rmdir(secondCheckpoint);
+      await writeProtectedLocalStateFileAtomic(secondCheckpoint, history(firstVendorId));
+      await expect(open(secondHome, secondSessionId, secondVendorId)).rejects.toThrow();
+      expect(witness()).toEqual({ sessionId: secondVendorId, root: path.join(secondHome, '.gemini', 'tmp'), journal: false });
+
+      await writeProtectedLocalStateFileAtomic(secondCheckpoint, history(secondVendorId));
+      await open(secondHome, secondSessionId, secondVendorId);
+      expect(witness()).toEqual({ sessionId: secondVendorId, root: path.join(secondHome, '.gemini', 'tmp'), journal: true });
+      await open(firstHome, firstSessionId, firstVendorId);
+      expect(witness()).toEqual({ sessionId: firstVendorId, root: path.join(firstHome, '.gemini', 'tmp'), journal: true });
     });
   });
 
