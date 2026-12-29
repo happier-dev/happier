@@ -5,11 +5,12 @@ import { spawn } from 'node:child_process';
 import { parseEnv } from 'node:util';
 
 // Real loopback HTTP is the external Dokploy boundary. Never use real credentials.
-async function scenario(t, { sourceType = 'docker', failure = '', images, overrides = {},
+async function scenario(t, { sourceType = 'docker', failure = '', images, app = {}, overrides = {},
   rollout = {}, env = 'DATABASE_URL=must-not-be-logged\nREDIS_URL=redis://retained\nRUN_MIGRATIONS=0' } = {}) {
   const calls = [];
   const deployed = new Set();
   let observations = 0;
+  let slowReads = 0;
   const server = http.createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
@@ -20,12 +21,14 @@ async function scenario(t, { sourceType = 'docker', failure = '', images, overri
     if (url.pathname.endsWith(failure) && failure) {
       res.writeHead(500).end(JSON.stringify({ secret: 'must-not-be-logged' }));
     } else if (url.pathname.endsWith('application.one')) {
-      res.end(JSON.stringify({ sourceType, password: 'must-not-be-logged', env, appName: url.searchParams.get('applicationId'), serverId: 'host-id' }));
+      res.end(JSON.stringify({ sourceType, password: 'must-not-be-logged', env, appName: url.searchParams.get('applicationId'), serverId: 'host-id', ...app }));
     } else if (url.pathname.endsWith('docker.getConfig')) {
       assert.equal(url.searchParams.get('serverId'), 'host-id');
       const id = url.searchParams.get('containerId');
       const image = (images ?? { api: 'ghcr.io/happier-dev/relay-server:0.2.0-preview-abc', worker: 'ghcr.io/happier-dev/relay-server:0.2.0-preview-abc' })[id?.startsWith('worker') ? 'worker' : 'api'];
       if (rollout.readDenied) res.writeHead(403).end('{}');
+      // Dokploy answers 200 without a body when Docker knows no such service.
+      else if (rollout.missingService && (!deployed.has(id) || rollout.slowCreate && slowReads++ === 0) && !/-(task|container)$/.test(id)) res.end();
       else if (id?.endsWith('-container')) res.end(JSON.stringify({ Config: { Image: image }, State: { Running: true, Health: rollout.noHealth || rollout.noServiceHealthcheck ? undefined : { Status: rollout.unhealthy && id.endsWith('-2-container') ? 'unhealthy' : rollout.starting && observations === 1 ? 'starting' : 'healthy' } } }));
       else if (id?.endsWith('-task')) res.end(JSON.stringify({ Spec: { ContainerSpec: { Image: rollout.mixed && id.endsWith('-2-task') ? 'ghcr.io/happier-dev/relay-server:old' : image } }, Status: { State: 'running', ContainerStatus: { ContainerID: id.replace('-task', '-container') } } }));
       else {
@@ -69,6 +72,41 @@ test('alpha routes only exact alpha images to alpha Dokploy applications', async
   const wrongRing = await scenario(t, { overrides: { DEPLOY_ENVIRONMENT: 'alpha' } });
   assert.equal(wrongRing.code, 1);
   assert.deepEqual(wrongRing.calls, []);
+});
+
+const neverDeployed = { applicationStatus: 'idle', replicas: 2, healthCheckSwarm: { Interval: 1000000 } };
+
+test('the first deployment creates a service that Docker does not know yet', async (t) => {
+  const { calls, code, output } = await scenario(t, { app: neverDeployed, rollout: { missingService: true, slowCreate: true } });
+  assert.equal(code, 0, output);
+  assert.deepEqual(calls.filter((call) => call.route.endsWith('application.deploy')).map((call) => call.body.applicationId), ['api-id', 'worker-id']);
+  assert.match(output, /rollout confirmed: worker/);
+});
+
+test('a deployed application without a readable service is refused before any write', async (t) => {
+  const { calls, code } = await scenario(t, { app: { ...neverDeployed, applicationStatus: 'done' }, rollout: { missingService: true } });
+  assert.equal(code, 1);
+  assert.ok(calls.every((call) => call.body === null));
+});
+
+test('the alpha server serves the community catalogue and creates no Accounts', async (t) => {
+  const alphaImage = `ghcr.io/happier-dev/relay-server:0.3.0-alpha-${'a'.repeat(40)}`;
+  const env = 'AUTH_ANONYMOUS_SIGNUP_ENABLED=true\nAUTH_SIGNUP_PROVIDERS=github';
+  const alpha = await scenario(t, { env, images: { api: alphaImage, worker: alphaImage }, overrides: { DEPLOY_ENVIRONMENT: 'alpha' } });
+  assert.equal(alpha.code, 0, alpha.output);
+  const updates = alpha.calls.filter((call) => call.route.endsWith('application.update'));
+  assert.equal(updates.length, 2);
+  for (const { body } of updates) {
+    const written = parseEnv(body.env);
+    assert.equal(written.HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED, 'true');
+    assert.equal(written.AUTH_ANONYMOUS_SIGNUP_ENABLED, 'false');
+    assert.equal(written.AUTH_SIGNUP_PROVIDERS, '');
+    assert.equal(written.HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__PROVISION_ENABLED, 'false');
+  }
+  const other = await scenario(t, { env });
+  for (const { body } of other.calls.filter((call) => call.route.endsWith('application.update'))) {
+    assert.equal(parseEnv(body.env).AUTH_ANONYMOUS_SIGNUP_ENABLED, 'true');
+  }
 });
 
 test('deploys API and worker exact images while retaining Dokploy registry credentials', async (t) => {

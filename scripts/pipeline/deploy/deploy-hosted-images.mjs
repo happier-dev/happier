@@ -1,6 +1,14 @@
 import { parseArgs } from 'node:util';
 import { HOSTED_IMAGE_REPOSITORIES, isExactHostedImage } from '../docker/hosted-images.mjs';
 
+// The hosted alpha server serves the community catalogue; it creates no Accounts.
+const ALPHA_SERVER_OPTIONS = {
+  HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true',
+  AUTH_ANONYMOUS_SIGNUP_ENABLED: 'false',
+  AUTH_SIGNUP_PROVIDERS: '',
+  HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__PROVISION_ENABLED: 'false',
+};
+
 // Change the image and its documented runtime options; retain operator env bytes.
 // API basis: https://docs.dokploy.com/docs/api/reference-application (2026-11-03).
 const { values } = parseArgs({ options: { images: { type: 'string' } } });
@@ -33,7 +41,10 @@ try {
     if (!response.ok) throw new Error(`Dokploy ${route.split('?')[0]} request failed (${response.status})`);
     // Dokploy v0.30.10's deploy mutation returns void. Only the read needs data.
     if (body) return;
-    try { return await response.json(); } catch { throw new Error('Invalid Dokploy response'); }
+    const text = await response.text();
+    // docker.getConfig answers without a body when Docker knows no such object.
+    if (!text) return;
+    try { return JSON.parse(text); } catch { throw new Error('Invalid Dokploy response'); }
   }
   // Dokploy v0.30.10 docker.getConfig returns `docker inspect` for service,
   // task and container IDs. docker.read is required on the existing API key.
@@ -42,7 +53,12 @@ try {
   async function waitForRollout(target) {
     for (;;) {
       const service = await inspect(target.appName, target.serverId);
-      if (!service?.Spec) throw new Error(`Dokploy rollout service is unavailable: ${target.service}`);
+      if (!service?.Spec) {
+        if (!target.firstDeployment) throw new Error(`Dokploy rollout service is unavailable: ${target.service}`);
+        await new Promise(resolve => setTimeout(resolve, target.observationIntervalMs));
+        continue;
+      }
+      target.firstDeployment = false;
       const changed = service.Version?.Index !== target.previousVersion;
       const state = service.UpdateStatus?.State;
       if (changed && (state === 'paused' || state?.startsWith('rollback'))) {
@@ -112,16 +128,21 @@ try {
       target.appName = app.appName;
       target.serverId = app.serverId;
       const service = await inspect(target.appName, target.serverId);
-      const replicas = service?.Spec?.Mode?.Replicated?.Replicas;
+      // Dokploy creates the service at the first deployment; until then its own settings describe it.
+      target.firstDeployment = !service && ['idle', 'error'].includes(app.applicationStatus);
+      const replicas = target.firstDeployment ? app.replicas : service?.Spec?.Mode?.Replicated?.Replicas;
       if (!Number.isInteger(replicas) || replicas < 1) throw new Error(`Dokploy rollout requires a replicated service with running replicas: ${target.service}`);
-      const interval = service.Spec.TaskTemplate?.ContainerSpec?.Healthcheck?.Interval || service.Spec.UpdateConfig?.Monitor;
+      const interval = target.firstDeployment
+        ? app.healthCheckSwarm?.Interval || app.updateConfigSwarm?.Monitor
+        : service.Spec.TaskTemplate?.ContainerSpec?.Healthcheck?.Interval || service.Spec.UpdateConfig?.Monitor;
       if (!(interval > 0)) throw new Error(`Dokploy rollout requires a configured health interval or update monitor: ${target.service}`);
       target.observationIntervalMs = interval / 1_000_000;
-      target.previousVersion = service.Version?.Index;
+      target.previousVersion = service?.Version?.Index;
     }
     const options = target.service === 'ui'
       ? { HAPPIER_WEBAPP_SERVER_URL: process.env.DOKPLOY_UI_SERVER_URL }
-      : { HAPPIER_SERVER_FLAVOR: 'full', HAPPIER_DB_PROVIDER: 'postgres', HAPPIER_SERVER_UI_REQUIRED: '0', HAPPIER_SERVER_UI_DIR: '', SERVER_ROLE: target.service, HAPPIER_SOCKET_ADAPTER: 'redis-streams' };
+      : { HAPPIER_SERVER_FLAVOR: 'full', HAPPIER_DB_PROVIDER: 'postgres', HAPPIER_SERVER_UI_REQUIRED: '0', HAPPIER_SERVER_UI_DIR: '', SERVER_ROLE: target.service, HAPPIER_SOCKET_ADAPTER: 'redis-streams',
+        ...(environment === 'alpha' ? ALPHA_SERVER_OPTIONS : {}) };
     if (target.service === 'ui' && !options.HAPPIER_WEBAPP_SERVER_URL) throw new Error('DOKPLOY_UI_SERVER_URL is required');
     const marker = '\n# Happier image runtime configuration\n';
     // Replace only our block, preserving operator additions before or after it.
