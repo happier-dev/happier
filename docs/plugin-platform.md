@@ -15115,7 +15115,9 @@ Connect/Credentials and existing profile Actions, without an npm executable,
 new Connected Account service, OAuth exchange or credential store.
 
 Optional GitHub publication composes existing SCM source and GitHub release
-Actions only after confirmed npm publication. Its separate outcome retains npm
+Actions only after confirmed npm publication. Inspection lists GitHub owners
+for repository selection. The admitted repository creation uses the reviewed
+selection and SCM's existing authorization. Its separate outcome retains npm
 success and any pushed ref. An explicit GitHub-only retry checks npm status
 without uploading again. The SCM and GitHub release owners retain their own
 conflict and uncertain-outcome decisions. Ordinary project publication remains

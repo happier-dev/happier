@@ -96,9 +96,6 @@ export async function publishPluginGithub(params: Readonly<{
     try {
         if (cancelled()) return cancelled()!;
         if (selection.createRepository) {
-            const described = ScmHostingRepositoryDescribePublishTargetsResponseSchema.parse(await invokePrepared('scm.hostingRepository.describePublishTargets'));
-            if (!described.success) return failure(described.errorCode ?? 'COMMAND_FAILED');
-            if (cancelled()) return cancelled()!;
             const repository = ScmHostingRepositoryPublishResponseSchema.parse(await invokePrepared('scm.hostingRepository.publish'));
             if (!repository.success) {
                 // SCM can finish repository creation before attaching its remote fails.
