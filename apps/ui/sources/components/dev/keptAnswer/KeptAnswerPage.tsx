@@ -30,7 +30,7 @@ export function specimenCall(props: ToolCallInput): ToolCallMessage {
 const NO_PENDING = Object.freeze([]);
 
 /** The answer the agent refused, as its Session's queue keeps it. */
-function refusedAnswer(id: string, discardedReason: string): DiscardedPendingMessage {
+function refusedAnswer(id: string, discardedReason: PendingNativeAnswerRefusalV1): DiscardedPendingMessage {
   return { id: `dev-refused:${id}`, localId: `dev-refused:${id}`, createdAt: 2, updatedAt: 3, text: '', rawRecord: null, source: 'server_pending',
     pendingRequestedAction: { v: 3, kind: 'respond_to_agent' }, discardedAt: 3, discardedReason };
 }

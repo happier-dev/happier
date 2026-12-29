@@ -1050,15 +1050,15 @@ describe('editor workflow composer', () => {
                 await waitForHomeGovernance(() => expect(writes).toMatchObject([{ workflow, expectedHash: 'a'.repeat(64),
                     definition: { blocks: [{ id: 'second' }, { id: 'first' }] } }]));
                 const body = () => screen.root.findByType(WorkflowEditorBody);
-                await waitForHomeGovernance(() => expect(body().props.saveStatus.kind).toBe('saved'));
+                await waitForHomeGovernance(() => expect(body().props.saveStatus?.kind).toBe('saved'));
                 expect(screen.findByTestId(`${prefix}-step-io-close`)).toBeNull();
                 expect(screen.findByTestId(`${prefix}-flow-grip-first`)).not.toBeNull();
                 await screen.pressByTestIdAsync(`${prefix}-undo`);
                 expect(ids(screen)).toEqual(['first', 'second']);
-                expect(body().props.saveStatus.kind).toBe('unsaved');
+                expect(body().props.saveStatus?.kind).toBe('unsaved');
                 await screen.pressByTestIdAsync(`${prefix}-redo`);
                 expect(ids(screen)).toEqual(['second', 'first']);
-                expect(body().props.saveStatus.kind).toBe('saved');
+                expect(body().props.saveStatus?.kind).toBe('saved');
             } finally {
                 await screen.unmount();
             }
@@ -1417,7 +1417,7 @@ describe('editor workflow composer', () => {
                     const source = JSON.stringify({ type: 'object', additionalProperties: false, ...result.schema });
                     await act(async () => screen.changeTextByTestId(schemaPrefix + '-schema-source', source));
                     await act(async () => { expect(saveFromKeyboard()).toBe(true); });
-                    expect(body().props.saveStatus.kind).toBe('unsaved');
+                    expect(body().props.saveStatus?.kind).toBe('unsaved');
                     expect(writes).toEqual([]);
                     await screen.pressByTestIdAsync(schemaPrefix + '-schema-apply');
                 } else {
@@ -1454,7 +1454,7 @@ describe('editor workflow composer', () => {
             }]);
             if (reply || fieldName || code || stagedSchema) {
                 await act(async () => releaseWrite.resolve());
-                await waitForHomeGovernance(() => expect(body().props.saveStatus.kind).toBe('saved'));
+                await waitForHomeGovernance(() => expect(body().props.saveStatus?.kind).toBe('saved'));
                 expect(body().props.draftStore.get().blocks).toMatchObject(reply
                     ? [{ decisionMode: { choices: ['approve', 'reject', replyChoice] } }]
                     : fieldName || stagedSchema ? [{ result }] : [{ id: 'analyze' }, { code: script }]);
