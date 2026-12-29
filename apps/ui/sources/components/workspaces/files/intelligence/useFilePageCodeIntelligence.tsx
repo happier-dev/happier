@@ -1190,8 +1190,7 @@ function FileCodeIntelligenceCardLayer(
   const snapshot = useCodeIntelligenceSnapshot(state ? controller : null);
   const query = snapshot.querySelection ?? snapshot.selection;
   const model = React.useMemo<CodeIntelligenceCardModel>(() => {
-    const hover =
-      snapshot.kind === 'hover' ? readCodeHoverContent(snapshot.result) : null;
+    const hover = readCodeHoverContent(snapshot.result?.definitionHover ?? snapshot.result);
     const position = query?.position;
     const diagnostics = selectCodeDiagnostics(
       controller.getDiagnosticsProjection(),

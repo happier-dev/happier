@@ -1678,11 +1678,12 @@ describe('File-page intelligence composition', () => {
   it.each(['modifier', 'cursor', 'card'] as const)(
     'opens the existing explanation only when an outside-only definition settles (%s)',
     async (entry) => {
+      const markdown = '```ts\nfunction resolve(): Promise<number>\n```\n\nResolves the requested value.';
       let settle!: (result: LanguageIntelligenceQueryResult) => void;
       machine.query.mockImplementation(
         (_machine, request: LanguageIntelligenceQueryInput) =>
           request.kind === 'hover'
-            ? Promise.resolve({ status: 'ok', kind: 'hover', sections: [] })
+            ? Promise.resolve({ status: 'ok', kind: 'hover', sections: [{ serverId: 'ts', label: 'TS', markdown }] })
             : new Promise((resolve) => {
                 settle = resolve;
               }),
@@ -1705,14 +1706,14 @@ describe('File-page intelligence composition', () => {
       const before = hook.getCurrent().layer;
       expect(before).not.toBeNull();
       if (!before) throw new Error('Expected the existing card layer');
+      const card = await renderScreen(before);
       const interaction = before.props.interaction as { getState(): unknown };
       if (entry === 'card') {
-        const screen = await renderScreen(before);
         await act(async () => {
           hook.getCurrent().menuCommands?.['code.showInfo']();
         });
         await act(async () => {
-          screen.findAllByType(CodeIntelligenceCard)[0]?.props.onDefinition();
+          card.findAllByType(CodeIntelligenceCard)[0]?.props.onDefinition();
         });
       } else
         await act(async () => {
@@ -1747,6 +1748,14 @@ describe('File-page intelligence composition', () => {
         via: 'command',
         references: false,
       });
+      await vi.waitFor(() => expect(card.findAllByType(CodeIntelligenceCard)[0]?.props.model).toMatchObject({
+        outsidePath: '/managed/lib.d.ts',
+        hover: {
+          signature: { language: 'ts', code: 'function resolve(): Promise<number>' },
+          documentation: 'Resolves the requested value.',
+        },
+      }));
+      expect(navigation.push).not.toHaveBeenCalled();
     },
   );
 

@@ -48,6 +48,7 @@ export type CodeIntelligenceSelection = Readonly<{
     anchor?: Rect;
 }>;
 type InspectionPosition = CodeIntelligencePosition & Readonly<{ anchor?: Rect }>;
+type HoverResult = Extract<LanguageIntelligenceQueryResult, { status: 'ok'; kind: 'hover' }>;
 export type CodeIntelligenceSnapshot = Readonly<{
     mode: 'fallback' | 'server';
     status: 'idle' | 'searching' | 'loading' | 'ready' | 'unavailable';
@@ -55,7 +56,8 @@ export type CodeIntelligenceSnapshot = Readonly<{
     /** The result's name stays fixed while the pointer inspects other names. */
     querySelection: CodeIntelligenceSelection | null;
     kind: 'hover' | 'definition' | 'references' | 'diagnostics' | null;
-    result: Extract<CodeIntelligenceFallbackResult | LanguageIntelligenceQueryResult, { status: 'ok' }> | null;
+    result: (Extract<CodeIntelligenceFallbackResult | LanguageIntelligenceQueryResult, { status: 'ok' }>
+        & Readonly<{ definitionHover?: HoverResult }>) | null;
     servers?: readonly LanguageIntelligenceServerStatus[];
     capabilities?: LanguageIntelligenceCapabilities;
     diagnostics?: ReturnType<typeof selectCodeDiagnostics>;
@@ -349,7 +351,19 @@ export function createCodeIntelligenceController(input: CodeIntelligenceControll
                     publish({ ...snapshot, mode: 'server', status: 'ready', kind, result: response, reason: undefined });
                     if (response.kind === 'definition') {
                         const target = response.locations.find(location => !location.outsideWorkspace);
-                        if (target) await input.openLocation(target);
+                        if (target) {
+                            await input.openLocation(target);
+                        } else if (position && response.locations[0]) {
+                            // Ask the defining server about the original symbol in the held document.
+                            // The outside path is only a location to display or copy.
+                            const definitionHover = await document.query('hover', position, request.signal, false, {
+                                serverId: response.locations[0].serverId,
+                            }).catch(() => null);
+                            if (!request.signal.aborted && snapshot.result === response
+                                && definitionHover?.status === 'ok' && definitionHover.kind === 'hover') {
+                                publish({ ...snapshot, result: { ...response, definitionHover } });
+                            }
+                        }
                     }
                     return;
                 }

@@ -557,8 +557,9 @@ TypeScript and JavaScript use the bundled native TypeScript server. It is a
 managed dependency, not a program from the workspace, and automatic package
 acquisition is disabled. Plugins can declare other language servers on the
 Machine. With a capable server, hover supplies signatures and documentation,
-F12 opens definitions, and Shift+F12 lists references. Definition targets outside
-the workspace remain non-navigable paths rather than widening file-read access.
+F12 opens definitions, and Shift+F12 lists references. For definitions outside
+the workspace, the code card shows a copyable path and any signature and
+documentation the language server provides for that symbol.
 
 The editing-intelligence extension also adds code suggestions, snippets and
 auto-import edits, parameter help, type-definition lookup and implementation
