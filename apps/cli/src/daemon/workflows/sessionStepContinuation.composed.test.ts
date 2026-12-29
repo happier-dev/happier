@@ -134,7 +134,6 @@ async function createWorkflow({
 } = {}) {
   const authored = timeoutMs ? { ...definition, blocks: definition.blocks.map(block =>
     block.kind === 'step' && block.id === 'first' ? { ...block, timeoutMs } : block) } : definition;
-  const acceptedAt = timeoutMs ? Date.now() : 0;
   const activeServerDir = await mkdtemp(join(tmpdir(), 'workflow-pool-'));
   const processSource = {};
   let waitingForReport = Promise.withResolvers<string>();
@@ -159,33 +158,41 @@ async function createWorkflow({
   const sockets = new Set<EventEmitter>();
   const sent: { localId: string; text: string }[] = [];
   const stopped: string[] = [];
-  const inputs = new Map<string, { seq: number; status: 'completed' | 'failed' | 'in_progress' | 'cancelled'; text: string }>();
+  const inputs = new Map<string, { seq: number; status: 'completed' | 'failed' | 'in_progress' | 'cancelled';
+    text: string; createdAt: number; issue?: typeof quota }>();
   let reading = Promise.withResolvers<string>();
-  const awaitingFirstRelease = (id: string) => refuseBeforeAcceptance && id === sent[0]?.localId && inputs.get(id)?.status === 'failed';
+  const awaitingFirstRelease = (id: string) => refuseBeforeAcceptance && id === sent[0]?.localId
+    && inputs.get(id)?.status === 'failed' && !inputs.get(id)?.issue;
   const questions: string[] = [];
   const addInput = (localId: string, status: 'completed' | 'failed' | 'in_progress', text = '') => {
-    inputs.set(localId, { seq: inputs.get(localId)?.seq ?? inputs.size * 5 + 1, status, text });
+    const previous = inputs.get(localId);
+    const seq = previous?.seq ?? inputs.size * 5 + 1;
+    const createdAt = previous && !awaitingFirstRelease(localId) ? previous.createdAt : timeoutMs ? Date.now() : seq;
+    inputs.set(localId, { seq, status, text, createdAt });
+    return createdAt;
   };
   const reportFailure = async (inputLocalId: string, profileId = 'first') => {
-    const rejectedInput = awaitingFirstRelease(inputLocalId) ? { localId: inputLocalId, occurredAt: quota.occurredAt } : undefined;
+    const issue = inputs.get(inputLocalId)?.issue ?? quota;
+    const rejectedInput = awaitingFirstRelease(inputLocalId) ? { localId: inputLocalId, occurredAt: issue.occurredAt } : undefined;
     const report = await scheduler.beginClassifiedFailure({
-      sessionId, inputLocalId, reportId: rejectedInput ? String(rejectedInput.occurredAt) : inputLocalId,
+      sessionId, inputLocalId, reportId: `${inputLocalId}:${issue.occurredAt}`,
       classification: { ...classification, profileId, ...(rejectedInput ? { rejectedInput }
-        : { runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(quota) }),
+        : { runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(issue) }),
       },
-      usageLimitContinuation: inputLocalId !== sent[0].localId,
+      usageLimitContinuation: inputLocalId !== sent[0].localId || inputs.get(inputLocalId)?.issue !== undefined,
     });
     if (!report.attemptId) throw new Error('Expected the pool recovery to be admitted');
     return report.attemptId;
   };
   const reserveContinuation = async (inputLocalId: string, localId: string, existingAttemptId?: string) => {
-    const profileId = inputLocalId === sent[0].localId ? 'first' : 'second';
+    const profileId = inputLocalId === sent[0].localId && !inputs.get(inputLocalId)?.issue ? 'first' : 'second';
     const attemptId = existingAttemptId ?? await reportFailure(inputLocalId, profileId);
     expect(await scheduler.recordInputContinuation({ sessionId, attemptId, localId })).toBe(true);
     return async (status: Parameters<typeof addInput>[1], text?: string) => {
-      addInput(localId, status, text);
+      const createdAt = addInput(localId, status, text);
       await scheduler.markAwaitingProviderOutcomeProofByKey({ sessionId, serviceId: classification.serviceId,
         profileId, groupId: classification.groupId, expectedAttemptId: attemptId, result: { status: 'continuation_enqueued' } });
+      return createdAt;
     };
   };
   const admitContinuation = async (inputLocalId: string, localId: string, status: Parameters<typeof addInput>[1], text?: string) =>
@@ -209,6 +216,12 @@ async function createWorkflow({
     addInput(localId, 'completed', text);
     for (const socket of sockets) socket.emit('connect');
   };
+  const failAcceptedInput = (localId: string) => {
+    const input = inputs.get(localId)!;
+    input.status = 'failed';
+    input.issue = { ...quota, occurredAt: quota.occurredAt + 1 };
+    for (const socket of sockets) socket.emit('connect');
+  };
   const cancelSession = async ({ localId }: { localId: string }) => {
     stopped.push(localId);
     const input = inputs.get(localId);
@@ -217,8 +230,8 @@ async function createWorkflow({
     return { kind: 'turn_cancel_requested' } as const;
   };
   const encryptForAccount = (value: unknown) => encodeBase64(encrypt(recoverySecret, 'legacy', value));
-  const message = (seq: number, localId: string | null, value: unknown) => ({
-    id: `row-${seq}`, seq, localId, createdAt: acceptedAt + seq, updatedAt: acceptedAt + seq,
+  const message = (seq: number, localId: string | null, value: unknown, createdAt = seq) => ({
+    id: `row-${seq}`, seq, localId, createdAt, updatedAt: createdAt,
     content: encrypted ? { t: 'encrypted', c: encryptForAccount(value) } : { t: 'plain', v: value },
   });
   vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
@@ -245,7 +258,8 @@ async function createWorkflow({
         progress: { v: 1, mode: 'wait', disposition: 'observing',
           ...(awaitingFirstRelease(id) ? { outcome: { kind: 'failed', runtimeIssueV1: quota } }
             : { acceptedTurnId: `turn-${input.seq}`, ...(input.status === 'completed'
-              ? { outcome: { kind: 'answer', result: { sessionId, messageId: `row-${input.seq + 2}` } } } : {}) }),
+              ? { outcome: { kind: 'answer', result: { sessionId, messageId: `row-${input.seq + 2}` } } }
+              : input.issue ? { outcome: { kind: 'failed', runtimeIssueV1: input.issue } } : {}) }),
         },
       } };
     }
@@ -259,12 +273,12 @@ async function createWorkflow({
       if (!input) throw new Error(`Unexpected input read: ${localId}`);
       if (awaitingFirstRelease(localId)) return { status: 200, data: { message: null } };
       if (input.status === 'in_progress') reading.resolve(localId);
-      return { status: 200, data: { message: message(input.seq, localId, { role: 'user', content: { type: 'text', text: 'Work' } }) } };
+      return { status: 200, data: { message: message(input.seq, localId, { role: 'user', content: { type: 'text', text: 'Work' } }, input.createdAt) } };
     }
     if (pathname.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 100,
-      turns: [...inputs].filter(([id]) => !awaitingFirstRelease(id)).map(([, { seq, status }]) => ({
+      turns: [...inputs].filter(([id]) => !awaitingFirstRelease(id)).map(([, { seq, status, issue }]) => ({
         turnId: `turn-${seq}`, status, startedAt: seq, updatedAt: seq + 2,
-        ...(status === 'failed' ? { lastRuntimeIssue: quota } : {}),
+        ...(status === 'failed' ? { lastRuntimeIssue: issue ?? quota } : {}),
         transcriptAnchors: { startUserMessageSeq: seq, userMessageSeqs: [seq], startSeqInclusive: seq,
           ...(status === 'in_progress' ? {} : { endSeqInclusive: seq + 2 }),
           ...(status === 'completed' ? { finalAssistantMessageSeq: seq + 2 } : {}) },
@@ -336,7 +350,7 @@ async function createWorkflow({
       reconcileInvocation: createWorkflowInvocationRecoveryObserver(dependencies),
     });
   };
-  return { persisted, createRecovery, finishInput, addInput, admitContinuation, reserveContinuation, settleRecovery, restart,
+  return { persisted, createRecovery, finishInput, failAcceptedInput, addInput, admitContinuation, reserveContinuation, settleRecovery, restart,
     cancelRecovery: (attemptId: string) => scheduler.cancelExact({ sessionId, attemptId }),
     suppressContinuation: (attemptId: string) => scheduler.recordInputContinuation({
       sessionId, attemptId, localId: 'suppressed', endedReason: 'suppressed_newer_user_input',
@@ -464,8 +478,8 @@ it('does not resume a stopped Workflow when the pool admits a later input', asyn
   expect(world.sent).toHaveLength(1);
 });
 
-it('takes the new turn of a released input under the same local ID', async () => {
-  const world = await createWorkflow({ refuseBeforeAcceptance: true });
+it('takes the new turn of a released input without adding a deadline to an untimed step', async () => {
+  const world = await createWorkflow({ refuseBeforeAcceptance: true, durable: true });
   const stop = new AbortController();
   onTestFinished(() => stop.abort());
   const running = world.run(async id => {
@@ -478,6 +492,10 @@ it('takes the new turn of a released input under the same local ID', async () =>
   expect(world.questions).toEqual([localId]);
   expect(world.sent).toHaveLength(2);
   expect(world.sent[1].text).toContain('answer from the newly accepted turn');
+  const { home, reopen } = world.persisted!;
+  const first = home.rows().find(row => row.index.parentRecordId === rootRecordId)!;
+  const settled = await (await reopen()).readByLogicalInvocation(first.index.id);
+  expect(settled?.observationDeadline).toBeUndefined();
 });
 
 it.each(['question', 'continuation'] as const)('stops the current input while the %s is open', async phase => {
@@ -663,6 +681,88 @@ it.each(['running', 'restarted'] as const)('ends a %s Restricted guest step with
     expect(settled).toMatchObject({ reason: 'credential_scope_denied', reasonMessage: expect.stringMatching(/access.*reply/i) });
     expect(settled?.result).toBeUndefined();
     if (phase === 'running') await expect(running).resolves.toMatchObject({ reason: 'credential_scope_denied' });
+    expect(world.sent).toHaveLength(1);
+  } finally {
+    control.abort();
+    await Promise.allSettled([running]);
+  }
+});
+
+it.each(['running', 'restart before acceptance', 'restart after acceptance'] as const)(
+  'honors the first acceptance deadline after initial refusal (%s)', async phase => {
+  const timeoutMs = 900;
+  const world = await createWorkflow({ durable: true, refuseBeforeAcceptance: true, timeoutMs });
+  const control = new AbortController();
+  const recoveryControl = new AbortController();
+  const waiting = Promise.withResolvers<string>();
+  let attemptId: string | undefined;
+  const running = world.run(async localId => {
+    if (attemptId) waiting.resolve(attemptId);
+    else attemptId = await world.settleRecovery(localId, true);
+  }, control.signal);
+  try {
+    expect(await Promise.race([waiting.promise, running])).toBe(attemptId);
+    const { home, reopen } = world.persisted!;
+    const first = home.rows().find(row => row.index.parentRecordId === rootRecordId)!;
+    const readStep = async () => (await reopen()).readByLogicalInvocation(first.index.id);
+    expect(await readStep()).toMatchObject({ lifecycle: 'running', reason: 'usage_limit_recovery_waiting' });
+    expect((await readStep())?.observationDeadline).toBeUndefined();
+    if (phase === 'restart before acceptance') {
+      control.abort();
+      await expect(running).rejects.toThrow('runtime_interrupted');
+      world.restart();
+      await world.createRecovery()('startup', recoveryControl.signal);
+    }
+    const localId = world.sent[0].localId;
+    const admit = await world.reserveContinuation(localId, localId, attemptId);
+    const acceptedAt = await admit('in_progress');
+    await world.reading;
+    const observationDeadline = { kind: 'at', expiresAt: new Date(acceptedAt + timeoutMs).toISOString() };
+    if (phase === 'restart after acceptance') {
+      await vi.waitFor(async () => expect(await readStep()).toMatchObject({ lifecycle: 'running', observationDeadline }));
+      control.abort();
+      await expect(running).rejects.toThrow('runtime_interrupted');
+      world.restart();
+      await world.createRecovery()('startup', recoveryControl.signal);
+    }
+    await vi.waitFor(async () => expect(await readStep()).toMatchObject({
+      lifecycle: 'failed', reason: 'workflow_step_timeout',
+      execution: { kind: 'session', localInputId: localId },
+      observationDeadline,
+    }), { timeout: 1_900 });
+    expect(world.sent).toHaveLength(1);
+  } finally {
+    recoveryControl.abort();
+    control.abort();
+    await Promise.allSettled([running]);
+  }
+});
+
+it('keeps the first acceptance deadline when an accepted continuation requires another switch', async () => {
+  const timeoutMs = 1_200;
+  const world = await createWorkflow({ durable: true, refuseBeforeAcceptance: true, timeoutMs });
+  const control = new AbortController();
+  const next = Promise.withResolvers<string>();
+  let acceptedAt: number | undefined;
+  const running = world.run(async localId => {
+    if (acceptedAt === undefined) {
+      acceptedAt = await world.admitContinuation(localId, localId, 'in_progress');
+      return;
+    }
+    await world.admitContinuation(localId, 'second-switch', 'in_progress');
+    next.resolve('second-switch');
+  }, control.signal);
+  try {
+    expect(await Promise.race([world.reading, running])).toBe(world.sent[0].localId);
+    const { home, reopen } = world.persisted!;
+    const first = home.rows().find(row => row.index.parentRecordId === rootRecordId)!;
+    const readStep = async () => (await reopen()).readByLogicalInvocation(first.index.id);
+    const observationDeadline = { kind: 'at', expiresAt: new Date(acceptedAt! + timeoutMs).toISOString() };
+    await vi.waitFor(async () => expect(await readStep()).toMatchObject({ lifecycle: 'running', observationDeadline }));
+    world.failAcceptedInput(world.sent[0].localId);
+    expect(await Promise.race([next.promise, running])).toBe('second-switch');
+    await expect(running).resolves.toMatchObject({ reason: 'workflow_step_timeout' });
+    expect(await readStep()).toMatchObject({ lifecycle: 'failed', observationDeadline });
     expect(world.sent).toHaveLength(1);
   } finally {
     control.abort();

@@ -15,7 +15,7 @@ import { isWorkflowJsonObject } from './input';
 import { DurableWorkflowCoordinatorStore, projectWorkflowRuntimeIssueFact } from './production';
 import { logger } from '@/ui/logger';
 import { readWorkflowStepResult, storeWorkflowStepResult, workflowBlockResultValuePath } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
-import { decodeWorkflowStepResultObservation, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode, workflowSessionQuotaWaitFact } from './stepExecution';
+import { decodeWorkflowStepResultObservation, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode, resolveWorkflowObservationDeadline, workflowSessionQuotaWaitFact } from './stepExecution';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { readActionErrorCodeV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -70,7 +70,8 @@ type RecoveredInvocationPublisher = (input: Readonly<{
 
 export type WorkflowInvocationRecoveryObservation = (
   | Readonly<{ kind: 'unresolved'; code?: string; failureCause?: ActionFailureCauseV1; waitForCompletion?: WaitForWorkflowInvocationRecoveryCompletion;
-    setupConsentOutput?: Readonly<{ operation: ActionOperationSnapshotV1 }>; sessionQuotaWait?: SessionRuntimeIssueV1 }>
+    setupConsentOutput?: Readonly<{ operation: ActionOperationSnapshotV1 }>; sessionQuotaWait?: SessionRuntimeIssueV1;
+    sessionInputAcceptance?: Readonly<{ acceptedAtMs: number; timeoutMs: number }> }>
   /** `resultHeld`: the approved Action ran and its private result stayed with the person. */
   | Readonly<{ kind: 'completed'; result: JsonValue; resultHeld?: true; observedSessionInputLocalId?: string; consumedWorkflowImageCount?: number; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'skipped'; code?: string; usage?: WorkflowUsageV1 }>
@@ -83,7 +84,11 @@ export type WorkflowInvocationRecoveryObservation = (
       uncertainPriorEffects?: WorkflowProgressEnvelopeV1['uncertainPriorEffects'] }>
 ) & Readonly<{ execution?: WorkflowProgressEnvelopeV1['execution']; replyOutcome?: WorkflowProgressEnvelopeV1['replyOutcome'] }>;
 
-type WaitForWorkflowInvocationRecoveryCompletion = (onSessionQuotaWait?: (issue: SessionRuntimeIssueV1) => Promise<void>)
+type RecoverySessionInputProgress = Readonly<{
+  onQuotaWait?: (issue: SessionRuntimeIssueV1) => Promise<void>;
+  onInputMaterialized?: (acceptedAtMs: number) => Promise<number | void>;
+}>;
+type WaitForWorkflowInvocationRecoveryCompletion = (sessionInput?: RecoverySessionInputProgress)
   => Promise<WorkflowInvocationRecoveryObservation | void>;
 type CompletedRecoveryObservation = Readonly<{
   index: WorkflowRunInvocationIndexV1;
@@ -95,6 +100,7 @@ type ReconciledInvocationTransition = Readonly<{
   expectedLifecycle: WorkflowInvocationLifecycleV1;
   lifecycle: WorkflowInvocationLifecycleV1;
   expectedContentRevision?: string;
+  observationDeadline?: WorkflowProgressEnvelopeV1['observationDeadline'];
 }>;
 
 type ReconciledInvocationCustody = Readonly<{
@@ -542,7 +548,17 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       && currentLifecycle === 'running' && !isTerminalAutomationRunStateV3(params.run.state)
       && progress.reason?.code !== WORKFLOW_SESSION_QUOTA_WAIT_REASON
       ? workflowSessionQuotaWaitFact(observation.sessionQuotaWait) : undefined;
-    if (observation.kind === 'unresolved' && !setupConsent && !quotaWait
+    const inputAcceptance = observation.kind === 'unresolved' && observation.sessionInputAcceptance
+      && currentLifecycle === 'running' && progress.execution?.kind === 'session' && !isTerminalAutomationRunStateV3(params.run.state)
+      ? observation.sessionInputAcceptance : undefined;
+    const observationDeadline = inputAcceptance
+      ? resolveWorkflowObservationDeadline(progress.observationDeadline, inputAcceptance.timeoutMs, inputAcceptance.acceptedAtMs)
+      : undefined;
+    if (inputAcceptance && progress.observationDeadline) {
+      return { id: exactIndex.id, expectedLifecycle: currentLifecycle, lifecycle: currentLifecycle,
+        expectedContentRevision: exactIndex.contentRevision, observationDeadline: progress.observationDeadline };
+    }
+    if (observation.kind === 'unresolved' && !setupConsent && !quotaWait && !observationDeadline
       || (params.expectedRevision !== undefined && observation.kind === 'outcome_uncertain'
         && !lostActionOperation)) return null;
     if (currentLifecycle === 'outcome_uncertain' && observation.kind === 'outcome_uncertain'
@@ -564,7 +580,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       observation,
     }) === 'waiting_for_review';
     const offerRecovery = stoppedWithUncertainEffects && !exactExitSettlesCancel && !isTerminalAutomationRunStateV3(params.run.state);
-    const lifecycle: WorkflowInvocationLifecycleV1 = quotaWait ? 'running'
+    const lifecycle: WorkflowInvocationLifecycleV1 = quotaWait || observationDeadline ? 'running'
       : setupConsent ? 'needs_attention' : reviewRequired ? 'waiting_for_review'
       : offerRecovery || observation.kind === 'unresolved' ? 'needs_attention' : observation.kind;
     const nextProgress: WorkflowProgressEnvelopeV1 = {
@@ -587,6 +603,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
               ? { reasonMessage: observation.message }
               : {}) } : {}),
       }, { previousLifecycle: currentLifecycle, lifecycle, observedAtMs: Date.now() }),
+      ...(observationDeadline ? { observationDeadline } : {}),
       // Loss replaces the active reason code, not its retained diagnostic context.
       ...(lostActionOperation ? { reason: { ...progress.reason, code: LOST_ACTION_OPERATION_CODE } } : {}),
       ...(observation.kind === 'completed' && (reviewRequired || generation) && !progress.review?.resultSource
@@ -634,6 +651,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     if (!options?.deferRootRefresh) await refreshRootStepProgress({ fresh: true });
     if (reviewRequired) await params.onReviewEntered?.({ runId: params.run.id });
     return { id: exactIndex.id, expectedLifecycle: lifecycle, lifecycle,
+      ...(observationDeadline ? { observationDeadline } : {}),
       ...(updatedIndex.lifecycle === lifecycle ? { expectedContentRevision: updatedIndex.contentRevision } : {}) };
   };
   return {
@@ -746,7 +764,10 @@ async function recoverInvocationCustody(params: Readonly<{
   onInvocationSettled?: RecoveredInvocationPublisher;
   paidWorkActionExecutor?: Parameters<typeof createWorkflowPaidWorkSettlement>[0]['actionExecutor'];
   onCompletionPending?: (invocation: OpenedInvocationRow, wait: WaitForWorkflowInvocationRecoveryCompletion,
-    recordQuotaWait: (issue: SessionRuntimeIssueV1) => Promise<string | undefined>) => void;
+    sessionInput: Readonly<{
+      recordQuotaWait: (issue: SessionRuntimeIssueV1) => Promise<ReconciledInvocationTransition | null>;
+      recordInputAcceptance: (acceptedAtMs: number) => Promise<ReconciledInvocationTransition | null>;
+    }>) => void;
   completedObservation?: CompletedRecoveryObservation;
 }> & WorkflowSessionReviewRecoveryContext): Promise<ReconciledInvocationCustody | WorkflowReviewSettlementFailure | null> {
   const reconciled: ReconciledInvocationTransition[] = [];
@@ -951,8 +972,18 @@ async function recoverInvocationCustody(params: Readonly<{
       if (!transition) {
         allResolved = false;
         if (observed.kind === 'unresolved' && observed.waitForCompletion) {
-          params.onCompletionPending?.(invocation, observed.waitForCompletion, async issue =>
-            (await commitObservation(invocation, { kind: 'unresolved', sessionQuotaWait: issue }))?.expectedContentRevision);
+          params.onCompletionPending?.(invocation, observed.waitForCompletion, {
+            recordQuotaWait: issue => commitObservation(invocation, { kind: 'unresolved', sessionQuotaWait: issue }),
+            recordInputAcceptance: async acceptedAtMs => {
+              const step = (await resolveFrozenLeaf(invocation))?.leaf;
+              if (step?.kind !== 'step' || step.timeoutMs === undefined) return null;
+              const committed = await commitObservation(invocation, {
+                kind: 'unresolved', sessionInputAcceptance: { acceptedAtMs, timeoutMs: step.timeoutMs },
+              });
+              if (!committed) throw new Error('workflow_outcome_unresolved');
+              return committed;
+            },
+          });
         }
         continue;
       }
@@ -1191,7 +1222,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
       ...(params.onReviewEntered ? { onReviewEntered: params.onReviewEntered } : {}),
       ...(params.onInvocationSettled ? { onInvocationSettled: params.onInvocationSettled } : {}),
       ...(completedObservation ? { completedObservation } : {}),
-      onCompletionPending: ({ index, progress }, wait, recordQuotaWait) => {
+      onCompletionPending: ({ index, progress }, wait, sessionInput) => {
         // Stop may arrive while a native Session continuation is already being observed.
         const stoppingSession = progress.execution?.kind === 'session'
           && (index.lifecycle === 'cancel_requested' || isTerminalAutomationRunStateV3(run.state));
@@ -1200,11 +1231,20 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
         completionWaits.add(key);
         void (async () => {
           let observedIndex = index;
-          const observed = await wait(async issue => {
+          const recordProgress = async (record: () => Promise<ReconciledInvocationTransition | null>) => {
             await inFlight;
-            if (signal?.aborted) return;
-            const contentRevision = await recordQuotaWait(issue);
+            signal?.throwIfAborted();
+            const committed = await record();
+            const contentRevision = committed?.expectedContentRevision;
             if (contentRevision !== undefined) observedIndex = { ...observedIndex, contentRevision };
+            return committed;
+          };
+          const observed = await wait({
+            onQuotaWait: async issue => { await recordProgress(() => sessionInput.recordQuotaWait(issue)); },
+            onInputMaterialized: async acceptedAtMs => {
+              const committed = await recordProgress(() => sessionInput.recordInputAcceptance(acceptedAtMs));
+              if (committed?.observationDeadline) return Date.parse(committed.observationDeadline.expiresAt);
+            },
           });
           // Join any indexed pass already publishing facts, including the pass
           // attaching this wait when the child was terminal before attachment.

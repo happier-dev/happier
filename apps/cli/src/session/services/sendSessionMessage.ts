@@ -283,7 +283,7 @@ export type WaitForSessionInputResultParams = Readonly<{
   /** Workflow custody may close while this exact input waits for host dispatch. */
   beforeInputObservation?: () => Promise<void>;
   /** The input owner's committed transcript timestamp is the accepted fact. */
-  onInputMaterialized?: (acceptedAtMs: number) => Promise<void>;
+  onInputMaterialized?: (acceptedAtMs: number) => Promise<number | void>;
   onObservedWorkflowTurn?: (turnId: string) => void;
   /** Live Session request attention while observing this admitted input. */
   onAttentionRequired?: (attention: SessionInputAttention) => Promise<void>;
@@ -1661,9 +1661,9 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       };
     }
 
-    await params.onInputMaterialized?.(promptDelivery.message.createdAt);
-    const acceptedDeadlineMs = observation?.kind === 'after_input' && !params.throughSignedStart
-      ? promptDelivery.message.createdAt + observation.timeoutMs : deadlineMs;
+    const persistedDeadlineMs = await params.onInputMaterialized?.(promptDelivery.message.createdAt);
+    const acceptedDeadlineMs = persistedDeadlineMs ?? (observation?.kind === 'after_input' && !params.throughSignedStart
+      ? promptDelivery.message.createdAt + observation.timeoutMs : deadlineMs);
 
     const completionParams = {
       token: params.credentials.token,

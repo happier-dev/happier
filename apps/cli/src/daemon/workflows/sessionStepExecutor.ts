@@ -810,10 +810,9 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         ...input,
         ...(onAgentTurnStarted ? { onObservedWorkflowTurn: turnId => onAgentTurnStarted(input.sessionId, turnId) } : {}),
         ...(onInputMaterialized && deps.readInputContinuation ? { onInputMaterialized: async (acceptedAtMs: number) => {
-          if (inputDeadlineMs === undefined && params.step.timeoutMs !== undefined) {
-            inputDeadlineMs = acceptedAtMs + params.step.timeoutMs;
-          }
-          await onInputMaterialized(acceptedAtMs);
+          const acceptedDeadlineMs = await onInputMaterialized(acceptedAtMs);
+          inputDeadlineMs ??= acceptedDeadlineMs ?? (params.step.timeoutMs === undefined ? undefined : acceptedAtMs + params.step.timeoutMs);
+          return acceptedDeadlineMs;
         } } : {}),
       });
     };
@@ -979,7 +978,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       const readContinuation = deps.readInputContinuation;
       if (!readContinuation || observingHome) return projectObservedInput(sessionId, localId, initial);
       return followWorkflowSessionInputContinuation<WorkflowStepExecutionResult>({
-        sessionId, localId, initial, signal: params.signal, deadlineMs: inputDeadlineMs,
+        sessionId, localId, initial, signal: params.signal, readDeadlineMs: () => inputDeadlineMs,
         readContinuation: async request => {
           try {
             return await readContinuation(request);
@@ -995,7 +994,9 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         }) ?? Promise.resolve(),
         observe: nextLocalId => observeSessionInput({
           credentials: deps.credentials, sessionId, localId: nextLocalId,
-          ...(inputDeadlineMs !== undefined ? { deadlineMs: inputDeadlineMs } : {}),
+          ...(inputDeadlineMs !== undefined ? { deadlineMs: inputDeadlineMs }
+            : params.step.timeoutMs !== undefined ? { onInputMaterialized: (acceptedAtMs: number) =>
+              params.onInputAccepted({ kind: 'session', sessionId, localInputId: localId }, acceptedAtMs) } : {}),
           onAttentionRequired: observeAttention(sessionId, localId),
           signal: params.signal,
         }),
@@ -1437,9 +1438,8 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       localId: admission.localId,
       onAttentionRequired: observeAttention(conversation.sessionId, admission.localId),
       ...(deadlineMs === undefined ? params.step.timeoutMs === undefined ? {} : { timeoutAfterInputMs: params.step.timeoutMs } : { deadlineMs }),
-      onInputMaterialized: async (acceptedAtMs) => {
-        await params.onInputAccepted({ kind: 'session', sessionId: conversation.sessionId, localInputId: admission.localId }, acceptedAtMs);
-      },
+      onInputMaterialized: acceptedAtMs =>
+        params.onInputAccepted({ kind: 'session', sessionId: conversation.sessionId, localInputId: admission.localId }, acceptedAtMs),
       ...(params.signal ? { signal: params.signal } : {}),
     });
     if (!observed.ok) return observed.code === 'cancelled'

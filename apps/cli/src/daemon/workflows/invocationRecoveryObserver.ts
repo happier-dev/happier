@@ -49,7 +49,6 @@ import { lookupSessionsByTags } from '@/session/transport/http/sessionsHttp';
 import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials, openEnrolledStepSession } from './enrolledStepSession';
 import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
 import type { WorkflowInvocationRecoveryObservation } from './recovery';
-import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { classifyWorkflowSessionInputResult, followWorkflowSessionInputContinuation, isWorkflowSessionInputUsageLimit, observeWorkflowDetachedExecutionRunInput, observeWorkflowSessionInputResult, resolveWorkflowDetachedExecutionRunInputTurn, workflowRuntimeFailureKind, type ReadWorkflowSessionInputContinuation, type WorkflowSessionInputObservation } from './stepExecution';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readForgottenRunEnd, observeWorkflowDetachedRunRecovery } from './detachedRunRecovery';
@@ -981,23 +980,34 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
     if (execution.kind === 'session') {
       const sessionId = execution.sessionId;
       const stopping = !input.observationOnly && (input.terminalParent || input.cancellationRequested);
-      const deadlineMs = input.progress.observationDeadline?.kind === 'at'
+      let deadlineMs = input.progress.observationDeadline?.kind === 'at'
         ? Date.parse(input.progress.observationDeadline.expiresAt) : undefined;
+      type SessionInputProgress = Parameters<NonNullable<Extract<WorkflowInvocationRecoveryObservation,
+        { kind: 'unresolved' }>['waitForCompletion']>>[0];
       const readExact = (localId: string, options: Pick<Parameters<typeof observeSession>[0],
-        'snapshotAtMs' | 'deadlineMs' | 'observeThroughHomeReplyWait' | 'observeReply'>) =>
+        'snapshotAtMs' | 'deadlineMs' | 'observeThroughHomeReplyWait' | 'observeReply' | 'onInputMaterialized'>) =>
         observeSession({ credentials: params.credentials, sessionId, localId, ...options,
           ...(input.signal ? { signal: input.signal } : {}) });
       const readContinuation = input.observationOnly ? undefined : params.readInputContinuation;
+      const observeReply = (localId: string, sessionInput: SessionInputProgress) => {
+        const onInputMaterialized = sessionInput?.onInputMaterialized;
+        return readExact(localId, deadlineMs !== undefined ? { deadlineMs }
+          : onInputMaterialized ? { onInputMaterialized: async acceptedAtMs => {
+            deadlineMs = (await onInputMaterialized(acceptedAtMs)) ?? undefined;
+            return deadlineMs;
+          } } : {});
+      };
       const follow = (localId: string, initial: WorkflowSessionInputObservation,
         readContinuation: ReadWorkflowSessionInputContinuation,
-        onWaiting?: (issue: SessionRuntimeIssueV1) => Promise<void>): Promise<WorkflowInvocationRecoveryObservation> =>
+        sessionInput: SessionInputProgress): Promise<WorkflowInvocationRecoveryObservation> =>
         followWorkflowSessionInputContinuation<WorkflowInvocationRecoveryObservation>({
-          sessionId, localId, initial, readContinuation, signal: input.signal, deadlineMs, stopping, onWaiting,
-          observe: nextLocalId => readExact(nextLocalId, stopping ? { snapshotAtMs: now() } : { deadlineMs }),
+          sessionId, localId, initial, readContinuation, signal: input.signal, readDeadlineMs: () => deadlineMs,
+          stopping, onWaiting: sessionInput?.onQuotaWait,
+          observe: nextLocalId => stopping ? readExact(nextLocalId, { snapshotAtMs: now() }) : observeReply(nextLocalId, sessionInput),
           settle: async (currentLocalId, result) => {
             const current = await settleCurrent(currentLocalId, result, true);
             return current.kind === 'unresolved' && current.waitForCompletion
-              ? await current.waitForCompletion() ?? current : current;
+              ? await current.waitForCompletion(sessionInput) ?? current : current;
           },
           abort: async () => stopping ? { kind: 'cancelled', code: 'session_input_cancelled' }
             : { kind: 'unresolved', code: 'session_input_pending' },
@@ -1009,16 +1019,25 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
         let homeOrigin = false;
         const completion: Pick<Extract<WorkflowInvocationRecoveryObservation, { kind: 'unresolved' }>, 'waitForCompletion'> = input.observationOnly ? {} : {
           // A Stop acknowledgement is followed by exact terminal evidence.
-          waitForCompletion: async onWaiting => {
-            const settled = await readExact(localId, homeOrigin ? { observeThroughHomeReplyWait: true }
-              : input.run?.state === 'cancelled' ? { observeReply: false } : {});
+          waitForCompletion: async sessionInput => {
+            const settled = homeOrigin ? await readExact(localId, { observeThroughHomeReplyWait: true })
+              : stopping ? await readExact(localId, input.run?.state === 'cancelled' ? { observeReply: false } : {})
+              : await observeReply(localId, sessionInput);
+            if (!stopping && !homeOrigin && !settled.ok && settled.code === 'session_reply_timeout') {
+              return { kind: 'failed', code: 'workflow_step_timeout' };
+            }
             if (!settled.ok || settled.sessionId !== sessionId || settled.localId !== localId) {
               throw new Error('session_input_terminal_observation_unavailable');
             }
             const result = classifyWorkflowSessionInputResult(settled.result, settled.replyOutcome);
-            if (result.kind === 'pending') throw new Error('session_input_terminal_observation_unavailable');
+            if (result.kind === 'pending') {
+              if (!stopping && !homeOrigin && deadlineMs !== undefined && Date.now() >= deadlineMs) {
+                return { kind: 'failed', code: 'workflow_step_timeout' };
+              }
+              throw new Error('session_input_terminal_observation_unavailable');
+            }
             if (readContinuation && !homeOrigin && isWorkflowSessionInputUsageLimit(result)) {
-              return await follow(localId, result, readContinuation, onWaiting);
+              return await follow(localId, result, readContinuation, sessionInput);
             }
             if (carryObservation) return await settleCurrent(localId, result);
           },
@@ -1101,7 +1120,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
       if (readContinuation && isWorkflowSessionInputUsageLimit(result)) {
         // A provider decision or continued input can outlive this indexed pass.
         return { kind: 'unresolved', code: 'session_input_pending',
-          waitForCompletion: onWaiting => follow(execution.localInputId, result, readContinuation, onWaiting) };
+          waitForCompletion: sessionInput => follow(execution.localInputId, result, readContinuation, sessionInput) };
       }
       return await settleCurrent(execution.localInputId, result);
     }

@@ -151,13 +151,23 @@ export function workflowSessionQuotaWaitFact(issue: SessionRuntimeIssueV1) {
   };
 }
 
+export function resolveWorkflowObservationDeadline(
+  current: WorkflowProgressEnvelopeV1['observationDeadline'],
+  timeoutMs: number | undefined,
+  acceptedAtMs: number | undefined,
+): WorkflowProgressEnvelopeV1['observationDeadline'] {
+  return current ?? (timeoutMs !== undefined && acceptedAtMs !== undefined
+    ? { kind: 'at', expiresAt: new Date(acceptedAtMs + timeoutMs).toISOString() }
+    : undefined);
+}
+
 /** Rejoin inputs already admitted by the local recovery owner. The Workflow's input correspondence stays fixed. */
 export async function followWorkflowSessionInputContinuation<Result extends { kind: string; usage?: SessionInputUsageV1 }>(params: Readonly<{
   sessionId: string;
   localId: string;
   initial: WorkflowSessionInputObservation;
   signal?: AbortSignal;
-  deadlineMs?: number;
+  readDeadlineMs: () => number | undefined;
   readContinuation: ReadWorkflowSessionInputContinuation;
   observe: (localId: string) => Promise<WaitForSessionInputReplyResult>;
   onWaiting?: (issue: SessionRuntimeIssueV1) => Promise<void>;
@@ -175,12 +185,16 @@ export async function followWorkflowSessionInputContinuation<Result extends { ki
     const total = earlierUsage.read();
     return total ? { ...result, usage: total } : result;
   };
-  const deadlineMs = params.stopping ? undefined : params.deadlineMs;
-  const expired = () => deadlineMs !== undefined && Date.now() >= deadlineMs;
+  const readDeadline = () => params.stopping ? undefined : params.readDeadlineMs();
+  const expired = () => {
+    const deadlineMs = readDeadline();
+    return deadlineMs !== undefined && Date.now() >= deadlineMs;
+  };
   const timedOut = () => finish(params.ended('workflow_step_timeout'), observed.usage);
   while (isWorkflowSessionInputUsageLimit(observed)) {
     if (params.signal?.aborted) return finish(await params.abort(), observed.usage);
     if (expired()) return timedOut();
+    const deadlineMs = readDeadline();
     const deadline = deadlineMs === undefined ? undefined : openSessionInputWaitDeadline(deadlineMs, params.signal);
     let continuation: Awaited<ReturnType<ReadWorkflowSessionInputContinuation>>;
     try {
@@ -537,7 +551,7 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
   /** Same-invocation Session target already authorized by the caller. */
   resolvedSessionTarget?: ResolvedSessionTransportTarget;
   beforeInputObservation?: () => Promise<void>;
-  onInputMaterialized?: (acceptedAtMs: number) => Promise<void>;
+  onInputMaterialized?: (acceptedAtMs: number) => Promise<number | void>;
   onObservedWorkflowTurn?: (turnId: string) => void;
   onAttentionRequired?: (attention: SessionInputAttention) => Promise<void>;
   signal?: AbortSignal;

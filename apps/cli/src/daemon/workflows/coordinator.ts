@@ -69,7 +69,7 @@ import { isWorkflowInlineAccountReadAction, isWorkflowInlineAccountReadWithoutRe
 import { WorkflowInvocationSettlementFailure } from './invocationSettlementFailure';
 import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 import { readRetainedWorkflowSessionStartupFailure, readWorkflowSessionStartupError } from './workflowSessionStartupFailure';
-import { decodeWorkflowStepResultObservation, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode, workflowSessionQuotaWaitFact } from './stepExecution';
+import { decodeWorkflowStepResultObservation, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode, resolveWorkflowObservationDeadline, workflowSessionQuotaWaitFact } from './stepExecution';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import type { ExecutionRunResultDecodeResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { isAuthoritativeAutomationRunCancellation } from '@/daemon/automation/automationRunCancellation';
@@ -315,7 +315,7 @@ export type WorkflowStepExecutor = (params: Readonly<{
   offeredOriginText?: string;
   item?: Readonly<{ value: WorkflowJsonValue; index: number; position: number; count: number }>;
   iteration?: Readonly<{ index: number; position: number; count: number; stopReason: WorkflowJsonValue | null }>;
-  onInputAccepted: (execution: Exclude<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'session_ready' }>, acceptedAtMs?: number) => Promise<void>;
+  onInputAccepted: (execution: Exclude<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'session_ready' }>, acceptedAtMs?: number) => Promise<number | void>;
   onSessionReady?: (execution: Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'session_ready' }>) => Promise<void>;
   /** Origin observation reads the canonical Run control before waiting for host dispatch. */
   readOriginInputControl?: () => Promise<'running' | 'pause_requested' | 'cancel_requested'>;
@@ -4785,9 +4785,9 @@ async function executeStepBlock(
         const lifecycle = isOriginInput && current?.lifecycle === 'cancel_requested' ? 'cancel_requested'
           : current?.lifecycle === 'waiting_for_approval' && current.execution?.kind === 'session'
             && sameStrictJsonValue(current.execution, persistedCorrespondence) ? 'waiting_for_approval' : 'running';
-        await context.deps.store.commitFact({ key, lifecycle, execution: persistedCorrespondence,
-          ...(current?.observationDeadline ? { observationDeadline: current.observationDeadline } : step.timeoutMs !== undefined && acceptedAtMs !== undefined
-            ? { observationDeadline: { kind: 'at', expiresAt: new Date(acceptedAtMs + step.timeoutMs).toISOString() } } : {}),
+        const observationDeadline = resolveWorkflowObservationDeadline(current?.observationDeadline, step.timeoutMs, acceptedAtMs);
+        const committed = await context.deps.store.commitFact({ key, lifecycle, execution: persistedCorrespondence,
+          ...(observationDeadline ? { observationDeadline } : {}),
         });
         if (persistedCorrespondence.kind === 'session'
           && (current?.lifecycle === 'admitting' || !sameStrictJsonValue(current?.execution, persistedCorrespondence))) {
@@ -4807,6 +4807,7 @@ async function executeStepBlock(
           });
         }
         if (executionTarget.kind === 'session') releaseAdmission();
+        if (committed.observationDeadline) return Date.parse(committed.observationDeadline.expiresAt);
       },
       onExecutionObservation: async (observation) => {
         const currentExecution = durableExecution;

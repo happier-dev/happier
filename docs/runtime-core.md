@@ -6459,8 +6459,10 @@ recovery releases the original Pending input, the observer reads its newly
 accepted turn under the same ID. The Workflow keeps the original input
 correspondence and totals usage across distinct observed inputs. Stop after a
 restart cancels the input currently running. An ended recovery supplies its typed
-reason as the step failure. The step's authored deadline covers the scheduler
-wait and the continued reply, including after daemon restart. Account recovery
+reason as the step failure. The step's authored limit begins when an Agent first
+accepts the input, including a continuation that follows refusal before acceptance.
+Waiting for an account before acceptance is outside that limit. The stored cutoff
+covers the continued reply and later scheduler waits, including after daemon restart. Account recovery
 can continue after the step times out. Daemon shutdown leaves the step available
 for startup recovery to rejoin. If the Home refuses access to a continued reply,
 the Workflow ends the step with that refusal.
