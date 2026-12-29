@@ -1,5 +1,6 @@
 import { openDiscussionArtifactWrappedKeyV1, openDiscussionTaskWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
-import { artifactDataKeyOpeningPurposesV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { artifactDataKeyOpeningBindingV1, artifactDataKeyOpeningPurposesV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import type { DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
 import { DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
@@ -12,7 +13,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { decodeBase64, decryptWithDataKeyResult } from '@/api/encryption';
 import { openResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKey, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { admitOwnItemPlainMode, isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
-import { isPlainItemCommentDiscussionV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
+import { isPlainItemCommentDiscussionV1, readDiscussionAnchorArtifactIdV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 
 type DiscussionKeyCredentials = Parameters<typeof openResourceDataKey>[0]['credentials'];
@@ -37,7 +38,9 @@ async function openWrappedKey(openWrapped: typeof openDiscussionTaskWrappedKeyV1
 }
 
 export async function openCliDiscussionKey(credentials: DiscussionKeyCredentials,
-  row: Pick<DiscussionSummaryV1, 'id' | 'encryptionMode' | 'dataEncryptionKey' | 'taskKey' | 'artifactKey'>, history?: ResourceDataKeyHistory): Promise<ResourceDataKey> {
+  row: Pick<DiscussionSummaryV1, 'id' | 'encryptionMode' | 'dataEncryptionKey' | 'taskKey' | 'artifactKey'>
+    & Partial<Pick<DiscussionSummaryV1, 'anchor'>>,
+  history?: ResourceDataKeyHistory, readAnchor?: () => Promise<DiscussionSummaryV1['anchor']>): Promise<ResourceDataKey> {
   if (row.taskKey) {
     if (row.encryptionMode !== 'e2ee' || row.dataEncryptionKey !== null) throw new ResourceDataKeyUnavailableError();
     return openCliDiscussionTaskKey(credentials, row.taskKey.wrappedDiscussionKey, row.taskKey.encryptedTaskKey, history);
@@ -45,9 +48,17 @@ export async function openCliDiscussionKey(credentials: DiscussionKeyCredentials
   // The caller's own envelope comes first. Without one, whoever opens the commented item opens its comments with that key.
   if (row.artifactKey && row.encryptionMode === 'e2ee' && row.dataEncryptionKey === null) {
     const { wrappedDiscussionKey, encryptedArtifactKey } = row.artifactKey;
+    let anchor = row.anchor;
+    if (anchor === undefined && readAnchor && readEncryptedDataKeyEnvelopeV1Base64Tag(encryptedArtifactKey) === ENCRYPTED_DATA_KEY_SELF_TAG) {
+      anchor = await readAnchor();
+    }
+    const artifactId = readDiscussionAnchorArtifactIdV1(anchor);
+    const bindings = artifactDataKeyOpeningPurposesV1(undefined).flatMap(purpose => purpose === 'library-item'
+      ? artifactId === null ? [] : [artifactDataKeyOpeningBindingV1(purpose, artifactId)]
+      : [{ purpose }]);
     // The current key answers for every purpose before the recovery history is asked.
     const attempts = [undefined, ...(history ? [history] : [])].flatMap(keys =>
-      artifactDataKeyOpeningPurposesV1(undefined).map(purpose => ({ purpose, history: keys })));
+      bindings.map(binding => ({ ...binding, history: keys })));
     for (const attempt of attempts) {
       const artifact = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedArtifactKey, ...attempt })
         .catch((error: unknown) => {

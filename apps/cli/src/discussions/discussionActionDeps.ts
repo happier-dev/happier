@@ -126,7 +126,8 @@ type DiscussionActionFixedHome =
 type OpenedDiscussionAttachment = Readonly<{
   discussionId: string; messageId: string; reference: BinaryBlobReferenceV1; key: ResourceDataKey;
 }>;
-type DiscussionKeyRow = NonNullable<DiscussionMessagesResponseV1['keyContext']> & Pick<DiscussionSummaryV1, 'id'>;
+type DiscussionKeyRow = NonNullable<DiscussionMessagesResponseV1['keyContext']> & Pick<DiscussionSummaryV1, 'id'>
+  & Partial<Pick<DiscussionSummaryV1, 'anchor'>>;
 type DiscussionActionDeps = Readonly<{
   discussionAction: NonNullable<ActionExecutorDeps['discussionAction']>;
   readOpenedAttachment: (input: OpenedDiscussionAttachment & Readonly<{ throughSeq: number; signal: AbortSignal }>) => Promise<unknown>;
@@ -192,9 +193,9 @@ export function createDiscussionActionDeps(options: Readonly<{
     id => id === serverId || id === options.serverIdentityId ? options.serverIdentityId : null);
 
   async function openDiscussionKey(row: DiscussionKeyRow,
-    history?: ResourceDataKeyHistory): Promise<ResourceDataKey> {
+    history?: ResourceDataKeyHistory, readAnchor?: () => Promise<DiscussionSummaryV1['anchor']>): Promise<ResourceDataKey> {
     if (!row.keyReadiness) throw new DiscussionRequestError('encryption_material_unavailable');
-    try { return await openCliDiscussionKey(options.credentials, row, history); }
+    try { return await openCliDiscussionKey(options.credentials, row, history, readAnchor); }
     catch (error) {
       if (!history || error instanceof ResourceDataKeyUnavailableError) throw new DiscussionRequestError('encryption_material_unavailable');
       throw error;
@@ -752,8 +753,12 @@ export function createDiscussionActionDeps(options: Readonly<{
         if (cutoff !== undefined && (value.messageSeq > cutoff || value.messages.some(message => message.seq > cutoff))) {
           return failure('discussion_content_unavailable');
         }
-        // Earlier Homes omit the representation. A returned key context, including a locked one, is authoritative.
-        const key = preOpenedKey ?? (value.messages.length ? await openKey(value.keyContext ? { ...value.keyContext, id: args.discussionId } : await getSummary(args.discussionId)) : null);
+        // A returned key context, including a locked one, owns the key. Its item identity comes from the summary anchor.
+        const key = preOpenedKey ?? (value.messages.length
+          ? value.keyContext
+            ? await openDiscussionKey({ ...value.keyContext, id: args.discussionId }, history, async () => (await getSummary(args.discussionId)).anchor)
+            : await openKey(await getSummary(args.discussionId))
+          : null);
         const messages = key ? value.messages.map(row => projectMessage(key, args.discussionId, row)) : [];
         return DiscussionReadResultV1Schema.parse({ ...envelope, discussionId: args.discussionId, messages,
           hasMoreOlder: value.hasMoreOlder, messageSeq: value.messageSeq, incomplete: messages.some(row => row.content === null) });

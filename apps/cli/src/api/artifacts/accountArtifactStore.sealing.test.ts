@@ -362,7 +362,7 @@ it('opens a saved personal deployment target link automatically after sealing wi
     expectedOwner: { kind: 'account', accountId: 'another-account' } }))).resolves.toBeNull();
 });
 
-it('seals a new Review as its Account, and leaves Docs and Designs without that mark', async () => {
+it('seals new Reviews and prompts as their Account, and uses a recipient copy for Designs', async () => {
   const f = await fixture('e2ee');
   const reviewId = 'review-1';
   const sealed: Record<string, unknown> = {};
@@ -372,7 +372,7 @@ it('seals a new Review as its Account, and leaves Docs and Designs without that 
     sealed[header.kind] = readEncryptedDataKeyEnvelopeV1Base64Tag(f.created()?.dataEncryptionKey ?? '');
   }
   expect(sealed).toEqual({ [REVIEW_ARTIFACT_KIND_V1]: ENCRYPTED_DATA_KEY_SELF_TAG,
-    [PROMPT_DOC_ARTIFACT_KIND_V2]: ENCRYPTED_DATA_KEY_OTHER_TAG, [DESIGN_WORK_ARTIFACT_KIND_V1]: ENCRYPTED_DATA_KEY_OTHER_TAG });
+    [PROMPT_DOC_ARTIFACT_KIND_V2]: ENCRYPTED_DATA_KEY_SELF_TAG, [DESIGN_WORK_ARTIFACT_KIND_V1]: ENCRYPTED_DATA_KEY_OTHER_TAG });
 });
 
 it('keeps an older encrypted archive readable but requires authorship for execution', async () => {

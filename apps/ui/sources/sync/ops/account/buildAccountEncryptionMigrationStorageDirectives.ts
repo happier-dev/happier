@@ -1,4 +1,4 @@
-import { ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1, resolveArtifactDataKeyPurposeV1, resolveArtifactLibraryItemOwnKeyPurposeV1,
+import { artifactDataKeyOpeningPurposesV1, resolveArtifactDataKeyPurposeV1, resolveArtifactLibraryItemOwnKeyPurposeV1,
     WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { AccountRecipientKeyUnavailableError, sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -410,12 +410,16 @@ async function openArtifactRow(params: Readonly<{
         'encrypted Artifact storage',
     );
     const purpose = params.row.dataKeyPurpose ?? 'artifact';
-    const openDataKey = (dataKeyPurpose: typeof purpose | typeof ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1) =>
-        encryption.decryptEncryptionKey(params.row.dataEncryptionKey, { dataKeyPurpose, workClass: 'interactive' });
-    // Reviews and plugin archives saved before they had their own purpose open as every other item.
-    const dataKey = await openDataKey(purpose)
-        ?? (purpose === 'artifact' ? await openDataKey(ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1) : null)
-        ?? (purpose === 'review' || purpose === 'plugin-archive' ? await openDataKey('artifact') : null);
+    const purposes = purpose === 'artifact' ? artifactDataKeyOpeningPurposesV1('artifact')
+        : purpose === 'account-notice' ? [purpose] as const : [purpose, 'artifact'] as const;
+    let dataKey: Uint8Array | null = null;
+    for (const dataKeyPurpose of purposes) {
+        dataKey = await encryption.decryptEncryptionKey(params.row.dataEncryptionKey, {
+            workClass: 'interactive',
+            ...(dataKeyPurpose === 'library-item' ? { dataKeyPurpose, artifactId: params.row.id } : { dataKeyPurpose }),
+        });
+        if (dataKey) break;
+    }
     if (!dataKey) {
         throw new Error(`Failed to open Artifact data key (${params.row.id})`);
     }
@@ -613,7 +617,8 @@ export async function buildArtifactDirective(params: Readonly<{
                 && (libraryPurpose || header.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 || header.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1
                     || header.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 || header.kind === DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1)
                 ? encodeBase64(await requireEncryption(params.targetEncryption, 'target Artifact storage')
-                    .sealOwnResourceDataKey(dataKey, { custody: 'content-root', purpose: libraryPurpose ?? dataKeyPurpose }), 'base64')
+                    .sealOwnResourceDataKey(dataKey, { custody: 'content-root',
+                        ...(libraryPurpose ? { purpose: libraryPurpose, artifactId: row.id } : { purpose: dataKeyPurpose }) }), 'base64')
                 : await sealOwnerKey(dataKey, dataKeyPurpose),
             revisions: await Promise.all(opened.revisions.map(async revision => ({
                 bodyVersion: revision.bodyVersion, expectedBody: revision.expectedBody,

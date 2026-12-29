@@ -5,7 +5,7 @@ import {
   ENCRYPTED_DATA_KEY_SELF_TAG,
   readEncryptedDataKeyEnvelopeV1Tag,
 } from './encryptedDataKeyEnvelopeFormatV1.js';
-import { deriveAccountXWingSeedV1, type EncryptedDataKeyPurpose } from './keyDerivation.js';
+import { deriveAccountXWingSeedV1, deriveDataKeyReadSelfWrappingKeyV1, type DataKeyReadBindingV1, type EncryptedDataKeyPurpose } from './keyDerivation.js';
 import type { XWingBoxDigest, XWingDraft11Recipient } from './xWingBoxV1.js';
 import type { XWingDraft11KeygenKem } from './xWingDraft11.js';
 
@@ -27,10 +27,19 @@ export function* accountDataKeyPredecessorsV1(
 export function createAccountDataKeyRootOpenerV1(kem: XWingDraft11KeygenKem, digest?: XWingBoxDigest) {
   let recipients: Map<object, XWingDraft11Recipient> | undefined = new Map();
   return {
-    open(envelope: Uint8Array, purpose: EncryptedDataKeyPurpose, root: Uint8Array, identity: object = root): Uint8Array | null {
+    open(envelope: Uint8Array, input: DataKeyReadBindingV1 | Exclude<EncryptedDataKeyPurpose, 'library-item'>,
+      root: Uint8Array, identity: object = root): Uint8Array | null {
+      const binding = typeof input === 'string' ? { purpose: input } : input;
       const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope);
-      if (tag === ENCRYPTED_DATA_KEY_SELF_TAG) return openEncryptedDataKeyEnvelopeV1({ envelope, purpose, contentRoot: root });
-      if (tag !== ENCRYPTED_DATA_KEY_OTHER_TAG) return null;
+      if (tag === ENCRYPTED_DATA_KEY_SELF_TAG) {
+        if (root.byteLength !== 32) return null;
+        const selfWrappingKey = deriveDataKeyReadSelfWrappingKeyV1(root, binding);
+        try {
+          return openEncryptedDataKeyEnvelopeV1({ envelope, selfWrappingKey });
+        } finally { selfWrappingKey.fill(0); }
+      }
+      const { purpose } = binding;
+      if (tag !== ENCRYPTED_DATA_KEY_OTHER_TAG || purpose === 'library-item' || purpose === 'library-item-unbound') return null;
       let recipient = recipients?.get(identity);
       if (!recipient) {
         const seed = deriveAccountXWingSeedV1(root);

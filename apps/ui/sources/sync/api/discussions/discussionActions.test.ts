@@ -11,14 +11,14 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch'
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
-import { DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionQueryV1Schema, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1, type DiscussionPostRequestV1 } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_HTTP_PATHS_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionQueryV1Schema, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1, type DiscussionPostRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { DiscussionInviteRequestV1Schema, DiscussionOwnerTransferRequestV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { CanvasEditProposeInputV1Schema, prepareCanvasDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { CoordinationMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
 import { emptyItemSharesV1, setItemShareAudiencesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
-import { createDiscussionActionAdapter, createDiscussionClient, createDiscussionStoredContentCodec, readDiscussionAttentionPage } from './discussionActions';
+import { createDiscussionActionAdapter, createDiscussionClient, createDiscussionStoredContentCodec, readDiscussionAttentionPage, readDiscussionExactMessages } from './discussionActions';
 import { createArtifactAccessApi } from '@/sync/api/artifacts/apiArtifacts';
 import { MessageReactionMutationV1Schema, type ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { Encryption } from '@/sync/encryption/encryption';
@@ -359,13 +359,29 @@ describe('Discussion key-opening demand', () => {
         const artifactKey = new Uint8Array(32).fill(33);
         const wrappedDiscussionKey = await sealDiscussionArtifactWrappedKeyV1(current.id, discussionKey, artifactKey,
             createUiTaskResourceCrypto(encryption).seal);
-        const encryptedArtifactKey = encodeBase64(await encryption.sealOwnResourceDataKey(artifactKey, { custody: 'content-root', purpose: 'library-item' }));
-        const carrier = { ...current, dataEncryptionKey: null, artifactKey: { wrappedDiscussionKey, encryptedArtifactKey } };
-        const reader = createDiscussionActionAdapter({ scope, encryption, availability: 'available', accountMode: 'e2ee',
-            request: (path, init) => path === '/v1/discussions/' + current.id
-                ? Promise.resolve(json({ discussion: carrier })) : transport.request(path, init) });
+        const artifactId = 'saved-prompt';
+        const encryptedArtifactKey = encodeBase64(await encryption.sealOwnResourceDataKey(artifactKey,
+            { custody: 'content-root', purpose: 'library-item', artifactId }));
+        const carrier = { ...current, dataEncryptionKey: null, artifactKey: { wrappedDiscussionKey, encryptedArtifactKey },
+            anchor: { kind: 'doc', doc: { ref: { kind: 'doc', serverId: scope.serverId, artifactId },
+                revision: { headerVersion: 1, bodyVersion: 1 } } } };
+        const keyContext = { encryptionMode: carrier.encryptionMode, keyReadiness: true, dataEncryptionKey: null, artifactKey: carrier.artifactKey };
+        const options = { scope, encryption, availability: 'available', accountMode: 'e2ee',
+            request: async (path: string) => {
+                if (path === DISCUSSION_HTTP_PATHS_V1.readBatch) return json({ discussions: [carrier] });
+                if (path === DISCUSSION_HTTP_PATHS_V1.exactMessages) return json({
+                    discussions: [{ discussionId: current.id, titleContent: current.titleContent, keyContext, messages: transport.messages }],
+                });
+                if (new URL(path, 'https://home.invalid').pathname.endsWith('/messages')) return json({
+                    keyContext, messages: transport.messages, hasMoreOlder: false, messageSeq: 1,
+                });
+                return json({ discussion: carrier });
+            } } as const;
+        const reader = createDiscussionActionAdapter(options);
         expect(await reader({ actionId: 'discussion.read', input: { discussionId: current.id }, context }))
             .toMatchObject({ messages: [{ content }], incomplete: false });
+        expect(await readDiscussionExactMessages(options, [{ discussionId: current.id, messageId: transport.messages[0]!.id }]))
+            .toMatchObject({ kind: 'succeeded', value: { discussions: [{ messages: [{ content }] }] } });
     });
 
     it.each(['database_transaction_timeout', 'database_transaction_conflict_exhausted'])('retains %s from a refused Discussion read', async error => {

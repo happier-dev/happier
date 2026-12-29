@@ -18,7 +18,7 @@ import {
 import {
   deriveDataKeySelfWrappingKeyV1,
   isEncryptedDataKeyPurpose,
-  type EncryptedDataKeyPurpose, type ResourceDataKeyPurpose,
+  type DataKeySelfBindingV1, type EncryptedDataKeyPurpose, type ResourceDataKeyPurpose,
 } from './keyDerivation.js';
 
 export {
@@ -57,7 +57,7 @@ type SealInput = Readonly<{
   randomBytes: (length: number) => Uint8Array;
 }>;
 
-type SelfMaterial = Readonly<{ purpose: EncryptedDataKeyPurpose; contentRoot: Uint8Array }>;
+type SelfMaterial = DataKeySelfBindingV1 & Readonly<{ contentRoot: Uint8Array }>;
 
 /**
  * Account recipients carry no context. A transfer key is always bound to its
@@ -73,15 +73,13 @@ type OtherMaterial = OtherContext & Readonly<{ kem: XWingDraft11Kem; digest?: XW
 const emptyContext = new Uint8Array(0);
 
 /** Seal an own-resource key using the custody already admitted by its writer. */
-export function sealOwnResourceDataKeyEnvelopeV1(params: SealInput & Readonly<{
-  purpose: ResourceDataKeyPurpose;
-}> & (
+export function sealOwnResourceDataKeyEnvelopeV1(params: SealInput & DataKeySelfBindingV1<ResourceDataKeyPurpose> & (
   | Readonly<{ contentRoot: Uint8Array; predecessorPublicKey?: never }>
   | Readonly<{ predecessorPublicKey: Uint8Array; contentRoot?: never }>
 )): Uint8Array<ArrayBuffer> {
   const { purpose, dataKey, randomBytes } = params;
   if (params.contentRoot !== undefined) {
-    return sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose, dataKey, randomBytes, contentRoot: params.contentRoot });
+    return sealEncryptedDataKeyEnvelopeV1({ ...params, suite: 'self', contentRoot: params.contentRoot });
   }
   return sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose, dataKey, randomBytes, recipientPublicKey: params.predecessorPublicKey });
 }
@@ -100,7 +98,7 @@ export function sealEncryptedDataKeyEnvelopeV1(params: SealInput & (
   }
   if (params.suite === 'self') {
     const nonce = params.randomBytes(tweetnacl.secretbox.nonceLength);
-    const key = deriveDataKeySelfWrappingKeyV1(params.contentRoot, params.purpose);
+    const key = deriveDataKeySelfWrappingKeyV1(params.contentRoot, params);
     try {
       const boxed = tweetnacl.secretbox(params.dataKey, nonce, key);
       const out = new Uint8Array(ENCRYPTED_DATA_KEY_ENVELOPE_SUITES[ENCRYPTED_DATA_KEY_SELF_TAG].bytes);
@@ -139,7 +137,7 @@ export function openEncryptedDataKeyEnvelopeV1(params: Readonly<{
   }
   if (tag === ENCRYPTED_DATA_KEY_SELF_TAG) {
     const derivedKey = 'contentRoot' in params && params.contentRoot.byteLength === ENCRYPTED_DATA_KEY_V1_BYTES
-      ? deriveDataKeySelfWrappingKeyV1(params.contentRoot, params.purpose)
+      ? deriveDataKeySelfWrappingKeyV1(params.contentRoot, params)
       : null;
     const key = 'selfWrappingKey' in params ? params.selfWrappingKey : derivedKey;
     if (key?.byteLength !== ENCRYPTED_DATA_KEY_V1_BYTES) return null;

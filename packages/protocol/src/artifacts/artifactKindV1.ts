@@ -1,4 +1,5 @@
 import { z } from '../zodRuntimePolicy.js';
+import type { DataKeyReadBindingV1 } from '../crypto/keyDerivation.js';
 import { createServerHttpRequestBodyItemBudgetV1 } from '../server/http/requestBodyBoundsV1.js';
 import { APPROVAL_ARTIFACT_KINDS_V1, ApprovalArtifactQueryHintsV1Schema, deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1,
   isApprovalArtifactSubjectIndexedKindV1,
@@ -226,6 +227,12 @@ export function artifactKindHasIndexedChildrenV1(kind: string): boolean {
 }
 
 export type ArtifactDataKeyPurposeV1 = 'artifact' | 'account-notice' | 'review' | 'plugin-archive' | 'library-item';
+export type ArtifactDataKeyOpeningPurposeV1 = DataKeyReadBindingV1<ArtifactDataKeyPurposeV1>['purpose'];
+
+export function artifactDataKeyOpeningBindingV1(purpose: ArtifactDataKeyOpeningPurposeV1, artifactId: string):
+  DataKeyReadBindingV1<ArtifactDataKeyPurposeV1> {
+  return purpose === 'library-item' ? { purpose, artifactId } : { purpose };
+}
 
 /** Prompt documents and skill bundles share an own-copy purpose. Recipient copies keep the original purpose. */
 export const ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1 = 'library-item' satisfies ArtifactDataKeyPurposeV1;
@@ -241,11 +248,11 @@ export function resolveArtifactLibraryItemOwnKeyPurposeV1(
 
 /**
  * What an item's data key is sealed for. Account Notices, Reviews and plugin archives have a purpose of their own; every
- * other kind shares one. A copy sealed by an Account to itself names no item: for a Workflow, an Environment, a target
- * link or a plugin archive it is the proof that its owner saved it. So Documents and Designs, which share a purpose with
- * Workflows, never get such a copy, not even for their comments.
+ * other kind shares one. An ordinary own copy for a Workflow, Environment, target link, or plugin archive uses the
+ * purpose alone. Documents and Designs share a purpose with Workflows and use recipient copies. Prompt and skill
+ * own copies have a separate purpose bound to the item ID.
  */
-export function resolveArtifactDataKeyPurposeV1(kind: unknown): ArtifactDataKeyPurposeV1 {
+export function resolveArtifactDataKeyPurposeV1(kind: unknown): Exclude<ArtifactDataKeyPurposeV1, 'library-item'> {
   if (kind === REVIEW_ARTIFACT_KIND_V1) return 'review';
   if (kind === PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1 || kind === PLUGIN_PACKAGE_ASSET_ARCHIVE_KIND_V1) return 'plugin-archive';
   return typeof kind === 'string' && (kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1 || deploymentNoticeEnvironmentIndexedKindV1(kind) !== null)
@@ -258,12 +265,15 @@ export function resolveArtifactDataKeyPurposeV1(kind: unknown): ArtifactDataKeyP
  * `isArtifactAuthoredByOwnKeyCopyV1` reads the kind from the opened header. Reviews and archives saved
  * before they had their own purpose stay readable. An ordinary item can retain a library-item key after a kind change.
  */
-export function artifactDataKeyOpeningPurposesV1(kindHint: string | null | undefined): readonly ArtifactDataKeyPurposeV1[] {
+export function artifactDataKeyOpeningPurposesV1(kindHint: typeof PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1):
+  readonly ('plugin-archive' | 'artifact')[];
+export function artifactDataKeyOpeningPurposesV1(kindHint: string | null | undefined): readonly ArtifactDataKeyOpeningPurposeV1[];
+export function artifactDataKeyOpeningPurposesV1(kindHint: string | null | undefined): readonly ArtifactDataKeyOpeningPurposeV1[] {
   const purpose = resolveArtifactDataKeyPurposeV1(kindHint);
   if (purpose === 'account-notice') return [purpose];
   if (purpose !== 'artifact') return [purpose, 'artifact'];
-  if (kindHint === PROMPT_DOC_ARTIFACT_KIND_V2 || kindHint === PROMPT_BUNDLE_ARTIFACT_KIND_V2) return ['library-item', 'artifact'];
-  return kindHint == null ? ['artifact', 'library-item', 'review'] : ['artifact', 'library-item'];
+  if (kindHint === PROMPT_DOC_ARTIFACT_KIND_V2 || kindHint === PROMPT_BUNDLE_ARTIFACT_KIND_V2) return ['library-item', 'artifact', 'library-item-unbound'];
+  return kindHint == null ? ['artifact', 'library-item', 'review', 'library-item-unbound'] : ['artifact', 'library-item', 'library-item-unbound'];
 }
 
 /** Whether the Account's own copy of the key, opened with this purpose, proves that the Account saved an item with this header. */

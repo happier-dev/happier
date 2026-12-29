@@ -144,7 +144,7 @@ jobjectArray openDataKeyBatch(JNIEnv *env, jobjectArray envelopes, Open open) {
     if (item == nullptr) continue;
     const auto envelope = toVector(env, item);
     env->DeleteLocalRef(item);
-    if (open(envelope, opened)) {
+    if (open(index, envelope, opened)) {
       auto value = toJByteArray(env, opened);
       if (value != nullptr) {
         env->SetObjectArrayElement(result, index, value);
@@ -159,12 +159,24 @@ jobjectArray openDataKeyBatch(JNIEnv *env, jobjectArray envelopes, Open open) {
 
 extern "C" JNIEXPORT jobjectArray JNICALL
 Java_dev_happier_cryptoworker_HappierCryptoWorkerNative_openDataKeyEnvelopeV1Batch(
-    JNIEnv *env, jclass, jobjectArray envelopes, jbyteArray legacyValue, jbyteArray selfValue) {
+    JNIEnv *env, jclass, jobjectArray envelopes, jbyteArray legacyValue, jbyteArray selfValue,
+    jobjectArray itemSelfValues) {
   const bool ready = sodium_init() >= 0;
   auto legacyKey = legacyValue == nullptr ? std::vector<unsigned char>{} : toVector(env, legacyValue);
   auto selfKey = selfValue == nullptr ? std::vector<unsigned char>{} : toVector(env, selfValue);
-  auto result = openDataKeyBatch(env, envelopes, [&](const auto &envelope, auto &opened) {
-    return ready && openDataKeyEnvelope(envelope, legacyKey, selfKey, opened);
+  auto result = openDataKeyBatch(env, envelopes, [&](jsize index, const auto &envelope, auto &opened) {
+    if (!ready) return false;
+    if (itemSelfValues != nullptr && envelope.size() == kSelfEnvelopeBytes && envelope[0] == kSelfTag) {
+      auto itemSelfValue = static_cast<jbyteArray>(env->GetObjectArrayElement(itemSelfValues, index));
+      if (itemSelfValue != nullptr) {
+        auto itemSelfKey = toVector(env, itemSelfValue);
+        env->DeleteLocalRef(itemSelfValue);
+        const bool authenticated = openDataKeyEnvelope(envelope, legacyKey, itemSelfKey, opened);
+        if (!itemSelfKey.empty()) sodium_memzero(itemSelfKey.data(), itemSelfKey.size());
+        return authenticated;
+      }
+    }
+    return openDataKeyEnvelope(envelope, legacyKey, selfKey, opened);
   });
   if (!legacyKey.empty()) sodium_memzero(legacyKey.data(), legacyKey.size());
   if (!selfKey.empty()) sodium_memzero(selfKey.data(), selfKey.size());
@@ -183,7 +195,7 @@ Java_dev_happier_cryptoworker_HappierCryptoWorkerNative_openOtherDataKeyEnvelope
     const auto publicKey = publicKeyValue == nullptr ? std::vector<unsigned char>{} : toVector(env, publicKeyValue);
     other.initialize(seed, context, publicKeyValue == nullptr ? nullptr : &publicKey);
   }
-  return openDataKeyBatch(env, bodies, [&](const auto &body, auto &opened) {
+  return openDataKeyBatch(env, bodies, [&](jsize, const auto &body, auto &opened) {
     return other.open(body, static_cast<size_t>(plaintextBytes), opened);
   });
 }

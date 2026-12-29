@@ -60,7 +60,7 @@ import { createResourceDataKey, openResourceDataKey, openResourceDataKeyEnvelope
 import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
-import { openDiscussionArtifactWrappedKeyV1, openDiscussionTaskWrappedKeyV1, sealDiscussionTaskWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
+import { openDiscussionArtifactWrappedKeyV1, openDiscussionTaskWrappedKeyV1, sealDiscussionArtifactWrappedKeyV1, sealDiscussionTaskWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { artifactReadResponse, storedDocumentHeaderRow } from '@/testkit/http/artifactHome';
 import { deriveKey } from '@/utils/deriveKey';
@@ -1708,6 +1708,34 @@ describe('Home Discussion resource transport', () => {
     expect(await read(args)).toMatchObject({ messages: [{ content }], incomplete: false });
     expect(axiosRequest.mock.calls.map(([request]) => new URL(request.url).pathname))
       .toEqual([`/v1/discussions/${discussionId}/messages`, `/v1/discussions/${discussionId}`]);
+  });
+
+  it('opens an exact prompt comment using the returned key context and the stored anchor', async () => {
+    const artifactId = 'commented-prompt';
+    const item = await createResourceDataKey({ suite: 'self', purpose: 'library-item', artifactId, credentials, mode: 'e2ee' });
+    if (item.mode !== 'e2ee') throw new Error('Expected encrypted item key');
+    const discussionDataKey = new Uint8Array(32).fill(17);
+    const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: discussionDataKey, encryptionVariant: 'dataKey' as const } };
+    const wrappedDiscussionKey = await sealDiscussionArtifactWrappedKeyV1(discussionId, discussionDataKey, item.dataKey,
+      async (value, key) => encodeBase64(encryptWithDataKey(value, key)));
+    const page = DiscussionMessagesResponseV1Schema.parse({
+      messages: [wireMessage(crypto)], hasMoreOlder: false, messageSeq: 1,
+      keyContext: { encryptionMode: 'e2ee', keyReadiness: true, dataEncryptionKey: null,
+        artifactKey: { wrappedDiscussionKey, encryptedArtifactKey: item.dataEncryptionKey } },
+    });
+    const summary = DiscussionSummaryV1Schema.parse({ ...wireSummary(crypto), keyReadiness: false,
+      anchor: { kind: 'doc', doc: { ref: { kind: 'doc', artifactId, serverId: 'server-1' }, revision: { headerVersion: 1, bodyVersion: 1 } } },
+    });
+    axiosRequest.mockImplementation(async ({ url }) => {
+      const path = new URL(url).pathname;
+      if (path === `/v1/discussions/${discussionId}/messages`) return { status: 200, data: page };
+      if (path === `/v1/discussions/${discussionId}`) return { status: 200, data: { discussion: summary } };
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    await expect(action({ credentials })({ actionId: 'discussion.read',
+      input: { discussionId, messageId: 'message-1', throughSeq: 1 }, context }))
+      .resolves.toMatchObject({ messages: [{ content }], incomplete: false });
   });
 
   it('intersects exact attachment reads with the protected original cutoff', async () => {

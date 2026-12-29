@@ -237,16 +237,28 @@ export function createNativeCryptoWorker(): NativeCryptoWorker {
                                 if (cleanup(false)) resolve({ status: 'ok', source: 'native', items });
                             }
                         };
-                        const items = request.items.map(item => cryptoWorkerBase64ToBytes(item.envelopeBase64)?.slice() ?? null);
+                        const transfer: ArrayBuffer[] = [];
+                        let itemSelfWrappingKeys: Array<Uint8Array<ArrayBuffer> | null | undefined> | undefined;
+                        const items = request.items.map((item, index) => {
+                            const envelope = cryptoWorkerBase64ToBytes(item.envelopeBase64)?.slice() ?? null;
+                            if (envelope) transfer.push(envelope.buffer);
+                            if (!request.other && item.selfWrappingKeyBase64 !== undefined) {
+                                const key = cryptoWorkerBase64ToBytes(item.selfWrappingKeyBase64)?.slice() ?? null;
+                                (itemSelfWrappingKeys ??= [])[index] = key;
+                                if (key) transfer.push(key.buffer);
+                            }
+                            return envelope;
+                        });
                         const encodedLegacyKey = request.material.recipientSecretKeyOrSeedBase64;
                         const recipient = encodedLegacyKey ? cryptoWorkerBase64ToBytes(encodedLegacyKey)?.slice() : undefined;
                         const encodedSelfKey = request.material.selfWrappingKeyBase64;
                         const selfWrappingKey = encodedSelfKey ? cryptoWorkerBase64ToBytes(encodedSelfKey)?.slice() : undefined;
                         const otherSeed = request.other ? cryptoWorkerBase64ToBytes(request.other.recipientSeedBase64)?.slice() : undefined;
                         const payload: WebCryptoWorkerPayload = { items, recipientSecretKeyOrSeed: recipient, selfWrappingKey,
+                            ...(itemSelfWrappingKeys ? { itemSelfWrappingKeys } : {}),
                             ...(otherSeed && request.other ? { other: { recipientSeed: otherSeed, purpose: request.other.purpose } } : {}) };
                         dispatchedWorker.postMessage(payload, [
-                            ...items.flatMap(item => item ? [item.buffer] : []),
+                            ...transfer,
                             ...(recipient ? [recipient.buffer] : []),
                             ...(selfWrappingKey ? [selfWrappingKey.buffer] : []),
                             ...(otherSeed ? [otherSeed.buffer] : []),

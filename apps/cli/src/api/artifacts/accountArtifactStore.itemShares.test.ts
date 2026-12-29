@@ -5,6 +5,7 @@ import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actio
 import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { shareArtifactWithV1 } from '@happier-dev/protocol/actions/executor/artifactShares';
+import { ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
 import { buildItemSharesKvKeyV1, emptyItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 
@@ -55,7 +56,13 @@ async function fixture() {
   vi.spyOn(axios, 'post').mockImplementation(async (url: string, body: unknown, config) => home.handle('POST', new URL(url).pathname, body, config));
   const storeOf = (signedIn: typeof credentials) => createAccountArtifactStore({ credentials: signedIn, serverIdentityId: homeId, getAccountEncryptionMode: async () => 'e2ee' });
   const store = storeOf(credentials);
-  const dataKey = async (id: string) => (await openResourceDataKeyEnvelope({ credentials, dataEncryptionKey: String(home.rows.get(id)!.dataEncryptionKey), purpose: 'artifact' }))!;
+  const dataKey = async (artifactId: string) => {
+    const dataEncryptionKey = String(home.rows.get(artifactId)!.dataEncryptionKey);
+    const key = await openResourceDataKeyEnvelope({ credentials, dataEncryptionKey, purpose: ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1, artifactId })
+      ?? await openResourceDataKeyEnvelope({ credentials, dataEncryptionKey, purpose: 'artifact' });
+    if (!key) throw new Error('Expected the stored Artifact key');
+    return key;
+  };
   /** Shares the folder with carol, whose record holds these items. */
   const folderShare = (items: readonly string[]) => store.executeSharedFolderAction(SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.setGrant,
     { folderId: 'retained', principal: { kind: 'account', accountId: 'carol' }, accessLevel: 'view' }, { keyholder: true,

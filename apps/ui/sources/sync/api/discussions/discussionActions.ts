@@ -12,8 +12,9 @@ import type { DiscussionCreateResultV1, DiscussionReadResultV1 } from '@happier-
 import { DocCollaborationActionOutputSchemasV1, deriveDocCommentDiscussionCreationLocalIdV1,
     type DocCommentReplyInputV1, type DocEditProposeInputV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { createArtifactAccessApi, fetchArtifactReadBatch } from '@/sync/api/artifacts/apiArtifacts';
-import { isPlainItemCommentDiscussionV1, readCommentedArtifactIdV1, resolveDiscussionCreationModeV1, withDiscussionCreationAnchorV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
+import { isPlainItemCommentDiscussionV1, readCommentedArtifactIdV1, readDiscussionAnchorArtifactIdV1, resolveDiscussionCreationModeV1, withDiscussionCreationAnchorV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import { artifactDataKeyOpeningPurposesV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { openArtifactForSealing } from '@/sync/domains/artifacts/artifactSealedHeader';
 import { ActionApprovalRequestCreatedResultSchema, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -270,15 +271,25 @@ async function readMutationKey(options: AdapterOptions, discussionId: string, si
 }
 
 async function openDiscussionArtifactDataKey(encryption: DiscussionAccountEncryption, envelope: string,
-    openingScope: Omit<Parameters<Encryption['decryptEncryptionKey']>[1], 'dataKeyPurpose'>, kindHint?: string | null) {
+    openingScope: NonNullable<Parameters<Encryption['decryptEncryptionKey']>[1]>, artifactId: string | null, kindHint?: string | null) {
     for (const dataKeyPurpose of artifactDataKeyOpeningPurposesV1(kindHint)) {
-        const dataKey = await encryption.decryptEncryptionKey(envelope, { ...openingScope, dataKeyPurpose });
+        const dataKey = dataKeyPurpose === 'library-item'
+            ? artifactId && await encryption.decryptEncryptionKey(envelope, { ...openingScope, dataKeyPurpose, artifactId })
+            : await encryption.decryptEncryptionKey(envelope, { ...openingScope, dataKeyPurpose });
         if (dataKey) return dataKey;
     }
     return null;
 }
 
-async function resourceKey(options: AdapterOptions, row: Pick<DiscussionSummaryV1, 'id' | 'encryptionMode' | 'keyReadiness' | 'dataEncryptionKey' | 'taskKey' | 'artifactKey'>,
+type DiscussionResourceKeyContext = Pick<DiscussionSummaryV1, 'id' | 'encryptionMode' | 'keyReadiness' | 'dataEncryptionKey' | 'taskKey' | 'artifactKey'>
+    & Partial<Pick<DiscussionSummaryV1, 'anchor'>>;
+
+function needsArtifactKeyAnchor(row: Omit<DiscussionResourceKeyContext, 'id'>): boolean {
+    return row.keyReadiness && row.encryptionMode === 'e2ee' && row.dataEncryptionKey === null && !!row.artifactKey
+        && readEncryptedDataKeyEnvelopeV1Base64Tag(row.artifactKey.encryptedArtifactKey) === ENCRYPTED_DATA_KEY_SELF_TAG;
+}
+
+async function resourceKey(options: AdapterOptions, row: DiscussionResourceKeyContext,
     workClass: CryptoWorkerWorkClass = 'interactive'): Promise<ResourceDataKey | null> {
     if (!row.keyReadiness) return null;
     try {
@@ -297,7 +308,8 @@ async function resourceKey(options: AdapterOptions, row: Pick<DiscussionSummaryV
         // The caller's own envelope comes first. Without one, whoever opens the commented Artifact opens its comments with that key.
         if (row.artifactKey && encryption && row.dataEncryptionKey === null) {
             const { encryptedArtifactKey, wrappedDiscussionKey } = row.artifactKey;
-            const artifactDataKey = await openDiscussionArtifactDataKey(encryption, encryptedArtifactKey, openingScope);
+            const artifactDataKey = await openDiscussionArtifactDataKey(encryption, encryptedArtifactKey, openingScope,
+                readDiscussionAnchorArtifactIdV1(row.anchor));
             if (!artifactDataKey) return null;
             try {
                 const dataKey = await openDiscussionArtifactWrappedKeyV1(row.id, wrappedDiscussionKey, artifactDataKey, createUiTaskResourceCrypto(null).open);
@@ -763,8 +775,14 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
             if (messageRead) {
                 const value = DiscussionMessagesResponseV1Schema.parse(payload);
                 if (value.messages.some(row => row.discussionId !== messageRead.discussionId)) throw refusal('outcome_unknown');
-                const key = value.messages.length === 0 ? null : await resourceKey(options,
-                    value.keyContext ? { ...value.keyContext, id: messageRead.discussionId } : taskThread ?? await getRawDiscussion(options, messageRead.discussionId, signal));
+                const keyContext = value.keyContext;
+                const key = value.messages.length === 0 ? null : await resourceKey(options, keyContext ? {
+                    ...keyContext,
+                    id: messageRead.discussionId,
+                    ...(needsArtifactKeyAnchor(keyContext) ? {
+                        anchor: (taskThread ?? await getRawDiscussion(options, messageRead.discussionId, signal)).anchor,
+                    } : {}),
+                } : taskThread ?? await getRawDiscussion(options, messageRead.discussionId, signal));
                 const messages = await Promise.all(value.messages.map(row => openMessage(serverId, key, row)));
                 return DiscussionReadResultV1Schema.parse({ ...envelope, discussionId: messageRead.discussionId, messages,
                     hasMoreOlder: value.hasMoreOlder, messageSeq: value.messageSeq, incomplete: messages.some(row => row.content === null) });
@@ -856,7 +874,7 @@ async function openCommentedArtifact(account: LazyActionAccountContext, artifact
     if (artifact.encryptionMode !== 'e2ee' || isPlainArtifactDataKeyMarker(envelope)) return null;
     const encryption = await resolveAccountContextEncryption(account);
     const dataKey = encryption && await openDiscussionArtifactDataKey(encryption, envelope,
-        { serverId: account.serverId, accountId: account.accountId, workClass: 'interactive', signal }, artifact.kindHint);
+        { serverId: account.serverId, accountId: account.accountId, workClass: 'interactive', signal }, artifactId, artifact.kindHint);
     const opened = dataKey && await openArtifactForSealing(dataKey, null, { ...artifact, id: artifactId });
     return dataKey && opened ? { mode: 'e2ee' as const, dataKey, ownerAccountId: opened.sealedFor?.ownerAccountId } : null;
 }
@@ -1013,6 +1031,11 @@ export async function readDiscussionAttentionPage(options: AdapterOptions, input
     }
 }
 
+async function fetchRawDiscussionSummaries(options: AdapterOptions, discussionIds: readonly string[], signal?: AbortSignal) {
+    return DiscussionReadBatchResponseV1Schema.parse(await readTransportJson(options, DISCUSSION_HTTP_PATHS_V1.readBatch,
+        'POST', DiscussionReadBatchRequestV1Schema.parse({ discussionIds }), signal));
+}
+
 export async function readDiscussionSummaries(options: AdapterOptions, discussionIds: readonly string[], signal?: AbortSignal):
     Promise<DiscussionClientOutcome<{
         discussions: readonly DiscussionOpenedSummaryV1[];
@@ -1020,8 +1043,7 @@ export async function readDiscussionSummaries(options: AdapterOptions, discussio
     }>> {
     if (options.availability === 'unavailable') return { kind: 'failed', errorCode: 'unsupported_action' };
     try {
-        const value = DiscussionReadBatchResponseV1Schema.parse(await readTransportJson(options, DISCUSSION_HTTP_PATHS_V1.readBatch,
-            'POST', DiscussionReadBatchRequestV1Schema.parse({ discussionIds }), signal));
+        const value = await fetchRawDiscussionSummaries(options, discussionIds, signal);
         const context = { surface: 'ui' as const, serverId: options.scope.serverId };
         const discussions = await Promise.all(value.discussions.map(row =>
             openSummary(options, row, options.scope.serverId, context, 'bulk')));
@@ -1042,7 +1064,7 @@ export type DiscussionExactMessagesResult = Readonly<{
 }>;
 
 /**
- * Batch codec for exact messages across Discussions (`POST /v1/discussions/messages/read`): one request, and each
+ * Batch codec for exact messages across Discussions (`POST /v1/discussions/messages/read`): each
  * group's title and messages opened with the key context in the same admitted response. The Home omits messages the
  * viewer cannot read, so an absent message is the caller's "not named here", never an error.
  */
@@ -1053,9 +1075,13 @@ export async function readDiscussionExactMessages(options: AdapterOptions, messa
         const value = DiscussionExactMessagesResponseV1Schema.parse(await readTransportJson(options, DISCUSSION_HTTP_PATHS_V1.exactMessages,
             'POST', DiscussionExactMessagesRequestV1Schema.parse({ messages }), signal, false,
             representation?.includeReactions ? DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1 : undefined));
+        const anchoredIds = value.discussions.filter(group => needsArtifactKeyAnchor(group.keyContext)).map(group => group.discussionId);
+        const anchors = new Map(anchoredIds.length
+            ? (await fetchRawDiscussionSummaries(options, anchoredIds, signal)).discussions.map(row => [row.id, row.anchor])
+            : []);
         const discussions = await Promise.all(value.discussions.map(async group => {
             if (group.messages.some(message => message.discussionId !== group.discussionId)) throw refusal('discussion_invalid_content');
-            const key = await resourceKey(options, { ...group.keyContext, id: group.discussionId }, 'bulk');
+            const key = await resourceKey(options, { ...group.keyContext, id: group.discussionId, anchor: anchors.get(group.discussionId) }, 'bulk');
             const [title, openedMessages] = await Promise.all([
                 openTitle(key, group.discussionId, group.titleContent),
                 Promise.all(group.messages.map(row => openMessage(options.scope.serverId, key, row))),

@@ -1,11 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import tweetnacl from 'tweetnacl';
 import { shareArtifactWithV1 } from '@happier-dev/protocol/actions/executor/artifactShares';
 import { EMPTY_ITEM_SHARE_AUDIENCE_V1, editSharedFolderV1, emptyItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
-import { ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1, resolveArtifactDataKeyPurposeV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { artifactDataKeyOpeningBindingV1, ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1, resolveArtifactDataKeyPurposeV1,
+  REVIEW_ARTIFACT_KIND_V1, type ArtifactDataKeyOpeningPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { deriveAccountContentRootV2, deriveDataKeyReadSelfWrappingKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -124,18 +128,43 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
     const artifacts = createKeepingArtifactHome(accountId, { carol });
     f.boundary.artifacts = artifacts;
     f.boundary.currentness = f.account.originalCurrentness;
-    const create = async (title: string) => (await f.originalStore.create({ header: { ...ownHeader, title }, body: title, savedBy })).artifactId;
-    const artifactId = await create('Before');
-    const otherId = await create('Other');
+    const create = async (artifactId: string, title: string) =>
+      (await f.originalStore.create({ artifactId, header: { ...ownHeader, title }, body: title, savedBy })).artifactId;
+    const artifactId = await create('before', 'Before');
+    const otherId = await create('other', 'Other');
     f.boundary.currentness = f.account.currentness;
     artifacts.writes.length = 0;
     const openAs = async (credentials: Parameters<typeof import('@/api/encryption/resourceDataKey').openResourceDataKeyEnvelope>[0]['credentials'], envelope: unknown,
-      purpose: ReturnType<typeof resolveArtifactDataKeyPurposeV1> | 'artifact-provenance' = 'artifact') => {
+      purpose: ArtifactDataKeyOpeningPurposeV1 | 'artifact-provenance' = 'artifact', id = artifactId) => {
       const { openResourceDataKeyEnvelope } = await import('@/api/encryption/resourceDataKey');
-      return openResourceDataKeyEnvelope({ credentials, dataEncryptionKey: String(envelope), purpose });
+      return openResourceDataKeyEnvelope({ credentials, dataEncryptionKey: String(envelope),
+        ...(purpose === 'artifact-provenance' ? { purpose } : artifactDataKeyOpeningBindingV1(purpose, id)) });
     };
     return { ...f, artifacts, artifactId, otherId, carol, openAs, original: { encryption: { type: 'legacy' as const, secret: f.account.original } } };
   }
+
+  it('requires the named prompt’s own key copy with current and retained Account roots', async () => {
+    await withTempDir('artifact-own-copy-identity-', async home => {
+      const f = await retained(home);
+      const options = { ownLibraryItemIds: new Set([f.artifactId]), prepareRecipients: false };
+      const readers = [f.originalStore, f.store(f.withoutOriginal)];
+      for (const reader of readers) {
+        await expect(reader.read(f.artifactId, options)).resolves.toMatchObject({ body: 'Before', authoredBy: 'account' });
+      }
+
+      const first = f.artifacts.rows.get(f.artifactId)!;
+      const second = f.artifacts.rows.get(f.otherId)!;
+      const firstKey = (await f.openAs(f.original, first.dataEncryptionKey, ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1))!;
+      const secondKey = (await f.openAs(f.original, second.dataEncryptionKey, ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1, f.otherId))!;
+      const underSecondKey = (value: string) => encodeBase64(encryptWithDataKey(decryptWithDataKey(decodeBase64(value), firstKey), secondKey));
+      f.artifacts.rows.set(f.artifactId, { ...first, dataEncryptionKey: second.dataEncryptionKey,
+        header: underSecondKey(String(first.header)), body: underSecondKey(String(first.body)) });
+
+      for (const reader of readers) {
+        await expect.soft(reader.read(f.artifactId, options)).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
+      }
+    });
+  });
 
   it('admits a saved approval result with its historical Account key and reads history only when needed', async () => {
     await withTempDir('rotated-approval-result-', async home => {
@@ -310,6 +339,36 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
     });
   });
 
+  it('reads and refreshes an older prompt without recovering an authorship mark', async () => {
+    await withTempDir('rotated-unbound-prompt-', async home => {
+      const f = await retained(home);
+      const row = f.artifacts.rows.get(f.artifactId)!;
+      const dataKey = (await f.openAs(f.original, row.dataEncryptionKey, ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1))!;
+      const contentRoot = deriveAccountContentRootV2(f.account.original);
+      const wrappingKey = deriveDataKeyReadSelfWrappingKeyV1(contentRoot, { purpose: 'library-item-unbound' });
+      const nonce = randomBytes(tweetnacl.secretbox.nonceLength);
+      const boxed = tweetnacl.secretbox(dataKey, nonce, wrappingKey);
+      const dataEncryptionKey = encodeBase64(Uint8Array.of(ENCRYPTED_DATA_KEY_SELF_TAG, ...nonce, ...boxed));
+      f.artifacts.rows.set(f.artifactId, { ...row, dataEncryptionKey });
+
+      const ordinaryRead = { prepareRecipients: false };
+      const ownRead = { ...ordinaryRead, ownLibraryItemIds: new Set([f.artifactId]) };
+      for (const reader of [f.originalStore, f.pairedStore]) {
+        const opened = await reader.read(f.artifactId, ordinaryRead);
+        expect(opened).toMatchObject({ body: 'Before' });
+        expect(opened).not.toHaveProperty('authoredBy');
+        await expect(reader.read(f.artifactId, ownRead)).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
+      }
+      const before = (await f.pairedStore.read(f.artifactId, ordinaryRead))!;
+      await expect(f.pairedStore.update({ artifactId: f.artifactId, expectedRevision: before.revision, header, body: 'After', savedBy }))
+        .resolves.toMatchObject({ ok: true });
+      const after = await f.pairedStore.read(f.artifactId, ordinaryRead);
+      expect(after).toMatchObject({ body: 'After' });
+      expect(after).not.toHaveProperty('authoredBy');
+      expect(await f.openAs(f.restored, f.artifacts.rows.get(f.artifactId)!.dataEncryptionKey)).toEqual(dataKey);
+    });
+  });
+
   it('reopens an own prompt across kind changes and opens its comment key before and after the edit', async () => {
     await withTempDir('artifact-kind-change-', async home => {
       const f = await retained(home);
@@ -322,10 +381,15 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
       const id = 'prompt-comment';
       const wrappedDiscussionKey = await sealDiscussionArtifactWrappedKeyV1(id, discussionKey, artifactKey,
         async (value, key) => encodeBase64(encryptWithDataKey(value, key)));
-      const comment = { id, encryptionMode: 'e2ee' as const, dataEncryptionKey: null, taskKey: null,
-        artifactKey: { wrappedDiscussionKey, encryptedArtifactKey: String(artifact.dataEncryptionKey) } };
+      const anchorFor = (artifactId: string) => ({
+        kind: 'doc', doc: { ref: { kind: 'doc', serverId: homeId, artifactId }, revision: { headerVersion: 1, bodyVersion: 1 } },
+      }) as const;
+      const comment = { id, encryptionMode: 'e2ee' as const, dataEncryptionKey: null,
+        anchor: anchorFor(f.artifactId), artifactKey: { wrappedDiscussionKey, encryptedArtifactKey: String(artifact.dataEncryptionKey) } };
       const readComment = () => openCliDiscussionKey(f.original, comment);
       await expect(readComment()).resolves.toMatchObject({ dataKey: discussionKey });
+      await expect(openCliDiscussionKey(f.original, { ...comment, anchor: anchorFor(f.otherId) }))
+        .rejects.toMatchObject({ code: 'resource_encryption_material_unavailable' });
 
       for (const kind of ['markdown', 'prompt_doc.v2']) {
         const previous = (await f.originalStore.read(f.artifactId))!;

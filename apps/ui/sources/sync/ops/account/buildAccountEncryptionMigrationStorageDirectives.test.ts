@@ -1188,7 +1188,8 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         const body = JSON.stringify({ v: 1, markdown: 'Saved prompt', createdAtMs: 1, updatedAtMs: 1 });
         const row = { id, ownership: { kind: 'ordinary' as const }, publicAudience: 'none' as const, dataKeyPurpose: 'artifact' as const,
             headerVersion: 1, bodyVersion: 1, revisions: [], header: await artifact.encryptHeader(header), body: await artifact.encryptBody({ body }),
-            dataEncryptionKey: Buffer.from(await accountEncryption.sealOwnResourceDataKey(dataKey, { custody: 'content-root', purpose: 'library-item' })).toString('base64') };
+            dataEncryptionKey: Buffer.from(await accountEncryption.sealOwnResourceDataKey(dataKey,
+                { custody: 'content-root', purpose: 'library-item', artifactId: id })).toString('base64') };
         const inputs = { ...emptyTransitionInventories, machines: [], todos: [], sessions: [] };
         const plain = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs, fromMode: 'e2ee', toMode: 'plain',
             sourceEncryption: accountEncryption, targetEncryption: null, artifacts: [row],
@@ -1203,7 +1204,9 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         if (encrypted.artifacts.action !== 'migrate') throw new Error('Missing encrypted Artifact');
         const sealed = encrypted.artifacts.items[0]!;
         expect(readEncryptedDataKeyEnvelopeV1Base64Tag(sealed.dataEncryptionKey)).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
-        const key = await accountEncryption.decryptEncryptionKey(sealed.dataEncryptionKey, { dataKeyPurpose: 'library-item' });
+        const key = await accountEncryption.decryptEncryptionKey(sealed.dataEncryptionKey, { dataKeyPurpose: 'library-item', artifactId: id });
+        expect(await accountEncryption.decryptEncryptionKey(sealed.dataEncryptionKey,
+            { dataKeyPurpose: 'library-item', artifactId: 'another-prompt' })).toBeNull();
         if (!key) throw new Error('Missing the saved prompt key');
         expect(await new ArtifactEncryption(key).decryptBody(sealed.body)).toMatchObject({ body });
     });

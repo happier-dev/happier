@@ -94,7 +94,7 @@ import { hashArtifactBinaryContent, openArtifactBinaryContent, sealArtifactBinar
 import { openArtifactPrivateRevisionMetadata, sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
 import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ArtifactHttpReadV1Schema, canWriteArtifactRevisionProvenanceV1, type ArtifactAccessRecipientCensusResponseV1, type ArtifactHttpReadV1, type ArtifactReadAudienceV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { REVIEW_ARTIFACT_KIND_V1, artifactDataKeyOpeningPurposesV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { REVIEW_ARTIFACT_KIND_V1, artifactDataKeyOpeningPurposesV1, type ArtifactDataKeyOpeningPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { isResourceDataKeyAuthoredByAccount } from '@/sync/encryption/resourceDataKey';
 import { computeReviewContentArtifactTagV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
@@ -177,7 +177,7 @@ export type ArtifactDataKeyCacheEntry = Readonly<{
     envelope: string;
     dataKey: Uint8Array;
     /** What the envelope was sealed for: the purpose it opened with. */
-    purpose?: ReturnType<typeof resolveArtifactDataKeyPurposeV1>;
+    purpose?: ArtifactDataKeyOpeningPurposeV1;
     /**
      * The opened list header beside the exact ciphertext it came from. Opening is a pure
      * function of (data key, ciphertext), so a refresh whose header is byte-identical
@@ -210,8 +210,12 @@ async function resolveArtifactDataKeys(params: {
 }): Promise<Map<string, Uint8Array | null>> {
     const { artifacts, encryption, artifactDataKeys, provenanceKeys } = params;
     const resolved = new Map<string, Uint8Array | null>();
-    type ContentPurpose = ReturnType<typeof resolveArtifactDataKeyPurposeV1>;
-    type KeyOpening = { envelope: string; purposes: readonly (ContentPurpose | 'artifact-provenance')[]; publish: (key: Uint8Array | null, purpose: ContentPurpose) => void };
+    type KeyOpening = {
+        artifactId: string;
+        envelope: string;
+        purposes: readonly (ArtifactDataKeyOpeningPurposeV1 | 'artifact-provenance')[];
+        publish: (key: Uint8Array | null, purpose: ArtifactDataKeyOpeningPurposeV1) => void;
+    };
     let pending: KeyOpening[] = [];
     const publishProvenance: Array<() => void> = [];
     let historyUnavailable = false;
@@ -228,7 +232,7 @@ async function resolveArtifactDataKeys(params: {
         if (sameContentKey) {
             resolved.set(id, cached.dataKey);
         } else {
-            pending.push({ envelope, purposes: artifactDataKeyOpeningPurposesV1(artifact.kindHint), publish: (dataKey, purpose) => {
+            pending.push({ artifactId: id, envelope, purposes: artifactDataKeyOpeningPurposesV1(artifact.kindHint), publish: (dataKey, purpose) => {
                 if (dataKey) artifactDataKeys.set(id, { envelope, dataKey, purpose });
                 else artifactDataKeys.delete(id);
                 resolved.set(id, dataKey);
@@ -238,7 +242,7 @@ async function resolveArtifactDataKeys(params: {
         if (sameContentKey && cached.provenanceEnvelope === provenanceEnvelope && cached.provenanceDataKey) {
             provenanceKeys.set(id, cached.provenanceDataKey);
         } else {
-            pending.push({ envelope: provenanceEnvelope, purposes: ['artifact-provenance'], publish: dataKey => {
+            pending.push({ artifactId: id, envelope: provenanceEnvelope, purposes: ['artifact-provenance'], publish: dataKey => {
                 publishProvenance.push(() => {
                     const entry = artifactDataKeys.get(id);
                     if (entry?.envelope === envelope && entry.dataKey === resolved.get(id)) {
@@ -258,7 +262,9 @@ async function resolveArtifactDataKeys(params: {
             const batch = openings.filter(entry => entry.purposes[attempt] === purpose);
             if (batch.length === 0) continue;
             const keys = encryption ? await encryption.decryptEncryptionKeys(batch.map(entry => entry.envelope), {
-                dataKeyPurpose: purpose,
+                ...(purpose === 'library-item'
+                    ? { dataKeyPurpose: purpose, artifactIds: batch.map(entry => entry.artifactId) }
+                    : { dataKeyPurpose: purpose }),
                 workClass: purpose === 'account-notice' ? 'interactive' : params.workClass,
                 currentDataKeyOnly: historyUnavailable,
                 onUnavailable: params.onUnavailable && ((_index, error) => { historyUnavailable = true; params.onUnavailable?.(error); }),
@@ -2044,7 +2050,7 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
             && (!params.owner || (params.owner.kind === 'account' && params.owner.accountId === accountRecipient.recipient.recipientAccountId))) {
             try {
                 ownerEnvelope = encodeBase64(await requireArtifactEncryption(encryption).sealOwnResourceDataKey(
-                    dataEncryptionKey, { custody: 'content-root', purpose: libraryPurpose ?? purpose },
+                    dataEncryptionKey, { custody: 'content-root', ...(libraryPurpose ? { purpose: libraryPurpose, artifactId } : { purpose }) },
                 ), 'base64');
                 ownerFingerprint = accountRecipient.recipient.bindingFingerprint;
             } catch (error) {

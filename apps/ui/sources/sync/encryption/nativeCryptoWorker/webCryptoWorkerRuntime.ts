@@ -7,6 +7,7 @@ export type WebCryptoWorkerPayload = Readonly<{
     items: readonly (Uint8Array<ArrayBuffer> | null)[];
     recipientSecretKeyOrSeed?: Uint8Array<ArrayBuffer>;
     selfWrappingKey?: Uint8Array<ArrayBuffer>;
+    itemSelfWrappingKeys?: readonly (Uint8Array<ArrayBuffer> | null | undefined)[];
     other?: Readonly<{ recipientSeed: Uint8Array<ArrayBuffer>; purpose: ResourceDataKeyPurpose }>;
 }>;
 
@@ -33,9 +34,15 @@ export function installWebCryptoWorker(port: WebCryptoWorkerPort): void {
             const startedAt = performance.now();
             const opened = data.other
                 ? await openOtherDataKeyEnvelopeBatch(data.items, data.other.recipientSeed, data.other.purpose)
-                : data.items.map(envelope => envelope ? openEncryptedDataKeyEnvelopeV1({
-                    envelope, recipientSecretKeyOrSeed: data.recipientSecretKeyOrSeed, selfWrappingKey: data.selfWrappingKey,
-                }) : null);
+                : data.items.map((envelope, index) => {
+                    if (!envelope) return null;
+                    const itemKey = data.itemSelfWrappingKeys?.[index];
+                    return openEncryptedDataKeyEnvelopeV1({
+                        envelope,
+                        recipientSecretKeyOrSeed: data.recipientSecretKeyOrSeed,
+                        selfWrappingKey: itemKey === undefined ? data.selfWrappingKey : itemKey ?? undefined,
+                    });
+                });
             const items = opened.map(item => item?.slice() ?? null);
             port.postMessage({ status: 'ok', items, workerDurationMs: performance.now() - startedAt },
                 items.flatMap(item => item ? [item.buffer] : []));
@@ -49,6 +56,7 @@ export function installWebCryptoWorker(port: WebCryptoWorkerPort): void {
         } finally {
             data.recipientSecretKeyOrSeed?.fill(0);
             data.selfWrappingKey?.fill(0);
+            data.itemSelfWrappingKeys?.forEach(key => key?.fill(0));
             data.other?.recipientSeed.fill(0);
         }
     };

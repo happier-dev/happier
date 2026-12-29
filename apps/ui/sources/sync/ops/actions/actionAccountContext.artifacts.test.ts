@@ -2634,6 +2634,22 @@ describe('scoped Account workflow Artifact operations', () => {
                 });
                 const dataKey = new Uint8Array(32).fill(34);
                 const cipher = new ArtifactEncryption(dataKey);
+                const otherArtifactId = '22222222-2222-4222-8222-222222222222';
+                const otherEnvelope = encodeBase64(await encryption!.sealOwnResourceDataKey(dataKey, {
+                    custody: 'content-root', purpose: 'library-item', artifactId: otherArtifactId,
+                }), 'base64');
+                const base = stored!;
+                stored = { ...base,
+                    header: await cipher.encryptHeader({ ...promptHeader, sealedFor: { artifactId, ownerAccountId: 'artifact-account' } }),
+                    body: await cipher.encryptBody({ body: 'Saved prompt' }), provenance: null, provenanceDataEncryptionKey: null,
+                    dataEncryptionKey: otherEnvelope };
+                const keys = await encryption!.decryptEncryptionKeys([otherEnvelope, otherEnvelope], {
+                    dataKeyPurpose: 'library-item', artifactIds: [otherArtifactId, artifactId],
+                });
+                expect(keys).toEqual([dataKey, null]);
+                await expect(context.readArtifactContent(artifactId, { ...marked, fresh: true }))
+                    .rejects.toMatchObject({ code: 'content_unavailable' });
+                stored = base;
                 // A previously supported own copy uses the same purpose as a recipient's copy.
                 stored = { ...stored!, header: await cipher.encryptHeader({ ...promptHeader, sealedFor: { artifactId, ownerAccountId: 'artifact-account' } }),
                     body: await cipher.encryptBody({ body: 'Older prompt' }), provenance: null, provenanceDataEncryptionKey: null,

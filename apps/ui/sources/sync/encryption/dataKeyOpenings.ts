@@ -1,7 +1,10 @@
 import type { CryptoWorkerWorkClass } from './nativeCryptoWorker/types';
 
+export type DataKeyOpeningValue = Readonly<{ encoded: string; artifactId?: string }>;
+
 type Opening = {
-    value: string;
+    cacheKey: string;
+    value: DataKeyOpeningValue;
     envelope: Envelope;
     workClass: CryptoWorkerWorkClass;
     result: Promise<Uint8Array | null>;
@@ -50,14 +53,14 @@ export class DataKeyOpenings {
     }
 
     /** Null represents a refusal or a failure the requesting reader handles as unavailable. */
-    async open(values: readonly string[], options: Readonly<{
+    async open(values: readonly DataKeyOpeningValue[], options: Readonly<{
         scopeKey: string;
         isScopeCurrent: () => boolean;
         shouldContinue?: () => boolean;
         signal?: AbortSignal;
         workClass?: CryptoWorkerWorkClass;
         onUnavailable?: (error: unknown, index: number) => boolean;
-        open: (values: readonly string[], signal: AbortSignal, publish: (index: number, key: Uint8Array) => void)
+        open: (values: readonly DataKeyOpeningValue[], signal: AbortSignal, publish: (index: number, key: Uint8Array) => void)
             => Promise<Array<Uint8Array | null>>;
     }>): Promise<Array<Uint8Array | null>> {
         const isCurrent = () => options.isScopeCurrent()
@@ -71,10 +74,11 @@ export class DataKeyOpenings {
         const owner = scope;
         const workClass = options.workClass ?? 'bulk';
         const reads = values.map((value, index) => {
-            let envelope = owner.entries.get(value);
+            const cacheKey = value.artifactId === undefined ? value.encoded : JSON.stringify([value.encoded, value.artifactId]);
+            let envelope = owner.entries.get(cacheKey);
             if (!envelope) {
                 envelope = { openings: new Map() };
-                owner.entries.set(value, envelope);
+                owner.entries.set(cacheKey, envelope);
             }
             const material = envelope;
             if (material.key) return Promise.resolve().then(() => {
@@ -87,7 +91,7 @@ export class DataKeyOpenings {
                 let resolve!: Opening['resolve'];
                 let reject!: Opening['reject'];
                 const result = new Promise<Uint8Array | null>((accept, refuse) => { resolve = accept; reject = refuse; });
-                entry = { value, envelope: material, workClass, result, resolve, reject };
+                entry = { cacheKey, value, envelope: material, workClass, result, resolve, reject };
                 material.openings.set(workClass, entry);
                 let pending = owner.pending.get(workClass);
                 if (!pending) {
@@ -116,7 +120,7 @@ export class DataKeyOpenings {
                             for (const item of entries) {
                                 if (item.envelope.openings.get(item.workClass) === item) item.envelope.openings.delete(item.workClass);
                                 if (!item.envelope.key && item.envelope.openings.size === 0
-                                    && owner.entries.get(item.value) === item.envelope) owner.entries.delete(item.value);
+                                    && owner.entries.get(item.cacheKey) === item.envelope) owner.entries.delete(item.cacheKey);
                             }
                             if (owner.entries.size === 0 && this.scopes.get(options.scopeKey) === owner) this.scopes.delete(options.scopeKey);
                         }

@@ -133,17 +133,24 @@ internal object HappierCryptoWorker {
     }
   }
 
-  fun decryptDataKeyEnvelopeV1Batch(envelopes: List<String>, material: Map<String, String>): List<String?> {
+  fun decryptDataKeyEnvelopeV1Batch(
+    envelopes: List<String>, material: Map<String, String>, itemSelfWrappingKeys: List<String?>? = null,
+  ): List<String?> {
     val legacy = HappierCryptoWorkerBase64.decode(material["recipientSecretKeyOrSeedBase64"])
     val self = HappierCryptoWorkerBase64.decode(material["selfWrappingKeyBase64"])
+    // A null slot inherits the shared key. An invalid override must still refuse.
+    val itemSelf = itemSelfWrappingKeys?.map { encoded ->
+      encoded?.let { HappierCryptoWorkerBase64.decode(it) ?: ByteArray(0) }
+    }?.toTypedArray()
     try {
       val openings = HappierCryptoWorkerNative.openDataKeyEnvelopeV1Batch(
-        envelopes.map { HappierCryptoWorkerBase64.decode(it) }.toTypedArray(), legacy, self,
+        envelopes.map { HappierCryptoWorkerBase64.decode(it) }.toTypedArray(), legacy, self, itemSelf,
       )
       return openings.map { it?.let { opened -> Base64.encodeToString(opened, Base64.NO_WRAP) } }
     } finally {
       legacy?.fill(0)
       self?.fill(0)
+      itemSelf?.forEach { it?.fill(0) }
     }
   }
 
