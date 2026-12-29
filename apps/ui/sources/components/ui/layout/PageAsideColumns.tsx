@@ -47,7 +47,7 @@ export const PageAsideColumns = React.memo(function PageAsideColumns(props: Omit
     const { onSideBySideChange } = props;
     React.useLayoutEffect(() => { onSideBySideChange?.(sideBySide); }, [onSideBySideChange, sideBySide]);
     const children = typeof props.children === 'function' ? props.children({ sideBySide }) : props.children;
-    const asideFirst = !measureColumns && props.compactAside === 'first';
+    const asideFirst = !sideBySide && props.compactAside === 'first';
     const aside = sideBySide || oneColumnAside ? (
         <View key="aside" style={sideBySide ? styles.aside : undefined}>{props.aside}</View>
     ) : null;
