@@ -393,9 +393,13 @@ export function useMachineSetup(
                                   contentEncryptionMode: source.contentEncryptionMode, setupRevision: intent.setupRevision }
                                 : source)
                             : baseline.sources,
-                        ...(intent.kind === 'presetUpdate' ? { candidatePreset: {
-                          presetId: intent.presetId, presetRevision: intent.presetRevision,
-                        } } : {}),
+                        ...(intent.kind === 'presetUpdate' ? {
+                          candidatePreset: { presetId: intent.presetId, presetRevision: intent.presetRevision },
+                          ...(baseline.sources.some(source => source.kind === 'accountPresetOpaque'
+                            && source.contentEncryptionMode === 'e2ee' && source.presetId === intent.presetId
+                            && source.presetRevision < intent.presetRevision)
+                            ? { preset: { id: intent.presetId, revision: intent.presetRevision } } : {}),
+                        } : {}),
                         ...(intent.kind === 'stop' ? { current: baseline } : {}),
                         desiredRevision: baseline.desiredRevision,
                         ...(removeItemKeys?.length ? { removeItemKeys } : {}),

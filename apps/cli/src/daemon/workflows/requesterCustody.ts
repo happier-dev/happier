@@ -37,7 +37,12 @@ import { createRequesterSessionCredentialCustody, lendRequesterSessionBootstrap,
 
 type ScopeBinding = Readonly<{ happyHomeDir: string; serverId: string; machineId: string; installationId: string; scopeId: string;
   accountId?: string; homeServerIdentityId?: string; serverHttpBaseUrl?: string; signal?: AbortSignal }>;
-const activeScopes = new Map<string, { count: number; retire: boolean }>();
+type ActiveScope = {
+  count: number;
+  retire: boolean;
+  machineSetupPreset?: NonNullable<StoredCredentials['heldWorkflowRun']>['machineSetupPreset'];
+};
+const activeScopes = new Map<string, ActiveScope>();
 // Serialize local edits while the Home inventory read runs outside the lock.
 const custodyMutation = new AsyncLock();
 const custodyChanges = new Set<(changedAccountId?: string) => void>();
@@ -64,7 +69,7 @@ function holdExecutionScope(input: ScopeBinding, value: ReturnType<typeof bindin
     active.count--;
     if (active.count) return;
     if (active.retire) await settleWorkflowRequesterCredentialRetirement(input);
-    else activeScopes.delete(path);
+    else if (!active.machineSetupPreset) activeScopes.delete(path);
   };
 }
 
@@ -114,6 +119,17 @@ async function retainWorkflowRequesterCredentialsLocked(
     sessionId: input.scopeId, scope: 'workflow_trigger' });
   const active = activeScopes.get(record.path);
   if (active) active.retire = false;
+  const held = input.credentials.heldWorkflowRun;
+  if (!input.automationId && held?.runId === input.scopeId && held.machineSetupPreset) {
+    const scope: ActiveScope = active ?? { count: 0, retire: false };
+    scope.machineSetupPreset = held.machineSetupPreset;
+    activeScopes.set(record.path, scope);
+    return { ...record, cleanup: async () => {
+      delete scope.machineSetupPreset;
+      if (!scope.count && activeScopes.get(record.path) === scope) activeScopes.delete(record.path);
+      await record.cleanup();
+    } };
+  }
   return record;
 }
 
@@ -377,6 +393,8 @@ export async function reconcileWorkflowRequesterCredentialScope(input: ScopeBind
     }, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES }, { signal: input.signal }));
     if (page.runs.some(run => run.id === input.scopeId && isTerminalAutomationRunStateV3(run.state)
       && run.workflowCustodyState !== 'pending')) {
+      const active = activeScopes.get(stored.path);
+      if (active) delete active.machineSetupPreset;
       await retireWorkflowRequesterCredentials(input);
       return;
     }
@@ -699,7 +717,9 @@ export async function acquireWorkflowRequesterCredentials(input: ScopeBinding & 
     if (parseActionExecuteFailure(error)) throw error;
     return null;
   }
+  const machineSetupPreset = activeScopes.get(stored.path)?.machineSetupPreset;
   return { credentials, attribution: stored.value.attribution, currentRole,
+    ...(machineSetupPreset ? { machineSetupPreset } : {}),
     ...(stored.stored.armedWorkflow ? { armedWorkflow: { triggerId: input.scopeId, sealedStart: stored.stored.armedWorkflow } } : {}),
     ...(stored.stored.machineAdmission ? { machineAdmission: {
       actorAccountId: stored.value.attribution.accountId, ...stored.stored.machineAdmission } } : {}),

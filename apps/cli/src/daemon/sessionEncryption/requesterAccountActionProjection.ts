@@ -1717,7 +1717,7 @@ export function readWorkflowSetupRequesterRunId(binding: ExternalActionExecution
     ? binding.workflowActionOrigin!.runId : null;
 }
 
-type RequesterInputCustody = Pick<RequesterAccountActionCustody, 'credentials' | 'isCurrent'> & Readonly<{
+type RequesterInputCustody = Pick<RequesterAccountActionCustody, 'credentials' | 'isCurrent' | 'machineSetupPreset'> & Readonly<{
   release(): Promise<void>;
 }>;
 
@@ -2038,6 +2038,7 @@ async function prepareRequesterAccountActionContextWithCustody(
     const workflowRunId = root.data.binding.workflowRequesterConfirmation?.runId;
     if (encoded?.workflowRunBirth && workflowRunId) bindHeldWorkflowRun(credentials, { runId: workflowRunId, birth: encoded.workflowRunBirth,
       ...(encoded.workflowRunSources ? { savedSources: encoded.workflowRunSources } : {}),
+      ...(encoded.machineSetupPreset ? { machineSetupPreset: encoded.machineSetupPreset } : {}),
       ...(encoded.workflowReplaySourceKey ? { replaySourceKey: encoded.workflowReplaySourceKey } : {}) });
     // Home verifies the signed root and the ordinary bearer independently.
     // Only borrow identity from custody for the exact bearer opened above.
@@ -2138,9 +2139,12 @@ async function prepareRequesterAccountActionContextWithCustody(
           return { authorization: prepared.authorization, dispose: custody.release };
         } catch (error) { await custody.release(); throw error; }
       };
-      const operationSource = encoded?.reviewRoles
-        ? Object.freeze({ ...admitted, reviewRoles: encoded.reviewRoles })
-        : admitted;
+      const machineSetupPreset = encoded?.machineSetupPreset ?? (runCustody
+        ? runCustody.machineSetupPreset : undefined);
+      const operationSource = Object.freeze({ ...admitted,
+        ...(encoded?.reviewRoles ? { reviewRoles: encoded.reviewRoles } : {}),
+        ...(machineSetupPreset ? { machineSetupPreset } : {}),
+      });
       const retainForOperation: RequesterAccountActionContext['retainForOperation'] = operationSource.retainCustody
         ? signal => retainOperation(operationSource, signal) : undefined;
       const prepared = await prepareAuthorization(Object.freeze({ ...operationSource,

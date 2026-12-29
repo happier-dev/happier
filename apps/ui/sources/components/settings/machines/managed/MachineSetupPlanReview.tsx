@@ -550,8 +550,10 @@ export function MachineSetupReviewFooter(
   const prerequisite = props.prepared && props.nameOf ? describeMachineSetupReviewUnavailable(props.prepared, props.nameOf) : undefined;
   const reason = prerequisite ?? (props.primary?.disabled ? props.primary.disabledReason : undefined);
   // The setup's Administrator row already explains a prerequisite; it stays the button's hint, not a second note.
-  const note = prerequisite !== undefined || reason === undefined && props.note === null
-    ? null : reason ?? props.note ?? t('capabilities.store.softwarePage.approvalNote');
+  const appliedSetupNote = props.primary && props.prepared?.facts.some(fact => fact.appliedSetupVisibleToOwner)
+    ? t('machinePresets.setup.appliedSetupVisibleToOwner') : undefined;
+  const note = prerequisite !== undefined || reason === undefined && props.note === null && appliedSetupNote === undefined
+    ? null : reason ?? appliedSetupNote ?? props.note ?? t('capabilities.store.softwarePage.approvalNote');
   return (
     <ModalCardFooterActions
       cancel={{ onPress: props.onCancel, testID: props.cancelTestID, ...(props.cancelLabel ? { title: props.cancelLabel } : {}) }}

@@ -153,6 +153,9 @@ import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scop
 import { storage } from '@/sync/domains/state/storageStore';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { hasSessionMachineAccountEnrollment, readSessionMachineEncryptionRefusal } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MachineSetupApplyInputV1Schema, MachineSetupCombinedPlanInputV1Schema, MachineSetupPlanInputV1Schema,
+    type MachineSetupOpaquePresetSourceV1, type MachineSetupRequesterPresetV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readsAccountContentOnMachineV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { prepareRequesterAccountCredentials, resolveAccountProofKeys } from '@/sync/ops/actions/requesterSessionSpawnPreparation';
 import { createRoleLeftOutFailureV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
@@ -2356,10 +2359,14 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const credentials = await prepareRequesterAccountCredentials(account,
                         { machineId: executionAuthorization.binding.machineId, ownMachine: !foreignGuest }, params.signal);
                     params.signal?.throwIfAborted();
+                    const machineSetupPreset = signedForeign && custody.accountMode === 'e2ee' && !root.restrictedTarget
+                        ? await readMachineSetupRequesterPreset(account, binding.actionId, params.input, params.signal) : undefined;
+                    if (machineSetupPreset && 'ok' in machineSetupPreset) return machineSetupPreset;
                     const syncRows = await prepareSyncRows(signedForeign || Boolean(sharedCopySource));
                     executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
                         credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
                         ...syncRows,
+                        ...(machineSetupPreset ? { machineSetupPreset } : {}),
                         ...(syncRows.workspaceSyncRows ? { workspaceSyncOpenInput: params.input } : {}),
                         ...(workflowRunBirth ? { workflowRunBirth } : {}), ...(workflowRunSources ? { workflowRunSources } : {}), ...(runSignIns ? { runSignIns } : {}),
                         ...(workflowReplaySourceKey ? { workflowReplaySourceKey } : {}),
@@ -3064,4 +3071,53 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     return await executeAndSaveOnDevice(transport, workflowPlacement ? undefined
         : { spawnInput: params.invocation?.surface === 'ui' ? preparedSpawnInput : undefined, machine: homeRead?.machine ?? undefined,
             ...(foreground ? { foregroundCreationSetup: foreground.creationSetup } : {}) });
+}
+
+
+async function readMachineSetupRequesterPreset(account: LazyActionAccountContext, actionId: string, input: unknown,
+    signal?: AbortSignal): Promise<MachineSetupRequesterPresetV1 | ReturnType<typeof failure> | undefined> {
+    if (actionId !== MACHINE_SETUP_PLAN_ACTION_ID_V1 && actionId !== MACHINE_SETUP_APPLY_ACTION_ID_V1) return;
+    const parsed = (actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 ? MachineSetupApplyInputV1Schema
+        : MachineSetupCombinedPlanInputV1Schema).safeParse(input);
+    const single = parsed.success ? undefined : MachineSetupPlanInputV1Schema.safeParse(input);
+    const targets = parsed.success ? parsed.data.targets : single?.success ? [single.data] : [];
+    const selected = targets.flatMap<{ homeId: string; id: string; revision: number; source?: MachineSetupOpaquePresetSourceV1 }>(target => {
+        const preset = target.preset;
+        if (!preset) return [];
+        const source = target.sources?.find(item => item.kind === 'accountPresetOpaque'
+            && item.presetId === preset.id && item.presetRevision === preset.revision);
+        const selection = { homeId: target.homeId, id: preset.id, revision: preset.revision };
+        if (source?.kind === 'accountPresetOpaque' && source.contentEncryptionMode === 'e2ee') return [{ ...selection, source }];
+        // A pressed preset update carries a candidate instead of a source list. Script recovery
+        // has no fresh selection and reads the computer's existing desired Setup.
+        return !target.sources && target.candidatePreset?.presetId === preset.id
+            && target.candidatePreset.presetRevision === preset.revision ? [selection] : [];
+    });
+    const first = selected[0];
+    if (!first) return;
+    if (selected.some(entry => entry.homeId !== first.homeId || entry.id !== first.id || entry.revision !== first.revision
+        || !sameStrictJsonValue(entry.source?.presetContentOverride ?? null, first.source?.presetContentOverride ?? null))) {
+        return failure('plan_changed');
+    }
+    const { source, homeId, id, revision } = first;
+    const { createMachinePresetCollectionClient } = await import('@/sync/ops/machines/machinePresetCollectionClient');
+    const result = await createMachinePresetCollectionClient({ serverId: account.serverId, accountId: account.accountId }, homeId)
+        .readOwnSetupPreset(id, revision, signal);
+    if (result.kind === 'failed') return failure(result.code);
+    if (result.value.kind !== 'found') return failure(result.value.code === 'request_conflict' ? 'plan_changed' : result.value.code);
+    const presetContent = result.value.preset.recipientProjection;
+    if (!presetContent || presetContent.content.t !== 'encrypted') return failure('content_unavailable');
+    const { content } = presetContent;
+    let setup = result.value.preset.setup ?? {};
+    if (source?.presetContentOverride) {
+        const { openManagedMachineSetupPlanSourcesV1 } = await import('@/sync/ops/machines/managedMachinePresetCustody');
+        const [opened] = await openManagedMachineSetupPlanSourcesV1({
+            serverId: account.serverId, accountId: account.accountId, signal,
+            plan: { sources: [source], resolvedSources: [{ ...source, presetContent }] },
+        });
+        if (opened?.kind !== 'opened') return failure('content_unavailable');
+        setup = opened.source.setup;
+    }
+    return { presetId: id, presetRevision: revision, content, setup,
+        ...(source?.presetContentOverride ? { presetContentOverride: source.presetContentOverride } : {}) };
 }

@@ -13672,6 +13672,7 @@ export async function startDaemonSessionControlRuntime(
                   homeServerIdentityId: authorization.binding.serverIdentityId, serverHttpBaseUrl: params.serverBaseUrl,
                   ...(signal ? { signal } : {}) });
                 return retained ? { credentials: retained.credentials, release: retained.release,
+                  ...(retained.machineSetupPreset ? { machineSetupPreset: retained.machineSetupPreset } : {}),
                   isCurrent: async () => !signal?.aborted && await isRetainedCustodyCurrent() } : null;
               },
               resolveCurrentMachineExecutionOriginContext: signal => params.resolveCurrentMachineExecutionOriginContext?.(signal)

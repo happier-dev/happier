@@ -1491,10 +1491,12 @@ export class ApiMachineClient {
         const declarations = registry ? resolveSystemToolLaunchPurposeDeclarations(registry.contributes) : [];
         if (!declarations.length) return noop();
         const requesterOperationContext = input.requesterMaterial?.operationContext ?? account?.savedSecretOperationContext;
+        const accountMaterialWithheld = requesterOperationContext?.accountMaterialWithheld === true;
         // A guest's own command can use the computer's tools without implicit Account sign-ins.
-        if (account?.invocation?.authority === 'present_user' && requesterOperationContext?.accountMaterialWithheld) return noop();
-        // A Setup step from a Run on the person's own computer brings no sign-in, so it uses the computer's tools without one too.
-        if (!account && input.authorization && readWorkflowSetupRequesterRunId(input.authorization.binding) !== null) return noop();
+        if (account?.invocation?.authority === 'present_user' && accountMaterialWithheld) return noop();
+        // A reviewed Setup step uses the computer's tools when the Run lends no Account material.
+        if ((!account || accountMaterialWithheld) && input.authorization
+            && readWorkflowSetupRequesterRunId(input.authorization.binding) !== null) return noop();
         if (account && requesterOperationContext) {
             // Fast-path: when the requester's already-admitted purposes catalog has
             // 0 bound declared tool purposes (including team resource selections),

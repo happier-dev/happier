@@ -834,6 +834,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             secretPickEmpty: "Brak zapisanych sekretów. Dodaj je w Ustawienia → Sekrety.",
             fact: ({ label, value }: { label: string; value: string }) => `${label}: ${value}`,
             applyRun: ({ machine }: { machine: string }) => `Skonfiguruj ${machine}`,
+            appliedSetupVisibleToOwner: 'Właściciel tego komputera może zobaczyć konfigurację, którą zastosujesz.',
             tab: {
                 attachedPreset: "Dołączony preset",
                 attachedRevision: ({ revision }: { revision: number }) => `Rewizja ${revision}`,

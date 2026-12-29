@@ -196,7 +196,7 @@ import type { BrowserCommandV1 } from '@happier-dev/protocol/browser/control/v1'
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import axios from 'axios';
-import { createNativeSoftwareInstallFixture } from '@/testkit/machines/nativeSoftwareInstall';
+import { createNativeSoftwareInstallFixture, nativeTerminal } from '@/testkit/machines/nativeSoftwareInstall';
 import { createFakeSocket, getSocketHandler } from '../../../../server/sources/app/api/testkit/socketHarness';
 import { machineUpdateHandler } from '../../../../server/sources/app/api/socket/machineUpdateHandler';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '../../../../server/sources/app/api/socket/machineSocketInstallationProof';
@@ -387,6 +387,13 @@ describe('managed catalog original Account transport', () => {
     { mode: 'plain', installFails: false, surface: 'voice', kind: 'software', requireVoiceApproval: true },
     { mode: 'plain', installFails: false, surface: 'UI', kind: 'identity' },
     // A Session start with software on the own computer, and on somebody else's by access level.
+    { mode: 'e2ee', installFails: false, surface: 'UI', kind: 'guest-preset', sharedAccess: 'admin', presetCase: 'selection' },
+    { mode: 'e2ee', installFails: false, surface: 'UI', kind: 'guest-preset', sharedAccess: 'admin', presetCase: 'revision' },
+    { mode: 'e2ee', installFails: false, surface: 'UI', kind: 'guest-preset', sharedAccess: 'admin', presetCase: 'secret-reference' },
+    { mode: 'e2ee', installFails: false, surface: 'UI', kind: 'guest-preset', sharedAccess: 'admin', presetCase: 'settlement' },
+    { mode: 'e2ee', installFails: false, surface: 'UI', kind: 'guest-preset', sharedAccess: 'admin', presetCase: 'applied-only' },
+    { mode: 'e2ee', installFails: false, surface: 'UI', kind: 'guest-preset', sharedAccess: 'admin', presetCase: 'owner-retry' },
+    { mode: 'e2ee', installFails: false, surface: 'UI', kind: 'guest-preset', sharedAccess: 'admin', presetCase: 'fresh-update' },
     { mode: 'plain', installFails: true, surface: 'UI', kind: 'spawn' },
     { mode: 'e2ee', installFails: false, surface: 'UI', kind: 'spawn' },
     { mode: 'plain', installFails: false, surface: 'UI', kind: 'spawn', sharedAccess: 'admin' },
@@ -448,9 +455,10 @@ describe('managed catalog original Account transport', () => {
     const machineKey = new Uint8Array(32).fill(23);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
     const recipientContentRoot = (await import('@happier-dev/protocol/crypto/keyDerivation')).deriveAccountContentRootV2(machineKey);
-    const authorMachineKey = new Uint8Array(32).fill(31);
+    const authorRecoverySecret = kind === 'guest-preset' ? new Uint8Array(32).fill(31) : undefined;
+    const authorMachineKey = authorRecoverySecret ? deriveAccountMachineKeyFromRecoverySecret(authorRecoverySecret) : new Uint8Array(32).fill(31);
     const authorPublicKey = tweetnacl.box.keyPair.fromSecretKey(authorMachineKey).publicKey;
-    const authorContentRoot = (await import('@happier-dev/protocol/crypto/keyDerivation')).deriveAccountContentRootV2(authorMachineKey);
+    const authorContentRoot = (await import('@happier-dev/protocol/crypto/keyDerivation')).deriveAccountContentRootV2(authorRecoverySecret ?? authorMachineKey);
     const homeId = await getOrCreateServerIdentityId();
     const createAccount = async (contentPublicKey: Uint8Array, seedBytes: Uint8Array, contentRoot: Uint8Array) => {
       const signing = tweetnacl.sign.keyPair();
@@ -515,7 +523,9 @@ describe('managed catalog original Account transport', () => {
     }) });
     const serverUrl = channel.serverUrl;
     const machineId = `template-settlement-${mode}-${crypto.randomUUID()}`;
-    const userToken = await createAccountTokenForTests(recipient.id, { kind: 'account', authority: 'present_user' });
+    const userToken = await createAccountTokenForTests(recipient.id, { kind: 'account', authority: 'present_user',
+      ...(kind === 'guest-preset' ? { signIn: 'new' } : {}),
+    });
     const installedToken = await createAccountTokenForTests(machineCustodian.id, { kind: 'terminal', authority: 'account_automation', signIn: 'new' });
     const installedSignInId = (await auth.verifyToken(installedToken))?.signIn?.id;
     const authorToken = await createAccountTokenForTests(author.id, { kind: 'account', authority: 'present_user' });
@@ -524,6 +534,7 @@ describe('managed catalog original Account transport', () => {
     let credentialCustody: Awaited<ReturnType<typeof createRequesterSessionCredentialCustody>> | undefined;
     const software = await createNativeSoftwareInstallFixture({ scenario: 'native-confirm', packageName: 'hello', accountEncryptionMode: mode,
       ...(mode === 'e2ee' ? {
+        ...(authorRecoverySecret ? { accountRecoverySecret: authorRecoverySecret } : {}),
         accountContentRoot: machineCustodian === author ? authorContentRoot : recipientContentRoot,
         accountSignedXWingRecipient: (machineCustodian.id === author.id ? authorPq : recipientPq)?.enrollment,
       } : {}),
@@ -710,6 +721,29 @@ describe('managed catalog original Account transport', () => {
       expect(await inTx(tx => setMachineAccessGrantInTx(tx, { machineId, actorAccountId: machineCustodian.id,
         principal: { kind: 'account', accountId: recipient.id }, level: sharedAccess }))).toMatchObject({ kind: 'saved' });
     }
+    if (kind === 'guest-preset') {
+      const [{ readMachineRecipientCensusInTx, commitMachineRecipientKeyEnvelopesInTx },
+        { readCurrentAccountResourceRecipientsInTx }, { sealAccountRecipientDataKey }] = await Promise.all([
+        import('../../../../server/sources/app/machines/machineAccess'),
+        import('../../../../server/sources/app/encryption/accountContentKeyAdmission'),
+        import('@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1'),
+      ]);
+      const owner = { actorAccountId: machineCustodian.id, machineId };
+      const census = await inTx(tx => readMachineRecipientCensusInTx(tx, owner));
+      const current = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [recipient.id]))).get(recipient.id);
+      const dataKey = software.machine.encryptionKey;
+      if ('kind' in census || !census.machineOwnerEnvelopeFingerprint || !census.callerDataEncryptionKey || !current || !dataKey) {
+        throw new Error('Expected the sharing owner’s machine key and the signed guest recipient');
+      }
+      const recipientKeyEnvelope = await sealAccountRecipientDataKey({ purpose: 'machine', dataKey,
+        recipient: { kind: 'other', recipient: current.recipient }, randomBytes: tweetnacl.randomBytes });
+      expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, { ...owner,
+        expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
+        expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
+        expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
+        recipientKeyEnvelopes: [recipientKeyEnvelope],
+      }))).toMatchObject({ appliedRecipientAccountIds: [recipient.id] });
+    }
     const uiCredentials = mode === 'plain' ? { token: userToken } : {
       token: userToken, encryption: { machineKey: encodeBase64(machineKey), publicKey: encodeBase64(publicKey),
         contentRoot: encodeBase64(recipientContentRoot) },
@@ -818,6 +852,10 @@ describe('managed catalog original Account transport', () => {
     registerConnectedAccountConfigurationRowsRoutes(app);
     registerApiTokenIntrospectionRoute(app); registerAccountApiTokenManagementRoutes(app);
     registerProjectAccountRowRoutes(app);
+    if (kind === 'guest-preset') {
+      const { registerRefreshCredentialRoute } = await import('../../../../server/sources/app/api/routes/auth/registerRefreshCredentialRoute');
+      registerRefreshCredentialRoute(app);
+    }
     registerAccountSignInRoutes(app); machinesRoutes(app); artifactsRoutes(app); sessionRoutes(app); accessKeysRoutes(app);
     sessionPendingRoutes(app);
     registerAuthPingRoute(app); registerAccountProfileRoute(app); registerPluginAvailabilityRoutes(app);
@@ -1010,6 +1048,8 @@ describe('managed catalog original Account transport', () => {
     const io = new Server(createServer());
     const nativeExecutions: Array<{ actionId: string; execution: unknown }> = [];
     const admittedSpawnSetups: unknown[] = [];
+    let guestApplyBoxCiphertext: string | undefined;
+    const guestPlanFacts: Array<{ opened: boolean; requestingAccount: boolean; credentialFields: string[]; includesAccountMaterial: boolean; selectedPreset?: { id: string; revision: number }; containsScript: boolean; secretRefs?: unknown }> = [];
     const nativeInvocationFacts: Array<Readonly<{ actionId: string; sealedContext: boolean; opened: boolean;
       invocation: boolean; surface?: string; authority?: string; callerKind?: string; confirmation: boolean;
       confirmationActionMatches?: boolean; confirmationRequestMatches?: boolean; confirmationAccountMatches?: boolean;
@@ -1019,6 +1059,23 @@ describe('managed catalog original Account transport', () => {
     registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io, forwardRpc: async request => {
       const { ExternalActionDaemonDispatchRequestSchema } = await import('@happier-dev/protocol/actions');
       const admitted = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
+      if (kind === 'guest-preset' && (admitted.actionId === 'machines.setup.plan' || admitted.actionId === 'machines.setup.apply')) {
+        const authorization = admitted.executionAuthorization;
+        if (admitted.actionId === 'machines.setup.apply') guestApplyBoxCiphertext = authorization.requesterAccountContext?.ciphertext;
+        const { openInstalledRequesterAccountContext } = await import('./openInstalledControllerCodec');
+        const opened = await openInstalledRequesterAccountContext({ authorization, purpose: { kind: 'external_action' },
+          machineId, installationId, serverIdentityId: homeId, installationPrivateKey: software.pair.secretKey });
+        const openedWire = JSON.stringify(opened);
+        const accountMaterial = [machineKey, recipientContentRoot].map(bytes => Buffer.from(bytes));
+        guestPlanFacts.push({ opened: opened !== null, requestingAccount: authorization.binding.accountId === recipient.id,
+          credentialFields: Object.keys(opened?.credentials ?? {}).sort(),
+          ...(opened?.machineSetupPreset ? { selectedPreset: { id: opened.machineSetupPreset.presetId,
+            revision: opened.machineSetupPreset.presetRevision } } : {}),
+          containsScript: opened?.machineSetupPreset?.setup.scripts?.[0]?.body === 'echo guest-setup-applied',
+          secretRefs: opened?.machineSetupPreset?.setup.secretRefs,
+          includesAccountMaterial: accountMaterial.some(bytes => openedWire.includes(bytes.toString('base64'))
+            || openedWire.includes(bytes.toString('base64url'))) });
+      }
       if (kind === 'spawn' && admitted.actionId === 'session.spawn_new') {
         const binding = admitted.executionAuthorization?.binding;
         if (!binding || !('authentication' in binding)) throw new Error('UI spawn must retain Account authentication');
@@ -1136,9 +1193,22 @@ describe('managed catalog original Account transport', () => {
         headers: Object.fromEntries(new Headers(request.init?.headers).entries()), payload: value });
       return { status: response.statusCode, body: response.json() };
     } });
-    if ('presetCapture' in scenario) {
-      for (const path of ['/v1/machines/presets/recipient-census', '/v1/machines/presets/create']) {
+    if ('presetCapture' in scenario || kind === 'guest-preset') {
+      const paths = ['/v1/machines/presets/recipient-census', '/v1/machines/presets/create'];
+      if (kind === 'guest-preset') paths.push('/v1/machines/presets/get', '/v1/machines/presets/update');
+      for (const path of paths) {
         home.answer(uiServerId, `POST ${path}`, { select: async (value, request) => {
+          const response = await app.inject({ method: 'POST', url: path,
+            headers: Object.fromEntries(new Headers(request.init?.headers).entries()), payload: value });
+          return { status: response.statusCode, body: response.json() };
+        } });
+      }
+    }
+    if (kind === 'guest-preset') {
+      for (const path of ['machines.setup.plan', 'machines.setup.apply', 'workflow.run.get'].flatMap(action => [
+        `/v1/actions/${action}`, `/v1/actions/${action}/execution-authorization`,
+      ])) {
+        home.answer(uiServerId, path, { select: async (value, request) => {
           const response = await app.inject({ method: 'POST', url: path,
             headers: Object.fromEntries(new Headers(request.init?.headers).entries()), payload: value });
           return { status: response.statusCode, body: response.json() };
@@ -1165,9 +1235,19 @@ describe('managed catalog original Account transport', () => {
     let recipientStore: ReturnType<typeof createCredentialedAccountArtifactStore> | undefined;
     try {
       await software.startInstalledRuntime();
+      if (kind === 'guest-preset') {
+        const { updateMachineOwnerShareStatementV1 } = await import('@happier-dev/protocol/machines/machineOwnerShareStatementV1');
+        expect(await updateMachineOwnerShareStatementV1({
+          port: { read: async () => software.client.getMachineMetadataSnapshot(),
+            compareAndSwap: input => software.client.compareAndSwapMachineMetadata(input) },
+          identity: { homeId, accountId: machineCustodian.id, machineId, installationId },
+          contentRoot: authorContentRoot, randomBytes: tweetnacl.randomBytes,
+          change: { principal: { kind: 'account', accountId: recipient.id }, role: 'manage' },
+        })).toBe('applied');
+      }
       // A daemon has read its own Account's settings before it takes requests.
       await runWithServerHttpBaseUrl(serverUrl, () => bootstrapAccountSettingsContext({ credentials: software.credentials, mode: 'blocking' }));
-      if (kind === 'software' || kind === 'copy-software' || kind === 'pat-setup' || kind === 'spawn') {
+      if (kind === 'software' || kind === 'copy-software' || kind === 'pat-setup' || kind === 'spawn' || kind === 'guest-preset') {
         automationWorker = startConnectedAutomationWorker(startAutomationWorker, { token: installedToken, credentials: software.credentials, machineId,
           requesterHomeServerIdentityId: homeId,
           requesterWorkAttributionV1: { serverId: installedServerId, accountId: machineCustodian.id, machineId, installationId },
@@ -1220,6 +1300,223 @@ describe('managed catalog original Account transport', () => {
         expect(software.rootLaunches).toEqual([]);
         expect(installerStarts).toBe(0);
         expect(agentStarts).toBe(0);
+        return;
+      }
+      if (kind === 'guest-preset') {
+        const { loadSyncSingletonForTests } = await import('../../../../ui/sources/dev/testkit/harness/syncSingletonLoader');
+        await loadSyncSingletonForTests();
+        const { createFrontDoorActionExecute } = await import('../../../../ui/sources/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const { createMachinePresetCollectionClient, isOpenedManagedMachinePresetV1 } =
+          await import('../../../../ui/sources/sync/ops/machines/machinePresetCollectionClient');
+        const { prepareMachineSetupPresetApplyInput } = await import('../../../../ui/sources/components/settings/machines/managed/machineSetupApply');
+        const collection = createMachinePresetCollectionClient({ serverId: uiServerId, accountId: recipient.id }, homeId);
+        const context = { surface: 'ui' as const, authority: 'present_user' as const,
+          serverId: uiServerId, expectedAccountId: recipient.id };
+        const { presetCase } = scenario;
+        const execute = createFrontDoorActionExecute();
+        const libraryReads = () => httpOutcomes.filter(value => value.url === '/v1/machines/presets/get').length;
+        if (presetCase === 'selection') {
+          const foreignPresetId = crypto.randomUUID();
+          const { prepareCliManagedMachinePresetAuthoring } = await import('@/machines/managed/presetAuthoring');
+          const ownerDraft = await prepareCliManagedMachinePresetAuthoring({
+            actionId: 'machines.presets.create', context: { runtimeAccountId: author.id },
+            input: { homeId, id: foreignPresetId, owner: { kind: 'account', accountId: author.id },
+              contentEncryptionMode: 'plain', recipients: [],
+              content: { t: 'plain', v: { v: 1, name: 'Owner Setup preset', setup: { scripts: [{ body: 'true', affects: 'none' }] } } } },
+          }, { credentials: software.credentials, serverUrl });
+          if (!ownerDraft || 'ok' in ownerDraft) throw new Error('The owner could not prepare their private preset');
+          const ownerSaved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
+            headers: { authorization: `Bearer ${authorToken}` }, payload: ownerDraft.input });
+          expect(ownerSaved.statusCode).toBe(200);
+          expect(ownerSaved.json()).toMatchObject({ kind: 'saved' });
+          const foreign = await collection.read('machines.presets.get', { homeId, id: foreignPresetId });
+          const foreignCode = foreign.kind === 'failed' ? foreign.code : foreign.value.kind === 'refused' ? foreign.value.code : undefined;
+          expect(foreignCode).toBe('preset_not_found');
+        }
+
+        if (presetCase === 'secret-reference') {
+          const secretPresetId = crypto.randomUUID();
+          const personalSecretRef = crypto.randomUUID();
+          const secretRefs = { v: 1 as const, bindings: { GUEST_TOKEN: { ref: personalSecretRef } } };
+          const savedRefs = await collection.execute('machines.presets.create', {
+            homeId, id: secretPresetId, owner: { kind: 'account', accountId: recipient.id },
+            privateContent: { v: 1, name: 'Setup with a saved secret', setup: { scripts: [{ body: 'true', affects: 'none' }], secretRefs } },
+          });
+          expect(savedRefs).toMatchObject({ kind: 'succeeded', value: { kind: 'saved' } });
+          const secretPreset = await collection.read('machines.presets.get', { homeId, id: secretPresetId });
+          if (secretPreset.kind !== 'succeeded' || secretPreset.value.kind !== 'found' || !isOpenedManagedMachinePresetV1(secretPreset.value.preset)) {
+            throw new Error('The App could not open the preset with a secret reference');
+          }
+          const readsBefore = libraryReads();
+          const secretReview = await prepareMachineSetupPresetApplyInput({ homeId, machineId, preset: secretPreset.value.preset,
+            context, executeAction: execute, isCurrent: () => true });
+          expect(secretReview).toMatchObject({ ok: true });
+          expect(guestPlanFacts).toContainEqual(expect.objectContaining({
+            selectedPreset: { id: secretPresetId, revision: secretPreset.value.preset.revision }, secretRefs,
+            includesAccountMaterial: false,
+          }));
+          expect(libraryReads() - readsBefore).toBe(1);
+          return;
+        }
+
+        const presetId = crypto.randomUUID();
+        const script = { body: 'echo guest-setup-applied', affects: 'none' } as const;
+        const expectFailedRun = presetCase === 'applied-only' || presetCase === 'owner-retry';
+        const created = await collection.execute('machines.presets.create', {
+          homeId, id: presetId, owner: { kind: 'account', accountId: recipient.id },
+          privateContent: { v: 1, name: 'Selected Setup preset', setup: { scripts: expectFailedRun ? [script, { body: 'echo guest-script-never-started', affects: 'none' }] : [script] } },
+        });
+        expect(created).toMatchObject({ kind: 'succeeded', value: { kind: 'saved' } });
+        const read = await collection.read('machines.presets.get', { homeId, id: presetId });
+        expect(read).toMatchObject({ kind: 'succeeded', value: { kind: 'found' } });
+        if (read.kind !== 'succeeded' || read.value.kind !== 'found' || !isOpenedManagedMachinePresetV1(read.value.preset)) {
+          throw new Error('The App could not open the saved Setup preset');
+        }
+
+        const review = await prepareMachineSetupPresetApplyInput({
+          homeId, machineId, preset: read.value.preset, context, executeAction: execute, isCurrent: () => true,
+        });
+
+        expect(guestPlanFacts.length).toBeGreaterThan(0);
+        for (const fact of guestPlanFacts.filter(fact => fact.selectedPreset)) {
+          expect(fact.opened).toBe(true);
+          expect(fact.requestingAccount).toBe(true);
+          expect(fact.credentialFields).toContain('token');
+          expect(fact.credentialFields.every(field => field === 'token' || field === 'accountXWingPublicKey')).toBe(true);
+          expect(fact.includesAccountMaterial).toBe(false);
+        }
+        expect(review, JSON.stringify({
+          errorCode: review && !review.ok ? review.errorCode : undefined,
+          http: httpOutcomes.filter(value => value.url.includes('/setup') || value.url.startsWith('/v1/actions/') || value.url.includes('/auth/refresh') || value.url.endsWith('/read-batch'))
+            .map(({ url, status, error }) => ({ url, status, code: error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined })),
+          rpc: rpcDeliveryFailures.map(({ method, code }) => ({ method, code })),
+        })).toMatchObject({ ok: true });
+        expect(nativeExecutions.some(entry => entry.actionId === 'machines.setup.plan')).toBe(true);
+
+        if (!review?.ok) throw new Error('Review did not produce an Apply target');
+        expect(guestPlanFacts).toContainEqual(expect.objectContaining({
+          selectedPreset: { id: presetId, revision: read.value.preset.revision }, containsScript: true,
+          includesAccountMaterial: false, requestingAccount: true,
+        }));
+        if (presetCase === 'selection') return;
+        const selectedPreset = read.value.preset;
+        const updateSelectedPreset = () => collection.execute('machines.presets.update', {
+          homeId, id: presetId, expectedRevision: selectedPreset.revision,
+          patch: { privateContent: { v: 1, name: 'Selected Setup preset', setup: { scripts: [{ body: 'echo guest-new-revision', affects: 'none' }] } } },
+        }, { preset: selectedPreset });
+        if (presetCase === 'revision') {
+          expect(await updateSelectedPreset()).toMatchObject({ kind: 'succeeded', value: { kind: 'saved' } });
+          expect(await execute.confirmed('machines.setup.apply', review.input, context)).toMatchObject({
+            ok: false, errorCode: 'plan_changed',
+          });
+          expect(admittedRunIds).toHaveLength(0);
+          return;
+        }
+        const previousTerminalLaunch = nativeTerminal.onLaunch;
+        let applied;
+        try {
+          nativeTerminal.onLaunch = () => queueMicrotask(() => nativeTerminal.exit?.(expectFailedRun ? 13 : 0));
+          applied = await execute.confirmed('machines.setup.apply', review.input, context);
+          await workflowWake;
+          await software.waitForWorkflowCoordinator();
+        } finally {
+          nativeTerminal.onLaunch = previousTerminalLaunch;
+        }
+        expect(nativeTerminal.launches.at(-1)?.args).toContain('echo guest-setup-applied');
+        expect(applied).toMatchObject({ ok: true, result: { runId: expect.any(String) } });
+        expect(admittedRunIds).toHaveLength(1);
+        const runId = admittedRunIds[0]!;
+        const reopened = await execute('workflow.run.get', { runId }, context);
+        expect(reopened).toMatchObject({ ok: true, result: { run: { id: runId, state: expectFailedRun ? 'interrupted' : 'succeeded' } } });
+        const persistedRun = await db.automationRun.findUniqueOrThrow({ where: { id: runId } });
+        const runWire = JSON.stringify({ persistedRun, reopened });
+        expect(runWire).not.toContain('guest-setup-applied');
+        if (presetCase === 'settlement') {
+          expect(persistedRun).toMatchObject({ workflowCustodyState: 'settled' });
+          if (!guestApplyBoxCiphertext) throw new Error('Apply did not use the sealed requester invocation');
+          expect(runWire.includes(guestApplyBoxCiphertext)).toBe(false);
+        }
+        const appliedSetup = await software.client.getMachineSetupDesiredSnapshot();
+        expect(appliedSetup).toMatchObject({ status: 'ready', policy: { sources: expect.arrayContaining([
+          expect.objectContaining({ kind: 'accountPreset', presetId,
+            setup: { scripts: [{ body: 'echo guest-setup-applied', affects: 'none' }] } }),
+        ]) } });
+
+        if (presetCase === 'applied-only') {
+          expect(nativeTerminal.launches.flatMap(launch => launch.args)).not.toContain('echo guest-script-never-started');
+          return;
+        }
+
+        if (presetCase === 'settlement') {
+          const { acquireWorkflowRequesterCredentials } = await import('@/daemon/workflows/requesterCustody');
+          const retainedCustody = await acquireWorkflowRequesterCredentials({ happyHomeDir: configuration.happyHomeDir,
+            serverId: installedServerId, machineId, installationId, accountId: recipient.id, homeServerIdentityId: homeId,
+            scopeId: runId, serverHttpBaseUrl: serverUrl, installedCredentials: software.credentials });
+          try {
+            expect(retainedCustody?.machineSetupPreset).toBeUndefined();
+          } finally {
+            await retainedCustody?.release();
+          }
+          return;
+        }
+        expect(await updateSelectedPreset()).toMatchObject({ kind: 'succeeded', value: { kind: 'saved' } });
+        const readsBefore = libraryReads();
+        const ownContext = software.context('machines.setup.plan');
+        expect(ownContext.externalActionExecutionAuthorization?.binding.accountId).toBe(author.id);
+        const observed = await software.machineSetupPlan({ input: { homeId, machineId }, context: ownContext });
+        expect(observed).toMatchObject({ sources: expect.arrayContaining([expect.objectContaining({ kind: 'accountPresetOpaque',
+          presetId, presetRevision: read.value.preset.revision })]) });
+        if (!('sources' in observed)) throw new Error('Owner could not read applied Setup');
+        const ownerRefresh = await software.machineSetupPlan({ input: { homeId, machineId, mode: 'effects', sources: observed.sources },
+          context: ownContext });
+        expect(ownerRefresh).toMatchObject({ sources: observed.sources });
+        expect(libraryReads()).toBe(readsBefore);
+
+        if (presetCase === 'owner-retry') {
+          if (!('sources' in ownerRefresh)) throw new Error('Owner could not review retained Setup for retry');
+          const ownerCredentials = { token: authorToken, encryption: {
+            machineKey: encodeBase64(authorMachineKey), publicKey: encodeBase64(authorPublicKey),
+            contentRoot: encodeBase64(authorContentRoot),
+          } };
+          vi.mocked(TokenStorage.getCredentialsForServerUrl).mockResolvedValue(ownerCredentials);
+          await home.switchAccount(uiServerId, author.id, ownerCredentials);
+          const ownerContext = { ...context, expectedAccountId: author.id };
+          const launchesBeforeRetry = nativeTerminal.launches.length;
+          nativeTerminal.onLaunch = () => queueMicrotask(() => nativeTerminal.exit?.(0));
+          try {
+            const retry = await createFrontDoorActionExecute().confirmed('machines.setup.apply',
+              { homeId, machineId, targets: [machineSetupApplyTargetFromPlanV1({ homeId, machineId }, ownerRefresh)] }, ownerContext);
+            expect(retry).toMatchObject({ ok: true, result: { runId: expect.any(String) } });
+            expect(admittedRunIds).toHaveLength(2);
+            const retryRunId = admittedRunIds[1]!;
+            await automationWorker!.catchUp([retryRunId]);
+            expect(claimedRunIds).toContain(retryRunId);
+            await software.waitForWorkflowCoordinator();
+          } finally {
+            nativeTerminal.onLaunch = previousTerminalLaunch;
+          }
+          expect(admittedRunIds).toHaveLength(2);
+          expect(await db.automationRun.findUniqueOrThrow({ where: { id: admittedRunIds[1]! } }))
+            .toMatchObject({ accountId: author.id, state: 'succeeded' });
+          expect(nativeTerminal.launches).toHaveLength(launchesBeforeRetry + 1);
+          expect(nativeTerminal.launches[launchesBeforeRetry]?.args).toContain(script.body);
+          expect(libraryReads()).toBe(readsBefore);
+          return;
+        }
+
+        const latest = await collection.read('machines.presets.get', { homeId, id: presetId });
+        if (latest.kind !== 'succeeded' || latest.value.kind !== 'found') throw new Error('The App could not read the edited preset');
+        const { prepareMachineSetupSourcesApplyInput } = await import('../../../../ui/sources/components/settings/machines/managed/machineSetupReview');
+        const updatedPreset = latest.value.preset;
+        const candidatePreset = { presetId, presetRevision: updatedPreset.revision };
+        const proposed = observed.sources.map(source => source.kind === 'accountPresetOpaque' && source.presetId === presetId
+          ? { ...source, presetRevision: updatedPreset.revision, setupRevision: updatedPreset.setupRevision } : source);
+        const freshReview = await prepareMachineSetupSourcesApplyInput({ executeAction: execute, context, homeId, machineId,
+          isCurrent: () => true, combined: false, targets: [{ homeId, machineId, desiredRevision: observed.desiredRevision,
+            sources: proposed, candidatePreset, preset: { id: presetId, revision: updatedPreset.revision } }] });
+        expect(freshReview).toMatchObject({ ok: true, input: { targets: [{ candidatePreset }] } });
+        expect(guestPlanFacts.at(-1)).toMatchObject({ selectedPreset: { id: presetId, revision: latest.value.preset.revision } });
+
         return;
       }
       const encryption = mode === 'plain' ? null : { type: 'dataKey' as const, machineKey, publicKey, contentRoot: recipientContentRoot };
@@ -2714,7 +3011,7 @@ describe('managed catalog original Account transport', () => {
       voiceLifetime?.abort();
       resetVoiceSession?.();
       resetActiveAccountSettingsSnapshotForTests();
-      automationWorker?.stop();
+      await automationWorker?.stop();
       try {
         try {
           if (liveParent?.mcpSession.getActiveTurnAdmissionWitness?.()) {

@@ -833,6 +833,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             secretPickEmpty: "Ancora nessun segreto salvato. Aggiungine uno in Impostazioni → Segreti.",
             fact: ({ label, value }: { label: string; value: string }) => `${label}: ${value}`,
             applyRun: ({ machine }: { machine: string }) => `Configura ${machine}`,
+            appliedSetupVisibleToOwner: 'La persona proprietaria di questo computer può vedere la configurazione che applichi.',
             tab: {
                 attachedPreset: "Preimpostazione collegata",
                 attachedRevision: ({ revision }: { revision: number }) => `Revisione ${revision}`,

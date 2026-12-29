@@ -722,7 +722,8 @@ type CredentialProvenanceMarker = Readonly<{
       machineAdmission?: Readonly<{ custodianAccountId: string; role?: 'use' | 'manage' }> }>;
   }>;
   /** The one Run an encrypted guest's device started here, with the key it chose for it. Never encoded or transported. */
-  heldWorkflowRun?: HeldWorkflowRunV1 & Readonly<{ requesterAccountId?: string }>;
+  heldWorkflowRun?: HeldWorkflowRunV1 & Readonly<{ requesterAccountId?: string;
+    machineSetupPreset?: import('@happier-dev/protocol/machines/managed/actionsV1').MachineSetupRequesterPresetV1 }>;
   /** In-memory authority of a pressed Workflow using only this installation's credential. */
   pressedWorkflowRun?: Readonly<{ runId: string; requesterAccountId: string; providerSignIns?: WorkflowRunProviderSignInsV1 }>;
 }>;
@@ -788,6 +789,7 @@ export function bindHeldWorkflowRun(credentials: StoredCredentials, run: NonNull
     ...(run.requesterAccountId ? { requesterAccountId: run.requesterAccountId } : {}),
     ...(run.replaySourceKey ? { replaySourceKey: Object.freeze({ ...run.replaySourceKey }) } : {}),
     ...(run.savedSources ? { savedSources: run.savedSources } : {}),
+    ...(run.machineSetupPreset ? { machineSetupPreset: run.machineSetupPreset } : {}),
     ...(run.stepApprovalAccountMlDsa65Pk ? { stepApprovalAccountMlDsa65Pk: run.stepApprovalAccountMlDsa65Pk } : {}) }),
     enumerable: false, writable: false, configurable: false });
 }

@@ -217,10 +217,10 @@ class NativePty implements PtyProcess {
 
 async function fixture(options: Readonly<{ cold?: true; finite?: true; setup?: true; nativePackageScript?: true; requesterAsk?: true; ownerAgent?: true; accountId?: 'member-a' | 'requester'; isolationEnabled?: boolean; legacy?: true; acceptedWorkspace?: false; policyUnread?: true; installedAccountSignIn?: true;
   /** The guest's Account is encrypted: this computer gets their sign-in and never their key. */
-  encryptedGuest?: true }> = {}) {
+  encryptedGuest?: true; reviewedSetupLeaf?: true }> = {}) {
   const accountId = options.accountId ?? 'member-a';
   const isolationEnabled = options.isolationEnabled ?? true;
-  const actionId = options.finite ? 'projects.script.run' : 'machines.terminal.open';
+  const actionId = options.reviewedSetupLeaf ? 'machines.setup.apply' : options.finite ? 'projects.script.run' : 'machines.terminal.open';
   const accountSettings = options.finite ? AccountSettingsSchema.parse({ actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {},
     approvalWaivedSurfaces: { 'projects.script.run': ['ui', 'api', 'rpc', 'agent'],
       ...(options.setup ? { 'projects.prepare': ['ui', 'api', 'rpc', 'agent'] } : {}) } }) }) : undefined;
@@ -422,14 +422,17 @@ child.on('close', code => { process.exitCode = code ?? 1; });
     authentication: { kind: 'account', tokenEpoch: 0 }, requestId: 'installed-member-terminal',
     requestEnvelopeDigest: options.finite ? computeExternalActionRequestEnvelopeDigestV1(envelope) : 'a'.repeat(43),
     target: { kind: 'machine', machineId: f.machineId },
+    ...(options.reviewedSetupLeaf ? { workflowActionOrigin: {
+      runId: '11111111-1111-4111-8111-111111111111', requestId: 'installed-member-terminal',
+    } } : {}),
     ...(ownerAgentOrigin ? { sessionActionOrigin: ownerAgentOrigin,
       sessionActionSource: { machineId: f.machineId, installationId: f.installation.installationId } } : {}) } });
   const account = await admitRequesterAccountActionContext({ authorization: wire,
     // A present person's ordinary Account click retains its invocation through
     // the same requester projection the installed receiving Action consumes.
-    invocation: ownerAgentOrigin
+    ...(options.reviewedSetupLeaf ? {} : { invocation: ownerAgentOrigin
       ? { surface: 'agent', authority: 'account_automation', caller: ownerAgentOrigin.caller }
-      : { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
+      : { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } } }),
     credentials: { token: actorToken, encryption: null },
     serverId: f.serverId, serverIdentityId: f.homeServerIdentityId, serverHttpBaseUrl: f.serverHttpBaseUrl,
     isCurrent: async () => f.isHomeCurrent(), isRetainedCustodyCurrent: async () => f.isHomeCurrent() });
@@ -1037,6 +1040,24 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
     const credentials = await f.machine.prepareConnectedAccountProcessEnvironment({
       authorization: f.account.authorization, requesterMaterial, requesterAccountId: f.accountId,
       operationId: 'guest-script', actionId: 'projects.script.run', signal,
+    });
+    try {
+      await expect(credentials.produce(environment, signal)).resolves.toEqual({ environment, secretValues: [] });
+    } finally { await credentials.dispose(); }
+  });
+
+  it('prepares an encrypted guest’s reviewed Setup step with the computer’s ordinary tools', async () => {
+    const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+      runtimeOptions: { pluginIds: ['happier.scm.forge.github'] } });
+    onTestFinished(plugins.dispose);
+    expect(resolveSystemToolLaunchPurposeDeclarations(plugins.registry.contributes)).not.toHaveLength(0);
+    const f = await fixture({ finite: true, encryptedGuest: true, reviewedSetupLeaf: true });
+    const signal = new AbortController().signal;
+    const environment = { PATH: '/usr/bin' };
+
+    const credentials = await f.machine.prepareConnectedAccountProcessEnvironment({
+      authorization: f.account.authorization, requesterAccountId: f.accountId,
+      operationId: 'guest-setup-step', actionId: 'machines.setup.apply', signal,
     });
     try {
       await expect(credentials.produce(environment, signal)).resolves.toEqual({ environment, secretValues: [] });

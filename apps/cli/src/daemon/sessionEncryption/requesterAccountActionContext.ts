@@ -63,6 +63,7 @@ export type RequesterAccountActionContext = Readonly<{
   /** The key of the one Discussion this Review request writes to, when the person's Account is encrypted. */
   reviewRunKey?: ReviewRunKeyV1;
   reviewRoles?: RequesterRolesV1;
+  machineSetupPreset?: import('@happier-dev/protocol/machines/managed/actionsV1').MachineSetupRequesterPresetV1;
   /** The value a guest's App sent beside this one decision; only that decision's own call reads it. */
   secretAnswer?: RequestedSecretAnswerV1;
   /** Reads the one older encrypted Session a Plain Account's start names as its source; nothing is written with it. */
@@ -180,7 +181,7 @@ export function createRequesterAccountContextRetiredError(effectAttempted?: fals
 
 /** Session issuers already own Account custody without an ingress settings lifetime. */
 export type RequesterAccountActionTransportContext = Pick<RequesterAccountActionContext,
-  'authorization' | 'credentials' | 'serverHttpBaseUrl' | 'isCurrent' | 'resolveEncryption' | 'reviewRunKey' | 'runSignIns'> & Readonly<{
+  'authorization' | 'credentials' | 'serverHttpBaseUrl' | 'isCurrent' | 'resolveEncryption' | 'reviewRunKey' | 'runSignIns' | 'machineSetupPreset'> & Readonly<{
     /** Present only when the issuing Session holds its Account's private Settings. */
     readAccountSettings?(signal?: AbortSignal): Promise<Readonly<Record<string, unknown>> | null>;
   }>;

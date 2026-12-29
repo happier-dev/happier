@@ -931,6 +931,19 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
         return readMapped(actionId, input, options, value => openActionOutput(actionId, value, options?.signal));
     }
 
+    /** An invocation may borrow only the requesting Account's selected library item. */
+    function readOwnSetupPreset(id: string, revision: number, signal?: AbortSignal) {
+        return readMapped('machines.presets.get', { homeId, id }, { signal }, async value => {
+            if (value.kind !== 'found') return value;
+            const raw = value.preset;
+            if (raw.id !== id || raw.homeId !== homeId || raw.owner.kind !== 'account' || raw.owner.accountId !== scope.accountId) {
+                return { kind: 'refused' as const, code: 'preset_not_found' as const };
+            }
+            if (raw.revision !== revision) return { kind: 'refused' as const, code: 'request_conflict' as const };
+            return await openActionOutput('machines.presets.get', value, signal);
+        });
+    }
+
     async function listConfigured(ids: readonly string[], options?: Pick<MachinePresetCollectionOptions<never>, 'signal' | 'onApprovalPending' | 'onApprovalSettled'>)
         : Promise<MachinePresetCollectionSettledResult<readonly ManagedMachinePresetListEntryV1[]>> {
         let custody: Promise<ManagedMachinePresetReadCustodyV1 | null> | undefined;
@@ -1052,6 +1065,6 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
         });
     }
 
-    return Object.freeze({ execute, read, listPage, list, listConfigured, detail, saveDraft,
+    return Object.freeze({ execute, read, readOwnSetupPreset, listPage, list, listConfigured, detail, saveDraft,
         prepareLaunchNameOverride, readAcquireContents, prepareAcquireOverride, prepareSetupOverride, prepareResizeOverride });
 }

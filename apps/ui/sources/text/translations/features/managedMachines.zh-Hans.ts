@@ -833,6 +833,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             secretPickEmpty: "还没有已保存的密钥。请在 设置 → 密钥 中添加。",
             fact: ({ label, value }: { label: string; value: string }) => `${label}: ${value}`,
             applyRun: ({ machine }: { machine: string }) => `设置 ${machine}`,
+            appliedSetupVisibleToOwner: '这台计算机的所有者可以看到你应用的设置。',
             tab: {
                 attachedPreset: "关联的预设",
                 attachedRevision: ({ revision }: { revision: number }) => `修订版本 ${revision}`,

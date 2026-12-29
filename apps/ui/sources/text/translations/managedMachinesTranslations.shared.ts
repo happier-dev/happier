@@ -851,6 +851,7 @@ export const managedMachinesEn = {
             secretPickEmpty: "No saved secrets yet. Add one in Settings → Secrets.",
             fact: ({ label, value }: { label: string; value: string }) => `${label}: ${value}`,
             applyRun: ({ machine }: { machine: string }) => `Set up ${machine}`,
+            appliedSetupVisibleToOwner: 'The owner of this computer can see the setup you apply.',
             tab: {
                 title: "Setup",
                 lede: ({ machine }: { machine: string }) => `What ${machine} is set up with. Happier checks it when you open this page and before it changes anything.`,

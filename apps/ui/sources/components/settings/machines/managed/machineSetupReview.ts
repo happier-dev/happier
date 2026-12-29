@@ -10,6 +10,7 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
+import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storage';
 import {
@@ -33,6 +34,7 @@ export type MachineSetupTargetReviewFacts = Readonly<{
     homeId: string; machineId: string; support: MachineSetupPlanResultV1['support']; review?: MachineSetupPlanResultV1['review'];
     appReviews?: MachineSetupPlanResultV1['appReviews'];
     sourceFacts?: MachineSetupPlanResultV1['sourceFacts']; removalOffers?: MachineSetupPlanResultV1['removalOffers'];
+    appliedSetupVisibleToOwner?: true;
     recipeTitles?: MachineSetupPlanResultV1['recipeTitles'];
 }>;
 /** One script the Plan runs: its exact body when this viewer opened the copy, otherwise its native step label. */
@@ -156,6 +158,7 @@ export async function prepareMachineSetupSourcesApplyInput(params: Readonly<{
         ? unavailableMachineSetupTargets(params.unavailableTargets) : fail('invalid_parameters');
     const targets = params.targets.map(target => ({ homeId: target.homeId, machineId: target.machineId,
         ...(target.candidatePreset ? { candidatePreset: target.candidatePreset } : { sources: target.sources }),
+        ...(target.preset ? { preset: { id: target.preset.id, revision: target.preset.revision } } : {}),
         mode: 'effects' as const, ...(target.appChildren === undefined ? {} : { appChildren: target.appChildren }),
         ...(target.removeItemKeys === undefined ? {} : { removeItemKeys: target.removeItemKeys }) }));
     const expectedSources: Array<MachineSetupSourceApplyV1 | MachineSetupSourceV1> = [];
@@ -229,7 +232,12 @@ export async function prepareMachineSetupSourcesApplyInput(params: Readonly<{
         const reviewedScripts = scriptReview.scripts;
         admitted.push({ ...machineSetupApplyTargetFromPlanV1(expected, plan),
             ...(expected.preset ? { preset: expected.preset } : {}) });
+        const serverId = params.context.serverId;
+        const isForeign = typeof serverId === 'string' && readForeignMachineRole(
+            resolveServerScopedMachine(storage.getState(), serverId, expected.machineId), params.context.expectedAccountId,
+        ) !== undefined;
         facts.push({ homeId: expected.homeId, machineId: expected.machineId, support: effects.support,
+            ...(isForeign && expected.preset !== undefined ? { appliedSetupVisibleToOwner: true as const } : {}),
             ...(effects.review === undefined ? {} : { review: effects.review }),
             ...(effects.appReviews === undefined ? {} : { appReviews: effects.appReviews }),
             ...(effects.sourceFacts === undefined ? {} : { sourceFacts: effects.sourceFacts }),

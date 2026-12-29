@@ -75,10 +75,10 @@ import { QualifiedProjectTrustProjectV1Schema } from '../../workspaces/projectSe
 import { isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationActionV1 } from '../../actions/projectActionIdsV1.js';
 import { DeploymentChildRpcV1Schema, readDeploymentChildRpcV1 } from '../../deployments/deploymentChildRpcV1.js';
 import { deploymentChildEffectActionIdForRootV1 } from '../../deployments/deploymentActionIdsV1.js';
-import { MachineSetupPlanInputV1Schema } from '../../machines/managed/actionsV1.js';
+import { MachineSetupPlanInputV1Schema, MachineSetupRequesterPresetV1Schema, type MachineSetupRequesterPresetV1 } from '../../machines/managed/actionsV1.js';
 import { isBackupReceiverSetupChildOperandV1, isSessionWorkspaceReturnCaptureChildOperandV1, readReviewedMachineRpcChildFamilyV1 } from '../../machines/peer/mediation/rpc/reviewedChildFamilyV1.js';
 import { HostReviewedParentV1Schema, type HostReviewedParentV1 } from '../../actions/approvedOperationV1.js';
-import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, isManagedControlAdmissionActionIdV1, isManagedCreationContinuationRootV1, isManagedCreationMutationActionIdV1 } from '../../machines/managed/actionIdsV1.js';
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, isManagedControlAdmissionActionIdV1, isManagedCreationContinuationRootV1, isManagedCreationMutationActionIdV1 } from '../../machines/managed/actionIdsV1.js';
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ActionIdSchema, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../../actions/actionIds.js';
 import { SessionCreationTagV1Schema, type SessionCreationTagV1 } from './sessionCreationIdentityV1.js';
 import { getActionSpec } from '../../actions/actionSpecs.js';
@@ -584,6 +584,14 @@ export type ReviewRunKeyV1 = Readonly<z.infer<typeof ReviewRunKeyV1Schema>>;
 const RequestedSecretAnswerV1Schema = lazyZodSchema(() => z.strictObject({ value: z.string().check(z.minLength(1)) }));
 export type RequestedSecretAnswerV1 = Readonly<z.infer<typeof RequestedSecretAnswerV1Schema>>;
 
+function admitsMachineSetupRequesterPresetV1({ authorization: { binding }, machineSetupPreset }: Readonly<{
+  authorization: Pick<ExternalActionExecutionAuthorizationV1, 'binding'>; machineSetupPreset?: MachineSetupRequesterPresetV1 | undefined;
+}>): boolean {
+  return !machineSetupPreset || binding.accountEncryptionMode === 'e2ee' && binding.accountId !== binding.custodianAccountId
+    && binding.target.kind === 'machine' && !binding.restrictedTarget
+    && (binding.actionId === MACHINE_SETUP_PLAN_ACTION_ID_V1 || binding.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1);
+}
+
 /** One Sync link's rows travel only for an encrypted person whose link runs on another person's computer. */
 function admitsWorkspaceSyncRowsV1({ authorization: { binding }, workspaceSyncRows }: Readonly<{
   authorization: Pick<ExternalActionExecutionAuthorizationV1, 'binding'>; workspaceSyncRows?: WorkspaceSyncRequestRowsV1 | undefined;
@@ -613,6 +621,7 @@ const RequesterAccountContextPlaintextV1Schema = lazyZodSchema(() => z.strictObj
   runSignIns: z.optional(WorkflowRunSignInsV1Schema),
   reviewRunKey: z.optional(ReviewRunKeyV1Schema),
   reviewRoles: z.optional(RequesterRolesV1Schema),
+  machineSetupPreset: z.optional(MachineSetupRequesterPresetV1Schema),
   /** The one Sync link this Action is about, opened by an encrypted guest's own device. */
   workspaceSyncRows: z.optional(WorkspaceSyncRequestRowsV1Schema),
   workspaceSyncOpenInput: z.optional(OpenProjectInputV1Schema),
@@ -641,6 +650,8 @@ z.refine(({ authorization: { binding }, purpose, runSignIns, reviewRunKey, revie
   }
   return !selected && (!runSignIns || allowsGuestSignIns);
 }),
+z.refine(plaintext => !plaintext.machineSetupPreset
+  || plaintext.purpose.kind === 'external_action' && admitsMachineSetupRequesterPresetV1(plaintext)),
 z.refine(admitsWorkspaceSyncRowsV1),
 z.refine(({ authorization: { binding }, purpose, secretAnswer }) => !secretAnswer || purpose.kind === 'external_action'
   && binding.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && binding.accountId !== binding.custodianAccountId),
@@ -1402,6 +1413,7 @@ export function sealExternalActionRequesterAccountContextV1(input: InstallationR
   workflowRunBirth?: WorkflowRunBirthV1;
   workflowReplaySourceKey?: WorkflowReplaySourceKeyV1;
   workflowRunSources?: readonly WorkflowRunSavedSourceV1[];
+  machineSetupPreset?: MachineSetupRequesterPresetV1;
   workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
   workspaceSyncOpenInput?: unknown;
   forwardedWorkspaceSyncOpenProof?: RequesterAccountKeyProofV1;
@@ -1460,6 +1472,7 @@ export function sealExternalActionRequesterAccountContextV1(input: InstallationR
     ...(input.runSignIns ? { runSignIns: input.runSignIns } : {}),
     ...(input.reviewRunKey ? { reviewRunKey: input.reviewRunKey } : {}),
     ...(input.reviewRoles ? { reviewRoles: input.reviewRoles } : {}),
+    ...(input.machineSetupPreset ? { machineSetupPreset: input.machineSetupPreset } : {}),
     ...(input.workspaceSyncRows ? { workspaceSyncRows: input.workspaceSyncRows } : {}),
     ...(syncOpenInput ? { workspaceSyncOpenInput: syncOpenInput } : {}),
     ...(input.secretAnswer ? { secretAnswer: input.secretAnswer } : {}),
@@ -1521,6 +1534,7 @@ export function openExternalActionRequesterAccountContextV1(input: OpenRequester
     provenRequest: ProvenRequesterRequestV1; workflowRunBirth?: WorkflowRunBirthV1; workflowReplaySourceKey?: WorkflowReplaySourceKeyV1;
     workflowRunSources?: readonly WorkflowRunSavedSourceV1[];
     runSignIns?: WorkflowRunSignInsV1; reviewRunKey?: ReviewRunKeyV1; reviewRoles?: RequesterRolesV1;
+    machineSetupPreset?: MachineSetupRequesterPresetV1;
     workspaceSyncRows?: WorkspaceSyncRequestRowsV1; secretAnswer?: RequestedSecretAnswerV1;
   }> | null;
 export function openExternalActionRequesterAccountContextV1(input: OpenRequesterAccountContextInput): z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema> | null;
@@ -1528,6 +1542,7 @@ export function openExternalActionRequesterAccountContextV1(input: OpenRequester
   z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema> | Readonly<{ credentials: z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema>;
     invocation?: ExternalActionRequesterInvocationV1; provenRequest: ProvenRequesterRequestV1; workflowRunBirth?: WorkflowRunBirthV1;
     workflowReplaySourceKey?: WorkflowReplaySourceKeyV1;
+    machineSetupPreset?: MachineSetupRequesterPresetV1;
     workflowRunSources?: readonly WorkflowRunSavedSourceV1[]; runSignIns?: WorkflowRunSignInsV1; workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
     reviewRunKey?: ReviewRunKeyV1; reviewRoles?: RequesterRolesV1; secretAnswer?: RequestedSecretAnswerV1 }> | null {
   const plaintext = openInstallationContext(input);
@@ -1552,6 +1567,7 @@ export function openExternalActionRequesterAccountContextV1(input: OpenRequester
     ...(plaintext.runSignIns ? { runSignIns: plaintext.runSignIns } : {}),
     ...(plaintext.reviewRunKey ? { reviewRunKey: plaintext.reviewRunKey } : {}),
     ...(plaintext.reviewRoles ? { reviewRoles: plaintext.reviewRoles } : {}),
+    ...(plaintext.machineSetupPreset ? { machineSetupPreset: plaintext.machineSetupPreset } : {}),
     ...(plaintext.workspaceSyncRows ? { workspaceSyncRows: plaintext.workspaceSyncRows } : {}),
     ...(plaintext.secretAnswer ? { secretAnswer: plaintext.secretAnswer } : {}),
     ...(plaintext.invocation ? { invocation: plaintext.invocation } : {}) };

@@ -833,6 +833,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             secretPickEmpty: "保存済みシークレットはまだありません。設定 → シークレットで追加してください。",
             fact: ({ label, value }: { label: string; value: string }) => `${label}: ${value}`,
             applyRun: ({ machine }: { machine: string }) => `${machine} をセットアップ`,
+            appliedSetupVisibleToOwner: 'このコンピューターの所有者は、あなたが適用するセットアップを確認できます。',
             tab: {
                 attachedPreset: "関連付けたプリセット",
                 attachedRevision: ({ revision }: { revision: number }) => `リビジョン ${revision}`,

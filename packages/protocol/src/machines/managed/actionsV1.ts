@@ -9,6 +9,8 @@ import { MachinesAgentsInstallInputSchema } from '../../daemon/agentInstallJobs.
 export * from './managedInstallationV1.js';
 export { waitForMachineSetupOperationV1 } from '../setup/waitForMachineSetupOperationV1.js';
 import * as mini from '../../zodRuntimePolicy.js';
+import { CanonicalCiphertextSchema } from './managedMachinePresetContentCarrierV1.js';
+import { MachineSetupV1Schema } from './machineSetupV1.js';
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
@@ -199,8 +201,18 @@ export const MachineSetupApplyInputV1Schema: z.ZodMiniObject<{
     || input.targets.length === 1 && input.targets[0]?.homeId === input.homeId && input.targets[0]?.machineId === input.machineId,
   { message: 'SSH repair access belongs to this single Machine.' })));
 export type MachineSetupApplyInputV1 = z.infer<typeof MachineSetupApplyInputV1Schema>;
+/** Opened Setup carried only in the selected requester's installation-sealed invocation. */
+export const MachineSetupRequesterPresetV1Schema = lazyZodSchema(() => z.strictObject({
+  presetId: id(), presetRevision: revision(),
+  content: z.strictObject({ t: z.literal('encrypted'), c: CanonicalCiphertextSchema }),
+  presetContentOverride: MachineSetupOpaquePresetSourceV1Schema.shape.presetContentOverride,
+  setup: MachineSetupV1Schema,
+}));
+export type MachineSetupRequesterPresetV1 = z.infer<typeof MachineSetupRequesterPresetV1Schema>;
+
 export const MachineSetupPlanInputV1Schema = lazyZodSchema(() => z.strictObject({
   homeId: id(), machineId: id(), sources: z.optional(MachineSetupSourceApplyV1Schema),
+  preset: z.optional(z.strictObject({ id: id(), revision: revision() })),
   candidatePreset: z.optional(MachineSetupPresetCandidateV1Schema),
   exclusions: z.optional(MachineSetupExclusionsV1Schema), removeItemKeys: z.optional(MachineSetupRemovalKeysV1Schema),
   mode: z.optional(z.enum(['check', 'effects'])),
@@ -371,6 +383,7 @@ export function buildMachineSetupTargetApplyInput(target: MachineSetupApplyTarge
 /** Recheck the same proposal authorized by the reviewed Apply target. */
 export function machineSetupPlanInputFromApplyTargetV1(target: MachineSetupApplyTargetV1): MachineSetupPlanInputV1 {
   return { homeId: target.homeId, machineId: target.machineId,
+    ...(target.preset === undefined ? {} : { preset: { id: target.preset.id, revision: target.preset.revision } }),
     ...(target.candidatePreset === undefined ? { sources: target.sources } : { candidatePreset: target.candidatePreset }),
     ...(target.exclusions === undefined ? {} : { exclusions: target.exclusions }),
     ...(target.appChildren === undefined ? {} : { appChildren: target.appChildren }),
