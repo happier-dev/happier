@@ -43,7 +43,7 @@ export function usePendingPromptPrimaryFocus(requestId: string | null, enabled: 
 
 /** Successful responses reach the one app-shell Next owner with the surface they were given on. */
 export function markTranscriptPromptAnswered(source: SessionTranscriptSource, requestId: string,
-    options?: Readonly<{ moveOn?: boolean }>): void {
+    options?: Readonly<{ moveOn?: boolean; turnId?: string }>): void {
     const address = normalizeSessionAddress(source.serverId, source.sessionId);
     if (!address) return;
     markSessionPendingAnswer(address, requestId, source.answerSurface, options);

@@ -1,3 +1,4 @@
+import { clearPendingNavigationState, markSessionPendingAnswer } from '@/activity/source/pendingNavigationRuntime';
 import 'fake-indexeddb/auto';
 import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNavigation';
 import * as React from 'react';
@@ -905,6 +906,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         resumeSessionSpy.mockReset().mockResolvedValue({ type: 'success', sessionId: 's1' });
         uploadSpy.mockReset().mockResolvedValue({ success: true, path: 'p1', sizeBytes: 1, sha256: 'h1' });
         messageAckSpy.mockReset().mockImplementation(async (payload) => acceptedMessageAck(payload));
+        clearPendingNavigationState();
         permissionResponseBoundary.mockClear();
         permissionGuidanceDeliveryBoundary.mockClear();
         discussionTransport.mockReset().mockImplementation(async () => { throw new Error('Unexpected saved-result discussion admission'); });
@@ -1273,6 +1275,43 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             expect(permissionGuidanceDeliveryBoundary).not.toHaveBeenCalled();
             expect(readComposerText(readInput())).toBe('');
         } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each(['answered here', 'no longer waiting'] as const)(`${NATIVE_PERMISSION_REDIRECT_CASE} falls through when %s`, async (settlement) => {
+        sessionState.session = createSessionFixture({ ...sessionState.session, active: true, presence: 'online',
+            agentState: { requests: { 'request-a': { tool: 'ExitPlanMode', kind: 'permission', arguments: { plan: 'Plan' }, turnId: 'turn-a',
+                nativeChoices: { requirementId: 'request-a', source: 'native-test', choices: [
+                    { id: 'keep-planning', label: 'Keep planning', decision: 'denied', scope: 'once', allowsFeedback: true,
+                        response: { approved: false } },
+                ] } } } },
+        });
+        const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+        try {
+            const readInput = () => findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})!;
+            const guidance = 'Use the existing test fixture';
+            await act(async () => invokeTestInstanceHandler(readInput(), 'onChangeText', guidance, 'AgentInput'));
+            const redirect = readInput().props.permissionRedirect;
+            expect(redirect?.targets).toEqual([expect.objectContaining({ requestId: 'request-a', turnId: 'turn-a' })]);
+            await act(async () => {
+                if (settlement === 'answered here') {
+                    // The permission action has accepted the answer, and Session sync still shows the request.
+                    markSessionPendingAnswer({ serverId: 'srv_session_view', sessionId: 's1' }, 'request-a', undefined, { turnId: 'turn-a' });
+                } else {
+                    permissionResponseBoundary.mockResolvedValueOnce({ ok: false, errorCode: 'permission_request_not_found' });
+                }
+                invokeTestInstanceHandler(readInput(), 'onSend', { permissionRedirect: redirect.targets }, 'AgentInput');
+                await Promise.all(pendingFireAndForget);
+            });
+
+            expect(permissionGuidanceDeliveryBoundary.mock.calls)
+                .toEqual([[expect.objectContaining({ sessionId: 's1', message: guidance })]]);
+            expect(permissionResponseBoundary).toHaveBeenCalledTimes(settlement === 'answered here' ? 0 : 1);
+            expect(readComposerText(readInput())).toBe('');
+            expect(screen.findByTestId('session-permission-redirect-failure')).toBeNull();
+        } finally {
+            clearPendingNavigationState();
             await screen.unmount();
         }
     });

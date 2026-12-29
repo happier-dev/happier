@@ -458,7 +458,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
             pending={permission.status === 'pending'}
             answerForSession={async () => {
                 await submitPermissionChoice('always_allow');
-                markTranscriptPromptAnswered(source, permission.id);
+                markTranscriptPromptAnswered(source, permission.id, { turnId: projectedTurnId });
             }}
             renderDecision={(decision) => (
                 <PermissionDecisionButton
@@ -551,7 +551,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
         setLoading(true);
         try {
             await operation();
-            if (executionRun === undefined) markTranscriptPromptAnswered(source, permission.id);
+            if (executionRun === undefined) markTranscriptPromptAnswered(source, permission.id, { turnId: projectedTurnId });
         } catch (error) {
             // The response may already be applied when its result was lost: withhold both decisions
             // for this request, even if the footer that sent it is gone, instead of inviting a blind resend.

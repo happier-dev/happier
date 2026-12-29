@@ -41,6 +41,7 @@ import { buildSessionPermissionChoiceActionAnswer, getSessionPermissionChoiceKin
 import { resolveSessionPermissionBehavior } from '@/sync/ops/sessionPermissionAnswers';
 import { isPermissionAnswerUnconfirmed, markPermissionAnswerUnconfirmed, permissionAnswerRequestKey, readPermissionActionDisposition } from '@/components/tools/shell/permissions/permissionActionFailure';
 import { formatPermissionRequestDisplayHeadline, resolveRequestToolLabel } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
+import { wasLastSessionPendingAnswer } from '@/activity/source/pendingNavigationRuntime';
 import { markTranscriptPromptAnswered } from '@/components/tools/shell/permissions/usePendingPromptPrimaryFocus';
 import { NO_PERMISSION_COMPOSER, NO_PERMISSION_REDIRECT_TARGETS, type PermissionComposerPlacement, type PermissionRedirectTarget } from './sessionPermissionComposer';
 import { resolveSessionComposerSendActions } from '@/sync/domains/session/control/submitMode';
@@ -8252,6 +8253,13 @@ export function useSessionComposerController({
                                     sessionId, requestId: target.requestId, turnId: target.turnId,
                                     ...answer,
                                 }, { surface: 'ui', defaultSessionId: sessionId, serverId: sessionRouteServerId, ...redirectActionContext });
+                                if (!result.ok && result.errorCode === 'permission_request_not_found') {
+                                    // The denial and its feedback were refused together. Keep the text for the message path.
+                                    const remainingTargets = redirectTargets?.filter(candidate => candidate !== target);
+                                    redirectTargets = remainingTargets?.length ? remainingTargets : undefined;
+                                    if (target === nativeFeedback?.target) nativeFeedback = undefined;
+                                    continue;
+                                }
                                 if (!result.ok) submissionResult = result;
                                 requireActionSuccess(result);
                                 if (target === feedback?.target) submissionResult = result;
@@ -8266,9 +8274,9 @@ export function useSessionComposerController({
                                 return false;
                             }
                             declinedRedirectTargets.push(target);
-                            markTranscriptPromptAnswered(transcriptSource, target.requestId);
+                            markTranscriptPromptAnswered(transcriptSource, target.requestId, { turnId: target.turnId });
                         }
-                        return feedback !== undefined || (!callerSignal.aborted && outboundAccountLifetime.isCurrent());
+                        return nativeFeedback !== undefined || (!callerSignal.aborted && outboundAccountLifetime.isCurrent());
                     };
 
                     await runWithSessionComposerAdmissionReservation(async (releaseAdmissionReservation) => {
@@ -8547,7 +8555,10 @@ export function useSessionComposerController({
                     if (resolved?.kind === 'noop') return;
                     if (resolved && requestedRedirectTargets && sendsSessionComposerMessage(resolved)) {
                         if (!canRedirectPermission || requestedRedirectTargets.length === 0) return;
-                        redirectTargets = requestedRedirectTargets;
+                        const address = normalizeSessionAddress(transcriptSource.serverId ?? sessionRouteServerId, sessionId);
+                        const waitingTargets = address ? requestedRedirectTargets.filter(target =>
+                            !wasLastSessionPendingAnswer(address, target.requestId, target.turnId)) : requestedRedirectTargets;
+                        redirectTargets = waitingTargets.length > 0 ? waitingTargets : undefined;
                     }
 
                     // The kept, unchanged first message goes out under its original id, exactly as its notice's Send again.

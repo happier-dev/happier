@@ -30,7 +30,7 @@ export type PendingNavigationLanding = Readonly<{
 
 let handler: ((options: PendingNavigationInvocation) => Promise<PendingNavigationResult>) | null = null;
 let landing: PendingNavigationLanding | null = null;
-let answered: Readonly<{ address: SessionAddress; requestId?: string; requestIds?: ReadonlySet<string>; token: number }> | null = null;
+let answered: Readonly<{ address: SessionAddress; requestId?: string; turnId?: string; requestIds?: ReadonlySet<string>; token: number }> | null = null;
 let nextToken = 1;
 let inboxEmptyFocusRequest = 0;
 type NeedsYouPaneSubject = Readonly<{ kind: InboxItemFocus['kind']; serverId: string; id: string }>;
@@ -130,15 +130,20 @@ function moveOnFrom(subject: NeedsYouPaneSubject, surface: PendingAnswerSurface 
  * once, with `moveOnFromSessionAnswer`, when its whole Send has settled.
  */
 export function markSessionPendingAnswer(address: SessionAddress, requestId: string, surface?: PendingAnswerSurface,
-    options?: Readonly<{ moveOn?: boolean }>): void {
+    options?: Readonly<{ moveOn?: boolean; turnId?: string }>): void {
     if (landing !== null && landing.requestId === requestId && areSessionAddressesEqual(address, landing.address)) {
         landing = null;
     }
     const previousIds = answered && areSessionAddressesEqual(address, answered.address) ? answered.requestIds : undefined;
     const requestIds = new Set(previousIds).add(requestId);
-    answered = { address, requestId, requestIds, token: nextToken++ };
+    answered = { address, requestId, turnId: options?.turnId, requestIds, token: nextToken++ };
     emit();
     if (options?.moveOn !== false) moveOnFromSessionAnswer(address, surface);
+}
+
+/** The last accepted answer on this device can precede its Session projection. */
+export function wasLastSessionPendingAnswer(address: SessionAddress, requestId: string, turnId: string): boolean {
+    return answered?.requestId === requestId && answered.turnId === turnId && areSessionAddressesEqual(address, answered.address);
 }
 
 export function moveOnFromSessionAnswer(address: SessionAddress, surface?: PendingAnswerSurface): void {
