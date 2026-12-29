@@ -22,7 +22,6 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 import type { Socket } from 'socket.io-client';
 import type { StorageState } from '@/sync/store/types';
 import { shallow } from 'zustand/vanilla/shallow';
-import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { clearSessionSurfaceVisibilityForServerScopeReset } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
@@ -119,7 +118,6 @@ let transcriptIdsLoadedState = true;
 let transcriptLoadIssueState: any = null;
 let concurrentSessionListCacheByServerIdState: Record<string, any> = {};
 const fixtureSettings = {
-    ...settingsDefaults,
     experiments: true,
     sessionMessageSendMode: 'agent_queue' as const,
     sessionBusySteerSendPolicy: 'steer_immediately' as const,
@@ -568,7 +566,7 @@ async function renderScreen(...args: Parameters<typeof renderCanonicalScreen>) {
 }
 
 function applyFixturePreferences() {
-    shellStorage.setState({ settings: fixtureSettings });
+    shellStorage.getState().applySettingsLocal(fixtureSettings);
     shellStorage.getState().applyLocalSettings({ uiMultiPanePanelsEnabled: false }, { persist: false });
 }
 
