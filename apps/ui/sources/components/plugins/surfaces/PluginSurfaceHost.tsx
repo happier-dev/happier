@@ -768,6 +768,7 @@ function DeclarativePluginSurfaceDocumentContent(
                     manageAction: props.unavailableAction,
                 }),
             }}
+            readTablePage={document.readPage}
             documentSourceSnapshot={{ current: document.presentation === 'fresh', readIdentity: document.readIdentity,
                 readAuthorized: document.readAuthorized, digest: document.digest, refresh: document.refresh }}
             captureIsCurrent={props.controller.isCurrent}

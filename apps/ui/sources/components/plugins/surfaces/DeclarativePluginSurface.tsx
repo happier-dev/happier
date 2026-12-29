@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { DeclarativeTablePaging } from '@happier-dev/plugin-ui/declarative';
 import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useSurfaceStateCardSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -720,6 +721,7 @@ export function DeclarativePluginSurface(props: Readonly<{
         action?: SurfaceStateAction;
     }> | null;
     /** The whole-document Resource's facts for the exact rendered model. */
+    readTablePage?: DeclarativeTablePaging['read'];
     documentSourceSnapshot?: Readonly<{ current: boolean; readIdentity: object; readAuthorized: boolean; digest?: string; refresh: () => Promise<void> }>;
     /** Recheck the mounted authority when capture is requested, before disclosure. */
     captureIsCurrent?: () => boolean;
@@ -1532,6 +1534,12 @@ export function DeclarativePluginSurface(props: Readonly<{
         minimumTouchTarget,
         useSharedSpinner: props.useSharedSpinner,
         stateLine,
+        ...(props.interactionEnabled && props.readTablePage ? { tablePaging: {
+            read: props.readTablePage,
+            more: t('widgetDefinition.moreInSource'),
+            loadMore: t('common.loadMore'),
+            failed: t('common.error'),
+        } } : {}),
         resolveAction,
         renderField,
         renderFieldGroup: ({ key, title, description, children }) => (

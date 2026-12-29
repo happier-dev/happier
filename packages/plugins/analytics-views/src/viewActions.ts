@@ -1,4 +1,4 @@
-import { AnalyticsViewReadChartV1Schema, AnalyticsViewReadInputV1Schema, AnalyticsViewSourceEstimateV1Schema,
+import { AnalyticsViewReadChartV1Schema, AnalyticsViewReadInputV1Schema, AnalyticsViewRevisionV1Schema, AnalyticsViewSourceEstimateV1Schema,
     canEditAnalyticsViewChartV1, DataViewRefV1Schema, type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import type { PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionsService, type PluginActionDefinition, type PluginActionReadObserver } from '@happier-dev/plugin-sdk/actions';
@@ -34,8 +34,9 @@ import { collectorViewUnavailable, readProductAnalyticsChart } from './viewProdu
 import { databaseViewQueryFailure } from './viewDetail.js';
 import { observeAnalyticsView } from './viewObservation.js';
 import {
-    consentToHostedAnalyticsView, listAnalyticsViews, readAnalyticsView, updateAnalyticsView,
+    consentToHostedAnalyticsView, listAnalyticsViews, readAnalyticsView, readPinnedAnalyticsView, updateAnalyticsView,
 } from './viewStorage.js';
+import { viewTableCursor, viewTableDemand } from './viewTable.js';
 
 type ActionContext = Pick<PluginInvocationContext, 'signal' | 'invokedAtMs' | 'chosenMachine' | 'caller'> & {
     services: { actions: Pick<ActionsService, 'execute'> };
@@ -55,6 +56,7 @@ const placeResult: ProtocolComposableSchema<unknown, ProtocolJsonValue> = define
 
 const statementFields = {
     ...observedView, result: DatabaseOperationResultV1Schema,
+    tableRevision: AnalyticsViewRevisionV1Schema.optional(),
     canEditChart: defineProtocolLiteral(true).optional(),
 };
 const chartFields = { ...observedView, chart: AnalyticsViewReadChartV1Schema };
@@ -127,24 +129,39 @@ function createOrdinaryReadAction(queryReadAction: PluginContributionRef): Ordin
         async run(input, context) {
             const { range, includeTrust } = input;
             const preview = 'definition' in input;
-            const view = preview ? resolveAnalyticsViewDefinitionV1(input.definition) : await readAnalyticsView(context, input.artifactId);
+            const page = 'page' in input ? input.page : undefined;
+            const view = preview ? resolveAnalyticsViewDefinitionV1(input.definition)
+                : page ? await readPinnedAnalyticsView(context, { artifactId: input.artifactId, revision: page.revision })
+                : await readAnalyticsView(context, input.artifactId);
             const parameters = 'parameters' in input ? input.parameters : undefined;
             const pricing = input.pricing;
             const { caller } = context;
             const mounted = !preview && caller?.kind === 'plugin' && caller.pluginId === ANALYTICS_VIEWS_PLUGIN_ID
                 && (caller.contribution.id === ANALYTICS_VIEW_DOCUMENT_ID
                     || caller.contribution.id === ANALYTICS_VIEW_DETAIL_RESOURCE_ID);
+            const pagedTable = mounted && !preview && 'revision' in view && isDatabaseQueryAnalyticsViewV1(view)
+                && view.presentation.kind === 'table' && pricing?.kind !== 'estimate';
+            const cursor = page && viewTableCursor({ complete: false, reason: 'page', continuation: page.cursor });
+            if (page && (!pagedTable || !cursor)) throw new PluginError({ code: 'analytics_view_invalid' });
             if (!isDatabaseQueryAnalyticsViewV1(view)) {
                 if (parameters !== undefined) throw new PluginError({ code: 'analytics_view_invalid' });
                 if (pricing?.kind === 'estimate') return { kind: 'source-estimate' };
                 return projectReadResult(await readProductAnalyticsChart(view, context, range, mounted));
             }
             const chartRange = range && view.presentation.kind === 'chart';
+            const demand = pagedTable ? viewTableDemand({
+                binding: { artifactId: input.artifactId, ...(range ? { range } : {}), ...(parameters ? { parameters } : {}) },
+                revision: view.revision, title: view.title, observedAtMs: context.invokedAtMs,
+                sourceRevision: view.source.savedQuery.revision,
+                detailPage: caller.contribution.id === ANALYTICS_VIEW_DETAIL_RESOURCE_ID,
+            }) : undefined;
+            const sourcePricing = cursor?.kind === 'provider' ? cursor.request : pricing;
             const operand: DatabaseStatementReadSavedQueryInputV1 = {
                 operation: 'statement.run', mode: 'read',
                 savedQuery: view.source.savedQuery, parameters: [...(parameters ?? view.parameters ?? [])],
                 ...(range ? { range: chartRange ? { ...range, binding: 'if-declared' } : range } : {}),
-                ...(pricing === undefined ? {} : { pricing }),
+                ...(sourcePricing === undefined ? {} : { pricing: sourcePricing }),
+                ...(demand ? { demand: { ...demand, ...(cursor?.kind === 'rerun' ? { window: cursor.demand.window } : {}) } } : {}),
             };
             const output = await context.services.actions.execute(runViewStatement, operand, { signal: context.signal });
             if (isPluginActionApprovalRequestCreated(output)) return projectReadResult(output);
@@ -187,6 +204,7 @@ function createOrdinaryReadAction(queryReadAction: PluginContributionRef): Ordin
             }
             return projectReadResult({
                 ...data, result,
+                ...(pagedTable ? { tableRevision: view.revision } : {}),
                 ...(view.presentation.kind === 'chart' ? {
                     chartSeries: view.presentation.series,
                     ...chartAccess,

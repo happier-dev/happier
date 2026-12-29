@@ -4,6 +4,7 @@ import {
 } from '@happier-dev/plugin-ui/hostApi';
 import { createPluginUiHostApiResourceClient, createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ResourceContent } from '@happier-dev/plugin-sdk/ui';
 
 import { ANALYTICS_VIEW_DETAIL_RESOURCE_ID, ANALYTICS_VIEWS_PLUGIN_ID } from './actionIds.js';
@@ -60,7 +61,10 @@ export function useAnalyticsViewDetail(input: ReturnType<typeof AnalyticsViewWid
     const unavailable = useMemo<PluginUiResourceError | undefined>(() => !pending && ready === false ? {
         code: 'unavailable', message: 'Resource execution is unavailable', ...(cause === undefined ? {} : { readinessCause: cause }),
     } : undefined, [pending, ready, cause]);
+    const readPage = useCallback(async (pageInput: JsonValue, signal: AbortSignal) =>
+        detailProjection.decode(await host.readResource(detailResource, { input: pageInput, signal, fresh: true })).root, [host]);
     return {
+        readPage: enabled ? readPage : undefined,
         value: unavailable ? undefined : snapshot.value,
         error: unavailable ?? snapshot.error,
         refresh,

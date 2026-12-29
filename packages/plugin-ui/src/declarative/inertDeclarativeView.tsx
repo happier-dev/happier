@@ -13,6 +13,7 @@ import {
   readDeclarativeText,
   renderDeclarativeNode,
   type DeclarativeRenderingHost,
+  type DeclarativeTablePaging,
 } from './declarativeNodes.js';
 
 /** Host copy an anonymous reader needs; the host localizes it, the renderer never invents it. */
@@ -61,7 +62,18 @@ export function renderInertDeclarativeView(
   theme: HappierUiTheme,
   labels: InertDeclarativeLabels,
 ): ReactNode {
+  return renderDeclarativeView(root, theme, labels);
+}
+
+/** A signed-in detail can read more rows from its own admitted document Resource. */
+export function renderDeclarativeView(
+  root: unknown,
+  theme: HappierUiTheme,
+  labels: InertDeclarativeLabels,
+  tablePaging?: DeclarativeTablePaging,
+): ReactNode {
   return renderDeclarativeNode(root, {
+    tablePaging,
     host: createInertRenderingHost(labels),
     presentationTheme: theme,
     minimumTouchTarget: 0,

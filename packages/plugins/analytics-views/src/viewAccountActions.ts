@@ -14,7 +14,8 @@ import { encodeAnalyticsViewArtifact } from './viewArtifact.js';
 import { AnalyticsViewDefinitionInputV1Schema, AnalyticsViewSeriesInputV1Schema, AnalyticsViewSourceEstimateV1Schema,
     type AnalyticsViewDefinitionInputV1, type AnalyticsViewSeriesInputV1 } from './viewContract.js';
 import { observePinnedAnalyticsViewSource } from './viewObservation.js';
-import { readAnalyticsViewSeries, readAnalyticsViewSeriesDefinition } from './viewSeriesAction.js';
+import { readAnalyticsViewSeries } from './viewSeriesAction.js';
+import { readPinnedAnalyticsView } from './viewStorage.js';
 
 const accountAction = {
     execution: { target: 'account', invokingUi: true, account: { artifactId: 'view-authoring', exportName: 'activateAccount' } },
@@ -56,7 +57,7 @@ export function createAnalyticsViewAccountActions(queryReadAction: PluginContrib
                 return result;
             },
             async observeRead({ viewRef }: AnalyticsViewSeriesInputV1, invalidate: PluginActionReadInvalidation, context: PluginAccountActionContext) {
-                const view = await readAnalyticsViewSeriesDefinition(context, viewRef);
+                const view = await readPinnedAnalyticsView(context, viewRef);
                 return observePinnedAnalyticsViewSource(view, queryReadAction,
                     context.services.actions, invalidate, context.signal);
             },

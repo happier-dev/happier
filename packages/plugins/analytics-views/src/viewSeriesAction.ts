@@ -3,27 +3,16 @@ import type { PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionsService, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import type { DatabaseOperationResultV1, DatabaseStatementCostV1 } from '@happier-dev/plugin-sdk/database';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
-import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 
 import { isDatabaseQueryAnalyticsViewV1, type AnalyticsViewSeriesInputV1, type AnalyticsViewSourceEstimateV1 } from './viewContract.js';
 import { projectFailedViewSourceResult, retainViewSourceBillingOperand } from './viewSourceBilling.js';
 import { projectAnalyticsViewSeries, type AnalyticsViewSeriesResult } from './viewSeries.js';
 import { readProductAnalyticsSeries } from './viewProductAnalytics.js';
-import { readAnalyticsView } from './viewStorage.js';
+import { readPinnedAnalyticsView } from './viewStorage.js';
 
 type SeriesReadContext = Pick<PluginAccountActionContext, 'signal' | 'invokedAtMs' | 'caller'> & {
     services: { actions: Pick<ActionsService, 'execute'> };
 };
-
-export async function readAnalyticsViewSeriesDefinition(
-    context: SeriesReadContext, viewRef: AnalyticsViewSeriesInputV1['viewRef'],
-) {
-    const view = await readAnalyticsView(context, viewRef.artifactId);
-    if (!pluginJsonValuesEqual(view.revision, viewRef.revision)) {
-        throw new PluginError({ code: 'version_mismatch' });
-    }
-    return view;
-}
 
 export async function readAnalyticsViewSeries(
     context: SeriesReadContext,
@@ -34,7 +23,7 @@ export async function readAnalyticsViewSeries(
     sourceBillingOperand?: DatabaseStatementReadSavedQueryInputV1;
 }>)> {
     const { viewRef, range, pricing } = input;
-    const view = await readAnalyticsViewSeriesDefinition(context, viewRef);
+    const view = await readPinnedAnalyticsView(context, viewRef);
     if (!isDatabaseQueryAnalyticsViewV1(view)) {
         if (pricing?.kind === 'estimate') return { kind: 'source-estimate' };
         return readProductAnalyticsSeries(view, input, context);

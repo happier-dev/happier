@@ -1,5 +1,6 @@
+import { AnalyticsViewRevisionV1Schema } from '@happier-dev/database-protocol/v1';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import type { DatabaseCellV1, DatabaseFailureV1, DatabaseOperationResultV1, DatabaseStatementCostV1 } from '@happier-dev/plugin-sdk/database';
+import { databaseStatementTable, databaseStatementTableRow, type DatabaseCellV1, type DatabaseFailureV1, type DatabaseOperationResultV1, type DatabaseStatementCostV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
@@ -10,12 +11,16 @@ import {
     PLUGIN_DECLARATIVE_DOCUMENT_CONTENT_TYPE_V1,
     type PluginUiDeclarativeNodeV2,
 } from '@happier-dev/plugin-sdk/ui';
-import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_OPEN_ACTION_ID } from './actionIds.js';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS } from './actionIds.js';
 import { AnalyticsViewWidgetCaptureInputV1Schema, AnalyticsViewWidgetInputV1Schema } from './viewInput.js';
 import type { AnalyticsViewSeriesMappingV1 } from './viewContract.js';
-import { databaseViewQueryFailure, openAnalyticsViewAction, type AnalyticsViewDetail } from './viewDetail.js';
+import { databaseViewQueryFailure, type AnalyticsViewDetail } from './viewDetail.js';
 import { collectorViewUnavailable, type readProductAnalyticsChart } from './viewProductAnalytics.js';
 import { projectDatabaseViewChart } from './viewChart.js';
+import {
+    addSourceObservation, databaseViewAbout, openViewNodes, unavailableViewTableRows,
+    viewTableCursor, viewTablePageInput, widgetDocument,
+} from './viewTable.js';
 
 const columnKey = (index: number) => `c${index}`;
 const readAction = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.read };
@@ -35,10 +40,6 @@ function displayCell(cell: DatabaseCellV1): string {
     if (cell.type === 'null') return 'NULL';
     if (cell.type === 'binary' || (cell.type === 'partial' && cell.valueType === 'binary')) return 'Binary value';
     return String(cell.value);
-}
-
-function widgetDocument(children: PluginUiDeclarativeNodeV2[]) {
-    return { version: 1 as const, root: { kind: 'stack' as const, gap: 'medium' as const, children } };
 }
 
 function documentBudget(document: ReturnType<typeof widgetDocument>) {
@@ -100,33 +101,17 @@ const productMeasureLabels = {
     conversionFromStart: 'Conversion rate',
 } satisfies Record<ProductChart['measure'], string>;
 
-/** The document is written once for every reader, so its time names the zone it is written in. */
-const observationTime = new Intl.DateTimeFormat('en-US', { day: 'numeric', month: 'short', year: 'numeric',
-    hour: 'numeric', minute: '2-digit', timeZone: 'UTC', timeZoneName: 'short' });
-
-function addSourceObservation(children: PluginUiDeclarativeNodeV2[], observedAtMs?: number, sourceRevision?: number) {
-    if (sourceRevision !== undefined) children.push({ kind: 'status', label: 'Saved query revision', value: String(sourceRevision) });
-    if (observedAtMs !== undefined) children.push({ kind: 'status', label: 'Data as of', value: observationTime.format(observedAtMs).replaceAll('\u202f', ' ') });
-    return {
-        ...(sourceRevision === undefined ? {} : { sourceRevision }),
-        ...(observedAtMs === undefined ? {} : { observedAtMs }),
-    };
-}
-
 function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResourceRuntime {
     const readResource: PluginDynamicResourceRuntime['read'] = async ({ context, readAction: read, signal }) => {
         const input = AnalyticsViewWidgetCaptureInputV1Schema.parse(context.kind === 'surface' ? context.launchInput : null);
-        const { pricing, parameters, ...viewBinding } = input;
-        const openView: PluginUiDeclarativeNodeV2[] = detailPage ? [] : [{
-            kind: 'action', action: ANALYTICS_VIEW_OPEN_ACTION_ID, label: openAnalyticsViewAction.title, variant: 'secondary',
-            input: { ...viewBinding, ...(parameters === undefined ? {} : { parameters: [...parameters] }) },
-        }];
+        const { pricing, page, ...viewBinding } = input;
+        const openView = openViewNodes(viewBinding, detailPage);
         function resourceContent(document: ReturnType<typeof definePluginDeclarativeDocumentV1>, detail: AnalyticsViewDetail,
             canEditChart = false, failureCode?: typeof databaseViewQueryFailure.code) {
             return JSON.stringify(detailPage ? { document, detail, ...(canEditChart ? { canEditChart } : {}),
                 ...(failureCode === undefined ? {} : { failureCode }) } : document);
         }
-        const outcome = await read(readAction, { ...viewBinding, ...(parameters === undefined ? {} : { parameters }),
+        const outcome = await read(readAction, { ...viewBinding, ...(page ? { page } : {}),
             ...(pricing === undefined ? {} : { pricing }), includeTrust: true }, { signal });
         if (!outcome.ok) {
             throw new PluginError({
@@ -181,12 +166,7 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
 
         const title: PluginUiDeclarativeNodeV2 = { kind: 'text', text: value.title };
         // Where the data comes from and how far to trust it reads under the data itself.
-        const about: PluginUiDeclarativeNodeV2[] = [{ kind: 'text', text: 'Source: Database query' }];
-        if ('trustStatus' in value && typeof value.trustStatus === 'string') {
-            const status = value.trustStatus;
-            about.push({ kind: 'status', label: 'Query trust', value: status.charAt(0).toUpperCase() + status.slice(1),
-                ...(status === 'draft' ? { tone: 'warning' as const } : {}) });
-        }
+        const about = databaseViewAbout('trustStatus' in value && typeof value.trustStatus === 'string' ? value.trustStatus : undefined);
         const mapping = 'chartSeries' in value ? value.chartSeries as AnalyticsViewSeriesMappingV1 : undefined;
         const canEditChart = 'canEditChart' in value && value.canEditChart === true;
         if (result?.ok === false) {
@@ -209,7 +189,7 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
         const observation = addSourceObservation(about, observedAtMs, detailPage ? sourceRevision : undefined);
         const completeness = result?.completeness ?? ('completeness' in value
             ? value.completeness as NonNullable<typeof result>['completeness'] : undefined);
-        if (completeness?.complete === false) about.unshift({ kind: 'text', text: 'Some results are unavailable.' });
+        if (completeness?.complete === false) about.unshift(unavailableViewTableRows);
         about.push(...openView);
         if (mapping && observedAtMs !== undefined) {
             const projection = 'chart' in value ? { chart: value.chart as AnalyticsViewChart }
@@ -229,6 +209,20 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             }
         }
         if (!result) throw new PluginError({ code: 'analytics_view_invalid_source_result' });
+        const statement = result.results.length === 1 ? result.results[0] : undefined;
+        if ('tableRevision' in value && statement?.columns.length) {
+            const revision = AnalyticsViewRevisionV1Schema.parse(value.tableRevision);
+            const cursor = viewTableCursor(statement.completeness);
+            const table = {
+                ...databaseStatementTable(statement.columns, statement.rows.map(databaseStatementTableRow)),
+                ...(cursor ? { next: viewTablePageInput(viewBinding, revision, cursor) } : {}),
+                ...(!statement.completeness.complete ? { incomplete: true } : {}),
+            };
+            const document = definePluginDeclarativeDocumentV1(widgetDocument([
+                title, table, ...about,
+            ]));
+            return resourceContent(document, { sourceKind: 'database-query', dimensions: [], period: input.range, ...observation });
+        }
         const displayed: Array<{ table: Extract<PluginUiDeclarativeNodeV2, { kind: 'table' }>; rows: Array<Record<string, string>>; statement: typeof result.results[number] }> = [];
         for (const statement of result.results) {
             if (statement.columns.length === 0) continue;

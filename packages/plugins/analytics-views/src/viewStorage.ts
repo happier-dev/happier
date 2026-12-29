@@ -51,6 +51,14 @@ export function listAnalyticsViews(context: ViewStorageContext, selection: Reado
     return context.services.actions.execute('artifact.list', { ...selection, kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1 }, { signal: context.signal });
 }
 
+export async function readPinnedAnalyticsView(
+    context: ViewStorageContext, viewRef: { artifactId: string; revision: AnalyticsViewRead['revision'] },
+) {
+    const view = await readAnalyticsView(context, viewRef.artifactId);
+    if (!pluginJsonValuesEqual(view.revision, viewRef.revision)) throw new PluginError({ code: 'version_mismatch' });
+    return view;
+}
+
 export async function readAnalyticsView(
     context: ViewStorageContext,
     artifactId: string,

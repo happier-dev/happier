@@ -13,6 +13,7 @@ import type {
     DatabaseReadStatementInputV1,
     DatabaseValueRangeV1,
 } from '@happier-dev/plugin-sdk/database';
+import { databaseStatementTable, databaseStatementTableRow, measureDatabaseStatementTableJson } from '@happier-dev/plugin-sdk/database';
 import {
     EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
     isExternalActionResultWithinResponseEnvelopeLimitV1,
@@ -36,7 +37,9 @@ function incomplete(continuation?: DatabaseContinuationV1): DatabaseCompleteness
 type ReadWindow = NonNullable<NonNullable<DatabaseReadStatementInputV1['demand']>['window']>;
 
 function rerun(input: DatabaseReadStatementInputV1, window: ReadWindow, rows = 0): Extract<DatabaseContinuationV1, { kind: 'rerun' }> {
-    return { kind: 'rerun', snapshot: false, input: 'original', demand: { rows: Math.max(input.demand?.rows ?? 0, rows) + 1, window } };
+    return { kind: 'rerun', snapshot: false, input: 'original', demand: {
+        rows: Math.max(input.demand?.rows ?? 0, rows) + 1, window,
+    } };
 }
 
 function readRowOffset(input: DatabaseReadStatementInputV1): number {
@@ -306,11 +309,63 @@ export function relationCatalogueContinuation(
     };
 }
 
+/** The statement owner issues its normal continuation for the prefix that the document can show. */
+function fitStatementTable(
+    input: DatabaseReadStatementInputV1,
+    result: Extract<DatabaseOperationResultV1, { ok: true; operation: 'statement.run' }>,
+    budget: NonNullable<NonNullable<DatabaseReadStatementInputV1['demand']>['table']>,
+    providerContinuation?: (count: number) => DatabaseContinuationV1,
+): DatabaseOperationResultV1 {
+    const [page, other] = result.results;
+    if (!page || other || page.columns.length === 0) return result;
+    const build = (rows: DatabaseRowV1[], completeness: DatabaseCompletenessV1) => ({
+        ...result, results: [{ ...page, rows, completeness }],
+    });
+    const framing = measureDatabaseStatementTableJson({ ...databaseStatementTable(page.columns, []), incomplete: true });
+    const initial = {
+        ...framing,
+        actionBytes: measureExternalActionResultResponseEnvelopeUtf8BytesV1(build([], incomplete())),
+    };
+    const prefix = [initial];
+    for (const row of page.rows) {
+        const current = prefix[prefix.length - 1]!;
+        const tableRow = measureDatabaseStatementTableJson(databaseStatementTableRow(row));
+        const comma = Number(prefix.length > 1);
+        const bytes = current.bytes + tableRow.bytes + comma;
+        const values = current.values + tableRow.values;
+        const actionBytes = current.actionBytes + serializedBytes(row) + comma;
+        if (bytes > budget.bytes || values > budget.values || actionBytes > EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES) break;
+        prefix.push({ bytes, values, actionBytes });
+    }
+    const resumeAt = providerContinuation ?? (count => rerun(input, { kind: 'rows', offset: readRowOffset(input) + count }));
+    // A nonempty page must advance. With zero native rows we can still surface a provider's next token.
+    for (let count = prefix.length - 1; count >= Number(page.rows.length > 0); count -= 1) {
+        const kept = prefix[count]!;
+        if (kept.bytes > budget.bytes || kept.values > budget.values
+            || kept.actionBytes > EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES) break;
+        const original = count === page.rows.length;
+        if (original && page.completeness.complete) return result;
+        const cursor = original ? (page.completeness.complete ? undefined : page.completeness.continuation) : resumeAt(count);
+        if (!cursor) return result;
+        // The document reserves the binding around the cursor. The Action also reserves its continuation field.
+        const cursorSize = measureDatabaseStatementTableJson(cursor);
+        if (kept.bytes + cursorSize.bytes <= budget.bytes && kept.values + cursorSize.values <= budget.values
+            && kept.actionBytes + continuationBytes(cursor) <= EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES) {
+            return build(page.rows.slice(0, count), { complete: false, reason: 'page', continuation: cursor });
+        }
+    }
+    return unavailable;
+}
+
 /** Fit typed database data to the canonical Action transport response envelope. */
 export function fitDatabaseOperationResult(input: DatabaseOperationInputV1, result: DatabaseOperationResultV1,
     options?: { providerContinuation: (returnedRows: number) => DatabaseContinuationV1 }): DatabaseOperationResultV1 {
     if (!options && input.operation === 'statement.run' && input.mode === 'read' && result.ok && result.operation === 'statement.run') {
         result = projectRead(input, result);
+    }
+    if (input.operation === 'statement.run' && input.mode === 'read' && input.demand?.table
+        && input.demand.window?.kind !== 'cell' && result.ok && result.operation === 'statement.run') {
+        result = fitStatementTable(input, result, input.demand.table, options?.providerContinuation);
     }
     if (isExternalActionResultWithinResponseEnvelopeLimitV1(result)) return result;
     if (!result.ok) return unavailable;

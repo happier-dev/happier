@@ -27,8 +27,12 @@ export const PluginDeclarativeMetricNodeV1Schema = lazyZodSchema(() => z.strictO
   data: PluginDeclarativeDataSourceV1Schema, value: PluginDeclarativeDataFieldV1Schema, unit: z.optional(PluginLocalizedStringV2Schema),
   comparison: z.optional(z.strictObject({ value: PluginDeclarativeDataFieldV1Schema, label: PluginLocalizedStringV2Schema, meaning })) }));
 export const PluginDeclarativeTableNodeV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('table'), label: z.optional(PluginLocalizedStringV2Schema),
-  data: PluginDeclarativeDataSourceV1Schema, rows: z.array(z.string().check(z.minLength(1))), columns: z.array(column).check(z.minLength(1)), incomplete: z.optional(z.boolean()), mark: z.optional(mark) }));
-export const PluginDeclarativeRowsNodeV1Schema = lazyZodSchema(() => z.extend(PluginDeclarativeTableNodeV1Schema, { kind: z.literal('rows') }));
+  data: PluginDeclarativeDataSourceV1Schema, rows: z.array(z.string().check(z.minLength(1))), columns: z.array(column).check(z.minLength(1)),
+  incomplete: z.optional(z.boolean()), mark: z.optional(mark),
+  // Only a live document host can use this input, against its own admitted document Resource.
+  next: z.optional(PluginJsonValueV2Schema),
+}));
+export const PluginDeclarativeRowsNodeV1Schema = lazyZodSchema(() => z.extend(z.omit(PluginDeclarativeTableNodeV1Schema, { next: true }), { kind: z.literal('rows') }));
 /** `period` marks a time axis (days, weeks, months): set only by a producer that maps one, never for categories. */
 const chartAxis = lazyZodSchema(() => z.strictObject({ ...PluginDeclarativeDataFieldV1Schema.shape, period: z.optional(z.literal(true)) }));
 const chart = z.strictObject({ kind: z.literal('chart'), label: PluginLocalizedStringV2Schema,
@@ -170,7 +174,8 @@ export function freezePluginDeclarativeDataNodeV1(node: PluginDeclarativeDataNod
       series: readPluginDeclarativeDataFieldV1(row, node.series), value: readPluginDeclarativeDataFieldV1(row, node.value) })) },
       rows: [], x: { ...node.x, path: ['x'] }, series: { path: ['series'], type: 'string' }, value: { path: ['value'], type: 'number' } };
   }
-  return { ...node, data: { kind: 'value', value: rows.map((row) => ({
+  const visible = node.kind === 'table' ? (({ next: _next, ...table }) => table)(node) : node;
+  return { ...visible, data: { kind: 'value', value: rows.map((row) => ({
     ...Object.fromEntries(node.columns.map((entry, index) => [`c${index}`, readPluginDeclarativeDataFieldV1(row, entry.field)])),
     ...(node.mark ? { mark: readPluginDeclarativeDataFieldV1(row, node.mark.field) } : {}),
   })) }, rows: [], columns: node.columns.map((entry, index) => ({ ...entry, field: { path: [`c${index}`], type: entry.field.type } })),

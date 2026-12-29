@@ -111,6 +111,7 @@ export { DatabaseCellReadInputV1Schema } from './projections.js';
 export { DatabaseCellV1Schema } from './projections.js';
 export { DatabaseCompletenessV1Schema } from './projections.js';
 export { DatabaseContinuationV1Schema } from './projections.js';
+export { databaseStatementTable, databaseStatementTableRow, measureDatabaseStatementTableJson } from './statementTablePage.js';
 export { DatabaseDescribeInputV1Schema } from './projections.js';
 export { DatabaseDescriptorV1Schema } from './projections.js';
 export { DatabaseEditsApplyInputV1Schema } from './projections.js';

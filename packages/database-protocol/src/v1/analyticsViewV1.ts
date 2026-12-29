@@ -1,4 +1,4 @@
-import { DatabaseConnectionRefV1Schema, DatabaseStatementAdmissionPricingV1ProtocolSchema, DatabaseStatementCostV1ProtocolSchema,
+import { DatabaseConnectionRefV1Schema, DatabaseContinuationV1Schema, DatabaseStatementAdmissionPricingV1ProtocolSchema, DatabaseStatementCostV1ProtocolSchema,
     DatabaseStatementV1Schema, DatabaseValueV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1, TELEMETRY_ANALYTICS_VISIT_MEASURES_V1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
@@ -292,8 +292,15 @@ const analyticsViewReadOptions = {
     includeTrust: defineProtocolLiteral(true).optional(),
     pricing: DatabaseStatementAdmissionPricingV1ProtocolSchema.optional(),
 };
+export { artifactRevision as AnalyticsViewRevisionV1Schema };
+
+export const AnalyticsViewTablePageV1Schema = defineProtocolObject({
+    revision: artifactRevision,
+    cursor: DatabaseContinuationV1Schema,
+}, closed);
+
 export const AnalyticsViewReadInputV1Schema = defineProtocolUnion([
-    defineProtocolObject({ ...analyticsViewInputFields, ...analyticsViewReadOptions }, closed),
+    defineProtocolObject({ ...analyticsViewInputFields, ...analyticsViewReadOptions, page: AnalyticsViewTablePageV1Schema.optional() }, closed),
     defineProtocolObject({ definition: AnalyticsViewDefinitionInputV1Schema, ...analyticsViewReadOptions }, closed),
 ]);
 

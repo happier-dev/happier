@@ -4,7 +4,7 @@ import {
     Action, Button, defineUiSurface, EmptyState, ErrorState, FreshnessLine, LoadingState, Screen, ScrollArea, Stack,
     usePluginTheme, usePluginTranslation, usePublishCurrentUiContext,
 } from '@happier-dev/plugin-ui';
-import { renderInertDeclarativeView } from '@happier-dev/plugin-ui/declarative';
+import { renderDeclarativeView } from '@happier-dev/plugin-ui/declarative';
 import { projectPluginActionRejectionV1, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
 
 import { activateAnalyticsViewDetail, analyticsViewContext, databaseViewQueryFailure } from './viewDetail.js';
@@ -24,7 +24,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         const launched = AnalyticsViewWidgetInputV1Schema.safeParse(launchInput);
         return launched.success ? launched.data : undefined;
     }, [launchInput, subPath]);
-    const { value: result, error, refresh } = useAnalyticsViewDetail(input);
+    const { value: result, error, refresh, readPage } = useAnalyticsViewDetail(input);
     const enrichment = useMemo(() => input && result && !result.queryFailed ? analyticsViewContext(input, result.detail) : null,
         [input, result]);
     usePublishCurrentUiContext(hostApi, enrichment);
@@ -45,7 +45,12 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     return <Screen><ScrollArea><Stack gap="medium">
         {error && !queryFailed ? <FreshnessLine tone="warning" reasonKey="happier.plugin-ui.state.stale" reason="Plugin content may be out of date"
             action={{ label: t('happier.plugin-ui.state.retry', 'Retry'), onPress: () => { void refresh(); } }} /> : null}
-        {queryFailure ?? renderInertDeclarativeView(result.root, theme, labels)}
+        {queryFailure ?? renderDeclarativeView(result.root, theme, labels, !error && readPage ? {
+            read: readPage,
+            more: t('widgetDefinition.moreInSource', 'More results are available from the source.'),
+            loadMore: t('common.loadMore', 'Load more'),
+            failed: t('common.error', 'Couldn’t load more results.'),
+        } : undefined)}
         {error || queryFailed ? null : <Button title={t('plugins.database.refresh', 'Refresh')} variant="secondary" onPress={refresh} />}
         {result.canEditChart && result.detail.sourceKind === 'database-query' && result.detail.chartSelection ? <>
             <Button title={t('plugins.database.savedQuery.editViewChart', 'Edit chart')} variant="secondary"
