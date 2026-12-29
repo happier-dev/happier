@@ -46,7 +46,8 @@ function describeNotKept(code: string): string {
         case 'ENOENT': return t('sessionWork.cameBack.notKept.missing');
         case 'artifact_source_unavailable':
         case 'artifact_source_transfer_failed': return t('sessionWork.cameBack.notKept.unreachable');
-        case 'permission_denied': return t('sessionWork.cameBack.notKept.somebodyElse');
+        case 'permission_denied':
+        case 'requester_account_context_unavailable': return t('sessionWork.cameBack.notKept.somebodyElse');
         case 'artifact_encryption_material_unavailable':
         case 'account_encryption_mode_unavailable': return t('sessionWork.cameBack.notKept.locked');
         default: return t('sessionWork.cameBack.notKept.other');

@@ -11,6 +11,7 @@ import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { publicShareRoutes } from "./publicShareRoutes";
+import { registerSessionDeleteRoute } from "../session/registerSessionDeleteRoute";
 import { registerSessionListingRoutes } from "../session/registerSessionListingRoutes";
 import { registerSessionPatchRoute } from "../session/registerSessionPatchRoute";
 import { updateSessionMetadataTupleWithRetry } from "@happier-dev/cli-common/sessionMetadata";
@@ -1873,6 +1874,61 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect(response.statusCode, response.body).toBe(400);
             expect(response.json()).toEqual({ error: 'artifact_kind_not_shareable' });
             expect(await db.publicSessionShare.count({ where: { artifactId: artifact.id } })).toBe(0);
+        });
+    });
+
+    it('keeps a returned entry after worker deletion and grants no access from the lead transcript address', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const sessionData = { accountId: owner.id, encryptionMode: 'plain' as const, metadata: '{"v":1}', metadataLayoutVersion: 1,
+            ownerMetadata: JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1({ v: 1, workspace: {} })) };
+        const worker = await db.session.create({ data: { ...sessionData, tag: crypto.randomUUID(), active: false } });
+        const lead = await db.session.create({ data: { ...sessionData, tag: crypto.randomUUID(), seq: 1 } });
+        const artifactId = crypto.randomUUID();
+        const header = encodePlainArtifactStoredContent({ title: 'Private return', returned: {
+            v: 1, at: 1, by: { kind: 'session', id: worker.id }, forSessionId: lead.id,
+        } });
+        const body = encodePlainArtifactStoredContent({ body: 'Private report bytes' });
+        const deliverable = { kind: 'artifact', artifactId, bodyVersion: 1 };
+        const report = { role: 'agent', content: { type: 'event', data: {
+            type: 'worker-report', summary: 'The result is ready', deliverables: [deliverable],
+        } } };
+        const headers = { 'x-test-user-id': owner.id };
+        await withAuthenticatedTestApp(app => {
+            publicShareRoutes(app);
+            artifactsRoutes(app);
+            registerSessionDeleteRoute(app);
+        }, async app => {
+            const kept = await app.inject({ method: 'POST', url: '/v1/artifacts', headers,
+                payload: { id: artifactId, header, body, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER } });
+            expect(kept.statusCode, kept.body).toBe(200);
+            await db.sessionMessage.create({ data: { sessionId: lead.id, seq: 1, content: { t: 'plain', v: report } } });
+
+            const deleted = await app.inject({ method: 'DELETE', url: `/v1/sessions/${worker.id}`, headers });
+            expect(deleted.statusCode, deleted.body).toBe(200);
+            expect(await db.session.findUnique({ where: { id: worker.id } })).toBeNull();
+            const read = await app.inject({ method: 'GET', url: `/v1/artifacts/${artifactId}`, headers });
+            expect(read.statusCode, read.body).toBe(200);
+            expect(read.json()).toMatchObject({ header, body });
+
+            const lookupId = crypto.randomUUID();
+            const shared = await app.inject({ method: 'POST', url: '/v1/public-shares', headers,
+                payload: { subject: { kind: 'session', id: lead.id }, lookupId, keyDerivation: 'fragment_v1' } });
+            expect(shared.statusCode, shared.body).toBe(200);
+            const { viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(shared.json());
+            const guestHeaders = { host: new URL(viewerOrigin).host };
+            const transcript = await app.inject({ method: 'GET', url: `/v1/public-shares/${lookupId}/content`, headers: guestHeaders });
+            expect(transcript.statusCode, transcript.body).toBe(200);
+            expect(transcript.json().content.messages).toMatchObject([{ content: { t: 'plain', v: report } }]);
+            const [{ content: { v: guestReport } }] = transcript.json().content.messages;
+            const returnedId = guestReport.content.data.deliverables[0].artifactId;
+            const guest = await app.inject({ method: 'GET', url: `/v1/artifacts/${returnedId}`, headers: guestHeaders });
+            expect(guest.statusCode, guest.body).toBe(401);
+            expect(guest.json()).toEqual({ error: 'Unauthorized' });
+            const denied = await app.inject({ method: 'POST', url: '/v1/artifacts/read', headers: { 'x-test-user-id': outsider.id },
+                payload: { artifactIds: [returnedId] } });
+            expect(denied.statusCode, denied.body).toBe(200);
+            expect(denied.json().items).toEqual([{ artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false }]);
         });
     });
 

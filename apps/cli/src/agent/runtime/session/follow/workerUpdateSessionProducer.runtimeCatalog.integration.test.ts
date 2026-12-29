@@ -1,4 +1,7 @@
 import { randomBytes } from 'node:crypto';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
 import { SESSION_FOLLOW_ACKNOWLEDGE_EVENT_V1, SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1,
@@ -17,6 +20,7 @@ import { SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1, SESSION_TRANSCRIPT_
   SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, SessionTranscriptObservationInputSchema,
   SessionTranscriptObservationAckV1Schema, SessionTranscriptObservationCapabilityAckSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { createPlainSessionFixture, createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { findTranscriptMessagesQueryRejection } from '@/testkit/transcript/transcriptMessagesRouteContract';
 import { createSessionFollowContextReconciler } from './sessionFollowContextReconciler';
@@ -25,6 +29,7 @@ import { createSessionFollowSourceMaterialResolver } from './sessionFollowSource
 import type { RawTranscriptRow } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { StoredCredentials } from '@/persistence';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
@@ -47,9 +52,10 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) awai
 
 async function fixture(status: 'completed' | 'failed' | 'cancelled' | 'running' | 'waiting', pendingReviewRuns = 0, restricted = false,
   encryptionMode: 'plain' | 'e2ee' = 'plain',
-  runtimeIssueV1?: SessionRuntimeIssueV1, overlap = false) {
+  runtimeIssueV1?: SessionRuntimeIssueV1, overlap = false, workspace?: string) {
   const secret = randomBytes(32);
-  const credentials: StoredCredentials = { token: 'lead-own-grant',
+  const credentials: StoredCredentials = { token: workspace
+    ? `header.${Buffer.from(JSON.stringify({ sub: 'worker-owner' })).toString('base64url')}.signature` : 'lead-own-grant',
     encryption: encryptionMode === 'e2ee' ? { type: 'legacy', secret } : null };
   const ctx = { encryptionKey: secret, encryptionVariant: 'legacy' as const };
   const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } });
@@ -71,7 +77,8 @@ async function fixture(status: 'completed' | 'failed' | 'cancelled' | 'running' 
     delivery: SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake',
       original: { sourceSessionId: workerId, sourceTurn: terminalTurn }, event: resolveSessionFollowTurnEventV1(terminalTurn) }) } : null;
   const followDeliveries = admission ? [{ ...admission, userMessageSeq: 1 }] : [];
-  const metadata = { path: '/worker', host: 'host' };
+  const workspaceMetadata = workspace ? createTestMetadata({ path: workspace, host: 'host', machineId: 'worker-machine' }) : undefined;
+  const metadata = workspaceMetadata ?? { path: '/worker', host: 'host' };
   const row = createSessionRecordFixture({ id: workerId, seq: 1, encryptionMode,
     metadata: encryptionMode === 'e2ee' ? encryptSessionPayload({ ctx, payload: metadata }) : JSON.stringify(metadata), active: true,
     activeAt: Date.now(), updatedAt: Date.now(), latestTurnStatus: status === 'running' ? 'in_progress' : status,
@@ -86,6 +93,9 @@ async function fixture(status: 'completed' | 'failed' | 'cancelled' | 'running' 
   } } });
   vi.stubGlobal('fetch', vi.fn<typeof fetch>(async input => {
     const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+    if (url.pathname === '/v1/features/authenticated' && workspace) {
+      return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_worker_home' } } });
+    }
     return url.pathname === '/v1/features' ? Response.json(features) : new Response('{}', { status: 404 });
   }));
   app.get('/v1/auth/ping', async () => ({ ok: true }));
@@ -94,9 +104,17 @@ async function fixture(status: 'completed' | 'failed' | 'cancelled' | 'running' 
     content: encryptionMode === 'e2ee' ? { t: 'encrypted', c: encryptSessionPayload({ ctx, payload: finalText }) } : { t: 'plain', v: finalText } }];
   app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture(
     encryptionMode === 'e2ee' ? witness : { mode: 'plain' }));
+  app.get('/v1/account/encryption', async () => ({ mode: encryptionMode, updatedAt: 1 }));
   app.get('/v2/sessions/:id', async (request) => {
-    expect(request.headers.authorization).toBe('Bearer lead-own-grant');
+    expect(request.headers.authorization).toBe(`Bearer ${credentials.token}`);
     return { session: row };
+  });
+  const artifactWrites: string[] = [];
+  app.get('/v1/artifacts/:id', async (_request, reply) => reply.code(404).send({ error: 'artifact_not_found' }));
+  app.post<{ Body: { id: string } }>('/v1/artifacts', async request => {
+    artifactWrites.push(request.body.id);
+    expect(request.headers.authorization).toBe(`Bearer ${credentials.token}`);
+    return { success: true, id: request.body.id, headerVersion: 1, bodyVersion: 1 };
   });
   app.get('/v1/sessions/:id/messages', async (request, reply) => {
     const query = new URL(request.url, origin).searchParams;
@@ -226,8 +244,9 @@ async function fixture(status: 'completed' | 'failed' | 'cancelled' | 'running' 
   let workerSession: ApiSessionClient | undefined;
   const getWorkerSession = () => {
     if (!workerSession) {
-      workerSession = new ApiSessionClient(credentials.token, createPlainSessionFixture({ id: workerId }), {
-        metadataAuthority: { kind: 'shared_editor' },
+      const worker = createPlainSessionFixture({ id: workerId, ...(workspaceMetadata ? { metadata: workspaceMetadata } : {}) });
+      workerSession = new ApiSessionClient(credentials.token, worker, {
+        metadataAuthority: workspace ? { kind: 'owner', credentials } : { kind: 'shared_editor' },
         localMachineId: 'worker-machine',
         transport: { serverId: 'worker-home', serverUrl: origin,
           createSessionSocketTransport: ({ sessionId, machineId }) => {
@@ -244,6 +263,7 @@ async function fixture(status: 'completed' | 'failed' | 'cancelled' | 'running' 
     return (options: Parameters<typeof reconcile>[0]) => reconcile({ ...options, followDeliveries });
   };
   return { observation, observations, admission, followDeliveries, acknowledgements, acknowledgementState, row, messages, leadMessages, session, makeReconciler,
+    artifactWrites,
     commitEvent: (event: Parameters<ApiSessionClient['enqueueSessionEventCommitted']>[0]) => getWorkerSession().enqueueSessionEventCommitted(event),
     postViaRpc: (report: unknown, callerSessionId?: string, actionRequestId?: string) => getWorkerSession().rpcHandlerManager.invokeLocal('session.update.post', report, {
       localActionContext: { surface: 'ui', authority: 'present_user', actionRequestId },
@@ -252,6 +272,10 @@ async function fixture(status: 'completed' | 'failed' | 'cancelled' | 'running' 
         sourceTurnId: 'original-turn', requestId: 'original-publication', callerPermissionMode: null,
       } } } : {}),
     }),
+    postViaHomeRpc: (report: SessionUpdatePostInputV1) => getWorkerSession().rpcHandlerManager.handleRequest({
+      method: `${workerId}:session.update.post`, params: report,
+      authorization: { kind: 'session.write', sessionId: workerId },
+    }, undefined, 'authenticated_home_socket'),
     publishViaCli: (report: SessionUpdatePostInputV1, actionRequestId?: string) => createActionExecutor(createCliActionDeps({
       token: credentials.token, credentials, sessionId: workerId, mode: 'plain', ctx: null,
       serverId: 'worker-home', serverHttpBaseUrl: origin,
@@ -260,6 +284,23 @@ async function fixture(status: 'completed' | 'failed' | 'cancelled' | 'running' 
 }
 
 describe('session WorkerUpdate producer through Follow', () => {
+  it('commits a report from ordinary Session write RPC without creating an Account Artifact', async () => {
+    const workspace = await realpath(await mkdtemp(join(tmpdir(), 'rpc-worker-report-')));
+    cleanups.push(() => rm(workspace, { recursive: true, force: true }));
+    await updateMachineRegistration(() => ({ machineId: 'worker-machine', accountId: 'worker-owner' }));
+    await writeFile(join(workspace, 'result.md'), '# Colleague report\n');
+    const f = await fixture('running', 0, false, 'plain', undefined, false, workspace);
+    const file = { kind: 'workspace_file', sessionId: workerId, path: 'result.md' } as const;
+    const result = await f.postViaHomeRpc({ summary: 'Colleague report', deliverables: [file] });
+    expect(result).toMatchObject({ sessionId: workerId, persisted: true, localId: expect.any(String) });
+    const committed = f.messages.at(-1)!;
+    expect(committed).toMatchObject({ localId: (result as { localId: string }).localId });
+    expect(committed.content).toMatchObject({ t: 'plain', v: { role: 'agent', content: { type: 'event', data: {
+      type: 'worker-report', summary: 'Colleague report', deliverables: [{ ...file, notKept: { code: 'not_authenticated' } }],
+    } } } });
+    expect(f.artifactWrites).toEqual([]);
+  });
+
   it.each([false, true])('delivers an ended question-wait turn once without stopped/finished or private question reads (restricted=%s)', async restricted => {
     const f = await fixture('waiting', 0, restricted);
     f.observation.policy = { preset: 'important' };

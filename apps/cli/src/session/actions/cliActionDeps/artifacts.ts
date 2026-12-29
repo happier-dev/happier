@@ -28,6 +28,7 @@ import { createRequesterSettingsUnavailableError } from '@/settings/secrets/save
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { PROJECT_SETUP_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 type RoleSettingsCustody = Readonly<{
   readRawRoleSettings: ((options?: Readonly<{ requireCurrentNetwork: boolean; signal?: AbortSignal }>) => Promise<Readonly<Record<string, unknown>>>) | undefined;
   mutateRawAccountSettings: Parameters<typeof prepareAccountRoleArtifactDeletionV1>[0]['mutateRawAccountSettings'];
@@ -58,7 +59,11 @@ export function createCliArtifactsActionDeps(
     projectHomeAdmission: CliProjectAdmission['projectHomeAdmission'];
   }>,
 ): Pick<ActionExecutorDeps, 'allocateLibraryArtifactId' | 'artifactAction' | 'artifactAccessAction' | 'sharedArtifactFolderAction'> {
-  const resolveArtifactCaller = async (caller: ActionExecutorContext, actionId: ArtifactHostActionInvocationV1['actionId']) => {
+  const resolveArtifactCaller = async (caller: ActionExecutorContext, actionId: ArtifactHostActionInvocationV1['actionId'], isReturnedFile = false) => {
+    const callerContext = artifactCallerContext(caller);
+    if (isReturnedFile && isUnapprovedWorkForAnotherPersonV1(callerContext)) {
+      return { ok: false as const, errorCode: 'permission_denied', error: 'permission_denied' };
+    }
     const authorization = caller.externalActionExecutionAuthorization;
     const expectedHomeServerId = caller.artifactBinaryTransfer?.expectedHomeServerId;
     if (expectedHomeServerId !== undefined) {
@@ -85,6 +90,8 @@ export function createCliArtifactsActionDeps(
     // A plain requester's signed reads need no Account material.
     if (!requesterStore && (signedPluginArtifact || foreignRequester && authorization?.binding.accountEncryptionMode !== 'plain'))
       return { ok: false as const, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' };
+    if (isReturnedFile && foreignRequester && !requesterStore)
+      return { ok: false as const, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable' };
     if (handoff && handoff.request.requesterAccountId !== homeAccountId && !requesterStore)
       return { ok: false as const, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' };
     if (expectedHomeServerId !== undefined && !requesterStore
@@ -95,7 +102,7 @@ export function createCliArtifactsActionDeps(
     const store = requesterStore ?? roleArtifactStore;
     if (!store) return { ok: false as const, errorCode: 'not_authenticated', error: 'not_authenticated' };
     // The captured content owner also supplies new revision attribution.
-    const context = { ...artifactCallerContext(caller),
+    const context = { ...callerContext,
       ...(requesterStore && authorization ? { runtimeAccountId: authorization.binding.accountId } : {}) };
     return { ok: true as const, store, requesterStore, context, signedPluginArtifact, authorization, foreignRequester };
   };
@@ -113,7 +120,7 @@ export function createCliArtifactsActionDeps(
       return params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, allocate) : allocate();
     },
     artifactAction: async (args) => {
-      const admitted = await resolveArtifactCaller(args.context, args.actionId);
+      const admitted = await resolveArtifactCaller(args.context, args.actionId, 'returnPublication' in args && args.returnPublication !== undefined);
       if (!admitted.ok) return admitted;
       const { context, store, requesterStore, signedPluginArtifact, authorization, foreignRequester } = admitted;
       const { createCliArtifactActions } = await import("../artifactActions");
