@@ -1208,6 +1208,8 @@ export async function admitAutomationRunsTx(params: Readonly<{
     admissions: readonly AutomationRunAdmissionRequest[];
     /** Pool selection captured before this write transaction; exact controller is re-admitted below. */
     presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
+    /** The caller can replay its write after preparing a newly eligible Pool outside the transaction. */
+    onUnpreparedPool?: () => never;
     /** Action matching uses current trigger routing only for occurrences that have no retained Run. */
     qualifyNew?: QualifyNewAutomationRuns;
     /** Triggers already read inside this transaction; unscoped rows skip redundant trigger queries. */
@@ -1464,6 +1466,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
             ? cause.evidence.machineId : request.runTargetMachineId;
         const pool = machineId === undefined ? workflowRecipes.get(request.automationId)?.poolTarget : undefined;
         const poolSelection = pool && (readAutomationMachinePoolSelection(params.presetPoolSelections?.get(request.automationId), pool)
+            ?? params.onUnpreparedPool?.()
             ?? { kind: 'pool_unavailable' as const, ...pool, code: 'pool_no_available_machine' as const });
         return { request: { ...request, runTargetMachineId: poolSelection?.kind === 'pool_computer' ? poolSelection.machineId : machineId },
             cause, invocationPlacement, position, poolSelection };

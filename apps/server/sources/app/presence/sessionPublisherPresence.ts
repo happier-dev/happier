@@ -411,6 +411,13 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
     let stalledPoolSelections = transport && hasPlacementDemand
         ? await prepareStalledSessionPoolSelections(sessionIds, transport)
         : undefined;
+    let poolSelectionsReplayed = false;
+    const replayWithPoolSelections = (): never => {
+        poolSelectionsReplayed = true;
+        hasPlacementDemand = true;
+        stalledPoolSelections = undefined;
+        throw new TransactionReplayRequiredError('automation-idle-pool-placement-changed');
+    };
     return await inTx(async (tx) => {
         await acquireSessionAccountCursorLocksInTx(tx, sessionIds, [], {
             readAdditionalAccountIdsInTx: currentTx => readSessionProviderBrokerCustodianAccountIdsInTx(currentTx, sessionIds),
@@ -476,14 +483,15 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
                 sessionIdleDemand ??= await hasEnabledAutomationSessionLifecycleDemandInTx(tx, 'sessionIdle');
                 if (sessionIdleDemand && transport && !hasPlacementDemand) {
                     // Demand appeared after preflight. Prepare placement before retrying the expiry writer.
-                    hasPlacementDemand = true;
-                    throw new TransactionReplayRequiredError('automation-idle-pool-placement-changed');
+                    replayWithPoolSelections();
                 }
                 if (sessionIdleDemand) {
                     const occurredAt = Date.now();
                     await admitSessionLifecycleAutomationRunsTx({
                         tx, accountId: session.accountId, sourceSession: session, recipientAccountIds,
                         presetPoolSelections: stalledPoolSelections?.get(session.id),
+                        // One fresh preparation; a Pool it doesn't cover is refused as before.
+                        onUnpreparedPool: transport && !poolSelectionsReplayed ? replayWithPoolSelections : undefined,
                         occurrence: {
                             v: 1, kind: 'sessionLifecycle', event: 'sessionIdle', sourceSessionId: session.id,
                             sourceTurnId: stalledOccurrence.turnId, signalId: String(stalledOccurrence.publisherFence),
@@ -544,7 +552,7 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
         return transactionResult(() => results.map(result => "resolveResult" in result ? result.resolveResult() : result));
     }, transport ? {
         prepare: async () => {
-            // Chosen once: before the transaction, or here when demand appeared after preflight.
+            // Reprepare here if the locked writer found new demand or an unprepared Pool.
             if (hasPlacementDemand) stalledPoolSelections ??= await prepareStalledSessionPoolSelections(sessionIds, transport);
             return async () => {};
         },

@@ -859,13 +859,18 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         }]);
     });
 
-    it.each([false, true])("admits a Session idle trigger enabled after placement preflight and before expiry (pool = %s)", async usePool => {
+    it.each([
+        { usePool: false, existingDemand: false },
+        { usePool: true, existingDemand: false },
+        { usePool: true, existingDemand: true },
+    ])("admits a Session idle trigger enabled after placement preflight and before expiry ($usePool, $existingDemand)", async ({ usePool, existingDemand }) => {
         await db.automationTrigger.updateMany({
             where: { kind: "sessionLifecycle", sessionLifecycleEventsJson: { contains: JSON.stringify("sessionIdle") } },
             data: { enabled: false },
         });
         const source = await createSourceSession();
         const trigger = await createLifecycleTrigger({ ...source, events: ["sessionIdle"], policy: { kind: "firstMatch" } });
+        const existingTrigger = existingDemand ? await createLifecycleTrigger({ ...source, events: ["sessionIdle"] }) : undefined;
         const machineId = randomUUID();
         if (usePool) {
             await db.machine.create({ data: { id: machineId, accountId: source.accountId, installationId: randomUUID(),
@@ -887,7 +892,8 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
             data: { active: true, lastActiveAt: observedFence },
         });
 
-        const pause = pauseSqliteRequest(({ model, action }) => model === "AutomationTrigger" && action === "findFirst", "after");
+        const pause = pauseSqliteRequest(({ model, action }) => model === "AutomationTrigger"
+            && action === (existingDemand ? "findMany" : "findFirst"), "after");
         const readMachinePresence = vi.fn(async () => ({ state: "known" as const, machineIds: new Set([machineId]) }));
         const expiry = expireSessionPublisherCandidates({
             candidates: [{ sessionId: source.sessionId, observedFence }],
@@ -919,6 +925,12 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         }
         expect(await db.automationTrigger.findUnique({ where: { id: trigger.id } }))
             .toMatchObject({ remainingOccurrences: 0 });
+        if (existingTrigger) {
+            await expect(expireSessionPublisherCandidates({ candidates: [{ sessionId: source.sessionId, observedFence }] }))
+                .resolves.toMatchObject([{ status: "stale" }]);
+            expect(await db.automationRun.count({ where: { triggerId: existingTrigger.id } })).toBe(1);
+            expect(await db.automationRun.count({ where: { triggerId: trigger.id } })).toBe(1);
+        }
     });
 
     it("FD3-4 reads idle demand once per publisher expiry transaction and skips candidate reads without demand", async () => {

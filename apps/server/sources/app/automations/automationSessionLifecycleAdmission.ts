@@ -216,6 +216,7 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
     sourceSession: AutomationSessionLifecycleSourceFacts;
     recipientAccountIds: readonly string[];
     presetPoolSelections?: SessionLifecyclePoolSelections;
+    onUnpreparedPool?: () => never;
     providerLimited?: boolean;
 } & SessionLifecycleAdmissionSource>): Promise<ReadonlyArray<SessionLifecycleAdmissionResult>> {
     const occurrence = AutomationSessionLifecycleOccurrenceEvidenceV1Schema.parse(
@@ -306,6 +307,8 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
             if (!admitPrimary) return signalAdmissions;
             const primaryAdmissions = await admitSessionLifecycleCandidatesTx({
                 ...params, tx, accountId, occurrence, causeChain, rows: accountRows,
+                // Only the publisher's write transaction can replay its placement preflight.
+                onUnpreparedPool: tx === params.tx ? params.onUnpreparedPool : undefined,
                 sourceProjectId: params.sourceSession.projectKey,
             });
             return [...signalAdmissions, ...primaryAdmissions];
@@ -403,6 +406,7 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
     causeChain: AutomationRunCauseChain;
     rows: readonly SessionLifecycleCandidateRow[];
     presetPoolSelections?: SessionLifecyclePoolSelections;
+    onUnpreparedPool?: () => never;
 }>): Promise<ReadonlyArray<SessionLifecycleAdmissionResult>> {
     const { occurrence, rows } = params;
 
@@ -656,6 +660,7 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
         alreadyLockedScopedTriggerIds: new Set(lockedScopedById.keys()),
         admissions,
         presetPoolSelections: params.presetPoolSelections?.get(params.accountId),
+        onUnpreparedPool: params.onUnpreparedPool,
     });
 
     const restoreTriggerIds: string[] = [];
