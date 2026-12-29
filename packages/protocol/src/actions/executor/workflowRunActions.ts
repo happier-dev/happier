@@ -432,11 +432,18 @@ function readWorkflowReplayInputsV1(
     .map(([name, value]) => [name, renameRunInReplayInput(value, replay.runId, newRunId)]));
 }
 
+function readWorkflowOccurrenceReplayRoleOverridesV1(
+  requested: WorkflowRunStartRequestV1['roleOverrides'],
+  source: WorkflowRunAcceptedContentV1['roleOverrides'],
+) {
+  return requested ?? source;
+}
+
 /** A requester prepares replay material from the source Run they can open. */
 export async function prepareWorkflowReplaySourceV1(params: Readonly<{
   runId: string;
   targetMachineId: string;
-  request?: Pick<WorkflowRunStartRequestV1, 'source' | 'inputs'>;
+  request?: Pick<WorkflowRunStartRequestV1, 'source' | 'inputs' | 'roleOverrides'>;
   storage: WorkflowAccountRunActionDeps['storage'];
   encryption: WorkflowRunReadEncryptionV1;
   openOwnerKey?: WorkflowRunOwnerKeyOpenerV1;
@@ -460,8 +467,12 @@ export async function prepareWorkflowReplaySourceV1(params: Readonly<{
   if (enc.runCrypto.mode !== 'e2ee') return undefined;
   const accepted = readStoredAcceptedContent(runId, snapshot, enc);
   if (accepted.machineId !== targetMachineId) return undefined;
-  const { definition, frozenChildren } = accepted;
+  const key = { runId, runDataKey: encodeBase64(enc.runCrypto.runDataKey) };
   const replay = params.request && readWorkflowFullReplayRequestV1(params.request.source);
+  if (params.request?.source.kind === 'inline' && params.request.source.replay?.intent === 'from_occurrence') {
+    return { key, roleOverrides: readWorkflowOccurrenceReplayRoleOverridesV1(params.request.roleOverrides, accepted.roleOverrides) };
+  }
+  const { definition, frozenChildren } = accepted;
   const inputs = readWorkflowReplayInputsV1(replay, accepted.inputs, params.request?.inputs);
   const reviewers = replay?.intent === 'another_round' ? replay.reviewers : undefined;
   let changedReview: ReturnType<typeof import('../../workflows/builtins/reviewAndConverge.js').changeReviewStepsWorkflowV1> = null;
@@ -485,7 +496,7 @@ export async function prepareWorkflowReplaySourceV1(params: Readonly<{
         ...leaf.participantBindings?.selections.map(choice => choice.selection) ?? []])
         .flatMap(({ approvalProfileId }) => approvalProfileId ? [approvalProfileId] : [])
     : [];
-  return { key: { runId, runDataKey: encodeBase64(enc.runCrypto.runDataKey) }, namedSessionIds, approvalProfileIds,
+  return { key, namedSessionIds, approvalProfileIds,
     signInChoices, replacementReview: changedReview,
     startChoicesReceipt: 'startChoicesReceipt' in accepted ? accepted.startChoicesReceipt : undefined };
 }
@@ -1612,14 +1623,16 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const fullReplay = readWorkflowFullReplayRequestV1(rawSource);
     const replaySource = fullReplay
       ? await readAccepted(fullReplay.runId, args.context.signal, undefined, undefined, { readReplaySource: true }) : undefined;
-    const seededSource = seedAddress && fromOccurrencePath ? await readAccepted(seedAddress.seededFromRunId, args.context.signal) : undefined;
+    const seededSource = seedAddress && fromOccurrencePath
+      ? await readAccepted(seedAddress.seededFromRunId, args.context.signal, undefined, undefined,
+        occurrenceReplay ? { readReplaySource: true } : undefined) : undefined;
     if (seededSource && (rawSource.kind !== 'inline' || seededSource.snapshot.run.sourceArtifactId !== rawSource.sourceArtifactId)) {
       throw workflowError('invalid_input');
     }
     const previous = replaySource ?? seededSource;
     const previousOrigin = previous?.accepted.origin;
-    const roleOverrides = replaySource?.accepted.roleOverrides ?? input.roleOverrides
-      ?? (occurrenceReplay ? seededSource?.accepted.roleOverrides : undefined);
+    const roleOverrides = replaySource?.accepted.roleOverrides ?? readWorkflowOccurrenceReplayRoleOverridesV1(
+      input.roleOverrides, occurrenceReplay ? seededSource?.accepted.roleOverrides : undefined);
     const visibleTeamId = occurrenceReplay ? undefined : testStep ? null : replaySource ? replaySource.snapshot.keyCensus.visibleTeamId
       : inputSource.kind === 'saved' || inputSource.kind === 'inline' ? inputSource.visibleTeamId : undefined;
     if (replaySource && 'executionSeed' in replaySource.accepted && replaySource.accepted.executionSeed) {

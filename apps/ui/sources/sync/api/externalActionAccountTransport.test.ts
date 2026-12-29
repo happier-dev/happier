@@ -2873,7 +2873,8 @@ describe('captured Account Action response decoding', () => {
 
     it.each(['signed encrypted', 'chosen Ask', 'chosen Allow', 'predecessor Account with a saved Session step and named model',
         'predecessor Account with a saved Session step and named model after a content key change',
-        'predecessor Account with a background step', 'background step with requester content', 'encrypted replay', 'encrypted replay with new input', 'encrypted replay with a participant Preset', 'encrypted Review replay', 'encrypted replay with a replacement engine', 'unreadable encrypted replay',
+        'predecessor Account with a background step', 'background step with requester content', 'encrypted replay',
+        'encrypted occurrence replay', 'encrypted occurrence replay with new Roles', 'encrypted replay with new input', 'encrypted replay with a participant Preset', 'encrypted Review replay', 'encrypted replay with a replacement engine', 'unreadable encrypted replay',
         'replay away from the computer that ran it', 'signed plain', 'other installation key',
         'Workflow with a chosen Preset', 'Workflow with a typed secret Preset', 'Workflow with an own saved secret Preset',
         'Workflow with an own saved secret only', 'Run again with an own saved secret Preset', 'Workflow with a deleted secret Preset',
@@ -2936,7 +2937,13 @@ describe('captured Account Action response decoding', () => {
             }) });
         }
         const savedWorkflowId = '5b0c0f7e-8f43-4a53-9f5f-0b2a7a4b8c11';
+        const occurrenceReplayWithNewRoles = variant === 'encrypted occurrence replay with new Roles';
+        const occurrenceReplay = variant === 'encrypted occurrence replay' || occurrenceReplayWithNewRoles;
         const providerConnectionId = 'pc_guest';
+        const replayRole = { roleId: 'resumed-writer', name: 'Writer', instructions: [], runsAs: { kind: 'session' },
+            engine: { agentTargetKey: 'agent:happier.agent.claude/claude' } };
+        const sourceRoleOverrides = [{ roleId: replayRole.roleId,
+            engine: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId, modelId: 'guest-model' } }];
         const savedStep = namedModel ? { kind: 'step', id: 'guest-work', document: { text: 'Go' }, execution: {
             agentTarget: { kind: 'agent', identity: { pluginId: ownCodex.service.pluginId, localId: 'codex' } },
             modelSelection: { v: 2, updatedAt: 1, ref: { source: 'account_provider_connection',
@@ -2947,7 +2954,7 @@ describe('captured Account Action response decoding', () => {
             access: 'owner' as const };
         const savedArtifact = { ...savedWorkflow, storageMode: 'e2ee' as const };
         vi.spyOn(captured.workflowArtifacts, 'read').mockImplementation(async id => id === savedWorkflowId ? savedArtifact : null);
-        if (namedModel) {
+        if (namedModel || occurrenceReplay) {
             const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
                 connections: [{ v: 1, id: providerConnectionId, source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
                     role: 'named', displayName: 'Guest connection', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
@@ -2969,6 +2976,7 @@ describe('captured Account Action response decoding', () => {
         const reviewReplay = variant === 'encrypted Review replay' || replayWithReplacement;
         const replay = variant === 'encrypted replay' || replayWithParticipant || replayWithNewInput
             || reviewReplay || variant === 'unreadable encrypted replay' || otherComputer;
+        const hasReplaySource = replay || occurrenceReplay;
         const presetId = 'guest-review-preset';
         const typedSecret = variant === 'Workflow with a typed secret Preset' ? 'typed-start-fixture' : undefined;
         const standalone = variant === 'Workflow with an own saved secret only';
@@ -3049,12 +3057,20 @@ describe('captured Account Action response decoding', () => {
             } };
         }
         const originalInput = { runId: '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d',
-            ...(replayWithNewInput ? { inputs: { params: { sessionId: 'own-here' } } } : {}), source: { kind: 'inline',
+            ...(replayWithNewInput ? { inputs: { params: { sessionId: 'own-here' } } } : occurrenceReplay ? { inputs: {} } : {}),
+            ...(occurrenceReplayWithNewRoles ? { roleOverrides: [] } : {}), source: { kind: 'inline',
+            ...(occurrenceReplay ? { sourceArtifactId: savedWorkflowId, replay: { runId: sourceRunId,
+                intent: 'from_occurrence', fromOccurrencePath: { scope: [], blockId: 'accepted-reviewer' },
+                sourceAttemptId: 'accepted-reviewer-attempt', targetRevision: savedWorkflow.revision } } : {}),
             ...(replay ? { replay: { runId: sourceRunId, ...(reviewReplay ? { intent: 'another_round' } : {}),
                 ...(replayWithReplacement ? { reviewers: { 'step-1-reviewer-2': { kind: 'engine', engineId: 'claude',
                     connectedServices: null } } } : {}),
             } } : {}), definition: {
-            version: 1, defaults: approvalProfileId ? { approvalProfileId } : {}, inputs: [], blocks: [{ kind: 'workflow', id: 'child', workflowRef: savedWorkflowId },
+            version: 1, defaults: approvalProfileId ? { approvalProfileId } : {}, inputs: [],
+            ...(occurrenceReplay ? { roles: [replayRole] } : {}), blocks: [
+                ...(occurrenceReplay ? [] : [{ kind: 'workflow', id: 'child', workflowRef: savedWorkflowId }]),
+                ...(occurrenceReplay ? [{ kind: 'step', id: 'accepted-reviewer', document: { text: 'Write it' },
+                    execution: { roleId: replayRole.roleId } }] : []),
                 { kind: 'step', id: 'ask', document: { text: 'Go' }, input: [], execution: { agentTarget: { kind: 'agent', identity: { pluginId: ownCodex.service.pluginId, localId: 'codex' } }, connectedServices: ownCodex.selection } },
                 { kind: 'step', id: 'review', document: { text: 'Review it' }, input: [], execution: { roleId: 'reviewer' } },
                 ...['mine', 'borrowed', 'gone'].map(definitionId => ({ kind: 'step', id: `own-${definitionId}`, document: { text: 'Go' }, input: [],
@@ -3092,7 +3108,7 @@ describe('captured Account Action response decoding', () => {
         };
         const workflowStoragePath = 'POST /v3/automations/runs/workflow-storage';
         let sourceSnapshot: unknown;
-        if (replay) {
+        if (hasReplaySource) {
             const { LaunchProfileV2Schema } = await import('@happier-dev/protocol/profiles/v2/schema');
             const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Guest reviewer', createdAt: 1, updatedAt: 2 });
             const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
@@ -3114,14 +3130,18 @@ describe('captured Account Action response decoding', () => {
                 ],
             }), { reviewId: 'previous-review-discussion', roundOrdinal: 1 }) : undefined;
             const accepted = await materializeWorkflowAcceptedSnapshotV1({
+                ...(occurrenceReplay ? { roleOverrides: sourceRoleOverrides } : {}),
                 definition: reviewSource?.definition ?? { version: 1, defaults: {}, inputs: [{ name: 'params', valueType: 'json', required: true },
                     ...(replayWithParticipant ? [{ name: 'reviewer', valueType: 'json', required: true,
                         inputType: { hostType: 'agentParticipant' } }] : [])],
+                    ...(occurrenceReplay ? { roles: [replayRole] } : {}),
                     blocks: [{ kind: 'step', id: 'accepted-reviewer', document: { text: 'Review the comparison' },
-                        execution: replayWithParticipant ? { participant: { kind: 'input', name: 'reviewer' } } : {
+                        execution: occurrenceReplay ? { roleId: replayRole.roleId }
+                            : replayWithParticipant ? { participant: { kind: 'input', name: 'reviewer' } } : {
                             agentTarget: { kind: 'agent', identity: chosenAgent }, connectedServices: ownCodex.selection, profileId: presetId,
                         } }] },
-                context: { source: { kind: 'inline' }, inputs: reviewSource?.inputs ?? { params: { sessionId: 'own-not-named' },
+                context: { source: occurrenceReplay ? { kind: 'saved', definitionId: savedWorkflowId, revision: savedWorkflow.revision, savedBy: null }
+                    : { kind: 'inline' }, inputs: reviewSource?.inputs ?? { params: { sessionId: 'own-not-named' },
                     ...(replayWithParticipant ? { reviewer: { kind: 'model', launch: {
                         executionTarget: { serverId: root.serverIdentityId, machineId: sourceMachineId },
                         directory: { kind: 'path', path: '/repo' }, agentTarget: { kind: 'agent', identity: chosenAgent },
@@ -3137,6 +3157,7 @@ describe('captured Account Action response decoding', () => {
                 admission: { kind: 'user' },
             });
             if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+            if (occurrenceReplay) expect(accepted.snapshot).toMatchObject({ roleOverrides: sourceRoleOverrides });
             const contentRoot = deriveAccountContentRootV2(secret);
             const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'workflow-run',
                 contentRoot, dataKey: sourceKey, randomBytes: getRandomBytes }));
@@ -3146,7 +3167,8 @@ describe('captured Account Action response decoding', () => {
                     runId: variant === 'unreadable encrypted replay' ? input.runId : sourceRunId },
             }));
             const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
-            const run = createWorkflowRunSummaryFixture({ id: sourceRunId, ownerAccountId: captured.accountId, machineId: sourceMachineId });
+            const run = createWorkflowRunSummaryFixture({ id: sourceRunId, ownerAccountId: captured.accountId, machineId: sourceMachineId,
+                ...(occurrenceReplay ? { sourceArtifactId: savedWorkflowId } : {}) });
             sourceSnapshot = { run, acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null, keyCensus: {
                 runId: sourceRunId, ownerAccountId: captured.accountId, visibleTeamId: null, encryptionMode: 'e2ee', access: 'owner',
                 ownerAccountCurrentness: { mode: 'e2ee', version: 1,
@@ -3272,7 +3294,7 @@ describe('captured Account Action response decoding', () => {
             expect(JSON.stringify(dispatched).includes(savedValue)).toBe(false);
             return;
         }
-        if (variant !== 'signed encrypted' && !approvalChoice && !replay && !authored && !namedModel) {
+        if (variant !== 'signed encrypted' && !approvalChoice && !hasReplaySource && !authored && !namedModel) {
             expect(dispatched).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
             expect(received).not.toHaveBeenCalled();
             return;
@@ -3532,7 +3554,7 @@ describe('captured Account Action response decoding', () => {
                 context: { surface: 'cli', authority: 'present_user', callerPermissionMode: 'default',
                     externalActionTarget: { kind: 'machine', machineId } } })).rejects.toMatchObject({ code: 'waiting_for_keys' });
             expect(opened.workflowReplaySourceKey === undefined).toBe(true);
-        } else if (replay) {
+        } else if (hasReplaySource) {
             if (variant === 'encrypted replay') expect(opened.workflowRunBirth.signIns?.startContentOmissions).toContain('git_identity');
             expect(opened.workflowRunBirth.launchProfiles).toBeUndefined();
             expect(opened).toMatchObject({ workflowReplaySourceKey: { runId: sourceRunId, runDataKey: encodeBase64(sourceKey) } });
@@ -3540,7 +3562,7 @@ describe('captured Account Action response decoding', () => {
         } else {
             expect(opened).not.toHaveProperty('workflowReplaySourceKey');
         }
-        expect(homes.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(replay ? 1 : 0);
+        expect(homes.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(hasReplaySource ? 1 : 0);
         expect(encodeBase64(openEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', contentRoot,
             envelope: decodeBase64(dataEncryptionKey, 'base64') })!) === runDataKey).toBe(true);
         // That computer opens neither the person's Settings nor their saved Workflow, so the start brings both.
@@ -3558,9 +3580,16 @@ describe('captured Account Action response decoding', () => {
         if (replay) {
             expect(opened.workflowRunBirth.signIns?.accounts).toEqual(otherComputer ? undefined : accounts);
         } else {
-            expect(opened.workflowRunBirth.signIns).toEqual({
+            const expectedSignIns = {
                 defaultsByAgentTargetKey: {}, accounts, ownAgents, pools: [{ service: ownCodex.service, groupId: 'pool', accountId: 'own-account' }],
-            });
+            };
+            if (occurrenceReplay) {
+                expect(opened.workflowRunBirth.signIns).toMatchObject(expectedSignIns);
+                if (occurrenceReplayWithNewRoles) expect(opened.workflowRunBirth.signIns?.providers).toBeUndefined();
+                else expect(opened.workflowRunBirth.signIns?.providers).toMatchObject([
+                    { connectionId: providerConnectionId, content: { catalog: { connections: [{ id: providerConnectionId }] } } },
+                ]);
+            } else expect(opened.workflowRunBirth.signIns).toEqual(expectedSignIns);
         }
         // That computer checks the person's rule before each step's Session, so only that rule's condition goes along.
         expect(opened.workflowRunBirth.sessionStartRules).toEqual([{ automationId: 'own-rules', triggerId: 'before-session', triggerRevision: 4,
@@ -3586,8 +3615,10 @@ describe('captured Account Action response decoding', () => {
         const { questionKey } = opened.workflowRunBirth;
         const { deriveWorkflowRunQuestionKeyV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         expect(questionKey === encodeBase64(deriveWorkflowRunQuestionKeyV1(contentRoot, { homeId: root.serverIdentityId, runId: input.runId }))).toBe(true);
-        // One read for the start itself; creating the missing list of defaults needs no Settings.
-        expect(homes.requestsFor('/v2/account/settings')).toHaveLength(1);
+        if (!occurrenceReplay) {
+            // One read for the start itself; creating the missing list of defaults needs no Settings.
+            expect(homes.requestsFor('/v2/account/settings')).toHaveLength(1);
+        }
         const carried = JSON.stringify(opened);
         // Whoever may read the Run finds the value in nothing the Home was given.
         expect(JSON.stringify(received.mock.calls).includes(questionKey!)).toBe(false);

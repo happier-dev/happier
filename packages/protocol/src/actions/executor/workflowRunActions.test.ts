@@ -5424,6 +5424,124 @@ definition:
       .toEqual(['account-1', 'member']);
   });
 
+  it.each([true, false])('runs from an earlier occurrence on a shared Machine only with source access (%s)', async canReadSource => {
+    const { encryption: ownerEncryption, census: ownerCensus } = await currentE2eeRunAccountFixture();
+    const ownerAccountId = ownerCensus.ownerAccountId;
+    const requesterAccountId = 'team-editor';
+    const target = { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } as const;
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-workflow-start',
+      binding: { serverIdentityId: runFixtureHomeId, accountId: requesterAccountId, custodianAccountId: 'machine-owner',
+        authentication: { kind: 'account', tokenEpoch: 0 }, machineId: target.machineId, installationId: 'installed-machine',
+        admittedMachineRole: 'use', actionId: 'workflow.run.start', requestId: 'step-replay', requestEnvelopeDigest: 'd'.repeat(43),
+        accountEncryptionMode: 'e2ee', target },
+    });
+    const recoverySecret = randomBytes(32);
+    const requesterEncryption = runFixtureEncryption({ type: 'legacy', secret: recoverySecret,
+      contentRoot: deriveAccountContentRootV2(recoverySecret) });
+    const { binding: requesterBinding } = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+      homeId: runFixtureHomeId, accountId: requesterAccountId, recoverySecret, randomBytes,
+    });
+    const requesterRecipient = projectVerifiedOtherResourceRecipientV1(requesterBinding);
+    const sourceKey = await prepareWorkflowRunDataKeyV1({
+      accountId: ownerAccountId, encryption: ownerEncryption, census: ownerCensus, randomBytes,
+    });
+    if (sourceKey.runCrypto.mode !== 'e2ee' || !acceptedSnapshotResult.ok) throw new Error('encrypted_source_fixture_unavailable');
+    const { normalizedDefinition: sourceDefinition } = validateWorkflowDefinition({ version: 1, defaults: {}, blocks: [
+      { kind: 'code', id: 'prepare', code: 'return input;' },
+      { kind: 'code', id: 'deliver', code: 'return input;' },
+    ] });
+    if (!sourceDefinition) throw new Error('source_definition_fixture_unavailable');
+    const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition: sourceDefinition,
+      context: { ...acceptedSnapshotResult.snapshot, machineId: target.machineId }, admission: { kind: 'user' },
+      effects: { resolveTargetAvailability: async () => true },
+    });
+    if (!materialized.ok) throw new Error(`source_fixture_materialization:${materialized.error.code}`);
+    const source = runSnapshot();
+    source.run = { ...source.run, state: 'failed', sourceArtifactId: 'def-1', visibleTeamId: 'team-a' };
+    source.acceptedEnvelope = sealWorkflowRunAcceptedEnvelopesV1({ ...sourceKey.runCrypto, randomBytes, accountId: ownerAccountId, runId,
+      acceptedSnapshot: { ...materialized.snapshot, visibleTeamId: 'team-a' } }).acceptedEnvelope;
+    source.keyCensus = { ...ownerCensus, access: 'edit', visibleTeamId: 'team-a',
+      dataEncryptionKey: sourceKey.recipientKeyEnvelopes[0]!.encryptedDataKey,
+      callerDataEncryptionKey: canReadSource ? (await sealAccountRecipientDataKey({ purpose: 'workflow-run',
+        dataKey: sourceKey.runCrypto.runDataKey, randomBytes, recipient: { kind: 'other', recipient: requesterRecipient },
+      })).encryptedDataKey : null,
+    };
+    const root = storedRootInvocation(source);
+    const fromOccurrencePath = { scope: [], blockId: 'prepare' };
+    const step = (id: string, blockId: string, sequence: string, memberOrdinal: string, lifecycle: 'completed' | 'failed') => ({
+      index: WorkflowRunInvocationIndexV1Schema.parse({ ...root.index, id, parentRecordId: root.index.id, sequence, memberOrdinal, lifecycle }),
+      progress: WorkflowProgressEnvelopeV1Schema.parse({ ...root.progress, blockKind: 'code',
+        invocationPath: { scope: [], blockId }, logicalInvocationRecordId: id }),
+    });
+    const earlier = step('prepare-attempt', fromOccurrencePath.blockId, '1', '0', 'completed');
+    const later = step('deliver-attempt', 'deliver', '2', '1', 'failed');
+    const rows = [root, earlier, later].map(({ index, progress }) => ({ index,
+      contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        ...sourceKey.runCrypto, randomBytes, progress, binding: { v: 1, purpose: 'invocation_progress', accountId: ownerAccountId,
+          runId, recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
+          memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+      })),
+    }));
+    const nextRunId = '99999999-9999-4999-8999-999999999999';
+    const targetRevision = { headerVersion: 2, bodyVersion: 2 };
+    const input = WorkflowRunStartRequestV1Schema.parse({
+      runId: nextRunId, source: { kind: 'inline', sourceArtifactId: 'def-1', definition: sourceDefinition,
+        replay: { runId, intent: 'from_occurrence', fromOccurrencePath, sourceAttemptId: earlier.index.id, targetRevision } },
+    });
+    const replaySource = canReadSource ? await prepareWorkflowReplaySourceV1({
+      runId, targetMachineId: target.machineId, request: input, encryption: requesterEncryption, storage: { execute: async () => source },
+    }) : undefined;
+    if (canReadSource && !replaySource) throw new Error('authorized_source_fixture_unavailable');
+    const destinationKey = retainedRunKeyFixture(requesterEncryption);
+    const held = admitHeldWorkflowRunEncryptionV1({ kind: 'retry', witness: requesterEncryption.witness }, {
+      runId: nextRunId, ...(replaySource ? { replaySourceKey: replaySource.key } : {}),
+      birth: { runDataKey: base64.encodeBase64(destinationKey.runCrypto.runDataKey), dataEncryptionKey: destinationKey.encryptedDataKey,
+        launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3,
+          allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } },
+    });
+    if (held.kind !== 'available') throw new Error('destination_key_fixture_unavailable');
+    const destinationCensus = { ...ownerCensus, runId: nextRunId, ownerAccountId: requesterAccountId,
+      ownerAccountCurrentness: requesterEncryption.witness, ownerWriteRecipient: { kind: 'other' as const,
+        publicKey: base64.encodeBase64(requesterRecipient.publicKey), bindingFingerprint: requesterRecipient.bindingFingerprint } };
+    const executeStorage = vi.fn<WorkflowAccountRunActionDeps['storage']['execute']>(async operation => {
+      if (operation.operation === 'get') {
+        if (operation.runId === runId) {
+          if (!canReadSource) throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+          return source;
+        }
+        if (operation.runId === nextRunId && operation.prepareAdmission) return { run: null, keyCensus: destinationCensus };
+      }
+      if (operation.operation === 'run-key.census') return destinationCensus;
+      if (operation.operation === 'invocations.list') {
+        const ids = Array.isArray(operation.invocationIds) ? new Set(operation.invocationIds) : null;
+        const selected = rows.filter(row => ids === null || ids.has(row.index.id));
+        return { invocations: selected.map(row => row.index), parentRevision: 0, keyCensus: source.keyCensus,
+          progressEnvelopesByInvocationId: Object.fromEntries(selected.map(row => [row.index.id, row.contentEnvelope])) };
+      }
+      if (operation.operation === 'invocations.get') return { keyCensus: source.keyCensus,
+        invocation: { ...rows.find(row => row.index.id === operation.invocationId)!, parentRevision: 0 } };
+      if (operation.operation === 'admit') return { kind: 'created',
+        run: { ...source.run, id: nextRunId, ownerAccountId: requesterAccountId, state: 'queued' } };
+      throw new Error(`unexpected_storage_operation:${operation.operation}`);
+    });
+    const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: executeStorage }),
+      resolveAccountId: async () => authorization.binding.accountId, resolveEncryption: async () => held,
+      resolveSubjectServerId: async () => runFixtureHomeId, randomBytes,
+      definitions: { get: async () => ({ definitionId: 'def-1', revision: targetRevision, definition: sourceDefinition }) },
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: materialized.snapshot.workspaceTarget }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    });
+    const start = owner.execute({ actionId: 'workflow.run.start', input,
+      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+        externalActionTarget: target, externalActionExecutionAuthorization: authorization } });
+    if (canReadSource) {
+      await expect(start).resolves.toMatchObject({ admission: 'created', run: { id: nextRunId, ownerAccountId: requesterAccountId } });
+    } else {
+      await expect(start).rejects.toMatchObject({ code: 'run_not_found' });
+      expect(executeStorage.mock.calls.map(([operation]) => operation.operation)).toEqual(['get']);
+    }
+  });
+
   it.each([
     ['the Team its start chose', 'team-a', 'team-a', true],
     ['another Team', 'team-a', 'team-b', false],

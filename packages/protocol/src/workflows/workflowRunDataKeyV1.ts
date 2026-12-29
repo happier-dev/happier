@@ -30,7 +30,7 @@ export type HeldWorkflowRunV1 = Readonly<{ runId: string; birth: WorkflowRunBirt
   stepApprovalAccountMlDsa65Pk?: string;
   /** Present only while its start runs; private custody never keeps them. */
   savedSources?: readonly WorkflowRunSavedSourceV1[];
-  /** A full rerun opens its source during admission; the new Run's custody never keeps this key. */
+  /** A replay opens its source during admission; the new Run's custody never keeps this key. */
   replaySourceKey?: WorkflowReplaySourceKeyV1 }>;
 
 /** This computer holds one Run's key for its owner and no Account key. */
@@ -273,7 +273,7 @@ export async function resolveWorkflowRunDataKeyV1(params: Readonly<{
   encryption: WorkflowRunReadEncryptionV1;
   census: WorkflowRunRecipientCensusResponseV1;
   openOwnerKey?: WorkflowRunOwnerKeyOpenerV1;
-  /** Only the full rerun admission can use its invocation's source key. */
+  /** Only replay admission can use its invocation's source key. */
   readReplaySource?: true;
   /** For work that starts without a person: only a key made with the Account's own secret opens the Run. */
   accountMadeOnly?: true;

@@ -1684,13 +1684,15 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     }));
                     // The other computer opens neither this person's Settings nor their saved Workflows, so this start brings both.
                     if (!confirmedRun?.success) return failure('invalid_parameters');
-                    const replay = readWorkflowFullReplayRequestV1(confirmedRun.data.source);
+                    const { source } = confirmedRun.data;
+                    const replay = readWorkflowFullReplayRequestV1(source);
+                    const replayRunId = source.kind === 'inline' ? source.replay?.runId : undefined;
                     const openReplay = async () => {
-                        if (!replay || replay.runId === confirmedRun.data.runId) return undefined;
+                        if (!replayRunId || replayRunId === confirmedRun.data.runId) return undefined;
                         const { createWorkflowRunAccountStorage } = await import('./automations/apiWorkflowRunStorage');
                         const { prepareWorkflowReplaySourceV1 } = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
                         return await prepareWorkflowReplaySourceV1({
-                            runId: replay.runId, targetMachineId: root.machineId, request: confirmedRun.data,
+                            runId: replayRunId, targetMachineId: root.machineId, request: confirmedRun.data,
                             storage: createWorkflowRunAccountStorage(account),
                             encryption: { witness: { mode: 'e2ee' }, material: createAccountScopedCryptoMaterialSnapshotV1({
                                 accountEncryptionMode: 'e2ee', material: { type: 'contentRoot', contentRoot },
@@ -1744,7 +1746,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     // A step starts when this device is no longer there, so its Roles and connected accounts go with the start.
                     const { readWorkflowRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
                     const selectedProfiles = [...launchProfiles.values()];
-                    const choices = { ...(replaySource?.signInChoices ?? { ...sources, request: startRequest }), launchProfiles: selectedProfiles };
+                    const replayRoleOverrides = replaySource?.roleOverrides;
+                    const signInRequest = replayRoleOverrides === undefined ? startRequest : { ...startRequest, roleOverrides: replayRoleOverrides };
+                    const choices = { ...(replaySource?.signInChoices ?? { ...sources, request: signInRequest }), launchProfiles: selectedProfiles };
                     const { roleIds } = readWorkflowRunSignInNeedsV1(choices);
                     const roles = await readUiRequesterRoles(account, params.signal, roleIds);
                     const needs = readWorkflowRunSignInNeedsV1({ ...choices, roles });
