@@ -408,6 +408,8 @@ export function presentSessionStartupFailureCauseFromRedactedText(
         const phaseSentence = message ?? (failureCause ? t(`session.startFailure.phase.${failureCause.phase}`) : null);
         const raw = failureCause?.providerErrorMessage ?? (message ? undefined : executionRunMessage);
         const reason = raw?.trim() ?? '';
+        if (reason && failureCause?.code === 'agent_startup_transport_failed'
+            && failureCause.actionCause?.errorCode === 'plugin_exec_system_tool_unavailable') return reason;
         const generic = !reason || reason === code || reason === failureCause?.code
             || reason === 'Session launch failed' || reason === 'Failed to spawn session'
             || reason === 'Agent native Session construction failed'

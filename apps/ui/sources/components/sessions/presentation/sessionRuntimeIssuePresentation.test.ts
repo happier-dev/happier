@@ -211,6 +211,24 @@ it.each(['details', 'unknown-only'] as const)('shows which Agent CLI version a S
     expect(result).toBe(reason);
 });
 
+it.each(['details', 'unknown-only'] as const)('shows the actionable missing program refusal on Session start (%s)', async (placement) => {
+    await useLanguage('en');
+    const code = 'agent_startup_transport_failed';
+    const unavailable = 'plugin_exec_system_tool_unavailable';
+    const reason = 'The program this Agent needs was not found on this computer. Install it, then try again.';
+    const result = resolveSessionSpawnNewResultFailureMessage({
+        type: 'error', code: 'spawn_failed', retryable: false, launchError: {
+            kind: 'launch_error', code, message: 'Session launch failed',
+            failureCause: {
+                code, phase: 'client_start', failureReason: 'unknown',
+                providerErrorCode: unavailable, providerErrorMessage: reason,
+                actionCause: { phase: 'dispatch', errorClass: 'Error', errorCode: unavailable, httpStatus: null },
+            },
+        },
+    }, undefined, placement);
+    expect(result).toBe(reason);
+});
+
 it('shows the native process reason when an Agent exits during startup', async () => {
     await useLanguage('en');
     const code = 'agent_startup_transport_failed';
