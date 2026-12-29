@@ -4086,11 +4086,13 @@ export function createClaudeAgentSdkTurnOperations(
             const ultracode = readUltracodeFromRuntimeConfigUpdate(update);
             const changesModel = modelId !== undefined && modelId !== currentModelId;
             const changesEffort = effort !== undefined && effort !== currentEffort;
-            if (turnInFlight && activeQuery && nextProviderModel === undefined
+            const liveQuery = turnInFlight ? activeQuery : readLiveRetainedQuery();
+            if (liveQuery && (turnInFlight || providerActivityLedger.hasUnsettledProviderTasks(liveQuery))
+                && nextProviderModel === undefined
                 && fallbackModel === undefined && ultracode === undefined && !currentUltracode
                 && (changesModel || changesEffort)) {
                 try {
-                    await activeQuery.applyFlagSettings({
+                    await liveQuery.applyFlagSettings({
                         ...(changesModel ? { model: modelId } : {}),
                         ...(changesEffort ? { effortLevel: effort } : {}),
                     }, params.abortSignal);

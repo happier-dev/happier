@@ -2398,7 +2398,48 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     } finally { await operations.disposeProviderSession(); }
   });
 
-  it('keeps the previous query draining background tasks when next-query settings change', async () => {
+  it.each([
+    { update: { modelId: 'claude-sonnet-4-6' }, settings: { model: 'claude-sonnet-4-6' } },
+    { update: { configOption: { id: 'reasoning_effort', value: 'low' } }, settings: { effortLevel: 'low' } },
+  ])('keeps a background command in the live query when applying $settings', async ({ update, settings }) => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const operations = createClaudeAgentSdkProviderOperations({
+      ctx, directory: '/tmp/claude-project', launchEnv: {}, initialModelId: 'claude-opus-4-8',
+    });
+    const events: AgentSessionRuntimeEvent[] = [];
+    operations.subscribeCanonicalAgentSessionEvents(event => events.push(event));
+    const sessionId = 'native-background-continuation';
+    const taskId = 'running-command';
+    try {
+      await operations.sendProviderTurnPrompt('start background work');
+      const process = exec.processes[0];
+      await process.emit({ type: 'system', subtype: 'init', session_id: sessionId });
+      await process.emit({ type: 'system', subtype: 'task_started', task_id: taskId,
+        session_id: sessionId, task_type: 'local_bash', is_backgrounded: true });
+      await process.emit({ type: 'result', subtype: 'success', is_error: false,
+        session_id: sessionId, result: 'Foreground complete', queued_turn_count: 0 });
+      await operations.waitForProviderTurnCompletion();
+
+      const pending = operations.updateProviderConfiguration(update);
+      await acknowledgeSdkFlagSettings(exec, settings);
+      await expect(pending).resolves.toEqual({ status: 'applied', timing: 'current_window' });
+      await expect(operations.sendProviderTurnPrompt('new work with changed settings')).resolves.toEqual({ kind: 'accepted' });
+      expect(exec.processes).toHaveLength(1);
+      expect(process.written).toContainEqual(expect.objectContaining({
+        type: 'user', message: expect.objectContaining({ content: 'new work with changed settings' }),
+      }));
+      await process.emit({ type: 'system', subtype: 'task_notification', task_id: taskId,
+        session_id: sessionId, status: 'completed', summary: 'Command finished.' });
+      await process.emit({ type: 'result', subtype: 'success', is_error: false,
+        session_id: sessionId, result: 'Second prompt complete', queued_turn_count: 0 });
+      await operations.waitForProviderTurnCompletion();
+      await vi.waitFor(() => expect(events.findLast(event => event.kind === 'runtime-activity-snapshot'))
+        .toMatchObject({ state: 'idle', activeCount: 0 }));
+    } finally { await operations.disposeProviderSession(); }
+  });
+
+  it('keeps the previous query draining background tasks when launch-only settings change', async () => {
     const exec = createSdkExecFixture();
     const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
     const operations = createClaudeAgentSdkProviderOperations({
@@ -2416,7 +2457,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       await exec.processes[0].emit({ type: 'result', subtype: 'success', is_error: false,
         session_id: 'native-background-continuation', result: 'Foreground complete', queued_turn_count: 0 });
       await operations.waitForProviderTurnCompletion();
-      await operations.updateProviderConfiguration({ modelId: 'claude-sonnet-4-6' });
+      await operations.updateProviderConfiguration({ modelId: 'claude-sonnet-4-6', fallbackModel: 'claude-haiku-4-5' });
       expect(disposeOriginal).not.toHaveBeenCalled();
       await operations.sendProviderTurnPrompt('new work with changed settings');
       expect(exec.spawnClient).toHaveBeenCalledTimes(2);
@@ -2705,8 +2746,9 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         await expect(operations.waitForProviderTurnCompletion()).resolves.toBeUndefined();
 
         if (scenario === 'model changed') {
-          await expect(operations.updateProviderConfiguration({ modelId: 'claude-sonnet-4-6' }))
-            .resolves.toEqual({ status: 'applied', timing: 'before_next_prompt' });
+          const update = operations.updateProviderConfiguration({ modelId: 'claude-sonnet-4-6' });
+          await acknowledgeSdkFlagSettings(exec, { model: 'claude-sonnet-4-6' });
+          await expect(update).resolves.toEqual({ status: 'applied', timing: 'current_window' });
         }
 
         operations.beginProviderTurn('replacement');
@@ -2720,8 +2762,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         }
         const target = () => exec.processes.at(-1)!;
         await vi.waitFor(() => {
-          expect(exec.processes).toHaveLength(scenario === 'model changed' ? 2 : 1);
-          expect(messages(target())).toHaveLength(scenario === 'model changed' ? 1 : 2);
+          expect(exec.processes).toHaveLength(1);
+          expect(messages(target())).toHaveLength(2);
         });
         const outcome = vi.fn();
         void next.then(outcome);
@@ -2765,14 +2807,6 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
           expect(messages(firstProcess())).toHaveLength(2);
           return;
         }
-        if (scenario === 'model changed') {
-          expect(exec.processes).toHaveLength(2);
-          expect(messages(firstProcess())).toHaveLength(1);
-          expect(exec.spawnClient.mock.calls[1]?.[0].launch.args).toEqual(expect.arrayContaining(['--model', 'claude-sonnet-4-6']));
-          await target().emit({ type: 'command_lifecycle', state: 'started', command_uuid: messages(target())[0]!.uuid, session_id: sessionId });
-          await expect(next).resolves.toMatchObject({ kind: 'accepted' });
-          return;
-        }
         const nextUuid = messages(firstProcess())[1]!.uuid;
         if (scenario === 'model changed after dispatch') {
           await emit({ type: 'system', subtype: 'task_notification', task_id: taskId, status: 'completed' });
@@ -2804,6 +2838,12 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
           expect(exec.spawnClient.mock.calls[1]?.[0].launch.args).toEqual(expect.arrayContaining(['--model', 'claude-sonnet-4-6']));
           await target().emit({ type: 'command_lifecycle', state: 'started', command_uuid: messages(target())[0]!.uuid, session_id: sessionId });
           await expect(afterModelChange).resolves.toMatchObject({ kind: 'accepted' });
+          return;
+        }
+
+        if (scenario === 'model changed') {
+          await emit({ type: 'system', subtype: 'task_notification', task_id: taskId, status: 'completed' });
+          await vi.waitFor(() => expect(background()).toMatchObject({ state: 'idle', activeCount: 0 }));
           return;
         }
 
