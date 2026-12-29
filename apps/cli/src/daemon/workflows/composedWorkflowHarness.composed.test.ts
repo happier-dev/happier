@@ -42,6 +42,7 @@ import {
   deriveAutomationOccurrenceKeyV1,
   buildAutomationConversationOccurrenceEvidenceV1,
   WorkflowProgressEnvelopeV1Schema,
+  readWorkflowTestOutcomeV1,
   WorkflowRunSummaryV1Schema,
   WorkflowActionOutputSchemasV1,
   sealWorkflowRunAcceptedEnvelopesV1,
@@ -5520,6 +5521,97 @@ it.each(['shared', 'private', 'withdrawn'] as const)('starts a Workflow Run with
     }
   }
 });
+
+it.each(['mixed tests', 'shared setup', 'loop', 'cleanup only', 'inline cleanup only', 'empty selection', 'standalone', 'standalone empty'] as const)(
+  'settles and reopens the authored QA result: %s', async scenario => {
+    const directory = await projectDirectory();
+    const runId = randomUUID();
+    const childRefs = { red: randomUUID(), unready: randomUUID(), green: randomUUID() };
+    const child = (id: keyof typeof childRefs) => ({
+      kind: 'workflow', id, workflowRef: childRefs[id], input: {}, onFailure: { then: 'continue' },
+    } as const);
+    const test = (blocks: WorkflowDefinitionV1['blocks']): WorkflowDefinitionV1 => ({
+      version: 1, purpose: 'test', inputs: [], defaults: retainedConversationDefaults(), blocks,
+    });
+    const setup = { kind: 'group', id: 'setup', purpose: 'setup', body: [step('readiness')] } as const;
+    const children = {
+      red: test([step('check')]),
+      unready: test([setup, step('unreached')]),
+      green: test([step('green')]),
+    };
+    const blocks: WorkflowDefinitionV1['blocks'] = scenario === 'mixed tests' ? [child('red'), child('unready'), child('green')]
+      : scenario === 'shared setup' ? [setup, child('green')]
+      : scenario === 'loop' ? [{ kind: 'loop', id: 'loop',
+        repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [child('red')] }]
+      : scenario === 'empty selection' ? [{ ...child('green'), onlyWhen: {
+        kind: 'compare', operator: 'eq', left: { kind: 'literal', value: 1 }, right: { kind: 'literal', value: 2 },
+      } }]
+      : [child('green')];
+    const cleanup = step('cleanup');
+    const definition: WorkflowDefinitionV1 = scenario === 'standalone' ? children.red
+      : scenario === 'standalone empty' ? { ...test([{ ...step('unreached'), runWhen: 'failure' }]), alwaysAtEnd: [cleanup] }
+      : scenario === 'inline cleanup only' ? { ...test([...blocks, { ...cleanup, runWhen: 'always' }]), purpose: 'suite' }
+      : { ...test(blocks), purpose: 'suite', alwaysAtEnd: [cleanup] };
+    const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory,
+      readWorkflowDefinition: async ref => {
+        if (ref.kind !== 'artifact') return null;
+        const key = (Object.keys(childRefs) as Array<keyof typeof childRefs>).find(key => childRefs[key] === ref.artifactId);
+        return key ? { sourceKey: ref.artifactId, definition: children[key] } : null;
+      },
+    });
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const sessionInput = sessionInputBoundary({
+      ...(scenario === 'mixed tests' || scenario === 'standalone' ? { check: 'failed' } : {}),
+      ...(scenario === 'shared setup' || scenario === 'mixed tests' ? { readiness: 'failed' } : {}),
+      ...(scenario === 'cleanup only' || scenario === 'inline cleanup only' ? { cleanup: 'failed' } : {}),
+    });
+    if (scenario === 'loop') sessionInput.observe.mockResolvedValueOnce({
+      ok: true, sessionId, localId: 'check', result: { kind: 'failed', message: 'First iteration failed' },
+    });
+    const result = await workflowDaemonProcess({ directory, storage, sessionInput })({
+      runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: currentness, acceptedEnvelope,
+    });
+    const expected = scenario === 'cleanup only' || scenario === 'inline cleanup only' ? { state: 'succeeded', completedWithFailures: true }
+      : scenario === 'empty selection' || scenario === 'standalone empty' ? { state: 'skipped', reason: 'no_matching_tests' }
+      : { state: 'failed', reason: scenario === 'shared setup' ? 'workflow_not_set_up' : 'workflow_tests_failed' };
+    expect(result).toMatchObject(expected);
+    const reopened = await storage.execute({ operation: 'get', runId });
+    expect(reopened).toMatchObject({ run: { state: expected.state, ...('reason' in expected ? { errorCode: expected.reason } : {}) } });
+    if (!('reason' in expected)) expect(storage.run().errorCode).toBeUndefined();
+    const owner = createWorkflowRunActionOwner({
+      resolveAccountId: async () => accountId, storage, definitions: { get: vi.fn() },
+      resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+      prepareWorkspace: async () => ({ ok: true,
+        workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+    });
+    await expect(owner.execute({ actionId: 'workflow.run.wait', input: { runId, timeoutSeconds: 1 },
+      context: { surface: 'rpc', authority: 'account_automation' },
+    })).resolves.toMatchObject({ observation: 'terminal', run: storage.run() });
+    expect(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(
+      scenario === 'mixed tests' ? ['check', 'readiness', 'green', 'cleanup']
+        : scenario === 'shared setup' ? ['readiness', 'cleanup'] : scenario === 'loop' ? ['check', 'check', 'cleanup']
+        : scenario === 'empty selection' || scenario === 'standalone empty' ? ['cleanup']
+        : scenario === 'standalone' ? ['check'] : ['green', 'cleanup']);
+    if (scenario === 'mixed tests' || scenario === 'shared setup') {
+      expect(openRowProgress(storage, rowFor(storage, 'readiness')!).reason).toMatchObject({
+        code: 'session_input_failed', message: 'Provider rejected the required step input',
+      });
+      expect(openRowProgress(storage, rowFor(storage, 'setup')!).reason?.code).toBe('workflow_not_set_up');
+      if (scenario === 'shared setup') expect(rowFor(storage, 'green')).toBeUndefined();
+      else expect(openRowProgress(storage, rowFor(storage, 'unready')!).reason?.code).toBe('workflow_not_set_up');
+      const readOutcome = (id: string) => {
+        const index = rowFor(storage, id);
+        return readWorkflowTestOutcomeV1(index ? [{ index, progress: openRowProgress(storage, index) }] : []);
+      };
+      expect(scenario === 'mixed tests' ? ['red', 'unready', 'green'].map(readOutcome) : ['green'].map(readOutcome))
+        .toEqual(scenario === 'mixed tests' ? ['failed', 'not_set_up', 'passed'] : ['not_run']);
+    }
+    if (scenario === 'loop') {
+      const rows = storage.rows().filter(({ index }) => openRowProgress(storage, index).invocationPath.blockId === 'red');
+      expect(rows.map(({ index }) => index.lifecycle)).toEqual(['failed', 'completed']);
+    }
+  },
+);
 
 it.each([
   ['root', 'failed', false],

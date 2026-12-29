@@ -6,6 +6,12 @@ import { z } from '../zodRuntimePolicy.js';
 export const AUTOMATION_EVENT_WATCHER_NOT_CURRENT = 'event_watcher_not_current';
 export const AUTOMATION_EVENT_WATCHER_NOT_OWNED = 'event_watcher_not_owned';
 export const WORKFLOW_STEP_PREPARATION_FAILED = 'workflow_step_preparation_failed';
+export const WORKFLOW_NOT_SET_UP = 'workflow_not_set_up';
+export const WORKFLOW_TESTS_FAILED = 'workflow_tests_failed';
+
+export function isWorkflowNotSetUpCodeV1(code: string | null | undefined): boolean {
+  return code === WORKFLOW_NOT_SET_UP;
+}
 export const WORKFLOW_PR_HEAD_UNAVAILABLE_V1 = 'pull_request_head_unavailable';
 export const PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE = 'project_files_clone_source_unavailable';
 
@@ -13,6 +19,8 @@ export const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   AUTOMATION_EVENT_WATCHER_NOT_CURRENT,
   AUTOMATION_EVENT_WATCHER_NOT_OWNED,
   WORKFLOW_STEP_PREPARATION_FAILED,
+  WORKFLOW_NOT_SET_UP,
+  WORKFLOW_TESTS_FAILED,
   WORKFLOW_PR_HEAD_UNAVAILABLE_V1,
   'not_authenticated',
   'admission_unavailable', 'invalid_token',

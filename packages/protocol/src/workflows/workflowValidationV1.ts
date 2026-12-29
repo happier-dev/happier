@@ -10,6 +10,7 @@ import { readInputPath } from '../inputs/inputPredicates.js';
 
 import {
   WorkflowBlockSchema,
+  WorkflowDefinitionPurposeV1Schema,
   WorkflowInputDefinitionSchema,
   WorkflowStepSelectionV1Schema,
   WORKFLOW_AGENT_STEP_ONLY_SELECTION_FIELD_IDS,
@@ -72,6 +73,7 @@ import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '../actions/notificationConfigu
  */
 const WorkflowIngressEnvelopeSchema = lazyZodSchema(() => z.strictObject({
   version: z.optional(z.literal(1)),
+  purpose: z.optional(WorkflowDefinitionPurposeV1Schema),
   inputs: z.optional(z.array(WorkflowInputDefinitionSchema)),
   defaults: z.optional(z.unknown()),
   roles: z.optional(z.array(WorkflowRoleV1Schema)),
@@ -324,6 +326,7 @@ function normalizeIngressShape(
   // the canonical definition shape without a recursive reparse.
   const candidate: WorkflowDefinitionV1 = {
     version: 1 as const,
+    ...(envelope.purpose === undefined ? {} : { purpose: envelope.purpose }),
     inputs: envelope.inputs ?? [],
     defaults: effectiveDefaults,
     ...(envelope.roles === undefined ? {} : { roles: envelope.roles }),

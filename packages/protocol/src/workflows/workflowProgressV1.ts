@@ -30,7 +30,7 @@ import { PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } from '
 import { AGENT_START_REFUSAL_CODES_V1 } from '../account/settings/agentStartRefusalCodesV1.js';
 import { WorkflowDecimalV1Schema, type WorkflowDecimalV1 } from './workflowDecimalV1.js';
 import type { FeatureDecision } from '../features/decision.js';
-import { PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE, WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1, WorkflowOperationErrorCodeV1Schema, type WorkflowOperationErrorCodeV1 } from './workflowOperationErrorCodeV1.js';
+import { isWorkflowNotSetUpCodeV1, PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE, WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1, WORKFLOW_TESTS_FAILED, WorkflowOperationErrorCodeV1Schema, type WorkflowOperationErrorCodeV1 } from './workflowOperationErrorCodeV1.js';
 import { LegacyAutomationWorkflowConversionReasonV1Schema } from '../automations/automationLegacyWorkflowConversionReasonV1.js';
 
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
@@ -874,6 +874,27 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
 })));
 export type WorkflowProgressEnvelopeV1 = z.infer<typeof WorkflowProgressEnvelopeV1Schema>;
 
+export type WorkflowTestOutcomeV1 = 'passed' | 'flaky' | 'failed' | 'not_set_up' | 'skipped' | 'not_run';
+
+/** Attempts belong to one logical test occurrence, including its loop coordinates. */
+export function readWorkflowTestOutcomeV1(attempts: readonly Readonly<{
+  index: Pick<WorkflowRunInvocationIndexV1, 'lifecycle'>;
+  progress: Pick<WorkflowProgressEnvelopeV1, 'reason'>;
+}>[]): WorkflowTestOutcomeV1 | undefined {
+  const current = attempts.find(({ index }) => index.lifecycle !== 'superseded');
+  if (!current) return 'not_run';
+  switch (current.index.lifecycle) {
+    case 'completed':
+      // Supersession updates the public lifecycle and retains the sealed test result.
+      return attempts.some(({ index, progress }) =>
+        (index.lifecycle === 'failed' || index.lifecycle === 'superseded')
+        && progress.reason?.code === WORKFLOW_TESTS_FAILED) ? 'flaky' : 'passed';
+    case 'failed': return isWorkflowNotSetUpCodeV1(current.progress.reason?.code) ? 'not_set_up' : 'failed';
+    case 'skipped': return 'skipped';
+    default: return undefined;
+  }
+}
+
 /** Workspace exposed by an authored reference to an exact producer invocation. */
 export function readWorkflowWorkspaceReferenceDescriptorV1(
   producer: Readonly<Partial<Pick<WorkflowProgressEnvelopeV1, 'blockKind' | 'container' | 'workspace'>>> | undefined,
@@ -1166,6 +1187,9 @@ export {
   AUTOMATION_EVENT_WATCHER_NOT_CURRENT,
   AUTOMATION_EVENT_WATCHER_NOT_OWNED,
   WORKFLOW_STEP_PREPARATION_FAILED,
+  WORKFLOW_NOT_SET_UP,
+  WORKFLOW_TESTS_FAILED,
+  isWorkflowNotSetUpCodeV1,
   WORKFLOW_PR_HEAD_UNAVAILABLE_V1,
   WORKFLOW_OPERATION_ERROR_CODES_V1,
   WorkflowOperationErrorCodeV1Schema,
@@ -1395,6 +1419,8 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   automation_hosted_escrow_unavailable: workflowProblemCopy.hostedEscrowUnavailable,
   automation_hosted_escrow_not_supported: workflowProblemCopy.hostedEscrowNotSupported,
   hosted_sql_concurrency_unavailable: workflowProblemCopy.hostedSqlUnavailable,
+  workflow_not_set_up: { key: 'workflows.problem.testNotSetUp', text: 'The test setup failed.' },
+  workflow_tests_failed: { key: 'workflows.problem.testsFailed', text: 'One or more tests failed.' },
 } as const satisfies Record<WorkflowOperationErrorCodeV1, { key: string; text: string }>;
 
 const workflowSelectionProblemCopy = {

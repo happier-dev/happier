@@ -1,6 +1,6 @@
 import type { WorkflowLexicalScope } from './workflowReferenceV1.js';
 import type { WorkflowBlock, WorkflowDefinitionV1, WorkflowLeafV1 } from './workflowV1.js';
-import { workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1 } from './workflowV1.js';
+import { workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, workflowRootHandlerStartV1 } from './workflowV1.js';
 import type { WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1 } from './workflowProgressV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
@@ -224,6 +224,7 @@ export type WorkflowAuthoredOccurrenceV1 = Readonly<{
   parent: Address;
   ordinal: string;
   parallelFrame?: boolean;
+  inCleanup: boolean;
 }>;
 
 export function compareWorkflowAuthoredOccurrenceOrderV1(left: readonly number[], right: readonly number[]): WorkflowAuthoredOccurrencePositionV1 {
@@ -296,26 +297,29 @@ export function createWorkflowAuthoredOccurrenceLocatorV1(
       : marker.kind === 'iteration' ? [marker.kind, marker.blockId, marker.index] : [marker.kind, marker.blockId]));
     if (scopes.has(key)) return scopes.get(key);
     const entries = new Map<string, WorkflowAuthoredOccurrenceV1>();
-    const visit = (blocks: readonly WorkflowBlock[], ownerDefinition: WorkflowDefinitionV1, prefix: readonly number[], parent: Address) => {
+    const visit = (blocks: readonly WorkflowBlock[], ownerDefinition: WorkflowDefinitionV1, prefix: readonly number[], parent: Address,
+      inheritedCleanup: boolean, cleanupStart = blocks.length) => {
       blocks.forEach((block, ordinal) => {
         const order = [...prefix, ordinal];
-        entries.set(block.id, { block, definition: ownerDefinition, order, parent, ordinal: String(ordinal) });
+        const inCleanup = inheritedCleanup || ordinal >= cleanupStart || block.runWhen === 'always';
+        entries.set(block.id, { block, definition: ownerDefinition, order, parent, ordinal: String(ordinal), inCleanup });
         const nestedParent = { blockId: block.id, scope };
         if (block.kind === 'if') {
-          visit(block.then, ownerDefinition, [...order, 0], nestedParent);
-          visit(block.otherwise, ownerDefinition, [...order, 1], nestedParent);
+          visit(block.then, ownerDefinition, [...order, 0], nestedParent, inCleanup);
+          visit(block.otherwise, ownerDefinition, [...order, 1], nestedParent, inCleanup);
         } else if (block.kind === 'group') {
-          visit(workflowGroupInvocationBlocksV1(block), ownerDefinition, [...order, 0], nestedParent);
+          visit(workflowGroupInvocationBlocksV1(block), ownerDefinition, [...order, 0], nestedParent, inCleanup, block.body.length);
         }
         if ('onFailure' in block && block.onFailure?.steps) {
-          visit(block.onFailure.steps, ownerDefinition, [...order, 2], nestedParent);
+          visit(block.onFailure.steps, ownerDefinition, [...order, 2], nestedParent, inCleanup);
         }
       });
     };
     let frame: ScopeIndex['frame'];
     const marker = scope.at(-1);
     if (!marker) {
-      visit(workflowDefinitionInvocationBlocksV1(definition), definition, [], rootPath);
+      visit(workflowDefinitionInvocationBlocksV1(definition), definition, [], rootPath, false,
+        workflowRootHandlerStartV1(definition, 'alwaysAtEnd'));
     } else {
       const parentScope = scope.slice(0, -1);
       const owner = indexScope(parentScope)?.entries.get(marker.blockId);
@@ -328,19 +332,20 @@ export function createWorkflowAuthoredOccurrenceLocatorV1(
       const framePath = { blockId: block.id, scope };
       if (marker.kind === 'workflow' && block.kind === 'workflow') {
         const child = children[block.workflowRef];
-        if (child) visit(workflowDefinitionInvocationBlocksV1(child), child, [...owner.order, 0], ownerPath);
+        if (child) visit(workflowDefinitionInvocationBlocksV1(child), child, [...owner.order, 0], ownerPath, owner.inCleanup,
+          workflowRootHandlerStartV1(child, 'alwaysAtEnd'));
       } else if (marker.kind === 'iteration' && block.kind === 'loop') {
         const order = [...owner.order, marker.index];
         frame = { ...owner, block, order, parent: ownerPath, ordinal: String(marker.index),
           parallelFrame: block.repetition.kind === 'items' && block.repetition.execution === 'parallel' };
         visit(block.repetition.kind === 'evaluate' ? [...block.body, block.repetition.evaluator] : block.body,
-          owner.definition, order, framePath);
+          owner.definition, order, framePath, owner.inCleanup);
       } else if (marker.kind === 'branch' && block.kind === 'parallel') {
         const branch = block.branches.findIndex(branch => branch.id === marker.branchId);
         if (branch >= 0) {
           const order = [...owner.order, branch];
           frame = { ...owner, block, order, parent: ownerPath, ordinal: String(branch), parallelFrame: true };
-          visit(block.branches[branch]!.blocks, owner.definition, order, framePath);
+          visit(block.branches[branch]!.blocks, owner.definition, order, framePath, owner.inCleanup);
         }
       }
     }

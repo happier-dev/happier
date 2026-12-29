@@ -69,6 +69,9 @@ const roleTargetUnavailable: string = WORKFLOW_OPERATION_PROBLEM_COPY_V1.role_ta
 const projectFilesCloneSourceUnavailable: string = WORKFLOW_OPERATION_PROBLEM_COPY_V1.project_files_clone_source_unavailable.text;
 const defaultWorkflowProblemCopy = {
     pullRequestHeadUnavailable,
+    testNotSetUp: WORKFLOW_OPERATION_PROBLEM_COPY_V1.workflow_not_set_up.text as string,
+    testsFailed: WORKFLOW_OPERATION_PROBLEM_COPY_V1.workflow_tests_failed.text as string,
+    noMatchingTests: 'No tests matched.',
     interruptedSessionStartup: 'Happier stopped while starting the Session. Start a new run to try again.',
     interruptedSessionDiscoveryUnavailable: 'Happier couldn’t find the Session from the interrupted start.',
     automationAssignmentRequired: 'This schedule has no computer assigned, so choose a computer for the schedule before turning it on.',

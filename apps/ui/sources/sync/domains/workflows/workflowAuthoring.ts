@@ -65,6 +65,7 @@ export function toWorkflowRunDefinition({ onRunFailure, alwaysAtEnd, ...definiti
 export function buildWorkflowDefinitionCandidate(draft: WorkflowEditorDraft): WorkflowDefinitionV1 {
   return {
     version: 1,
+    ...(draft.purpose === undefined ? {} : { purpose: draft.purpose }),
     inputs: draft.inputs.map(input => {
       if (input.unresolvedDefaultText === undefined) return input;
       const { unresolvedDefaultText: _unresolvedDefaultText, ...definition } = input;
@@ -210,6 +211,7 @@ export function buildWorkflowEditorDraftFromDefinition(params: Readonly<{
     blocks: params.definition.blocks,
   });
   const withInputs: WorkflowEditorDraft = { ...base, inputs: params.definition.inputs,
+    ...(params.definition.purpose === undefined ? {} : { purpose: params.definition.purpose }),
     ...(params.editability === undefined ? {} : { editability: params.editability }),
     ...(params.definition.onRunFailure === undefined ? {} : { onRunFailure: params.definition.onRunFailure }),
     ...(params.definition.alwaysAtEnd === undefined ? {} : { alwaysAtEnd: params.definition.alwaysAtEnd }),

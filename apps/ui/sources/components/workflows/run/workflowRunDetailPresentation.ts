@@ -1164,6 +1164,7 @@ export function formatQuietSkippedRunRowSubtitle(params: Readonly<{
         case 'abstain': outcome = t('workflows.triggers.row.skippedAbstained'); break;
         case 'source_unavailable': outcome = t('workflows.triggers.row.skippedSourceUnavailable'); break;
         case 'bot_paused': outcome = t('workflows.problem.botPaused'); break;
+        case 'no_matching_tests': outcome = t('workflows.problem.noMatchingTests'); break;
         case 'no_work':
         default: outcome = params.skippedSummary?.trim() || t('workflows.triggers.row.skippedNothingToDo');
     }

@@ -664,6 +664,7 @@ export type WorkflowBlock =
     kind: 'group';
     id: string;
     name?: string;
+    purpose?: 'setup';
     body: readonly WorkflowBlock[];
     always?: readonly WorkflowBlock[];
     onlyWhen?: WorkflowCondition;
@@ -781,6 +782,7 @@ export const WorkflowIfBlockFieldsSchema = lazyZodSchema(() => z.strictObject({
 const WorkflowGroupFieldsSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('group'), id: WorkflowBlockIdSchema,
   name: WorkflowBlockNameV1Schema,
+  purpose: z.optional(z.literal('setup')),
   onlyWhen: zMini.optional(WorkflowConditionSchema),
 }).check(z.overwrite(omitEmptyWorkflowBlockName)));
 
@@ -1000,8 +1002,11 @@ export const WorkflowBlockSchema = defineStoredReadProjection(lazyZodSchema(() =
 export const WorkflowDraftBlockSchema = lazyZodSchema(() => createWorkflowBlockSchema<WorkflowBlock>('draft'));
 export const WorkflowInsertBlockV1Schema = lazyZodSchema(() => createWorkflowBlockSchema<WorkflowInsertBlockV1>('insert'));
 
+export const WorkflowDefinitionPurposeV1Schema = lazyZodSchema(() => z.enum(['test', 'suite']));
+
 export const WorkflowDefinitionBaseSchema = lazyZodSchema(() => z.strictObject({
   version: z.literal(1),
+  purpose: z.optional(WorkflowDefinitionPurposeV1Schema),
   inputs: z._default(z.array(WorkflowInputDefinitionSchema), []),
   defaults: z._default(WorkflowStepSelectionV1Schema, {}),
   roles: z.optional(z.array(WorkflowRoleV1Schema)),
@@ -1015,6 +1020,7 @@ export const WorkflowDefinitionBaseSchema = lazyZodSchema(() => z.strictObject({
 
 export type WorkflowDefinitionV1 = Readonly<{
   version: 1;
+  purpose?: z.infer<typeof WorkflowDefinitionPurposeV1Schema>;
   inputs: readonly WorkflowInputDefinition[];
   defaults: WorkflowStepSelectionV1;
   roles?: readonly WorkflowRoleV1[];
@@ -1095,6 +1101,7 @@ export const WorkflowIngressBlockSchema = lazyZodSchema(() => createWorkflowBloc
 
 export const WorkflowIngressSchema = lazyZodSchema(() => z.strictObject({
   version: z.optional(z.literal(1)),
+  purpose: z.optional(WorkflowDefinitionPurposeV1Schema),
   inputs: z.optional(z.array(WorkflowInputDefinitionSchema)),
   // The normalization owner treats null defaults as omitted authoring input.
   defaults: z.optional(z.nullable(WorkflowStepSelectionV1Schema)),
