@@ -173,33 +173,33 @@ export function useAgentInputCommandMenu(
   const onSelectIndexFromMenu = React.useCallback(
     (index: number) => {
       if (shown !== null) {
-        const row = shown[index >= 0 ? index : 0];
-        if (row && !shownSelectionPending && row.suggestion.disabled !== true)
+        const row = shown[index];
+        if (row && row.suggestion.disabled !== true)
           handleSuggestionSelect(row.index);
         return;
       }
       if (includePromptPicker && index === suggestions.length) {
         setDismissedTriggerKey(activeTriggerKey);
         input.onOpenPromptPicker?.();
-      } else if (
-        !shownSelectionPending &&
-        suggestions[index >= 0 ? index : 0]?.disabled !== true
-      )
-        handleSuggestionSelect(index >= 0 ? index : 0);
+      } else if (suggestions[index] && suggestions[index]?.disabled !== true) {
+        handleSuggestionSelect(index);
+      }
     },
     [
       activeTriggerKey,
       handleSuggestionSelect,
       includePromptPicker,
       input.onOpenPromptPicker,
-      shownSelectionPending,
       shown,
       suggestions,
     ],
   );
   const onSelectFromMenu = React.useCallback(
-    () => onSelectIndexFromMenu(selectedIndex),
-    [onSelectIndexFromMenu, selectedIndex],
+    () => {
+      if (shownSelectionPending && !(includePromptPicker && selectedIndex === suggestions.length)) return;
+      onSelectIndexFromMenu(selectedIndex < 0 && suggestions.length > 0 ? 0 : selectedIndex);
+    },
+    [includePromptPicker, onSelectIndexFromMenu, selectedIndex, shownSelectionPending, suggestions.length],
   );
 
   const onCloseMenu = React.useCallback(() => {

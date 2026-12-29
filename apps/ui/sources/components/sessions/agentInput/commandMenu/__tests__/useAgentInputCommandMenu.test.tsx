@@ -224,12 +224,15 @@ describe('useAgentInputCommandMenu', () => {
             expect(hook.getCurrent().selectedIndex).toBe(-1);
             await act(async () => hook.getCurrent().onSelectFromMenu());
             expect(selectedKeys).toEqual(['f2']);
+            expect(hook.getCurrent().items.map(item => item.label)).toEqual(['a.ts']);
+            await act(async () => hook.getCurrent().onSelectIndexFromMenu(0));
+            expect(selectedKeys).toEqual(['f2', 'f1']);
 
             refined.resolve([references[0]!, references[2]!]);
             await flushHookEffects();
             expect(hook.getCurrent().items[hook.getCurrent().selectedIndex]?.label).toBe('b.ts');
             await act(async () => hook.getCurrent().onSelectFromMenu());
-            expect(selectedKeys).toEqual(['f2', 'f2']);
+            expect(selectedKeys).toEqual(['f2', 'f1', 'f2']);
         });
 
         it('uses enabled candidates for automatic kind selection and navigation', async () => {
