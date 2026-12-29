@@ -1756,6 +1756,33 @@ describe('ExecutionRunManager (review intent)', () => {
     expect(manager.get(started.runId)?.status).toBe('succeeded');
   });
 
+  it('tells the readers of a detached Review when its tool moves on, as a Session is told about its own', async () => {
+    const transport = await import('@/daemon/controlHttp');
+    const post = vi.spyOn(transport, 'daemonPost').mockResolvedValue({ status: 'ok' });
+    const finish = Promise.withResolvers<void>();
+    const working = Promise.withResolvers<void>();
+    const runtime = createTestExecutionRunHostRuntime({ onSendPrompt: async () => working.resolve(), onWaitForTurnCompletion: () => finish.promise });
+    const manager = createExecutionRunManager({ ...createReviewManagerAccountFixture(), parentProvider: TEST_PRIMARY_BACKEND_ID,
+      cwd: process.cwd(), createRuntime: () => runtime, sendAcp: async () => {} });
+    const told = (runId: string) => post.mock.calls.filter(([path, body]) => path === '/session-activity-changed'
+      && (body as { executionRunId?: string }).executionRunId === runId).length;
+    try {
+      const { runId } = await manager.start({ sessionId: null, intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        instructions: 'Review it.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' });
+      await working.promise;
+      const before = told(runId);
+      runtime.emitMessage({ type: 'status', status: 'running', reviewProgress: { kind: 'scan', index: 3, total: 12 } });
+      // A heartbeat says nothing new.
+      runtime.emitMessage({ type: 'status', status: 'running' });
+      expect(manager.getPublic(runId)).toMatchObject({ status: 'running', reviewProgress: { index: 3, total: 12 } });
+      expect(told(runId)).toBe(before + 1);
+    } finally {
+      finish.resolve();
+      await manager.dispose();
+      post.mockRestore();
+    }
+  });
+
   it('returns start() before backend session provisioning completes (UI can dismiss draft immediately)', async () => {
     const sent: Array<{ provider: string; body: unknown; meta?: Record<string, unknown> }> = [];
 

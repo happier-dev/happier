@@ -11,7 +11,8 @@ import type { ReviewSummaryRow } from '@/components/reviews/summary/ReviewSummar
 import { useReviewHistory } from '@/components/reviews/useReviewHistory';
 import { useReviewList } from '@/components/reviews/useReviewList';
 import { useReviewDetail } from '@/components/reviews/useReviewDetail';
-import { projectReviewRoundReviewers, type ReviewRoundReviewer } from '@/components/reviews/reviewRoundReviewers';
+import { useRunningReviewerRuns, type RunningReviewerRun } from '@/components/reviews/runningReviewerProgress';
+import { projectReviewRoundReviewers, reviewerProgressFacts, type ReviewRoundReviewer } from '@/components/reviews/reviewRoundReviewers';
 import { readReviewFindingDecision } from '@/components/sessions/reviews/findings/reviewFindingComment';
 import { formatReviewFindingLocation } from '@/components/sessions/reviews/findings/reviewFindingPresentation';
 import { useReviewComments } from '@/components/sessions/reviews/findings/useReviewRunComments';
@@ -19,6 +20,7 @@ import { REVIEW_CARD_VISIBLE_FINDINGS } from '@/components/sessions/reviews/mess
 import { resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { resolveReviewEngineTarget } from '@/sync/domains/reviews/reviewEngineCatalog';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 import { artifactResourceRoute } from '@/utils/url/resourceRoute';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -76,6 +78,8 @@ export function useWorkflowRunResultReview(params: Readonly<{
     }, [reviewId, workflowId, record, params.runId, params.result]);
 }
 
+const NO_RUNNING_REVIEWERS: readonly RunningReviewerRun[] = [];
+
 /**
  * The linked Review's findings so far (lab `hunts-running`), drawn with the shared Review summary.
  * Runs without an admitted round association have no summary.
@@ -92,6 +96,8 @@ export function WorkflowRunReview(
     openedFromHeader?: boolean;
     /** The Run settled on its own page: what earlier runs left open and this one didn't report stands under its findings. */
     showEarlierOpen?: boolean;
+    /** The reviewers this Run still waits for (`readRunningReviewerRuns`): the verdict says how far their own tools are. */
+    runningReviewers?: readonly RunningReviewerRun[];
     style?: StyleProp<ViewStyle>;
     testID?: string;
     /** A transcript fold retains its ordinary Run entry when this Run produced no Review. */
@@ -105,6 +111,10 @@ export function WorkflowRunReview(
   }>,
 ): React.ReactElement | null {
   const router = useRouter();
+  const { binding } = useServerCredentialAccountScopeBinding(props.scope?.serverId);
+  const reviewerRuns = useRunningReviewerRuns(binding, props.enabled && props.runningReviewers || NO_RUNNING_REVIEWERS);
+  const progress = React.useMemo(() => reviewerProgressFacts([...reviewerRuns.values()].map(run => ({
+    name: resolveExecutionRunBackendLabel(run.backendTarget), progress: run.reviewProgress }))), [reviewerRuns]);
   const hasProvidedReviewId = props.reviewId !== undefined;
   const list = useReviewList(
     { workflowRunId: props.runId, limit: 1 },
@@ -201,6 +211,7 @@ export function WorkflowRunReview(
         scope={props.scope}
         workflowFailureCode={props.workflowFailureCode}
         workflowTranscript={props.workflowTranscript}
+        progress={progress}
         subject={null}
         rows={rows}
         reviewers={reviewers}

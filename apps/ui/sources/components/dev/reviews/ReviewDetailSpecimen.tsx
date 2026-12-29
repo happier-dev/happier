@@ -6,7 +6,7 @@ import { useListMultiSelectionController } from '@happier-dev/plugin-ui/componen
 import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding';
 import type { ReviewArtifactV1, ReviewRoundQualityV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewRoundRuns } from '@/components/reviews/detail/ReviewDetailHost';
-import { reviewRoundReviewerRowCount } from '@/components/reviews/reviewRoundReviewers';
+import { reviewerProgressFacts, reviewRoundReviewerRowCount } from '@/components/reviews/reviewRoundReviewers';
 import { ReviewChangesUnavailable } from '@/components/reviews/ReviewChangesHost';
 import { ReviewCommentReadControls } from '@/components/reviews/ReviewCommentReadControls';
 import { buildReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
@@ -517,7 +517,15 @@ export function ReviewDetailSpecimen(
           onSelect: openNewRound,
         },
       ]}
-      glance={{
+      glance={scene === 'running' ? {
+        sentence: t('reviewWalkthrough.detail.glanceRunning'),
+        tone: 'quiet',
+        live: true,
+        facts: reviewerProgressFacts([
+          { name: 'clawpatch', progress: { kind: 'slice', phase: 'start', index: 3, total: 12 } },
+          { name: 'DeepSec', progress: { kind: 'scan', index: 1, total: 4 } },
+        ]),
+      } : {
         sentence: '2 blockers found',
         tone: 'attention',
         // Plan C: the counts live on the filter chips; the facts line carries verification only.

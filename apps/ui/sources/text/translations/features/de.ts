@@ -16541,6 +16541,7 @@ const de: ReviewWalkthroughTranslations = {
         optional: 'Optional',
         glanceRunning: 'Wird überprüft…',
         glanceRunningProgress: ({ done, total }) => `Wird überprüft · ${done} von ${total} Prüfern fertig`,
+        reviewerProgress: ({ index, total, name }) => (name ? `${name}: Teil ${index} von ${total}` : `Teil ${index} von ${total}`),
         glanceFailed: 'Die Überprüfung konnte nicht abgeschlossen werden',
         glanceToDecide: ({ count }) => count === 1 ? '1 Befund zu entscheiden' : `${count} Befunde zu entscheiden`,
         glanceNotPosted: ({ count }) => `${count} nicht veröffentlicht`,

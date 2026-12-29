@@ -16454,6 +16454,7 @@ const zhHant: ReviewWalkthroughTranslations = {
         optional: '選用',
         glanceRunning: '正在審查…',
         glanceRunningProgress: ({ done, total }) => `正在審查 · ${total} 位審查者中已完成 ${done} 位`,
+        reviewerProgress: ({ index, total, name }) => (name ? `${name}：第 ${index}/${total} 部分` : `第 ${index}/${total} 部分`),
         glanceFailed: '審查未能完成',
         glanceToDecide: ({ count }) => `${count} 項發現待決定`,
         glanceNotPosted: ({ count }) => `${count} 項未發布`,

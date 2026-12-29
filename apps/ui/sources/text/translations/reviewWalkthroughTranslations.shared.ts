@@ -239,6 +239,8 @@ export type ReviewWalkthroughTranslations = {
         optional: string;
         glanceRunning: string;
         glanceRunningProgress: (params: Readonly<{ done: number; total: number }>) => string;
+        /** How far a running reviewer's own tool is; `name` when several run at once. */
+        reviewerProgress: (params: Readonly<{ index: number; total: number; name?: string }>) => string;
         glanceFailed: string;
         glanceToDecide: (params: Count) => string;
         glanceNotPosted: (params: { count: string }) => string;
@@ -625,6 +627,7 @@ export const en: ReviewWalkthroughTranslations = {
         optional: 'Optional',
         glanceRunning: 'Reviewing…',
         glanceRunningProgress: ({ done, total }) => `Reviewing · ${done} of ${total} reviewers done`,
+        reviewerProgress: ({ index, total, name }) => (name ? `${name}: part ${index} of ${total}` : `Part ${index} of ${total}`),
         glanceFailed: 'The review couldn’t finish',
         glanceToDecide: ({ count }) => count === 1 ? '1 finding to decide' : `${count} findings to decide`,
         glanceNotPosted: ({ count }) => `${count} not posted`,

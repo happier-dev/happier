@@ -490,6 +490,13 @@ function notifyRetainedExecutionRunFollowChanged(record: RetainedExecutionRunRec
     .catch(error => logger.debug('[executionRunRegistry] Follow occurrence remains in retained Run custody', error));
 }
 
+/** A detached Run's live state moved without a retained change: whoever has it open reads it again. */
+export function notifyDetachedExecutionRunChanged(state: Pick<ExecutionRunState, 'runId' | 'executionAuthorization'>): void {
+  void notifyDaemonSessionActivityChanged(null, undefined, state.runId, undefined, undefined,
+    { executionAuthorizationToken: state.executionAuthorization?.token })
+    .catch(error => logger.debug('[executionRunRegistry] Live state of a detached Run stays with its host', error));
+}
+
 async function publishRetainedExecutionRunTerminal(
   record: RetainedExecutionRunRecord,
   update?: RetainedExecutionRunWorkerUpdate,

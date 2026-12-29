@@ -16534,6 +16534,7 @@ const pt: ReviewWalkthroughTranslations = {
         optional: 'Opcional',
         glanceRunning: 'Revisando…',
         glanceRunningProgress: ({ done, total }) => `Revisando · ${done} de ${total} revisores concluídos`,
+        reviewerProgress: ({ index, total, name }) => (name ? `${name}: parte ${index} de ${total}` : `Parte ${index} de ${total}`),
         glanceFailed: 'A revisão não conseguiu terminar',
         glanceToDecide: ({ count }) => count === 1 ? '1 constatação para decidir' : `${count} constatações para decidir`,
         glanceNotPosted: ({ count }) => `${count} sem publicar`,

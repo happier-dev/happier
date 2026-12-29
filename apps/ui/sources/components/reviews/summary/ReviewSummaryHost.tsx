@@ -20,11 +20,13 @@ export function ReviewSummaryHost(props: Readonly<{
     footerAction?: ReviewSummaryProps['footerAction'];
     workflowFailureCode?: string | null;
     workflowTranscript?: boolean;
+    /** Where the running reviewers' own tools are, from the host that knows their runs. */
+    progress?: readonly string[];
 }>): React.ReactElement {
     const detail = useReviewDetail(props.reviewId, { scope: props.scope });
     const glance = projectReviewGlance(undefined, detail.data?.review ?? null,
         { needsYou: detail.data?.human.needsYou, workflowFailureCode: props.workflowFailureCode,
-            workflowTranscript: props.workflowTranscript });
+            workflowTranscript: props.workflowTranscript, progress: props.progress });
     const relevantServerIds = detail.scope ? [detail.scope.serverId] : [];
     if (!glance) return <HomeReachabilityGate variant="line" relevantServerIds={relevantServerIds}>
         {detail.error ? <ReviewReadFailure failure={detail.error} onRetry={detail.refresh} serverId={detail.scope?.serverId} />

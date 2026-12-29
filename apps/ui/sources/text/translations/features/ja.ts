@@ -16493,6 +16493,7 @@ const ja: ReviewWalkthroughTranslations = {
         optional: '任意',
         glanceRunning: 'レビュー中…',
         glanceRunningProgress: ({ done, total }) => `レビュー中 · ${total} 件中 ${done} 件のレビュアーが完了`,
+        reviewerProgress: ({ index, total, name }) => (name ? `${name}：パート ${index}/${total}` : `パート ${index}/${total}`),
         glanceFailed: 'レビューを完了できませんでした',
         glanceToDecide: ({ count }) => `判断待ちの指摘${count}件`,
         glanceNotPosted: ({ count }) => `未投稿 ${count}件`,

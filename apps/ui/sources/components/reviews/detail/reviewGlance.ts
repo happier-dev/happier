@@ -18,6 +18,8 @@ export function projectReviewGlance(round: ReviewArtifactV1['rounds'][number] | 
     failureReason?: string | null; workflowTranscript?: boolean;
     /** A running round's reviewers so far, from the opened round's runs ("1 of 2 reviewers done"). */
     reviewersDone?: Readonly<{ done: number; total: number }>;
+    /** Where the running reviewers' own tools are (`reviewerProgressFacts`), where no reviewer row beside the verdict says it. */
+    progress?: readonly string[];
     /** What a running round's reviewer waits for a person to do; it leads, because nothing else moves until then. */
     waiting?: string | null }>): ReviewDetailGlance | null {
   const progress = options?.reviewersDone && options.reviewersDone.total > 1 ? options.reviewersDone : null;
@@ -38,6 +40,7 @@ export function projectReviewGlance(round: ReviewArtifactV1['rounds'][number] | 
     toDecide: count => t('reviewWalkthrough.detail.glanceToDecide', { count }),
     ...(options?.countsOnChips ? {} : { findingsCount: (count: number) => t('reviewWalkthrough.detail.findingsCount', { count }) }),
   });
+  if (glance?.live && options?.progress?.length) return { ...glance, facts: options.progress };
   const fixed = options?.fixedCount ?? 0;
   return glance && fixed > 0
     ? { ...glance, sentence: joinHappierFacts(glance.sentence, t('reviewWalkthrough.detail.fixedCount', { count: fixed })) }

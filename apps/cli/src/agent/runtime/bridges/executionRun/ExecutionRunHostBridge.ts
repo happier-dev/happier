@@ -169,6 +169,7 @@ import { projectExecutionRunTranscriptBody } from './sidechainStreamText';
 import {
   acknowledgeExecutionRunWorkerUpdate,
   deleteRetainedExecutionRunHistory,
+  notifyDetachedExecutionRunChanged,
   openFiniteReviewWork,
   readPendingExecutionRunWorkerUpdates,
   reconcileRetainedExecutionRunRecord,
@@ -1709,6 +1710,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const alreadyRetained = options && 'alreadyRetained' in options;
     if (!transcriptSettled && !alreadyRetained) this.enqueueCurrentRunCheckpoint(runId);
     for (const waiter of this.runStateChangeWaiters) waiter(runId);
+    // A detached Review's position is never retained, so no saved change tells its readers.
+    const detached = alreadyRetained && controller?.kind === 'backend' && controller.reviewProgress ? this.runs.get(runId) : undefined;
+    if (detached?.sessionId === null) notifyDetachedExecutionRunChanged(detached);
     const callback = this.onPublicStateUpdated;
     if (!callback) return;
     // Session-state projection is not a detached-run registry. Detached runs

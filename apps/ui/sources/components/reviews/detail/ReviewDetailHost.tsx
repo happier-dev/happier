@@ -69,7 +69,7 @@ import { resolveExecutionRunAgentMarkId } from '@/components/sessions/runs/resol
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { projectReviewRoundReviewers, reviewCommentEngineName, reviewRoundReviewerIdentity, reviewRoundReviewerOutcomeLabel, reviewRoundReviewerStateLabel, reviewRoundReviewerWaitingLabel,
-  reviewRosterOf, projectRoundReviewerSteps, reviewRoundReviewerRowCount, reviewRoundUnfinishedReviewers, type ReviewRoundReviewer, type ReviewRoundReviewerRead, type ReviewRoundReviewerStep } from '../reviewRoundReviewers';
+  reviewRosterOf, projectRoundReviewerSteps, reviewRoundReviewerRowCount, reviewRoundUnfinishedReviewers, reviewerProgressFacts, type ReviewerProgress, type ReviewRoundReviewer, type ReviewRoundReviewerRead, type ReviewRoundReviewerStep } from '../reviewRoundReviewers';
 import type { ReviewRetriedReviewer } from './useReviewNewRound';
 import { joinList } from '@/utils/text/joinList';
 import { resolveExecutionRunSelectionLabel, resolveRunNativeModelLabel } from '@/components/sessions/runs/resolveExecutionRunSelectionLabel';
@@ -121,6 +121,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { useWorkflowRun } from '@/sync/store/hooks';
+import { readRunningReviewerRuns, useRunningReviewerRuns } from '../runningReviewerProgress';
 import { refreshWorkflowRunsByIds } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { useWorkflowInlineRunControls, useWorkflowInlineRunInvocations } from '@/components/workflows/run/useWorkflowInlineRunControls';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -766,12 +767,13 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const reviewOverview = !embedded && overviewMembers.length > 0;
   // Which of a running round's reviewers ended or wait for approval, from the same Workflow run Stop acts on.
   const [reviewerSteps, setReviewerSteps] = React.useState<ReviewerSteps>();
+  const [reviewerProgress, setReviewerProgress] = React.useState<ReviewersProgress>();
   const selectedRoundProjection = React.useMemo(() => {
     if (!round) return undefined;
-    const reviewers = projectReviewRoundReviewers(round, questionRuns.runs, roster, reviewerSteps);
+    const reviewers = projectReviewRoundReviewers(round, questionRuns.runs, roster, reviewerSteps, reviewerProgress);
     const unfinished = reviewRoundUnfinishedReviewers(round, reviewers);
     return { reviewers, unfinished };
-  }, [questionRuns.runs, reviewerSteps, roster, round]);
+  }, [questionRuns.runs, reviewerProgress, reviewerSteps, roster, round]);
   const askPeople = React.useMemo(() => canEdit && humanActions.setReviewers ? <TextLinkButton size="meta"
     testID="review-detail:people:ask" label={t('reviewWalkthrough.detail.askPeople')} disabled={!humanActions.ready}
     onPress={() => setPeopleOpen(true)} /> : null, [canEdit, humanActions.ready, humanActions.setReviewers]);
@@ -1467,7 +1469,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     {implementationComposer}
     {presented && binding && record && round && runningWorkflowRunId && round.reviewerIds.length > 0
       ? <ReviewRunReviewerSteps key={runningWorkflowRunId} runId={runningWorkflowRunId} reviewId={record.reviewId} round={round}
-        lifetime={binding} onSteps={setReviewerSteps} /> : null}
+        lifetime={binding} onSteps={setReviewerSteps} onProgress={setReviewerProgress} /> : null}
     </View>
     ); }}</ReviewArtifactPageContent>
   );
@@ -1671,7 +1673,7 @@ export function ReviewRoundRuns(props: Readonly<{
           return (
             <View key={reviewer.reviewerId} testID={testID}>
               <ExecutionRunRow run={read} serverId={scope?.serverId ?? null} machineId={reference.machineId} onPress={onPress}
-                subtitle={joinHappierFacts(reviewer.findingsCount === null ? null
+                subtitle={joinHappierFacts(...reviewerProgressFacts([{ name: null, progress: reviewer.progress }]), reviewer.findingsCount === null ? null
                   : t('reviewWalkthrough.detail.findingsCount', { count: reviewer.findingsCount }), duration) || undefined} />
             </View>
           );
@@ -1684,8 +1686,9 @@ export function ReviewRoundRuns(props: Readonly<{
             icon={<ReviewerMark reviewer={reviewer} size={20} />}
             // One that already ended says how; Retry waits until the round settles.
             subtitle={reviewer.outcome !== 'running' || reviewer.waitsForApproval ? reviewRoundReviewerStateLabel(reviewer) ?? undefined
-              : t('reviewWalkthrough.detail.runningSince', {
-                time: formatMoment(reviewer.startedAt ?? props.round.startedAt, Date.now()) })}
+              : joinHappierFacts(t('reviewWalkthrough.detail.runningSince', {
+                time: formatMoment(reviewer.startedAt ?? props.round.startedAt, Date.now()) }),
+              ...reviewerProgressFacts([{ name: null, progress: reviewer.progress }]))}
             {...(unfinished.has(reviewer.reviewerId) ? { subtitleStyle: { color: theme.colors.state.danger.textForeground } } : {})}
             {...(onPress ? { onPress } : {})}
           />
@@ -1805,23 +1808,36 @@ function ReviewExecutionRunStop(props: Readonly<{
 function noStart(): void {}
 
 type ReviewerSteps = ReturnType<typeof projectRoundReviewerSteps> | undefined;
+type ReviewersProgress = ReadonlyMap<string, ReviewerProgress> | undefined;
 
 /**
  * A running round's reviewers that ended or wait for approval, read from its Workflow run (pushed, never polled) and
- * lifted to the page. The page hears only when a reviewer ends, starts or stops waiting, not every step the run writes.
+ * lifted to the page. The page hears only when a reviewer ends, starts or stops waiting, or its own tool moves on, not
+ * every step the run writes.
  */
 function ReviewRunReviewerSteps(props: Readonly<{ runId: string; reviewId: string; round: ReviewRecordRound;
-  lifetime: ServerAccountScopeLifetime; onSteps: React.Dispatch<React.SetStateAction<ReviewerSteps>> }>) {
-  const { onSteps, reviewId, round, runId } = props;
+  lifetime: ServerAccountScopeLifetime; onSteps: React.Dispatch<React.SetStateAction<ReviewerSteps>>;
+  onProgress: React.Dispatch<React.SetStateAction<ReviewersProgress>> }>) {
+  const { onProgress, onSteps, reviewId, round, runId } = props;
   const { byRunId } = useWorkflowInlineRunInvocations({ runIds: [runId], accountLifetime: props.lifetime, enabled: true });
   const invocations = byRunId.get(runId);
+  const machineId = useWorkflowRun(runId, { scope: props.lifetime.scope })?.summary?.machineId;
+  const reviewerRuns = useRunningReviewerRuns(props.lifetime, React.useMemo(() => readRunningReviewerRuns(
+    invocations?.map(({ index, progress }) => ({ lifecycle: index.lifecycle, progress })) ?? [], machineId), [invocations, machineId]));
   React.useEffect(() => {
     const steps = invocations && projectRoundReviewerSteps(reviewId, round, invocations);
     const stands = (step: ReviewRoundReviewerStep | undefined) => typeof step === 'object' ? step.outcome : step;
     onSteps(previous => previous?.size === steps?.size && [...steps ?? []].every(([id, step]) =>
       stands(previous?.get(id)) === stands(step)) ? previous : steps);
   }, [invocations, onSteps, reviewId, round]);
-  React.useEffect(() => () => onSteps(undefined), [onSteps]);
+  React.useEffect(() => {
+    const next = new Map([...reviewerRuns].flatMap(([id, run]) => run.reviewProgress ? [[id, run.reviewProgress] as const] : []));
+    onProgress(previous => (previous?.size ?? 0) === next.size && [...next].every(([id, progress]) => {
+      const known = previous?.get(id);
+      return known?.index === progress.index && known.total === progress.total;
+    }) ? previous : next);
+  }, [onProgress, reviewerRuns]);
+  React.useEffect(() => () => { onSteps(undefined); onProgress(undefined); }, [onProgress, onSteps]);
   return null;
 }
 

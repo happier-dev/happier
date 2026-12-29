@@ -62,7 +62,11 @@ export type ReviewRoundReviewer = Readonly<{
   run: ExecutionRunPublicState | null;
   /** Its step in the running round's Workflow run waits for a person's approval. */
   waitsForApproval?: true;
+  /** How far its own tool says it is, while it runs. */
+  progress?: ReviewerProgress;
 }>;
+
+export type ReviewerProgress = NonNullable<ExecutionRunPublicState['reviewProgress']>;
 
 /** One reviewer run's last read, keyed by run id (`useReviewQuestionRuns`). */
 export type ReviewRoundReviewerRead = Readonly<{
@@ -84,10 +88,16 @@ export function reviewRoundReviewerWaitingLabel(
   return resolveSessionAgentActivityAttention(projectExecutionRunAttentionKinds(attention) ?? [])?.label ?? null;
 }
 
+/** Where the running reviewers' own tools are ("Part 3 of 12"), each by name once more than one reviews. */
+export function reviewerProgressFacts(reviewers: readonly Readonly<{ name: string | null; progress?: ReviewerProgress }>[]): readonly string[] {
+  return reviewers.flatMap(({ name, progress }) => progress ? [t('reviewWalkthrough.detail.reviewerProgress',
+    { index: progress.index, total: progress.total, ...(reviewers.length > 1 && name ? { name } : {}) })] : []);
+}
+
 /** A failed reviewer's typed cause is its status; a waiting one says what it needs; a partial result keeps its coverage label. */
-export function reviewRoundReviewerStateLabel(reviewer: Pick<ReviewRoundReviewer, 'outcome' | 'reason'> & Partial<Pick<ReviewRoundReviewer, 'run' | 'waitsForApproval'>>): string | null {
+export function reviewRoundReviewerStateLabel(reviewer: Pick<ReviewRoundReviewer, 'outcome' | 'reason'> & Partial<Pick<ReviewRoundReviewer, 'run' | 'waitsForApproval' | 'progress'>>): string | null {
   return reviewRoundReviewerWaitingLabel(reviewer) ?? (reviewer.outcome === 'failed' && reviewer.reason ? reviewer.reason
-    : reviewer.outcome ? reviewRoundReviewerOutcomeLabel(reviewer.outcome) : null);
+    : reviewer.outcome ? joinHappierFacts(reviewRoundReviewerOutcomeLabel(reviewer.outcome), ...reviewerProgressFacts([{ name: null, progress: reviewer.progress }])) : null);
 }
 
 /** The same state where only a few words fit: a provider refusal's own title instead of its advice. */
@@ -425,6 +435,8 @@ export function projectReviewRoundReviewers(
   roster?: NamedRound,
   /** The running round's reviewers that ended or wait, from its Workflow run (`projectRoundReviewerSteps`). */
   steps?: ReadonlyMap<string, ReviewRoundReviewerStep>,
+  /** Where the running reviewers' own tools are, when their runs are named by the Workflow run alone. */
+  progress?: ReadonlyMap<string, ReviewerProgress>,
 ): readonly ReviewRoundReviewer[] {
   if (round.state !== 'running') {
     if (round.reviewerOutcomes === undefined) return round.reviewerIds.map(reviewerId => ({
@@ -447,9 +459,11 @@ export function projectReviewRoundReviewers(
     const status = read?.run?.status ?? null;
     const settled: ReviewRoundReviewerOutcome | null = status === null || status === 'running' ? null
       : status === 'succeeded' ? 'completed' : status === 'cancelled' ? 'cancelled' : 'failed';
+    const position = settled === null ? read?.run?.reviewProgress ?? progress?.get(reviewerId) : undefined;
     return { reviewerId, ...reviewRoundReviewerIdentity(round, reviewerId, roster), outcome: settled ?? 'running', reason: null,
       runId: reference?.runId, startedAt: read?.run?.startedAtMs, finishedAt: read?.run?.finishedAtMs,
-      findingsCount: read?.findingsCount ?? null, run: read?.run ?? null, ...(own ? { waitsForApproval: true as const } : {}) };
+      findingsCount: read?.findingsCount ?? null, run: read?.run ?? null,
+      ...(position ? { progress: position } : {}), ...(own ? { waitsForApproval: true as const } : {}) };
   });
 }
 

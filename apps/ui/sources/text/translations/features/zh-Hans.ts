@@ -16433,6 +16433,7 @@ const zhHans: ReviewWalkthroughTranslations = {
         optional: '可选',
         glanceRunning: '正在审查…',
         glanceRunningProgress: ({ done, total }) => `正在审查 · ${total} 位审查者中已完成 ${done} 位`,
+        reviewerProgress: ({ index, total, name }) => (name ? `${name}：第 ${index}/${total} 部分` : `第 ${index}/${total} 部分`),
         glanceFailed: '审查未能完成',
         glanceToDecide: ({ count }) => `${count} 项发现待决定`,
         glanceNotPosted: ({ count }) => `${count} 项未发布`,

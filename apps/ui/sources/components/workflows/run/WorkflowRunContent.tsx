@@ -125,6 +125,7 @@ import {
 import { workflowRunStyles as styles } from './workflowRunStyles';
 import { WorkflowRunNeedsYouDock } from './WorkflowRunNeedsYouDock';
 import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
+import { readRunningReviewerRuns } from '@/components/reviews/runningReviewerProgress';
 import { WorkflowRunReview, type WorkflowRunResultReview } from './WorkflowRunReview';
 import { WorkflowRunReportCard } from './WorkflowRunReportCard';
 import { WorkflowRunAnswersCard, readWorkflowRunAnswers } from './WorkflowRoundAnswers';
@@ -736,6 +737,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         progress.set(props.selectedInvocationId, props.selectedInvocationProgress);
         return progress;
     }, [props.invocationProgressById, props.selectedInvocationId, props.selectedInvocationProgress]);
+    const runningReviewers = React.useMemo(() => producedReviewId === null ? undefined : readRunningReviewerRuns(props.invocations.map(
+        ({ id, lifecycle }) => ({ lifecycle, progress: structureProgressById?.get(id) })), props.run.machineId),
+    [producedReviewId, props.invocations, props.run.machineId, structureProgressById]);
     const structureProjector = React.useMemo(() => props.invocationStructureProjector
         ?? createWorkflowInvocationStructureProjector({ definition: props.definition,
             frozenChildren: props.frozenChildren, materializedLeaves: props.materializedLeaves,
@@ -1940,6 +1944,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 workflowFailureCode={props.run.errorCode}
                 openedFromHeader={resultIsReview}
                 showEarlierOpen={isTerminalWorkflowRunState(props.run.state)}
+                runningReviewers={runningReviewers}
                 testID={`${testIDPrefix}-review`} style={[styles.section, pageSectionStyle, phone ? null : styles.onTitleEdge,
                     phone && !showViewSwitch ? styles.sectionBeforeView : null]} /> : null}
 
