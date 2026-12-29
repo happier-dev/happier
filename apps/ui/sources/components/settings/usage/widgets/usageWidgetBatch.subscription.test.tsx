@@ -45,7 +45,7 @@ afterEach(async () => {
   vi.mocked(React.useSyncExternalStore).mockClear();
 });
 
-it('keeps real How bodies quiet while unrelated current quota answers and Coach preferences arrive', async () => {
+it('updates only Personal records for quota answers and keeps all How bodies quiet for Coach preferences', async () => {
   const nowMs = Date.UTC(2026, 10, 7, 12);
   vi.spyOn(Date, 'now').mockReturnValue(nowMs);
   const originalCoachPreferences = storage.getState().settings.usageCoachPreferencesV1;
@@ -136,14 +136,19 @@ it('keeps real How bodies quiet while unrelated current quota answers and Coach 
     return result;
   });
   const presetWidgets = flattenWidgetLayoutWidgetsV1(WidgetLayoutItemsV1Schema.parse(createUsageWidgetPresets().find(row => row.id === 'how-you-work')!.items));
+  const personalRecords = presetWidgets.filter(({ instance }) =>
+    instance.definition.kind === 'builtin' && instance.definition.id === 'usage_recap'
+    && instance.bindings.style?.kind === 'value' && instance.bindings.style.value === 'personalRecords');
+  expect(personalRecords).toHaveLength(1);
+  const personalRecordsId = personalRecords[0]!.instance.id;
   // The same sky presentation also has admitted accounting-only measures.
   const widgets = [...presetWidgets, ...['tokens', 'cost'].map(metric => ({ ...presetWidgets[0]!, instance: {
     ...presetWidgets[0]!.instance, id: `accounting-${metric}`, bindings: { ...presetWidgets[0]!.instance.bindings,
       metric: { kind: 'value' as const, value: metric } },
   } }))];
   const clauses = readUsageWidgetQueryOverrides(normalizeUsageQuery({ granularity: 'day', timeZoneOffsetMinutes: 0 }));
-  // How bodies do not demand quota or Coach. A sibling acquires those shared
-  // live sources whose publications must leave the How bodies quiet.
+  // Siblings acquire the shared quota and Coach sources. Personal records also
+  // consumes its own quota for Best-used week and the chart's source status.
   function QuotaReader() {
     const demand = React.useContext(WidgetFrameDemandContext);
     React.useLayoutEffect(() => demand?.place('quota-reader', 'usage_plan_fit', true), [demand]);
@@ -193,7 +198,10 @@ it('keeps real How bodies quiet while unrelated current quota answers and Coach 
       await flushHookEffects({ cycles: 50 });
       const rendered = Object.fromEntries([...executions].map(([id, count]) => [id, count - before.get(id)!]));
       console.info('USAGE-REAL-BODY-QUOTA', JSON.stringify({ source: quota.ref.accountId, rendered, changes: Object.fromEntries(changes) }));
-      for (const [id, count] of Object.entries(rendered)) expect.soft(count, `${id}: quota publication does not execute a How body`).toBe(0);
+      expect(models.get(personalRecordsId)?.slice?.quota?.some(read => read.current?.recordId === quota.snapshot.recordId)).toBe(true);
+      for (const [id, count] of Object.entries(rendered)) {
+        expect.soft(count, `${id}: quota publication executes only Personal records`).toBe(id === personalRecordsId ? 1 : 0);
+      }
     }
     const detectorId = USAGE_COACH_DETECTOR_IDS.find(id => !originalCoachPreferences.disabledChecks.includes(id))!;
     const coachStatus = (slice: UsageQueryResultSlice) => slice.coach?.evaluations.find(row => row.detectorId === detectorId)?.status;
