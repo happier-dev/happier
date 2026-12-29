@@ -194,10 +194,8 @@ export function StarAskCard(
                     testID="session-supporter-ask-star"
                     accessibilityLabel={
                       count === null
-                        ? undefined
-                        : t('supporterAsk.starWithCount', {
-                            count: formatWithCachedNumberFormatter(count),
-                          })
+                        ? starLabel
+                        : `${starLabel} · ${formatWithCachedNumberFormatter(count)}`
                     }
                     title={starLabel}
                     leading={
