@@ -3569,11 +3569,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       ...mutationBasis(), draft: merged as unknown as JsonValue, ...(newMedia ? { media: newMedia } : {}),
     }, options);
     if (!root || input.signal.aborted || awaitingApproval(result, 'draft', refuse)) return false;
-    await adoptMutation(result);
+    // Bring back the pictures already held here, so adopting the receipt reads only what is still missing.
     const restoredAssets = draftAssets?.filter(asset => !checkoutMedia?.assets.has(asset.assetId)) ?? [];
     const restoredFaces = draftFaces?.filter(face => !checkoutMedia?.assets.has(face.assetId)) ?? [];
     installMedia(restoredAssets.length || restoredFaces.length
       ? mergeDesignPackageMedia(checkoutMedia, { assets: restoredAssets, faces: restoredFaces }) : checkoutMedia);
+    await adoptMutation(result);
     if (repo) repo.draft = undefined;
     layerHistory.invalidate((entry, direction) => direction === 'redo' && 'checkoutRefresh' in entry);
     if (edit && applied) layerHistory.record({ frameId: edit.frameId, inverse: applied.inverse });
