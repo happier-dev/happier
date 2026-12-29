@@ -1208,9 +1208,10 @@ landed.
 Approve or stop the waiting Run before changing Account encryption mode. After
 approving, wait for the Run to start before retrying the encryption change.
 
-Pull request triggers currently use a saved Workflow or a built-in definition.
-Repository-defined Workflows are unavailable for these triggers. Future support
-for repository definitions must load them from the pull request's base revision.
+Pull request triggers use a saved Workflow, a built-in definition or, for GitHub,
+a [file in the repository](#start-a-repository-file-by-itself). Happier reads that
+file from the pull request's base branch, never from the pull request itself. If
+the base version can't be read, the Run is refused.
 
 In current 0.3 development source, choose **Plugin event** under a trigger's
 **When**, then **Set up event**. Search by the event's name or exact event ID;
@@ -2076,14 +2077,32 @@ If the file changes before you save, the editor opens the comparison and
 keeps your unsaved draft. To reload the file, choose **Refresh** and confirm
 that you want to discard your edits.
 
-To start a file by itself, choose **Add schedule** in its editor and save. The
-schedule runs the file in the checkout you have open, on that computer, so
-other checkouts of the same repository keep their own schedules. A schedule is
-the only automatic start for a file. If the file changes after you approved it,
-the schedule doesn't start the new version. The editor says when the last start
-was due; choose **Review file**, then **Approve file** to allow that version.
-Somebody else's computer can refuse the schedule when it can't keep a sign-in
-for you. Open the file on one of your own computers instead.
+#### Start a repository file by itself
+
+In the file's editor, choose **Add a trigger**, pick **On a schedule** or
+**GitHub pull request**, and save. The trigger runs the file on the computer
+where you have it open, so other checkouts of the same repository keep their
+own triggers. If the file changes after you approved it, the new version doesn't
+start until you choose **Review file**, then **Approve file**. For a schedule,
+the editor says when the last start was due. Somebody else's computer can refuse
+a trigger when it can't keep a sign-in for you. Open the file on one of your own
+computers instead.
+
+**GitHub pull request** starts when a pull request opens or changes in that
+repository. The steps work on the pull request's code, and the Workflow file
+comes from the base branch, so a pull request can't change its own tests. A pull
+request from a fork waits for your approval. The Run shows the pull request and
+both commits.
+
+For a suite of tests, the trigger can run all tests or a selection. The commit
+shows a pending status while the Run works and its result when it ends. If a test
+failed or couldn't be set up, Happier also writes one comment. It names the tests,
+and everybody who can read the pull request can read it. A later Run updates the
+same comment. A result is only posted while its commit is still the newest one.
+
+To take an approval back, choose **Withdraw approval**. This withdraws the
+approval of the Project's setup and of all its Workflow files, earlier versions
+included. Schedules and pull requests then wait until you approve again.
 
 Choose **YAML** in the editor menu or **Steps** in YAML view to switch
 views without saving. If you have invalid YAML, fix it before switching to
