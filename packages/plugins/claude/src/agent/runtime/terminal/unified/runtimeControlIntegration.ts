@@ -282,10 +282,12 @@ export function createClaudeUnifiedRuntimeConfigOutcomeEmitter(params: Readonly<
 
   return {
     async emit(outcome: RuntimeConfigApplyOutcome): Promise<void> {
-      // Readiness owns the user-facing draft notice. Publish the mode when it is resolved.
-      const transitionedChanges = outcome.changes.filter(change =>
-        !isModeWaitingForReadiness(change) && lastEmittedChangeSignatures.get(change.key) !== changeSignature(change),
-      );
+      const transitionedChanges = outcome.changes.filter(change => {
+        // Readiness already reports drafts. A keypress awaiting a repaint needs no separate notice.
+        if (isModeWaitingForReadiness(change)
+          && (change.reason === 'user_draft' || change.reason === 'delivered_unverified')) return false;
+        return lastEmittedChangeSignatures.get(change.key) !== changeSignature(change);
+      });
       const grouped = new Map<RuntimeConfigOutcomeStatusV1, RuntimeConfigChangeOutcome[]>();
       for (const change of transitionedChanges) {
         const list = grouped.get(change.status) ?? [];

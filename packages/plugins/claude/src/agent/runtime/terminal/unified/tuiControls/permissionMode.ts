@@ -132,16 +132,11 @@ export async function applyPermissionModeControl(
     return awaitPermissionModePaint(previousCycle);
   }
   if (!isSafeWindow(state)) {
-    // Generation/dialog/draft/unknown: never cycle blindly. Queue for the next safe window unless the
-    // screen is wholly unknown (no interactive composer at all).
-    if (state.generating || state.inputBoxInteractive) {
-      return {
-        kind: 'scheduled',
-        timing: 'queued_until_safe_window',
-        reason: resolveModeCycleBlockedReason(state, ctx.window),
-      };
-    }
-    return { kind: 'failed', reason: 'unsafe_or_unknown_screen' };
+    return {
+      kind: 'scheduled',
+      timing: 'queued_until_safe_window',
+      reason: resolveModeCycleBlockedReason(state, ctx.window),
+    };
   }
 
   if (state.modeMarker === null) {

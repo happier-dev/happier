@@ -76,12 +76,14 @@ describe('applyPermissionModeControl — verified ShiftTab cycling (B11)', () =>
   });
 
   it.each([
-    { screen: ['Do you trust the files in this folder?', '❯ 1. Yes', '  2. No', '  ? for shortcuts'].join('\n'), reason: 'unsafe_or_unknown_screen' },
+    { screen: ['Do you trust the files in this folder?', '❯ 1. Yes', '  2. No', '  ? for shortcuts'].join('\n'), reason: 'trust_prompt' },
     { screen: DEFAULT.replace('>   ', '> a draft ').replace('? for shortcuts', 'Opus 5.6'), reason: 'user_draft' },
   ])('does not verify Ask first from a screen without a mode-bearing composer ($reason)', async ({ screen, reason }) => {
     const port = createFakeControlPort({ captures: [screen] });
 
-    expect(await applyPermissionModeControl(ctxFor(port), { agentModeId: 'ask-first' })).toMatchObject({ reason });
+    expect(await applyPermissionModeControl(ctxFor(port), { agentModeId: 'ask-first' })).toMatchObject({
+      kind: 'scheduled', timing: 'queued_until_safe_window', reason,
+    });
     expect(port.sentKeys).toEqual([]);
   });
 

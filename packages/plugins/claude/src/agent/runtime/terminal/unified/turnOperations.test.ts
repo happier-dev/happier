@@ -2226,6 +2226,78 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     }
   });
 
+  it.each([
+    { name: 'starting pane', screen: 'Starting Claude…' },
+    { name: 'missing permission footer', screen: IDLE_COMPOSER },
+    { name: 'clipped permission footer', screen: IDLE_COMPOSER + '\n  ⏵⏵ acc' },
+    { name: 'native draft', screen: IDLE_COMPOSER.replace('❯ ', '❯ leave my draft alone') },
+    { name: 'image in the native draft', screen: IDLE_COMPOSER.replace('❯ ', '❯ [Image #1]') },
+  ])('delivers an unchanged App permission mode after a $name clears', async ({ screen }) => {
+    vi.useFakeTimers();
+    const terminalHost = createTerminalHostFixture();
+    let pane = screen;
+    terminalHost.service.captureInputState = vi.fn(async () => ({
+      stable: true,
+      currentInput: pane,
+      observedAt: Date.now(),
+    }));
+    const ready = IDLE_COMPOSER + '\n  ? for shortcuts';
+    const mismatched = IDLE_COMPOSER + '\n  ⏵⏵ accept edits on (shift+tab to cycle)';
+    const port = createFakeControlPort({
+      captures: [],
+      onSendSpecialKey: (key) => {
+        if (key === 'ShiftTab') pane = ready;
+      },
+    });
+    port.captureScreen = async () => ({
+      status: 'captured',
+      capture: { text: pane, hostKind: 'tmux', capturedAtMs: Date.now() },
+    });
+    terminalHost.service.controlPort = vi.fn(async () => port);
+    const shownAtWrite: string[] = [];
+    const inject = vi.mocked(terminalHost.service.injectUserPrompt);
+    const injectFixturePrompt = inject.getMockImplementation()!;
+    inject.mockImplementation(async (handle, input) => {
+      shownAtWrite.push(pane);
+      return await injectFixturePrompt(handle, input);
+    });
+    const ctx = createPluginContextFixture(terminalHost.service, createEventsFixture().service, {
+      enabledFeatures: [CLAUDE_UNIFIED_TUI_RUNTIME_CONTROL_FEATURE_ID],
+    });
+    const operations = createClaudeUnifiedTerminalProviderOperations({
+      ctx, directory: '/tmp/claude-project', happierSessionId: 'terminal-permission-readiness',
+      hostPreference: 'tmux', launchEnv: {}, permissionMode: 'default',
+      startupReadiness: { pollIntervalMs: 20 },
+      tuiControl: { timings: { modeCycleSettleMs: 0 } },
+    });
+    const rejected = vi.fn();
+    operations.setOnPromptTerminallyRejectedBeforeProvider(rejected);
+    try {
+      await operations.startProviderSession();
+      const outcome = await operations.updateProviderConfiguration({ permissionMode: 'default' });
+      await operations.sendProviderTurnPrompt('queued from the App', { localId: 'app-prompt', userMessageSeq: 19 });
+
+      await vi.advanceTimersByTimeAsync(500);
+      expect(rejected).not.toHaveBeenCalled();
+      expect(outcome).toMatchObject({ status: 'applied', timing: 'queued_until_safe_window' });
+      expect(terminalHost.service.injectUserPrompt).not.toHaveBeenCalled();
+      expect(port.sentKeys).toEqual([]);
+
+      pane = mismatched;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(port.sentKeys).toEqual(['ShiftTab']);
+      expect(shownAtWrite).toEqual([ready]);
+      expect(terminalHost.service.injectUserPrompt).toHaveBeenCalledExactlyOnceWith(
+        expect.anything(),
+        expect.objectContaining({ text: 'queued from the App' }),
+      );
+      expect(rejected).not.toHaveBeenCalled();
+    } finally {
+      await operations.disposeProviderSession();
+      vi.useRealTimers();
+    }
+  });
+
   it('refines verified terminal effort only after an actual model observation', async () => {
     const configDir = await mkdtemp(join(tmpdir(), 'claude-effort-proof-'));
     const idle = ['╭─────╮', '│ >   │', '╰─────╯', '  ? for shortcuts'].join('\n');

@@ -9,6 +9,7 @@ import {
   controlResultToChangeOutcome,
   isControlWaitingForUserDraft,
   isDeferredTiming,
+  isModeControlKey,
   readVerifiedRuntimeConfigEffort,
   type ControlAttemptResult,
   type ControlScheduleTiming,
@@ -106,7 +107,7 @@ function buildApplyOutcome(
   { permissionMode, agentModeId }: ClaudeDesiredRuntimeConfig,
 ): RuntimeConfigApplyOutcome {
   const outcome = aggregateApplyOutcome(changes);
-  const modeOutcome = changes.find((change) => change.key === 'permissionMode' || change.key === 'sessionMode');
+  const modeOutcome = changes.find((change) => isModeControlKey(change.key));
   if (!modeOutcome) return outcome;
   return { ...outcome, modeChange: { desired: { permissionMode, agentModeId }, outcome: modeOutcome } };
 }
@@ -370,7 +371,8 @@ export function createClaudeUnifiedTuiControlController(
     key: RuntimeConfigOutcomeChangeKeyV1,
     result: ControlAttemptResult,
   ): ControlAttemptResult {
-    if (isUnsafeWindowDeferral(result) && !result.modeCycle && !isControlWaitingForUserDraft(result)) {
+    // The pending input's readiness wake owns mode verification until the pane can be read.
+    if (isUnsafeWindowDeferral(result) && !isModeControlKey(key) && !isControlWaitingForUserDraft(result)) {
       consecutiveDialogDeclines.delete(key);
       const count = (consecutiveUnsafeWindowDeferrals.get(key) ?? 0) + 1;
       consecutiveUnsafeWindowDeferrals.set(key, count);

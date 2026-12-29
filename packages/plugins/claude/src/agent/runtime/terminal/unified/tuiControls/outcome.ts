@@ -47,10 +47,13 @@ export function isControlWaitingForUserDraft(result: Readonly<{
   return result.timing === 'queued_until_safe_window' && result.reason === 'user_draft';
 }
 
+export function isModeControlKey(key: RuntimeConfigOutcomeChangeKeyV1): boolean {
+  return key === 'permissionMode' || key === 'sessionMode';
+}
+
 export function isModeWaitingForReadiness(change: RuntimeConfigChangeOutcome): boolean {
-  return (change.key === 'permissionMode' || change.key === 'sessionMode')
-    && change.status === 'applied' && change.timing === 'queued_until_safe_window'
-    && (change.reason === 'user_draft' || change.reason === 'delivered_unverified');
+  return isModeControlKey(change.key)
+    && change.status === 'applied' && change.timing === 'queued_until_safe_window';
 }
 
 const PUBLIC_STATUSES: ReadonlySet<RuntimeConfigOutcomeStatusV1> = new Set([
