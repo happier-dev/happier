@@ -12,7 +12,7 @@ import { formatPlaybackTime } from '@/components/workspaces/files/file/filePageM
 import { withVideoFrameSource } from '@/components/workspaces/files/file/videoFrameAccess';
 import { t } from '@/text';
 
-import { readTryItMoment, sameTryItStep, TRY_IT_VERDICT_ORDER, tryItDisagrees, tryItKeyStep, type TryItExpectation, type TryItResult } from './reviewTryItReport';
+import { readTryItMoment, sameTryItStep, TRY_IT_VERDICT_ORDER, tryItDisagrees, tryItKeyStep, type TryItExpectation, type TryItResult } from './tryItReport';
 import { TryItVerdictGlyph, tryItVerdictInk } from './tryItVerdict';
 
 /** Lab `q-tw`: a picture of the moment beside its expectation. */

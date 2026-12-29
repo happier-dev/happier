@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ReviewTryItReportV1, ReviewTryItStepResultV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { captureWorkflowReviewV1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
 import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -13,7 +14,7 @@ import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture }
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { mergeChromeConfig } from '@/modal/components/customModalChrome';
 import type { CustomModalChromeConfig } from '@/modal/types';
-import type { TryItTester } from '../tryIt/reviewTryItReport';
+import type { TryItTester } from '../tryIt/tryItReport';
 
 const actions = vi.hoisted(() => ({ calls: [] as { actionId: string; input: Record<string, unknown>; project?: unknown }[],
   answer: (_actionId: string, _input: Record<string, unknown>): unknown => undefined, pushed: [] as unknown[], allocated: 0, device: 'desktop' as 'desktop' | 'phone' }));
@@ -63,9 +64,9 @@ let lifetime: ServerAccountScopeLifetime;
 const CHECKOUT = { machineId: 'laptop', directory: '/work/ledger' };
 const PROJECT = { id: 'ledger-project', serverId: 'home', machineId: 'laptop', rootPath: '/work/ledger', createdAtMs: 1 };
 
-const recorded = (kind: string, payload: Record<string, unknown>) => ({ v: 1, automationRequestId: `old-${kind}`, browserSessionId: 'tester-session', viewId: 'tester-view',
+const recorded = (kind: string, payload: JsonObject) => ({ v: 1, automationRequestId: `old-${kind}`, browserSessionId: 'tester-session', viewId: 'tester-view',
   navigationGeneration: 3, requestedBy: 'agent', requesterRef: { kind: 'session', id: 'tester-session' }, actionKind: kind, timeoutMs: 1000, payload });
-const act_ = (kind: string, payload: Record<string, unknown>) => ({ requestId: `r-${kind}-${JSON.stringify(payload)}`, actionId: `browser.automation.${kind}`,
+const act_ = (kind: string, payload: JsonObject) => ({ requestId: `r-${kind}-${JSON.stringify(payload)}`, actionId: `browser.automation.${kind}`,
   input: recorded(kind, payload), status: 'succeeded' as const }) as ReviewTryItStepResultV1['actions'][number];
 const step = (scenarioId: string, stepId: string, title: string, stepActions: ReviewTryItStepResultV1['actions'], extra: Partial<ReviewTryItStepResultV1> = {}): ReviewTryItStepResultV1 =>
   ({ scenarioId, stepId, targetId: 'desktop', occurrence: 1, attempt: 1, title, verdict: 'passed', actions: stepActions, moments: [], ...extra });

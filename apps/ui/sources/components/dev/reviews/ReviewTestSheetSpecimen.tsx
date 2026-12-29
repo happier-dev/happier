@@ -7,7 +7,7 @@ import { captureWorkflowReviewV1 } from '@happier-dev/protocol/workflows/workflo
 
 import { momentKey, ReviewTestSheetView, type ReviewTestClient, type ReviewTestSheetProps } from '@/components/reviews/keepTest/ReviewTestSheet';
 import type { ReviewTestTrial, ReviewTestTrials, ReviewTestTry, ReviewTestTryStep } from '@/components/reviews/keepTest/useReviewTestTrials';
-import { projectTryItExpectations, readTryItMoment, type TryItTester } from '@/components/reviews/tryIt/reviewTryItReport';
+import { projectTryItExpectations, readTryItMoment, type TryItTester } from '@/components/reviews/tryIt/tryItReport';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { buildReviewTryItReportFixture } from '@/dev/testkit/fixtures/reviewTryIt';
 import { Modal, type CustomModalInjectedProps } from '@/modal';

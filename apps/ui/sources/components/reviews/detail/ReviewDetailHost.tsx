@@ -1007,8 +1007,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       checkout: capture ? { machineId: capture.target.machineId, directory: capture.input.cwd } : null };
     fireAndForget(import('../keepTest/ReviewTestSheet').then(sheet => sheet.showReviewTestSheet(request)), { tag: 'reviews.keepTest.open' });
   }, [binding, capture, record, round, tryIt.testers]);
-  const tryItCode = React.useMemo(() => review && round ? { label: reviewSubjectFact(review.subjectKind, capture?.input.source)?.text ?? review.title,
-    commit: round.reviewedHead ? formatCodeCommitShortOid(round.reviewedHead) : null } : null, [capture, review, round]);
+  const tryItCode = React.useMemo(() => review && round ? { label: reviewSubjectFact(review.subjectKind, capture?.input.source)?.text ?? (artifact?.title || t('detailsSurface.review.title')),
+    commit: round.reviewedHead ? formatCodeCommitShortOid(round.reviewedHead) : null } : null, [artifact?.title, capture, review, round]);
   const submitVerdict = humanActions.submitVerdict;
   const submit = React.useCallback(async (input: Readonly<{ verdict: ReviewVerdictKindV1; body: string | undefined }>) => {
     if (!submitDraft || !canSendDraft || !submitVerdict) return { ok: false as const, message: t('common.unavailable') };

@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { ReviewDetailView, type ReviewDetailTabId } from '@/components/reviews/detail/ReviewDetailView';
 import { ReviewTryItReport, type ReviewTryItReportProps } from '@/components/reviews/tryIt/ReviewTryItReport';
-import { countTryIt, projectTryItExpectations, type TryItTester } from '@/components/reviews/tryIt/reviewTryItReport';
+import { countTryIt, projectTryItExpectations, type TryItTester } from '@/components/reviews/tryIt/tryItReport';
 import { buildReviewTryItReportFixture } from '@/dev/testkit/fixtures/reviewTryIt';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 

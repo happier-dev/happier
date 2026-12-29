@@ -34,7 +34,7 @@ import {
   readTryItRecordingEnd, readTryItSelection, sameTryItStep,
   selectTryItExpectation, TRY_IT_VERDICT_ORDER, tryItAddress, tryItDisagrees, tryItKeyStep,
   type TryItExpectation, type TryItFinding, type TryItSelection, type TryItTester,
-} from './reviewTryItReport';
+} from './tryItReport';
 import { TryItVerdictGlyph, tryItVerdictInk } from './tryItVerdict';
 import { createTryItPlayback } from './tryItPlayback';
 

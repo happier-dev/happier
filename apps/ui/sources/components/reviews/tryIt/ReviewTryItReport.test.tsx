@@ -40,7 +40,7 @@ vi.mock('@/sync/domains/sessionFilePreviews/createSessionFilePreviewSource', asy
 }));
 
 const { ReviewTryItReport } = await import('./ReviewTryItReport');
-const { projectTryItExpectations } = await import('./reviewTryItReport');
+const { projectTryItExpectations } = await import('./tryItReport');
 type Props = React.ComponentProps<typeof ReviewTryItReport>;
 
 const lifetime = { scope: { serverId: 'home', accountId: 'alice' }, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) } as unknown as ServerAccountScopeLifetime;

@@ -6,8 +6,8 @@ import type { ReviewTryItStepRefV1 } from '@happier-dev/protocol/reviews/reviewT
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 
 import type { ReviewRoundReviewer } from '../reviewRoundReviewers';
-import type { TryItFinding, TryItTester } from './reviewTryItReport';
-import { countTryIt, projectTryItExpectations } from './reviewTryItReport';
+import type { TryItFinding, TryItTester } from './tryItReport';
+import { countTryIt, projectTryItExpectations } from './tryItReport';
 
 /** The tried steps a finding is proven by. */
 export function readFindingTryItSteps(comment: Pick<ReviewCommentV1, 'evidence'> | undefined): readonly ReviewTryItStepRefV1[] {

@@ -132,7 +132,7 @@ export function buildReviewTest(params: Readonly<{
   /** The step of the report that each block replays, by the block's id. */
   stepOf: ReadonlyMap<string, string> }> {
   const { address, agentId, decisions, definition, steps } = params;
-  const kept: WorkflowDefinitionV1['blocks'] = [];
+  const kept: WorkflowDefinitionV1['blocks'][number][] = [];
   const defaults = new Map<string, WorkflowInputDefinition['default']>();
   const dropped = new Set<string>();
   const browser = ([

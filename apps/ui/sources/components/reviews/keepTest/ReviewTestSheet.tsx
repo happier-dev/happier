@@ -53,7 +53,7 @@ import { readAppAddress } from '../start/ReviewTryItApp';
 import { formatReviewTryItAddress } from '../start/reviewTryItDraft';
 import { readAttempt, tryItExpectationTitle, useTryItPictures } from '../tryIt/ReviewTryItOutline';
 import { useTryItRecordingMedia } from '../tryIt/ReviewTryItPlayer';
-import { projectTryItExpectations, readTryItMoment, TRY_IT_VERDICT_ORDER, type TryItExpectation, type TryItResult, type TryItTester } from '../tryIt/reviewTryItReport';
+import { projectTryItExpectations, readTryItMoment, TRY_IT_VERDICT_ORDER, type TryItExpectation, type TryItResult, type TryItTester } from '../tryIt/tryItReport';
 import { TryItVerdictGlyph } from '../tryIt/tryItVerdict';
 import {
   buildReviewTest, canKeepReviewTest, isStepChecked, readReviewTestAddress, readReviewTestSteps,
