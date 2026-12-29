@@ -21479,10 +21479,10 @@ const enMessage = {
   }) => `Switched ${provider} pool ${group} from ${from} to ${to}`,
   connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) =>
     `profile ${profile}`,
-  connectedServiceSwitchDeferred: 'Account switch deferred until turn boundary',
+  connectedServiceSwitchDeferred: 'The account changes after this answer',
   connectedServiceSwitchDeferredIdle:
     'Account switch deferred until session is idle',
-  connectedServiceSwitchDeferralCompleted: 'Account switch ready',
+  connectedServiceSwitchDeferralCompleted: 'The new account is ready',
   connectedServiceSwitchDeferralCancelled: 'Account switch cancelled',
   connectedServiceSwitchDeferralSuperseded:
     'Account switch replaced by a newer switch',

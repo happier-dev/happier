@@ -14,7 +14,7 @@ import type {
     QualifiedConnectedAccountRef,
 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 
-import { buildCredentialsSecretRoute } from '../collection/connectedServicesCollectionRoutes';
+import { buildCredentialsSecretRoute, CONNECTED_SERVICES_COLLECTION_ROUTE } from '../collection/connectedServicesCollectionRoutes';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -218,11 +218,7 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
         if (route) router.push(route);
     }, [router, service]);
 
-    /**
-     * Leave a focused screen whose entity no longer exists (deleted pool,
-     * disconnected account). A deep link may have no stack entry to pop, so the
-     * service detail is the deterministic fallback destination.
-     */
+    /** Return to the service after deleting a pool or discarding its draft. */
     const leaveFocusedScreen = React.useCallback(() => {
         if (router.canGoBack()) {
             router.back();
@@ -557,9 +553,8 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
                 onReconnect={onReconnect}
                 {...(accountIsRevisioned && props.onDisconnectAccount ? {
                     onDisconnect: async () => {
-                        // The account is gone once revoked; its detail screen is not.
                         if (await props.onDisconnectAccount?.(account)) {
-                            leaveFocusedScreen();
+                            router.dismissTo(`/(app)${CONNECTED_SERVICES_COLLECTION_ROUTE}`);
                         }
                     },
                 } : {})}

@@ -245,6 +245,7 @@ export const en = {
     detailRemoveSavedSecretCleanupIncomplete: "The account was removed. Some secrets could not be checked or deleted. You can review them in Saved Secrets.",
     detailRemoveSavedSecretCleanupUnreadablePresets: "The account was removed. Some secrets were kept because Happier couldn’t check whether machine presets use them. You can review them in Saved Secrets.",
     detailRemoveProviderSignOut: ({ provider }: { provider: string }) => `This removes it from Happier. To fully revoke access, also sign out at ${provider}.`,
+    detailRemoveProviderKeyRevocation: ({ provider }: { provider: string }) => `This key stays valid at ${provider} until you revoke it there.`,
     detailRemoveNote: ({ service }: { service: string }) => `Signs Happier out of this ${service} account on every machine.`,
     detailWorksOnTitle: 'Works on',
     detailWorksOnDescription: 'Saved to your account. A machine uses it when a session starts there; nothing is copied ahead of time.',

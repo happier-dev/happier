@@ -6324,6 +6324,7 @@ const zhHant: ConnectedServicesSettingsCopy = {
     detailRemoveSavedSecretCleanupIncomplete: "帳號已移除。部分密鑰無法檢查或刪除，你可以在「已儲存的密鑰」中查看。",
     detailRemoveSavedSecretCleanupUnreadablePresets: "帳號已移除。Happier 無法確認機器預設是否使用了某些密鑰，因此保留了這些密鑰。你可以在「已儲存的密鑰」中查看。",
     detailRemoveProviderSignOut: ({ provider }) => `這會將其從 Happier 中移除。若要完全撤銷存取權，也請在 ${provider} 登出。`,
+    detailRemoveProviderKeyRevocation: ({ provider }) => `在 ${provider} 撤銷此金鑰之前，它仍然有效。`,
     detailUsageSignedOut: '上次已知 · 登出時無法重新整理',
     detailUsageSignedOutAt: ({ time }: { time: string }) => `上次已知時間 ${time} · 登出時無法重新整理`,
     detailUsageCreditsOnly: '方案內額度已用完 · 可使用點數',

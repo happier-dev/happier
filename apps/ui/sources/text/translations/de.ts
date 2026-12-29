@@ -19186,9 +19186,9 @@ settingsSession: {
         connectedServiceGroupAccountSwitch: ({ provider, group, from, to }: { provider: string; group: string; from: string; to: string }) =>
             `${provider}-Pool ${group} von ${from} zu ${to} gewechselt`,
         connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) => `Profil ${profile}`,
-        connectedServiceSwitchDeferred: 'Kontowechsel bis zum Ende des Turns verschoben',
+        connectedServiceSwitchDeferred: 'Das Konto wechselt nach dieser Antwort',
         connectedServiceSwitchDeferredIdle: 'Kontowechsel verschoben, bis die Session ruht',
-        connectedServiceSwitchDeferralCompleted: 'Kontowechsel bereit',
+        connectedServiceSwitchDeferralCompleted: 'Das neue Konto ist bereit',
         connectedServiceSwitchDeferralCancelled: 'Kontowechsel abgebrochen',
         connectedServiceSwitchDeferralSuperseded: 'Kontowechsel durch einen neueren ersetzt',
         agentStateSharingDegraded: 'Teilen des Agent-Zustands teilweise angewendet',

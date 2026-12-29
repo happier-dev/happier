@@ -19304,9 +19304,9 @@ settingsSession: {
     connectedServiceGroupAccountSwitch: ({ provider, group, from, to }: { provider: string; group: string; from: string; to: string }) =>
       `${provider}プール ${group} を ${from} から ${to} に切り替えました`,
     connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) => `プロファイル ${profile}`,
-    connectedServiceSwitchDeferred: 'アカウント切り替えはターン境界まで延期されました',
+    connectedServiceSwitchDeferred: 'この回答が終わるとアカウントが切り替わります',
     connectedServiceSwitchDeferredIdle: 'アカウント切り替えはセッションがアイドル状態になるまで延期されました',
-    connectedServiceSwitchDeferralCompleted: 'アカウント切り替え準備完了',
+    connectedServiceSwitchDeferralCompleted: '新しいアカウントの準備ができました',
     connectedServiceSwitchDeferralCancelled: 'アカウント切り替えがキャンセルされました',
     connectedServiceSwitchDeferralSuperseded: 'アカウント切り替えが新しい切り替えに置き換えられました',
     agentStateSharingDegraded: 'プロバイダー状態共有が部分的に適用されました',

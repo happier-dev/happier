@@ -18933,9 +18933,9 @@ settingsSession: {
     connectedServiceGroupAccountSwitch: ({ provider, group, from, to }: { provider: string; group: string; from: string; to: string }) =>
       `Пул ${group} для ${provider} переключён с ${from} на ${to}`,
     connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) => `профиль ${profile}`,
-    connectedServiceSwitchDeferred: 'Переключение аккаунта отложено до границы хода',
+    connectedServiceSwitchDeferred: 'Аккаунт сменится после этого ответа',
     connectedServiceSwitchDeferredIdle: 'Переключение аккаунта отложено до простоя сессии',
-    connectedServiceSwitchDeferralCompleted: 'Переключение аккаунта готово',
+    connectedServiceSwitchDeferralCompleted: 'Новый аккаунт готов',
     connectedServiceSwitchDeferralCancelled: 'Переключение аккаунта отменено',
     connectedServiceSwitchDeferralSuperseded: 'Переключение аккаунта заменено более новым',
     agentStateSharingDegraded: 'Совместное использование состояния провайдера применено частично',

@@ -145,6 +145,8 @@ const platform = vi.hoisted(() => ({
     params: {} as Record<string, string | undefined>,
     confirm: vi.fn<IModal['confirm']>(async () => true),
     navigate: vi.fn(),
+    canGoBack: vi.fn(() => false),
+    back: vi.fn(),
     replace: vi.fn(),
     dismissTo: vi.fn(),
 }));
@@ -167,7 +169,7 @@ vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mock
 vi.mock('@/components/ui/popover', async (importOriginal) => (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
 vi.mock('expo-router', async () => {
     const mocked = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ params: () => platform.params }).module;
-    const router = { ...mocked.router, canGoBack: () => false, push: platform.navigate, replace: platform.replace, dismissTo: platform.dismissTo };
+    const router = { ...mocked.router, canGoBack: platform.canGoBack, back: platform.back, push: platform.navigate, replace: platform.replace, dismissTo: platform.dismissTo };
     return { ...mocked, router, useRouter: () => router };
 });
 vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
@@ -1123,9 +1125,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
             account: saved.ref, expectedCredentialRevision: credentialRevision,
             cleanupGroupReferences: false,
         }]));
-        await vi.waitFor(() => expect(platform.replace, JSON.stringify({ rendered: screen.getTextContent(),
-            commands: controlCommands, paths: httpRequests.map(url => url.pathname),
-            bindings: purposeBoundary!.readBindings() })).toHaveBeenCalledWith(buildConnectedAccountSettingsRoute(savedService)));
+        await vi.waitFor(() => expect(platform.dismissTo).toHaveBeenCalledWith('/(app)/settings/connected-services'));
         expect(authenticationCommands).toEqual([]);
         await screen.unmount();
     });
@@ -1273,6 +1273,8 @@ describe('ConnectedAccountSetupController real ownership', () => {
         platform.os = 'web';
         platform.params = {};
         platform.navigate.mockClear();
+        platform.canGoBack.mockReset().mockReturnValue(false);
+        platform.back.mockClear();
         platform.replace.mockClear();
         platform.dismissTo.mockClear();
         platform.confirm.mockReset().mockResolvedValue(true);
@@ -4945,11 +4947,15 @@ describe('ConnectedAccountSetupController real ownership', () => {
         { outcome: 'declined', poolCount: 0, fromOverflow: false, unnamed: false },
         { outcome: 'declined', poolCount: 0, fromOverflow: true, unnamed: false },
         { outcome: 'declined', poolCount: 0, fromOverflow: false, unnamed: true },
-    ] as const)('settles exact account removal after confirmation ($outcome, $poolCount loaded pools, overflow: $fromOverflow, unnamed: $unnamed)', async ({ outcome, poolCount, fromOverflow, unnamed }) => {
+        { outcome: 'declined', poolCount: 0, fromOverflow: false, unnamed: false, apiKey: true },
+    ] as const)('settles exact account removal after confirmation ($outcome, $poolCount loaded pools, overflow: $fromOverflow, unnamed: $unnamed)', async (scenario) => {
+        const { outcome, poolCount, fromOverflow, unnamed } = scenario;
+        const apiKey = 'apiKey' in scenario;
         const targetAccount: QualifiedConnectedAccountProfileV4 = {
             ref: { service, accountId: 'account-1' }, status: 'connected', authenticationModeId: 'manual',
             revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null, scopes: [],
             ...(unnamed ? {} : { displayName: 'Work account' }),
+            ...(apiKey ? { accessMode: 'apiKey' } : {}),
         };
         const otherAccount = { ...targetAccount, ref: { service, accountId: 'account-2' }, ...(unnamed ? {} : { displayName: 'Personal account' }) };
         const group = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1,
@@ -5014,7 +5020,8 @@ describe('ConnectedAccountSetupController real ownership', () => {
                         // Two unnamed keys: the question names the one this page shows.
                         ? t('connectedServicesCollection.accountLabelNumbered', { service: 'Acme Work', number: 2 }) : 'Work account' }),
                 t('connectedServicesSettings.detailRemoveSavedSecrets'),
-                t('connectedServicesSettings.detailRemoveProviderSignOut', { provider: 'Acme' })].join('\n\n'),
+                apiKey ? t('connectedServicesSettings.detailRemoveProviderKeyRevocation', { provider: 'Acme' })
+                    : t('connectedServicesSettings.detailRemoveProviderSignOut', { provider: 'Acme' })].join('\n\n'),
             { confirmText: 'connectedServicesSettings.detailRemoveAccount', cancelText: 'common.cancel', destructive: true },
         );
         expect(controlCommands.filter((command) => command.operation === 'revokeAccount')).toEqual(
@@ -5049,7 +5056,8 @@ describe('ConnectedAccountSetupController real ownership', () => {
             .toEqual(outcome === 'revoked' ? bindings.slice(2) : bindings));
     });
 
-    it('cleans only the exact account group references on Account-only removal without a post-success modal', async () => {
+    it('returns to Credentials after Account-only removal with Saved Secrets in the back stack', async () => {
+        platform.canGoBack.mockReturnValue(true);
         await seedConnectedServicesPage();
         const saved = QualifiedConnectedAccountProfileV4Schema.parse({ ref: { service, accountId: 'account-1' },
             status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned', credentialRevision,
@@ -5112,7 +5120,8 @@ describe('ConnectedAccountSetupController real ownership', () => {
         expect(platform.confirm).toHaveBeenCalledWith('connectedServicesSettings.detailRemoveAccount',
             expect.stringContaining(t('connectedServicesSettings.detailRemovePresets', { names: 'Build box' })), expect.any(Object));
         expect(Modal.alert).not.toHaveBeenCalled();
-        await vi.waitFor(() => expect(platform.replace).toHaveBeenCalled());
+        await vi.waitFor(() => expect(platform.dismissTo).toHaveBeenCalledWith('/(app)/settings/connected-services'));
+        expect(platform.back).not.toHaveBeenCalled();
         expect(authenticationCommands).toEqual([]);
         expect(controlCommands.filter(command => command.operation !== 'describeService')).toEqual([]);
     });

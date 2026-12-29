@@ -19123,9 +19123,9 @@ settingsSession: {
     connectedServiceGroupAccountSwitch: ({ provider, group, from, to }: { provider: string; group: string; from: string; to: string }) =>
       `Pool ${group} de ${provider} trocado de ${from} para ${to}`,
     connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) => `perfil ${profile}`,
-    connectedServiceSwitchDeferred: 'Troca de conta adiada até o limite do turno',
+    connectedServiceSwitchDeferred: 'A conta muda depois desta resposta',
     connectedServiceSwitchDeferredIdle: 'Troca de conta adiada até a sessão ficar inativa',
-    connectedServiceSwitchDeferralCompleted: 'Troca de conta pronta',
+    connectedServiceSwitchDeferralCompleted: 'A nova conta está pronta',
     connectedServiceSwitchDeferralCancelled: 'Troca de conta cancelada',
     connectedServiceSwitchDeferralSuperseded: 'Troca de conta substituída por uma mais recente',
     agentStateSharingDegraded: 'Compartilhamento de estado do provedor aplicado parcialmente',

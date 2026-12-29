@@ -15957,9 +15957,9 @@ settingsSession: {
         connectedServiceGroupAccountSwitch: ({ provider, group, from, to }: { provider: string; group: string; from: string; to: string }) =>
             `${provider} 帳號池 ${group} 已從 ${from} 切換到 ${to}`,
         connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) => `設定檔 ${profile}`,
-        connectedServiceSwitchDeferred: '帳戶切換已推遲至回合邊界',
+        connectedServiceSwitchDeferred: '這則回答結束後將切換帳戶',
         connectedServiceSwitchDeferredIdle: '帳戶切換已推遲至工作階段閒置',
-        connectedServiceSwitchDeferralCompleted: '帳戶切換已就緒',
+        connectedServiceSwitchDeferralCompleted: '新帳戶已就緒',
         connectedServiceSwitchDeferralCancelled: '帳戶切換已取消',
         connectedServiceSwitchDeferralSuperseded: '帳戶切換已被更新的切換取代',
         agentStateSharingDegraded: '提供者狀態共用已部分套用',

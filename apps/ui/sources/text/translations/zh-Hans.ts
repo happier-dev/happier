@@ -18678,9 +18678,9 @@ settingsSession: {
     connectedServiceGroupAccountSwitch: ({ provider, group, from, to }: { provider: string; group: string; from: string; to: string }) =>
       `${provider} 账号池 ${group} 已从 ${from} 切换到 ${to}`,
     connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) => `配置 ${profile}`,
-    connectedServiceSwitchDeferred: '账户切换已推迟至轮次边界',
+    connectedServiceSwitchDeferred: '此回答结束后将切换账户',
     connectedServiceSwitchDeferredIdle: '账户切换已推迟至会话空闲',
-    connectedServiceSwitchDeferralCompleted: '账户切换已就绪',
+    connectedServiceSwitchDeferralCompleted: '新账户已就绪',
     connectedServiceSwitchDeferralCancelled: '账户切换已取消',
     connectedServiceSwitchDeferralSuperseded: '账户切换已被更新的切换替代',
     agentStateSharingDegraded: '提供商状态共享已部分应用',

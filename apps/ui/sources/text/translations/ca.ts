@@ -17994,9 +17994,9 @@ settingsSession: {
         connectedServiceGroupAccountSwitch: ({ provider, group, from, to }: { provider: string; group: string; from: string; to: string }) =>
             `Pool ${group} de ${provider} canviat de ${from} a ${to}`,
         connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) => `perfil ${profile}`,
-        connectedServiceSwitchDeferred: 'Canvi de compte ajornat fins al límit del torn',
+        connectedServiceSwitchDeferred: 'El compte canviarà després d’aquesta resposta',
         connectedServiceSwitchDeferredIdle: 'Canvi de compte ajornat fins que la sessió estigui inactiva',
-        connectedServiceSwitchDeferralCompleted: 'Canvi de compte a punt',
+        connectedServiceSwitchDeferralCompleted: 'El compte nou ja està a punt',
         connectedServiceSwitchDeferralCancelled: 'Canvi de compte cancel·lat',
         connectedServiceSwitchDeferralSuperseded: 'Canvi de compte substituït per un de més recent',
         agentStateSharingDegraded: 'Compartició d\'estat del proveïdor aplicada parcialment',

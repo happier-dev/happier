@@ -6428,6 +6428,7 @@ const pl: ConnectedServicesSettingsCopy = {
     detailRemoveSavedSecretCleanupIncomplete: "Konto zostało usunięte. Nie udało się sprawdzić lub usunąć niektórych sekretów. Możesz je przejrzeć w Zapisanych sekretach.",
     detailRemoveSavedSecretCleanupUnreadablePresets: "Konto zostało usunięte. Niektóre sekrety zachowano, ponieważ Happier nie mógł sprawdzić, czy używają ich ustawienia wstępne maszyn. Możesz je przejrzeć w Zapisanych sekretach.",
     detailRemoveProviderSignOut: ({ provider }) => `To usuwa je z Happier. Aby całkowicie cofnąć dostęp, wyloguj się również z ${provider}.`,
+    detailRemoveProviderKeyRevocation: ({ provider }) => `Ten klucz pozostanie ważny w ${provider}, dopóki go tam nie unieważnisz.`,
     detailUsageSignedOut: 'Ostatnio znane · bez logowania nie można odświeżyć',
     detailUsageSignedOutAt: ({ time }: { time: string }) => `Ostatnio znane o ${time} · bez logowania nie można odświeżyć`,
     detailUsageCreditsOnly: 'Limity w planie wykorzystane · kredyty dostępne',

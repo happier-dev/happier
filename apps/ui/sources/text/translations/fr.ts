@@ -18901,9 +18901,9 @@ settingsSession: {
     connectedServiceGroupAccountSwitch: ({ provider, group, from, to }: { provider: string; group: string; from: string; to: string }) =>
       `Pool ${group} ${provider} changé de ${from} à ${to}`,
     connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) => `profil ${profile}`,
-    connectedServiceSwitchDeferred: 'Changement de compte reporté à la fin du tour',
+    connectedServiceSwitchDeferred: 'Le compte changera après cette réponse',
     connectedServiceSwitchDeferredIdle: 'Changement de compte reporté jusqu’à ce que la session soit inactive',
-    connectedServiceSwitchDeferralCompleted: 'Changement de compte prêt',
+    connectedServiceSwitchDeferralCompleted: 'Le nouveau compte est prêt',
     connectedServiceSwitchDeferralCancelled: 'Changement de compte annulé',
     connectedServiceSwitchDeferralSuperseded: 'Changement de compte remplacé par un plus récent',
     agentStateSharingDegraded: 'Partage de l’état de l’agent partiellement appliqué',

@@ -6303,6 +6303,7 @@ const zhHans: ConnectedServicesSettingsCopy = {
     detailRemoveSavedSecretCleanupIncomplete: "账号已移除。部分密钥无法检查或删除，你可以在「已保存的密钥」中查看。",
     detailRemoveSavedSecretCleanupUnreadablePresets: "账号已移除。Happier 无法确认机器预设是否使用了某些密钥，因此保留了这些密钥。你可以在「已保存的密钥」中查看。",
     detailRemoveProviderSignOut: ({ provider }) => `这会将其从 Happier 中移除。要完全撤销访问权限，还请在 ${provider} 退出登录。`,
+    detailRemoveProviderKeyRevocation: ({ provider }) => `在 ${provider} 撤销此密钥之前，它仍然有效。`,
     detailUsageSignedOut: '上次已知 · 退出登录时无法刷新',
     detailUsageSignedOutAt: ({ time }: { time: string }) => `上次已知时间 ${time} · 退出登录时无法刷新`,
     detailUsageCreditsOnly: '套餐内额度已用完 · 可使用额度',

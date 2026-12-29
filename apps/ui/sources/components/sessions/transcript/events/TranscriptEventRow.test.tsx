@@ -1011,19 +1011,22 @@ describe('TranscriptEventRow', () => {
         expect(serialized).not.toContain(t('message.unknownEvent'));
     });
 
-    it('O1: renders connected-service-account-switch-deferral events without falling back to Unknown event', async () => {
+    it.each([
+        { policy: 'defer_until_turn_boundary', label: t('message.connectedServiceSwitchDeferred') },
+        { policy: 'defer_until_idle', label: t('message.connectedServiceSwitchDeferredIdle') },
+    ] as const)('renders the waiting notice for $policy', async ({ policy, label }) => {
         const deferred = await renderScreen(
             <TranscriptEventRow
                 event={{
                     type: 'connected-service-account-switch-deferral',
-                    policy: 'defer_until_idle',
-                    awaitingBoundary: false,
+                    policy,
+                    awaitingBoundary: policy === 'defer_until_turn_boundary',
                     timeoutMs: 60_000,
                 }}
             />,
         );
         expect(deferred.findByProps({ testID: 'transcript-event-connected-service-account-switch-deferral' })).toBeTruthy();
-        expect(JSON.stringify(deferred.tree.toJSON())).not.toContain('Unknown event');
+        expect(deferred.getTextContent()).toContain(label);
     });
 
     it('O1: renders connected-service-account-switch-deferral-completed events without falling back to Unknown event', async () => {
@@ -1032,12 +1035,12 @@ describe('TranscriptEventRow', () => {
                 event={{
                     type: 'connected-service-account-switch-deferral-completed',
                     policy: 'defer_until_turn_boundary',
-                    reason: 'turn_boundary_reached',
+                    reason: 'completed_at_boundary',
                 }}
             />,
         );
         expect(completed.findByProps({ testID: 'transcript-event-connected-service-account-switch-deferral-completed' })).toBeTruthy();
-        expect(JSON.stringify(completed.tree.toJSON())).not.toContain('Unknown event');
+        expect(completed.getTextContent()).toContain(t('message.connectedServiceSwitchDeferralCompleted'));
 
         const cancelled = await renderScreen(
             <TranscriptEventRow
@@ -1048,7 +1051,7 @@ describe('TranscriptEventRow', () => {
             />,
         );
         expect(cancelled.findByProps({ testID: 'transcript-event-connected-service-account-switch-deferral-completed' })).toBeTruthy();
-        expect(JSON.stringify(cancelled.tree.toJSON())).not.toContain('Unknown event');
+        expect(cancelled.getTextContent()).toContain(t('message.connectedServiceSwitchDeferralCancelled'));
     });
 
     it('O1: renders connected-service-account-switch-deferral-superseded events without falling back to Unknown event', async () => {

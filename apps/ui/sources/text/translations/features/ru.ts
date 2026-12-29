@@ -6438,6 +6438,7 @@ const ru: ConnectedServicesSettingsCopy = {
     detailRemoveSavedSecretCleanupIncomplete: "Аккаунт удалён. Некоторые секреты не удалось проверить или удалить. Их можно посмотреть в разделе «Сохранённые секреты».",
     detailRemoveSavedSecretCleanupUnreadablePresets: "Аккаунт удалён. Некоторые секреты сохранены, потому что Happier не смог проверить, используются ли они в пресетах машин. Их можно посмотреть в разделе «Сохранённые секреты».",
     detailRemoveProviderSignOut: ({ provider }) => `Аккаунт будет удалён из Happier. Чтобы полностью отозвать доступ, также выйдите из ${provider}.`,
+    detailRemoveProviderKeyRevocation: ({ provider }) => `Этот ключ останется действительным в ${provider}, пока вы не отзовёте его там.`,
     detailUsageSignedOut: 'Последние известные данные · без входа обновить нельзя',
     detailUsageSignedOutAt: ({ time }: { time: string }) => `Последние известные данные на ${time} · без входа обновить нельзя`,
     detailUsageCreditsOnly: 'Включённые лимиты исчерпаны · доступны кредиты',

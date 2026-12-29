@@ -1618,13 +1618,16 @@ const ConnectedAccountServiceController = React.memo(
             return reply.success ? reply.data : null;
         };
 
+        const providerRemovalNotice = resolveConnectedAccountAccessMode(profile)?.kind === 'apiKey'
+            ? t('connectedServicesSettings.detailRemoveProviderKeyRevocation', { provider: brand })
+            : t('connectedServicesSettings.detailRemoveProviderSignOut', { provider: brand });
         setBusy(true);
         try {
             const confirmed = await Modal.confirm(t('connectedServicesSettings.detailRemoveAccount'),
                 [question, ...(presetsUsingAccount.length > 0 ? [t('connectedServicesSettings.detailRemovePresets', {
                     names: presetsUsingAccount.map(preset => preset.name).join(', ') })] : []),
                     t('connectedServicesSettings.detailRemoveSavedSecrets'),
-                    t('connectedServicesSettings.detailRemoveProviderSignOut', { provider: brand })].join('\n\n'), {
+                    providerRemovalNotice].join('\n\n'), {
                     confirmText: t('connectedServicesSettings.detailRemoveAccount'),
                     cancelText: t('common.cancel'), destructive: true,
                 });

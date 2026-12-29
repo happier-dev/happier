@@ -18844,9 +18844,9 @@ settingsSession: {
     connectedServiceGroupAccountSwitch: ({ provider, group, from, to }: { provider: string; group: string; from: string; to: string }) =>
       `Pulę ${group} dla ${provider} przełączono z ${from} na ${to}`,
     connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) => `profil ${profile}`,
-    connectedServiceSwitchDeferred: 'Przełączenie konta odroczone do granicy tury',
+    connectedServiceSwitchDeferred: 'Konto zmieni się po tej odpowiedzi',
     connectedServiceSwitchDeferredIdle: 'Przełączenie konta odroczone do chwili bezczynności sesji',
-    connectedServiceSwitchDeferralCompleted: 'Przełączenie konta gotowe',
+    connectedServiceSwitchDeferralCompleted: 'Nowe konto jest gotowe',
     connectedServiceSwitchDeferralCancelled: 'Przełączenie konta anulowane',
     connectedServiceSwitchDeferralSuperseded: 'Przełączenie konta zastąpione nowszym',
     agentStateSharingDegraded: 'Udostępnianie stanu dostawcy zastosowane częściowo',
