@@ -2,7 +2,7 @@ import { parseSessionSlashCommand } from './parseSessionSlashCommand';
 import type { ActionId} from '@happier-dev/protocol/actions/actionIds';
 import { parseCompact } from '@happier-dev/protocol/sessions/messages/special-commands';
 import type { PromptInvocationBehaviorV1, PromptInvocationsV1 } from '@happier-dev/protocol/prompts/library/promptInvocationsV1';
-import { isPromptInvocationAvailable, normalizePromptInvocationTokenV1, RESERVED_PROMPT_INVOCATION_TOKENS_V1 } from '@happier-dev/protocol/prompts/library/promptInvocationsV1';
+import { GOAL_SLASH_COMMAND_TOKEN_V1, isPromptInvocationAvailable, normalizePromptInvocationTokenV1, PASSTHROUGH_SLASH_COMMAND_TOKENS_V1 } from '@happier-dev/protocol/prompts/library/promptInvocationsV1';
 import { findBuiltInPrompt } from './builtInPrompts';
 import { renderPromptTemplateTextV1 } from './renderPromptTemplateTextV1';
 import { isExecutionRunsFeatureAction } from '@/sync/domains/actions/isExecutionRunsFeatureAction';
@@ -33,11 +33,11 @@ export function sendsSessionComposerMessage(resolved: SessionComposerSendResolut
 
 function resolveGoalCommand(input: string): Extract<SessionComposerSendResolution, { kind: 'goal' }> | null {
     const trimmed = input.trim();
-    if (!trimmed.startsWith('/goal')) return null;
+    if (!trimmed.startsWith(GOAL_SLASH_COMMAND_TOKEN_V1)) return null;
 
     const firstSpace = trimmed.search(/\s/);
     const token = firstSpace === -1 ? trimmed : trimmed.slice(0, firstSpace);
-    if (token !== '/goal') return null;
+    if (token !== GOAL_SLASH_COMMAND_TOKEN_V1) return null;
 
     const rest = firstSpace === -1 ? '' : trimmed.slice(firstSpace).trim();
     if (!rest) return { kind: 'goal', command: 'open' };
@@ -113,7 +113,7 @@ export function resolveSessionComposerSend(args: {
             const firstSpace = trimmed.search(/\s/);
             const rawToken = firstSpace === -1 ? trimmed : trimmed.slice(0, firstSpace);
             const normalizedToken = normalizePromptInvocationTokenV1(rawToken);
-            if (!RESERVED_PROMPT_INVOCATION_TOKENS_V1.has(normalizedToken)) {
+            if (!PASSTHROUGH_SLASH_COMMAND_TOKENS_V1.has(normalizedToken)) {
                 const rest = firstSpace === -1 ? '' : trimmed.slice(firstSpace).trim();
                 const builtIn = findBuiltInPrompt(normalizedToken);
                 if (builtIn) {
@@ -132,7 +132,7 @@ export function resolveSessionComposerSend(args: {
         }
     }
 
-    // Template invocations come from the admitted Account catalog and never override reserved tokens.
+    // Saved invocations cannot override commands handled by the agent.
     const invocations = args.promptInvocationsV1?.entries;
     if (Array.isArray(invocations) && invocations.length > 0) {
         const trimmed = args.input.trim();
@@ -141,7 +141,7 @@ export function resolveSessionComposerSend(args: {
             const rawToken = firstSpace === -1 ? trimmed : trimmed.slice(0, firstSpace);
             const normalizedToken = normalizePromptInvocationTokenV1(rawToken);
 
-            if (!RESERVED_PROMPT_INVOCATION_TOKENS_V1.has(normalizedToken)) {
+            if (!PASSTHROUGH_SLASH_COMMAND_TOKENS_V1.has(normalizedToken)) {
                 const rest = firstSpace === -1 ? '' : trimmed.slice(firstSpace).trim();
                 for (const entry of invocations) {
                     if (!entry || typeof entry !== 'object') continue;

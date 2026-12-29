@@ -4,6 +4,8 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io-client';
 import { deliverServerSocketUpdate } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -79,22 +81,34 @@ const machine = { ...createPlainMachineRowFixture({ id: 'm1', accountId: 'accoun
     operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] }, sessionMessageReply: { protocolVersions: [1] } },
     operationProtocolCapabilitiesRevision: 1,
 };
+const promptDocId = '401ce9f5-771b-486e-b4fc-362bae06427c';
+const promptArtifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+const promptCatalog = createPromptLibraryCatalogBoundary({ records: [{
+    key: 'invocations', value: { v: 1, entries: [{
+        id: 'custom-review', token: '/my-review', title: 'My review', target: { kind: 'doc', artifactId: promptDocId },
+        behavior: 'insert_and_send', allowArgs: true, availableIn: 'session_only',
+    }] },
+}] });
 const submitted: Array<ReturnType<typeof SessionSendUserTextInputSchema.parse>> = [];
 const sourceInvocationWrites: string[] = [];
 let refuseSend = false;
 let pendingReply: ReturnType<typeof createDeferred<void>> | undefined;
 const sockets = new Set<Socket>();
 const actionPaths = new Set<string>();
+const promptPaths = new Set<string>();
 const runtime = installSessionPaneRuntimeTestHarness({
     credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
     onHttpRequest: url => {
         const path = new URL(String(url)).pathname;
         if (path.startsWith('/v1/actions/')) actionPaths.add(path);
+        if (path.includes('/artifacts') || path.includes('/prompt-library') || path.includes('/sessions/s1/')) promptPaths.add(path);
     },
     configureSocket: (socket) => { sockets.add(socket); },
     rpc: async () => { throw new RpcError('Daemon method unavailable', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE); },
     request: async (url, init) => {
         const path = new URL(String(url)).pathname;
+        const promptResponse = await promptCatalog.handle(path, init) ?? await promptArtifacts.handle(path, init);
+        if (promptResponse) return promptResponse;
         if (path === '/v1/machines') return Response.json([machine]);
         if (path === '/v1/machines/m1') return Response.json({ machine });
         if (path === '/v1/machines/read-batch') return Response.json({
@@ -138,34 +152,62 @@ await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingle
 const { sync } = await import('@/sync/sync');
 const { SessionView } = await import('../shell/SessionView');
 
-describe('Main Session composer expression send', () => {
+async function prepareMainComposer() {
+    const scope = runtime.accountScope;
+    if (!scope) throw new Error('Expected the restored Account');
+    storage.getState().applySessions(['s1', 's2'].map(id => createSessionFixture({
+        id, serverId: runtime.serverId, active: true,
+        pendingVersion: 2, pendingCount: 0, agentState: { controlledByUser: true },
+        metadata: {
+            machineId: 'm1', host: 'test-home', flavor: 'codex', path: '/tmp', homeDir: '/tmp',
+            version: MINIMUM_CLI_PENDING_QUEUE_V2_VERSION,
+        },
+    })));
+    storage.getState().applyMachines([createMachineFixture({
+        id: 'm1', activeAt: Date.now(),
+        access: createPlainMachineRowFixture({ id: 'm1', accountId: 'account-a' }).access,
+    })], true, { sourceServerId: runtime.serverId });
+    await publishMachineInventoryForTest(scope, [storage.getState().machines.m1!]);
+    expect((await sync.ensureSessionVisibleForMessageRoute('s1', {
+        serverId: runtime.serverId, forceRefresh: true, hydrateMessages: false,
+    })).kind).toBe('available');
+    storage.getState().applySettingsLocal({ sessionMessageSendMode: 'agent_queue' });
+    const openSession = () => renderScreen(
+        <SessionView id="s1" routeServerId={runtime.serverId} surfaceFocusedOverride surfaceVisibleOverride />,
+        { wrapper: runtime.Wrapper },
+    );
+    return { scope, openSession };
+}
+
+describe('Main Session composer send', () => {
+    it('sends the expanded text of a custom slash invocation', async () => {
+        submitted.length = 0;
+        modalMock.alert.mockClear();
+        promptArtifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+            id: promptDocId, title: 'My review', headerVersion: 1, bodyVersion: 1, isDecrypted: true,
+            rawHeader: { v: 1, kind: 'prompt_doc.v2', title: 'My review' },
+            body: JSON.stringify({ v: 1, markdown: 'Review $ARGUMENTS for regressions.', createdAtMs: 1, updatedAtMs: 1 }),
+            seq: 1, createdAt: 1, updatedAt: 1,
+        }, 'account-a'));
+        const { openSession } = await prepareMainComposer();
+        const screen = await openSession();
+        const input = () => screen.tree.findAllByType('AgentInput' as React.ElementType).at(-1)!;
+        try {
+            await act(async () => (input().props.onChangeText as (text: string) => void)('/my-review parser'));
+            await act(async () => (input().props.onSend as () => void)());
+            await vi.waitFor(() => expect(submitted, JSON.stringify({
+                actions: [...actionPaths], requests: [...promptPaths], notices: modalMock.alert.mock.calls,
+            })).toHaveLength(1));
+            expect(submitted[0]).toMatchObject({ sessionId: 's1', message: 'Review parser for regressions.' });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('delivers only the sticker and keeps the draft when the Home echoes before replying and the Session reopens', async () => {
         submitted.length = 0;
         sourceInvocationWrites.length = 0;
-        const scope = runtime.accountScope;
-        if (!scope) throw new Error('Expected the restored Account');
-        storage.getState().applySessions(['s1', 's2'].map(id => createSessionFixture({
-            id, serverId: runtime.serverId, active: true,
-            pendingVersion: 2, pendingCount: 0, agentState: { controlledByUser: true },
-            metadata: {
-                machineId: 'm1', host: 'test-home', flavor: 'codex', path: '/tmp', homeDir: '/tmp',
-                version: MINIMUM_CLI_PENDING_QUEUE_V2_VERSION,
-            },
-        })));
-        storage.getState().applyMachines([createMachineFixture({
-            id: 'm1', activeAt: Date.now(),
-            access: createPlainMachineRowFixture({ id: 'm1', accountId: 'account-a' }).access,
-        })], true, { sourceServerId: runtime.serverId });
-        await publishMachineInventoryForTest(scope, [storage.getState().machines.m1!]);
-        expect((await sync.ensureSessionVisibleForMessageRoute('s1', {
-            serverId: runtime.serverId, forceRefresh: true, hydrateMessages: false,
-        })).kind).toBe('available');
-
-        storage.getState().applySettingsLocal({ sessionMessageSendMode: 'agent_queue' });
-        const openSession = () => renderScreen(
-            <SessionView id="s1" routeServerId={runtime.serverId} surfaceFocusedOverride surfaceVisibleOverride />,
-            { wrapper: runtime.Wrapper },
-        );
+        const { scope, openSession } = await prepareMainComposer();
         let screen = await openSession();
         const readInput = () => screen.tree.findAllByType('AgentInput' as React.ElementType).at(-1)!;
         const readText = () => {

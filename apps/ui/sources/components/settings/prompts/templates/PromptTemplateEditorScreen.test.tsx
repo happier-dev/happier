@@ -183,13 +183,13 @@ describe('PromptTemplateEditorScreen', () => {
         expect(screen.findByTestId('promptTemplate.save')).toBeTruthy();
     });
 
-    it('explains under the command field why a reserved slash command cannot be saved', async () => {
+    it.each(['/clear', '/goal', '/happier-diagnose'])('explains why reserved command %s cannot be saved', async token => {
         const { PromptTemplateEditorScreen } = await import('./PromptTemplateEditorScreen');
         const screen = await renderScreen(React.createElement(PromptTemplateEditorScreen, { invocationId: null }));
 
         await act(async () => {
             screen.changeTextByTestId('promptTemplate.title', 'Clear');
-            screen.changeTextByTestId('promptTemplate.token', '/clear');
+            screen.changeTextByTestId('promptTemplate.token', token);
         });
         await chooseTarget(screen, 'doc-1');
         await act(async () => {
@@ -316,7 +316,7 @@ describe('PromptTemplateEditorScreen', () => {
         if (!scope) throw new Error('Missing admitted template Account');
         const { writePromptLibraryRecord } = await import('@/sync/api/account/apiPromptLibraryCatalog');
         await writePromptLibraryRecord(scope, { record: { key: 'invocations', value: { v: 1, entries: [{
-            id: 'saved', token: '/daily', title: 'Daily', target: { kind: 'doc', artifactId: 'doc-1', serverId: scope.serverId },
+            id: 'saved', token: state === 'current' ? '/goal' : '/daily', title: 'Daily', target: { kind: 'doc', artifactId: 'doc-1', serverId: scope.serverId },
             behavior: 'insert', allowArgs: false, availableIn: 'session_only',
         }] } }, expectedRevision: 4 });
         catalog.mutations.length = 0;
@@ -375,7 +375,7 @@ describe('PromptTemplateEditorScreen', () => {
             expect(Modal.alert).not.toHaveBeenCalled();
             return;
         }
-        await vi.waitFor(() => expect(catalog.read().record.value).toMatchObject({ entries: [{ id: 'saved', title: 'Weekly',
+        await vi.waitFor(() => expect(catalog.read().record.value).toMatchObject({ entries: [{ id: 'saved', token: '/goal', title: 'Weekly',
             availableIn: 'session_only', target: { serverId: scope.serverId } }] }));
         expect(catalog.mutations).toEqual([{ key: 'invocations', expectedRevision: 5 }]);
         await deleteTemplate();
