@@ -4007,6 +4007,15 @@ export function createDaemonControlApp({
       : tracked && !await trackedAuthorityRemainsCurrent()) {
       return admissionCustodyUnavailable();
     }
+    // Daemon shutdown can close a parked poll while its Session host is still
+    // running. Let that host's existing reconnect wait preserve its cursor.
+    if (request.body.operation.kind === 'external_session.follow.next'
+      && result.ok
+      && result.result.kind === 'external_session.follow.closed'
+      && admissionDrain.isFinalShutdown()) {
+      reply.code(503);
+      return daemonAdmissionRefusedResponse();
+    }
     if (
       request.body.operation.kind
         === 'turn.admission.authorize'
