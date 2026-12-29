@@ -7,10 +7,12 @@ import { failureText } from '../designMessages.js';
 import { say } from '../designText.js';
 import { DesignCommentsList, DesignDiscussionDemand, type DesignCommentThread } from '../editor/designCollaboration.js';
 import type { DesignStudioProposal } from '../designStudioRoutes.js';
+import type { DesignEditorMountInput } from '../mountDesignEditor.js';
 
 type Props = Pick<ComponentProps<typeof DesignCommentComposer>,
   'presentation' | 'where' | 'target' | 'itemEncryptionMode' | 'executeAction' | 'presentFailure' | 'signal' | 'onClose'> & Readonly<{
     focus?: DesignStudioProposal;
+    watchDiscussion?: DesignEditorMountInput['watchDiscussion'];
   }>;
 type ListPage = NonNullable<Awaited<ReturnType<typeof readDesignCanvasDiscussions>>>;
 type ThreadSource = Readonly<{
@@ -19,13 +21,13 @@ type ThreadSource = Readonly<{
   canReply: boolean;
 }>;
 type OpenedThread = { source: ThreadSource; messages: readonly DiscussionOpenedMessageV1[] };
-type Selection = 'new' | 'created' | ThreadSource | { focus: DesignStudioProposal };
+type Selection = 'new' | ThreadSource | { focus: DesignStudioProposal };
 
 const readError = () => say('plugins.design.ui.thisDiscussionCouldNotBe', 'This discussion could not be opened.');
 const noThreadDemand = () => undefined;
 
 export function DesignSystemComments(props: Props) {
-  const { executeAction, target, signal, where, presentFailure } = props;
+  const { executeAction, target, signal, where, presentFailure, watchDiscussion } = props;
   const { serverId, artifactId } = target.ref;
   const accountId = props.presentation.surface.accountScope?.accountId;
   const [selection, select] = useState<Selection | null>(() => props.focus ? { focus: props.focus } : null);
@@ -41,12 +43,13 @@ export function DesignSystemComments(props: Props) {
   const showingList = selection === null;
 
   useEffect(() => {
-    if (selection === 'new' || selection === 'created') return;
+    if (selection === 'new') return;
+    const discussionId = selection && ('focus' in selection ? selection.focus.discussion.discussionId : selection.id);
     const controller = new AbortController();
     const active = AbortSignal.any([signal, controller.signal]);
     setLoading(true);
     setError(undefined);
-    const read = async () => {
+    const read = async (refreshSource: boolean) => {
       if (!selection) {
         const next = await readDesignCanvasDiscussions(executeAction, { serverId, artifactId }, { state, cursor }, active);
         if (!next) throw new Error(readError());
@@ -56,8 +59,7 @@ export function DesignSystemComments(props: Props) {
         return;
       }
       let source: ThreadSource;
-      if ('focus' in selection) {
-        const discussionId = selection.focus.discussion.discussionId;
+      if (discussionId && (refreshSource || 'focus' in selection)) {
         const result = DiscussionDetailsResultV1Schema.parse(await executeAction('discussion.get', { discussionId }, { signal: active }));
         const summary = result.discussion;
         const ref = summary.anchor?.kind === 'canvas' ? summary.anchor.canvas.ref : null;
@@ -65,21 +67,62 @@ export function DesignSystemComments(props: Props) {
           throw new Error(readError());
         source = { id: discussionId, resolved: summary.archivedAt !== null,
           canReply: summary.capabilities.postMessages };
-      } else {
+      } else if ('id' in selection) {
         source = selection;
+      } else {
+        return;
       }
       const result = await readDesignDiscussionMessages(executeAction, serverId, { discussionId: source.id }, active);
       if (!active.aborted) {
         if (!result?.messages.some(message => message.seq === 1)) throw new Error(readError());
-        setOpened({ source, messages: [...result.messages].sort((a, b) => a.seq - b.seq) });
+        setOpened(current => {
+          // A local reply acknowledged during this read can be newer than its snapshot.
+          const newer = current?.source.id === source.id
+            ? current.messages.filter(message => message.seq > result.throughSeq) : [];
+          return { source, messages: [...result.messages, ...newer].sort((a, b) => a.seq - b.seq) };
+        });
       }
     };
-    void read().catch(async error => {
-      const text = await failureText(error, readError(), presentFailure, active);
-      if (!active.aborted) setError(text);
-    }).finally(() => { if (!active.aborted) setLoading(false); });
-    return () => controller.abort();
-  }, [artifactId, cursor, executeAction, presentFailure, request, selection, serverId, signal, state]);
+    let reading = false;
+    let invalidated = false;
+    const refresh = (refreshSource: boolean) => {
+      if (active.aborted) return;
+      if (reading) {
+        invalidated ||= refreshSource;
+        return;
+      }
+      reading = true;
+      void read(refreshSource).catch(async error => {
+        const text = await failureText(error, readError(), presentFailure, active);
+        if (!active.aborted) setError(text);
+      }).finally(() => {
+        reading = false;
+        if (active.aborted) return;
+        setLoading(false);
+        if (invalidated) {
+          invalidated = false;
+          refresh(true);
+        }
+      });
+    };
+    let subscription: Awaited<ReturnType<NonNullable<Props['watchDiscussion']>>> | undefined;
+    if (discussionId && watchDiscussion) {
+      void watchDiscussion(discussionId, () => refresh(true), { signal: active }).then(async opened => {
+        if (active.aborted) await opened.dispose();
+        else subscription = opened;
+      }).catch(() => {
+        // The thread can still be opened when the host cannot watch it.
+      }).then(() => refresh(false));
+    } else {
+      refresh(false);
+    }
+    return () => {
+      controller.abort();
+      void Promise.resolve().then(() => subscription?.dispose()).catch(() => {
+        // The abort already retired this sheet's ownership of the watch.
+      });
+    };
+  }, [artifactId, cursor, executeAction, presentFailure, request, selection, serverId, signal, state, watchDiscussion]);
 
   const threads = useMemo(() => page?.threads.flatMap(({ first, archived, messageSeq }) => {
     const { comment } = projectDesignDiscussionMessage(first, accountId);
@@ -145,8 +188,8 @@ export function DesignSystemComments(props: Props) {
           onThreadCreated={() => {
             if (!created.current) return;
             setOpened(created.current);
+            select(created.current.source);
             created.current = undefined;
-            select('created');
           }}
           onClose={showList} />
       ) : error ? <div className="dce-empty" role="alert">{error}

@@ -490,7 +490,7 @@ export async function mountDesignPage(context: RenderContext) {
         showStudioView({ kind: 'system', artifactId, ...(scope ? { scope } : {}), ...(systemTab ? { systemTab } : {}), ...(binary ? { binary } : {}), onBack: goHome,
             serverId, currentUiContextHost: hostApi, onStoreReplace: () => showSavedSystem(artifactId, systemTab, scope),
             onStoreCopy: id => { void openSavedSystem(id).catch(unavailable); },
-            signedInLink, commentFocus, commentPresentation: { hostApi, surface: context.surface, expressionHost },
+            signedInLink, commentFocus, watchDiscussion, commentPresentation: { hostApi, surface: context.surface, expressionHost },
             onDuplicate: (source, copySignal) => duplicateSavedDesign({ ...source, artifactId }, copySignal),
             onShare: () => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share' }, options) });
     }

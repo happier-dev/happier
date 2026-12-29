@@ -95,6 +95,7 @@ type SavedSystemActions = Readonly<{
   signedInLink?: boolean;
   commentPresentation: ComponentProps<typeof DesignSystemComments>['presentation'];
   commentFocus?: DesignStudioProposal;
+  watchDiscussion?: ComponentProps<typeof DesignSystemComments>['watchDiscussion'];
   onShare?(): Promise<unknown>;
   onDuplicate?(source: { title: string; revision: ArtifactRevisionV1 }, signal: AbortSignal): Promise<void>;
   serverId: string;
@@ -118,6 +119,7 @@ function SavedSystem({
   signedInLink,
   commentPresentation,
   commentFocus,
+  watchDiscussion,
   onDuplicate,
   serverId,
   currentUiContextHost,
@@ -199,6 +201,7 @@ function SavedSystem({
       {commentOpen ? <DesignSystemComments
         presentation={commentPresentation}
         focus={focus}
+        watchDiscussion={watchDiscussion}
         where={title || say('plugins.design.ui.designSystem', 'Design system')}
         target={{ v: 1, ref: { artifactId, serverId }, baseRevision: opened.revision }}
         itemEncryptionMode={opened.document.storageMode}

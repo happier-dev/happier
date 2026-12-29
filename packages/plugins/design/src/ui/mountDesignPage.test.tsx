@@ -315,6 +315,69 @@ it.each([
     expect(focused.root.querySelector('[data-focused-comment]')?.textContent).toContain('Try the lighter blue.');
 });
 
+it('shows pushed replies and archive in the open System thread', async () => {
+    const { root, artifact, context } = studioFixture(390);
+    const home = await createDesignMixFixture();
+    onTestFinished(() => home.dispose());
+    const system = {
+        v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '# Studio kit',
+        tokenModes: [], provenance: [], assets: [], specimens: [],
+    };
+    const anchor = { kind: 'canvas', canvas: { ref: { serverId: 'home', artifactId: 'system' }, revision: artifact.revision } };
+    const thread = await home.executeNative('discussion.create', {
+        creationLocalId: 'thread', title: 'Accent colours', anchor,
+        firstMessage: { localId: 'first', content: { v: 1, parts: [{ t: 'text', text: 'Can we soften the accent?' }] } },
+    }) as { discussion: { id: string }; firstMessage: { id: string } };
+    const discussionId = thread.discussion.id;
+    const listeners = new Set<(event: ResourceSubscriptionEvent) => void>();
+    let archived = false;
+    const { DiscussionDetailsResultV1Schema } = await import('@happier-dev/plugin-sdk/actions');
+    await act(() => mountDesignPageFixture({ ...context, subPath: 'system/system', hostApi: {
+        async executeAction(id: string, input: Parameters<typeof home.executeNative>[1]) {
+            if (id === 'artifact.get') return { artifact: { ...artifact, artifactId: 'system', access: 'owner', storageMode: 'plain',
+                header: { kind: system.kind, title: 'Studio kit' }, body: JSON.stringify(system) } };
+            const response = await home.executeNative(id, input);
+            if (id !== 'discussion.get' || !archived) return response;
+            const summary = DiscussionDetailsResultV1Schema.parse(response);
+            return { ...summary, discussion: { ...summary.discussion, archivedAt: 3,
+                capabilities: { ...summary.discussion.capabilities, archive: false, restore: true, postMessages: false } } };
+        },
+        async watchResource(resource: { hostRead: string; input: { discussionId?: string } }, listener: (event: ResourceSubscriptionEvent) => void) {
+            if (resource.hostRead === 'discussion.get' && resource.input.discussionId === discussionId) listeners.add(listener);
+            return { dispose() { listeners.delete(listener); } };
+        },
+    } }));
+    await act(async () => root.querySelector<HTMLButtonElement>('button[aria-label="Comment"]')!.click());
+    const selected = [...root.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('Can we soften the accent?'))!;
+    const sheet = selected.closest('.dce')!;
+    await act(async () => selected.click());
+    const draft = sheet.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')!;
+    expect(draft).toBeTruthy();
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(draft, 'A draft still in progress');
+        draft.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const push = () => act(async () => {
+        for (const listener of listeners) {
+            listener({ version: 1, subscriptionId: 'thread', kind: 'invalidated', digest: `sha256:${'a'.repeat(64)}` });
+        }
+    });
+    await home.executeNative('discussion.reply', {
+        discussionId, replyTarget: { kind: 'message', messageId: thread.firstMessage.id },
+        localId: 'remote-reply', content: { v: 1, parts: [{ t: 'text', text: 'The other editor suggests lighter blue.' }] },
+    });
+    await push();
+    expect(sheet.querySelector('.dce-thread .msgs')?.textContent).toContain('The other editor suggests lighter blue.');
+    expect(sheet.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')?.value).toBe('A draft still in progress');
+
+    archived = true;
+    await push();
+    expect(sheet.querySelector('.dce-thread .msgs')?.textContent).toContain('The other editor suggests lighter blue.');
+    expect(sheet.querySelector('textarea[aria-label="Comment"]')).toBeNull();
+    await act(async () => sheet.querySelector<HTMLButtonElement>('button[aria-label="Back"]')!.click());
+    expect(listeners.size).toBe(0);
+});
+
 it('keeps the open System thread unchanged when an earlier comment or reply finishes', async () => {
     const { root, artifact, context } = studioFixture(390);
     const home = await createDesignMixFixture();
