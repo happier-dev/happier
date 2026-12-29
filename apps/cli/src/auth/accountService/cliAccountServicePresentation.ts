@@ -39,16 +39,15 @@ export async function resolveCliSelectedAccountServicePresentation(input: Readon
     const directory = AccountDirectoryCapabilitiesSchema.safeParse(
       snapshot.features.capabilities.accountDirectory,
     );
-    const displayName = snapshot.features.accountServicePresentation?.displayName.trim();
     if (
       identity !== selection.serverIdentityId
       || canonicalServerUrl !== selection.canonicalServerUrl
       || !directory.success
       || !directory.data.homeDirectory
-      || !displayName
     ) {
       return null;
     }
+    const displayName = snapshot.features.accountServicePresentation?.displayName.trim() || new URL(selection.endpoint).hostname;
     return { displayName, endpoint: selection.endpoint, serverIdentityId: identity };
   } catch (error) {
     if (error instanceof HomeClientCertificateUnavailableError) throw error;
