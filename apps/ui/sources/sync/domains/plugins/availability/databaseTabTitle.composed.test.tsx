@@ -74,7 +74,7 @@ vi.mock('./generatedBundledPluginUiArtifacts', async () => {
     const projectRoot = join(root, 'packages/plugins/database-workbench');
     const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
     const graphs = [];
-    for (const [artifactId, entry] of [['database-workbench-native', 'WorkbenchPage.tsx'], ['database-rail-native', 'DatabaseRailTab.tsx']] as const) {
+    for (const [artifactId, entry] of [['database-workbench-native', 'WorkbenchPage.tsx'], ['database-rail-native', 'DatabaseRailTab.tsx'], ['database-panel-native', 'DatabasesPanel.tsx']] as const) {
         const compiled = await compileUniversalPluginUiCommonJs({ projectRoot, entryPath: join(projectRoot, 'src/ui/surface', entry), artifactId,
             requestedExports: ['renderSurface'], exportConditions: ['happier-source'],
             resolveSourceImport: (specifier: string) => packages.has(runtime.packageNameOfSpecifier(specifier))
@@ -204,7 +204,7 @@ function answerAction(localId: string, _input: unknown, databases: readonly Data
 }
 
 /** One daemon that knows these databases; `hold` keeps one unanswered, as a page still loading sees it. */
-async function serveDatabases(databases: readonly DatabaseDescriptorV1[], bundledInstallation = false) {
+async function serveDatabases(databases: readonly DatabaseDescriptorV1[], bundledInstallation = false, activationRefused = false) {
     const { PluginProjectionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
     const { encodeBase64 } = await import('@/encryption/base64');
     const { createHash } = await import('node:crypto');
@@ -228,7 +228,13 @@ async function serveDatabases(databases: readonly DatabaseDescriptorV1[], bundle
                 resourceSelections: [], scopedGrants: [], serviceAvailability: [], operatingSystemAuthorization: [] } }])),
         familiesById: { pluginUi: { family: 'pluginUi', entriesById: Object.fromEntries(Object.entries(declaration.entriesById)
             .map(([id, entry]) => [id, { ...entry, occurrenceId: 'database-install', executionOrigin,
-                ...(id.startsWith('surfacePlacement:') ? { runtime: { resourceCapability: { readable: true, dynamic: true } } } : {}) }])) } } });
+                ...(id.startsWith('surfacePlacement:') ? { runtime: { resourceCapability: { readable: true, dynamic: true } } } : {}) }])) } },
+        ...(activationRefused ? { actionsById: {}, diagnostics: [{
+            version: 1, id: 'database-activation-diagnostic', data: { code: 'plugin_activation_failed', severity: 'error' },
+            plugin: { id: PLUGIN_ID, version: declaration.pluginVersion, source: 'bundled' }, stage: 'activation',
+            host: 'daemon', platform: 'linux', occurredAtMs: 1, resolution: { state: 'current' },
+        }] } : {}),
+    });
     const held = new Map<string, { ready: Promise<void>; release(): void }>();
     const seen: string[] = [];
     function pageFor(resource: PluginUiHostReadReferenceV1) {
@@ -296,10 +302,12 @@ async function serveDatabases(databases: readonly DatabaseDescriptorV1[], bundle
     }, release(label: string) { held.get(label)?.release(); held.delete(label); }, seen };
 }
 
-async function signIn() {
+async function signIn(otherMachineOffline = false) {
     const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
     await account.restore({ currentAccount: true, machines: [createMachineFixture({ id: MACHINE_ID, installationId: INSTALLATION_ID,
-        installationPublicKey, active: true, activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState })],
+        installationPublicKey, active: true, activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState }),
+        ...(otherMachineOffline ? [createMachineFixture({ id: 'database-other-machine', installationId: 'other-installation',
+            active: false, activeAt: 1 })] : [])],
         features: createRootLayoutFeaturesResponse({ features: {
             plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } },
             machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } },
@@ -791,6 +799,59 @@ async function signInBeforeSharing() {
                 rows: { v: 1, after: 0, page: { changes: [change], nextCursor: change.cursor } } } });
     };
 }
+
+describe('the Project checkout database connection', () => {
+    it.each([
+        { fleet: 'one computer', otherMachineOffline: false, activationRefused: false },
+        { fleet: 'another offline computer', otherMachineOffline: true, activationRefused: false },
+        { fleet: 'another offline computer and a checkout activation refusal', otherMachineOffline: true, activationRefused: true },
+    ])('settles opening a checkout SQLite file with $fleet', async ({ otherMachineOffline, activationRefused }) => {
+        const scope = await signIn(otherMachineOffline);
+        const daemon = await serveDatabases([], true, activationRefused);
+        const { ProjectRightPanelServicesView } = await import('@/components/projects/detail/services/ProjectRightPanelServicesView');
+        const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { buildLocalServiceInventoryState } = await import('@/dev/testkit');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const checkout = { id: 'database-checkout', serverId: scope.serverId, machineId: MACHINE_ID,
+            rootPath: '/project', projectKey: 'database-checkout' };
+        applyProjectAccountRowsFixture(storage, { workspaceRefs: [{ ...checkout, createdAtMs: 1 }] });
+        const screen = await renderWithAppProviders(<TitleFixtureShell>
+            <ProjectRightPanelServicesView machineId={checkout.machineId} serverId={checkout.serverId}
+                workspaceRoot={checkout.rootPath} workspaceRefId={checkout.id}
+                inventoryState={buildLocalServiceInventoryState({ rows: [] })} launcherState={null} publicPreviewState={null} />
+        </TitleFixtureShell>);
+        const press = (testID: string) => screen.tree.root.findAllByProps({ testID })
+            .find(node => typeof node.props.onPress === 'function');
+        const settle = async (check: () => void) => waitForHomeGovernance(async () => { await flushHookEffects(); check(); });
+        const diagnostics = () => JSON.stringify({ seen: daemon.seen, text: inspect(screen).text(), failures: inspect(screen).failures() });
+        try {
+            await settle(() => expect(press('database.panel.connect'), diagnostics()).toBeDefined());
+            await act(async () => { press('database.panel.connect')!.props.onPress(); });
+            await settle(() => expect(press('database-connect-source:file'), diagnostics()).toBeDefined());
+            await act(async () => { press('database-connect-source:file')!.props.onPress(); });
+            const path = () => screen.tree.root.findAll(node => typeof node.props.onChangeText === 'function'
+                && node.props.placeholder === 'Path relative to the checkout').at(-1);
+            await settle(() => expect(path(), diagnostics()).toBeDefined());
+            await act(async () => { path()!.props.onChangeText('example.sqlite'); });
+            const open = () => screen.tree.root.findAll(node => typeof node.props.onPress === 'function'
+                && !node.props.disabled && (node.props.title === 'Open SQLite file' || node.props.accessibilityLabel === 'Open SQLite file')).at(-1);
+            await settle(() => expect(open(), diagnostics()).toBeDefined());
+            await act(async () => { open()!.props.onPress(); });
+            if (activationRefused) {
+                await settle(() => {
+                    const failures = screen.tree.root.findAll(node => node.props.failure?.errorCode)
+                        .map(node => node.props.failure);
+                    expect(failures, diagnostics()).toContainEqual(expect.objectContaining({
+                        errorCode: 'plugin_activation_failed', effectAttempted: false,
+                    }));
+                });
+                expect(daemon.seen).not.toContain('signed ' + DATABASE_DESCRIBE_ACTION_ID_V1);
+            } else {
+                await settle(() => expect(daemon.seen, diagnostics()).toContain('signed ' + DATABASE_DESCRIBE_ACTION_ID_V1));
+            }
+        } finally { await screen.unmount(); }
+    });
+});
 
 describe('the first Connect on a newly available computer', () => {
     it.each([

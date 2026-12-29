@@ -131,7 +131,7 @@ export function createPluginSurfaceActionControls(input: Readonly<{
     resolveContributedAction?: PluginSurfaceContributedActionDescriptorResolver;
     readMountedActionMachineId?(occurrenceId?: string): string | undefined;
     resolveMountedActionMachine?(action: PluginContributionIdentityV1, signal: AbortSignal):
-        Promise<Readonly<{ machineId: string }> | Readonly<{ error: string }> | undefined>;
+        Promise<Readonly<{ machineId: string }> | Readonly<{ error: string; errorCode: string }> | undefined>;
     environmentDatabaseTarget?: EnvironmentDatabaseSurfaceTarget;
     projectionScope?: ServerAccountScope;
     accountLifetime?: ServerAccountScopeLifetime;
@@ -296,7 +296,7 @@ export function createPluginSurfaceActionControls(input: Readonly<{
                 if (!machineId && occurrenceId === undefined && input.resolveMountedActionMachine) {
                     const resolved = await input.resolveMountedActionMachine(contributed, signal);
                     if (resolved && 'error' in resolved) {
-                        return { ok: false, errorCode: 'plugin_action_machine_required', error: resolved.error, effectAttempted: false };
+                        return { ok: false, errorCode: resolved.errorCode, error: resolved.error, effectAttempted: false };
                     }
                     machineId = resolved?.machineId;
                 }

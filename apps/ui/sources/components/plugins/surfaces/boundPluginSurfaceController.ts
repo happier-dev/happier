@@ -1670,8 +1670,13 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 if (target && areServerProfileIdentifiersEquivalent(target.serverId ?? homeFamilyScope.serverId, homeFamilyScope.serverId)) {
                     return { machineId: target.machineId };
                 }
-                return { error: target === null ? t('settingsPlugins.targetSelection.noMachine')
-                    : describeUnreachableMachine()?.sentence ?? t('settingsPlugins.targetSelection.selectionRequired') };
+                const reasons = target === undefined ? readActionInputFacts().executionOriginRefusal?.reasons : undefined;
+                return {
+                    errorCode: reasons?.length === 1 && reasons[0] === 'activation_refused'
+                        ? 'plugin_activation_failed' : 'plugin_action_machine_required',
+                    error: target === null ? t('settingsPlugins.targetSelection.noMachine')
+                        : describeUnreachableMachine()?.sentence ?? t('settingsPlugins.targetSelection.selectionRequired'),
+                };
             },
             ...(areServerAccountScopesEqual(homeFamilyScope, getActiveServerAccountScope()) ? { projectionScope: homeFamilyScope } : {}),
             signal: mountLifetime.signal, isCurrent: isInteractionCurrent,
