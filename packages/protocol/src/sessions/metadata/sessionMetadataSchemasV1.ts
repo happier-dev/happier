@@ -1415,10 +1415,10 @@ const SessionOwnerPrivateWorkV1Schema = lazyZodSchema(() => z.omit(SessionOwnerW
   bot: true, createdAsBot: true, sessionWorkStateV1: true,
   sessionWorkflowActivityHeadlineV1: true, sessionAgentActivityHeadlineV1: true,
 }));
-const SessionOwnerCompatibilityFlatWorkShapeV1 = lazyZodSchema(() => z.pick(SessionOwnerWorkV1Schema, {
+const SessionOwnerCompatibilityFlatWorkV1Schema = lazyZodSchema(() => z.pick(SessionOwnerWorkV1Schema, {
   bot: true, createdAsBot: true, sessionWorkStateV1: true,
   sessionWorkflowActivityHeadlineV1: true, sessionAgentActivityHeadlineV1: true,
-})).shape;
+}));
 
 const SessionOwnerBackendTargetV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
@@ -1606,7 +1606,7 @@ export const SessionOwnerCompatibilityViewV1Schema = lazyZodSchema(() => z.stric
   ...SessionOwnerHistoryV1Schema.shape,
   ...SessionOwnerHandoffV1Schema.shape,
   ...SessionOwnerCursorsV1Schema.shape,
-  ...SessionOwnerCompatibilityFlatWorkShapeV1,
+  ...SessionOwnerCompatibilityFlatWorkV1Schema.shape,
   work: z.optional(SessionOwnerPrivateWorkV1Schema),
   ...SessionOwnerSystemV1Schema.shape,
 }).check(z.superRefine((value, context) => {
