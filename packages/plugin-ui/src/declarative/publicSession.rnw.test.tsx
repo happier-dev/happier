@@ -83,6 +83,21 @@ describe('public Session portable declarative rendering', () => {
             expect(mounted.container.textContent).not.toContain('undisplayed-secret');
         } finally { mounted.unmount(); }
     });
+    it('writes its plain words in the face of the page around it, not the browser\'s own', () => {
+        const { theme } = createSurfaceContext();
+        const root = PluginDeclarativeNodeV2Schema.parse({ kind: 'stack', children: [
+            { kind: 'text', text: 'Source: Database query' }, { kind: 'status', label: 'Data as of', value: 'noon' },
+        ] });
+        const mounted = mountThroughReactNativeWeb(createElement('div', null, buildPublicSessionDeclarativeView({ version: 1, root },
+            { ...theme, typography: { ...theme.typography, body: { ...theme.typography.body, fontFamily: 'PageFace' } } })));
+        try {
+            const faces = ['Source: Database query', 'Data as of', 'noon'].map(words => {
+                const element = [...mounted.container.querySelectorAll('*')].filter(node => node.textContent === words).at(-1)!;
+                return getComputedStyle(element).fontFamily;
+            });
+            expect(faces).toEqual(['PageFace', 'PageFace', 'PageFace']);
+        } finally { mounted.unmount(); }
+    });
     it('gives each child of a vertical stack the full width and lets only a horizontal stack wrap', () => {
         const child = { kind: 'state', state: 'empty', title: 'Orders' };
         const mounted = mountThroughReactNativeWeb(createElement('div', null, buildPublicSessionDeclarativeView({ version: 1,

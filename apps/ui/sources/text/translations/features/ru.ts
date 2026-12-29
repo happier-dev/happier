@@ -25034,6 +25034,7 @@ const ru: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: 'Новое расписание',
+        viewPrompt: ({ title }: { title: string }) => `Прочитай представление данных «${title}» и скажи, что изменилось с прошлого раза.`,
         fundedProvisioning: 'Использовать облачный компьютер Home',
         fundedProvisioningProvider: 'Провайдера выбирает Home.',
         fundedProvisioningBeforeTriggers: "Ваши триггеры перед запуском сессии там не проверяются.",

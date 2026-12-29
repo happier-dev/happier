@@ -24995,6 +24995,7 @@ const it: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: 'Nuova pianificazione',
+        viewPrompt: ({ title }: { title: string }) => `Leggi la vista dati «${title}» e dimmi cosa è cambiato dall’ultima volta.`,
         fundedProvisioning: 'Usa un computer cloud della Home',
         fundedProvisioningProvider: 'La Home sceglie il fornitore.',
         fundedProvisioningBeforeTriggers: "I tuoi trigger prima dell’avvio di una sessione non vengono controllati lì.",

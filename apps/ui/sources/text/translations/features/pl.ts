@@ -25023,6 +25023,7 @@ const pl: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: 'Nowy harmonogram',
+        viewPrompt: ({ title }: { title: string }) => `Odczytaj widok danych „${title}” i powiedz, co się zmieniło od ostatniego razu.`,
         fundedProvisioning: 'Użyj komputera w chmurze z Home',
         fundedProvisioningProvider: 'Dostawcę wybiera Home.',
         fundedProvisioningBeforeTriggers: "Twoje wyzwalacze przed rozpoczęciem sesji nie są tam sprawdzane.",

@@ -191,6 +191,8 @@ type TriggerPopoverBaseProps = Readonly<{
     actionChoices?: ActionChoices;
     /** A new trigger's starting Then ("Add to a workflow…" starts on Run a workflow); defaults to Send a prompt. */
     initialThenKind?: TriggerThenKind;
+    /** A new trigger's starting prompt, for a Then that starts on Send a prompt. */
+    initialPrompt?: string;
     initialEventSeed?: PluginEventAutomationSetupSeed;
     /** Whether opening with `initialEventSeed` jumps straight into the pushed Event editor. Defaults to `Boolean(initialEventSeed)`. */
     autoOpenEventEditor?: boolean;
@@ -490,7 +492,8 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
     const allowsObservationOnly = triggerScope === 'account' && props.showThen !== false;
     const observationOnly = allowsObservationOnly && when.kind === 'pluginEvent' ? when.observationOnly : undefined;
     const [draftThen, setThen] = React.useState<TriggerThenValue>(() => props.initial?.then
-        ?? (props.initialActionTargets?.[0] ? readTriggerThen(props.initialActionTargets[0], { kind: 'detached_run' }) : createDefaultThen(props.initialThenKind ?? 'sendPrompt')));
+        ?? (props.initialActionTargets?.[0] ? readTriggerThen(props.initialActionTargets[0], { kind: 'detached_run' })
+            : props.initialPrompt === undefined ? createDefaultThen(props.initialThenKind ?? 'sendPrompt') : { kind: 'sendPrompt', prompt: props.initialPrompt }));
     const savedThen = React.useRef(draftThen).current;
     const fixedWorkflowRef = props.fixedWorkflow?.ref;
     const then = React.useMemo<TriggerThenValue>(() => fixedWorkflowRef !== undefined

@@ -24892,6 +24892,7 @@ const zhHant: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: '新增排程',
+        viewPrompt: ({ title }: { title: string }) => `讀取資料檢視「${title}」，告訴我自上次以來有什麼變化。`,
         fundedProvisioning: '使用 Home 提供的雲端電腦',
         fundedProvisioningProvider: '由 Home 選擇供應商。',
         fundedProvisioningBeforeTriggers: "你在啟動工作階段之前的觸發器不會在那裡檢查。",

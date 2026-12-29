@@ -24934,6 +24934,7 @@ const es: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: 'Nuevo horario',
+        viewPrompt: ({ title }: { title: string }) => `Lee la vista de datos «${title}» y dime qué ha cambiado desde la última vez.`,
         fundedProvisioning: 'Usar un ordenador en la nube del Home',
         fundedProvisioningProvider: 'El Home elige el proveedor.',
         fundedProvisioningBeforeTriggers: "Tus disparadores antes de iniciar una sesión no se comprueban allí.",

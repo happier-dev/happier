@@ -24504,6 +24504,7 @@ const de: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: 'Neuer Zeitplan',
+        viewPrompt: ({ title }: { title: string }) => `Lies die Datenansicht „${title}“ und sag mir, was sich seit dem letzten Mal geändert hat.`,
         fundedProvisioning: 'Cloud-Computer des Homes verwenden',
         fundedProvisioningProvider: 'Das Home wählt den Anbieter.',
         fundedProvisioningBeforeTriggers: "Deine Auslöser vor dem Starten einer Session werden dort nicht geprüft.",

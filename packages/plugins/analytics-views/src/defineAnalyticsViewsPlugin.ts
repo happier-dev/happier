@@ -66,7 +66,7 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
                 inputSchema: widgetInputSchema,
             }, {
                 id: ANALYTICS_VIEW_DETAIL_ID, container: 'appPage', target: { kind: 'app' },
-                title: { key: 'plugin.analyticsViews.savedView', fallback: 'Data View' }, renderer: ANALYTICS_VIEW_DETAIL_RENDERER_ID,
+                title: { key: 'plugin.analyticsViews.savedView', fallback: 'Data View' }, icon: 'chart', renderer: ANALYTICS_VIEW_DETAIL_RENDERER_ID,
             }],
         },
         resources: {

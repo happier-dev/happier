@@ -24871,6 +24871,7 @@ const zhHans: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: '新建计划',
+        viewPrompt: ({ title }: { title: string }) => `读取数据视图“${title}”，告诉我自上次以来有什么变化。`,
         fundedProvisioning: '使用 Home 提供的云电脑',
         fundedProvisioningProvider: '由 Home 选择提供商。',
         fundedProvisioningBeforeTriggers: "你在启动会话之前的触发器不会在那里检查。",

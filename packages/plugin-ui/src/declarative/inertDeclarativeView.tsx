@@ -1,4 +1,4 @@
-import { createElement, type ReactNode } from 'react';
+import { createContext, createElement, useContext, type ComponentProps, type ReactNode } from 'react';
 import { PluginDeclarativeNodeV2Schema } from '@happier-dev/plugin-sdk/ui';
 import {
   readPluginDeclarativeDataFieldV1,
@@ -6,9 +6,11 @@ import {
 } from '@happier-dev/plugin-sdk/ui';
 
 import type { HappierUiTheme } from '../environment/index.js';
+import { useOptionalHappierUiTypography } from '../environment/context.js';
 import { HappierMarkdown } from '../presentation/content/Markdown.js';
 import { HappierSpinner } from '../presentation/feedback/Spinner.js';
 import { HappierText } from '../presentation/text/Text.js';
+import { resolveHappierTypeRoleStyle } from '../presentation/text/typeRole.js';
 import {
   readDeclarativeText,
   renderDeclarativeNode,
@@ -24,11 +26,22 @@ export type InertDeclarativeLabels = Readonly<{
   incomplete: string;
 }>;
 
+const InertThemeContext = createContext<HappierUiTheme | null>(null);
+
+/**
+ * The document's plain text in the reading face of the page around it. A host Text without a type role has no
+ * family of its own, and on the web that is the browser's default face, not the page's.
+ */
+function InertText({ style, ...props }: ComponentProps<DeclarativeRenderingHost['Text']>) {
+  const role = resolveHappierTypeRoleStyle('body', useContext(InertThemeContext), useOptionalHappierUiTypography());
+  return createElement(HappierText, { ...props, style: { ...role, ...style } });
+}
+
 function createInertRenderingHost(
   labels: InertDeclarativeLabels,
 ): DeclarativeRenderingHost {
   return {
-    Text: HappierText,
+    Text: InertText,
     renderIcon: () => null,
     renderMarkdown: (input) => createElement(HappierMarkdown, input),
     renderSpinner: (color) =>
@@ -72,7 +85,7 @@ export function renderDeclarativeView(
   labels: InertDeclarativeLabels,
   tablePaging?: DeclarativeTablePaging,
 ): ReactNode {
-  return renderDeclarativeNode(root, {
+  return createElement(InertThemeContext.Provider, { value: theme }, renderDeclarativeNode(root, {
     tablePaging,
     host: createInertRenderingHost(labels),
     presentationTheme: theme,
@@ -81,5 +94,5 @@ export function renderDeclarativeView(
     resolveAction: () => null,
     renderField: () => null,
     renderCollectionList: () => null,
-  });
+  }));
 }

@@ -31,7 +31,7 @@ import {
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import * as transport from '@happier-dev/plugin-sdk/protocol';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
-import { defineUiSurface, usePluginTheme } from '@happier-dev/plugin-ui';
+import { defineUiSurface, formatHappierAsOfTime, usePluginTheme } from '@happier-dev/plugin-ui';
 import { renderDeclarativeView } from '@happier-dev/plugin-ui/declarative';
 import type { PluginUiDataClient } from '@happier-dev/plugin-ui/data';
 import { usePluginUiSurfaceBridge } from '@happier-dev/plugin-ui/advanced';
@@ -2161,6 +2161,7 @@ describe('saved queries in the Console', () => {
       authorPlugin: { id: pluginId, version: '0.0.0' },
       surface: onBoard ? readBoard : renderSavedView,
       surfaceContext: createSurfaceContextFixture({
+        locale: 'en',
         mount: { kind: 'destination', destination: { pluginId, localId: ANALYTICS_VIEW_DETAIL_ID }, container: 'appPage' },
         target: { kind: 'app' },
       }),
@@ -2230,7 +2231,8 @@ describe('saved queries in the Console', () => {
     const expectChart = async (value: number, time: string) => {
       expect(document.querySelector('[data-testid="plugin-declarative-chart"]')?.getAttribute('aria-label'))
         .toMatch(new RegExp(`\\b${value}\\b`));
-      expect(await page.queryByText(`Dec 10, 2026, ${time} PM UTC`)).toBeTruthy();
+      const observed = Date.parse(`2026-12-10T${time}:00Z`);
+      expect(await page.queryByText(`as of ${formatHappierAsOfTime(observed, undefined, 'en')}`)).toBeTruthy();
     };
     await vi.waitFor(() => expectChart(81, '12:00'));
     const initialReads = statements().length;
@@ -2373,7 +2375,7 @@ describe('saved queries in the Console', () => {
       });
       expect(document.body.textContent).toContain('Plugin content may be out of date');
       expect(await page.queryByText('Daily orders')).toBeTruthy();
-      expect(await page.queryByText('Data as of')).toBeTruthy();
+      expect(document.body.textContent).toContain('as of ');
 
       const reopened = await openPage('saved-chart-reopened-during-outage');
       try {
@@ -2392,7 +2394,7 @@ describe('saved queries in the Console', () => {
       });
       await vi.waitFor(async () => expect(await page.queryByText('Couldn’t open this Data View')).toBeTruthy());
       expect(await page.queryByText('Daily orders')).toBeFalsy();
-      expect(await page.queryByText('Data as of')).toBeFalsy();
+      expect(document.body.textContent).not.toContain('as of ');
     }
   });
 

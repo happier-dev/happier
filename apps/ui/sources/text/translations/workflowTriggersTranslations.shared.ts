@@ -600,6 +600,7 @@ export const en = {
     },
     hosted: {
         newSchedule: 'New schedule',
+        viewPrompt: ({ title }: { title: string }) => `Read the Data View “${title}” and tell me what changed since the last time.`,
         fundedProvisioning: 'Use a cloud computer from the Home',
         fundedProvisioningProvider: 'The Home chooses the provider.',
         fundedProvisioningBeforeTriggers: "Your Before triggers for starting a Session aren't checked there.",

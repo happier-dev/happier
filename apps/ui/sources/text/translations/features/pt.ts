@@ -24980,6 +24980,7 @@ const pt: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: 'Novo agendamento',
+        viewPrompt: ({ title }: { title: string }) => `Leia a vista de dados “${title}” e diga o que mudou desde a última vez.`,
         fundedProvisioning: 'Usar um computador na nuvem do Home',
         fundedProvisioningProvider: 'O Home escolhe o fornecedor.',
         fundedProvisioningBeforeTriggers: "Os teus gatilhos antes de iniciar uma sessão não são verificados aí.",

@@ -13,6 +13,8 @@ import { createCanonicalPluginReactNativeHostApiAdapter } from '../reactNative/h
 import { createPluginSurfaceHostApi } from './createPluginSurfaceHostApi';
 import { createPluginSurfaceLocalHostHandlers } from './pluginSurfaceLocalHostHandlers';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
+import { storage } from '@/sync/domains/state/storageStore';
+import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { registerSessionPresentationOnlyTarget } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 
 vi.mock('@/components/sharing/documents/showDocumentShareSheet', () => ({ showDocumentShareSheet: vi.fn() }));
@@ -68,6 +70,34 @@ it('opens the existing document share sheet for an Artifact admitted in the moun
     } finally {
         adapter.dispose();
         host.dispose?.();
+    }
+});
+
+it('opens New schedule on the named Data View, only for the Account Workflows shows', async () => {
+    const open = async (scope: { serverId: string; accountId: string }) => {
+        const host = createPluginSurfaceHostApi({ surfaceContext: workbench,
+            handlers: createPluginSurfaceLocalHostHandlers({ surfaceContext: workbench, deviceScope: scope }) });
+        try {
+            return await host.handleRequest({ version: 1, requestId: 'schedule', surface: workbench, method: 'openResource',
+                payload: { kind: 'artifact', artifactId: 'view-orders', presentation: 'schedule', name: 'Orders per day' } });
+        } finally { host.dispose?.(); }
+    };
+    const push = vi.mocked(router.push);
+    push.mockClear();
+    const previous = storage.getState();
+    const previousHome = getAppliedActiveServerSnapshot();
+    const wasAvailable = isAppliedActiveServerRuntimeAvailable();
+    const viewer = { serverId: 'home', accountId: 'author' };
+    publishAppliedActiveServerSnapshot({ serverId: viewer.serverId, serverUrl: 'https://home.example.test', generation: 1 }, true);
+    storage.setState({ profileScope: viewer, settingsScope: viewer });
+    try {
+        expect(await open({ ...viewer, accountId: 'another' })).toMatchObject({ code: 'unavailable' });
+        expect(push).not.toHaveBeenCalled();
+        expect(await open(viewer)).toBeNull();
+        expect(push).toHaveBeenCalledWith({ pathname: '/workflows', params: { scheduleView: 'view-orders', scheduleViewName: 'Orders per day' } });
+    } finally {
+        storage.setState(previous);
+        publishAppliedActiveServerSnapshot(previousHome, wasAvailable);
     }
 });
 

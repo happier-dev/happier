@@ -3170,6 +3170,22 @@ describe('Account Workflow Library and settings', () => {
         expect(screen.findAllByType(FieldSelect).find(field => field.props.testID === placement)).toBeUndefined();
     });
 
+    it('opens New schedule from a Data View’s page with that View named, and closes on its own address', async () => {
+        const { WorkflowsDestinationIndex } = await import('../library/WorkflowsDestinationIndex');
+        home.answer(serverId, 'GET /v1/account/plan', {
+            status: 404, body: { error: 'not_found', offers: { deploymentCredentialCustody: 'home', privateBrokerConfigured: false } },
+        });
+        routeState.params = { scheduleView: 'view-orders', scheduleViewName: 'Orders per day' };
+        const screen = await renderAccountScreen(<WorkflowsDestinationIndex />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-new-trigger-popover-prompt')?.props.value)
+            .toContain('workflows.triggers.hosted.viewPrompt'));
+        expect(screen.findAllByType(TriggerPopover)).toHaveLength(1);
+        expect(screen.findByType(TriggerPopover).props.whenKinds).toEqual(['schedule']);
+        await act(async () => screen.findByType(TriggerPopover).props.onRequestClose());
+        await waitForHomeGovernance(() => expect(screen.findAllByType(TriggerPopover)).toHaveLength(0));
+        expect(writes()).toHaveLength(0);
+    });
+
     it.each([['saved SQL', 'desktop'], ['native Analytics', 'desktop'], ['native Analytics', 'phone']] as const)
     ('requires the installed signer before scheduling a %s View from the %s editor', async (viewKind, entry) => {
         const { encodeAnalyticsViewArtifact } = await import('@happier-dev/database-protocol/v1');

@@ -66,7 +66,8 @@ export const PluginUiOpenResourceIntentV1Schema = defineProtocolUnion([
 ]);
 export type PluginUiOpenResourceIntentV1 = ReturnType<typeof PluginUiOpenResourceIntentV1Schema.parse>;
 /**
- * Live host requests may also open a checkout file, a mounted Session's Board item, or a public sticker's pack callout.
+ * Live host requests may also open a checkout file, a mounted Session's Board item, a public sticker's pack callout,
+ * or the New schedule form with a saved Data View already chosen.
  * Stored Workflow links retain their existing grammar.
  */
 const hostOpenResourceIntentSchema = defineProtocolUnion([
@@ -77,6 +78,10 @@ const hostOpenResourceIntentSchema = defineProtocolUnion([
   defineProtocolObject({
     kind: defineProtocolLiteral('expression_pack'),
     packId: defineProtocolString({ minLength: 1 }), version: defineProtocolString({ minLength: 1 }),
+  }, { policy: 'closed' }),
+  defineProtocolObject({
+    kind: defineProtocolLiteral('artifact'), artifactId: defineProtocolString({ minLength: 1 }),
+    presentation: defineProtocolLiteral('schedule'), name: defineProtocolString({ minLength: 1 }),
   }, { policy: 'closed' }),
 ]);
 export type PluginUiHostOpenResourceIntentV1 = ReturnType<typeof hostOpenResourceIntentSchema.parse>;

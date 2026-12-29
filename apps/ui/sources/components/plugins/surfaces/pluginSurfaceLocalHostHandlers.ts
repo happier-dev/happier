@@ -1,7 +1,9 @@
 import { router } from 'expo-router';
 import { PluginUiDeviceStateRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { createDataViewScheduleRoute } from '@/components/workflows/workflowsRoutes';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { createPluginDeviceState } from './pluginDeviceState';
 import {
@@ -142,6 +144,14 @@ export function createPluginSurfaceLocalHostHandlers(
                 const retired = preflight(input, options, 'plugin_surface_resource_open_cancelled');
                 if (retired) return retired;
                 showDesignRepoShareSheet(scope, resource, anchor);
+                return null;
+            }
+            if (resource.kind === 'artifact' && 'presentation' in resource && resource.presentation === 'schedule') {
+                // Workflows shows the active Account; a View of another one would not be there to schedule.
+                if (!input.deviceScope || !areServerAccountScopesEqual(input.deviceScope, getActiveServerAccountScope())) {
+                    return unavailable('plugin_surface_resource_open_unavailable');
+                }
+                router.push(createDataViewScheduleRoute(resource));
                 return null;
             }
             if (resource.kind === 'artifact' && 'presentation' in resource) {

@@ -25072,6 +25072,7 @@ const fr: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: 'Nouvelle planification',
+        viewPrompt: ({ title }: { title: string }) => `Lis la vue de données « ${title} » et dis-moi ce qui a changé depuis la dernière fois.`,
         fundedProvisioning: 'Utiliser un ordinateur cloud du Home',
         fundedProvisioningProvider: 'Le Home choisit le fournisseur.',
         fundedProvisioningBeforeTriggers: "Vos déclencheurs avant le démarrage d’une session n’y sont pas vérifiés.",

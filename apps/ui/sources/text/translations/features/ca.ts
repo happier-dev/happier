@@ -25012,6 +25012,7 @@ const ca: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: 'Programació nova',
+        viewPrompt: ({ title }: { title: string }) => `Llegeix la vista de dades «${title}» i digue’m què ha canviat des de l’última vegada.`,
         fundedProvisioning: 'Fes servir un ordinador al núvol de la Home',
         fundedProvisioningProvider: 'La Home tria el proveïdor.',
         fundedProvisioningBeforeTriggers: "Els teus activadors abans d’iniciar una sessió no s’hi comproven.",

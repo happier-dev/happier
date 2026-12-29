@@ -1,6 +1,6 @@
 import { AnalyticsViewRevisionV1Schema } from '@happier-dev/database-protocol/v1';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { databaseStatementTable, databaseStatementTableRow, type DatabaseCellV1, type DatabaseFailureV1, type DatabaseOperationResultV1, type DatabaseStatementCostV1 } from '@happier-dev/plugin-sdk/database';
+import { databaseStatementTable, databaseStatementTableRow, measureDatabaseStatementTableJson, type DatabaseCellV1, type DatabaseFailureV1, type DatabaseOperationResultV1, type DatabaseStatementCostV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
@@ -17,6 +17,8 @@ import type { AnalyticsViewSeriesMappingV1 } from './viewContract.js';
 import { databaseViewQueryFailure, type AnalyticsViewDetail } from './viewDetail.js';
 import { collectorViewUnavailable, type readProductAnalyticsChart } from './viewProductAnalytics.js';
 import { projectDatabaseViewChart } from './viewChart.js';
+import type { AnalyticsViewPage } from './viewPage.js';
+import { projectDatabaseViewChartRows } from './viewSeries.js';
 import {
     addSourceObservation, databaseViewAbout, openViewNodes, unavailableViewTableRows,
     viewTableCursor, viewTablePageInput, widgetDocument,
@@ -43,13 +45,9 @@ function displayCell(cell: DatabaseCellV1): string {
 }
 
 function documentBudget(document: ReturnType<typeof widgetDocument>) {
-    let values = 0;
-    const framing = JSON.stringify(document, (_key, value: unknown) => {
-        values++;
-        return value;
-    });
-    const bytesRemaining = MAX_PLUGIN_DECLARATIVE_DOCUMENT_RESOURCE_BYTES_V1 - Buffer.byteLength(framing);
-    const valuesRemaining = MAX_PLUGIN_DECLARATIVE_DOCUMENT_PLAIN_VALUES_V1 - values;
+    const framing = measureDatabaseStatementTableJson(document);
+    const bytesRemaining = MAX_PLUGIN_DECLARATIVE_DOCUMENT_RESOURCE_BYTES_V1 - framing.bytes;
+    const valuesRemaining = MAX_PLUGIN_DECLARATIVE_DOCUMENT_PLAIN_VALUES_V1 - framing.values;
     if (bytesRemaining < 0 || valuesRemaining < 0) {
         throw new PluginError({ code: 'analytics_view_widget_document_limit' });
     }
@@ -63,18 +61,22 @@ type AnalyticsViewChart = Readonly<{
 }>;
 
 /** `axis` is what the View maps on x: a period of time, or a breakdown by category (which can be names). */
+function chartNode(label: string, style: AnalyticsViewChart['style'], rows: AnalyticsViewChart['rows'], partial: boolean, axis: 'period' | 'category') {
+    return {
+        kind: 'chart', label, style,
+        data: { kind: 'value', value: { rows: rows as AnalyticsViewChart['rows'][number][] } }, rows: ['rows'],
+        x: { path: ['key'], type: 'string', ...(axis === 'period' ? { period: true as const } : {}) }, y: { path: ['value'], type: 'number' },
+        ...(partial ? { partial: { field: { path: ['partial'], type: 'boolean' as const }, label: '(to date)' } } : {}),
+    } satisfies PluginUiDeclarativeNodeV2;
+}
+
 function renderChart(title: PluginUiDeclarativeNodeV2, about: readonly PluginUiDeclarativeNodeV2[], label: string, chart: AnalyticsViewChart, axis: 'period' | 'category') {
     const rows: Array<AnalyticsViewChart['rows'][number]> = [];
     const partial = chart.rows.some(row => row.partial);
     // Reserve room for the source coverage label before filling rows.
     const more: PluginUiDeclarativeNodeV2 = { kind: 'text', text: chart.hasMore
         ? 'More results are available from the source.' : 'Some results are unavailable.' };
-    const children: PluginUiDeclarativeNodeV2[] = [title, {
-        kind: 'chart', label, style: chart.style,
-        data: { kind: 'value', value: { rows } }, rows: ['rows'],
-        x: { path: ['key'], type: 'string', ...(axis === 'period' ? { period: true as const } : {}) }, y: { path: ['value'], type: 'number' },
-        ...(partial ? { partial: { field: { path: ['partial'], type: 'boolean' as const }, label: '(to date)' } } : {}),
-    }, more, ...about];
+    const children: PluginUiDeclarativeNodeV2[] = [title, chartNode(label, chart.style, rows, partial, axis), more, ...about];
     const document = widgetDocument(children);
     let { bytesRemaining, valuesRemaining } = documentBudget(document);
     for (const point of chart.rows) {
@@ -88,8 +90,38 @@ function renderChart(title: PluginUiDeclarativeNodeV2, about: readonly PluginUiD
         valuesRemaining -= values;
         bytesRemaining -= bytes;
     }
-    if (!chart.hasMore && rows.length === chart.rows.length) children.splice(children.indexOf(more), 1);
-    return definePluginDeclarativeDocumentV1(document);
+    const whole = !chart.hasMore && rows.length === chart.rows.length;
+    if (whole) children.splice(children.indexOf(more), 1);
+    return {
+        document: definePluginDeclarativeDocumentV1(document),
+        page: { data: 1, ...(whole ? {} : { notice: chart.hasMore ? 'moreAtSource' as const : 'incomplete' as const }) },
+    };
+}
+
+/** A result of days with one number each reads as a line first. Every row is in it, or there is no line. */
+function dayChart(result: Extract<DatabaseOperationResultV1, { operation: 'statement.run' }>['results'][number], observedAtMs: number) {
+    if (result.columns.length !== 2 || result.rows.length < 2) return undefined;
+    for (const [period, measure] of [[0, 1], [1, 0]] as const) {
+        const measureColumn = result.columns[measure]!.name;
+        const projection = projectDatabaseViewChartRows({
+            mapping: { periodColumn: result.columns[period]!.name, measureColumn, granularity: 'day' }, observedAtMs, result,
+        });
+        if ('rows' in projection && projection.rows.length === result.rows.length) {
+            return chartNode(measureColumn, 'line', projection.rows, projection.rows.some(row => row.partial), 'period');
+        }
+    }
+    return undefined;
+}
+
+/** Puts that line above its table when the document has room for it; answers how many nodes it added. */
+function addDayChart(document: ReturnType<typeof widgetDocument>, statement: Parameters<typeof dayChart>[0], observedAtMs: number) {
+    const chart = dayChart(statement, observedAtMs);
+    if (!chart) return 0;
+    const size = measureDatabaseStatementTableJson(chart);
+    const { bytesRemaining, valuesRemaining } = documentBudget(document);
+    if (size.bytes + 1 > bytesRemaining || size.values > valuesRemaining) return 0;
+    document.root.children.splice(1, 0, chart);
+    return 1;
 }
 
 type ProductChart = Extract<Awaited<ReturnType<typeof readProductAnalyticsChart>>, { chart: AnalyticsViewChart }>;
@@ -104,14 +136,14 @@ const productMeasureLabels = {
 function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResourceRuntime {
     const readResource: PluginDynamicResourceRuntime['read'] = async ({ context, readAction: read, signal }) => {
         const input = AnalyticsViewWidgetCaptureInputV1Schema.parse(context.kind === 'surface' ? context.launchInput : null);
-        const { pricing, page, ...viewBinding } = input;
+        const { pricing, page: tablePage, ...viewBinding } = input;
         const openView = openViewNodes(viewBinding, detailPage);
-        function resourceContent(document: ReturnType<typeof definePluginDeclarativeDocumentV1>, detail: AnalyticsViewDetail,
+        function resourceContent(document: ReturnType<typeof definePluginDeclarativeDocumentV1>, page: AnalyticsViewPage, detail: AnalyticsViewDetail,
             canEditChart = false, failureCode?: typeof databaseViewQueryFailure.code) {
-            return JSON.stringify(detailPage ? { document, detail, ...(canEditChart ? { canEditChart } : {}),
+            return JSON.stringify(detailPage ? { document, page, detail, ...(canEditChart ? { canEditChart } : {}),
                 ...(failureCode === undefined ? {} : { failureCode }) } : document);
         }
-        const outcome = await read(readAction, { ...viewBinding, ...(page ? { page } : {}),
+        const outcome = await read(readAction, { ...viewBinding, ...(tablePage ? { page: tablePage } : {}),
             ...(pricing === undefined ? {} : { pricing }), includeTrust: true }, { signal });
         if (!outcome.ok) {
             throw new PluginError({
@@ -140,7 +172,7 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
                 { kind: 'status', label: 'Unavailable', value: 'The Collector is on another Machine.', tone: 'warning' },
                 ...openView,
             ]));
-            return resourceContent(document, { sourceKind: 'product-analytics', dimensions: [] });
+            return resourceContent(document, { title: value.title, data: 0, notice: 'collectorElsewhere' }, { sourceKind: 'product-analytics', dimensions: [] });
         }
         if (value && typeof value === 'object' && 'chart' in value && 'title' in value
             && 'source' in value && 'measure' in value && typeof value.title === 'string') {
@@ -148,9 +180,9 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             const { query } = source;
             const about: PluginUiDeclarativeNodeV2[] = [{ kind: 'text', text: 'Source: Product Analytics' }];
             const observation = addSourceObservation(about, observedAtMs);
-            const document = renderChart({ kind: 'text', text: value.title }, [...about, ...openView], productMeasureLabels[measure], chart, query.operation === 'breakdown' ? 'category' : 'period');
+            const { document, page } = renderChart({ kind: 'text', text: value.title }, [...about, ...openView], productMeasureLabels[measure], chart, query.operation === 'breakdown' ? 'category' : 'period');
             if (!detailPage) return JSON.stringify(document);
-            return resourceContent(document, {
+            return resourceContent(document, { title: value.title, ...page }, {
                 sourceKind: source.kind, dimensions: query.operation === 'breakdown' ? [query.input.dimension.kind] : ['period'],
                 period: { from: query.input.since, to: query.input.until },
                 environmentId: query.input.environmentId,
@@ -166,7 +198,9 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
 
         const title: PluginUiDeclarativeNodeV2 = { kind: 'text', text: value.title };
         // Where the data comes from and how far to trust it reads under the data itself.
-        const about = databaseViewAbout('trustStatus' in value && typeof value.trustStatus === 'string' ? value.trustStatus : undefined);
+        const status = 'trustStatus' in value && typeof value.trustStatus === 'string' ? value.trustStatus : undefined;
+        const about = databaseViewAbout(status);
+        const named = { title: value.title, ...(status === undefined ? {} : { trustStatus: status }) };
         const mapping = 'chartSeries' in value ? value.chartSeries as AnalyticsViewSeriesMappingV1 : undefined;
         const canEditChart = 'canEditChart' in value && value.canEditChart === true;
         if (result?.ok === false) {
@@ -174,7 +208,7 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
                 return resourceContent(definePluginDeclarativeDocumentV1(widgetDocument([
                     { kind: 'state', state: 'error', title: databaseViewQueryFailure.title },
                     ...(canEditChart ? openView : []),
-                ])), {
+                ])), { ...named, data: 0 }, {
                     sourceKind: 'database-query', dimensions: [], period: input.range,
                     ...(canEditChart ? { chartSelection: { style: 'line', measure: mapping.measureColumn } } : {}),
                 }, canEditChart, result.code);
@@ -189,19 +223,20 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
         const observation = addSourceObservation(about, observedAtMs, detailPage ? sourceRevision : undefined);
         const completeness = result?.completeness ?? ('completeness' in value
             ? value.completeness as NonNullable<typeof result>['completeness'] : undefined);
-        if (completeness?.complete === false) about.unshift(unavailableViewTableRows);
+        const incomplete = completeness?.complete === false;
+        if (incomplete) about.unshift(unavailableViewTableRows);
         about.push(...openView);
         if (mapping && observedAtMs !== undefined) {
             const projection = 'chart' in value ? { chart: value.chart as AnalyticsViewChart }
                 : 'chartUnavailable' in value ? { chartUnavailable: value.chartUnavailable }
                 : result && projectDatabaseViewChart({ mapping, range: input.range, observedAtMs, result });
             if (projection) {
-                const document = projection.chart ? renderChart(title, about, mapping.measureColumn, projection.chart, 'period')
-                    : definePluginDeclarativeDocumentV1(widgetDocument([
+                const { document, page } = projection.chart ? renderChart(title, about, mapping.measureColumn, projection.chart, 'period')
+                    : { page: { data: 0, notice: 'unavailable' as const }, document: definePluginDeclarativeDocumentV1(widgetDocument([
                         title, { kind: 'status', label: 'Unavailable', value: 'Some results are unavailable.', tone: 'warning' },
                         ...about,
-                    ]));
-                return resourceContent(document, {
+                    ])) };
+                return resourceContent(document, { ...named, ...(incomplete ? { notice: 'incomplete' as const } : {}), ...page }, {
                     sourceKind: 'database-query', dimensions: ['period'], period: input.range,
                     ...(projection.chart || canEditChart ? { chartSelection: { style: 'line', measure: mapping.measureColumn } } : {}),
                     ...observation,
@@ -218,10 +253,10 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
                 ...(cursor ? { next: viewTablePageInput(viewBinding, revision, cursor) } : {}),
                 ...(!statement.completeness.complete ? { incomplete: true } : {}),
             };
-            const document = definePluginDeclarativeDocumentV1(widgetDocument([
-                title, table, ...about,
-            ]));
-            return resourceContent(document, { sourceKind: 'database-query', dimensions: [], period: input.range, ...observation });
+            const document = widgetDocument([title, table, ...about]);
+            // A line stands for the whole result, so a table that is read page by page has none.
+            const drawn = detailPage && !tablePage && !cursor && observedAtMs !== undefined ? addDayChart(document, statement, observedAtMs) : 0;
+            return resourceContent(definePluginDeclarativeDocumentV1(document), { ...named, data: 1 + drawn }, { sourceKind: 'database-query', dimensions: [], period: input.range, ...observation });
         }
         const displayed: Array<{ table: Extract<PluginUiDeclarativeNodeV2, { kind: 'table' }>; rows: Array<Record<string, string>>; statement: typeof result.results[number] }> = [];
         for (const statement of result.results) {
@@ -265,7 +300,8 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             // An omitted flag saves bytes while preserving source and presentation incompleteness.
             if (statement.completeness.complete && rows.length === statement.rows.length) delete table.incomplete;
         }
-        return resourceContent(definePluginDeclarativeDocumentV1(document), {
+        const drawn = detailPage && displayed.length === 1 && observedAtMs !== undefined ? addDayChart(document, displayed[0]!.statement, observedAtMs) : 0;
+        return resourceContent(definePluginDeclarativeDocumentV1(document), { ...named, data: displayed.length + drawn }, {
             sourceKind: 'database-query', dimensions: [], period: input.range, ...observation,
         });
     };

@@ -643,6 +643,8 @@ type NewAccountTriggerPopoverProps = Readonly<{
     askByDefault?: boolean;
     /** The Library's New schedule entry starts at the schedule picker. */
     scheduleOnly?: true;
+    /** The saved Data View New schedule was opened for: chosen for a cloud read, named in the prompt anywhere else. */
+    initialDataView?: HostedDataViewSelection;
     /** A Machine schedule opened inside a Workflow is added to that Workflow's unsaved draft. */
     onAddWorkflowSchedule?: (when: Extract<TriggerWhenValue, { kind: 'schedule' }>, project: WorkflowRunsOnTargetV1 | null) => void;
 }>;
@@ -730,7 +732,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
     const [draftProject, setProject] = React.useState<WorkflowRunsOnTargetV1 | null>(() =>
         deploymentSchedule ? null : props.initialProject ?? null);
     const project = deploymentSchedule ? props.initialProject ?? null : draftProject;
-    const [wantsCloud, setCloud] = React.useState(false);
+    const [wantsCloud, setCloud] = React.useState(props.initialDataView !== undefined);
     const offersCloudRunner = props.scheduleOnly === true && !deploymentSchedule;
     const offersProvisioning = () => props.accountLifetime !== null && canArmWorkflowAwayFromOwnComputers()
         && props.onAddWorkflowSchedule === undefined && Platform.OS !== 'web';
@@ -738,7 +740,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
         (offersCloudRunner || offersProvisioning()) && props.accountLifetime !== null);
     const cloud = brokerAvailable && wantsCloud;
     const [fundedProvisioning, setFundedProvisioning] = React.useState(false);
-    const [view, setView] = React.useState<HostedDataViewSelection | null>(null);
+    const [view, setView] = React.useState<HostedDataViewSelection | null>(props.initialDataView ?? null);
     const [delivery, setDelivery] = React.useState<HostedScheduleDeliveryDraft>(initialHostedScheduleDelivery);
     const cloudDraft = React.useRef<ReturnType<typeof newHostedDataViewAutomationDraft> | null>(null);
     const receipt = useWorkflowTriggerWriteReceipt(props.accountLifetime, () => fireAndForget(sync.refreshAutomations()));
@@ -775,6 +777,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
             initialWhen={eventSeed ? { kind: 'pluginEvent', value: null, eventRef: eventSeed.eventRef } : undefined}
             initialEventSeed={eventSeed}
             initialActionTargets={props.initialActionTargets}
+            initialPrompt={props.initialDataView && t('workflows.triggers.hosted.viewPrompt', { title: props.initialDataView.title })}
             accountLifetime={props.accountLifetime}
             serverId={props.accountLifetime?.scope.serverId}
             workflowOptions={thenOptions.workflowOptions}

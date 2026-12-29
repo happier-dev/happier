@@ -24931,6 +24931,7 @@ const ja: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: '新しいスケジュール',
+        viewPrompt: ({ title }: { title: string }) => `データビュー「${title}」を読んで、前回から何が変わったか教えてください。`,
         fundedProvisioning: 'Home のクラウドコンピューターを使う',
         fundedProvisioningProvider: 'プロバイダーは Home が選びます。',
         fundedProvisioningBeforeTriggers: "セッション開始前のトリガーは、そこでは確認されません。",
