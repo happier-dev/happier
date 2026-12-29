@@ -26677,7 +26677,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         stepTimedOut: 'Aquest pas ha superat el temps límit.',
         stepAnswerWrongFormat: 'La resposta de l’agent no tenia el format que demana aquest pas.',
         selfTarget: 'Aquest flux de treball continuaria la sessió que el va iniciar i, per tant, es podria tornar a iniciar tot sol.',
-        starterAccessEnded: 'L’inici de sessió o el token d’API que va iniciar aquesta execució ja no permet aquest pas.',
+        starterAccessEnded: 'L’inici de sessió o el token d’API que va iniciar aquesta execució no té permís per a aquest pas. Inicia l’execució amb un que en tingui o canvia el pas.',
         agentTimedOut: 'No s’ha pogut contactar amb l’Agent a temps',
         replySecretMasked: 'La resposta de l’agent coincidia amb un dels teus secrets desats, així que Happier l’ha amagada i no n’ha pogut llegir el resultat. Canvia les opcions de resposta d’aquest pas o fes servir un altre valor per a aquest secret.',
         agentUnreachable: 'No s’ha pogut contactar amb l’Agent',

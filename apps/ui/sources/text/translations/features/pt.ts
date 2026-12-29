@@ -26645,7 +26645,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         stepTimedOut: 'Este passo excedeu o tempo limite.',
         stepAnswerWrongFormat: 'A resposta do agente não estava no formato exigido por esta etapa.',
         selfTarget: 'Este fluxo de trabalho continuaria a sessão que o iniciou e, por isso, poderia voltar a iniciar-se sozinho.',
-        starterAccessEnded: 'O início de sessão ou o token de API que iniciou esta execução já não permite este passo.',
+        starterAccessEnded: 'O início de sessão ou o token de API que iniciou esta execução não tem permissão para este passo. Inicie a execução com um que tenha ou altere o passo.',
         agentTimedOut: 'Não foi possível contactar o Agente a tempo',
         replySecretMasked: 'A resposta do agente correspondia a um dos seus segredos guardados, por isso o Happier ocultou-a e não conseguiu ler o resultado. Altere as opções de resposta deste passo ou use outro valor para esse segredo.',
         agentUnreachable: 'Não foi possível contactar o Agente',

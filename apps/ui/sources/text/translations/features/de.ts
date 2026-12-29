@@ -26170,7 +26170,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         stepTimedOut: 'Dieser Schritt hat das Zeitlimit überschritten.',
         stepAnswerWrongFormat: 'Die Antwort des Agenten hatte nicht das für diesen Schritt erforderliche Format.',
         selfTarget: 'Dieser Workflow würde die Sitzung fortsetzen, die ihn gestartet hat, und könnte sich dadurch erneut auslösen.',
-        starterAccessEnded: 'Die Anmeldung oder das API-Token, mit dem dieser Lauf gestartet wurde, erlaubt diesen Schritt nicht mehr.',
+        starterAccessEnded: 'Die Anmeldung oder das API-Token, mit dem dieser Lauf gestartet wurde, darf diesen Schritt nicht ausführen. Starte den Lauf mit einem Zugang, der das darf, oder ändere den Schritt.',
         agentTimedOut: 'Der Agent war nicht rechtzeitig erreichbar',
         replySecretMasked: 'Die Antwort des Agenten entsprach einem deiner gespeicherten Secrets, daher hat Happier sie verborgen und konnte das Ergebnis nicht lesen. Ändere die Antwortoptionen dieses Schritts oder verwende einen anderen Wert für dieses Secret.',
         agentUnreachable: 'Der Agent war nicht erreichbar',

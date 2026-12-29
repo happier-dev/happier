@@ -26599,7 +26599,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         stepTimedOut: 'Este paso superó el tiempo límite.',
         stepAnswerWrongFormat: 'La respuesta del agente no tenía el formato que pide este paso.',
         selfTarget: 'Este flujo de trabajo continuaría la sesión que lo inició, así que podría volver a iniciarse por sí solo.',
-        starterAccessEnded: 'El inicio de sesión o el token de API que inició esta ejecución ya no permite este paso.',
+        starterAccessEnded: 'El inicio de sesión o el token de API que inició esta ejecución no tiene permiso para este paso. Inicia la ejecución con uno que lo tenga o cambia el paso.',
         agentTimedOut: 'No se pudo contactar con el Agente a tiempo',
         replySecretMasked: 'La respuesta del agente coincidía con uno de tus secretos guardados, así que Happier la ocultó y no pudo leer el resultado. Cambia las opciones de respuesta de este paso o usa otro valor para ese secreto.',
         agentUnreachable: 'No se pudo contactar con el Agente',
