@@ -7,7 +7,6 @@ import type {
   SessionInputCausalPermissionAuthorityV1,
 } from '@happier-dev/protocol';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
 /** The local Session runner's activity view for the daemon replacement gate. */
 export const RUNNER_REPLACEMENT_RUN_LIST_REQUEST = { forRunnerReplacement: true } as const satisfies ExecutionRunListRequest;
@@ -129,11 +128,6 @@ export interface ExecutionRunHostBridgeContract {
   getDepthByCallId(callId: string, scopeSessionId?: string | null): number | null;
   readAppliedRunSelection?(sessionId: string, signal?: AbortSignal): ReturnType<
     import('./runtime/openInputs').ExecutionRunAppliedParentSelectionReader>;
-  /** The parent's applied Agent, or its typed refusal, for a Run that inherits it. */
-  readAppliedBackendTarget?(sessionId: string): Promise<Readonly<
-    | { status: 'applied'; backendTarget: BackendTargetRefV2 }
-    | { status: 'unavailable'; failureCause?: ActionFailureCauseV1 }
-  >>;
   start(params: ExecutionRunRequestedStartParams, startCaller?: ExecutionRunStartCaller): Promise<ExecutionRunStartResult>;
   send(
     runId: string,

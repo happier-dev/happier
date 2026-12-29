@@ -134,6 +134,7 @@ type AdmittedSessionRunOptions = Readonly<{
       .AgentRuntimeDaemonServiceRequestV1['operation'], { kind: 'action.execute' }>): Promise<import('@happier-dev/protocol').ActionExecuteResult>;
   }>;
   fork?: boolean;
+  readAppliedChildSelection?: NonNullable<import('../runtime/openInputs').ExecutionRunAppliedParentSelectionReader>;
   parentConnectedServices?: import('@happier-dev/protocol').ConnectedServiceBindingsV2;
   /** The model the Session runs on. Without it the Agent's default. */
   parentModel?: Pick<Extract<import('../runtime/openInputs').ExecutionRunAppliedParentSelection, { status: 'applied' }>,
@@ -1295,7 +1296,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       directory, accountEntries: [], profileEntries: [], projectEntries: [] }),
     sessionInteractionHost: { session, machineId: attribution.machineId, permissionHandler: parentPermissionHandler,
       readOwnerAccountCredentials: async () => credentials,
-      ...(options.parentModel ? { readAppliedChildSelection: () => ({ status: 'applied' as const,
+      ...(options.readAppliedChildSelection ? { readAppliedChildSelection: options.readAppliedChildSelection }
+        : options.parentModel ? { readAppliedChildSelection: () => ({ status: 'applied' as const,
         backendTarget: { kind: 'agent' as const, identity: agentIdentity }, modelId: null, ...options.parentModel,
         connectedServices: options.parentConnectedServices ?? null, permissionMode: options.parentPermissionMode ?? 'default' }) } : options.fork ? { readAppliedChildSelection: () => {
         const agentId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(

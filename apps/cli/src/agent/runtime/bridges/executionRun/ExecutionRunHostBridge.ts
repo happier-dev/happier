@@ -4194,12 +4194,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return applied ?? { status: 'unavailable' };
   }
 
-  async readAppliedBackendTarget(sessionId: string): ReturnType<NonNullable<ExecutionRunHostBridgeContract['readAppliedBackendTarget']>> {
-    const applied = await this.readAppliedRunSelection(sessionId);
-    if (applied?.status === 'applied') return { status: 'applied', backendTarget: readBackendTargetRefV2(applied.backendTarget) };
-    return { status: 'unavailable', ...(applied?.failureCause ? { failureCause: applied.failureCause } : {}) };
-  }
-
   async start(params: ExecutionRunIngressStartParams & Readonly<{ requestedBy?: ExecutionRunRequestedBy }>, startCaller?: ExecutionRunStartCaller): Promise<ExecutionRunStartResult> {
     const requestedBy = params.requestedBy ?? params.actionRequestAttributionV1 ?? 'not_named';
     return await this.startWithRetainedRuntime({ ...params, requestedBy }, undefined, undefined, startCaller);
@@ -4577,7 +4571,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           const metadata = this.sessionInteractionHost?.session.getMetadataSnapshot();
           if (!metadata?.path) return;
           const agentId = resolveExecutionRunRuntimeBackendId(current.runnerAgentTarget ?? current.backendTarget);
-          const parentAgentId = resolveExecutionRunRuntimeBackendId(readBackendTargetRefV2(parent.backendTarget));
+          const parentAgentId = resolveExecutionRunRuntimeBackendId(parent.backendTarget);
           const definition = resolution.engineRegistry?.contributions.agentDefinitionsById.get(agentId)?.richDefinition?.definition;
           const verdict = evaluateNativeForkEligibility({
             agentId: parentAgentId, metadata, forkPoint: { type: 'latest' },

@@ -12498,7 +12498,9 @@ describe('runHostSessionRuntime', () => {
       await expect(transition?.({ v: 1, selection })).resolves.toMatchObject({ ok: false, status: 'restart_required' });
       expect(harness.runtime.updateSessionRuntimeConfig).toHaveBeenCalledTimes(before);
       if (deliveryMode === 'direct') {
-        expect(await controls?.readAppliedChildSelection?.()).toEqual({ status: 'unavailable', reason: 'direct_custody' });
+        const { projectSessionAgentStartSelection } = await import('@/session/actions/agentStartSelectionRpc');
+        const unavailable = await controls?.readAppliedChildSelection?.();
+        expect(projectSessionAgentStartSelection(unavailable)).toEqual({ status: 'unavailable', reason: 'direct_custody' });
       }
     };
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);

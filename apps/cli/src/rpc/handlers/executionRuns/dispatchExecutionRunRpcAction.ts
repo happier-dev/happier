@@ -650,17 +650,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
     }, error ?? failure);
     const beforeStart = (failure: ExecutionRunRpcFailure, error?: unknown) => classifyFailure(failure, 'noRunCreated', error);
 
-    // Request-bound recovery belongs to the manager's identity lookup.
-    let input = raw;
-    if (sessionId !== null && isRecord(raw) && raw.intent === 'side_question' && raw.backendTarget === undefined) {
-      const parent = await params.manager.readAppliedBackendTarget?.(sessionId);
-      if (parent?.status !== 'applied') return beforeStart({
-        ok: false, errorCode: 'execution_run_parent_selection_unavailable', error: 'The Session Agent is unavailable',
-        ...(parent?.failureCause ? { failureCause: parent.failureCause } : {}),
-      });
-      input = { ...raw, backendTarget: parent.backendTarget };
-    }
-    const parsed = ExecutionRunStartAdmissionRequestSchema.safeParse(input);
+    const parsed = ExecutionRunStartAdmissionRequestSchema.safeParse(raw);
     if (!parsed.success) return beforeStart(invalidParams());
     if (
       parsed.data.initialInput?.kind === 'deferred_session_pending'
@@ -668,11 +658,14 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
     ) {
       return beforeStart(invalidParams());
     }
-    const backendTarget = parsed.data.backendTarget ? resolveExecutionRunRuntimeBackendTarget(parsed.data.backendTarget) : null;
+    const requestedBackend = parsed.data.backendTarget ? resolveExecutionRunRuntimeBackendTarget(parsed.data.backendTarget) : null;
+    const inheritsSessionAgent = sessionId !== null && parsed.data.intent === 'side_question' && !parsed.data.backendTarget;
+    if (inheritsSessionAgent && (parsed.data.childSelection !== undefined || parsed.data.connectedServices !== undefined
+      || parsed.data.connectedServicesDefaultServiceIds?.length)) return beforeStart(invalidParams());
     const task = readExecutionRunBackgroundTaskIdV1(parsed.data);
     const usesBackgroundTaskRunner = task !== undefined && task !== 'memory_hints';
-    if (!backendTarget && !usesBackgroundTaskRunner) return beforeStart(invalidParams());
-    const backendId = backendTarget ? resolveExecutionRunRuntimeBackendId(backendTarget) : undefined;
+    if (!requestedBackend && !usesBackgroundTaskRunner && !inheritsSessionAgent) return beforeStart(invalidParams());
+    const backendId = requestedBackend ? resolveExecutionRunRuntimeBackendId(requestedBackend) : undefined;
     let normalizedReviewIntentInput: ReviewStartInput | undefined;
     if (parsed.data.intent === 'review') {
       if (!backendId) return beforeStart(invalidParams());
@@ -788,6 +781,19 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           ?? await qualifyAttachedRunRequester(params.context, sessionId, caller, attachedRequesterAuthorization);
       if (qualification && 'ok' in qualification) return beforeStart(qualification);
       const nativeRequester = admittedRequester ? admittedRequester.nativeRequester : qualification?.nativeRequester;
+      let backendTarget = requestedBackend;
+      let appliedSessionSelection = invocation?.appliedSessionSelection;
+      if (inheritsSessionAgent) {
+        const applied = await params.manager.readAppliedRunSelection?.(sessionId, actionOptions?.signal);
+        backendTarget = applied?.status === 'applied' ? resolveExecutionRunRuntimeBackendTarget(applied.backendTarget) : null;
+        if (applied?.status !== 'applied' || !backendTarget) {
+          return beforeStart({ ok: false, errorCode: 'execution_run_parent_selection_unavailable',
+            error: 'The Session Agent is unavailable for side questions.',
+            ...(applied?.status === 'unavailable' && applied.failureCause ? { failureCause: applied.failureCause } : {}),
+          });
+        }
+        appliedSessionSelection = applied;
+      }
       // A detached Run belongs to the admitted requester it runs for, including a local child's
       // carried Action. The same choice selects its Account settings and defaults.
       const runAuthorization = readRunRequesterAuthorization({
@@ -1034,8 +1040,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         })(),
         ...(parentRunId ? { parentRunId } : {}),
         ...(parentCallId ? { parentCallId } : {}),
-      }, invocation?.heldStartEnvironment || invocation?.appliedSessionSelection
-        ? { ...startCaller, heldStartEnvironment: invocation.heldStartEnvironment, appliedSessionSelection: invocation.appliedSessionSelection }
+      }, invocation?.heldStartEnvironment || appliedSessionSelection
+        ? { ...startCaller, heldStartEnvironment: invocation?.heldStartEnvironment, appliedSessionSelection }
         : startCaller);
       return { ok: true, ...started };
     } catch (error) {

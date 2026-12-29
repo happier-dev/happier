@@ -8,6 +8,7 @@ vi.mock('node:fs', async importOriginal => {
 });
 
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
+import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { EXECUTION_RUN_START_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -16,6 +17,7 @@ import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messag
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { projectSessionAgentStartSelection } from '@/session/actions/agentStartSelectionRpc';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
@@ -111,9 +113,19 @@ it('offers the selected configured Agent’s default while the Session’s appli
 });
 
 it.each([true, false])('continues a settled side question on the same Custom ACP conversation (loadSession %s)', { timeout: 75_000 }, async loadSession => {
+    const backendTarget = { kind: 'agent' as const, identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'side-question' };
+    const failureCause = {
+        phase: 'session.model.readback', errorClass: 'Error', errorCode: 'provider_model_not_found', httpStatus: null,
+    } as const;
+    let applied = true;
     await withAdmittedSessionRun({
         directOwner: true, resume: true,
         runtimePluginIds: ['happier.agent.custom-acp'],
+        readAppliedChildSelection: () => {
+            if (!applied) return { status: 'unavailable', reason: 'validation_failed', failureCause };
+            applied = false;
+            return { status: 'applied', backendTarget, modelId: 'session-model', connectedServices: null };
+        },
         acpCatalog(directory) {
             const script = writeAcpTestAgentScript({ dir: directory, fileName: 'side-question.mjs', source: `
                 import { appendFileSync } from 'node:fs';
@@ -121,19 +133,26 @@ it.each([true, false])('continues a settled side question on the same Custom ACP
                 const audit = ${JSON.stringify(join(directory, 'side-question-events.jsonl'))};
                 const resumable = ${JSON.stringify(loadSession)};
                 let sessionId;
+                let modelId = 'agent-default';
+                const models = () => ({ currentModelId: modelId, availableModels: [
+                    { modelId: 'agent-default', name: 'Agent default' }, { modelId: 'session-model', name: 'Session model' },
+                ] });
                 const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
                 for await (const line of createInterface({ input: process.stdin })) {
                     const { id, method, params } = JSON.parse(line);
                     if (method === 'initialize') send({ id, result: { protocolVersion: 1, authMethods: [], agentCapabilities: { loadSession: resumable } } });
                     else if (method === 'session/new') {
                         sessionId = 'side-question-' + process.pid;
-                        send({ id, result: { sessionId } });
+                        send({ id, result: { sessionId, models: models() } });
                     } else if (method === 'session/load' && resumable) {
                         sessionId = params.sessionId;
+                        send({ id, result: { models: models() } });
+                    } else if (method === 'session/set_model') {
+                        modelId = params.modelId;
                         send({ id, result: {} });
                     } else if (method === 'session/prompt' && sessionId === params.sessionId) {
                         const text = params.prompt.filter(block => block.type === 'text').map(block => block.text).join(' ');
-                        appendFileSync(audit, JSON.stringify({ sessionId, text }) + '\\n');
+                        appendFileSync(audit, JSON.stringify({ sessionId, modelId, text }) + '\\n');
                         send({ method: 'session/update', params: { sessionId, update: {
                             sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Here is why.' },
                         } } });
@@ -152,19 +171,30 @@ it.each([true, false])('continues a settled side question on the same Custom ACP
             const { actions, bridge } = admittedRunActions(fixture);
             const person = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
                 requesterWorkAttributionV1: fixture.requesterWorkAttributionV1, defaultSessionId: sessionId } as const;
-            const { runId } = await fixture.start({
-                intent: 'side_question', backendTarget: { kind: 'configuredAcpBackend', backendId: 'side-question' },
-                instructions: 'Why?', permissionMode: 'read_only', retentionPolicy: 'resumable',
-                runClass: 'bounded', ioMode: 'streaming',
-                launchOrigin: { kind: 'session', sessionId },
-                requesterWorkAttributionV1: fixture.requesterWorkAttributionV1,
-            });
+            const ask = (instructions: string) => actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, {
+                sessionId, intent: 'side_question', instructions, permissionMode: 'read_only',
+                retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
+            }, person);
+            const started = await ask('Why?');
+            if (!started.ok) throw new Error(JSON.stringify(started));
+            const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
             try {
                 await bridge.waitForTerminal(runId);
                 const answered = bridge.get(runId);
-                expect(answered, JSON.stringify(answered?.error)).toMatchObject({ status: 'succeeded', summary: 'Here is why.' });
+                expect(answered, JSON.stringify(answered?.error)).toMatchObject({
+                    status: 'succeeded', summary: 'Here is why.', backendTarget: { backendId: 'side-question' },
+                });
                 await vi.waitFor(() => expect(bridge.getPublic(runId)?.lifecycle?.state)
                     .toBe(loadSession ? 'recoverable_with_input' : 'unavailable'));
+                const refusedStart = await ask('This question must not reach an Agent.');
+                expect(projectSessionAgentStartSelection(await bridge.readAppliedRunSelection(sessionId)))
+                    .toEqual({ status: 'unavailable', reason: 'validation_failed', failureCause });
+                expect(refusedStart).toMatchObject({ ok: false, errorCode: 'execution_run_parent_selection_unavailable',
+                    failureCause, details: { executionRunStart: { runCreation: 'noRunCreated' } },
+                });
+                const auditPath = join(fixture.directory, 'side-question-events.jsonl');
+                const first = (await readFile(auditPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+                expect(first).toEqual([{ sessionId: expect.any(String), modelId: 'session-model', text: expect.stringContaining('Why?') }]);
                 const trackedSession = fixture.trackedSessions.find(tracked => tracked.happySessionId === sessionId)!;
                 const capabilityHash = trackedSession.agentRuntimeDaemonServiceCapabilityHash;
                 const promote = () => actions.execute('execution.run.action', {
@@ -191,11 +221,11 @@ it.each([true, false])('continues a settled side question on the same Custom ACP
                 }, person);
                 expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
                 await bridge.waitForTerminal(runId);
-                const events = (await readFile(join(fixture.directory, 'side-question-events.jsonl'), 'utf8'))
+                const events = (await readFile(auditPath, 'utf8'))
                     .trim().split('\n').map(line => JSON.parse(line));
                 expect(events).toEqual([
-                    { sessionId: expect.any(String), text: expect.stringContaining('Why?') },
-                    { sessionId: events[0]?.sessionId, text: expect.stringContaining('Elaborate') },
+                    ...first,
+                    { sessionId: first[0]?.sessionId, modelId: 'session-model', text: expect.stringContaining('Elaborate') },
                 ]);
             } finally {
                 await bridge.stop(runId);
