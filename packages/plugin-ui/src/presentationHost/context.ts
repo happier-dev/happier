@@ -40,6 +40,7 @@ import type { EntityFlatReorderListProps } from '../components/EntityFlatReorder
 import type { PluginUiWidgetAreaPortV1 } from '../hostApi/widgetArea.public.js';
 import type { HostTaskShareSheet } from '../hostApi/taskShareSheet.public.js';
 import type { HostPeopleDirectory, HostPeopleDirectoryRequest } from '../hostApi/peopleDirectory.public.js';
+import type { HostChangedFilesDisplay } from '../hostApi/changedFilesDisplay.public.js';
 import type { HostDatabaseWorkbench } from '../hostApi/databaseWorkbench.public.js';
 import type { DeploymentInsightsPresentation } from '../hostApi/deploymentInsights.public.js';
 import type { SetupBlockGridProps, SetupBlockTileProps } from '../components/Setup.js';
@@ -361,6 +362,8 @@ export type PluginUiPresentationHost = Readonly<{
   usePluginSettingsLink?(): Readonly<{ title: string; onPress: () => void }>;
   /** Same-realm hook: the app retains source acquisition, Action lifetime and per-path observation. */
   useScmFileViewed?(params: ScmFileViewedRequest, executeAction?: PluginUiHostApi['executeAction']): ScmFileViewedSource | null;
+  /** Same-realm hook: the list | tree choice, folders and tree row lead of the app's own change lists. */
+  useChangedFilesDisplay?(): HostChangedFilesDisplay;
   /** Existing Account preference, read through the host's Setting owner. */
   useScmIncludeCoAuthoredBy?(): boolean;
   /** Same-realm hook: the app's collaboration people directory (the share sheet's), read only while demanded. */

@@ -32,6 +32,7 @@ import { PlanChecklistCard } from '@/components/systemTasks/planChecklist/PlanCh
 import { useScmFileViewed } from '@/components/sessions/files/comparison/useScmFileViewed';
 import { useSetting } from '@/sync/store/settingsReadHooks';
 import { usePluginUiPeopleDirectory } from './usePluginUiPeopleDirectory';
+import { usePluginUiChangedFilesDisplay } from './usePluginUiChangedFilesDisplay';
 import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActionDeps';
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import { useMachineRoleOff } from '@/components/machines/security/useMachineRoleOff';
@@ -544,6 +545,7 @@ const DATABASE_WORKBENCH_HOST = Object.freeze<HostDatabaseWorkbench>({
 function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDirection) {
     return Object.freeze({
     useScmFileViewed,
+    useChangedFilesDisplay: usePluginUiChangedFilesDisplay,
     useScmIncludeCoAuthoredBy: function useScmIncludeCoAuthoredBy() {
         return useSetting('scmIncludeCoAuthoredBy') === true;
     },
