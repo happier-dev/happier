@@ -284,7 +284,7 @@ function AgentSessionRow(props: Readonly<{
     } : undefined;
     const links = leaves || props.onKeep ? (
         <View style={[styles.links, props.compact ? null : styles.leaves]}>
-            {leaves ? <Text style={[styles.meta, props.compact ? null : styles.stay]} numberOfLines={2}>{leaves}</Text> : null}
+            {leaves ? <Text style={[styles.meta, props.compact ? null : styles.stay]}>{leaves}</Text> : null}
             {props.onKeep ? <View><TextLinkButton size="meta" label={t('machineStorage.localHistory.keep')} onPress={props.onKeep} disabled={props.disabled} /></View> : null}
         </View>
     ) : null;
@@ -333,7 +333,7 @@ const styles = StyleSheet.create((theme) => ({
     size: { width: 72, textAlign: 'right' },
     subagents: { width: 75, textAlign: 'right' },
     link: { width: 55, alignItems: 'center', textAlign: 'center' },
-    leaves: { width: 118, alignItems: 'flex-end', textAlign: 'right' },
+    leaves: { width: 148, alignItems: 'flex-end', textAlign: 'right' },
     stay: { textAlign: 'right' },
     links: { gap: theme.space.s4 },
     meta: { ...Typography.default(), ...happierPageTextMetrics('meta'), color: theme.colors.text.secondary },
