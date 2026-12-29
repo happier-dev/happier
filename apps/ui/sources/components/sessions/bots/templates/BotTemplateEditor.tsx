@@ -143,7 +143,7 @@ function useBotTemplateCopy(props: Pick<LoadedProps, 'artifactId' | 'scope' | 's
         showBotTemplateDraftCopy(props.scope, async () => {
             const { draft } = await readUiBotTemplateAuthorDraft({ serverId: props.serverId, artifactId: props.artifactId,
                 expectedAccountId: props.scope.accountId, allowTeamView: true }, execution.getSignal());
-            return projectBotTemplateContentV1(draft);
+            return draft;
         }, address => router.pushRetainingCurrent(buildBotTemplateEditorRoute(address) as never), execution.isCurrent);
     };
 }

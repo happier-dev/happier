@@ -28,8 +28,12 @@ import type { ArtifactTeamOwner } from './useArtifactOwnerChoices';
 
 const TEST_ID = 'team-artifact-reference-review';
 
+type ReviewField = Readonly<{ key: string; label: string; replacements: readonly TeamReferenceChoice[] }>;
+type ReviewHeading = Readonly<{ title: string; description?: string }>;
+
 type ReviewProps = Readonly<{
-    references: readonly UnreadableTeamReferenceV1[];
+    references: readonly ReviewField[];
+    heading: ReviewHeading;
     accept: (selections: readonly (TeamReferenceChoice | null)[] | null) => void;
 }>;
 
@@ -37,38 +41,35 @@ const styles = StyleSheet.create(theme => ({
     form: { gap: theme.space.s16, paddingTop: theme.space.s4, paddingBottom: theme.space.s8 },
 }));
 
-const referenceSheetChrome = () => ({
-    ...createAnchoredSheetChrome({ testID: TEST_ID, header: 'question', title: t('artifacts.teamReferences.title'),
-        subtitle: t('artifacts.teamReferences.description') }),
+const referenceSheetChrome = ({ title, description }: ReviewHeading) => ({
+    ...createAnchoredSheetChrome({ testID: TEST_ID, header: 'question', title, subtitle: description }),
     bodyScroll: 'auto' as const,
 });
 
 /** One named item gets one answer, however often the draft names it. */
 const referenceKey = ({ what, title, document }: UnreadableTeamReferenceV1) => JSON.stringify([what, document?.id ?? title ?? null]);
 
-function TeamReferenceReview({ references, accept, onClose, setChrome }: ReviewProps & CustomModalInjectedProps) {
+function TeamReferenceReview({ references, heading, accept, onClose, setChrome }: ReviewProps & CustomModalInjectedProps) {
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
     const gutter = useFlowSheetGutterPx();
-    const fields = React.useMemo(() => [...new Map(references.map(reference => [referenceKey(reference), reference]))], [references]);
+    const fields = React.useMemo(() => [...new Map(references.map(reference => [reference.key, reference]))], [references]);
     // Leaving out is the only answer where the Team has nothing of that kind.
     const [selections, setSelections] = React.useState<ReadonlyMap<string, TeamReferenceChoice | null>>(() =>
         new Map(fields.flatMap(([key, reference]) => reference.replacements.length ? [] : [[key, null] as const])));
     const complete = selections.size === fields.length;
-    const chrome = React.useMemo(() => ({ ...referenceSheetChrome(),
+    const chrome = React.useMemo(() => ({ ...referenceSheetChrome(heading),
         footer: <ModalCardFooterActions cancel={{ onPress: () => { accept(null); onClose(); }, testID: `${TEST_ID}.cancel` }}>
             <RoundButton testID={`${TEST_ID}.continue`} disabled={!complete} title={t('common.continue')} onPress={() => {
-                accept(references.map(reference => selections.get(referenceKey(reference)) ?? null));
+                accept(references.map(reference => selections.get(reference.key) ?? null));
                 onClose();
             }} />
         </ModalCardFooterActions>,
-    }), [accept, complete, onClose, references, selections]);
+    }), [accept, complete, heading, onClose, references, selections]);
     useModalCardChrome(setChrome, chrome);
     return <HappierForm stacked style={[styles.form, { paddingHorizontal: gutter }]}>
-        {fields.map(([key, { what, title, replacements }], index) => {
+        {fields.map(([key, { label, replacements }], index) => {
             const selected = selections.get(key);
-            const kind = t(`artifacts.teamReferences.kinds.${what}`);
-            const label = title ? `${kind} · ${title}` : kind;
             return <HappierField key={key} label={label} theme={pluginTheme}>
                 <ValueFieldSelect testID={`${TEST_ID}:${index}`} label={label} fill
                     disabled={!replacements.length}
@@ -83,14 +84,14 @@ function TeamReferenceReview({ references, accept, onClose, setChrome }: ReviewP
     </HappierForm>;
 }
 
-async function askForChoices(references: readonly UnreadableTeamReferenceV1[], signal?: AbortSignal) {
+export async function askForArtifactReferenceChoices(references: readonly ReviewField[], heading: ReviewHeading, signal?: AbortSignal) {
     if (signal?.aborted) return null;
     const { promise, resolve } = createDeferredOnce<readonly (TeamReferenceChoice | null)[] | null>();
     const cancel = () => resolve(null);
     const id = Modal.show({
-        component: TeamReferenceReview, props: { references, accept: resolve },
+        component: TeamReferenceReview, props: { references, heading, accept: resolve },
         closeOnBackdrop: true, onRequestClose: cancel, onHostUnmount: cancel,
-        chrome: referenceSheetChrome(),
+        chrome: referenceSheetChrome(heading),
     });
     if (!id) return null;
     const dismiss = () => { cancel(); Modal.hide(id); };
@@ -129,7 +130,11 @@ export async function prepareTeamArtifactDraft<T>(input: Readonly<{
         });
         if (!isCurrent() || signal?.aborted) return null;
         if (!review.length) return body;
-        const chosen = await askForChoices(review, signal);
+        const chosen = await askForArtifactReferenceChoices(review.map(reference => {
+            const kind = t(`artifacts.teamReferences.kinds.${reference.what}`);
+            return { key: referenceKey(reference), label: reference.title ? `${kind} · ${reference.title}` : kind,
+                replacements: reference.replacements };
+        }), { title: t('artifacts.teamReferences.title'), description: t('artifacts.teamReferences.description') }, signal);
         if (!chosen || !isCurrent() || signal?.aborted) return null;
         try {
             return parse(applyTeamArtifactReferenceChoicesV1(body, review, chosen,

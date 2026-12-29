@@ -447,3 +447,102 @@ it('offers Leave out for a Skill the Store withdrew and keeps the installed Skil
         expect(home.boundary.readPlainBody(releaseId)).toBeNull();
     } finally { await screen.unmount(); }
 });
+
+it.each(['cancel', 'embed', 'portable'] as const)('copies a Bot through its existing destination sheet (%s)', async mode => {
+    const draftId = 'c3875135-317a-4bdd-910a-27aed742377a';
+    const documentId = '983a05f5-2d13-49a9-9bd0-64c9c6edcdbd';
+    const skillId = 'b7948a21-0226-4730-9fc9-caf6d0f51c07';
+    const serverUrl = 'https://bot-template-portable-copy.test';
+    let bot: ReturnType<typeof createPlainSessionByIdResponseFixture> | undefined;
+    const sessions = createSessionReadBatchFetchBoundary(async input =>
+        new URL(String(input)).pathname === '/v2/sessions/target-bot' && bot ? Response.json(bot) : null);
+    home = await createPlainArtifactHomeFixture(serverUrl, { currentAccount: true,
+        serverFeatures: createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } } }),
+        handleRequest: (path, init) => sessions(serverUrl + path, init),
+    });
+    const serverId = home.home.id;
+    bot = createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'target-bot',
+        metadata: { path: '/garden', host: 'author', bot: { kind: 'bot' } } }));
+    const previousSkill = '---\nname: original\ndescription: Private\n---\nOld notes.';
+    const currentSkill = '---\nname: replacement\ndescription: Current\n---\nRead the new guide.';
+    const draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef: { serverId, sessionId: 'original-bot' },
+        releaseArtifactId: 'f77c79f3-beb6-4e4b-8e89-5f3957a48589',
+        content: { v: 1, identity: { name: 'Garden', description: '' },
+            startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden',
+                    createdAt: 1, updatedAt: 1, ...(mode === 'portable' ? {} : { approvalProfileId: 'personal-approval' }) }),
+                role: RoleArtifactV1Schema.parse({ name: 'Garden', instructions: [...roleInstructionsFromTextV1('Grow herbs'),
+                    ...(mode === 'portable' ? [] : [{ kind: 'reference', id: 'guide', scope: 'user_prompt',
+                        ref: { kind: 'doc', artifactId: documentId }, enabled: true }])],
+                    runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true }), skills: [] },
+            memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } },
+        candidates: mode === 'portable' ? { skills: [], memoryRules: [] } : {
+            skills: [{ key: 'original', title: 'Private garden Skill', bundleSchemaId: 'skills.skill_md_v1', selection: 'private',
+                entries: [{ path: 'SKILL.md', contentKind: 'utf8', contentBase64: encodeBase64(new TextEncoder().encode(previousSkill)) }] }],
+            memoryRules: [{ key: 'house', text: 'Private address', selected: false, personal: true }],
+        },
+    };
+    const seed = (id: string, header: Record<string, unknown>, body: unknown) =>
+        home!.boundary.replaceStoredRow(createPlainArtifactHttpFixture({ id, title: String(header.title), isDecrypted: true,
+            header, body: JSON.stringify(body), access: 'owner', publicAudience: 'none',
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'artifact-account'));
+    seed(draftId, projectBotTemplateArtifactHeaderV1(draft), draft);
+    seed(documentId, { v: 1, kind: 'prompt_doc.v2', title: 'Seasonal instructions' },
+        { v: 1, markdown: 'Sow basil this week.', createdAtMs: 1, updatedAtMs: 1 });
+    await seedSkillsIntoBoundary(home.boundary, [{ id: skillId, text: currentSkill }]);
+    const before = home.boundary.list();
+    const { ModalProvider } = await import('@/modal');
+    const screen = await renderScreen(<ModalProvider><BotTemplateEditor artifactId={draftId} serverId={serverId} /></ModalProvider>);
+    const chooserId = 'bot-template-source';
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('bot-template-editor:more')).not.toBeNull());
+        await screen.pressByTestIdAsync('bot-template-editor:more');
+        await screen.pressByTestIdAsync('bot-template-editor:copy-to');
+        const chooser = vi.mocked(Modal.show).mock.calls.find(([modal]) => modal.props?.testID === chooserId)?.[0];
+        expect(chooser).toBeTruthy();
+        await act(async () => { await chooser!.props?.onSelectSession({ serverId, sessionId: 'target-bot' }); });
+        const destination = 'artifact-copy-destination';
+        await vi.waitFor(() => expect(screen.findByTestId(`${destination}:yours`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${destination}:yours`);
+        let copy: Promise<void> | undefined;
+        await act(async () => { copy = screen.pressByTestIdAsync(`${destination}.copy`); });
+        const reviewId = 'team-artifact-reference-review';
+        if (mode !== 'portable') {
+            await vi.waitFor(() => expect(screen.findByTestId(`${reviewId}.continue`)).not.toBeNull());
+            expect(home.boundary.list()).toEqual(before);
+            const text = screen.getTextContent();
+            for (const name of ['Seasonal instructions', 'Private garden Skill', 'Private address', t('workflows.editor.approvalProfile')]) {
+                expect(text).toContain(name);
+            }
+            if (mode === 'cancel') {
+                await screen.pressByTestIdAsync(`${reviewId}.cancel`);
+                await copy;
+                expect(home.boundary.list()).toEqual(before);
+                return;
+            }
+            for (const [name, id] of [['Seasonal instructions', documentId], ['Private garden Skill', skillId]]) {
+                const { ValueFieldSelect } = await import('@/components/ui/forms/ValueFieldSelect');
+                const field = screen.findAllByType(ValueFieldSelect).find(node => node.props.label.includes(name));
+                expect(field?.props.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: `replace:${id}` })]));
+                await act(async () => { field!.props.onSelect(`replace:${id}`); });
+            }
+            await screen.pressByTestIdAsync(`${reviewId}.continue`);
+        }
+        await copy;
+        const savedId = await vi.waitFor(() => {
+            const row = home!.boundary.list().find(row => !before.some(original => original.id === row.id));
+            expect(row).toBeTruthy();
+            return row!.id;
+        });
+        expect(vi.mocked(Modal.show).mock.calls.filter(([modal]) => modal.chrome?.testID === reviewId))
+            .toHaveLength(mode === 'portable' ? 0 : 1);
+        const saved: BotTemplateDraftV1 = JSON.parse(home.boundary.readPlainBody(savedId)!);
+        expect(saved.sourceSessionRef.sessionId).toBe('target-bot');
+        expect(saved.content.startsAs.preset.approvalProfileId).toBeUndefined();
+        expect(saved.candidates).toEqual({ skills: [], memoryRules: [] });
+        expect(saved.content.startsAs.role.instructions.map(entry => entry.kind === 'inline' ? entry.text : entry.ref))
+            .toEqual(mode === 'portable' ? ['Grow herbs'] : ['Grow herbs', 'Sow basil this week.']);
+        expect(saved.content.startsAs.skills.map(skill => skill.entries[0]?.contentBase64)).toEqual(mode === 'portable' ? []
+            : [encodeBase64(new TextEncoder().encode(currentSkill))]);
+        expect(projectBotTemplateReleaseV1(saved, { version: '1.0.0', releasedAtMs: 2, changelog: '' }).content).toEqual(saved.content);
+    } finally { await screen.unmount(); }
+});
