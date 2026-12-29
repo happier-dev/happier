@@ -295,14 +295,12 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             const parentText = pending.current ?? lastEmitted.current;
             if (!changed || containsLikelyNonWhitespace(document.text) === containsLikelyNonWhitespace(parentText)) return;
         }
-        const inputState = { text: document.text, selection: document.selection };
-        latest.onStateChange?.(inputState);
-        if (changed) latest.onReferencesChange?.(document.references);
-        latest.onSelectionChange?.(document.selection);
         // Text the parent already holds is not re-emitted: it would never be confirmed by a
         // differing `value`, leaving the next genuine external value misread as stale.
         if (changed && (pending.current !== null || document.text !== lastEmitted.current)) {
-            if (isLargeTextInputValueLength(document.text.length)) {
+            // Publish text before its offsets, as on native. If bindings move, the parent
+            // needs the corresponding text now, even when large text would usually be deferred.
+            if (isLargeTextInputValueLength(document.text.length) && sameReferenceLayout(latest.references, document.references)) {
                 pending.current = document.text; clearTimer();
                 timer.current = setTimeout(() => { if (pending.current !== null) emit(pending.current); }, TEXT_INPUT_LARGE_TEXT_CHANGE_DEBOUNCE_MS);
             } else emit(document.text);
@@ -310,6 +308,10 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
                 textLength: document.text.length, selection: document.selection, valueLength: latest.value.length,
                 liveTextLength: document.text.length, pendingTextLength: pending.current?.length });
         }
+        const inputState = { text: document.text, selection: document.selection };
+        latest.onStateChange?.(inputState);
+        if (changed) latest.onReferencesChange?.(document.references);
+        latest.onSelectionChange?.(document.selection);
     };
     const makeOptions = () => ({
         text: currentProps.current.value,
