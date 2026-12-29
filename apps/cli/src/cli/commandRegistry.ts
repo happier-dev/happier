@@ -42,6 +42,8 @@ export type CommandContext = Readonly<{
   rawArgv: string[];
   terminalRuntime: TerminalRuntimeFlags | null;
   signal?: AbortSignal;
+  /** First message from the implicit Session command's root --prompt flag. */
+  rootPrompt?: import('./providerSessionArgPartition').RootPrompt;
   /**
    * Invocation-local authentication and settled Settings used to choose an implicit Agent. A
    * session host fills only the credentials and Machine its daemon admitted for the Session.

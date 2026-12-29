@@ -178,6 +178,9 @@ export function createCliSessionCommandHandler(
                 });
                 if (!isCurrent()) return;
                 if (decision.kind === 'delegate') {
+                    if (context.rootPrompt) {
+                        throw new Error('--prompt starts a new Session. Use happier resume to return to this Session and send a message.');
+                    }
                     const handleResumeCommand = deps.handleResumeCommand
                         ?? (await import('@/cli/commands/resume')).handleResumeCommand;
                     await handleResumeCommand([decision.sessionId], {

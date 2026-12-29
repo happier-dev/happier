@@ -40,7 +40,7 @@ async function resolveTmuxSessionName(params: {
 
 export async function startHappyHeadlessInTmux(
   argv: string[],
-  options: Readonly<{ output?: 'human' | 'silent'; pluginCommandPath?: readonly string[] }> = {},
+  options: Readonly<{ output?: 'human' | 'silent'; pluginCommandPath?: readonly string[]; rootPrompt?: boolean }> = {},
 ): Promise<void> {
   // Asked here: the window's own process has left the Agent's process tree, so the Session wouldn't answer it.
   await (await import('@/session/actions/agentShellAction')).assertAgentShellMayOpenAgent();
@@ -50,7 +50,7 @@ export async function startHappyHeadlessInTmux(
   const apiTokenContinuationEnvironment = buildCliApiTokenContinuationEnvironment();
   const { label, childArgs } = options.pluginCommandPath
     ? { label: options.pluginCommandPath.join('-'), childArgs: argv }
-    : await resolveHeadlessTmuxAgentLaunchConfig(argv).then(({ agent, childArgs }) => ({ label: agent, childArgs }));
+    : await resolveHeadlessTmuxAgentLaunchConfig(argv, options.rootPrompt).then(({ agent, childArgs }) => ({ label: agent, childArgs }));
 
   if (!(await isTmuxAvailable())) {
     if (options.output === 'silent') {

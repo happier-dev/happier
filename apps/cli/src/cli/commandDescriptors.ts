@@ -341,7 +341,8 @@ export function listStaticCommandSurfaceEntries(): readonly CommandSurfaceDescri
 export const DEFAULT_COMMAND_SURFACE: CommandSurfaceDescriptorInput = Object.freeze({
   command: null,
   rootHelpLabel: 'happier [options]',
-  rootHelpDescription: 'Start the default backend with mobile control',
+  rootHelpDescription: 'Start the default Agent with mobile control',
+  rootHelpDetail: 'Use happier --prompt "<text>" to send the first message',
   allowTmux: true,
 });
 

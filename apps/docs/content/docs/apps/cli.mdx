@@ -1474,6 +1474,21 @@ For the full guide, see [Features → Profiles](/agents/profiles).
 
 ## Start with a first message
 
+```bash
+happier --prompt "Explain how to run the tests"
+```
+
+This starts the default Agent in the current folder and sends the text as the
+first message. Both `--prompt "text"` and `--prompt="text"` work. Provide the
+flag once with nonempty text. You can add `--launch-profile <preset>` to choose
+a Preset, or `--tmux` to open the Session in a tmux window.
+
+For text beginning with a dash, pass it as positional text after `--` in a
+terminal, for example `happier -- "--verbose appears in the logs"`.
+The root command starts a long-running Session and also accepts `--prompt`
+without a TTY. For scripts that need a JSON creation result, use
+`happier session create --prompt "text" --json`.
+
 Text typed after the Agent's name becomes the first message of the new Session:
 
 ```bash

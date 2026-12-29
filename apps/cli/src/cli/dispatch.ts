@@ -27,7 +27,7 @@ import { resolveExplicitSpawnScopedEnvironmentFromProcessEnv } from '@/daemon/sp
 import { takeCliApiTokenEnvironment } from '@/auth/cliApiTokenEnvironment';
 import type { EphemeralResolvedServerSelection } from '@/server/serverSelection';
 import { argvBeforeOptionTerminator, isHomeSelectionFlag, readFlagValue } from '@/cli/commands/shared/argvFlags';
-import { readCliInvocationOptionArgs } from './invocationOptionArgs';
+import { isRootPromptFlag, readCliInvocationOptionArgs } from './invocationOptionArgs';
 import { isFamilyHelpRequest, isTopLevelHelpRequest } from './processArgs';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
@@ -219,7 +219,7 @@ async function applyGlobalInvocationOptions(
 }
 
 // Command-agnostic flags a caller may write before the command they belong to.
-const LEADING_COMMAND_FLAGS: ReadonlySet<string> = new Set(['--json']);
+const LEADING_COMMAND_FLAGS: ReadonlySet<string> = new Set(['--json', '--tmux']);
 const LEADING_COMMAND_VALUE_FLAGS: ReadonlySet<string> = new Set(['--server-id', '--machine-id', '--request-id']);
 
 function isCommandRoot(word: string | undefined): boolean {
@@ -249,9 +249,9 @@ function hoistLeadingCommandFlags(args: string[]): string[] {
 }
 
 /**
- * The default Agent launch starts a long-lived Session runner. It runs only for an
- * interactive terminal or an explicit `--started-by`/hosted Session start; a JSON
- * request or a script that names no command is refused instead (nl3, 2026-11-18:
+ * The default Agent launch starts a long-lived Session runner. A terminal, an explicit
+ * first message or runner role, or a hosted Session can start it. Refuse an unqualified
+ * JSON request or script that names no command (nl3, 2026-11-18:
  * `--json auth status` and `info --json` stayed alive for hours as Session runners).
  */
 async function refuseImplicitAgentLaunch(args: readonly string[], command: string | undefined): Promise<void> {
@@ -279,12 +279,12 @@ async function reportUnavailableCommand(
 async function launchCommandInTmux(
   args: string[],
   command: string | undefined,
-  pluginCommandPath?: readonly string[],
+  options: Readonly<{ pluginCommandPath?: readonly string[]; rootPrompt?: boolean }> = {},
 ): Promise<void> {
   const json = wantsJson(readCliInvocationOptionArgs(args));
   try {
     const { startHappyHeadlessInTmux } = await import('@/integrations/tmux/startHeadlessSession');
-    await startHappyHeadlessInTmux(args, { ...(json ? { output: 'silent' } : {}), pluginCommandPath });
+    await startHappyHeadlessInTmux(args, { ...options, ...(json ? { output: 'silent' } : {}) });
     if (json) {
       await printJsonEnvelope({
         ok: true,
@@ -397,6 +397,7 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
   const buildCommandContext = async (
     contextArgs: string[],
     startsSession: boolean,
+    rootPrompt?: CommandContext['rootPrompt'],
   ): Promise<CommandContext> => {
     await reportOrganizationPolicyDiagnostic(!startsSession);
     return ({
@@ -413,6 +414,7 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
       : {}),
     ...(scopedEnvironment ? { scopedEnvironment } : {}),
     ...(sessionStart ? { sessionStart } : {}),
+    ...(rootPrompt ? { rootPrompt } : {}),
     });
   };
 
@@ -459,6 +461,17 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
     commandDescriptor = findCommandDispatchDescriptor(subcommand);
   }
 
+  let rootPrompt: CommandContext['rootPrompt'];
+  if (!commandDescriptor && subcommand?.startsWith('-') && globalOptionArgs.some(isRootPromptFlag)) {
+    const { readRootPrompt } = await import('./providerSessionArgPartition');
+    try {
+      rootPrompt = readRootPrompt(args, globalOptionArgs);
+    } catch (error) {
+      await reportInvalidGlobalArguments(globalOptionArgs, error);
+      return;
+    }
+  }
+
   // Log the resolved command name only. An unresolved first argument may be a prompt.
   if (!globalOptionArgs.includes('--version')) {
     debugCliStart(commandDescriptor?.command);
@@ -476,6 +489,16 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
   const isHelpOrVersionRequest = globalOptionArgs.includes('-h') || globalOptionArgs.includes('--help') || globalOptionArgs.includes('-v') || globalOptionArgs.includes('--version');
   const isRunningInTmux = terminalRuntime?.mode === 'tmux' || Boolean(invocationEnv.TMUX?.trim());
 
+  if (rootPrompt && isHelpOrVersionRequest) {
+    if (globalOptionArgs.includes('--version') || globalOptionArgs.includes('-v')) printCliVersion();
+    else await (await import('./rootHelp')).printRootHelp();
+    return;
+  }
+  if (rootPrompt && readStartedByArg(globalOptionArgs).value === 'daemon') {
+    await reportInvalidGlobalArguments(globalOptionArgs, '--prompt is for a terminal launch. Use --started-by terminal.');
+    return;
+  }
+
   // Headless tmux launcher (CLI flow)
   if (globalOptionArgs.includes('--tmux')) {
     // If user is asking for help/version, don't start a session.
@@ -487,7 +510,7 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
         await rejectTmuxInvocation(args, '--tmux can only be used when starting a session.');
         return;
       }
-      await launchCommandInTmux(args, subcommand);
+      await launchCommandInTmux(args, rootPrompt ? undefined : subcommand, { rootPrompt: Boolean(rootPrompt) });
       return;
     }
   }
@@ -496,7 +519,7 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
     return;
   }
   if (pluginTmux?.mode === 'required' && !isRunningInTmux && !isHelpOrVersionRequest) {
-    await launchCommandInTmux(args, subcommand, pluginTmux.path);
+    await launchCommandInTmux(args, subcommand, { pluginCommandPath: pluginTmux.path });
     return;
   }
 
@@ -644,7 +667,12 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
         describeUnavailableAgentPlugin(withheldAgent, 'This Agent plugin is disabled. Re-enable it in Plugins before starting a Session.'));
       return;
     }
-    if (!isHelpOrVersionRequest && (wantsJson(globalOptionArgs)
+    if (rootPrompt && wantsJson(globalOptionArgs)) {
+      await reportInvalidGlobalArguments(globalOptionArgs,
+        `For a JSON result, use ${readCliToolName()} session create --prompt "<text>" --json.`);
+      return;
+    }
+    if (!rootPrompt && !isHelpOrVersionRequest && (wantsJson(globalOptionArgs)
       || ((isSingleUnknownWord || !interactiveTerminal) && !readStartedByArg(globalOptionArgs).present && !sessionStart))) {
       await refuseImplicitAgentLaunch(globalOptionArgs, subcommand);
       return;
@@ -653,7 +681,12 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
     const [{ requireCatalogEntry }, { DEFAULT_CATALOG_AGENT_ID }, { partitionProviderSessionArgs }] = await Promise.all([
       import('@/agent/catalog/registry'), import('@/agent/catalog/ids'), import('@/cli/providerSessionArgPartition'),
     ]);
-    const parsed = partitionProviderSessionArgs({ args, providerSubcommand: null });
+    const parsed = partitionProviderSessionArgs({ args, providerSubcommand: null, rootPrompt });
+    if (rootPrompt && parsed.existingSessionId) {
+      await reportInvalidGlobalArguments(globalOptionArgs,
+        '--prompt starts a new Session. Use happier resume to return to this Session and send a message.');
+      return;
+    }
     const prepared = parsed.profileQuery && !isHelpOrVersionRequest
       ? await (await import('@/cli/profileSessionStart')).prepareProfileSessionStart({
           profileQuery: parsed.profileQuery, startedBy: parsed.startedBy, refreshRequested: parsed.refreshSettings,
@@ -670,14 +703,14 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
     applyDaemonAutostartEnvForInvocation({ args: [...globalOptionArgs], env: invocationEnv });
     if (target?.kind === 'agent' && target.definitionId !== undefined) {
       const { handleConfiguredAcpCatalogCliCommand } = await import('@/agent/acp/catalog/configured/handleCatalogCliCommand');
-      await handleConfiguredAcpCatalogCliCommand(await buildCommandContext(['--backend', target.definitionId, ...args], true));
+      await handleConfiguredAcpCatalogCliCommand(await buildCommandContext(['--backend', target.definitionId, ...args], true, rootPrompt));
       return;
     }
     if (!entry.getCliCommandHandler) {
       throw new Error(`Agent '${selectedAgentId}' has no CLI command handler registered`);
     }
     const handler = await entry.getCliCommandHandler();
-    await handler(await buildCommandContext(args, true));
+    await handler(await buildCommandContext(args, true, rootPrompt));
   } finally {
     disposeCommandSignal?.();
   }

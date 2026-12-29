@@ -27,6 +27,26 @@ import {
   type NativeForkSource,
 } from '@/session/shared/spawnSessionContract';
 
+import { isRootPromptFlag, ROOT_PROMPT_FLAG } from './invocationOptionArgs';
+
+export type RootPrompt = Readonly<{ index: number; argumentCount: number; text: string }>;
+
+export function readRootPrompt(args: readonly string[], controlArgs: readonly string[]): RootPrompt | undefined {
+  let prompt: RootPrompt | undefined;
+  for (const [index, flag] of controlArgs.entries()) {
+    if (!isRootPromptFlag(flag)) continue;
+    if (prompt) throw new Error('--prompt can only be given once');
+    const separate = flag === ROOT_PROMPT_FLAG;
+    const text = separate ? args[index + 1] : flag.slice(ROOT_PROMPT_FLAG.length + 1);
+    if (!text?.trim()) throw new Error('Missing value for --prompt (expected first message text)');
+    if (text.startsWith('-')) {
+      throw new Error('The prompt cannot start with a dash. Type dash-prefixed text after --.');
+    }
+    prompt = { index, argumentCount: separate ? 2 : 1, text };
+  }
+  return prompt;
+}
+
 /**
  * Partitions raw provider command arguments into Happier-owned session options
  * and provider-native passthrough arguments. This module is pure parsing only:
@@ -81,6 +101,7 @@ export interface ProviderSessionArgPartitionOptions {
   readonly args: readonly string[];
   readonly providerSubcommand?: AgentId | string | null;
   readonly explicitProviderSubcommand?: boolean;
+  readonly rootPrompt?: RootPrompt;
   /** Declared in the Agent's manifest (`cli.commandPolicy.sessionFlags`). */
   readonly agentSessionFlags?: readonly string[];
   readonly directoryFlags?: readonly string[];
@@ -247,6 +268,10 @@ export function partitionProviderSessionArgs(
   const agentSessionFlags: string[] = [];
 
   for (let i = 0; i < input.length; i += 1) {
+    if (i === opts.rootPrompt?.index) {
+      i += opts.rootPrompt.argumentCount - 1;
+      continue;
+    }
     const arg = input[i];
     if (arg === '--') {
       providerArgs.push(...input.slice(i));
@@ -746,6 +771,10 @@ export function partitionProviderSessionArgs(
   const secretReferenceOverlay = parsedSecretReferenceOverlay?.success
     ? parsedSecretReferenceOverlay.data
     : undefined;
+  const positionalText = normalizeOptionalValue(typedWords.join(' '));
+  const typedText = opts.rootPrompt
+    ? [opts.rootPrompt.text, positionalText].filter(Boolean).join(' ')
+    : positionalText;
   return {
     startedBy,
     refreshSettings,
@@ -774,7 +803,7 @@ export function partitionProviderSessionArgs(
     startingMode,
     directory,
     providerArgs,
-    typedText: normalizeOptionalValue(typedWords.join(' ')),
+    typedText,
     unsupportedOptions,
     agentSessionFlags,
     helpRequested,

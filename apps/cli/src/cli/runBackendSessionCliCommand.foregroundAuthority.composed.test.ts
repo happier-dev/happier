@@ -83,6 +83,7 @@ type ForegroundAuthorityCase = Readonly<{
   /** What the person typed after the Agent's name. */
   typed?: 'text' | 'unknown-option';
   configuredLiteral?: 'direct' | 'preset';
+  rootPrompt?: readonly string[];
   modelSelection?: 'native' | 'provider';
   diagnosticDebug?: Readonly<{ host: string | undefined; session: string | undefined }>;
 }>;
@@ -117,6 +118,8 @@ describe('foreground CLI runner authority scope', () => {
     { prior: undefined, definitionId: undefined, missingCli: false, profileRouting: true },
     { prior: undefined, definitionId: undefined, missingCli: false, profileRouting: true, anotherPersons: true },
     { prior: undefined, definitionId: 'profile-choice', missingCli: false, profileRouting: true },
+    { prior: undefined, definitionId: 'literal-preset', missingCli: false, typed: 'text', profileRouting: true, rootPrompt: ['--prompt', 'say hello'] },
+    { prior: undefined, definitionId: 'literal-preset', missingCli: false, typed: 'text', profileRouting: true, rootPrompt: ['--started-by=terminal', '--prompt=say', '--', '--help', '--resume', 'literal'] },
     { prior: undefined, definitionId: 'literal-direct', missingCli: false, typed: 'text', configuredLiteral: 'direct' },
     { prior: undefined, definitionId: 'literal-preset', missingCli: false, typed: 'text', profileRouting: true, configuredLiteral: 'preset' },
     { prior: undefined, definitionId: 'profile-disabled', missingCli: false, profileRouting: true, disabled: true },
@@ -130,7 +133,7 @@ describe('foreground CLI runner authority scope', () => {
     }))),
   ];
   it.each(cases.map(testCase => ({ ...testCase, scenario: testCase.presetModel ? 'Preset supplies model'
-    : testCase.modelSelection ? 'CLI supplies model' : JSON.stringify(testCase) })))('exposes foreground admission through the CLI sink ($scenario)', async ({ prior, definitionId, missingCli, profileRouting, disabled, explicitProfile, fileStoreAgent, hostedScope, providerConnectionId, modelSelection, diagnosticDebug, policyHandoff, nativeForkPolicy, admittedPermission, anotherPersons, presetModel, typed, configuredLiteral, legacyDeepSeek }) => {
+    : testCase.modelSelection ? 'CLI supplies model' : JSON.stringify(testCase) })))('exposes foreground admission through the CLI sink ($scenario)', async ({ prior, definitionId, missingCli, profileRouting, disabled, explicitProfile, fileStoreAgent, hostedScope, providerConnectionId, modelSelection, diagnosticDebug, policyHandoff, nativeForkPolicy, admittedPermission, anotherPersons, presetModel, typed, configuredLiteral, legacyDeepSeek, rootPrompt }) => {
     const home = await mkdtemp(join(tmpdir(), 'happier-foreground-cli-authority-'));
     const fileStorePlugin = fileStoreAgent === 'pi' ? PI_PLUGIN : OH_MY_PI_PLUGIN;
     const fileStoreTestkit = fileStoreAgent ? await createPluginTestkit({
@@ -138,7 +141,7 @@ describe('foreground CLI runner authority scope', () => {
     }) : null;
     const implicitLocalTui = profileRouting && definitionId === undefined && !diagnosticDebug;
     // An unnamed profile launch is a person at a terminal; the root refuses it from a pipe.
-    const restoreTty = (profileRouting && !explicitProfile) || legacyDeepSeek ? setStdioTtyForTest({ stdin: true, stdout: true }) : () => {};
+    const restoreTty = (profileRouting && !explicitProfile && !rootPrompt) || legacyDeepSeek ? setStdioTtyForTest({ stdin: true, stdout: true }) : () => {};
     const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL',
       'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SESSION_AUTOSTART_DAEMON',
       HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY, HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY,
@@ -526,6 +529,8 @@ describe('foreground CLI runner authority scope', () => {
       const literalPrompt = '--help --backend other';
       const invoke = () => legacyDeepSeek ? dispatchCli({
         args: ['claude', '--profile', 'deepseek'], rawArgv: [], terminalRuntime: null,
+      }) : rootPrompt ? dispatchCli({
+        args: ['--profile', profile.id, ...rootPrompt], rawArgv: [], terminalRuntime: null,
       }) : configuredLiteral ? dispatchCli({
         args: [
           ...(configuredLiteral === 'direct' ? ['acp-catalog', '--backend', definitionId!] : ['--profile', profile.id, '--started-by', 'terminal']),
@@ -592,7 +597,9 @@ describe('foreground CLI runner authority scope', () => {
       }
       if (typed) {
         expect(sentMessages, JSON.stringify([requests, vi.mocked(console.error).mock.calls])).toHaveLength(1);
-        expect(JSON.stringify(sentMessages[0])).toContain(JSON.stringify(configuredLiteral ? literalPrompt : 'say hello'));
+        const firstMessage = configuredLiteral ? literalPrompt
+          : rootPrompt?.includes('--') ? 'say --help --resume literal' : 'say hello';
+        expect(JSON.stringify(sentMessages[0])).toContain(JSON.stringify(firstMessage));
         // This terminal starts the Session; the computer's daemon must not be asked to.
         expect(sentMessages[0]).toMatchObject({ requestedAction: { kind: 'enqueue' } });
         expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toContain('Your message was not sent');

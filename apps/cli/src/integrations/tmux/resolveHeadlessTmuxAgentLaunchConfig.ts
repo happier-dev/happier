@@ -29,7 +29,11 @@ function inferAgent(argv: string[]): CatalogAgentId {
   return catalogAgentId;
 }
 
-function ensureHeadlessTmuxRemoteStartingModeArgs(argv: string[], agent: CatalogAgentId): string[] {
+function ensureHeadlessTmuxRemoteStartingModeArgs(
+  argv: string[],
+  agent: CatalogAgentId,
+  rootPrompt: boolean,
+): string[] {
   const options = readCliInvocationOptionArgs(argv, agent);
   const modeFlagIndexes: number[] = [];
   for (let index = 0; index < options.length; index++) {
@@ -48,26 +52,30 @@ function ensureHeadlessTmuxRemoteStartingModeArgs(argv: string[], agent: Catalog
     throw new Error('Headless tmux sessions require remote mode; terminal mode is not supported.');
   }
 
-  const childArgs = argv.filter((_, index) => options[index] !== '--tmux');
+  const childArgs = argv.filter((_, index) => options[index] !== '--tmux'
+    && !(rootPrompt && options[index] === '--json'));
   return modeFlagIndexes.length === 0
     ? withTerminalRuntimeFlags(childArgs, ['--happy-starting-mode', 'remote'])
     : childArgs;
 }
 
-export async function resolveHeadlessTmuxAgentLaunchConfig(argv: string[]): Promise<HeadlessTmuxAgentLaunchConfig> {
+export async function resolveHeadlessTmuxAgentLaunchConfig(
+  argv: string[],
+  rootPrompt = false,
+): Promise<HeadlessTmuxAgentLaunchConfig> {
   const agent = inferAgent(argv);
-  const first = typeof argv[0] === 'string' ? argv[0].trim() : '';
-  // The tmux child names the Agent it starts, as the daemon and resume
-  // launchers do, so it is never an implicit default launch the root refuses.
-  let namedArgv = argv;
-  if (!first || first.startsWith('-')) {
+  const first = argv[0]?.trim();
+  // An admitted root prompt keeps the implicit Agent selection (including a
+  // Preset's Agent) when the child processes the original invocation.
+  let childArgv = argv;
+  if (!rootPrompt && (!first || first.startsWith('-'))) {
     const command = resolveAgentCliSubcommand(agent);
     if (!command) throw new CatalogAgentNotInstalledError(agent);
-    namedArgv = [command, ...argv];
+    childArgv = [command, ...argv];
   }
 
   return {
     agent,
-    childArgs: ensureHeadlessTmuxRemoteStartingModeArgs(namedArgv, agent),
+    childArgs: ensureHeadlessTmuxRemoteStartingModeArgs(childArgv, agent, rootPrompt),
   };
 }

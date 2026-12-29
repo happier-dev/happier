@@ -218,6 +218,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         args: params.context.args,
         providerSubcommand: cliArgumentAgentId ?? params.runtimeAuthorityAgentId,
         explicitProviderSubcommand: params.isExplicitCliSubcommand,
+        rootPrompt: params.context.rootPrompt,
         agentSessionFlags: params.agentSessionFlags,
         directoryFlags: params.directoryFlags,
         forwardModelFlag: params.forwardModelFlag,
