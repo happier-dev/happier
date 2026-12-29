@@ -19,7 +19,7 @@ import { createConnectedServiceContinuationMessageDispatcher } from '../continua
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { createSessionConnectedServiceRuntimeAuthRefreshHandler } from '../sessionRuntimeAuthRefresh';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServiceChildEnvironment';
-import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, type ConnectedServiceAuthGroupMemberRuntimeState } from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
+import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, type ConnectedServiceAuthGroupMemberRuntimeState, type ConnectedServiceAuthGroupQuotaSnapshot } from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS } from './resolveRuntimeAuthRecoveryResultDisposition';
 import type { RuntimeAuthRecoveryIntent } from './RuntimeAuthRecoveryScheduler';
 import type { RecoveryIntentFileStore } from '../recoveryScheduler/recoveryIntentFileStore';
@@ -445,7 +445,7 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     const { RuntimeAuthRecoveryScheduler } = await import('./RuntimeAuthRecoveryScheduler');
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
-    onTestFinished(() => vi.useRealTimers());
+    onTestFinished(() => { vi.useRealTimers(); });
     const sessionId = 'late-pool-refusal';
     const serviceId = 'happier.agent.codex/openai-codex';
     const groupId = 'team';
@@ -453,10 +453,10 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     const backupResetAtMs = 600_000;
     const primaryRevision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
     const backupRevision = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
-    const quota = (remainingPct: number, resetAtMs: number, capturedAtMs = Date.now()) => ({
+    const quota = (remainingPct: number, resetAtMs: number, capturedAtMs = Date.now()): ConnectedServiceAuthGroupQuotaSnapshot => ({
       capturedAtMs, staleAfterMs: 120_000, effectiveRemainingPercent: remainingPct,
       exhausted: remainingPct === 0,
-      meters: [{ meterId: 'weekly', limitCategory: 'usage_limit' as const, remainingPct, resetAtMs }],
+      meters: [{ meterId: 'weekly', limitCategory: 'usage_limit', remainingPct, resetAtMs, providerLimitId: null }],
     });
     const memberStates = new Map<string, ConnectedServiceAuthGroupMemberRuntimeState>([
       ['primary', { quotaSnapshot: quota(5, resetsAtMs) }],

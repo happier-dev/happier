@@ -7,7 +7,7 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialResourceReadInputV1Schema, teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
@@ -77,7 +77,7 @@ describe('agents.backends.list Team defaults on a shared Machine', () => {
       for (const [agentId, definition] of registry.agentDefinitionsById) {
         if (agentId === 'codex' || agents.length === 5) continue;
         const [purpose] = readAgentPurposeDefaults({ agentId, purposeDemand: 'agent' });
-        if (purpose) agents.push({ agentId, identity: definition.identity, purpose: purpose.purpose, service: purpose.service });
+        if (definition.identity && purpose?.service) agents.push({ agentId, identity: definition.identity, purpose: purpose.purpose, service: purpose.service });
       }
       expect(agents).toHaveLength(5);
     }
@@ -152,17 +152,18 @@ describe('agents.backends.list Team defaults on a shared Machine', () => {
       expect(url.origin).toBe(serverHttpBaseUrl);
       expect(url.pathname).toBe('/v1/teams/credential-resources/entitled/list');
       const recipient = recipientOf(config.headers?.Authorization ?? config.headers?.authorization);
+      const request = TeamCredentialResourceReadInputV1Schema.parse(config.data);
       catalogReads.push({ recipient, input: config.data });
-      if (config.data.teamId === 'unavailable-team') throw new Error('Team catalogue unavailable');
+      if (request.teamId === 'unavailable-team') throw new Error('Team catalogue unavailable');
       const resources = availability === 'missing' ? [] : agents
-        .filter(agent => teamFor(recipient, agent.agentId) === config.data.teamId)
+        .filter(agent => teamFor(recipient, agent.agentId) === request.teamId)
         .map(agent => {
           const selected = selection(recipient, agent.agentId);
           const displayName = projectPrivateLabelForRecipientV1({ stored: sealPrivateLabelV1({
             mode: 'plain', binding: teamCredentialDisplayNamePrivateLabelBindingV1(selected.resourceId), value: 'Shared credential',
           }), recipientAccountId: recipient });
           return {
-            id: selected.resourceId, teamId: config.data.teamId, displayName, resourceRevision: 1, sourceOwnerDisplayName: null,
+            id: selected.resourceId, teamId: request.teamId, displayName, resourceRevision: 1, sourceOwnerDisplayName: null,
             readiness: { kind: availability === 'unavailable' ? 'resource_unavailable' : 'available' },
             recoveryAction: null, mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered',
             sessionUsePolicy: 'personal_allowed', providerModels: [], connectedServiceSelections: [selected],

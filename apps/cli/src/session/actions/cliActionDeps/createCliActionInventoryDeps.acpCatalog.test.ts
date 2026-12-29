@@ -571,7 +571,7 @@ describe('ACP Action inventory row authority', () => {
       return Promise.reject(error);
     });
     try {
-      expect(await deps.agentsBackendsList!({ includeDisabled: true })).toMatchObject({ items: expect.arrayContaining([
+      expect(await deps.agentsBackendsList!({ includeDisabled: true }, undefined, undefined)).toMatchObject({ items: expect.arrayContaining([
         expect.objectContaining({ backendId: 'row-review', label: 'Row Review' }),
       ]) });
       expect(await deps.reviewEnginesList!({ sessionId: 'requester-session' })).toMatchObject({ items: expect.arrayContaining([
@@ -591,7 +591,7 @@ describe('ACP Action inventory row authority', () => {
 
   it.each(['partial', 'unavailable'] as const)('discovers built-in inventory with %s ACP authority but refuses configured metadata fallback', async status => {
     const { deps } = await createInventory(status);
-    const agents = await deps.agentsBackendsList!({});
+    const agents = await deps.agentsBackendsList!({}, undefined, undefined);
     expect(agents.items).toContainEqual(expect.objectContaining({ agentId: 'claude' }));
     expect(agents.items).not.toContainEqual(expect.objectContaining({ backendId: 'row-review' }));
     const reviews = await deps.reviewEnginesList!({ sessionId: 'requester-session' });
@@ -779,7 +779,7 @@ describe('ACP Action inventory row authority', () => {
 
   it('uses current captured preferences on later row-backed inventory requests', async () => {
     const { deps, operationContext } = await createInventory();
-    expect(await deps.agentsBackendsList!({ includeDisabled: true })).toMatchObject({ items: expect.arrayContaining([
+    expect(await deps.agentsBackendsList!({ includeDisabled: true }, undefined, undefined)).toMatchObject({ items: expect.arrayContaining([
       expect.objectContaining({ backendId: 'row-review', enabled: true }),
     ]) });
     const account = operationContext.readSnapshot();
@@ -787,10 +787,10 @@ describe('ACP Action inventory row authority', () => {
     const rawSettings = { backendEnabledByTargetKey: { [targetKey]: false } };
     expect(await operationContext.replaceAccountSettings({ ...account, settingsVersion: 8,
       rawSettings, settings: accountSettingsParse(rawSettings) })).toBe(true);
-    expect(await deps.agentsBackendsList!({ includeDisabled: true })).toMatchObject({ items: expect.arrayContaining([
+    expect(await deps.agentsBackendsList!({ includeDisabled: true }, undefined, undefined)).toMatchObject({ items: expect.arrayContaining([
       expect.objectContaining({ backendId: 'row-review', enabled: false }),
     ]) });
-    expect(await deps.agentsBackendsList!({})).toMatchObject({ items: expect.not.arrayContaining([
+    expect(await deps.agentsBackendsList!({}, undefined, undefined)).toMatchObject({ items: expect.not.arrayContaining([
       expect.objectContaining({ backendId: 'row-review' }),
     ]) });
   });
