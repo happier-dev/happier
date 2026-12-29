@@ -125,7 +125,7 @@ function accounts({ withDotenv = false, databaseEngines = computerOwnerEngines, 
             await kit.dispose();
         }
     }
-    return { connections, queries, shared, logins, name, onComputer, onApp,
+    return { account, connections, queries, shared, logins, name, onComputer, onApp,
         makeAppStorageUnavailable() { appStorageAvailable = false; } };
 }
 
@@ -508,6 +508,28 @@ describe('an encrypted person on somebody else’s computer', () => {
         await connections.put({ ...row.value, teamReadSecretRef: ref }, { expectedRevision: row.revision });
         await expect(onComputer(action, { ...input, retire: true })).resolves.toEqual({ ok: true });
         expect(roles.size).toBe(0);
+    });
+
+    it.each([['none', present, true], ['read', { agentCaller: true, authority: 'account_automation' }, false]] as const)(
+        'on their own computer lets the owner, not an Agent that may only read, verify a query of an engine that only reads (Agents: %s)', async (agentAccess, caller, verifies) => {
+        const { connections, account } = accounts();
+        const connectionRef = { ownerAccountId: 'nora', connectionId: 'warehouse-db' };
+        await connections.put({ ...connectionRef, engine: 'warehouse', label: 'Warehouse', placement: 'machine', agentAccess,
+            originMachine: computer, originScope: scope, savedSecretRef: 'own-login' }, { expectedRevision: 'absent' });
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+            databaseEngines: { ...computerOwnerEngines, list: () => [{ id: 'warehouse', engineId: 'warehouse', scheme: 'warehouse',
+                capabilities: [{ operation: 'statement.run', available: true, pricing: 'provider_bytes' }] }] },
+            storage: { ...createMemoryDaemonStorageFixture().storage, account } } });
+        const invoke = (localId: string, input: JsonValue, as: Pick<Request, 'agentCaller' | 'authority'>) =>
+            kit.invokeAction(localId, input, { requesterAccount: { accountId: 'nora' }, chosenMachine: computer, ...as });
+        try {
+            const saved = await invoke('queries/save', { label: 'Visits', connectionRef, sql: 'select 1', parameters: [] }, present) as Record<string, JsonValue>;
+            const verify = invoke('queries/verify', { ownerAccountId: 'nora', rowId: saved.rowId!, revision: saved.revision! }, caller);
+            if (verifies) await expect(verify).resolves.toMatchObject({ status: 'verified' });
+            else await expect(verify).rejects.toMatchObject({ code: 'database_agent_access_read_only' });
+        } finally {
+            await kit.dispose();
+        }
     });
 
     it('names only the reviewed requester’s selected connection and two logins for native setup', async () => {

@@ -70,5 +70,6 @@ export async function listSavedCatalogue({ content, teamId, projectKey, cursor }
 }
 
 export const verifySavedDatabaseQueryAction = createVerifySavedDatabaseQueryAction(async (ref, context) => {
-    await admitConnection({ kind: 'connection', ...ref }, 'write', connectionActionContext(context));
+    // The mark is on the saved query: who may edit the connection decides, not whether its engine can write.
+    await admitConnection({ kind: 'connection', ...ref }, 'write', { ...connectionActionContext(context), databaseEngines: undefined });
 });
