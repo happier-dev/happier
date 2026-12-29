@@ -89,6 +89,9 @@ const FACTS = {
   external: ['OpenAI Realtime', 'Work account'],
 };
 const noop = () => {};
+const openAddMinutes = () => openSheet('add');
+const LOW_QUOTA = { minutes: BAL.low, onAddMinutes: openAddMinutes, onSwitchOwnStack: noop };
+const USED_UP_QUOTA = { minutes: BAL.out, onAddMinutes: openAddMinutes, onSwitchOwnStack: noop };
 
 /** A Happier Voice attempt that stopped at 0 minutes, as the attempt owner projects a failed attempt. */
 const failed = resolveVoiceAttemptControl({ surfaceState: 'error', tone: 'error', status: 'error', sessionId: 'voice-1',
@@ -138,24 +141,28 @@ export function VoiceMinutesSpecimen() {
         mode="hosted"
         minutes={BAL.plus}
         planName="Plus"
+        onAddMinutes={openAddMinutes}
         testID="card-hosted"
       />
       <VoiceStatusCardView
         mode="hosted"
         minutes={BAL.low}
         planName="Plus"
+        onAddMinutes={openAddMinutes}
         testID="card-low"
       />
       <VoiceStatusCardView
         mode="hosted"
         minutes={BAL.out}
         planName="Plus"
+        onAddMinutes={openAddMinutes}
         testID="card-out"
       />
       <VoiceStatusCardView
         mode="hosted"
         minutes={BAL.free}
         planName="Free"
+        onAddMinutes={openAddMinutes}
         testID="card-free"
       />
       <VoiceStatusCardView
@@ -163,6 +170,7 @@ export function VoiceMinutesSpecimen() {
         facts={FACTS}
         minutes={BAL.plus}
         planName="Plus"
+        onAddMinutes={openAddMinutes}
         testID="card-local"
       />
       <VoiceStatusCardView
@@ -170,16 +178,17 @@ export function VoiceMinutesSpecimen() {
         facts={FACTS}
         minutes={BAL.free}
         planName="Free"
+        onAddMinutes={openAddMinutes}
         testID="card-external"
       />
       <ItemGroup title="Live dock · low" surface="none">
         <View style={{ maxWidth: 420 }}>
-          <VoiceGlance model={LOW} presentation="popover" testID="glance-low" />
+          <VoiceGlance model={LOW} quota={LOW_QUOTA} presentation="popover" testID="glance-low" />
         </View>
       </ItemGroup>
       <ItemGroup title="Live dock · used up" surface="none">
         <View style={{ maxWidth: 420 }}>
-          <VoiceGlance model={USED_UP} presentation="popover" testID="glance-used-up" />
+          <VoiceGlance model={USED_UP} quota={USED_UP_QUOTA} presentation="popover" testID="glance-used-up" />
         </View>
       </ItemGroup>
       <ItemGroup surface="none">
@@ -188,7 +197,7 @@ export function VoiceMinutesSpecimen() {
             size="small"
             display="secondary"
             title="Add minutes"
-            onPress={() => openSheet('add')}
+            onPress={openAddMinutes}
           />
           <RoundButton
             size="small"

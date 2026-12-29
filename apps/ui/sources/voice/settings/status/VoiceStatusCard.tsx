@@ -90,6 +90,7 @@ function VoiceStatusCardBody(
       facts={props.facts}
       minutes={minutes}
       planName={planName}
+      onAddMinutes={() => showHappierVoiceMinutesSheet()}
       testID={props.testID}
     />
   );
@@ -102,6 +103,7 @@ export function VoiceStatusCardView(
     facts?: VoiceStatusCardFacts;
     minutes: HappierVoiceMinutes | null;
     planName: string | null;
+    onAddMinutes: () => void;
     testID: string;
   }>,
 ) {
@@ -161,7 +163,7 @@ export function VoiceStatusCardView(
         size="small"
         display={left === 0 ? 'default' : 'secondary'}
         title={happierVoiceAddMinutesLabel(minutes)}
-        onPress={() => showHappierVoiceMinutesSheet()}
+        onPress={props.onAddMinutes}
       />
     ) : null;
 

@@ -2,7 +2,7 @@ import '@/dev/testkit/harness/syncSingletonLoader';
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { HostedVoiceBalance } from '@happier-dev/protocol/voice/hostedVoice';
 import {
@@ -30,6 +30,9 @@ import {
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 
 // The server is the boundary: the balance and the plan arrive over HTTP; everything below runs for real.
+vi.mock('@/modal', async () =>
+  (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { getStorage } = await import('@/sync/domains/state/storage');
@@ -185,6 +188,38 @@ describe('VoiceStatusCard', () => {
     expect(actions).toHaveLength(1);
     expect(actions[0]!.props.display).toBe('secondary');
     expect(screen.findAllByTestId('voice-status-card.quiet')).toHaveLength(0);
+  });
+
+  it('uses fixture minutes and checkout for the Voice specimen without changing the Account provider', async () => {
+    vi.stubGlobal('__DEV__', true);
+    homes.answer(serverId, '/v1/voice/balance', { body: balance({ canPurchaseTopUp: false, packOffers: [] }) });
+    homes.answer(serverId, '/v1/account/plan', { body: plan('Plus') });
+    const before = voiceIn('hosted');
+    getStorage().setState(state => ({ settings: { ...state.settings, voice: before } }));
+
+    const { VoiceMinutesSpecimen } = await import('@/components/dev/voice/VoiceMinutesSpecimen');
+    const { ModalProvider } = await import('@/modal');
+    const screen = await renderScreen(<ModalProvider><VoiceMinutesSpecimen /></ModalProvider>);
+    try {
+      await screen.pressByTestIdAsync('card-hosted.add-minutes');
+      const cardHasFixtureOffer = Boolean(screen.findByTestId('voice-minutes-pay'));
+      if (screen.findByTestId('voice-minutes-close')) await screen.pressByTestIdAsync('voice-minutes-close');
+
+      const glanceHasFixtureOffer = Boolean(screen.findByTestId('glance-used-up-add-minutes'));
+      if (glanceHasFixtureOffer) {
+        await screen.pressByTestIdAsync('glance-used-up-add-minutes');
+        await screen.pressByTestIdAsync('voice-minutes-pay');
+        await screen.pressByTestIdAsync('voice-minutes-close');
+      }
+      await screen.pressByTestIdAsync('glance-used-up-switch-own-stack');
+      expect(cardHasFixtureOffer).toBe(true);
+      expect(glanceHasFixtureOffer).toBe(true);
+      expect(homes.requestsFor('/v1/voice/balance').length).toBe(0);
+      expect(homes.requestsFor('/v1/billing/checkout').length).toBe(0);
+      expect(getStorage().getState().settings.voice).toEqual(before);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('only reads the plan when a presented card uses its name', async () => {

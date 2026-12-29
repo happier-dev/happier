@@ -13,12 +13,15 @@ import { useVoiceSettingsMutable } from '@/voice/settings/useVoiceSettingsMutabl
 
 const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
 
-export function VoiceQuotaActions(props: Readonly<{
+type VoiceQuotaActionsLayout = Readonly<{
   minutes: HappierVoiceMinutes | null;
   sheet?: boolean;
   stopped?: boolean;
   style?: StyleProp<ViewStyle>;
   testID: string;
+}>;
+
+export function VoiceQuotaActions(props: VoiceQuotaActionsLayout & Readonly<{
   onSwitched?: () => void;
   onResume?: (scope: ServerAccountScope) => void;
 }>) {
@@ -37,6 +40,23 @@ export function VoiceQuotaActions(props: Readonly<{
     }
     props.onSwitched?.();
   };
+  return (
+    <VoiceQuotaActionsView
+      minutes={props.minutes}
+      sheet={props.sheet}
+      stopped={props.stopped}
+      style={props.style}
+      testID={props.testID}
+      onAddMinutes={() => showHappierVoiceMinutesSheet(props.onResume ? { onResume: props.onResume } : undefined)}
+      onSwitchOwnStack={ownStack ? switchToOwnStack : undefined}
+    />
+  );
+}
+
+export function VoiceQuotaActionsView(props: VoiceQuotaActionsLayout & Readonly<{
+  onAddMinutes: () => void;
+  onSwitchOwnStack?: () => void;
+}>) {
   const size = props.sheet ? 'normal' : 'small';
   return (
     <View style={props.style ?? styles.actions}>
@@ -46,16 +66,16 @@ export function VoiceQuotaActions(props: Readonly<{
           display={props.stopped ? 'default' : 'secondary'}
           size={size}
           title={happierVoiceAddMinutesLabel(props.minutes)}
-          onPress={() => showHappierVoiceMinutesSheet(props.onResume ? { onResume: props.onResume } : undefined)}
+          onPress={props.onAddMinutes}
         />
       ) : null}
-      {ownStack ? (
+      {props.onSwitchOwnStack ? (
         <RoundButton
           testID={`${props.testID}-switch-own-stack`}
           display={props.stopped ? 'secondary' : 'inverted'}
           size={size}
           title={t('settingsVoice.pages.minutes.switchToOwnStack')}
-          onPress={switchToOwnStack}
+          onPress={props.onSwitchOwnStack}
         />
       ) : null}
     </View>
