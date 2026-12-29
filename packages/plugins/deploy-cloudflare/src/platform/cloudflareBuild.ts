@@ -35,7 +35,8 @@ export async function runCloudflareBuild<T>(input: CloudflareBuildInput, context
     context.signal.throwIfAborted();
     if (isPluginError(error)) throw error;
     const phase = 'deployment.cloudflare.build';
-    throw withActionFailureDiagnostic(new PluginError({ code: 'deployment_failed', retryable: false, details: { phase: 'build' },
+    throw withActionFailureDiagnostic(new PluginError({ code: product === 'pages' ? 'cloudflare_pages_build_failed' : 'deployment_failed',
+      retryable: false, details: { phase: 'build' },
       failureCause: projectActionFailureCauseV1(error, phase) }), { phase, causeKind: 'native_failure', error });
   }
 }

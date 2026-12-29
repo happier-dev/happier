@@ -51,7 +51,7 @@ it('adopts the exact existing Pages project, discloses native mode/build configu
     expect(prepared).toMatchObject({ credentialPrincipal: preparation.credentialPrincipal,
       providerIdentity: preparation.providerIdentity, repositoryAccess: { status: 'needsGitAccess', repository },
       preparedNative: { projectName: 'existing-pages', pages: { projectMode: 'gitIntegration', productionBranch: 'main',
-        buildCommand: 'npm run build', buildOutputDirectory: 'dist', rootDirectory: 'web' } } });
+        rootDirectory: 'web' } } });
     expect(JSON.stringify(prepared)).not.toContain('private-provider-value');
     if (!prepared || typeof prepared !== 'object' || Array.isArray(prepared)) throw new Error('Expected prepared Pages project');
     expect(await kit.invokeAction('pages-link', { ...preparation, ...prepared })).toEqual(prepared);

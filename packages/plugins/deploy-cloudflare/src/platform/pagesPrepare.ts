@@ -1,11 +1,10 @@
-import { withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { DeploymentTargetPreparationBaseV1ProtocolSchema as preparation, PluginError,
   type DeploymentTargetPreparationBaseV1, type JsonValue } from '@happier-dev/plugin-sdk';
 import { ScmHostingRepositoryIdentityV1ProtocolSchema, projectNativeJsonValueForTransport, type PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import { isObject } from '../connectedAccounts/probe.js';
 import { targetProductSchema } from './targetOptions.js';
-import { cloudflareAccountIo as pagesIo, request, type CloudflareAccountIo } from './deploymentHttp.js';
+import { cloudflareAccountIo as pagesIo, refuseCloudflareRole, request, type CloudflareAccountIo, type DeploymentContext } from './deploymentHttp.js';
 import { pagesRepositoryAccess } from './pagesSource.js';
 import { cloudflareReviewNotice } from './reviewNotice.js';
 import { cloudflareRoleSchema, pagesBranch, type CloudflareRoleInput, type PagesSelection } from './targetSelection.js';
@@ -41,6 +40,32 @@ export function relativeDirectory(value: unknown): value is string {
   return true;
 }
 
+export function pagesProjectPath(name: string): string {
+  return `/pages/projects/${encodeURIComponent(name)}`;
+}
+
+export async function readPagesProject(io: DeploymentContext, accountId: string, name: string, expectedId?: string) {
+  const reply = await request(io, accountId, pagesProjectPath(name), 'link');
+  if ('code' in reply) refuseCloudflareRole(reply);
+  const project = reply.value;
+  if (!isObject(project) || typeof project.id !== 'string' || !project.id || project.name !== name
+    || typeof project.production_branch !== 'string' || !project.production_branch) invalid();
+  if (expectedId !== undefined && project.id !== expectedId) {
+    invalid();
+  }
+  const build = project.build_config;
+  if (build != null && !isObject(build)) invalid();
+  if (isObject(build) && (build.build_command != null && typeof build.build_command !== 'string'
+    || build.destination_dir != null && !relativeDirectory(build.destination_dir)
+    || build.root_dir != null && !relativeDirectory(build.root_dir))) invalid();
+  const source = project.source;
+  if (source != null && (!isObject(source) || typeof source.type !== 'string')) invalid();
+  return { project: { id: project.id, name, productionBranch: project.production_branch }, source,
+    settings: { buildCommand: isObject(build) && typeof build.build_command === 'string' ? build.build_command : undefined,
+      buildOutputDirectory: isObject(build) && typeof build.destination_dir === 'string' ? build.destination_dir : undefined,
+      rootDirectory: isObject(build) && typeof build.root_dir === 'string' ? build.root_dir : undefined } };
+}
+
 export const pagesPrepareInput = { type: 'object', additionalProperties: false, properties: { ...base.properties, product: targetProductSchema,
     repository: ScmHostingRepositoryIdentityV1ProtocolSchema.jsonSchema }, required: [...base.required ?? [], 'preparedNative'],
   // The sheet selects native coordinates (account + project name); reinspection passes the complete identity.
@@ -61,23 +86,9 @@ export const pagesPrepare: PreparationAction = { ...pagesCommon, title: 'Adopt t
     if (!accountId || !input.preparedNative) {
       throw new PluginError({ code: 'unsupported_action' });
     }
-    const reply = await request(pagesIo(context), accountId,
-      `/pages/projects/${encodeURIComponent(input.preparedNative.projectName)}`, 'link');
-    if ('code' in reply) throw withActionFailureDiagnostic(new PluginError({ code: reply.code, retryable: reply.retryable, details: { phase: reply.phase } }), { phase: `deployment.cloudflare.${reply.phase}`,
-      causeKind: 'native_failure', error: reply });
-    const project = reply.value;
-    // Native coordinates take the project's id from this read; a complete identity must still name this project.
-    if (!isObject(project) || typeof project.id !== 'string' || !project.id
-      || (input.providerIdentity && project.id !== input.providerIdentity.providerResourceId) || project.name !== input.preparedNative.projectName
-      || typeof project.production_branch !== 'string' || !project.production_branch) invalid();
-    const branch = preparedPagesBranch(input.providerEnvironment.selection, project.production_branch);
-    const build = project.build_config;
-    if (build !== undefined && !isObject(build)) invalid();
-    if (isObject(build) && (build.build_command !== undefined && typeof build.build_command !== 'string'
-      || build.destination_dir !== undefined && !relativeDirectory(build.destination_dir)
-      || build.root_dir !== undefined && !relativeDirectory(build.root_dir))) invalid();
-    const source = project.source;
-    if (source !== undefined && source !== null && (!isObject(source) || typeof source.type !== 'string')) invalid();
+    const { project, settings, source } = await readPagesProject(pagesIo(context), accountId,
+      input.preparedNative.projectName, input.providerIdentity?.providerResourceId);
+    const branch = preparedPagesBranch(input.providerEnvironment.selection, project.productionBranch);
     const projectMode = source ? 'gitIntegration' : 'directUpload';
     return projectNativeJsonValueForTransport({ credentialPrincipal: input.credentialPrincipal,
       providerIdentity: { providerAccountId: accountId, providerResourceId: project.id,
@@ -88,10 +99,8 @@ export const pagesPrepare: PreparationAction = { ...pagesCommon, title: 'Adopt t
       ...(input.sourceMethod !== 'upload' && repository ? { repositoryAccess: pagesRepositoryAccess(source, repository, accountId) } : {}),
       preparedNative: { projectName: project.name,
         reviewNotice: cloudflareReviewNotice('pages', input.sourceMethod ?? (projectMode === 'gitIntegration' ? 'gitIntegration' : 'upload')),
-        pages: { projectMode, productionBranch: project.production_branch,
-        ...(isObject(build) && typeof build.build_command === 'string' ? { buildCommand: build.build_command } : {}),
-        ...(isObject(build) && typeof build.destination_dir === 'string' ? { buildOutputDirectory: build.destination_dir } : {}),
-        ...(isObject(build) && typeof build.root_dir === 'string' ? { rootDirectory: build.root_dir } : {}) } } });
+        pages: { projectMode, productionBranch: project.productionBranch,
+          ...(settings.rootDirectory !== undefined ? { rootDirectory: settings.rootDirectory } : {}) } } });
   } };
 
 export const pagesLink: PreparationAction = { ...pagesPrepare, title: { key: 'bundledPlugins.deployCloudflare.text.linkThePreparedCloudflarePagesProject', fallback: 'Link the prepared Cloudflare Pages project' },

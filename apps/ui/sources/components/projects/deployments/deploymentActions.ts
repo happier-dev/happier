@@ -240,6 +240,7 @@ export interface DeploymentActions {
     ): Promise<z.infer<typeof DeploymentEnvironmentCreateResultV1Schema>>;
     create(input: PreparedCreate, operation?: UiActionOperation): Promise<z.infer<typeof DeploymentEnvironmentCreateResultV1Schema>>;
     checkPlatformTarget(input: DeploymentUiTargetCheckInput, operation?: UiActionOperation): Promise<z.infer<typeof DeploymentTargetCheckResultV1Schema>>;
+    invokePlatformAction(actionId: string, input: Record<string, unknown>, operation?: UiActionOperation): Promise<unknown>;
     inspectPlatformTarget(actionId: string, input: Record<string, unknown>, operation?: UiActionOperation): Promise<DeploymentUiInspectPlatformTargetResult>;
     link(input: PreparedLink | DeploymentUiLinkInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.targets.link'>>;
     deploy(input: DeploymentUiDeployInput, operation?: UiActionOperation, confirmation?: DeploymentStepConfirmation): Promise<DeploymentActionOutput<'deployments.deploy'>>;
@@ -275,6 +276,12 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
         if (!lifetime.isCurrent()) throw Object.assign(new Error('action_account_scope_changed'), {
             code: 'action_account_scope_changed' as const,
         });
+    }
+    async function invokePlatformAction(actionId: string, input: Record<string, unknown>, operation?: UiActionOperation) {
+        assertCurrent();
+        const action = parseQualifiedPluginActionId(actionId);
+        if (!action) throw new HappyError('invalid_parameters', false, { code: 'invalid_parameters' });
+        return execute('action.invoke', { action, input }, operation);
     }
     async function invoke(actionId: DeploymentActionIdV1, input: unknown, operation?: UiActionOperation,
         confirmation?: DeploymentStepConfirmation) {
@@ -780,13 +787,11 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
          * A platform target's inspect Action (Connect / Check again), named by its plugin descriptor. It only reads the
          * provider, so a refusal comes back as its typed code for the sheet to explain, never as a throw.
          */
+        invokePlatformAction,
         async inspectPlatformTarget(actionId: string, input: Record<string, unknown>, operation?: UiActionOperation) {
             assertCurrent();
             try {
-                const action = parseQualifiedPluginActionId(actionId);
-                if (!action) return { ok: false as const, code: 'invalid_parameters' };
-                // The host Action admits the plugin declaration's placement, schema and custody.
-                return { ok: true as const, value: await execute('action.invoke', { action, input }, operation) };
+                return { ok: true as const, value: await invokePlatformAction(actionId, input, operation) };
             } catch (error) {
                 const approval = readActionApprovalRequestCreatedError(error);
                 const code = (error as { code?: unknown } | null)?.code;

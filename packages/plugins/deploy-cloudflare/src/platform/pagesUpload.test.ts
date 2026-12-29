@@ -28,7 +28,7 @@ function result(exitCode = 0): PluginProcessResult {
   return { termination: { observed: { kind: 'exit', exitCode }, requestedBy: { kind: 'none' } }, stdout: new Uint8Array(),
     stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
 }
-async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate' | 'malformedCreate' | 'denied' | 'cached' | 'observeLost' | 'observeDenied' | 'monorepo' | 'acceptedQueued' | 'assetRejected' | 'hash503' | 'preview' = 'success', preparedBundle = workerBundle, missingAssetCount = 0, largeAssetBytes = 0) {
+async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate' | 'malformedCreate' | 'denied' | 'cached' | 'observeLost' | 'observeDenied' | 'monorepo' | 'acceptedQueued' | 'assetRejected' | 'hash503' | 'preview' | 'editedBuild' = 'success', preparedBundle = workerBundle, missingAssetCount = 0, largeAssetBytes = 0) {
   const extraAssets = Array.from({ length: missingAssetCount }, (_, index) => ({
     path: `asset-${index}.txt`, hash: index.toString(16).padStart(32, '0'), contentType: 'text/plain',
   }));
@@ -45,6 +45,9 @@ async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate
   }
   const controller = new AbortController();
   const requests: HttpRequest[] = [];
+  const projectRequests: HttpRequest[] = [];
+  let buildConfig = mode === 'editedBuild' ? { build_command: 'npm run wrong', destination_dir: 'wrong' }
+    : mode === 'monorepo' ? { root_dir: 'apps/web' } : {};
   const disposeProcess = vi.fn(async () => {});
   const spawn = vi.fn(async (request: PluginExecSpawnRequest) => {
     const mount = request.args?.find(arg => arg.startsWith('type=bind,source='));
@@ -81,8 +84,18 @@ async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate
     machineId: 'controller', installationId: 'installation', rootPath: sourceRoot, manifestFingerprint: manifestFingerprint,
     assertCurrent: async () => {}, commit: unsupported, abort: async () => {} }));
   const http = createPluginHttpFixture({ async request(request) {
-    requests.push(request);
     const path = new URL(request.url).pathname;
+    if (path.endsWith('/projects/existing-pages')) {
+      projectRequests.push(request);
+      if (request.method === 'PATCH') {
+        buildConfig = JSON.parse(new TextDecoder().decode(request.body)).build_config;
+      }
+      return { status: mode === 'denied' ? 403 : 200, headers: {},
+        body: new TextEncoder().encode(JSON.stringify({ success: true, result: {
+          id: 'project-id', name: 'existing-pages', production_branch: 'main', build_config: buildConfig,
+        } })) };
+    }
+    requests.push(request);
     if (mode === 'assetRejected' && path.endsWith('/check-missing')) {
       return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: false,
         errors: [{ code: 10000, message: 'private-provider-detail private-upload-jwt' }], result: null })) };
@@ -112,7 +125,7 @@ async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate
       body: new TextEncoder().encode(JSON.stringify({ success: true, result: value })) };
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http, exec, deploymentSource: { materialize } } });
-  return { root, sourceRoot, kit, requests, spawn, disposeProcess, materialize, controller,
+  return { root, sourceRoot, kit, requests, projectRequests, spawn, disposeProcess, materialize, controller,
     invoke: (extra = {}) => kit.invokeAction('pages-upload', { ...input, ...extra }, { signal: controller.signal }),
     async dispose() { await kit.dispose(); await rm(root, { recursive: true, force: true }); } };
 }
@@ -197,10 +210,10 @@ it('builds the configured monorepo application while keeping approved sibling pa
   } finally { await h.dispose(); }
 });
 
-it.each(['buildFailure', 'cancel'] as const)('sends zero provider requests after %s and disposes the foreground build', async mode => {
+it.each(['buildFailure', 'cancel'] as const)('sends no provider writes after %s and disposes the foreground build', async mode => {
   const h = await fixture(mode);
   try {
-    await expect(h.invoke()).rejects.toMatchObject(mode === 'cancel' ? { code: 'plugin_action_aborted' } : { code: 'deployment_failed',
+    await expect(h.invoke()).rejects.toMatchObject(mode === 'cancel' ? { code: 'plugin_action_aborted' } : { code: 'cloudflare_pages_build_failed',
       data: { details: { phase: 'build' }, failureCause: { phase: 'deployment.cloudflare.build', errorClass: 'Error' } } });
     expect(h.requests).toEqual([]);
     expect(h.disposeProcess).toHaveBeenCalledOnce();
@@ -214,6 +227,7 @@ it('observes a retained deployment without materializing, building or replaying 
     expect(await h.invoke({ providerDeploymentId: 'deployment-exact' })).toMatchObject({ state: 'succeeded', providerDeploymentId: 'deployment-exact' });
     expect(h.materialize).not.toHaveBeenCalled();
     expect(h.spawn).not.toHaveBeenCalled();
+    expect(h.projectRequests).toEqual([]);
     expect(h.requests.map(request => request.method)).toEqual(['GET']);
   } finally { await h.dispose(); }
 });
@@ -262,7 +276,8 @@ it('preserves provider denial as a closed nonretryable failure before any asset/
   const h = await fixture('denied');
   try {
     await expect(h.invoke()).rejects.toMatchObject({ code: 'deployment_access_denied', retryable: false });
-    expect(h.requests.map(request => request.method)).toEqual(['GET']);
+    expect(h.projectRequests.map(request => request.method)).toEqual(['GET']);
+    expect(h.requests).toEqual([]);
   } finally { await h.dispose(); }
 });
 
@@ -367,5 +382,27 @@ it('publishes a reviewed folder as Pages Production without synthetic commit met
     expect(form.has('commit_hash')).toBe(false);
     expect(form.has('commit_dirty')).toBe(false);
     expect(form.get('manifest')).toBe(JSON.stringify({ '/binary.bin': 'pinned-vendor-hash' }));
+  } finally { await h.dispose(); }
+});
+
+it('uses the corrected Cloudflare build settings on the next upload', async () => {
+  const h = await fixture('editedBuild');
+  try {
+    const project = { credentialRef, providerAccountId: 'account', providerResourceId: 'project-id', projectName: 'existing-pages' };
+    await expect(h.kit.invokeAction('pages-build-settings-read', project))
+      .resolves.toEqual({ buildCommand: 'npm run wrong', outputDirectory: 'wrong' });
+    await expect(h.kit.invokeAction('pages-build-settings-update', { ...project, providerResourceId: 'replaced', buildCommand: '', outputDirectory: '.' }))
+      .rejects.toMatchObject({ code: 'provider_response_invalid' });
+    await expect(h.kit.invokeAction('pages-build-settings-update', { ...project, buildCommand: '', outputDirectory: '.' }))
+      .resolves.toEqual({ buildCommand: '', outputDirectory: '.' });
+    expect(await h.invoke()).toMatchObject({ state: 'succeeded' });
+    const program = new TextDecoder().decode(h.spawn.mock.calls[0]?.[0].stdin);
+    expect(program).not.toContain('npm run build');
+    expect(program).not.toContain('npm run wrong');
+    expect(program).toContain('"outputDirectory":"."');
+    const changes = h.projectRequests.filter(request => request.method === 'PATCH');
+    expect(changes).toHaveLength(1);
+    expect(JSON.parse(new TextDecoder().decode(changes[0].body)))
+      .toEqual({ build_config: { build_command: '', destination_dir: '.' } });
   } finally { await h.dispose(); }
 });

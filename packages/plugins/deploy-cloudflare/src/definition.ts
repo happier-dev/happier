@@ -12,6 +12,7 @@ import { pagesSelectorSchema, workersSelectorSchema } from './platform/targetSel
 import { pagesCreate, pagesCreateResourceField, workersCreate, workersCreateResourceField } from './platform/create.js';
 import { cloudflareHostedGitKinds } from './platform/pagesSource.js';
 import { pagesLink, pagesLinkSchema } from './platform/pagesPrepare.js';
+import { pagesBuildSettingsActions } from './platform/pagesBuildSettings.js';
 import { pagesLifecycleActions } from './platform/pagesDeploy.js';
 import { pagesTrafficActions } from './platform/traffic.js';
 import { workerTrafficActions } from './platform/workerTraffic.js';
@@ -56,7 +57,7 @@ const tokenConfiguration = { ...accountConfiguration, fields: [...accountConfigu
 ] } as const;
 
 type CloudflareActionDeclarations = typeof productInspectActions & typeof tunnelActions & typeof zoneActions & typeof selectionActions
-  & typeof workerActions & typeof workerTrafficActions & typeof pagesLifecycleActions & typeof pagesTrafficActions & typeof pagesLogsActions & typeof workersLogsActions & typeof domainActions & typeof variableActions & typeof dnsRecordActions & Readonly<{
+  & typeof workerActions & typeof workerTrafficActions & typeof pagesLifecycleActions & typeof pagesTrafficActions & typeof pagesLogsActions & typeof workersLogsActions & typeof domainActions & typeof variableActions & typeof dnsRecordActions & typeof pagesBuildSettingsActions & Readonly<{
     'target-options-read': typeof targetOptionsRead;
     'targets-inspect-v1': typeof inspect;
     'pages-link': typeof pagesLink;
@@ -67,7 +68,7 @@ type CloudflareActionDeclarations = typeof productInspectActions & typeof tunnel
 const actions: Readonly<{
   [TId in keyof CloudflareActionDeclarations]: PluginActionDefinition<
     Omit<CloudflareActionDeclarations[TId], 'run' | 'observeRead'>>;
-}> = { 'target-options-read': targetOptionsRead, ...productInspectActions, ...tunnelActions, ...zoneActions, ...selectionActions, ...workerActions, ...workerTrafficActions, ...pagesLifecycleActions, ...pagesTrafficActions, ...pagesLogsActions, ...workersLogsActions, ...domainActions, ...variableActions, ...dnsRecordActions, 'targets-inspect-v1': inspect, 'pages-link': pagesLink, 'pages-create': pagesCreate, 'workers-create': workersCreate } as const;
+}> = { 'target-options-read': targetOptionsRead, ...productInspectActions, ...tunnelActions, ...zoneActions, ...selectionActions, ...workerActions, ...workerTrafficActions, ...pagesLifecycleActions, ...pagesBuildSettingsActions, ...pagesTrafficActions, ...pagesLogsActions, ...workersLogsActions, ...domainActions, ...variableActions, ...dnsRecordActions, 'targets-inspect-v1': inspect, 'pages-link': pagesLink, 'pages-create': pagesCreate, 'workers-create': workersCreate } as const;
 
 const deploymentTargets = { workers: { statusIntervalMs: cloudflareDeploymentStatusIntervalMs, role: 'runtime', title: 'Cloudflare Workers', targetKind: 'cloudflare-workers', icon: 'server-outline',
     createResourceField: workersCreateResourceField,

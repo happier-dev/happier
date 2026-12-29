@@ -55,7 +55,7 @@ export function describeDeploymentImageResolutionFailureV1(failure: z.infer<type
 export type DeploymentFailureRecoveryDestinationV1 =
     | 'source' | 'project' | 'domains' | 'variables' | 'permissions' | 'settings' | 'history' | 'logs'
     | 'machines' | 'machineAdminAccess' | 'buildMachineSetup' | 'connectedAccounts' | 'registryCredentials' | 'store' | 'review' | 'deploy' | 'reinstall'
-    | 'databaseRecovery' | 'previewParent' | 'backupSetup' | 'restoreInCopy';
+    | 'databaseRecovery' | 'previewParent' | 'backupSetup' | 'restoreInCopy' | 'pagesBuildSettings';
 export type DeploymentFailureRecoveryNextActionV1 = Readonly<{
     kind: 'navigate'; destination: DeploymentFailureRecoveryDestinationV1; label: string; machineId?: string;
     statefulService?: string;
@@ -101,6 +101,7 @@ const recoveries = {
         "This Machine can't open your Account's encrypted content. If the Machine is yours, link it again. If someone else owns it, deploy from a Machine of your own for now.",
         'machines', 'Review Machine access',
     ),
+    cloudflare_pages_build_failed: recovery('Check the build logs and update the Pages build command or output folder, then deploy again.', 'pagesBuildSettings', 'Edit Pages build settings'),
     cloudflare_build_token_missing: recovery('Create a Workers Builds token in Cloudflare, then try again.', 'connectedAccounts', 'Check Cloudflare connection'),
     cloudflare_build_token_choice_required: recovery('Choose a build token in More settings.', 'settings', 'Open settings'),
     cloudflare_build_token_choice_unavailable: recovery('Choose an available build token in More settings.', 'settings', 'Open settings'),

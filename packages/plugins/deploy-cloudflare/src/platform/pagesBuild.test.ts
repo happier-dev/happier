@@ -124,7 +124,7 @@ it('does not return uploadable output after a failed container or malformed resu
   for (const options of [{ exitCode: 1 }, { corruptMetadata: true }]) {
     const h = boundary(options);
     await expect(preparePagesBuild({ rootPath: await source(), actionOperationId: 'pages-failed' }, { exec: h.exec, signal: new AbortController().signal }))
-      .rejects.toMatchObject({ code: 'deployment_failed', retryable: false,
+      .rejects.toMatchObject({ code: 'cloudflare_pages_build_failed', retryable: false,
         data: { details: { phase: 'build' }, failureCause: { phase: 'deployment.cloudflare.build', errorClass: 'Error' } } });
     expect(h.dispose).toHaveBeenCalledOnce();
   }
@@ -170,7 +170,7 @@ it.each([1, 0])('reports the deciding build or cleanup failure when the containe
   h.dispose.mockRejectedValueOnce(new PluginError({ code: 'plugin_exec_termination_incomplete', retryable: true }));
   await expect(preparePagesBuild({ rootPath: await source(), actionOperationId: 'pages-build-cleanup' },
     { exec: h.exec, signal: new AbortController().signal })).rejects.toMatchObject(exitCode === 1
-      ? { code: 'deployment_failed', data: { failureCause: { phase: 'deployment.cloudflare.build' } } }
+      ? { code: 'cloudflare_pages_build_failed', data: { failureCause: { phase: 'deployment.cloudflare.build' } } }
       : { code: 'plugin_exec_termination_incomplete' });
 });
 
@@ -181,7 +181,7 @@ it('refuses container-produced paths that would read host bytes outside the stag
   for (const options of [{ escapeAsset: true }, { escapeMultipart: true }, { escapeMetadata: true }]) {
     const h = boundary(options);
     await expect(preparePagesBuild({ rootPath: await source(), actionOperationId: 'pages-escape' }, { exec: h.exec, signal: new AbortController().signal }))
-      .rejects.toMatchObject({ code: 'deployment_failed', data: { details: { phase: 'build' } } });
+      .rejects.toMatchObject({ code: 'cloudflare_pages_build_failed', data: { details: { phase: 'build' } } });
     expect(h.dispose).toHaveBeenCalledOnce();
   }
 });

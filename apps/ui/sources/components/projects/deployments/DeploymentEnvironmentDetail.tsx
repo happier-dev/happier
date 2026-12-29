@@ -154,6 +154,7 @@ import { DeploymentExecutionFailureDetailsV1Schema } from '@happier-dev/protocol
 import { createDeploymentActions } from './deploymentActions';
 import { prepareDeploymentSourceCheckout } from './prepareDeploymentSourceCheckout';
 import { DeploymentEnvironmentAgentActions } from './DeploymentEnvironmentAgentActions';
+import { CloudflarePagesBuildSettings } from './CloudflarePagesBuildSettings';
 import type { DeploymentEnvironmentEditing } from './DeploymentEnvironmentSettingsPanel';
 import { saveStoredDefinitionDocument, StoredDefinitionOverview, useStoredDefinitionDocument } from './StoredDefinitionEditor';
 import { DeploymentVersionComparison } from './DeploymentVersionComparison';
@@ -1257,6 +1258,20 @@ export const DeploymentEnvironmentDetail = React.memo(
     } : null;
     const previewRepository = readProjectSourceRepositoryIdentityV1(projectSource.source?.source.repository)
       ?? props.workspaceRef?.repositoryIdentity;
+    const editPagesBuild = environmentEditing?.actions.invokePlatformAction;
+    const pagesBuildPrincipal = runtimeContent?.credentialPrincipal;
+    const pagesBuildCredential = pagesBuildPrincipal?.kind === 'team'
+      ? { teamId: pagesBuildPrincipal.teamId, selection: pagesBuildPrincipal.selection }
+      : pagesBuildPrincipal?.target.kind === 'account' ? pagesBuildPrincipal.target.account : null;
+    const pagesBuildSettings = detail?.environment.capabilities.manage && props.lifetime && editPagesBuild
+      && platform?.targetKind === 'cloudflare-pages' && runtime && platform.create && runtimeContent?.providerIdentity
+      && runtimeContent.preparedNative?.pages && pagesBuildCredential
+      && platform.sourceMethods.includes('upload')
+      && (sourceMethod === 'upload' || runtimeContent.preparedNative.pages.projectMode === 'directUpload')
+        ? <CloudflarePagesBuildSettings key={runtime.id} target={platform} lifetime={props.lifetime} invoke={editPagesBuild}
+            projectName={runtimeContent.preparedNative.projectName} identity={runtimeContent.providerIdentity}
+            credentialRef={pagesBuildCredential} review={props.review} />
+        : null;
     const checkPreviewRepositoryAccess = openPlatform && platform && runtimeContent?.repositoryAccess?.status === 'needsGitAccess'
       ? () => openPlatform(platform.key) : undefined;
     // Restore a backup: the pre-migration dump the serving deploy kept, read from the active receipt the page
@@ -2296,6 +2311,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               previewAvailability={previewAvailability}
               previewBindings={previewBindings}
               definitionDocument={definitionDocument}
+              pagesBuildSettings={pagesBuildSettings}
               phone={props.phone}
               controller={props.controller}
               demand={props.demand}
