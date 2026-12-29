@@ -5,6 +5,7 @@ import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 
 const officialCatalogUrl = 'https://api.happier.dev/v1/community-index/catalog.json';
+const NativeExpoLocalParams = React.createContext<Record<string, string> | null>(null);
 
 /** A real history under the router boundary: push adds an entry, back pops it, setParams edits the current one. */
 const nav = vi.hoisted(() => {
@@ -125,7 +126,14 @@ installPromptRegistriesCommonModuleMocks({
       },
     });
     nav.resetOverrides.current = mock.resetParams;
-    return mock.module;
+    return {
+      ...mock.module,
+      useLocalSearchParams: () => {
+        const sceneParams = React.useContext(NativeExpoLocalParams);
+        const fallback = mock.module.useLocalSearchParams();
+        return sceneParams ?? fallback;
+      },
+    };
   },
 });
 vi.mock('expo-router/build/react-navigation/native/index', async () =>
@@ -161,7 +169,7 @@ const { StoreListingRoute, useStoreListingSelection } = await import('../StoreLi
 const { StoreDiscoverPage } = await import('./StoreDiscoverPages');
 const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
 
-function Harness(props: Readonly<{ nativeListing?: boolean; nativeListingReady?: boolean; retainedDirectory?: boolean }> = {}): React.ReactElement {
+function Harness(props: Readonly<{ nativeListing?: boolean; nativeListingReady?: boolean; retainedDirectory?: boolean; retainedNativeDirectory?: boolean }> = {}): React.ReactElement {
   React.useSyncExternalStore(nav.subscribe, nav.version, nav.version);
   const selection = useStoreListingSelection();
   return (
@@ -172,13 +180,18 @@ function Harness(props: Readonly<{ nativeListing?: boolean; nativeListingReady?:
         navigation={{ push: nav.push, pushRetainingCurrent: nav.push, replace: nav.push, back: nav.back, setParams: nav.setDirectoryParams }}>
         <StoreScreen />
       </DestinationInstanceHost> : null}
+      {props.retainedNativeDirectory ? <NativeExpoLocalParams.Provider value={nav.stack[0]!.params}>
+        <PluginSurfaceFocusEligibilityProvider active={nav.stack.length === 1}>
+          <StoreScreen />
+        </PluginSurfaceFocusEligibilityProvider>
+      </NativeExpoLocalParams.Provider> : null}
       {/* The Store's listing route is its own screen; the body behind it is covered by the listing tests. */}
       {nav.top().pathname.endsWith('/plugins/listing') ? (
         props.nativeListing && props.nativeListingReady !== false ? <StoreListingRoute /> : <React.Fragment key="listing">
           {React.createElement('View', { testID: 'route.listing' })}
         </React.Fragment>
       ) : (
-        props.retainedDirectory ? null : <StoreScreen />
+        props.retainedDirectory || props.retainedNativeDirectory ? null : <StoreScreen />
       )}
       {React.createElement('View', {
         testID: 'route.selection',
@@ -206,7 +219,7 @@ const press = async (screen: Awaited<ReturnType<typeof renderScreen>>, testID: s
 };
 
 let fixtureSequence = 0;
-async function renderDiscoverWithOneJob(options?: { view: string; focused: boolean; visible: boolean; distinctJobChoices?: boolean; curatedUnavailable?: boolean; unusedApp?: boolean; communityFollowing?: boolean; holdCurated?: Promise<void> }, withFailures = false, allHealthy = false) {
+async function renderDiscoverWithOneJob(options?: { view: string; focused: boolean; visible: boolean; distinctJobChoices?: boolean; curatedUnavailable?: boolean; unusedApp?: boolean; communityFollowing?: boolean; holdCurated?: Promise<void>; retainedNativeDirectory?: boolean }, withFailures = false, allHealthy = false) {
   // A skill choice from another admitted Registry: the curated catalog only points at it.
   const reference = {
     type: 'registryItem' as const,
@@ -311,7 +324,7 @@ async function renderDiscoverWithOneJob(options?: { view: string; focused: boole
   const tree = (focused = true, visible = true) => <NavigationContext.Provider value={createNavigationPropMock({ isFocused: () => focused })}>
     {options ? <SourceReadiness /> : null}
     <PluginSurfaceFocusEligibilityProvider active={focused} presentationActive={visible}>
-      <AppPaneProvider><Harness /></AppPaneProvider>
+      <AppPaneProvider><Harness retainedNativeDirectory={options?.retainedNativeDirectory} /></AppPaneProvider>
     </PluginSurfaceFocusEligibilityProvider>
   </NavigationContext.Provider>;
   const screen = await renderScreen(tree(options?.focused, options?.visible));
@@ -559,6 +572,39 @@ it('keeps the retained Discover choices mounted while presentation withdraws nat
   expect(catalogReads).toHaveLength(1);
   await screen.update(tree(true, true));
   expect(screen.findAllHostsByTestId('store.discover.directory.review-skill')[0] === choice).toBe(true);
+});
+
+it('keeps Discover rows in the covered native scene when its listing carries a Machine', async () => {
+  detailsPane.available = false;
+  const { screen } = await renderDiscoverWithOneJob({
+    view: 'discover', focused: true, visible: true, retainedNativeDirectory: true,
+  });
+  const { storage } = await import('@/sync/domains/state/storage');
+  const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  const { rememberMachineAdministrationTargetObservation } = await import('@/sync/domains/state/machineAdministrationUiState');
+  const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
+  const scope = storage.getState().settingsScope!;
+  const { serverId, accountId } = scope;
+  await act(async () => {
+    storage.getState().applyMachines([
+      createHydratedPlainMachineFixture({ id: 'workstation', accountId, machine: { activeAt: Date.now() } }),
+      createHydratedPlainMachineFixture({ id: 'offline', accountId, machine: { active: false, activeAt: 1 } }),
+    ], true, { sourceServerId: serverId, sourceAccountId: accountId });
+    storage.getState().markMachineListSettled(serverId);
+    rememberMachineAdministrationTargetObservation(scope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins, {
+      serverIdentityId: serverId, machineId: 'workstation',
+    });
+  });
+
+  const choiceId = 'store.discover.directory.review-skill';
+  await waitForHomeGovernance(() => expect(screen.findHostByTestId(choiceId)).not.toBeNull());
+  const choice = screen.findHostByTestId(choiceId);
+  await press(screen, choiceId);
+  expect(nav.top().pathname).toBe('/(app)/plugins/listing');
+  expect(nav.top().params.machine).toBe(JSON.stringify({ serverId, machineId: 'workstation' }));
+  expect(screen.findHostByTestId(choiceId)).toBe(choice);
+  await act(async () => { nav.back(); });
+  expect(screen.findHostByTestId(choiceId)).toBe(choice);
 });
 
 it('gives same-local-id jobs from two sources distinct mounted focus-return targets', async () => {
