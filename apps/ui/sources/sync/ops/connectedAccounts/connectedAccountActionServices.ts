@@ -8,6 +8,7 @@ export type UiConnectedAccountActionServicesInput = Readonly<{
     pluginId: string;
     actionId?: string;
     actionInput?: unknown;
+    sessionId?: string;
     connectedAccountPurposeBinding?: ConnectedAccountInvocationPurposeBinding;
     occurrenceId: string;
     accountLifetime: ActiveServerAccountScopeLifetime;

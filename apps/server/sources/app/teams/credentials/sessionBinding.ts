@@ -81,6 +81,8 @@ export type SessionTeamCredentialBindingWriteResult =
     | Readonly<{ ok: true }>
     | Readonly<{ ok: false; reason: SessionTeamCredentialBindingRejection }>;
 
+import { projectTeamCredentialBrokerAccountSource } from "./sourceResolution";
+
 function key(slot: SessionTeamCredentialSlotV1): Uint8Array {
     return encodeSessionTeamCredentialSlotKeyV1(slot);
 }
@@ -1889,6 +1891,7 @@ async function validateAdmittedSessionTeamCredentialResourceInTx(
         acceptedDeployment?: Readonly<{ deploymentId: string; environmentId: string }>;
         deliveryMode: TeamCredentialRouteV1;
         policy: SessionTeamCredentialPolicyContext;
+        privateBroker?: true;
     }> & SessionTeamCredentialQualificationInput,
 ): Promise<SessionTeamCredentialResourceValidationResult> {
     const resource = await tx.teamCredentialResource.findUnique({
@@ -1979,7 +1982,10 @@ async function validateLoadedSessionTeamCredentialResourceInTx(
         return { ok: false, reason: source.reason === "invalid_source_binding" ? "resource_corrupt" : "source_replaced_or_missing" };
     }
     if (source.authenticationFailure) return { ok: false, reason: source.authenticationFailure };
-    if (input.deliveryMode === "brokered") {
+    if (input.privateBroker && !projectTeamCredentialBrokerAccountSource(source)) {
+        return { ok: false, reason: "broker_unavailable" };
+    }
+    if (input.deliveryMode === "brokered" && !input.privateBroker) {
         const placement = readTeamCredentialBrokerPlacement(resource);
         if (!placement.ok) return { ok: false, reason: "resource_corrupt" };
         // A readable resource that names no broker (its Machine or Pool was
@@ -2160,6 +2166,7 @@ export async function validateExistingSessionTeamCredentialResourceInTx(
         /** The detached Run's verified Team context, when it has one. */
         detachedTeamId?: string;
         teamCredentialOnly?: true;
+        privateBroker?: true;
         expectedResourceRevision?: number;
         expectedBrokerMachineId?: string;
         brokerSelection?: TeamCredentialBrokerPlacementSelection;
@@ -2346,6 +2353,7 @@ export type ExecutionRunCredentialContext = Readonly<{
 /** The operation that uses a Team credential. */
 export type TeamCredentialOperationConsumer =
     | Readonly<{ kind: "platform_operation" | "action_operation"; resourceId: string }>
+    | Readonly<{ kind: "private_broker_operation"; resourceId: string; sessionId: string | null }>
     | Readonly<{ kind: "provider_model_catalog"; resourceId: string; plannedSession?: PlannedSessionTeamCredentialContextV1 }>
     | Readonly<{ kind: "session"; sessionId: string; resourceId?: string }>
     | (ExecutionRunCredentialContext & Readonly<{
@@ -2438,6 +2446,18 @@ export async function admitTeamCredentialOperationBindingInTx(
             authentication: input.authentication,
             ...placement,
         }, observedSession);
+    }
+    if (input.consumer.kind === "private_broker_operation") {
+        const { sessionId, resourceId } = input.consumer;
+        const request = {
+            ...placement, resourceId, accountId: input.accountId, deliveryMode: "brokered" as const,
+            authentication: input.authentication, privateBroker: true as const,
+        };
+        return sessionId === null
+            ? validateSessionTeamCredentialResourceForContextInTx(tx, {
+                ...request, policy: { primaryTeamId: null, isVisibleToTeam: async () => false },
+            })
+            : validateExistingSessionTeamCredentialResourceInTx(tx, { ...request, sessionId, teamCredentialOnly: true }, observedSession);
     }
     const run = input.consumer.kind === "execution_run" ? input.consumer : null;
     let primaryTeamId = run?.workflowTeamId ?? null;

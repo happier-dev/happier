@@ -1,3 +1,4 @@
+import { projectTeamCredentialBrokerAccountSource } from './sourceResolution';
 import { isDeepStrictEqual } from "node:util";
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { readTeamCredentialAudience, readTeamCredentialDeliveryConfiguration, serializeTeamCredentialAudience } from './resourceDeliveryRead';
@@ -119,9 +120,9 @@ export async function createTeamCredentialResourceInTx(tx: Tx, input: CreateTeam
     if (existing && (existing.teamId !== body.teamId || existing.custodianAccountId !== input.actorAccountId)) {
         return { ok: false, error: "not_found_or_not_visible" };
     }
-    const validateAudience = () => validateTeamCredentialAudienceDraftInTx(tx, {
+    const validateAudience = (hostedBroker = false) => validateTeamCredentialAudienceDraftInTx(tx, {
         teamId: body.teamId, custodianAccountId: input.actorAccountId, deliveryPolicy: body.deliveryPolicy,
-        brokerPlacement: body.brokerPlacement, sessionUsePolicy: body.sessionUsePolicy, audience: body,
+        brokerPlacement: body.brokerPlacement, hostedBroker, sessionUsePolicy: body.sessionUsePolicy, audience: body,
     });
     if (!existing && body.teamId === null) {
         const audience = await validateAudience();
@@ -160,7 +161,7 @@ export async function createTeamCredentialResourceInTx(tx: Tx, input: CreateTeam
         return { ok: false, error: "disclosure_not_allowed" };
     }
     if (body.teamId !== null) {
-        const audience = await validateAudience();
+        const audience = await validateAudience(projectTeamCredentialBrokerAccountSource(source) !== null);
         if (!audience.ok) return audience;
     }
     const placement = await validateTeamCredentialBrokerPlacementForSaveInTx(tx, {

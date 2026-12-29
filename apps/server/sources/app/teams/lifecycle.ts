@@ -1,3 +1,4 @@
+import { endTeamBrokerPermissionsInTx } from './credentials/privateBrokerRecipient';
 import { teamHasStandingProviderComputersInTx } from '@/app/sandboxes/homeComputeProviderStorage';
 import { readScopedTeamProjectSourcePresenceInTx } from '@/app/projects/sources/projectSourceQuery';
 import { acquireTeamMutationAccountAdmissionInTx, withTeamSessionAccessEffectsInTx } from "./memberships/sessionAccessEffects";
@@ -381,6 +382,7 @@ export async function archiveTeamInTx(tx: Tx, input: ArchiveTeamInput): Promise<
             });
             if (!qualification.ok) return denied(qualification.error);
         }
+        await endTeamBrokerPermissionsInTx(tx, input.teamId, input.actorAccountId);
         return { ok: true, team: await projectForActorInTx(tx, viewer.team, input.actorAccountId, input.authentication) };
     }
     if (!viewer.capabilities.archiveTeam) return denied("team_forbidden");
@@ -410,6 +412,7 @@ export async function archiveTeamInTx(tx: Tx, input: ArchiveTeamInput): Promise<
             select: TEAM_PROJECTION_SELECT,
         });
         await advanceBrokerJobRevisionsForTeamInTx(tx, input.teamId);
+        await endTeamBrokerPermissionsInTx(tx, input.teamId, input.actorAccountId);
         await revokeActiveTeamInvitationsForTeamInTx(tx, { teamId: input.teamId, now });
         await publishTeamChangedInTx(tx, { teamId: input.teamId });
 

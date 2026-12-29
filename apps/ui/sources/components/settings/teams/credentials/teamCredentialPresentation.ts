@@ -540,6 +540,8 @@ export function credentialFailureMessage(
         case 'broker_unavailable':
             if (brokerPlacement === null) return `${t('teams.credentials.detail.brokerLabel')}: ${t('teams.credentials.detail.brokerNotChosen')}`;
             return t('teams.credentials.errors.brokerUnavailable');
+        case 'broker_signer_unavailable':
+            return t('deploymentRecovery.remedy.broker_signer_unavailable');
         case 'source_owner_required':
             return t('teams.credentials.errors.sourceOwnerRequired');
         case 'resource_corrupt':

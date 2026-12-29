@@ -351,18 +351,20 @@ export async function listTeamCredentialActivity(params: Readonly<{
  * the one screen that offers a source, and retaining it would age against a
  * Pool the owner changed elsewhere.
  */
-export function listTeamCredentialSourceCandidates(params: Readonly<{
+export async function listTeamCredentialSourceCandidates(params: Readonly<{
     scope: ServerAccountScope;
     address: Readonly<{ serverId: string; teamId: string | null }>;
     signal?: AbortSignal;
 }>): Promise<TeamCredentialOutcome<TeamCredentialSourceCandidateListOutputV1>> {
-    return runTeamAction({
+    const list = (brokerSources?: 'v1') => runTeamAction({
         scope: params.scope,
         actionId: 'teams.credentials.sources.list',
-        input: { teamId: params.address.teamId },
+        input: { teamId: params.address.teamId, ...(brokerSources ? { brokerSources } : {}) },
         parse: (value) => TeamCredentialSourceCandidateListOutputV1Schema.parse(value),
         ...(params.signal ? { signal: params.signal } : {}),
     });
+    const result = await list('v1');
+    return result.kind === 'failed' && result.failure.code === 'invalid_resource_input' ? await list() : result;
 }
 
 /** Exact source policy support, discovered by the Home through the broker owner. */

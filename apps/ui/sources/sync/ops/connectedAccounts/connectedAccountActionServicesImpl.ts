@@ -1,4 +1,5 @@
-import { createConnectedAccountPurposePort, projectConnectedAccountHostAccessScopes,
+import { assertConnectedAccountPurposeTargetAuthorized, createConnectedAccountPurposePort, findConnectedAccountPurposeChoice,
+    projectConnectedAccountHostAccessScopes,
     readConnectedAccountListLimit, readDeclaredConnectedAccountActionSelection,
     type ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -28,12 +29,27 @@ export function createUiConnectedAccountActionServicesImpl(
     captured: ConnectedAccountInvocationPurposeBinding | undefined,
 ): Required<Pick<ConnectedAccountsService, 'resolveSelection' | 'runBrokerOperation'>> & Pick<ConnectedAccountsService, 'getBinding' | 'materialize' | 'listAccounts' | 'materializeListedAccount'> {
     const unavailable = (): never => { throw new PluginError({ code: 'plugin_connected_account_binding_unavailable' }); };
+    const teamUnavailable = (): never => {
+        throw new PluginError({ code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'target_unavailable' } });
+    };
+    const withBrokerFailure = async <T>(invoke: () => Promise<T>): Promise<T> => {
+        try {
+            return await invoke();
+        } catch (error) {
+            const failure = parseActionExecuteFailure(error);
+            if (!failure) throw error;
+            throw new PluginError({ code: failure.errorCode, message: failure.error,
+                details: StrictJsonValueSchema.safeParse(failure.details).data, failureCause: failure.failureCause }, { cause: error });
+        }
+    };
+    type TeamPermission = NonNullable<Awaited<ReturnType<NonNullable<ReturnType<typeof createUiConnectedAccountBroker>>['readPermission']>>>;
     const read = async <T>(purpose: string, options: Readonly<{ signal?: AbortSignal; expectedAccount?: ConnectedAccountRef }>,
         invoke: (binding: Awaited<ReturnType<PurposePort['bind']>>, context: Readonly<{
             account: Awaited<ReturnType<typeof captureLazyActionAccountContext>>;
             actionId: string;
             signal: AbortSignal;
-        }>) => Promise<T>) => {
+        }>) => Promise<T>,
+        invokeTeam?: (permission: TeamPermission, actionId: string) => Promise<T>) => {
         const cancellation = mergeAbortSignals([input.signal, options.signal]);
         let account: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | undefined;
         try {
@@ -49,6 +65,21 @@ export function createUiConnectedAccountActionServicesImpl(
             if (!scope || !action) throw new PluginError({ code: 'plugin_connected_account_purpose_undeclared' });
             account = await captureLazyActionAccountContext(input.accountLifetime.scope.serverId, cancellation.signal);
             if (account.accountId !== input.accountLifetime.scope.accountId) return unavailable();
+            const accountContext = account;
+            const purposeRef = { consumer: { pluginId: input.pluginId, localId: action.id }, purpose };
+            const readTeam = async (target: Parameters<NonNullable<ReturnType<typeof createUiConnectedAccountBroker>>['readPermission']>[0],
+                deliveryMode: string) => {
+                if (!invokeTeam || deliveryMode !== 'brokered') return teamUnavailable();
+                const broker = createUiConnectedAccountBroker(accountContext, cancellation.signal);
+                if (!broker) return teamUnavailable();
+                const permission = await withBrokerFailure(() => broker.readPermission(target));
+                if (!permission) return teamUnavailable();
+                assertConnectedAccountPurposeTargetAuthorized({ kind: 'account', account: permission.account }, scope.serviceRefs);
+                if (options.expectedAccount && !sameQualifiedConnectedAccountRef(options.expectedAccount, permission.account)) {
+                    throw new PluginError({ code: 'plugin_connected_account_binding_out_of_scope' });
+                }
+                return invokeTeam(permission, action.id);
+            };
             let purposeBindings = captured?.purposeBindings;
             if (!captured) {
                 const mapping = action.connectedAccountPurposeBindings?.find(mapping => mapping.purpose === purpose);
@@ -56,6 +87,10 @@ export function createUiConnectedAccountActionServicesImpl(
                     ? readDeclaredConnectedAccountActionSelection(input.actionInput, mapping, scope.serviceRefs, options.expectedAccount)
                     : { kind: 'inherit' as const };
                 if (selection.kind === 'invalid') throw new PluginError({ code: 'plugin_connected_account_binding_out_of_scope' });
+                if (selection.kind === 'team_resource') {
+                    return await readTeam({ teamId: selection.teamId, resourceId: selection.selection.resourceId },
+                        selection.selection.deliveryMode);
+                }
                 if (selection.kind === 'inherit') {
                     const catalog = await readConnectedAccountCatalogForMutationInContext(account, 'purposes', cancellation.signal);
                     if (catalog.status !== 'ready' || catalog.record.key !== 'purposes') return unavailable();
@@ -68,7 +103,10 @@ export function createUiConnectedAccountActionServicesImpl(
                 }
             }
             if (!purposeBindings) return unavailable();
-            const accountContext = account;
+            const team = findConnectedAccountPurposeChoice(purposeBindings.teamResourceSelections ?? [], purposeRef);
+            if (team) {
+                return await readTeam({ teamId: team.teamId, resourceId: team.selection.resourceId }, team.selection.deliveryMode);
+            }
             const acquireRuntime = async (account: ConnectedAccountRef, signal: AbortSignal) => {
                 const runtime = await resolveUiConnectedAccountAppRuntime(input.accountLifetime, account.service, signal);
                 return runtime ? runtime.acquire() : unavailable();
@@ -86,7 +124,7 @@ export function createUiConnectedAccountActionServicesImpl(
                         registerRawForRedaction: input.registerRawForRedaction });
                 },
             });
-            const binding = await port.bind({ purpose: { consumer: { pluginId: input.pluginId, localId: action.id }, purpose },
+            const binding = await port.bind({ purpose: purposeRef,
                 serviceRefs: scope.serviceRefs, purposeBindings, signal: cancellation.signal,
                 ...(options.expectedAccount ? { expectedAccount: options.expectedAccount } : {}) });
             return await invoke(binding, { account, actionId: action.id, signal: cancellation.signal });
@@ -105,7 +143,9 @@ export function createUiConnectedAccountActionServicesImpl(
                             ...(binding.group ? { group: binding.group } : {}),
                         } : {}),
                     };
-                });
+                }, async ({ account }): Promise<ConnectedAccountBindingSummary> => ({
+                    purpose, account, service: account.service, target: { kind: 'account', displayName: '' }, secretLocation: 'broker',
+                }));
     return {
         async resolveSelection(purpose, options = {}) {
             try {
@@ -135,22 +175,24 @@ export function createUiConnectedAccountActionServicesImpl(
                 const { account, actionId, signal } = context;
                 const persistence = createUiConnectedAccountCredentialPersistence(account, signal);
                 const kept = await persistence.readBrokerCredential(binding.account);
-                if (!kept) return { kind: 'local' };
+                if (!kept) return { kind: 'local' } as const;
                 const broker = createUiConnectedAccountBroker(account, signal);
                 if (!broker) throw new PluginError({ code: 'broker_signer_unavailable' });
-                if (request.input === undefined) throw new PluginError({ code: 'unsupported_by_provider' });
-                try {
-                    const result = await broker.press(kept, {
-                        actionId: formatQualifiedPluginActionId({ pluginId: input.pluginId, localId: actionId }),
-                        operationId: request.operationId, input: request.input,
-                    });
-                    return { kind: 'broker', result };
-                } catch (error) {
-                    const failure = parseActionExecuteFailure(error);
-                    if (!failure) throw error;
-                    throw new PluginError({ code: failure.errorCode, message: failure.error, details: StrictJsonValueSchema.safeParse(failure.details).data,
-                        failureCause: failure.failureCause }, { cause: error });
-                }
+                const value = request.input;
+                if (value === undefined) throw new PluginError({ code: 'unsupported_by_provider' });
+                const result = await withBrokerFailure(() => broker.press(kept, {
+                    actionId: formatQualifiedPluginActionId({ pluginId: input.pluginId, localId: actionId }),
+                    operationId: request.operationId, input: value,
+                }));
+                return { kind: 'broker', result } as const;
+            }, async (permission, actionId) => {
+                const value = request.input;
+                if (value === undefined) throw new PluginError({ code: 'unsupported_by_provider' });
+                const result = await withBrokerFailure(() => permission.press({
+                    actionId: formatQualifiedPluginActionId({ pluginId: input.pluginId, localId: actionId }),
+                    operationId: request.operationId, input: value, sessionId: input.sessionId ?? null,
+                }));
+                return { kind: 'broker', result } as const;
             });
         },
         async materialize(purpose, request, options = {}) {

@@ -62,20 +62,19 @@ export function decodeTeamCredentialRecipientMaterial(
     value: Uint8Array,
 ): Readonly<{ ok: true; stored: TeamCredentialDirectMaterialStoredV1 }>
     | Readonly<{ ok: false; reason: "broker_operation_unavailable" | "resource_corrupt" }> {
-    if (key.recipientMode === "plain") {
-        const refusal = readPlainTeamCredentialRecipientMaterialStorageRefusal();
-        if (refusal) return { ok: false, reason: refusal };
-    }
     try {
         const json = UTF8_DECODER.decode(value);
         const raw: unknown = JSON.parse(json);
-        const stored = key.recipientMode === "e2ee"
-            ? parseTeamCredentialDirectMaterialStoredV1(raw)
-            : readLegacyPlainTeamCredentialRecipientMaterial(raw) ?? decodeSensitiveContentFromAtRestStorage({
-                keyPath: recipientMaterialKeyPath(key),
-                value: json,
-                contentSchema: { parse: parsePlainMaterial },
-            });
+        if (key.recipientMode === "e2ee" || (raw && typeof raw === "object" && "t" in raw && raw.t === "broker_permission")) {
+            return { ok: true, stored: parseTeamCredentialDirectMaterialStoredV1(raw) };
+        }
+        const refusal = readPlainTeamCredentialRecipientMaterialStorageRefusal();
+        if (refusal) return { ok: false, reason: refusal };
+        const stored = readLegacyPlainTeamCredentialRecipientMaterial(raw) ?? decodeSensitiveContentFromAtRestStorage({
+            keyPath: recipientMaterialKeyPath(key),
+            value: json,
+            contentSchema: { parse: parsePlainMaterial },
+        });
         return { ok: true, stored };
     } catch {
         return { ok: false, reason: "resource_corrupt" };

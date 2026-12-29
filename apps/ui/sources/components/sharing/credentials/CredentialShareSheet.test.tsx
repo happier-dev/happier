@@ -930,7 +930,7 @@ describe('Credential Share sheet', () => {
         await vi.waitFor(() => expect(row()?.level).toMatchObject({ kind: 'editable', options: ['view', 'edit'] }));
     });
 
-    it.each(['ordinary', 'gateway'] as const)('saves the held Account binding and reopens the %s Vercel share', async purpose => {
+    it.each(['ordinary', 'gateway', 'hosted'] as const)('saves the held Account binding and reopens the %s Vercel share', async purpose => {
         const serverId = await addHome();
         const accountSource = {
             v: 1, kind: 'connected_account', credentialIncarnation: 'vercel-account-incarnation',
@@ -939,7 +939,7 @@ describe('Credential Share sheet', () => {
                 accountId: 'vercel-team-one',
             } },
         } as const;
-        const source = purpose === 'ordinary' ? accountSource : {
+        const source = purpose !== 'gateway' ? accountSource : {
             ...accountSource,
             providerPurpose: {
                 consumer: { pluginId: 'happier.provider.vercel-ai-gateway', localId: 'vercel-ai-gateway' },
@@ -951,9 +951,10 @@ describe('Credential Share sheet', () => {
             id: 'resource-existing', custodianAccountId: HOME_A.accountId, source,
             directExportSupport: purpose === 'ordinary' ? 'supported' : 'unsupported',
             allMembersAllowedRoutes: [...routes], deliveryPolicy: { preferredAllowedModes: [...routes] },
-            brokerPlacement: { kind: 'machine', machineId: 'machine-broker' },
+            brokerPlacement: purpose === 'hosted' ? null : { kind: 'machine', machineId: 'machine-broker' },
         });
-        answerTeam(serverId, { viewer: MANAGER, candidate: { source: accountSource, offeredByResourceId: resource.id, directExportSupport: 'supported' } });
+        answerTeam(serverId, { viewer: MANAGER, candidate: { source: accountSource, offeredByResourceId: resource.id, directExportSupport: purpose === 'hosted' ? 'unsupported' : 'supported',
+            ...(purpose === 'hosted' ? { secretLocation: 'broker' as const } : {}) } });
         harness.answer(serverId, '/v1/teams/credential-resources/get', { select: () => ({ body: resource }) });
         harness.answer(serverId, TEAM_CREDENTIAL_ACTION_PATHS_V1['teams.credentials.sourceResources.list'], {
             select: () => {
@@ -975,7 +976,27 @@ describe('Credential Share sheet', () => {
             return { body: { resourceId: resource.id, revision: resource.revision } };
         } });
 
-        const { row, sheet } = await openSheet(serverId, { kind: 'connected_account', serverId, account: accountSource.target.account });
+        const { row, sheet, screen } = await openSheet(serverId, { kind: 'connected_account', serverId, account: accountSource.target.account });
+        if (purpose === 'hosted') {
+            harness.answer(serverId, '/v1/teams/members/list', { body: { items: [
+                teamMembershipFixture({ id: 'membership-lee', accountId: 'account-lee', account: accountDisplayProfileFixture('Lee') }),
+            ], nextCursor: null } });
+            const press = async (id: string) => {
+                await vi.waitFor(() => expect(screen.findAllByTestId(id).length, id).toBeGreaterThan(0));
+                await screen.pressByTestIdAsync(id);
+            };
+            await vi.waitFor(() => expect(row()?.level).toMatchObject({ kind: 'locked', value: 'view', reason: { code: 'credential_direct_unavailable' } }));
+            await press('credential-share:credential-share-level:team:team-1');
+            await press('credential-share-people:team-1');
+            await vi.waitFor(() => expect(screen.findAllByTestId('team-credential-audience-picker:header:input').length).toBeGreaterThan(0));
+            await act(async () => screen.changeTextByTestId('team-credential-audience-picker:header:input', 'Lee'));
+            await press('team-credential-audience-pick-member:membership-lee');
+            // This Home has no local Broker pin. The attempt must report failure on the existing share.
+            await vi.waitFor(() => expect(row()?.operation.kind).toBe('error'));
+            expect(harness.requestsFor(UPDATE_PATH)).toHaveLength(0);
+            expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
+            return;
+        }
         if (purpose === 'ordinary') {
             await vi.waitFor(() => expect(row()?.level).toMatchObject({ kind: 'editable', value: 'edit' }));
             await act(async () => sheet().actions.setAccessLevel(TEAM, 'view'));

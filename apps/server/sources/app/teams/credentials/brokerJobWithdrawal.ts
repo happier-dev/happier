@@ -1,5 +1,6 @@
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { retainEntitledTeamCredentialRecipientMaterialInTx } from './recipientMaterial';
 
 async function advanceResourceRevisionsInTx(tx: Tx, teamId: string, resourceIds: readonly string[]): Promise<void> {
     for (const ids of portableQueryChunks({ values: [...new Set(resourceIds)], bindingsPerValue: 1, fixedBindings: 1 })) {
@@ -93,7 +94,11 @@ export async function advanceBrokerJobRevisionsForGroupsInTx(
             select: { resourceId: true },
         }));
     }
-    await advanceResourceRevisionsInTx(tx, input.teamId, grants.map(row => row.resourceId));
+    const resourceIds = [...new Set(grants.map(row => row.resourceId))];
+    await advanceResourceRevisionsInTx(tx, input.teamId, resourceIds);
+    for (const resourceId of resourceIds) {
+        await retainEntitledTeamCredentialRecipientMaterialInTx(tx, { resourceId, brokerPermissionsOnly: true });
+    }
 }
 
 /** Archiving a Group or ending its last roster contribution withdraws its grants. */

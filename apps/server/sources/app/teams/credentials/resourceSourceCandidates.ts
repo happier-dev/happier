@@ -63,7 +63,7 @@ export type ListTeamCredentialSourceCandidatesResult =
  */
 export async function listTeamCredentialSourceCandidatesInTx(
     tx: Tx,
-    input: Readonly<{ actorAccountId: string; teamId: string | null; authentication: TeamOperationAuthenticationContext }>,
+    input: Readonly<{ actorAccountId: string; teamId: string | null; brokerSources?: 'v1'; authentication: TeamOperationAuthenticationContext }>,
 ): Promise<ListTeamCredentialSourceCandidatesResult> {
     const { actorAccountId, teamId } = input;
     if (teamId === null) {
@@ -133,6 +133,7 @@ export async function listTeamCredentialSourceCandidatesInTx(
     }
 
     for (const account of accounts) {
+        if (account.secretLocation === 'broker' && input.brokerSources !== 'v1') continue;
         const source = TeamCredentialSourceBindingV1Schema.parse({
             v: 1,
             kind: "connected_account",
@@ -147,6 +148,7 @@ export async function listTeamCredentialSourceCandidatesInTx(
             source,
             candidateId,
             label: account.label,
+            ...(account.secretLocation === 'broker' ? { secretLocation: 'broker' as const } : {}),
             memberCount: null,
             directExportSupport: account.directExportSupport,
             ...(account.directExportFailure ? { directExportFailure: account.directExportFailure } : {}),

@@ -18,7 +18,7 @@ import { buildAccountPersonSearchFilter } from "@/app/account/accountTextPrefixF
 import { readTeamArtifactCustodyLossInTx, readTeamArtifactCustodyRefusalInTx, type TeamArtifactKeyHandoffRefusal } from "@/app/artifacts/artifactTeamCustody";
 import type { TeamArtifactCustodyLossV1 } from "@happier-dev/protocol/artifacts/artifactOwnerV1";
 import { getDbProviderFromEnv } from "@/storage/prisma";
-import type { Tx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
 import type { Prisma } from "@prisma/client";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { endTeamPlanForMemberInTx } from "@/app/plans/accountPlanEntitlement";
@@ -898,9 +898,17 @@ export function reactivateTeamMemberForActorInTx(
  * retried confirmation reads as success rather than a failure; the authorization
  * check still runs first, so the answer discloses nothing.
  */
+type TeamMemberRemovalInput = Readonly<{
+    teamId: string; actorAccountId: string; membershipId?: string; authentication?: TeamOperationAuthenticationContext;
+}>;
+
+export async function removeTeamMemberForActor(input: TeamMemberRemovalInput): Promise<TeamMemberServiceResult<TeamMemberRemoveResultV1>> {
+    return await inTx(tx => removeTeamMemberForActorInTx(tx, input), { isolationLevel: "ReadCommitted" });
+}
+
 export async function removeTeamMemberForActorInTx(
     tx: Tx,
-    input: Readonly<{ teamId: string; actorAccountId: string; membershipId?: string; authentication?: TeamOperationAuthenticationContext }>,
+    input: TeamMemberRemovalInput,
 ): Promise<TeamMemberServiceResult<TeamMemberRemoveResultV1>> {
     const recheckAdmission = await acquireTeamMembershipAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.actorAccountId], membershipIds: input.membershipId ? [input.membershipId] : [], membershipChange: { kind: "teamMembership", teamId: input.teamId } });
     await acquireTeamMutationLockInTx(tx, input.teamId);

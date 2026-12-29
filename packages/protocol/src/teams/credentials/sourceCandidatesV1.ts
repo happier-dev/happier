@@ -166,6 +166,8 @@ export const TeamCredentialSourceCandidateV1Schema = lazyZodSchema(() => z.stric
    * different fact from a Pool with no members.
    */
   memberCount: z.nullable(z.number().check(z.int(), z.nonnegative())),
+  /** Hosted credential sources use the installed Broker, without a Team Machine placement. */
+  secretLocation: z.optional(z.literal('broker')),
   /** Whether this exact source can safely export recipient-owned direct material. */
   directExportSupport: z._default(z.enum(['supported', 'mixed', 'unsupported']), 'unsupported'),
   directExportFailure: ConnectedAccountDirectExportProjectionV1Schema.shape.directExportFailure,
@@ -182,6 +184,7 @@ export type TeamCredentialSourceCandidateV1 = z.infer<typeof TeamCredentialSourc
 
 export const TeamCredentialSourceCandidateListInputV1Schema = lazyZodSchema(() => z.strictObject({
   teamId: z.nullable(z.string().check(z.minLength(1))),
+  brokerSources: z.optional(z.literal('v1')),
 }));
 
 export type TeamCredentialSourceCandidateListInputV1 = z.infer<

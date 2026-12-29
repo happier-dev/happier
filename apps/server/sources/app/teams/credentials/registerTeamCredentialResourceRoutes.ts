@@ -1,3 +1,6 @@
+import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
+import { TeamCredentialBrokerPermissionPreparationV1Schema, TeamCredentialBrokerPermissionReadV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { finishTeamCredentialBrokerWithdrawal, readTeamCredentialBrokerPermissionInTx } from './privateBrokerRecipient';
 import { TeamCredentialErrorCodeV1Schema, teamCredentialErrorHttpStatusV1, TeamCredentialResourceAudienceInputV1Schema, TeamCredentialResourceCreateInputV1Schema, TeamCredentialResourceDeleteInputV1Schema, TeamCredentialResourceErrorV1Schema, TeamCredentialResourcePageV1Schema, TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourceGetInputV1Schema, TeamCredentialResourceReadInputV1Schema, TeamCredentialResourceListInputV1Schema, TeamCredentialResourceSummaryV1Schema, TeamCredentialResourceMutationResultV1Schema, TeamCredentialResourceUpdateInputV1Schema, TeamCredentialResourceActivityReadInputV1Schema, TeamCredentialResourceActivityPageV1Schema, TeamCredentialRequestPolicySupportInputV1Schema, TeamCredentialRequestPolicySupportOutputV1Schema, type TeamCredentialErrorCodeV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { TeamCredentialTestActionInputV1Schema, TeamCredentialTestActionOutputV1Schema, TeamCredentialPreparationOutputV1Schema } from '@happier-dev/protocol/teams/credentials/actionsV1';
 import { TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
@@ -65,6 +68,7 @@ import { decideTeamCredentialBrokerSource, projectTeamCredentialShareRefusal, re
     readTeamCredentialBrokerSourceEligibility, readTeamCredentialProviderConnectionPresentation, type TeamCredentialBrokerEligibility } from './brokerReadiness';
 import {
     prepareTeamCredentialRecipientMaterialInTx,
+    prepareTeamCredentialBrokerPermissionsInTx,
     readTeamCredentialDirectMaterialCensusInTx,
     readTeamCredentialPreparationInTx,
     readCurrentTeamCredentialRecipientMaterialInTx,
@@ -475,6 +479,8 @@ export function registerTeamCredentialResourceRoutes(
             response: {
                 200: z.union([
                     TeamCredentialDirectMaterialPreparationResponseV1Schema,
+                    TeamCredentialBrokerPermissionPreparationV1Schema,
+                    TeamCredentialBrokerPermissionReadV1Schema,
                     TeamCredentialDirectMaterialCensusOutputV1Schema,
                     TeamCredentialPreparationOutputV1Schema,
                 ]),
@@ -486,6 +492,35 @@ export function registerTeamCredentialResourceRoutes(
         const query = TeamCredentialDirectMaterialReadQueryV1Schema.safeParse(request.query);
         if (request.validationError || !params.success || !query.success) return fail(reply, "invalid_resource_input");
         const queryData = query.data;
+        if (queryData.view === 'broker-permission-preparation') {
+            const prepare = () => inReadSnapshot(tx => prepareTeamCredentialBrokerPermissionsInTx(tx, {
+                ...params.data, actorAccountId: request.userId, cursor: queryData.cursor ?? null,
+                authentication: readTeamOperationAuthenticationFromRequest(request),
+            }), { transactionClass: 'teams.credentials.broker-permission.prepare' });
+            let result = await prepare();
+            if (result.ok && result.ending.length > 0) {
+                const requestSignal = createRequestAbortSignal(reply);
+                const withdrawn = await Promise.all(result.ending.map(row =>
+                    finishTeamCredentialBrokerWithdrawal(row, request.userId, requestSignal)));
+                if (!withdrawn.every(Boolean)) return fail(reply, 'broker_unavailable');
+                result = await prepare();
+            }
+            if (!result.ok) {
+                if (result.reason === 'team_authentication_required' || result.reason === 'team_authentication_policy_unavailable'
+                    || result.reason === 'resource_not_found' || result.reason === 'source_owner_required'
+                    || result.reason === 'resource_corrupt' || result.reason === 'broker_signer_unavailable') return fail(reply, result.reason);
+                return fail(reply, 'source_replaced_or_missing');
+            }
+            return reply.send(TeamCredentialBrokerPermissionPreparationV1Schema.parse(result.value));
+        }
+        if (queryData.view === 'broker-permission') {
+            const { teamId, resourceId } = params.data;
+            if (!teamId) return fail(reply, 'resource_not_found');
+            const permission = await inReadSnapshot(tx => readTeamCredentialBrokerPermissionInTx(tx, {
+                teamId, resourceId, accountId: request.userId,
+            }), { transactionClass: 'teams.credentials.broker-permission.read' });
+            return permission ? reply.send(TeamCredentialBrokerPermissionReadV1Schema.parse(permission)) : fail(reply, 'resource_not_found');
+        }
         if (queryData.view === "census" || queryData.view === "readiness") {
             const result = await inReadSnapshot(async tx => queryData.view === "readiness" ? readTeamCredentialPreparationInTx(tx, {
                 actorAccountId: request.userId,
@@ -706,12 +741,15 @@ export function registerTeamCredentialResourceRoutes(
         const params = parseDirectMaterialParams(directMaterialParamsSchema, request.params);
         const body = TeamCredentialDirectMaterialUpsertRequestV1Schema.safeParse(request.body);
         if (request.validationError || !params.success || !body.success) return fail(reply, "invalid_resource_input");
+        const homeId = body.data.items.some(item => item.stored.t === 'broker_permission')
+            ? await getOrCreateServerIdentityId(env) : undefined;
         const results = await inTx(async tx => {
             const batch = await upsertTeamCredentialRecipientMaterialsBatchInTx(tx, {
                 actorAccountId: request.userId,
                 teamId: params.data.teamId,
                 resourceId: params.data.resourceId,
                 items: body.data.items,
+                homeId,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
             });
             if (!batch.ok) return batch;
@@ -816,7 +854,9 @@ export function registerTeamCredentialResourceRoutes(
             }) };
         });
             if (!result.ok) return fail(reply, result.error);
-            if (custodian?.ok && custodian.page.directSources !== undefined) return reply.send({ ...custodian.page, resources: [] });
+            if (custodian?.ok && (custodian.page.directSources !== undefined || custodian.page.brokerPermissionSources !== undefined)) {
+                return reply.send(custodian.page);
+            }
             const enriched = await projectTeamCredentialBrokerAdministrationReadiness(
                 app,
                 request.userId,
@@ -865,7 +905,7 @@ export function registerTeamCredentialResourceRoutes(
         if (!body.success) return fail(reply, "invalid_resource_input");
         const result = await inReadSnapshot(async tx => {
             const sources = await listTeamCredentialSourceCandidatesInTx(tx, {
-                actorAccountId: request.userId, teamId: body.data.teamId,
+                actorAccountId: request.userId, teamId: body.data.teamId, brokerSources: body.data.brokerSources,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
             });
             if (!sources.ok) return sources;
@@ -1556,7 +1596,7 @@ export function registerTeamCredentialResourceRoutes(
         if (request.validationError) return fail(reply, "invalid_resource_input");
         const body = TeamCredentialResourceDeleteInputV1Schema.safeParse(request.body);
         if (!body.success) return fail(reply, "invalid_resource_input");
-        const result = await inTx(async tx => {
+        const attempt = () => inTx(async tx => {
             const deleted = await deleteTeamCredentialResourceInTx(tx, {
                 actorAccountId: request.userId,
                 ...body.data,
@@ -1564,6 +1604,13 @@ export function registerTeamCredentialResourceRoutes(
             });
             return deleted.ok ? { ok: true as const, result: { resourceId: body.data.resourceId, revision: body.data.expectedRevision } } : deleted;
         }, { transactionClass: "teams.credentials.delete", isolationLevel: "ReadCommitted" /* Exclusive complete Account admission precedes Team/resource locks and currentness reads. */ });
+        let result = await attempt();
+        if (!result.ok && 'pendingWithdrawals' in result) {
+            const requestSignal = createRequestAbortSignal(reply);
+            const settled = await Promise.all(result.pendingWithdrawals.map(row =>
+                finishTeamCredentialBrokerWithdrawal(row, request.userId, requestSignal)));
+            if (settled.every(Boolean)) result = await attempt();
+        }
         if (!result.ok) return fail(reply, result.error);
         return reply.send(result.result);
     });

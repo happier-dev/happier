@@ -914,7 +914,6 @@ export const english = {
             removal: {
                 bulkTitle: ({ count, team }: { count: number; team: string }) => `Remove ${count} selected members from ${team}?`,
                 bulkBody: ({ count }: { count: number }) => `The ${count} selected memberships will end. Team and Group access ends; sessions and messages they wrote stay.`,
-                removed: 'No longer a Team member',
                 title: ({ name, team }: { name: string; team: string }) => `Remove ${name} from ${team}?`,
                 action: 'Remove from Team…',
                 ends: "Their Team and Group access ends now.",

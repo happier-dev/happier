@@ -1,3 +1,4 @@
+import { SignedBrokerPermissionV1Schema } from '../../broker/brokerPermissionV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
@@ -19,6 +20,7 @@ import {
   QualifiedConnectedAccountCredentialPayloadV1Schema,
   type QualifiedConnectedAccountCredentialPayloadV1,
 } from '../../connect/qualifiedConnectedAccountContentEnvelope.js';
+import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { StrictJsonValueSchema, type JsonValue } from '../../json/strictJsonValue.js';
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
@@ -210,6 +212,12 @@ export const TeamCredentialDirectMaterialPayloadV1Schema = lazyZodSchema(() => z
 }));
 export type TeamCredentialDirectMaterialPayloadV1 = z.infer<typeof TeamCredentialDirectMaterialPayloadV1Schema>;
 
+export const TeamCredentialBrokerPermissionStoredV1Schema = lazyZodSchema(() => z.extend(SignedBrokerPermissionV1Schema, {
+  t: z.literal('broker_permission'),
+  ending: z.optional(z.literal(true)),
+}));
+export type TeamCredentialBrokerPermissionStoredV1 = z.infer<typeof TeamCredentialBrokerPermissionStoredV1Schema>;
+
 export const TeamCredentialDirectMaterialStoredV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
   z.strictObject({
     t: z.literal('plain'),
@@ -242,7 +250,8 @@ export const TeamCredentialDirectMaterialStoredV1Schema = lazyZodSchema(() => z.
       }
     }, 'Expected a canonical X-Wing box')),
   }),
-]));
+  TeamCredentialBrokerPermissionStoredV1Schema,
+]).check(z.refine(stored => stored.t !== 'broker_permission' || stored.permission.subject.kind === 'person')));
 export type TeamCredentialDirectMaterialStoredV1 = z.infer<typeof TeamCredentialDirectMaterialStoredV1Schema>;
 
 export const TEAM_CREDENTIAL_DIRECT_MATERIAL_HTTP_PATH_V1 = '/v2/teams/:teamId/credential-resources/:resourceId/direct-material';
@@ -267,6 +276,11 @@ export function teamCredentialDirectMaterialPathV1(params: Readonly<{ teamId: st
 export const TeamCredentialDirectMaterialReadQueryV1Schema = lazyZodSchema(() => z.discriminatedUnion('view', [
   z.strictObject({ view: z.literal('readiness') }),
   z.strictObject({
+    view: z.literal('broker-permission-preparation'),
+    cursor: z.optional(BoundedIdentitySchema),
+  }),
+  z.strictObject({ view: z.literal('broker-permission') }),
+  z.strictObject({
     view: z.literal('preparation'),
     sourceMemberKey: SourceVersionSchema,
     cursor: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
@@ -276,6 +290,27 @@ export const TeamCredentialDirectMaterialReadQueryV1Schema = lazyZodSchema(() =>
     cursor: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
   }),
 ]));
+
+export const TeamCredentialBrokerPermissionPreparationV1Schema = lazyZodSchema(() => z.strictObject({
+  resourceRevision: z.number().check(z.int(), z.nonnegative()),
+  sourceMemberKey: SourceVersionSchema,
+  sourceVersion: SourceVersionSchema,
+  recipients: z.array(z.strictObject({
+    accountId: BoundedIdentitySchema,
+    signingPublicKey: z.string().check(z.minLength(1)),
+    fingerprint: SourceVersionSchema,
+    recipientMode: z.enum(['plain', 'e2ee']),
+    previous: z.nullable(TeamCredentialBrokerPermissionStoredV1Schema),
+    storedSourceVersion: z.nullable(SourceVersionSchema),
+  })),
+  nextCursor: z.nullable(BoundedIdentitySchema),
+}));
+
+export const TeamCredentialBrokerPermissionReadV1Schema = lazyZodSchema(() => z.strictObject({
+  account: asProtocolZod(QualifiedConnectedAccountRefSchema),
+  ownerSigningPublicKey: z.string().check(z.minLength(1)),
+  stored: TeamCredentialBrokerPermissionStoredV1Schema,
+}));
 
 export const TeamCredentialDirectMaterialConsumerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   TeamCredentialActionOperationConsumerV1Schema,

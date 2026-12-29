@@ -285,7 +285,9 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                 if (!actual) throw new Error('Expected the installed owner to sign the replacement');
                 const replacement = { body: actual.enrollment, ref: actual.ref };
                 expect((await fromHome(HOME_BROKER_PERMISSIONS_PATH_V1, replacement.body)).statusCode).toBe(201);
-                const replacedSchedule = actual.enrollment.permission.subject.schedule;
+                const replacedSubject = actual.enrollment.permission.subject;
+                if (replacedSubject.kind !== 'schedule') throw new Error('Expected the schedule permission');
+                const replacedSchedule = replacedSubject.schedule;
                 if (replacedSchedule.kind !== 'once') throw new Error('Expected a one-time publication');
                 const replacementSlot = replacedSchedule.scheduledAt;
 

@@ -362,9 +362,7 @@ export async function leaveTeam(params: Readonly<{
         actionId: 'teams.members.leave',
         input: { v: 1, teamId: params.address.teamId },
         parse: (value) => TeamMemberRemoveResultV1Schema.parse(value),
-        onApprovalSucceeded: async () => {
-            await publish();
-        },
+        onApprovalSucceeded: publish,
         ...(params.onApprovalFailed ? { onApprovalFailed: params.onApprovalFailed } : {}),
     });
     if (outcome.kind === 'failed') return failed(outcome.failure);

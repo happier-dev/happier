@@ -63,6 +63,7 @@ import { teamCredentialReadableCopyRecipients } from './teamCredentialReadableCo
 import { ACCOUNT_ENCRYPTION_SETTINGS_PATH, teamCredentialPoolIsReviewable, TeamCredentialPoolAccountsSection, TeamCredentialReadableCopiesSection } from './TeamCredentialShareReview';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
+import { submitTeamCredentialBrokerShare } from './teamCredentialOfferSubmit';
 import { TeamCredentialAudienceEditorSection } from './TeamCredentialAudienceEditorSection';
 import { TeamCredentialLimitsEditorSection } from './TeamCredentialLimitsEditorSection';
 import {
@@ -235,6 +236,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
     const poolAccounts = useTeamCredentialPoolAccounts(context.scope.serverId, showFull ? source : null);
     const [poolChanged, setPoolChanged] = React.useState(false);
     const audienceNameOf = React.useRef<((key: string) => string | undefined) | null>(null);
+    const audienceAccountIdOf = React.useRef<((membershipId: string) => string | undefined) | null>(null);
     const currentTargetKey = React.useRef(targetKey);
     currentTargetKey.current = targetKey;
 
@@ -605,6 +607,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                     busy={busy}
                     automationScopesDisabled={!atBasisRevision || resourceDraft.hasAudienceChanges()}
                     nameOfRef={audienceNameOf}
+                    accountIdOfRef={audienceAccountIdOf}
                     onRequestDraftChange={resourceDraft.setDraft}
                 />
             ) : null}
@@ -686,7 +689,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
               * so every refusal of a Focused Access, Request-policy or Limits
               * save was written and never shown.
               */}
-            <ItemGroup description={notice ?? (movedUnderEditor
+            <ItemGroup description={notice ?? (needsShareAgain ? null : shareAgain.notice) ?? (movedUnderEditor
                 ? t('teams.credentials.edit.conflict')
                 : context.approvalPending ? t('teams.credentials.approvalPending') : undefined)}>
                 <Item
@@ -701,10 +704,26 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                         // whoever moved the resource.
                         if (!canSave || busy) return;
                         const requestedTargetKey = targetKey;
-                        const finishSave = ({ revision }: TeamCredentialResourceMutationResultV1) => {
+                        const audienceChanged = resource.capabilities.manageAudience && resourceDraft.hasAudienceChanges();
+                        const brokerShareSource = audienceChanged && sourceCustodian && source?.kind === 'connected_account'
+                            && brokerPlacement === null && deliveryPolicy.preferredAllowedModes.includes('brokered') ? source : null;
+                        const selectedAccountIds = brokerShareSource ? [...audience.members].flatMap(([membershipId, routes]) => {
+                            if (!routes.includes('brokered') || resourceDraft.baseline.audience.members.get(membershipId)?.includes('brokered')) return [];
+                            const accountId = audienceAccountIdOf.current?.(membershipId);
+                            return accountId ? [accountId] : [];
+                        }) : [];
+                        const finishSave = async ({ revision }: TeamCredentialResourceMutationResultV1) => {
+                            const brokerFailure = brokerShareSource ? await submitTeamCredentialBrokerShare({
+                                scope: context.scope, source: brokerShareSource, teamId: context.address.teamId, resourceId,
+                                selectedAccountIds, existingOffer: true,
+                            }) : null;
                             if (currentTargetKey.current !== requestedTargetKey) return;
                             setBasis(revision);
                             resourceDraft.reset(resourceDraft.draft);
+                            if (brokerFailure) {
+                                refused(brokerFailure.code, credentialFailureMessage(brokerFailure, brokerPlacement) ?? t('teams.errors.generic'));
+                                return;
+                            }
                             allowSavedNavigation();
                             safeRouterBack({ router, fallbackHref: teamCredentialDetailPath(context.address, resourceId) });
                         };
@@ -750,7 +769,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                                         requestPolicy,
                                     } : {}),
                                     ...(sealedDisplayName ? { displayName: sealedDisplayName } : {}),
-                                    ...(resource.capabilities.manageAudience && resourceDraft.hasAudienceChanges() ? {
+                                    ...(audienceChanged ? {
                                         allMembersAllowedRoutes: audience.allMembers ? [...audience.allMembers] : null,
                                         groupGrants: [...audience.groups].map(([teamGroupId, allowedRoutes]) => ({ teamGroupId, allowedRoutes: [...allowedRoutes] })),
                                         memberGrants: [...audience.members].map(([teamMembershipId, allowedRoutes]) => ({ teamMembershipId, allowedRoutes: [...allowedRoutes] })),
@@ -779,7 +798,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                             });
                             if (currentTargetKey.current !== requestedTargetKey) return;
                             if (outcome.kind === 'succeeded') {
-                                finishSave(outcome.value);
+                                await finishSave(outcome.value);
                                 return;
                             }
                             // The Home named this refusal; the screen shows

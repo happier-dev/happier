@@ -1,4 +1,5 @@
 import { ConnectedAccountDirectExportProjectionV1Schema } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
+import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ResourceTeamShareScopeV1Schema } from '../resourceGrantAccessV1.js';
 import { TeamCredentialResourceCustodianListInputV1Schema } from './resourceSelectionV1.js';
@@ -11,7 +12,6 @@ import {
   type PrivateLabelBindingV1,
 } from '../../crypto/privateLabelSchemaV1.js';
 import { TeamCredentialExternalApiKeyIdV1Schema, TeamCredentialExternalApiUnavailableReasonV1Schema } from './externalApiKeyV1.js';
-import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 
 import {
   QualifiedConnectedAccountServiceRefSchema,
@@ -46,6 +46,7 @@ import { TeamCredentialUsageCapabilitiesV1Schema, TeamCredentialUsageLimitDenial
 import { TeamCredentialUsageLimitDefinitionV1Schema } from './usageV1.js';
 import { TeamCredentialAllowedRoutesV1Schema, TeamCredentialDeliveryPolicyV1Schema } from './deliveryV1.js';
 import {
+  TeamCredentialConnectedAccountSourceBindingV1Schema,
   TeamCredentialSourceBindingV1Schema,
 } from './sourceBindingV1.js';
 
@@ -434,6 +435,10 @@ export const TeamCredentialResourceListInputV1Schema = lazyZodSchema(() => z.uni
   filter: z._default(TeamCredentialResourceListFilterV1Schema, 'all'),
 }), z.extend(TeamCredentialResourceCustodianListInputV1Schema, {
   projection: z.optional(z.literal('sources')),
+}), z.extend(TeamCredentialResourceCustodianListInputV1Schema, {
+  filter: z.optional(z.literal('brokered')),
+  projection: z.literal('broker-permissions'),
+  includeAccountShares: z.optional(z.never()),
 })]));
 
 export type TeamCredentialResourceListInputV1 = z.infer<typeof TeamCredentialResourceListInputV1Schema>;
@@ -693,6 +698,11 @@ export const TeamCredentialResourcePageV1Schema = lazyZodSchema(() => z.strictOb
   resources: z.array(TeamCredentialResourceSummaryV1Schema),
   /** Returned only on explicit custodian source reads. */
   directSources: z.optional(z.array(TeamCredentialDirectSourceListEntryV1Schema)),
+  brokerPermissionSources: z.optional(z.array(z.strictObject({
+    id: z.string(),
+    teamId: z.string(),
+    source: TeamCredentialConnectedAccountSourceBindingV1Schema,
+  }))),
   viewer: TeamCredentialViewerCapabilitiesV1Schema,
   nextCursor: z._default(z.nullable(TeamCredentialResourcesCursorSchema), null),
 }));
@@ -765,7 +775,7 @@ export const TeamCredentialErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'team_authentication_required', 'team_seat_required', 'team_authentication_policy_unavailable',
   'feature_disabled',
   'source_owner_required', 'source_replaced_or_missing', 'invalid_audience',
-  'access_only_expiry_unavailable', 'disclosure_not_allowed', 'broker_unavailable', 'broker_operation_unavailable', 'update_required', 'resource_corrupt',
+  'access_only_expiry_unavailable', 'disclosure_not_allowed', 'broker_unavailable', 'broker_operation_unavailable', 'broker_signer_unavailable', 'update_required', 'resource_corrupt',
   'resource_not_found', 'resource_forbidden', 'model_not_allowed',
   'member_not_eligible', 'session_policy_incompatible', 'team_context_required', 'team_visibility_required',
   'invalid_limit', 'limit_identity_immutable', 'subject_not_in_team',
@@ -810,6 +820,7 @@ export function teamCredentialErrorHttpStatusV1(code: TeamCredentialErrorCodeV1)
     case 'resource_forbidden':
     case 'model_not_allowed':
     case 'member_not_eligible':
+    case 'broker_signer_unavailable':
     case 'team_authentication_required':
     case 'team_seat_required':
       return 403;

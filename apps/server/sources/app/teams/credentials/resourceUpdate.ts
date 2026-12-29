@@ -1,3 +1,5 @@
+import { projectTeamCredentialBrokerAccountSource } from './sourceResolution';
+import { brokerPermissionWithdrawalRowSelect, removeTeamCredentialRecipientRowsInTx } from './privateBrokerRecipient';
 import { deleteTeamCredentialUsageCountersForLimitsInTx } from './teamCredentialUsageCounters';
 import { isDeepStrictEqual } from "node:util";
 import { z } from 'zod/mini';
@@ -342,6 +344,7 @@ async function applyResourceReplacementInTx(
         existingAccountGrants: input.currentAccountGrants,
         deliveryPolicy: nextDeliveryPolicy,
         brokerPlacement: nextPlacement,
+        hostedBroker: resource.teamId !== null && projectTeamCredentialBrokerAccountSource(source) !== null,
         sessionUsePolicy: replacement.sessionUsePolicy,
         audience: nextAudience,
     });
@@ -592,9 +595,15 @@ async function applyResourceReplacementInTx(
         }
     }
     if (directAuthorityChanged) {
-        await tx.teamCredentialRecipientMaterial.deleteMany({ where: { resourceId: resource.id } });
-    } else if (nextAudienceChanged) {
-        await retainEntitledTeamCredentialRecipientMaterialInTx(tx, { resourceId: resource.id });
+        const rows = await tx.teamCredentialRecipientMaterial.findMany({
+            where: { resourceId: resource.id }, select: brokerPermissionWithdrawalRowSelect,
+        });
+        await removeTeamCredentialRecipientRowsInTx(tx, rows, sourceChanged
+            ? { kind: 'end', actorAccountId: input.actorAccountId }
+            : { kind: 'preserve' });
+    }
+    if (!sourceChanged && nextAudienceChanged) {
+        await retainEntitledTeamCredentialRecipientMaterialInTx(tx, { resourceId: resource.id, actorAccountId: input.actorAccountId });
     }
     // Vendor-native rules keep serving until their controller re-reads the
     // authority, so an authority change wakes it like resource deletion does.
@@ -839,7 +848,16 @@ export async function updateTeamCredentialResourceInTx(
         || requestPolicyChanged
     );
     if (placementChanged || changesBrokeredUse) {
-        if (existingBrokerAudience && nextPlacement === null) return { ok: false, error: "broker_unavailable" };
+        if (existingBrokerAudience && nextPlacement === null) {
+            if (resource.teamId === null) return { ok: false, error: "broker_unavailable" };
+            const storedSource = readTeamCredentialSourceBinding(resource.sourceBindingJson);
+            if (!storedSource.success) return { ok: false, error: "resource_corrupt" };
+            const currentSource = await resolveTeamCredentialResourceSourceInTx(tx, {
+                custodianAccountId: resource.custodianAccountId,
+                source: storedSource.data,
+            });
+            if (!projectTeamCredentialBrokerAccountSource(currentSource)) return { ok: false, error: "broker_unavailable" };
+        }
         const placement = await validateTeamCredentialBrokerPlacementForSaveInTx(tx, {
             custodianAccountId: resource.custodianAccountId,
             placement: nextPlacement,
@@ -890,7 +908,10 @@ export async function updateTeamCredentialResourceInTx(
         });
     }
     if (clearsDirectMaterial) {
-        await tx.teamCredentialRecipientMaterial.deleteMany({ where: { resourceId: resource.id } });
+        const rows = await tx.teamCredentialRecipientMaterial.findMany({
+            where: { resourceId: resource.id }, select: brokerPermissionWithdrawalRowSelect,
+        });
+        await removeTeamCredentialRecipientRowsInTx(tx, rows, { kind: 'preserve' });
     }
     if (authorityChanged) await publishNativeCredentialPolicyChangesInTx(tx, { resourceIds: [resource.id] });
     await recordTeamCredentialResourceActivityInTx(tx, {

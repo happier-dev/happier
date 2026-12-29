@@ -51,6 +51,16 @@ export type TeamCredentialResourceSourceResolution =
         reason: "invalid_source_binding" | "source_missing" | "source_changed";
     }>;
 
+export function projectTeamCredentialBrokerAccountSource(source: TeamCredentialResourceSourceResolution) {
+    if (source.status !== "current" || source.requestPolicyCurrentness.kind !== "connected_account"
+        || source.requestPolicyCurrentness.identity.secretLocation !== 'broker' || !source.usageSourceMemberKey) return null;
+    return {
+        sourceMemberKey: source.usageSourceMemberKey,
+        sourceVersion: source.requestPolicyCurrentness.identity.credentialRevision,
+        credentialIncarnation: source.requestPolicyCurrentness.identity.incarnation,
+    };
+}
+
 type TeamCredentialSourceBinding = ReturnType<
     typeof TeamCredentialSourceBindingV1Schema.parse
 >;

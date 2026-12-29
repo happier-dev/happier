@@ -34,6 +34,7 @@ export const TeamCredentialShareEntryV1Schema = lazyZodSchema(() => z.strictObje
   source: TeamCredentialShareSourceV1Schema,
   routes: TeamCredentialAllowedRoutesV1Schema,
   unencryptedRecipients: z.boolean(),
+  alsoLaterMembers: z.optional(z.literal(true)),
   accountGrants: z.optional(z.array(TeamCredentialResourceAccountGrantV1Schema)),
 }));
 export type TeamCredentialShareEntryV1 = z.infer<typeof TeamCredentialShareEntryV1Schema>;

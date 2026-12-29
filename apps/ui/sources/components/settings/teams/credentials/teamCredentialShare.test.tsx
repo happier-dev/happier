@@ -293,9 +293,12 @@ describe('sharing an existing share again', () => {
         return { serverId, screen };
     }
 
-    it('updates the same share in one press and never creates another', async () => {
+    it('updates the same share with the audience shown at the press', async () => {
         record.states['resource-1'] = { kind: 'share_again', usable: false, recorded: null, newPoolAccountIds: [] };
-        const resource = own({ source: ACCOUNT_SOURCE });
+        const resource = own({ source: ACCOUNT_SOURCE, allMembersAllowedRoutes: ['brokered'],
+            groupGrants: [{ teamGroupId: 'group-one', allowedRoutes: ['brokered'] }],
+            memberGrants: [{ teamMembershipId: 'membership-bob', allowedRoutes: ['brokered'] }],
+        });
         const { screen } = await openDetail(resource);
         await vi.waitFor(() => expect(screen.findAllByTestId('team-credential-share-again')[0]?.props.disabled).toBe(false));
         record.states['resource-1'] = { kind: 'shared', recorded: { routes: ['brokered'], unencryptedRecipients: false } };
@@ -303,7 +306,12 @@ describe('sharing an existing share again', () => {
         await vi.waitFor(() => expect(harness.requestsFor(UPDATE_PATH)).toHaveLength(1));
         expect(harness.requestsFor(UPDATE_PATH)[0]!.input).toMatchObject({
             resourceId: 'resource-1', expectedRevision: resource.revision,
-            replacement: { custodian: { source: ACCOUNT_SOURCE, deliveryPolicy: resource.deliveryPolicy, brokerPlacement: null } },
+            replacement: {
+                custodian: { source: ACCOUNT_SOURCE, deliveryPolicy: resource.deliveryPolicy, brokerPlacement: null },
+                allMembersAllowedRoutes: resource.allMembersAllowedRoutes,
+                groupGrants: resource.groupGrants,
+                memberGrants: resource.memberGrants,
+            },
         });
         expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
         await vi.waitFor(() => expect(screen.findByTestId('team-credential-share-again')).toBeNull());

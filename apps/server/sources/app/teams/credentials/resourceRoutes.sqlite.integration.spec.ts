@@ -593,6 +593,64 @@ describe("Team credential resource routes (SQLite integration)", () => {
         expect(retained.json()).toMatchObject({ source, directExportSupport: authenticationModeId === 'token' ? 'supported' : 'unsupported' });
     });
 
+    it('refuses direct sharing and repair when the connected Account value stays in its Broker', async () => {
+        const [owner, laterMember] = await Promise.all([createAccount(), createAccount()]);
+        const team = await db.team.create({ data: { name: 'Broker Account sharing' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const service = { pluginId: 'test.connected-account', localId: 'broker-account' };
+        const account = { service, accountId: 'oauth-account' };
+        expect(await mutateQualifiedConnectedServiceCredential({
+            accountId: owner.id, ref: account, authenticationModeId: 'oauth', expectedCredentialRevision: null,
+            content: { t: 'plain', v: { brokerId: 'hosted-test-broker' } },
+            metadata: { kind: 'oauth', scopes: [], secretLocation: 'broker' }, directExportContract: null,
+        })).toMatchObject({ status: 'written' });
+        const credential = await db.serviceAccountToken.findFirstOrThrow({ where: { accountId: owner.id } });
+        const resourceId = `broker-account-${owner.id}`;
+        const draft = { teamId: team.id, resourceId, displayName: plainPrivateLabel('Broker account'),
+            source: { v: 1, kind: 'connected_account', target: { kind: 'account', account }, credentialIncarnation: credential.id },
+            deliveryPolicy: { preferredAllowedModes: ['brokered'] }, sessionUsePolicy: 'personal_allowed',
+            brokerPlacement: null, requestPolicy: null, allMembersAllowedRoutes: ['brokered'],
+            groupGrants: [], memberGrants: [], usageLimits: [] };
+        const refused = await post('/v1/teams/credential-resources/create', owner.id, {
+            ...draft, deliveryPolicy: { preferredAllowedModes: ['direct'] }, allMembersAllowedRoutes: ['direct'],
+        });
+        expect(refused.statusCode, refused.body).toBe(400);
+        expect(refused.json()).toEqual({ error: 'disclosure_not_allowed' });
+        await expect(db.teamCredentialResource.findUnique({ where: { id: resourceId } })).resolves.toBeNull();
+
+        const shared = await post('/v1/teams/credential-resources/create', owner.id, draft);
+        expect(shared.statusCode, shared.body).toBe(200);
+        const details = await post('/v1/teams/credential-resources/get', owner.id, { resourceId });
+        expect(details.json()).toMatchObject({ directExportSupport: 'unsupported' });
+        const laterMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: laterMember.id, role: 'member' } });
+        const edited = await post('/v1/teams/credential-resources/audience/set', owner.id, {
+            resourceId, expectedRevision: details.json().revision, allMembersAllowedRoutes: null,
+            groupGrants: [], memberGrants: [{ teamMembershipId: laterMembership.id, allowedRoutes: ['brokered'] }],
+        });
+        expect(edited.statusCode, edited.body).toBe(200);
+        const setEnabled = (enabled: boolean, expectedRevision: number) =>
+            post('/v1/teams/credential-resources/update', owner.id, { resourceId, expectedRevision, enabled });
+        const disabled = await setEnabled(false, edited.json().revision);
+        expect(disabled.statusCode, disabled.body).toBe(200);
+        const suspended = await post('/v1/teams/credential-resources/get', owner.id, { resourceId });
+        expect(suspended.json()).toMatchObject({ enabled: false });
+        const resumed = await setEnabled(true, disabled.json().revision);
+        expect(resumed.statusCode, resumed.body).toBe(200);
+        const active = await post('/v1/teams/credential-resources/get', owner.id, { resourceId });
+        expect(active.json()).toMatchObject({ enabled: true });
+
+        const path = `/v2/teams/${team.id}/credential-resources/${resourceId}/direct-material`;
+        const census = await get(`${path}?view=census`, owner.id);
+        expect(census.statusCode, census.body).toBe(200);
+        expect(census.json()).toMatchObject({ recipients: [], nextCursor: null });
+        const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1({
+            kind: 'connected_account', service, connectedAccountId: account.accountId,
+        });
+        const preparation = await get(`${path}?view=preparation&sourceMemberKey=${encodeURIComponent(sourceMemberKey)}`, owner.id);
+        expect(preparation.json(), preparation.body).toEqual({ error: 'source_replaced_or_missing' });
+        await expect(db.teamCredentialRecipientMaterial.count({ where: { resourceId } })).resolves.toBe(0);
+    });
+
     it('refuses native Gateway sign-in before forwarding any native source request', async () => {
         const f = await createNativeSessionTeamCredentialFixture();
         const account = { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'gateway-team' };

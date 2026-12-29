@@ -10353,7 +10353,12 @@ class Sync {
           });
           void settingsReady.then(() => {
               const scope = getActiveServerAccountScope();
-              if (scope && isCurrent()) this.reconcileWaitingRequesterSignIns(credentials, scope, isCurrent);
+              if (!scope || !isCurrent()) return;
+              this.reconcileWaitingRequesterSignIns(credentials, scope, isCurrent);
+              if (embedScope || isEmbedWindowContext()) return;
+              fireAndForget(import('@/sync/ops/connectedAccounts/connectedAccountBroker')
+                  .then(owner => owner.reconcileUiTeamBrokerPermissions(scope, waitController.signal)),
+              { tag: 'Sync.reconcileUiTeamBrokerPermissions' });
           }, () => undefined);
           const repairProfile: NonNullable<Sync['bootstrapEnvelopeRepairProfile']> = {
               isCurrent, acceptsProfile: true, ready: profileReady.catch(() => undefined), changes: {},

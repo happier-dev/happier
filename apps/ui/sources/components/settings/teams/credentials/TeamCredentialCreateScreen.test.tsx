@@ -349,6 +349,32 @@ describe('TeamCredentialCreateScreen', () => {
         });
     });
 
+    it('submits a hosted Broker share with no personal computer selected', async () => {
+        const serverId = await addHome();
+        answerViewer(serverId, true);
+        const source = {
+            v: 1, kind: 'connected_account', credentialIncarnation: 'hosted-account-incarnation',
+            target: { kind: 'account', account: { service: { pluginId: 'test.hosted', localId: 'directory' },
+                accountId: 'opaque-account' } },
+        } as const;
+        const candidate = teamCredentialSourceCandidateFixture({
+            source, memberCount: null, label: 'Hosted account', directExportSupport: 'unsupported', secretLocation: 'broker',
+        });
+        harness.answer(serverId, SOURCES_PATH, {
+            body: { candidates: [candidate], supportedKinds: ['connected_account'], brokerPresentation: emptyBrokerPresentation() },
+        });
+        const screen = await renderCreate(serverId);
+        await chooseFirstSource(screen);
+        await screen.pressByTestIdAsync('team-credential-create-audience-everyone');
+        await screen.pressByTestIdAsync('team-credential-audience-mode:everyone:brokered');
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-create-submit')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('team-credential-create-submit');
+        await vi.waitFor(() => expect(harness.requestsFor(CREATE_PATH)).toHaveLength(1));
+        expect(harness.requestsFor(CREATE_PATH)[0]!.input).toMatchObject({
+            source, brokerPlacement: null, allMembersAllowedRoutes: ['brokered'],
+        });
+    });
+
     it('offers only brokered sharing when the source does not support direct export', async () => {
         const serverId = await addHome();
         answerViewer(serverId, true);
@@ -1163,6 +1189,7 @@ describe('TeamCredentialCreateScreen', () => {
     it.each([
         { title: 'finds the existing Team offer after the first reply is lost', firstReply: 'lost' },
         { title: 'seals the Team offer for the new member after a definite refusal', firstReply: 'refused' },
+        { title: 'keeps one sealed Team offer when Broker preparation needs a retry', firstReply: 'broker' },
     ] as const)('$title', async ({ firstReply }) => {
         const accountId = 'account-ada';
         const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
@@ -1175,6 +1202,15 @@ describe('TeamCredentialCreateScreen', () => {
             accountId, serverIdentityId: homeId, credentials, currentAccount: true,
             teamsEnabled: true, credentialResourcesEnabled: true,
         });
+        const broker = firstReply === 'broker';
+        if (broker) {
+            const appConfig = await import('@/sync/runtime/appConfig');
+            vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ happierCloudBrokerPin: {
+                v: 1, brokerId: 'retry-broker', homeId, homeOrigin: 'https://team-offer.example',
+                callbackUrl: 'https://broker.test/v1/broker/oauth/callback', appCallbackUrl: 'https://app.test/oauth/broker/callback',
+                wrappingKey: { keyId: 'retry-key', publicKey: 'unused-before-enrollment' }, proofLifetimeMs: 55_000,
+            } });
+        }
         const kv = createAccountKvHttpFixture();
         for (const path of ['/v1/kv/bulk', '/v1/kv']) {
             harness.answer(serverId, path, { select: async (_input, request) => {
@@ -1186,9 +1222,14 @@ describe('TeamCredentialCreateScreen', () => {
         await harness.selectHomes([serverId]);
         harness.answer(serverId, TEAM_GET_PATH, { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({}) }) });
         answerViewer(serverId, true);
+        const hostedSource = { v: 1, kind: 'connected_account', credentialIncarnation: 'hosted-account',
+            target: { kind: 'account', account: { service: { pluginId: 'test.hosted', localId: 'directory' }, accountId: 'retry' } },
+        } as const;
         harness.answer(serverId, SOURCES_PATH, { body: {
-            candidates: [teamCredentialSourceCandidateFixture({ directExportSupport: 'supported' })],
-            supportedKinds: ['connected_pool'], brokerPresentation: emptyBrokerPresentation(),
+            candidates: [teamCredentialSourceCandidateFixture(broker
+                ? { source: hostedSource, memberCount: null, directExportSupport: 'unsupported', secretLocation: 'broker' }
+                : { directExportSupport: 'supported' })],
+            supportedKinds: [broker ? 'connected_account' : 'connected_pool'], brokerPresentation: emptyBrokerPresentation(),
         } });
         harness.answer(serverId, '/v1/account/profile', { body: teamCredentialPoolProfileFixture({ id: accountId }) });
         const author = {
@@ -1222,6 +1263,8 @@ describe('TeamCredentialCreateScreen', () => {
                 recipients: memberJoined ? [author, newMember] : [author],
             }),
         }) });
+        const materialProtocol = await import('@happier-dev/protocol/teams/credentials/directMaterialV1');
+        let brokerPreparations = 0;
         let firstSubmission: ReturnType<typeof TeamCredentialResourceCreateInputV1Schema.parse> | null = null;
         harness.answer(serverId, CREATE_PATH, { select: input => {
             const submitted = TeamCredentialResourceCreateInputV1Schema.parse(input);
@@ -1229,13 +1272,21 @@ describe('TeamCredentialCreateScreen', () => {
             if (!firstSubmission) {
                 firstSubmission = submitted;
                 if (firstReply === 'lost') return { dispatchThenFail: true };
-                memberJoined = true;
+                if (broker) {
+                    const { teamCredentialDirectMaterialPathV1 } = materialProtocol;
+                    harness.answer(serverId, teamCredentialDirectMaterialPathV1({ teamId: 'team-1', resourceId: submitted.resourceId }), {
+                        select: () => ++brokerPreparations === 1
+                            ? { status: 503, body: { error: 'broker_unavailable' } }
+                            : { body: { resourceRevision: 1, sourceVersion: 'csr_123456789ABCDEFGHJKMNPQRST',
+                                sourceMemberKey: 'retry-member', recipients: [], nextCursor: null } },
+                    });
+                } else memberJoined = true;
             }
             if (memberJoined && !submitted.displayName.recipients.some(recipient => recipient.accountId === newMemberId)) {
                 return { status: 400, body: { error: 'invalid_resource_input' } };
             }
             if (submitted.resourceId !== firstSubmission.resourceId
-                || (firstReply === 'lost' && JSON.stringify(submitted.displayName) !== JSON.stringify(firstSubmission.displayName))) {
+                || (firstReply !== 'refused' && JSON.stringify(submitted.displayName) !== JSON.stringify(firstSubmission.displayName))) {
                 return { status: 409, body: { error: 'resource_changed' } };
             }
             return { body: teamCredentialResourceFixture({
@@ -1247,14 +1298,15 @@ describe('TeamCredentialCreateScreen', () => {
 
         const screen = await renderCreate(serverId);
         await chooseFirstSource(screen);
-        await screen.pressByTestIdAsync('team-credential-create-ceiling:direct_allowed');
+        if (!broker) await screen.pressByTestIdAsync('team-credential-create-ceiling:direct_allowed');
         await screen.pressByTestIdAsync('team-credential-create-audience-everyone');
-        await screen.pressByTestIdAsync('team-credential-audience-mode:everyone:direct');
+        await screen.pressByTestIdAsync(`team-credential-audience-mode:everyone:${broker ? 'brokered' : 'direct'}`);
         const submit = 'team-credential-create-submit';
         await vi.waitFor(() => expect(screen.findByTestId(submit)?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync(submit);
         await vi.waitFor(() => expect(harness.requestsFor(CREATE_PATH)).toHaveLength(1));
-        await vi.waitFor(() => expect(screen.findByTestId(submit)?.props.loading).not.toBe(true));
+        if (broker) await vi.waitFor(() => expect(brokerPreparations).toBe(1));
+        await vi.waitFor(() => expect(screen.findByTestId(submit)?.props.disabled).toBe(false));
         expect(routerReplace).not.toHaveBeenCalled();
 
         await screen.pressByTestIdAsync(submit);
@@ -1269,6 +1321,7 @@ describe('TeamCredentialCreateScreen', () => {
             expect(JSON.stringify(retry!.displayName)).toBe(JSON.stringify(first!.displayName));
         }
         await vi.waitFor(() => expect(routerReplace).toHaveBeenCalledWith(expect.stringContaining(first!.resourceId)));
+        if (broker) expect(brokerPreparations).toBe(2);
     });
 
     it('does not ask for sources a viewer the Home refuses to let offer', async () => {

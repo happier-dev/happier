@@ -9,6 +9,13 @@ import {
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { HOME_BROKER_PERMISSIONS_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import {
+    TeamCredentialBrokerPermissionPreparationV1Schema,
+    TeamCredentialBrokerPermissionReadV1Schema,
+    TeamCredentialDirectMaterialUpsertResponseV1Schema,
+    teamCredentialDirectMaterialPathV1,
+} from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -17,6 +24,7 @@ import { expect, it, vi } from 'vitest';
 
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
+import { readQualifiedConnectedAccountSourceIdentityInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { registerHomeSessionInputPictureRoutes } from '@/app/api/routes/session/registerHomeSessionInputPictureRoutes';
@@ -28,7 +36,10 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { createHomeCloudPublisherHost } from '@/app/session/cloud/createHomeCloudPublisherHost';
 import { startHomeCloudPublisherHost } from '@/app/session/cloud/startHomeCloudPublisherHost';
 import { sendWorkflowHomeOriginInput } from '@/app/workflows/sendWorkflowHomeOriginInput';
+import { registerTeamCredentialResourceRoutes } from '@/app/teams/credentials/registerTeamCredentialResourceRoutes';
 import { db } from '@/storage/db';
+import { inReadSnapshot } from '@/storage/inTx';
+import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
@@ -36,6 +47,7 @@ import { createAccountEncryptionCurrentnessFixtureForCredentials } from '../../.
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
 import { prepareInstalledBrokerEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
+import { prepareInstalledBrokerPermission } from '../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 import { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
@@ -65,6 +77,8 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
     const home = await createLightSqliteHarness({ initAuth: true, initEncrypt: true, initFiles: options?.pictures, tempDirPrefix: 'broker-cloud-session-', env: {
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
         ...(options?.pictures ? { HAPPIER_FEATURE_ATTACHMENTS_UPLOADS__ENABLED: '1' } : {}),
+        HAPPIER_FEATURE_TEAMS__ENABLED: '1',
+        HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
         HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: origin,
         HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: submitToken,
     } });
@@ -274,6 +288,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                 registerExternalActionRoutes(app, { dispatch: async () => { throw new Error('Cloud must execute from its Home'); } });
                 registerHomeBrokerRoutes(app);
                 if (options?.pictures) registerHomeSessionInputPictureRoutes(app);
+                registerTeamCredentialResourceRoutes(app);
                 registerQualifiedConnectedAccountCredentialRoutesV4(app);
                 registerSavedSecretResourceRoutes(app);
                 const sendPath = `/v1/actions/${SESSION_MESSAGE_SEND_ACTION_ID_V1}`;
@@ -292,9 +307,11 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                         async request(input, init) {
                             const url = new URL(String(input));
                             if (url.pathname !== '/v4/connect/qualified/credential'
+                                && url.pathname !== HOME_BROKER_PERMISSIONS_PATH_V1
+                                && !url.pathname.startsWith('/v1/teams/')
                                 && !url.pathname.startsWith('/v1/account/saved-secrets/resources')) return homes.request(input, init);
                             const response = await app.inject({
-                                method: (init?.method ?? 'GET') as 'GET' | 'POST',
+                                method: (init?.method ?? 'GET') as 'GET' | 'POST' | 'PUT',
                                 url: url.pathname + url.search,
                                 headers: Object.fromEntries(new Headers(init?.headers)),
                                 ...(init?.body ? { payload: String(init.body) } : {}),
@@ -347,6 +364,63 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                     content: await persistence.content.seal('credential', undefined, credentialContent),
                     metadata: { kind: 'token', secretLocation: 'broker' }, savedSecretResourceIds: [], directExportContract: null,
                 });
+                async function shareCloudCredentialWithPeer(activeEntry: NonNullable<typeof selected>) {
+                    const peerKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(randomBytes(32)));
+                    const peer = await db.account.create({ data: {
+                        encryptionMode: 'e2ee', ...createSignedAccountContentBinding(), pqSigningPublicKey: Buffer.from(peerKey),
+                    } });
+                    const sharedTeam = await db.team.create({ data: { name: 'Cloud Session Team' } });
+                    await db.teamMembership.createMany({ data: [
+                        { teamId: sharedTeam.id, accountId, role: 'owner' },
+                        { teamId: sharedTeam.id, accountId: peer.id, role: 'member' },
+                    ] });
+                    const identity = await inReadSnapshot(tx => readQualifiedConnectedAccountSourceIdentityInTx(tx, { accountId, ref }));
+                    if (!identity) throw new Error('Expected the Home credential source');
+                    const resource = await db.teamCredentialResource.create({ data: {
+                        teamId: sharedTeam.id, custodianAccountId: accountId,
+                        displayName: storedPlainPrivateLabel('Cloud provider'), disclosureCeiling: 'brokered_only',
+                        sourceBindingJson: JSON.stringify({
+                            v: 1, kind: 'connected_account', target: { kind: 'account', account: ref },
+                            credentialIncarnation: identity.incarnation,
+                        }),
+                        allMembersDeliveryMode: 'brokered', sessionUsePolicy: 'personal_allowed',
+                    } });
+                    const share = { teamId: sharedTeam.id, resourceId: resource.id };
+                    const path = teamCredentialDirectMaterialPathV1(share);
+                    const prepared = await app.inject({ method: 'GET', url: path + '?view=broker-permission-preparation', headers });
+                    expect(prepared.statusCode, prepared.body).toBe(200);
+                    const page = TeamCredentialBrokerPermissionPreparationV1Schema.parse(prepared.json());
+                    const recipient = page.recipients.find(row => row.accountId === peer.id);
+                    if (!recipient) throw new Error('Expected the Home to prepare the Team member');
+                    const signed = await prepareInstalledBrokerPermission(authority, {
+                        brokerId, wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') }, entries: [activeEntry],
+                        subject: { kind: 'person', ...share, accountId: peer.id, signingPublicKey: recipient.signingPublicKey },
+                    });
+                    if (!signed) throw new Error('Expected the App to sign the member permission');
+                    const enrolled = await app.inject({ method: 'POST', url: HOME_BROKER_PERMISSIONS_PATH_V1, headers, payload: signed.enrollment });
+                    expect(enrolled.statusCode, enrolled.body).toBe(201);
+                    const { permission, signature } = signed.enrollment;
+                    const stored = await app.inject({ method: 'PUT', url: path, headers, payload: { items: [{
+                        recipientAccountId: peer.id, sourceMemberKey: page.sourceMemberKey, sourceVersion: page.sourceVersion,
+                        recipientMode: recipient.recipientMode, recipientContentPublicKeyFingerprint: recipient.fingerprint,
+                        stored: { t: 'broker_permission', permission, signature }, expectedResourceRevision: page.resourceRevision,
+                        expectedStoredSourceVersion: recipient.storedSourceVersion, expectedPublishedSourceVersion: null,
+                    }] } });
+                    expect(stored.statusCode, stored.body).toBe(200);
+                    expect(TeamCredentialDirectMaterialUpsertResponseV1Schema.parse(stored.json()).results)
+                        .toEqual([expect.objectContaining({ status: 'stored', recipientAccountId: peer.id })]);
+                    const peerToken = await createAccountTokenForTests(peer.id, { kind: 'account', authority: 'present_user' });
+                    const peerHeaders = { authorization: `Bearer ${peerToken}` };
+                    const read = await app.inject({
+                        method: 'GET', url: teamCredentialDirectMaterialPathV1(share) + '?view=broker-permission', headers: peerHeaders,
+                    });
+                    expect(read.statusCode).toBe(200);
+                    const readPermission = TeamCredentialBrokerPermissionReadV1Schema.parse(read.json());
+                    expect(readPermission.stored.permission).toMatchObject({
+                        entries: [{ entryDigest: activeEntry.entryDigest }], subject: { kind: 'person', accountId: peer.id, ...share },
+                    });
+                    return peerHeaders;
+                }
                 const selectedSnapshot = await persistence.readBrokerCredentialSnapshot(ref);
                 expect(selectedSnapshot).toMatchObject({
                     credentialRevision: written.credentialRevision, content: { t: mode === 'e2ee' ? 'encrypted' : 'plain' },
@@ -1089,6 +1163,20 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                         expect(session).toEqual({ latestTurnStatus: 'in_progress', active: true });
                     }, { timeout: 5000 });
                     expect(startTurnId).toBeDefined();
+                    const peerHeaders = await shareCloudCredentialWithPeer(successor);
+                    const beforePeerRequests = providerPaths.length;
+                    const beforePeerStops = brokerStopRequests.length;
+                    for (const actionId of [SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1] as const) {
+                        const denied = await stopHome.inject({
+                            method: 'POST', url: `/v1/actions/${actionId}`, headers: peerHeaders,
+                            payload: { v: 1, requestId: randomUUID(), input: {
+                                sessionId: live.sessionId, ...(actionId === SESSION_OPEN_ACTION_ID_V1 ? { intent: 'resume' } : {}),
+                            } },
+                        });
+                        expect(denied.json(), denied.body).toMatchObject({ execution: { ok: false } });
+                    }
+                    expect(providerPaths).toHaveLength(beforePeerRequests);
+                    expect(brokerStopRequests).toHaveLength(beforePeerStops);
                     const directStop = (submissionToken: string, sessionId: string) => broker.app.inject({
                         method: 'POST', url: BROKER_SESSIONS_PATH, headers: { authorization: `Bearer ${submissionToken}` },
                         payload: { kind: 'stop', startOperationId: live.startOperationId, sessionId, turnId: startTurnId },

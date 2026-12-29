@@ -92,6 +92,9 @@ function poolView(id: string, name: string, connectedCount: number): MachinePool
     };
 }
 
+const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+const hostedAccountCredentials = { token: createAccountTokenForTests('account-ada', { currentAccount: true }),
+    secret: encodeBase64(new Uint8Array(32).fill(5), 'base64url') };
 const encryptedAccountCredentials = {
     token: createAccountTokenForTests('account-ada'), secret: encodeBase64(new Uint8Array(32).fill(5), 'base64url'),
 };
@@ -190,6 +193,7 @@ async function renderEditor(params?: Readonly<{
     groups?: readonly ReturnType<typeof teamGroupFixture>[];
     beforeMount?: (serverId: string) => void;
     sourceReadFails?: boolean;
+    hostedBroker?: boolean;
     unencryptedMembers?: readonly { teamMembershipId: string; displayName: string }[];
     limitsRefusal?: Readonly<{ status: number; error: string }>;
     usageLimits?: readonly TeamCredentialUsageLimitV1[];
@@ -206,6 +210,7 @@ async function renderEditor(params?: Readonly<{
 }>) {
     const serverId = await harness.addHome({
         name: 'Home A',
+        ...(params?.hostedBroker ? { serverIdentityId: 'srv_hosted_team_edit' } : {}),
         serverUrl: 'https://team-credential-placement.test',
         accountId: 'account-ada',
         teamsEnabled: true,
@@ -213,7 +218,7 @@ async function renderEditor(params?: Readonly<{
         machinePoolsEnabled: params?.poolsEnabled !== false,
         ...(params?.encryptedAccount ? {
             accountEncryptionMode: 'e2ee' as const,
-            credentials: encryptedAccountCredentials,
+            credentials: params.hostedBroker ? hostedAccountCredentials : encryptedAccountCredentials,
         } : {}),
     });
     await harness.selectHomes([serverId]);
@@ -347,7 +352,7 @@ async function renderEditor(params?: Readonly<{
         machinePoolListStatusByServerId: { [serverId]: 'idle' },
         machinePoolAccountIdByServerId: { [serverId]: 'account-ada' },
     });
-    const scope = { serverId, accountId: 'account-ada' };
+    const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'account-ada' };
     const address = { serverId, teamId: 'team-1' };
     applyTeamProjection({ scope, address, team, observedAt: 1 });
     applyTeamCredentialResourcesPage({
@@ -357,7 +362,7 @@ async function renderEditor(params?: Readonly<{
         viewer: teamCredentialViewerFixture({ manageCredentials: true }),
         observedAt: 1,
     });
-    if (params?.encryptedAccount && params.unencryptedMembers && resource.source) {
+    if (params?.encryptedAccount && (params.unencryptedMembers || params.hostedBroker) && resource.source) {
         harness.answer(serverId, '/v1/account/encryption/currentness', {
             body: createAccountEncryptionCurrentnessFixtureForCredentials(encryptedAccountCredentials),
         });
@@ -418,6 +423,141 @@ async function renderEditor(params?: Readonly<{
     }
     return { screen, firstPoolId, secondPoolId, resource, serverId, mount };
 }
+
+it.each(['Bob', 'everyone', 'Share Again failure'] as const)('handles the hosted Team press for %s', async audience => {
+    const shareAgain = audience === 'Share Again failure';
+    const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+    const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    const { BrokerPermissionEnrollmentV1Schema, computeBrokerPermissionDigestV1, HOME_BROKER_PERMISSIONS_PATH_V1 } =
+        await import('@happier-dev/protocol/broker/brokerPermissionV1');
+    const { teamCredentialDirectMaterialPathV1 } = await import('@happier-dev/protocol/teams/credentials/directMaterialV1');
+    const { prepareInstalledBrokerOAuthEntry } = await import('@/sync/ops/actions/actionAccountAutomationArming');
+    const { createUiConnectedAccountCredentialPersistence } = await import('@/sync/ops/connectedAccounts/connectedAccountCredentialPersistence');
+    const { QualifiedConnectedAccountCredentialMutationV4Schema } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4');
+    const appConfig = await import('@/sync/runtime/appConfig');
+    const accountId = 'account-ada';
+    const teamId = 'team-1';
+    const resourceId = 'resource-1';
+    const ref = { service: { pluginId: 'happier.connected-account.test', localId: 'subscription' }, accountId: 'pool-account-work' };
+    const source = { v: 1, kind: 'connected_account', credentialIncarnation: 'hosted-account',
+        target: { kind: 'account', account: ref } } as const;
+    const sourceVersion = 'csr_123456789ABCDEFGHJKMNPQRST';
+    const materialPath = teamCredentialDirectMaterialPathV1({ teamId, resourceId });
+    const wrapping = await createXWingDraft11Recipient(new Uint8Array(32).fill(42));
+    const wrappingKey = { keyId: 'test-wrapping-key', publicKey: encodeBase64(wrapping.publicKey, 'base64url') };
+    const pin = { v: 1, homeId: 'srv_hosted_team_edit', brokerId: 'installed-broker',
+        homeOrigin: 'https://team-credential-placement.test', wrappingKey, proofLifetimeMs: 55_000,
+        callbackUrl: 'https://broker.test/v1/broker/oauth/callback', appCallbackUrl: 'https://app.test/oauth/connected-account/callback' } as const;
+    const config = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ happierCloudBrokerPin: pin });
+    try {
+        const { screen, serverId } = await renderEditor({
+            ...(shareAgain ? { missingShareRecord: true, poolsEnabled: false } : { section: 'access' as const }),
+            hostedBroker: true, encryptedAccount: true, placement: 'none',
+            roster: [
+                teamMembershipFixture({ id: 'membership-bob', accountId: 'account-bob', account: accountDisplayProfileFixture('Bob') }),
+                teamMembershipFixture({ id: 'membership-lee', accountId: 'account-lee', account: accountDisplayProfileFixture('Lee') }),
+            ],
+            groups: [],
+            resourceOverrides: { source, directExportSupport: 'unsupported',
+                ...(shareAgain ? { allMembersAllowedRoutes: ['brokered'] } : {}), memberGrants: [
+                { teamMembershipId: 'membership-lee', allowedRoutes: ['brokered'] },
+            ] },
+            beforeMount: id => harness.answer(id, '/v1/teams/credential-resources/sources/list', { body: {
+                candidates: [teamCredentialSourceCandidateFixture({ source, directExportSupport: 'unsupported', secretLocation: 'broker' })],
+                supportedKinds: ['connected_account'],
+                brokerPresentation: { selectedTarget: null, eligibleTargets: [], selectedPool: null, eligiblePools: [] },
+            } }),
+        });
+        let saved: unknown;
+        harness.answer(serverId, '/v4/connect/qualified/credential', { select: (_input, request) => {
+            if (request.init?.method !== 'POST') return { body: saved };
+            const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse(JSON.parse(String(request.init.body)));
+            saved = { ref, authenticationModeId: mutation.authenticationModeId,
+                revisionSemantics: 'revisioned', credentialRevision: sourceVersion, configurationRevision: null,
+                content: mutation.content, metadata: mutation.metadata };
+            return { body: { success: true, credentialRevision: sourceVersion, configurationRevision: null } };
+        } });
+        const account = await captureLazyActionAccountContext(serverId, undefined, undefined, { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId });
+        try {
+            const entry = await prepareInstalledBrokerOAuthEntry({
+                homeId: pin.homeId, accountId, credentials: hostedAccountCredentials,
+                isCurrent: () => account.accountLifetime.isCurrent(), encryptionMode: 'e2ee',
+            }, { ...pin, authorizeOrigin: 'https://provider.test', configurationValues: {}, entry: {
+                ref, entryId: 'b6fce6ec-9a9b-437a-83e4-8f7976610b34', entryVersion: 1, authenticationModeId: 'oauth',
+                destination: null, settings: {},
+            } });
+            if (!entry) throw new Error('Expected the App to sign the test credential');
+            entry.close();
+            await createUiConnectedAccountCredentialPersistence(account).writeBrokerCredential({
+                ref, expectedCredentialRevision: null, expectedConfigurationRevision: null, kept: {
+                    v: 1, entryDigest: entry.entryDigest,
+                    signedEntry: { entry: entry.enrollment.entry, signature: entry.enrollment.signature },
+                    completion: { accountId: 'provider-account', displayName: 'Provider' },
+                },
+            });
+        } finally { account.dispose(); }
+        const recipients = await Promise.all(['account-bob', 'account-lee'].map(async (recipient, index) => ({
+            accountId: recipient, recipientMode: 'e2ee',
+            signingPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(
+                deriveAccountSigningSeedV2(new Uint8Array(32).fill(57 + index))), 'base64url'),
+            fingerprint: 'published-pin-' + recipient, previous: null, storedSourceVersion: null,
+        })));
+        harness.answer(serverId, materialPath, { select: (input, request) => {
+            expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1);
+            const sourceMemberKey = 'source-member';
+            if (request.init?.method === 'PUT') {
+                const recipients = (input as { items: { recipientAccountId: string }[] }).items;
+                return { body: { results: recipients.map(({ recipientAccountId }) =>
+                    ({ status: 'stored', recipientAccountId, sourceVersion, sourceMemberKey })) } };
+            }
+            return { body: { resourceRevision: 2, sourceVersion, sourceMemberKey, recipients, nextCursor: null } };
+        } });
+        harness.answer(serverId, HOME_BROKER_PERMISSIONS_PATH_V1, { select: async input => {
+            if (shareAgain) {
+                const { dispatchKvFeedChanges } = await import('@/sync/engine/socket/kvUpdateDispatcher');
+                dispatchKvFeedChanges({ credentials: hostedAccountCredentials, keys: [TEAM_CREDENTIAL_SHARES_KV_KEY_V1], cursor: 1 });
+                return { status: 503, body: { ok: false, errorCode: 'broker_unavailable', error: 'Broker unavailable' } };
+            }
+            const { permission } = BrokerPermissionEnrollmentV1Schema.parse(input);
+            return { status: 201, body: { ok: true, permissionId: permission.permissionId,
+                permissionDigest: computeBrokerPermissionDigestV1(permission) } };
+        } });
+
+        if (shareAgain) {
+            const recoveryId = 'team-credential-edit-share-again';
+            await vi.waitFor(() => expect(screen.findByTestId(recoveryId)?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync(recoveryId);
+            await vi.waitFor(() => expect(harness.requestsFor(HOME_BROKER_PERMISSIONS_PATH_V1)).toHaveLength(1));
+            await vi.waitFor(() => expect(screen.findByTestId(recoveryId)).toBeNull());
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('teams.credentials.errors.brokerUnavailable')));
+            expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1);
+            expect(routerBack).not.toHaveBeenCalled();
+            return;
+        }
+        if (audience === 'everyone') {
+            await screen.pressByTestIdAsync('team-credential-audience-everyone');
+            await screen.pressByTestIdAsync('team-credential-audience-mode:everyone:brokered');
+        } else {
+            const { Modal } = await import('@/modal');
+            await screen.pressByTestIdAsync('team-credential-audience-add');
+            const modal = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
+            if (!modal?.component) throw new Error('Expected the Team audience picker');
+            const picker = await renderScreen(React.createElement(modal.component, { ...modal.props, onClose: () => {} }));
+            await vi.waitFor(() => expect(picker.findByTestId('team-credential-audience-pick-member:membership-bob')).not.toBeNull());
+            await picker.pressByTestIdAsync('team-credential-audience-pick-member:membership-bob');
+        }
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-edit-save')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await vi.waitFor(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1));
+        await vi.waitFor(() => expect(harness.requestsFor(HOME_BROKER_PERMISSIONS_PATH_V1).map(request =>
+            BrokerPermissionEnrollmentV1Schema.parse(request.input).permission.subject,
+        ), JSON.stringify({ text: screen.getTextContent(), requests: harness.requests.map(({ method, path }) => [method, path]) })).toMatchObject((audience === 'Bob' ? recipients.slice(0, 1) : recipients).map(({ accountId }) => ({
+            kind: 'person', teamId, resourceId, accountId,
+        }))));
+        expect(harness.requestsFor(materialPath).filter(({ method }) => method === 'PUT')).toHaveLength(1);
+    } finally { config.mockRestore(); }
+});
 
 const requestLimitCapabilities = {
     inferenceRequests: 'available', totalTokens: 'unavailable', costUsd: 'unavailable', limitCoverage: 'brokered_only',

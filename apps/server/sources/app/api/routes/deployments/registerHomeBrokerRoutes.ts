@@ -1,5 +1,5 @@
 import { isBrokerSavedSecretWithdrawalV1 } from '@happier-dev/protocol/broker/brokerSavedSecretWithdrawalV1';
-import { DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isDurableBrokerDeploymentAction } from '@/app/deployments/hostedDeploymentOperationContract';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
@@ -17,19 +17,22 @@ import {
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1, HOME_BROKER_PERMISSIONS_PATH_V1,
-    HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, BrokerJobRequestWithScheduleV1Schema,
+    HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, BrokerJobSubmissionV1Schema,
     BrokerPermissionAdmissionV1Schema, BrokerPermissionEnrollmentSuccessV1Schema,
     BrokerPermissionWithdrawalReceiptV1Schema, SignedBrokerPermissionWithdrawalV1Schema,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BrokerOAuthPendingAnswerV1Schema, BrokerOAuthSealedStartAnswerV1Schema, BrokerOAuthSealedCompletionAnswerV1Schema } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { z } from 'zod/mini';
 
+import type { FastifyRequest } from 'fastify';
 import type { Fastify } from '@/app/api/types';
 import { authorizeTeamIdentityAdministrationInTx } from '@/app/teams/identity/teamIdentityAdministrationAuthority';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { inTx } from '@/storage/inTx';
+import { admitTeamCredentialPrivateBrokerPress } from '@/app/teams/credentials/privateBrokerPermissionAdmission';
+import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { brokerFailure, brokerUnavailable } from '@/app/deployments/privateBroker/runPrivateBrokerOperation';
 import { submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
@@ -45,9 +48,8 @@ function registerHomeBrokerRoute<TBody extends z.ZodMiniType, TAnswer extends z.
         answer: TAnswer;
         accountId?: (body: z.output<TBody>) => string | undefined;
         project?: (body: z.output<TBody>, response: { status: number; body: unknown }) => Promise<{ status: number; body: unknown }>;
-        admit?: (body: z.output<TBody>, request: Parameters<typeof readTeamOperationAuthenticationFromRequest>[0] & {
-            userId: string;
-        }) => Promise<ReturnType<typeof brokerFailure> | undefined>;
+        admit?: (body: z.output<TBody>, request: FastifyRequest) =>
+            Promise<{ status: 403 | 503; body: ReturnType<typeof brokerFailure> } | undefined>;
     },
 ) {
     app.post<{ Body: z.output<TBody>; Reply: unknown }>(route.homePath, {
@@ -69,8 +71,8 @@ function registerHomeBrokerRoute<TBody extends z.ZodMiniType, TAnswer extends z.
         if (accountId !== undefined && accountId !== request.userId) {
             return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
         }
-        const failure = await route.admit?.(body, request);
-        if (failure) return reply.code(403).send(failure);
+        const refusal = await route.admit?.(body, request);
+        if (refusal) return reply.code(refusal.status).send(refusal.body);
         const response = await submitPrivateBrokerRequestWithStatus(
             route.privatePath, body, route.answer, createRequestAbortSignal(reply),
         );
@@ -110,9 +112,10 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
         answer: z.union([BrokerEntrySuccessV1Schema, BrokerOAuthPendingAnswerV1Schema, BrokerOAuthSealedStartAnswerV1Schema, BrokerOAuthSealedCompletionAnswerV1Schema]),
         accountId: body => 'entry' in body && 'accountId' in body.entry ? body.entry.accountId : undefined,
         admit: async (body, request) => {
-            if ('pin' in body) return admitScopedBrokerOwner(body.pin, request);
-            if ('owner' in body.entry) return admitScopedBrokerOwner(body.entry, request, body.entry.ownerSigningPublicKey);
-            return admitHomeChannelAppInstallation({ ...body, entry: body.entry });
+            const failure = 'pin' in body ? await admitScopedBrokerOwner(body.pin, request)
+                : 'owner' in body.entry ? await admitScopedBrokerOwner(body.entry, request, body.entry.ownerSigningPublicKey)
+                    : await admitHomeChannelAppInstallation({ ...body, entry: body.entry });
+            if (failure) return { status: 403, body: failure };
         },
         project: (body, response) => 'entry' in body && 'accountId' in body.entry
             ? completeHomeChannelAppInstallation({ ...body, entry: body.entry }, response) : Promise.resolve(response),
@@ -120,15 +123,19 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
     registerHomeBrokerRoute(app, {
         homePath: HOME_BROKER_JOBS_PATH_V1,
         privatePath: BROKER_JOBS_PATH_V1,
-        body: BrokerJobRequestWithScheduleV1Schema,
+        body: BrokerJobSubmissionV1Schema,
         answer: BrokerJobSuccessV1Schema,
         accountId: body => 'press' in body ? body.press.request.requester.accountId : body.occurrence.ownerAccountId,
-        admit: async body => {
+        admit: async (body, request) => {
             if (!('press' in body)) return;
             const { actionId } = body.press.request;
             if (isDurableBrokerDeploymentAction(actionId) || actionId === DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1
-                || actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1
-                || isBrokerSavedSecretWithdrawalV1(body)) return brokerUnavailable();
+                || actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 || ('sealedInput' in body
+                    ? actionId === DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1
+                    : isBrokerSavedSecretWithdrawalV1(body))) {
+                return { status: 403, body: brokerUnavailable() };
+            }
+            if ('sealedInput' in body) return admitTeamCredentialPrivateBrokerPress(body, readSessionAccessAuthenticationFromRequest(request));
         },
     });
     registerHomeBrokerRoute(app, {
@@ -137,8 +144,12 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
         body: BrokerPermissionAdmissionV1Schema,
         answer: BrokerPermissionEnrollmentSuccessV1Schema,
         accountId: body => 'permission' in body ? body.permission.ownerAccountId : undefined,
-        admit: (body, request) => 'scopedPermission' in body
-            ? admitScopedBrokerOwner(body.scopedPermission, request) : Promise.resolve(undefined),
+        async admit(body, request) {
+            if ('scopedPermission' in body) {
+                const failure = await admitScopedBrokerOwner(body.scopedPermission, request);
+                if (failure) return { status: 403, body: failure };
+            }
+        },
     });
     registerHomeBrokerRoute(app, {
         homePath: HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1,
@@ -153,6 +164,11 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
         body: BrokerEntryWithdrawalV1Schema,
         answer: BrokerEntrySuccessV1Schema,
         accountId: body => 'request' in body ? body.request.accountId : undefined,
-        admit: (body, request) => 'owner' in body ? admitScopedBrokerOwner(body, request) : Promise.resolve(undefined),
+        async admit(body, request) {
+            if ('owner' in body) {
+                const failure = await admitScopedBrokerOwner(body, request);
+                if (failure) return { status: 403, body: failure };
+            }
+        },
     });
 }

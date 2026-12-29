@@ -2250,6 +2250,8 @@ async function executeClientContributedAction(
                     surface: invocationSurface,
                     pluginId: current.action.pluginId, actionId: current.action.id, occurrenceId: current.registration.occurrenceId,
                     actionInput,
+                    sessionId: hostContext.sessionTargetsV1?.targets[0]?.sessionId
+                        ?? input.contributedAction?.sessionId,
                     ...(socialSchedulePress ? { socialSchedulePress: true } : {}),
                     // Native review can carry review facts in this field. A deferred replay carries its Artifact ID.
                     ...(exactReview && personDecisionContext && !hostContext.approvedActionReplay?.artifactId

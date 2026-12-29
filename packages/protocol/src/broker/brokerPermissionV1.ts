@@ -7,9 +7,11 @@ import { DeploymentTimestampV1Schema } from '../deployments/deploymentIdentifier
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
+import { TeamIdSchema } from '../teams/membership.js';
 import { z } from '../zodRuntimePolicy.js';
 import {
-    BrokerJobV1Schema, BrokerPressV1Schema, BrokerScopedAddressV1Schema, BrokerSealedSecretV1Schema, type BrokerSealedSecretV1,
+    BrokerJobV1Schema, BrokerPressV1Schema, BrokerScopedAddressV1Schema, BrokerSealedSecretV1Schema,
+    computeBrokerSealedSecretDigestV1, type BrokerPressV1, type BrokerSealedSecretV1,
 } from './brokerJobV1.js';
 
 export const BROKER_PERMISSIONS_PATH_V1 = '/v1/private/broker/permissions';
@@ -29,39 +31,71 @@ export const BrokerPermissionRefV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type BrokerPermissionRefV1 = z.output<typeof BrokerPermissionRefV1Schema>;
 
-export const BrokerPermissionV1Schema = lazyZodSchema(() => z.extend(scope(), {
+export const BrokerPermissionKeyChangeDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+    previousPermission: BrokerPermissionRefV1Schema,
+}));
+
+const scheduledSubject = () => z.strictObject({
+    kind: z.literal('schedule'),
+    requester: BrokerPressV1Schema.shape.requester,
+    automationId: BrokerPressV1Schema.shape.requester.shape.accountId,
+    triggerId: AutomationTriggerIdSchema,
+    triggerRevision: AutomationTriggerRevisionSchema,
+    schedule: AutomationScheduleSchema,
+});
+
+const personSubject = () => z.strictObject({
+    kind: z.literal('person'),
+    rule: z.literal('entry_hosted_operations'),
+    teamId: TeamIdSchema,
+    resourceId: z.string().check(z.minLength(1)),
+    accountId: BrokerPressV1Schema.shape.requester.shape.accountId,
+    signingPublicKey: publicKey(),
+});
+
+export type BrokerScheduledPermissionSubjectV1 = z.output<ReturnType<typeof scheduledSubject>>;
+export type BrokerPersonPermissionSubjectV1 = z.output<ReturnType<typeof personSubject>>;
+
+const permissionFields = () => ({
+    ...scope().shape,
     permissionId: z.uuid(),
     ownerAccountId: BrokerPressV1Schema.shape.requester.shape.accountId,
     entries: BrokerPressV1Schema.shape.entries,
-    subject: z.strictObject({
-        kind: z.literal('schedule'),
-        requester: BrokerPressV1Schema.shape.requester,
-        automationId: BrokerPressV1Schema.shape.requester.shape.accountId,
-        triggerId: AutomationTriggerIdSchema,
-        triggerRevision: AutomationTriggerRevisionSchema,
-        schedule: AutomationScheduleSchema,
-    }),
+    replaces: z.optional(BrokerPermissionRefV1Schema),
+    issuedAt: timestamp,
+    startsAt: timestamp,
+    withdrawalPublicKey: publicKey(),
+    receiptPublicKey: publicKey(),
+    sealedDelegateDigest: BrokerPressV1Schema.shape.inputDigest,
+});
+
+const scheduledPermission = () => z.strictObject({
+    ...permissionFields(),
+    subject: scheduledSubject(),
     actions: z.array(z.strictObject({
         actionId: BrokerPressV1Schema.shape.actionId,
         rule: z.strictObject({ kind: z.literal('exact'), inputDigest: BrokerPressV1Schema.shape.inputDigest }),
     })).check(z.minLength(1), z.refine(actions => actions.every((action, index) =>
         index === 0 || actions[index - 1]!.actionId < action.actionId))),
-    replaces: z.optional(BrokerPermissionRefV1Schema),
-    issuedAt: timestamp,
-    startsAt: timestamp,
     endsAt: timestamp,
-    withdrawalPublicKey: publicKey(),
-    receiptPublicKey: publicKey(),
-    sealedDelegateDigest: BrokerPressV1Schema.shape.inputDigest,
-}).check(z.refine(permission => permission.issuedAt <= permission.startsAt
-    && permission.startsAt < permission.endsAt
+});
+
+export const BrokerPermissionV1Schema = lazyZodSchema(() => z.union([
+    scheduledPermission(),
+    z.strictObject({ ...permissionFields(), subject: personSubject() }),
+]).check(z.refine(permission => permission.issuedAt <= permission.startsAt
+    && (!('endsAt' in permission) || permission.startsAt < permission.endsAt)
     && permission.permissionId !== permission.replaces?.permissionId
     && permission.withdrawalPublicKey !== permission.receiptPublicKey)));
 export type BrokerPermissionV1 = z.output<typeof BrokerPermissionV1Schema>;
 
-export const BrokerPermissionEnrollmentV1Schema = lazyZodSchema(() => z.strictObject({
-    permission: BrokerPermissionV1Schema, signature: signature(), sealedDelegate: BrokerSealedSecretV1Schema,
+export const SignedBrokerPermissionV1Schema = lazyZodSchema(() => z.strictObject({
+    permission: BrokerPermissionV1Schema, signature: signature(),
 }));
+export type SignedBrokerPermissionV1 = z.output<typeof SignedBrokerPermissionV1Schema>;
+
+export const BrokerPermissionEnrollmentV1Schema = lazyZodSchema(() =>
+    z.extend(SignedBrokerPermissionV1Schema, { sealedDelegate: BrokerSealedSecretV1Schema }));
 export type BrokerPermissionEnrollmentV1 = z.output<typeof BrokerPermissionEnrollmentV1Schema>;
 
 export const BrokerScopedPermissionV1Schema = lazyZodSchema(() => z.extend(BrokerScopedAddressV1Schema, {
@@ -92,6 +126,19 @@ export const SignedBrokerPermissionWithdrawalV1Schema = lazyZodSchema(() => z.st
     request: BrokerPermissionWithdrawalV1Schema, signature: signature(),
 }));
 
+const BrokerTeamPermissionEndV1Schema = lazyZodSchema(() => z.strictObject({
+    kind: z.literal('team'),
+    request: z.extend(scope(), {
+        ...BrokerPermissionRefV1Schema.shape,
+        ownerAccountId: BrokerPressV1Schema.shape.requester.shape.accountId,
+        teamId: TeamIdSchema,
+        memberAccountId: BrokerPressV1Schema.shape.requester.shape.accountId,
+        actorAccountId: BrokerPressV1Schema.shape.requester.shape.accountId,
+    }),
+}));
+export const BrokerPermissionEndRequestV1Schema = lazyZodSchema(() =>
+    z.union([SignedBrokerPermissionWithdrawalV1Schema, BrokerTeamPermissionEndV1Schema]));
+
 const withdrawalReceipt = () => z.extend(scope(), {
     ...BrokerPermissionRefV1Schema.shape,
     state: z.literal('withdrawn'),
@@ -112,10 +159,42 @@ export const BrokerScheduledJobV1Schema = lazyZodSchema(() => z.strictObject({
     input: StrictJsonValueSchema,
 }));
 export type BrokerScheduledJobV1 = z.output<typeof BrokerScheduledJobV1Schema>;
+export const BrokerPersonJobV1Schema = lazyZodSchema(() => z.strictObject({
+    press: z.strictObject({ request: BrokerPressV1Schema, signature: signature() }),
+    permission: BrokerPermissionRefV1Schema,
+    teamId: z.string().check(z.minLength(1)),
+    resourceId: z.string().check(z.minLength(1)),
+    sealedInput: BrokerSealedSecretV1Schema,
+}));
+export type BrokerPersonJobV1 = z.output<typeof BrokerPersonJobV1Schema>;
+export const BrokerPersonJobInputV1Schema = lazyZodSchema(() => z.strictObject({
+    input: StrictJsonValueSchema,
+    answerKey: fixedBytes(32),
+}));
+export const BrokerPersonJobSealedAnswerV1Schema = lazyZodSchema(() => z.strictObject({
+    sealedAnswer: z.string().check(z.minLength(1)),
+}));
+export const BROKER_PERSON_JOB_ANSWER_KIND_V1 = 'person-job';
 export const BrokerJobRequestWithScheduleV1Schema = lazyZodSchema(() => z.union([BrokerJobV1Schema, BrokerScheduledJobV1Schema]));
+export const BrokerJobSubmissionV1Schema = lazyZodSchema(() =>
+    z.union([BrokerJobRequestWithScheduleV1Schema, BrokerPersonJobV1Schema]));
 
 const encoder = new TextEncoder();
 const canonicalBytes = (value: unknown) => encoder.encode(createCanonicalJsonSigningInput(value));
+
+export function createBrokerPersonPressSigningInputV1(
+    request: BrokerPressV1, permission: BrokerPermissionRefV1, sealedInput: BrokerSealedSecretV1,
+): Uint8Array {
+    return canonicalBytes({
+        domain: 'happier:broker:delegated-press:v1', request, permission,
+        sealedInputDigest: computeBrokerSealedSecretDigestV1(sealedInput),
+    });
+}
+
+export function createBrokerPersonInputContextV1(request: BrokerPressV1, keyId: string): Uint8Array {
+    const { operationId, actionId, inputDigest } = request;
+    return canonicalBytes({ domain: 'happier:broker:person-operand:v1', operationId, actionId, inputDigest, keyId });
+}
 
 export function createBrokerPermissionSigningInputV1(permission: BrokerPermissionV1 | BrokerScopedPermissionV1): Uint8Array {
     return canonicalBytes({ domain: 'happier:broker:permission:v1', permission });

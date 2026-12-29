@@ -707,6 +707,7 @@ export type QualifiedConnectedAccountSourceIdentity = Readonly<{
     configurationRevision: string | null;
     authenticationModeId: string;
     credentialKind?: QualifiedConnectedAccountCredentialMetadataV4['kind'];
+    secretLocation?: 'broker' | 'device';
     status: ReturnType<typeof resolveQualifiedConnectedAccountStoredMetadata>["status"];
     directExportContract: ConnectedAccountDirectExportContractV1 | null;
     directExportFailure?: ConnectedAccountDirectExportProjectionV1['directExportFailure'];
@@ -728,6 +729,7 @@ function projectQualifiedConnectedAccountSourceIdentity(
         configurationRevision: current.configurationRevision,
         authenticationModeId: current.authenticationModeId,
         ...(projection.presentation.kind ? { credentialKind: projection.presentation.kind } : {}),
+        ...(projection.presentation.secretLocation ? { secretLocation: projection.presentation.secretLocation } : {}),
         status: projection.status,
         directExportContract: projection.directExportContract,
         ...(projection.directExportFailure ? { directExportFailure: projection.directExportFailure } : {}),
@@ -2431,6 +2433,7 @@ export async function listQualifiedConnectedAccountSourceOffersInTx(
     ref: QualifiedConnectedAccountRef;
     credentialIncarnation: string;
     label: string;
+    secretLocation?: 'broker';
     directExportSupport: "supported" | "unsupported";
     directExportFailure?: ConnectedAccountDirectExportProjectionV1['directExportFailure'];
 }>>> {
@@ -2451,6 +2454,7 @@ export async function listQualifiedConnectedAccountSourceOffersInTx(
             ref: profile.ref,
             credentialIncarnation: incarnation,
             label,
+            ...(profile.secretLocation === 'broker' ? { secretLocation: 'broker' as const } : {}),
             directExportSupport,
             ...(directExportFailure ? { directExportFailure } : {}),
         };

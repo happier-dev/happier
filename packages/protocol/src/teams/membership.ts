@@ -326,7 +326,10 @@ export type TeamMemberManagementSetInputV1 = z.infer<typeof TeamMemberManagement
  * The server still rechecks authorization before answering `unchanged`.
  */
 export const TeamMemberRemoveResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('removed'), membershipId: TeamMembershipIdSchema }),
+  z.strictObject({
+    status: z.literal('removed'),
+    membershipId: TeamMembershipIdSchema,
+  }),
   z.strictObject({ status: z.literal('unchanged') }),
 ]));
 export type TeamMemberRemoveResultV1 = z.infer<typeof TeamMemberRemoveResultV1Schema>;

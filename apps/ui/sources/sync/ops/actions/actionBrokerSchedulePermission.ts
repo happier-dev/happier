@@ -1,11 +1,17 @@
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import {
-    BrokerPermissionEnrollmentV1Schema, BrokerPermissionWithdrawalReceiptV1Schema, BrokerPermissionWithdrawalV1Schema,
+    BROKER_PERSON_JOB_ANSWER_KIND_V1, BrokerPersonJobV1Schema, BrokerPersonJobSealedAnswerV1Schema,
+    createBrokerPersonPressSigningInputV1, createBrokerPersonInputContextV1,
+    BrokerPermissionEnrollmentV1Schema, BrokerPermissionV1Schema, BrokerPermissionWithdrawalReceiptV1Schema, BrokerPermissionWithdrawalV1Schema,
+    SignedBrokerPermissionV1Schema, type SignedBrokerPermissionV1,
+    type BrokerPermissionEnrollmentV1,
     computeBrokerPermissionDelegateDigestV1, computeBrokerPermissionDigestV1, createBrokerPermissionDelegateContextV1,
     createBrokerPermissionSigningInputV1, createBrokerPermissionWithdrawalReceiptSigningInputV1,
     createBrokerPermissionWithdrawalSigningInputV1, type BrokerPermissionRefV1, type BrokerPermissionV1,
+    type BrokerPersonPermissionSubjectV1, type BrokerScheduledPermissionSubjectV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
-import { verifyBrokerOwnerSignatureV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BrokerPressV1Schema, verifyBrokerOwnerSignatureV1, type BrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { openBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
@@ -26,23 +32,40 @@ import {
 type PermissionScope = Pick<BrokerPermissionV1, 'v' | 'homeId' | 'brokerId'>;
 type PermissionReceiptPin = BrokerPermissionRefV1 & PermissionScope & Pick<BrokerPermissionV1, 'receiptPublicKey'>;
 
-export async function prepareInstalledBrokerPermission(authority: InstalledBrokerJobAuthority, input: Readonly<{
+type PreparePermission = Readonly<{
     brokerId: string;
     wrappingKey: Readonly<{ keyId: string; publicKey: string }>;
     entries: readonly SelectedBrokerEntry[];
-    subject: Omit<BrokerPermissionV1['subject'], 'requester'>;
-    actionId: BrokerPermissionV1['actions'][number]['actionId'];
-    input: JsonValue;
     replaces?: BrokerPermissionRefV1;
+}> & (Readonly<{
+    subject: Omit<BrokerScheduledPermissionSubjectV1, 'requester'>;
+    actionId: BrokerPressV1['actionId'];
+    input: JsonValue;
     endsAt: number;
-    sessionId?: BrokerPermissionV1['subject']['requester']['sessionId'];
-}>) {
-    const body = StrictJsonValueSchema.safeParse(input.input);
+    sessionId?: BrokerScheduledPermissionSubjectV1['requester']['sessionId'];
+}> | Readonly<{
+    subject: Omit<BrokerPersonPermissionSubjectV1, 'rule'>;
+}>);
+
+export async function prepareInstalledBrokerPermission(authority: InstalledBrokerJobAuthority, input: PreparePermission) {
     const { keyId, publicKey } = input.wrappingKey;
     const recipientPublicKey = decodeCanonicalBase64UrlFixedLength(publicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES);
-    if (!body.success || !recipientPublicKey) return null;
+    if (!recipientPublicKey) return null;
+    const terms = (() => {
+        if (!('actionId' in input)) {
+            return { subject: { ...input.subject, rule: 'entry_hosted_operations' as const } };
+        }
+        const body = StrictJsonValueSchema.safeParse(input.input);
+        if (!body.success) return null;
+        return {
+            subject: { ...input.subject, requester: { accountId: authority.accountId, sessionId: input.sessionId ?? null } },
+            actions: [{ actionId: input.actionId, rule: { kind: 'exact' as const, inputDigest: computeActionInputApprovalDigestV1(input.actionId, body.data) } }],
+            endsAt: input.endsAt,
+        };
+    })();
+    if (!terms) return null;
     return withInstalledBrokerJobSigningSeed(authority, false, async (homeId, signingSeed) => {
-        const { brokerId, actionId } = input;
+        const { brokerId } = input;
         const accountId = authority.accountId;
         const accountPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url');
         const verified = await Promise.all(input.entries.map(selected =>
@@ -53,13 +76,12 @@ export async function prepareInstalledBrokerPermission(authority: InstalledBroke
         const withdrawalSeed = getRandomBytes(32);
         try {
             const issuedAt = Date.now();
-            const header: Omit<BrokerPermissionV1, 'sealedDelegateDigest'> = {
-                v: 1, brokerId, homeId, permissionId: randomUUID(), ownerAccountId: accountId,
+            const header = {
+                v: 1 as const, brokerId, homeId, permissionId: randomUUID(), ownerAccountId: accountId,
                 entries: digests.map(entryDigest => ({ entryDigest })),
-                subject: { ...input.subject, requester: { accountId, sessionId: input.sessionId ?? null } },
-                actions: [{ actionId, rule: { kind: 'exact', inputDigest: computeActionInputApprovalDigestV1(actionId, body.data) } }],
+                ...terms,
                 ...(input.replaces ? { replaces: input.replaces } : {}),
-                issuedAt, startsAt: issuedAt, endsAt: input.endsAt,
+                issuedAt, startsAt: issuedAt,
                 withdrawalPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(withdrawalSeed), 'base64url'),
                 receiptPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(receiptSeed), 'base64url'),
             };
@@ -75,7 +97,11 @@ export async function prepareInstalledBrokerPermission(authority: InstalledBroke
                 plaintext.fill(0);
             }
             const sealedDelegate = { keyId, ciphertext };
-            const permission = { ...header, sealedDelegateDigest: computeBrokerPermissionDelegateDigestV1(sealedDelegate) };
+            const permissionResult = BrokerPermissionV1Schema.safeParse({
+                ...header, sealedDelegateDigest: computeBrokerPermissionDelegateDigestV1(sealedDelegate),
+            });
+            if (!permissionResult.success) return null;
+            const permission = permissionResult.data;
             const signature = encodeBase64(await signAccountMlDsa65(
                 createBrokerPermissionSigningInputV1(permission), signingSeed, getRandomBytes), 'base64url');
             const parsed = BrokerPermissionEnrollmentV1Schema.safeParse({ permission, signature, sealedDelegate });
@@ -91,6 +117,90 @@ export async function prepareInstalledBrokerPermission(authority: InstalledBroke
             withdrawalSeed.fill(0);
         }
     });
+}
+
+export async function prepareInstalledBrokerPersonPress(authority: InstalledBrokerJobAuthority, input: Readonly<{
+    enrollment: SignedBrokerPermissionV1;
+    ownerSigningPublicKey: string;
+    wrappingKey: Readonly<{ keyId: string; publicKey: string }>;
+    actionId: BrokerPressV1['actionId'];
+    operationId: string;
+    sessionId: BrokerPressV1['requester']['sessionId'];
+    input: JsonValue;
+    expiresAt: number;
+}>) {
+    const parsed = SignedBrokerPermissionV1Schema.safeParse({
+        permission: input.enrollment.permission, signature: input.enrollment.signature,
+    });
+    const recipientPublicKey = decodeCanonicalBase64UrlFixedLength(input.wrappingKey.publicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES);
+    const body = StrictJsonValueSchema.safeParse(input.input);
+    if (!parsed.success || !recipientPublicKey || !body.success) return null;
+    const { permission, signature } = parsed.data;
+    const { subject, entries, brokerId } = permission;
+    if (subject.kind !== 'person' || subject.accountId !== authority.accountId
+        || !await verifyBrokerOwnerSignatureV1(input.ownerSigningPublicKey, signature, createBrokerPermissionSigningInputV1(permission))) {
+        return null;
+    }
+
+    const answerKey = getRandomBytes(32);
+    let returned = false;
+    try {
+        const prepared = await withInstalledBrokerJobSigningSeed(authority, false, async (homeId, signingSeed) => {
+            const now = Date.now();
+            const publicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url');
+            const inputDigest = computeActionInputApprovalDigestV1(input.actionId, body.data);
+            if (homeId !== permission.homeId || publicKey !== subject.signingPublicKey
+                || now < permission.startsAt || now >= input.expiresAt) return null;
+            const request = BrokerPressV1Schema.safeParse({
+                v: 1, brokerId, homeId, entries, inputDigest, actionId: input.actionId,
+                operationId: input.operationId, requester: { accountId: authority.accountId, sessionId: input.sessionId },
+                issuedAt: now, expiresAt: input.expiresAt,
+            });
+            if (!request.success) return null;
+            const ref = { permissionId: permission.permissionId, permissionDigest: computeBrokerPermissionDigestV1(permission) };
+            const { keyId } = input.wrappingKey;
+            const kem = await loadXWingDraft11();
+            const plaintext = new TextEncoder().encode(createCanonicalJsonSigningInput({
+                input: body.data, answerKey: encodeBase64(answerKey, 'base64url'),
+            }));
+            let ciphertext: string;
+            try {
+                ciphertext = encodeBase64(sealXWingBoxV1({
+                    plaintext, recipientPublicKey, purpose: 'private-deployment-broker',
+                    context: createBrokerPersonInputContextV1(request.data, keyId), kem, randomBytes: getRandomBytes,
+                }), 'base64url');
+            } finally {
+                plaintext.fill(0);
+            }
+            const sealedInput = { keyId, ciphertext };
+            const memberSignature = encodeBase64(await signAccountMlDsa65(
+                createBrokerPersonPressSigningInputV1(request.data, ref, sealedInput), signingSeed, getRandomBytes,
+            ), 'base64url');
+            const job = BrokerPersonJobV1Schema.safeParse({
+                press: { request: request.data, signature: memberSignature }, permission: ref,
+                teamId: subject.teamId, resourceId: subject.resourceId, sealedInput,
+            });
+            if (!job.success || Date.now() >= input.expiresAt) return null;
+            return {
+                job: job.data,
+                openResult(result: unknown) {
+                    const answer = BrokerPersonJobSealedAnswerV1Schema.safeParse(result);
+                    return answer.success ? openBrokerAnswerV1(answerKey, input.operationId,
+                        BROKER_PERSON_JOB_ANSWER_KIND_V1, answer.data.sealedAnswer, {
+                            safeParse(value) {
+                                const parsed = StrictJsonValueSchema.safeParse(value);
+                                return parsed.success ? { success: true, data: { result: parsed.data } } : { success: false };
+                            },
+                        }) : null;
+                },
+                close() { answerKey.fill(0); },
+            };
+        });
+        returned = prepared !== null;
+        return prepared;
+    } finally {
+        if (!returned) answerKey.fill(0);
+    }
 }
 
 export async function signInstalledBrokerPermissionWithdrawal(

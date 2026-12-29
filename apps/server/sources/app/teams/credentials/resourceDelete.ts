@@ -1,3 +1,9 @@
+import {
+    beginTeamCredentialBrokerWithdrawalInTx,
+    brokerPermissionWithdrawalRowSelect,
+    readStoredTeamCredentialBrokerPermission,
+    type TeamCredentialBrokerWithdrawalRow,
+} from './privateBrokerRecipient';
 import { deleteTeamCredentialResourceUsageCountersInTx } from './teamCredentialUsageCounters';
 import type { Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
@@ -13,6 +19,7 @@ import { readTeamCredentialResourceDisplayNameStored } from './privateLabels';
 
 export type DeleteTeamCredentialResourceResult =
     | Readonly<{ ok: true }>
+    | Readonly<{ ok: false; error: 'broker_unavailable'; pendingWithdrawals: readonly TeamCredentialBrokerWithdrawalRow[] }>
     | Readonly<{ ok: false; error: "not_found_or_not_visible" | "forbidden" | "resource_changed" | "invalid_resource_input" | "resource_corrupt" | "team_authentication_required" | "team_authentication_policy_unavailable" }>;
 
 export async function deleteTeamCredentialResourceInTx(
@@ -46,6 +53,24 @@ export async function deleteTeamCredentialResourceInTx(
             : 'SELECT "id" FROM "TeamCredentialResource" WHERE "id" = $1 FOR UPDATE',
         resource.id,
     );
+    if (resource.revision !== input.expectedRevision) return { ok: false, error: 'resource_changed' };
+    if (resource.teamId !== null) {
+        const rows = await tx.teamCredentialRecipientMaterial.findMany({
+            where: { resourceId: resource.id }, select: brokerPermissionWithdrawalRowSelect,
+        });
+        const pendingWithdrawals: TeamCredentialBrokerWithdrawalRow[] = [];
+        for (const row of rows) {
+            const stored = readStoredTeamCredentialBrokerPermission(row);
+            if (stored) pendingWithdrawals.push(await beginTeamCredentialBrokerWithdrawalInTx(tx, row, stored));
+        }
+        if (pendingWithdrawals.length > 0) {
+            if (resource.enabled) {
+                await tx.teamCredentialResource.update({ where: { id: resource.id }, data: { enabled: false } });
+                await publishTeamCredentialResourceChangedInTx(tx, { ...resource, accountIds: [input.actorAccountId] });
+            }
+            return { ok: false, error: 'broker_unavailable', pendingWithdrawals };
+        }
+    }
     const publishNativePolicyChanges = await prepareNativeCredentialPolicyChangesInTx(tx, { resourceIds: [resource.id] });
     const accountRecipients = resource.teamId === null ? await tx.teamCredentialAccountGrant.findMany({
         where: { resourceId: resource.id }, select: { accountId: true },

@@ -130,12 +130,13 @@ function CredentialShareModal(
     const copies = controller.readableCopies.get(key);
     const audience = controller.audienceDrafts.get(key);
     const account = controller.managedAccounts.get(key);
-    if (audience === undefined && broker === undefined && copies === undefined && account === undefined) return null;
+    const memberShare = controller.brokerMemberShares.get(key);
+    if (audience === undefined && broker === undefined && copies === undefined && account === undefined && memberShare === undefined) return null;
     return (
       <>
-      {audience !== undefined && teamId !== null ? (
+      {teamId !== null && (audience !== undefined || memberShare !== undefined) ? (
         <>
-          {audience === null || audience.length === 0 ? <Item title={t('teams.credentials.audience.everyone')}
+          {audience === undefined ? null : audience === null || audience.length === 0 ? <Item title={t('teams.credentials.audience.everyone')}
             showChevron={false} onPress={audience === null ? undefined : () => controller.chooseEveryone(key)} />
             : audience.map(({ id, name }) => <Item key={id} title={name}
               detail={t('teams.credentials.audience.remove')} showChevron={false}
@@ -146,8 +147,8 @@ function CredentialShareModal(
             allowedKinds={MEMBERS_ONLY}
             excludedGroupIds={EMPTY}
             excludedMemberIds={audience?.map(({ id }) => id) ?? EMPTY}
-            label={t('shareSheet.browsePeople')}
-            disabled={false}
+            label={t(memberShare === undefined ? 'shareSheet.browsePeople' : 'common.share')}
+            disabled={memberShare === false}
             onChoose={(principal) => { if (principal.kind === 'member') controller.chooseMember(key, principal); }}
             testID={`credential-share-people:${teamId}`}
           />

@@ -82,12 +82,15 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
         enabled: featureEnabled && managesResources,
     });
     const [candidateId, setCandidateId] = React.useState<string | null>(null);
+    const selected = React.useMemo(() => sources.candidates.find(candidate => candidate.selectionId === candidateId) ?? null, [candidateId, sources.candidates]);
+    const hosted = selected?.candidate.secretLocation === 'broker';
     const [nameEdited, setNameEdited] = React.useState(false);
     const [expanded, setExpanded] = React.useState<string | null>(null);
     // The chooser pages the directory independently of this editor, so a person
     // added from a later page would otherwise lose their name the moment they
     // were chosen.
     const [pickedNames, setPickedNames] = React.useState<ReadonlyMap<string, string>>(() => new Map());
+    const [pickedMemberAccounts, setPickedMemberAccounts] = React.useState<ReadonlyMap<string, string>>(() => new Map());
     const [limitSubjectName, setLimitSubjectName] = React.useState<string | null>(null);
     const [limitSubjectMembershipId, setLimitSubjectMembershipId] = React.useState<string | null>(null);
     const [submitting, setSubmitting] = React.useState(false);
@@ -117,7 +120,8 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
     );
     // Where its use runs is asked only when there is a choice; once the person answers, their answer stands.
     const [placementAnswered, setPlacementAnswered] = React.useState(false);
-    const placement = placementAnswered ? chosenPlacement : onlyTeamCredentialBrokerPlacement(sources.brokerPresentation);
+    const defaultPlacement = placementAnswered ? chosenPlacement : onlyTeamCredentialBrokerPlacement(sources.brokerPresentation);
+    const placement = hosted ? null : defaultPlacement;
     const ceiling = deliveryPolicy.preferredAllowedModes.includes('direct') ? 'direct_allowed' : 'brokered_only';
     const savedLimits = resourceDraft.draft.limits;
     const patchResourceDraft = React.useCallback((patch: Partial<typeof resourceDraft.draft>) => {
@@ -162,7 +166,6 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
     }, [resourceDraft]);
     const currentTargetKey = React.useRef(targetKey); currentTargetKey.current = targetKey;
     const offerAttempt = React.useRef<TeamCredentialOfferAttempt>({ resourceId: randomUUID() });
-    const selected = React.useMemo(() => sources.candidates.find(candidate => candidate.selectionId === candidateId) ?? null, [candidateId, sources.candidates]);
     const selectedSource = selected?.candidate.source ?? null;
     const nameOf = useTeamCredentialSourceNames(context.scope.serverId, sources.candidates);
     const { availability, reload: reloadAvailability } = useTeamCredentialShareAvailability(context.scope, featureEnabled && mayOffer);
@@ -201,7 +204,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
 
     React.useEffect(() => {
         setCandidateId(null); resourceDraft.reset(EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT); setNameEdited(false); setPlacementAnswered(false); setPoolChanged(false);
-        setLimitSubjectName(null); setLimitSubjectMembershipId(null); setSubmitting(false); setNotice(null); setPickedNames(new Map()); offerAttempt.current = { resourceId: randomUUID() };
+        setLimitSubjectName(null); setLimitSubjectMembershipId(null); setSubmitting(false); setNotice(null); setPickedNames(new Map()); setPickedMemberAccounts(new Map()); offerAttempt.current = { resourceId: randomUUID() };
     }, [targetKey]);
     React.useEffect(() => {
         currentTargetKey.current = targetKey;
@@ -243,7 +246,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
     }, [nameEdited, resourceDraft]);
     const discardDraft = React.useCallback(() => {
         resourceDraft.reset(EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT);
-        setCandidateId(null); setNameEdited(false); setPlacementAnswered(false); setPickedNames(new Map());
+        setCandidateId(null); setNameEdited(false); setPlacementAnswered(false); setPickedNames(new Map()); setPickedMemberAccounts(new Map());
         setExpanded(null); setNotice(null);
     }, [resourceDraft]);
     const { allowSavedNavigation } = useUnsavedDraftNavigationGuard({
@@ -322,12 +325,13 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
         unencryptedRecipients: readableCopyRecipients.length > 0 && resourceDraft.draft.unencryptedRecipients,
     };
     const needsBroker = managesResources && grants.some(routes => routes.includes('brokered'));
+    const needsMachinePlacement = needsBroker && !hosted;
     const usageLimits = needsBroker ? [...savedLimits, ...(pendingLimit ? [pendingLimit] : [])] : [];
     const uniqueLimits = new Set(usageLimits.map(limitIdentity)).size === usageLimits.length;
     const ready = selected !== null && name.trim().length > 0 && name.trim().length <= NAME_MAX_LENGTH
         && teamCredentialPoolIsReviewable(poolAccounts)
         && (directExportSupported || grants.every(routes => !routes.includes('direct')))
-        && (!managesResources || (grants.length > 0 && (!needsBroker || placement !== null)
+        && (!managesResources || (grants.length > 0 && (!needsMachinePlacement || placement !== null)
             && providerPolicyReconciliation.invalidatedModelIds.length === 0
             && (requestPolicy === null || (
                 requestPolicySupportResult?.status === 'available'
@@ -350,7 +354,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
         selected === null ? t('teams.credentials.detail.sourceLabel') : null,
         name.trim().length === 0 ? t('teams.credentials.edit.nameLabel') : null,
         managesResources && grants.length === 0 ? t('teams.credentials.detail.access') : null,
-        managesResources && needsBroker && placement === null ? t('teams.credentials.detail.brokerLabel') : null,
+        needsMachinePlacement && placement === null ? t('teams.credentials.detail.brokerLabel') : null,
     ].filter((value): value is string => value !== null);
     const reviewDescription = notice
         ?? (context.approvalPending
@@ -405,7 +409,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
         <ItemGroup title={t('teams.credentials.edit.ceilingLabel')} description={credentialDirectExportFailureMessage(selected?.candidate.directExportFailure, selected?.candidate.directExportSupport, selectedSource) ?? t('teams.credentials.edit.ceilingNote')} accessibilityRole="radiogroup" accessibilityLabel={t('teams.credentials.edit.ceilingLabel')}>
             {(['brokered_only', 'direct_allowed'] as const).filter(value => value === 'brokered_only' || directExportSupported).map(value => <Item key={value} testID={`team-credential-create-ceiling:${value}`} title={value === 'brokered_only' ? t('teams.credentials.edit.ceilingBrokeredOnly') : t('teams.credentials.edit.ceilingDirectAllowed')} accessibilityRole="radio" webRole="radio" selected={ceiling === value} disabled={busy} onPress={() => { if (value === 'brokered_only') resourceDraft.setDraft(narrowTeamCredentialResourceDraftToBrokeredOnly); else patchResourceDraft({ deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] } }); }} showChevron={false} />)}
         </ItemGroup>
-        {managesResources ? <TeamCredentialBrokerPlacementSection
+        {managesResources && !hosted ? <TeamCredentialBrokerPlacementSection
             scope={context.scope}
             testIDPrefix="team-credential-create-broker"
             brokerPresentation={sources.brokerPresentation}
@@ -425,7 +429,10 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
             {[...memberGrants.keys()].map(membershipId => { const key = `member:${membershipId}`; const title = pickedNames.get(`member:${membershipId}`) ?? t('teams.credentials.limits.unknownSubject'); const mode = memberGrants.get(membershipId) ?? null; return <React.Fragment key={key}><Item testID={`team-credential-create-audience-member:${membershipId}`} title={title} detail={mode ? deliveryModeLabel(mode) : t('teams.credentials.audience.none')} disabled={busy} onPress={() => setExpanded(expanded === key ? null : key)} showChevron={false} />{chooser(key, title, mode, (draft, next) => ({ ...draft, audience: { ...draft.audience, members: withAudienceEntry(draft.audience.members, membershipId, next) } }))}</React.Fragment>; })}
             {/* Both directories are paged and neither is searchable inline, so
                 reaching someone past the first page is the chooser's job. */}
-            <TeamCredentialAudiencePicker testID="team-credential-create-audience-add" scope={context.scope} address={context.address} excludedGroupIds={[...groupGrants.keys()]} excludedMemberIds={[...memberGrants.keys()]} disabled={busy} onChoose={principal => { setPickedNames(names => new Map(names).set(`${principal.kind}:${principal.id}`, principal.name)); if (principal.kind === 'group') setGroupGrants(current => withAudienceEntry(current, principal.id, [...deliveryPolicy.preferredAllowedModes])); else setMemberGrants(current => withAudienceEntry(current, principal.id, [...deliveryPolicy.preferredAllowedModes])); setExpanded(`${principal.kind}:${principal.id}`); }} />
+            <TeamCredentialAudiencePicker testID="team-credential-create-audience-add" scope={context.scope} address={context.address} excludedGroupIds={[...groupGrants.keys()]} excludedMemberIds={[...memberGrants.keys()]} disabled={busy} onChoose={principal => { setPickedNames(names => new Map(names).set(`${principal.kind}:${principal.id}`, principal.name)); if (principal.kind === 'group') setGroupGrants(current => withAudienceEntry(current, principal.id, [...deliveryPolicy.preferredAllowedModes])); else {
+                setPickedMemberAccounts(accounts => new Map(accounts).set(principal.id, principal.accountId));
+                setMemberGrants(current => withAudienceEntry(current, principal.id, [...deliveryPolicy.preferredAllowedModes]));
+            } setExpanded(`${principal.kind}:${principal.id}`); }} />
         </ItemGroup> : null}
         <TeamCredentialReadableCopiesSection title={t('teams.credentials.share.copiesTitle')} recipients={readableCopyRecipients} value={resourceDraft.draft.unencryptedRecipients} disabled={busy}
             onChange={unencryptedRecipients => patchResourceDraft({ unencryptedRecipients })} testIDPrefix="team-credential-create" />
@@ -473,7 +480,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
         <ItemGroup title={t('teams.credentials.create.reviewLabel')} description={reviewDescription}>
             <Item testID="team-credential-create-review-source" title={t('teams.credentials.detail.sourceLabel')} detail={selected ? `${nameOf(selected).label} · ${sourceKindLabel(selectedSource)}` : t('teams.credentials.create.sourceChoose')} showChevron={false} />
             <Item testID="team-credential-create-review-ceiling" title={t('teams.credentials.edit.ceilingLabel')} detail={ceiling === 'brokered_only' ? t('teams.credentials.edit.ceilingBrokeredOnly') : t('teams.credentials.edit.ceilingDirectAllowed')} showChevron={false} />
-            {managesResources ? <><Item testID="team-credential-create-review-broker" title={t('teams.credentials.detail.brokerLabel')} detail={teamCredentialBrokerPlacementDraftLabel({ serverId: context.scope.serverId, placement, brokerPresentation: sources.brokerPresentation, pickerRows: machineAdministrationRows, poolDisplayNames: brokerPoolDisplayNames })} showChevron={false} />
+            {managesResources ? <>{!hosted ? <Item testID="team-credential-create-review-broker" title={t('teams.credentials.detail.brokerLabel')} detail={teamCredentialBrokerPlacementDraftLabel({ serverId: context.scope.serverId, placement, brokerPresentation: sources.brokerPresentation, pickerRows: machineAdministrationRows, poolDisplayNames: brokerPoolDisplayNames })} showChevron={false} /> : null}
             <Item testID="team-credential-create-review-use-policy" title={t('teams.credentials.usePolicy.label')} detail={sessionUsePolicyLabel(usePolicy)} showChevron={false} />
             <Item testID="team-credential-create-review-audience" title={t('teams.credentials.detail.access')} detail={grants.length === 0 ? t('teams.credentials.audience.none') : allMembers ? `${t('teams.credentials.audience.everyone')}: ${deliveryModeLabel(allMembers)}` : t('teams.credentials.audience.limitsNote')} showChevron={false} />
             {[...groupGrants].map(([groupId, mode]) => <Item key={`review-group:${groupId}`} title={audienceNameOf(`group:${groupId}`) ?? t('teams.credentials.limits.unknownSubject')} detail={deliveryModeLabel(mode)} showChevron={false} />)}
@@ -500,7 +507,11 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
                             teamCredentialDisclosureRecipients(resourceDraft.draft, audienceNameOf),
                         )) return;
                         if (currentTargetKey.current !== requestedTargetKey) return;
-                        const outcome = await submitTeamCredentialOffer({ ...(confirmedByPresentUser ? { confirmedByPresentUser: true } : {}), scope: context.scope, address: context.address, attempt: offerAttempt.current, name, source: selected.candidate.source, share, deliveryPolicy: { preferredAllowedModes: [...deliveryPolicy.preferredAllowedModes] }, sessionUsePolicy: managesResources ? usePolicy : 'personal_allowed', brokerPlacement: placement, requestPolicy, allMembersAllowedRoutes: managesResources && allMembers ? [...allMembers] : null, groupGrants: managesResources ? [...groupGrants].map(([teamGroupId, allowedRoutes]) => ({ teamGroupId, allowedRoutes: [...allowedRoutes] })) : [], memberGrants: managesResources ? [...memberGrants].map(([teamMembershipId, allowedRoutes]) => ({ teamMembershipId, allowedRoutes: [...allowedRoutes] })) : [], usageLimits: managesResources ? usageLimits : [], handlers: { onApprovalSucceeded: summary => { if (currentTargetKey.current === requestedTargetKey) { allowSavedNavigation(); router.replace(teamCredentialDetailPath(context.address, summary.id)); } }, onApprovalFailed: code => { if (currentTargetKey.current === requestedTargetKey) refused(code, credentialApprovalFailureMessage(code, placement)); } } });
+                        const selectedBrokerAccountIds = managesResources && hosted ? [...memberGrants].flatMap(([membershipId, routes]) => {
+                            const accountId = pickedMemberAccounts.get(membershipId);
+                            return routes.includes('brokered') && accountId ? [accountId] : [];
+                        }) : undefined;
+                        const outcome = await submitTeamCredentialOffer({ ...(confirmedByPresentUser ? { confirmedByPresentUser: true } : {}), scope: context.scope, address: context.address, attempt: offerAttempt.current, name, source: selected.candidate.source, secretLocation: selected.candidate.secretLocation, selectedBrokerAccountIds, share, deliveryPolicy: { preferredAllowedModes: [...deliveryPolicy.preferredAllowedModes] }, sessionUsePolicy: managesResources ? usePolicy : 'personal_allowed', brokerPlacement: placement, requestPolicy, allMembersAllowedRoutes: managesResources && allMembers ? [...allMembers] : null, groupGrants: managesResources ? [...groupGrants].map(([teamGroupId, allowedRoutes]) => ({ teamGroupId, allowedRoutes: [...allowedRoutes] })) : [], memberGrants: managesResources ? [...memberGrants].map(([teamMembershipId, allowedRoutes]) => ({ teamMembershipId, allowedRoutes: [...allowedRoutes] })) : [], usageLimits: managesResources ? usageLimits : [], handlers: { onApprovalSucceeded: summary => { if (currentTargetKey.current === requestedTargetKey) { allowSavedNavigation(); router.replace(teamCredentialDetailPath(context.address, summary.id)); } }, onApprovalFailed: code => { if (currentTargetKey.current === requestedTargetKey) refused(code, credentialApprovalFailureMessage(code, placement)); } } });
                         if (currentTargetKey.current !== requestedTargetKey) return; if (outcome.kind === 'name_unsealed') { setNotice(t('teams.errors.generic')); return; } if (outcome.kind === 'succeeded') { allowSavedNavigation(); router.replace(teamCredentialDetailPath(context.address, outcome.value.id)); } else refused(outcome.failure.code, credentialFailureMessage(outcome.failure, placement));
                     } catch (cause) { if (currentTargetKey.current !== requestedTargetKey) return; if (isTeamActionApprovalPendingError(cause)) context.requestApproval(cause.registration); else setNotice(t('teams.errors.generic')); } finally { if (currentTargetKey.current === requestedTargetKey) setSubmitting(false); }
                 }} />

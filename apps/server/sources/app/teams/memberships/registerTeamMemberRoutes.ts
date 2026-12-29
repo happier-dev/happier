@@ -43,7 +43,7 @@ import {
     getTeamMemberForActorInTx,
     listTeamMembersForActorInTx,
     reactivateTeamMemberForActorInTx,
-    removeTeamMemberForActorInTx,
+    removeTeamMemberForActor,
     setTeamMemberManagementForActorInTx,
     setTeamMemberRoleForActorInTx,
     suspendTeamMemberForActorInTx,
@@ -324,12 +324,12 @@ export function registerTeamMemberRoutes(app: Fastify) {
         // this the framework's own validation body would be serialized against the
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
-        const result = await inTx(async (tx) => removeTeamMemberForActorInTx(tx, {
+        const result = await removeTeamMemberForActor({
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
             membershipId: request.body.membershipId,
-        }), { isolationLevel: "ReadCommitted" /* The canonical Team guard precedes fresh surviving-owner and membership-lifetime credential withdrawal. */ });
+        });
         if (!result.ok) return fail(reply, result.error, "details" in result ? result.details : undefined);
         return reply.send(result.value);
     });
@@ -340,11 +340,11 @@ export function registerTeamMemberRoutes(app: Fastify) {
         schema: { body: TeamRefInputV1Schema, response: { 200: TeamMemberRemoveResultV1Schema, ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => {
         if (request.validationError) return fail(reply, "invalid_team_input");
-        const result = await inTx((tx) => removeTeamMemberForActorInTx(tx, {
+        const result = await removeTeamMemberForActor({
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
-        }), { isolationLevel: "ReadCommitted" /* The canonical Team guard precedes fresh leave authority and membership-lifetime credential withdrawal. */ });
+        });
         if (!result.ok) return fail(reply, result.error, "details" in result ? result.details : undefined);
         return reply.send(result.value);
     });

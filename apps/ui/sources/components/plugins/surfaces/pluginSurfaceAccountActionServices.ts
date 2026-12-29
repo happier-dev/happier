@@ -58,6 +58,7 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
     surface: NonNullable<DispatchPluginSurfaceActionInput['invocationSurface']>;
     actionId?: string;
     actionInput?: unknown;
+    sessionId?: string;
     reviewedDatabaseLoginShare?: ReviewedDatabaseLoginShare;
     reviewedDatabaseReadOnlyShare?: ReviewedDatabaseReadOnlyShare;
     socialSchedulePress?: true;

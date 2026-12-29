@@ -84,6 +84,7 @@ export function createTeamCredentialDirectMaterialClient<TOptions extends object
       const current = await dependencies.fetchCurrent(input);
       input.signal?.throwIfAborted();
       if (!current.ok) return current;
+      if (current.stored.t === 'broker_permission') return { ok: false, reason: 'unsupported_direct_source' };
       if (
         current.expected.resourceId !== input.resourceId
         || (input.teamId !== undefined && current.expected.teamId !== input.teamId)

@@ -18,7 +18,7 @@ export async function readSelectedTeamCredentialResourceIdentitiesInTx(tx: Tx, r
 
 type ResourceSelection = Readonly<
     | { kind: 'recipient'; accountId: string; teamIds: readonly string[]; resourceId?: string; selectedResources?: readonly SelectedResourceIdentity[] }
-    | { kind: 'custodian'; accountId: string; source?: TeamCredentialSourceLocatorV1; directOnly?: true }
+    | { kind: 'custodian'; accountId: string; source?: TeamCredentialSourceLocatorV1; deliveryMode?: 'direct' | 'brokered'; brokerPermissionPreparation?: true }
 > & Readonly<{ includeAccountShares?: true }>;
 
 /** Administration and custodian selection use the same stored audience routes. */
@@ -59,17 +59,20 @@ export async function readTeamCredentialResourceCandidatesInTx(tx: Tx, input: Re
                 custodianAccountId: selection.accountId,
                 ...(sourceIdentityNeedle ? { sourceBindingJson: { contains: sourceIdentityNeedle } } : {}),
                 ...(selection.includeAccountShares ? {} : { teamId: { not: null } }),
-                ...(selection.directOnly ? {
+                ...(selection.deliveryMode || selection.brokerPermissionPreparation ? {
                     enabled: true,
                     OR: [
                         { team: { archivedAt: null, memberships: { some: { accountId: selection.accountId, status: 'active' } } } },
                         ...(selection.includeAccountShares ? [{ teamId: null }] : []),
                     ],
                 } : {}),
-                AND: [...keyset, ...(selection.directOnly ? [
-                    { OR: [{ disclosureCeiling: 'direct_allowed' }, { disclosureCeiling: { contains: '"direct"' } }] },
-                    teamCredentialAudienceDeliveryWhere('direct', selection.includeAccountShares),
-                ] : [])],
+                AND: [
+                    ...keyset,
+                    ...(selection.deliveryMode === 'direct'
+                        ? [{ OR: [{ disclosureCeiling: 'direct_allowed' }, { disclosureCeiling: { contains: '"direct"' } }] }]
+                        : []),
+                    ...(selection.deliveryMode ? [teamCredentialAudienceDeliveryWhere(selection.deliveryMode, selection.includeAccountShares)] : []),
+                ],
             },
             orderBy: { id: 'asc' }, take: input.limit + 1,
         });

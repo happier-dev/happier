@@ -19,6 +19,7 @@ import { joinList } from '@/utils/text/joinList';
 
 import type { TeamSectionContext } from '../teamSectionContext';
 import { credentialApprovalFailureMessage, credentialFailureMessage } from './teamCredentialPresentation';
+import { submitTeamCredentialBrokerShare } from './teamCredentialOfferSubmit';
 import { teamCredentialReadableCopyRecipients } from './teamCredentialReadableCopies';
 import { teamCredentialPoolIsReviewable, TeamCredentialPoolAccountsSection, teamCredentialReadableCopiesText, TeamCredentialReadableCopiesSection } from './TeamCredentialShareReview';
 
@@ -145,6 +146,17 @@ export function useTeamCredentialShareAgain(input: Readonly<{
         if (!needed || !source) return { kind: 'failed', code: null, message: t('teams.errors.generic') };
         const failed = (code: string | null, message: string | null): ShareAgainResult =>
             ({ kind: 'failed', code, message: message ?? t('teams.errors.generic') });
+        const hostedCandidate = source.kind === 'connected_account' && needed.custodianAccountId === scope.accountId
+            && needed.brokerPlacement === null && needed.deliveryPolicy.preferredAllowedModes.includes('brokered') ? source : null;
+        const finishShare = async (): Promise<ShareAgainResult> => {
+            const failure = hostedCandidate ? await submitTeamCredentialBrokerShare({
+                scope, source: hostedCandidate, teamId: address.teamId, resourceId: needed.id,
+                selectedAccountIds: [], existingOffer: true,
+            }) : null;
+            if (failure) return failed(failure.code, credentialFailureMessage(failure));
+            if (mounted.current) onShared();
+            return { kind: 'shared' };
+        };
         try {
             const outcome = await updateTeamCredentialResource({
                 scope,
@@ -152,22 +164,32 @@ export function useTeamCredentialShareAgain(input: Readonly<{
                 resourceId: needed.id,
                 expectedRevision: needed.revision,
                 confirmedByPresentUser: true,
-                replacement: { custodian: {
-                    source,
-                    deliveryPolicy: { preferredAllowedModes: [...needed.deliveryPolicy.preferredAllowedModes] },
-                    brokerPlacement: needed.brokerPlacement,
-                } },
+                replacement: {
+                    custodian: {
+                        source,
+                        deliveryPolicy: { preferredAllowedModes: [...needed.deliveryPolicy.preferredAllowedModes] },
+                        brokerPlacement: needed.brokerPlacement,
+                    },
+                    // The revision fence binds the audience shown at the press.
+                    ...(hostedCandidate && needed.capabilities.manageAudience ? {
+                        allMembersAllowedRoutes: needed.allMembersAllowedRoutes,
+                        groupGrants: needed.groupGrants,
+                        memberGrants: needed.memberGrants,
+                    } : {}),
+                },
                 // Always the Team the person has open and read about; another one is answered as changed.
                 share: { ...shareInput, teamId: address.teamId },
                 handlers: {
-                    onApprovalSucceeded: () => { if (mounted.current) onShared(); },
+                    onApprovalSucceeded: async () => {
+                        const result = await finishShare();
+                        if (mounted.current && result.kind === 'failed') setNotice(result.message);
+                    },
                     onApprovalFailed: code => { if (mounted.current) setNotice(credentialApprovalFailureMessage(code)); },
                 },
             });
             if (outcome.kind === 'failed' && outcome.failure.code === 'resource_changed') onChanged();
             if (outcome.kind === 'failed') return failed(outcome.failure.code, credentialFailureMessage(outcome.failure));
-            if (mounted.current) onShared();
-            return { kind: 'shared' };
+            return await finishShare();
         } catch (cause) {
             if (isTeamActionApprovalPendingError(cause)) {
                 context.requestApproval(cause.registration);

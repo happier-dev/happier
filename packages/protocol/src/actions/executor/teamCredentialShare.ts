@@ -143,10 +143,18 @@ export async function carryOwnTeamSharesV1(moved: Readonly<{ connectionId: strin
   } while (cursor);
 }
 
+function includesLaterBrokerMembers(audience: Readonly<{
+  allMembersAllowedRoutes?: readonly string[] | null;
+  groupGrants?: readonly Readonly<{ allowedRoutes: readonly string[] }>[];
+}>): boolean {
+  return audience.allMembersAllowedRoutes?.includes('brokered') === true
+    || audience.groupGrants?.some(grant => grant.allowedRoutes.includes('brokered')) === true;
+}
+
 /** What both the old and the new share allow; nothing when they differ in what is shared. */
 function narrow(recorded: TeamCredentialShareEntryV1, next: TeamCredentialShareEntryV1): TeamCredentialShareEntryV1 | null {
   const routes = recorded.routes.filter(route => next.routes.includes(route));
-  const { source } = recorded;
+  const { source, alsoLaterMembers, ...entry } = recorded;
   const pool = source.kind === 'connected_pool' && next.source.kind === 'connected_pool'
     && sameStrictJsonValue(source.pool, next.source.pool) ? next.source.accountIds : null;
   if (!routes.length || !(pool || sameStrictJsonValue(source, next.source))) return null;
@@ -159,7 +167,7 @@ function narrow(recorded: TeamCredentialShareEntryV1, next: TeamCredentialShareE
     ? sameStrictJsonValue(recorded.statement, next.statement) ? recorded.statement : null
     : statementFor(null, accountGrants);
   if (!statement) return null;
-  return { ...recorded, statement, routes, ...(accountGrants === undefined ? {} : { accountGrants }),
+  return { ...entry, statement, routes, ...(alsoLaterMembers && next.alsoLaterMembers ? { alsoLaterMembers } : {}), ...(accountGrants === undefined ? {} : { accountGrants }),
     unencryptedRecipients: recorded.unencryptedRecipients && next.unencryptedRecipients,
     source: pool && source.kind === 'connected_pool' ? { ...source, accountIds: source.accountIds.filter(id => pool.includes(id)) } : source };
 }
@@ -206,14 +214,19 @@ async function execute(request: Input): Promise<unknown> {
     if (host.mode === 'needs_key') return keyRequired();
     if (host.mode === 'no_record') return unrecorded(home.resourceId, await request.callHome(home));
     if (home.source.kind === 'connected_pool' && !share?.poolAccountIds?.length) return poolAccountsRequired();
-    try { await host.store.read(); } catch { return recordUnavailable(); }
+    const recorded = await host.store.read().then(record => record.shares.find(entry => entry.resourceId === home.resourceId) ?? null, () => undefined);
+    if (recorded === undefined) return recordUnavailable();
     const statement = statementFor(home.teamId, home.accountGrants);
     const next = statement && { statement, resourceId: home.resourceId,
       ...(home.teamId === null ? { accountGrants: home.accountGrants ?? [] } : {}),
       source: projectTeamCredentialShareSourceV1(home.source, share?.poolAccountIds),
+      ...(home.teamId !== null && home.source.kind === 'connected_account' && home.brokerPlacement === null
+        && home.deliveryPolicy.preferredAllowedModes.includes('brokered') && includesLaterBrokerMembers(home)
+        ? { alsoLaterMembers: true as const } : {}),
       routes: home.deliveryPolicy.preferredAllowedModes, unencryptedRecipients: share?.unencryptedRecipients ?? false };
     const result = await request.callHome(home);
-    const settled = await settle(host.store, { resourceId: home.resourceId, previous: null, seen: null, next }, result);
+    const seen = recorded && sameStrictJsonValue(recorded, next) ? recorded : null;
+    const settled = await settle(host.store, { resourceId: home.resourceId, previous: null, seen, next }, result);
     if (next && !next.unencryptedRecipients && next.routes.includes('direct') && isRecord(settled) && !readActionFailureEnvelope(settled)) {
       return { ...settled, readableCopiesNotice: 'Recipients without encryption can use this share via Direct only while your computer is online unless you allow a readable copy by setting share.unencryptedRecipients to true.' };
     }
@@ -225,28 +238,44 @@ async function execute(request: Input): Promise<unknown> {
   const share = update?.share;
   const custodian = update?.replacement?.custodian;
   const requestedRoutes = (custodian?.deliveryPolicy ?? update?.deliveryPolicy)?.preferredAllowedModes;
-  const accountGrants = request.kind === 'audience' ? request.input.accountGrants : update?.replacement?.accountGrants;
+  const audience = request.kind === 'audience'
+    ? request.input.automationScope ? undefined : request.input
+    : update?.replacement;
+  const accountGrants = audience?.accountGrants;
+  const changesLaterAudience = audience?.allMembersAllowedRoutes !== undefined || audience?.groupGrants !== undefined;
   const callHome = async () => {
     if (request.kind === 'audience') return await request.callHome(request.input);
     const { share: _share, ...home } = request.input;
     return await request.callHome(home);
   };
-  if (!share && !requestedRoutes && accountGrants === undefined) return await callHome();
+  if (!share && !requestedRoutes && accountGrants === undefined && !changesLaterAudience) return await callHome();
   const resource = await request.readResource(resourceId);
-  // The recorded share already covers an unchanged one.
-  if (accountGrants === undefined && !share && sameStrictJsonValue(requestedRoutes, resource.deliveryPolicy.preferredAllowedModes)
-    && (!custodian || sameStrictJsonValue(custodian.source, resource.source))) return await callHome();
+  const sameSourceAndRoutes = sameStrictJsonValue(requestedRoutes, resource.deliveryPolicy.preferredAllowedModes)
+    && (!custodian || sameStrictJsonValue(custodian.source, resource.source));
+  const hosted = resource.teamId !== null && resource.source?.kind === 'connected_account' && resource.brokerPlacement === null
+    && resource.deliveryPolicy.preferredAllowedModes.includes('brokered');
+  // Keep the existing fast paths unless this edit can affect the hosted share's audience.
+  if (!share && accountGrants === undefined && (!changesLaterAudience || !hosted) && (!requestedRoutes || sameSourceAndRoutes)) {
+    return await callHome();
+  }
   host = await openHost(request);
   if (host.mode === 'plain') return await callHome();
-  if (host.mode === 'needs_key') return keyRequired();
+  if (host.mode === 'needs_key') {
+    // The Home can save an audience change without granting the owner’s signed permission.
+    const audienceOnly = changesLaterAudience && !share && accountGrants === undefined && (!requestedRoutes
+      || sameSourceAndRoutes && (!custodian || sameStrictJsonValue(custodian.brokerPlacement, resource.brokerPlacement)));
+    return audienceOnly ? await callHome() : keyRequired();
+  }
   if (host.mode === 'no_record') {
     const result = await callHome();
     const wider = accountGrants?.length || share || custodian && !sameStrictJsonValue(custodian.source, resource.source)
       || requestedRoutes?.some(route => !resource.deliveryPolicy.preferredAllowedModes.includes(route));
     return wider ? unrecorded(resourceId, result) : result;
   }
+  if (resource.teamId !== null && resource.custodianAccountId !== host.accountId) return await callHome();
   const recorded = await host.store.read().then(record => record.shares.find(entry => entry.resourceId === resourceId) ?? null, () => undefined);
   if (recorded === undefined) return recordUnavailable();
+  if (resource.teamId !== null && !recorded && !share && !requestedRoutes) return await callHome();
   const recordedPool = recorded?.source.kind === 'connected_pool' ? recorded.source : null;
   const keptAccounts = recordedPool && (!custodian || custodian.source.kind === 'connected_pool'
     && sameStrictJsonValue(custodian.source.target, recordedPool.pool)) ? recordedPool.accountIds : undefined;
@@ -266,7 +295,14 @@ async function execute(request: Input): Promise<unknown> {
     : recordedPool ? { ...recordedPool, accountIds: [...poolAccountIds!] } : recorded?.source;
   const routes = requestedRoutes ?? recorded?.routes;
   if (!statement || !source || !routes) return shareAgain(resourceId);
-  const next = { statement, resourceId, source, routes, ...(grants === undefined ? {} : { accountGrants: grants }),
+  const laterMembers = resource.teamId !== null && source.kind === 'connected_account'
+    && (custodian ? custodian.brokerPlacement === null : resource.brokerPlacement === null) && routes.includes('brokered')
+    && (changesLaterAudience && audience ? includesLaterBrokerMembers({
+      allMembersAllowedRoutes: audience.allMembersAllowedRoutes === undefined && recorded?.alsoLaterMembers
+        ? resource.allMembersAllowedRoutes : audience.allMembersAllowedRoutes,
+      groupGrants: audience.groupGrants ?? (recorded?.alsoLaterMembers ? resource.groupGrants : undefined),
+    }) : recorded?.alsoLaterMembers);
+  const next = { statement, resourceId, source, routes, ...(laterMembers ? { alsoLaterMembers: true as const } : {}), ...(grants === undefined ? {} : { accountGrants: grants }),
     unencryptedRecipients: share?.unencryptedRecipients ?? recorded?.unencryptedRecipients ?? false };
   const kept = recorded && narrow(recorded, next);
   if (recorded && !await (kept ? host.store.replace(recorded, kept)

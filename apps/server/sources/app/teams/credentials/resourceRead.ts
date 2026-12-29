@@ -46,6 +46,8 @@ import {
     resolveTeamCredentialResourceSourcesInTx,
     type TeamCredentialResourceSourceResolution,
 } from "./resourceSourceResolver";
+import { projectTeamCredentialBrokerAccountSource } from './sourceResolution';
+import { brokerPermissionWithdrawalRowSelect, readActiveTeamCredentialBrokerPermission, readTeamCredentialBrokerRecipientKey } from './privateBrokerRecipient';
 import { projectSourceAuthenticationReadiness, sourceRequiresReconnect } from './sourceReadiness';
 import {
     matchesTeamCredentialRecipientBinding,
@@ -716,6 +718,7 @@ function projectCatalogEntry(
     usageLimitEvaluation: TeamCredentialUsageAdmissionLimitEvaluation | null,
     directMaterial: ReturnType<typeof projectCurrentDirectMaterialReferences>,
     wasDirectlyDelivered: boolean,
+    hostedBroker: 'ready' | 'waiting' | null,
 ) {
     const displayName = projectTeamCredentialResourceDisplayNameForRecipient({
         serialized: row.displayName,
@@ -827,7 +830,9 @@ function projectCatalogEntry(
         ? { kind: "resource_corrupt" as const }
         : sourceResolution?.status === "unavailable"
             ? { kind: "source_unavailable" as const }
-            : projectSourceAuthenticationReadiness(sourceResolution) ?? (source?.kind === 'provider_connection'
+            : projectSourceAuthenticationReadiness(sourceResolution) ?? (hostedBroker === 'waiting'
+                ? { kind: 'source_unavailable' as const, reason: 'share_again_required' as const }
+                : source?.kind === 'provider_connection'
                 && (entitlement.mayBroker || directMaterialState !== "current")
                 // A broker still needs its live decision. A Direct-only share with
                 // current material already has what this unqualified read needs.
@@ -877,7 +882,7 @@ function projectCatalogEntry(
         // admission owner rather than by a hidden catalog.
         connectedServiceSelections: readiness.kind === "available" || readiness.kind === "limit_reached"
             ? [
-                ...(entitlement.mayBroker && hasBrokerPlacement ? [{
+                ...(entitlement.mayBroker && (hostedBroker === 'ready' || hasBrokerPlacement) ? [{
                     source: "team_resource" as const,
                     resourceId: row.id,
                     deliveryMode: "brokered" as const,
@@ -1096,6 +1101,7 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
     if (decoded?.status === 'invalid') return { ok: false as const, error: 'invalid_resource_input' as const };
     const after = decoded?.status === 'ok' ? decoded.cursor : null;
     const projected: Array<{ row: ResourceRow; resource: NonNullable<ReturnType<typeof projectCatalogEntry>> }> = [];
+    const hostedSourceMemberKeys = new Map<string, string>();
     const projectionFactsByResourceId = new Map<string, Parameters<Parameters<typeof projectCatalogEntry>[6]>[0]>();
     const candidateWindow = input.selectedWindow ?? await readTeamCredentialResourceCandidatesInTx(tx, {
         selection: { kind: 'recipient', accountId: input.actorAccountId, teamIds: input.teamIds, resourceId: input.resourceId, includeAccountShares: input.includeAccountShares }, after, limit,
@@ -1115,6 +1121,10 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
         const sourceResolutions = await resolveTeamCredentialResourceSourcesInTx(tx, candidates.map((row, index) => ({
             custodianAccountId: row.custodianAccountId, source: candidateSources[index],
         })));
+        candidates.forEach((row, index) => {
+            const source = projectTeamCredentialBrokerAccountSource(sourceResolutions[index]!);
+            if (row.teamId !== null && source) hostedSourceMemberKeys.set(row.id, source.sourceMemberKey);
+        });
         const membershipAccountsByTeam = new Map<string, Set<string>>();
         const accountCustodianIds = new Set<string>();
         for (const row of candidates) {
@@ -1147,7 +1157,7 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
         }), tx.account.findUnique({
             where: { id: input.actorAccountId },
             select: { id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
-                pqRecoveryRotationProofV1: true },
+                pqRecoveryRotationProofV1: true, pqSigningPublicKey: true },
         }), tx.teamCredentialActivityEvent.findMany({
             where: { resourceId: { in: candidates.map(row => row.id) }, actorAccountId: input.actorAccountId, kind: 'direct_delivered' },
             select: { resourceId: true },
@@ -1200,6 +1210,20 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
             return { row, index, audience, entitlement, sharedWithTeamScope,
                 sourceOwnerDisplayName: sourceOwner ? resolveAccountDisplayLabelV1(sourceOwner) : null };
         });
+        const hostedTuples = candidateProjectionInputs.flatMap(({ row, entitlement }) => {
+            const sourceMemberKey = hostedSourceMemberKeys.get(row.id);
+            return sourceMemberKey && entitlement.ok && entitlement.mayBroker
+                ? [{ resourceId: row.id, sourceMemberKey }]
+                : [];
+        });
+        const currentBrokerKey = recipientRow && hostedTuples.length > 0 ? readTeamCredentialBrokerRecipientKey(recipientRow) : null;
+        const hostedRows = !currentBrokerKey ? [] : await tx.teamCredentialRecipientMaterial.findMany({
+            where: { recipientAccountId: input.actorAccountId, OR: hostedTuples,
+                recipientContentPublicKeyFingerprint: currentBrokerKey.fingerprint },
+            select: brokerPermissionWithdrawalRowSelect,
+        });
+        const activeHostedResources = new Set(hostedRows.flatMap(row =>
+            readActiveTeamCredentialBrokerPermission(row) ? [row.resourceId] : []));
         const usageEvaluations = await evaluateTeamCredentialUsageAdmissionLimitsForResourcesInTx(tx, {
             resourceIds: candidateProjectionInputs.flatMap(({ row, entitlement }) => (
                 entitlement.ok && entitlement.mayBroker ? [row.id] : []
@@ -1227,6 +1251,7 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
                     recipientBinding,
                 }),
                 deliveredResourceIds.has(row.id),
+                !hostedSourceMemberKeys.has(row.id) ? null : activeHostedResources.has(row.id) ? 'ready' : 'waiting',
             ),
         }));
         projected.push(...page.flatMap(value => value.resource ? [{ row: value.row, resource: {
@@ -1270,7 +1295,8 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
                 source,
                 allowedModelIds: requestPolicy.data?.allowedModelIds ?? null,
             };
-            const placement = includesPluginApplication && entitlement.mayBroker ? readTeamCredentialBrokerPlacement(row) : null;
+            const placement = includesPluginApplication && entitlement.mayBroker && !hostedSourceMemberKeys.has(row.id)
+                ? readTeamCredentialBrokerPlacement(row) : null;
             if (placement?.ok && placement.placement !== null) {
                 projectionRequests.push({ ...base, deliveryMode: "brokered",
                     ...(requestPolicy.data?.allowedProtocolKinds != null ? { allowedProtocolKinds: requestPolicy.data.allowedProtocolKinds } : {}),
@@ -1316,6 +1342,7 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
     // into the recipient DTO or used as a second entitlement decision.
     brokerReadinessRequests: selected.flatMap(({ row, resource }) => (applications.length === 0 || includesPluginApplication)
         && resource.mayBroker
+        && !hostedSourceMemberKeys.has(row.id)
         && !sourceRequiresReconnect(resource.readiness)
         && projectionFactsByResourceId.get(row.id)?.sourceIsCurrent
         && projectionFactsByResourceId.get(row.id)?.sessionUsePolicyValid ? [{
@@ -1637,7 +1664,7 @@ export async function readTeamCredentialSourceResourceAdministrationInTx(tx: Tx,
     cursor?: string;
     limit?: number;
     includeAccountShares?: true;
-}> & Readonly<{ source: TeamCredentialSourceLocatorV1; scope?: never } | { scope: 'custodian'; source?: never; projection?: 'sources' }>) {
+}> & Readonly<{ source: TeamCredentialSourceLocatorV1; scope?: never } | { scope: 'custodian'; source?: never; projection?: 'sources' | 'broker-permissions' }>) {
     const account = await tx.account.findUnique({
         where: { id: input.actorAccountId },
         select: { status: true, name: true, username: true },
@@ -1647,7 +1674,9 @@ export async function readTeamCredentialSourceResourceAdministrationInTx(tx: Tx,
     }
     const locatorKey = input.source ? teamCredentialSourceLocatorKeyV1(input.source) : null;
     const limit = input.limit ?? 50;
-    const queryKey = (input.scope === 'custodian' ? `v1:credential-direct-custodian:${input.actorAccountId}`
+    const brokerPermissions = input.scope === 'custodian' && input.projection === 'broker-permissions';
+    const custodianMode = brokerPermissions ? 'brokered' : 'direct';
+    const queryKey = (input.scope === 'custodian' ? `v1:credential-${custodianMode}-custodian:${input.actorAccountId}`
         : `v1:credential-source-resources:${input.actorAccountId}:${locatorKey}`)
         + (input.includeAccountShares ? ':account-shares' : '');
     const decoded = input.cursor ? decodeTeamCredentialResourcesCursorV1(input.cursor, queryKey) : null;
@@ -1661,7 +1690,7 @@ export async function readTeamCredentialSourceResourceAdministrationInTx(tx: Tx,
     };
     const candidateWindow = await readTeamCredentialResourceCandidatesInTx(tx, {
         selection: { kind: 'custodian', accountId: input.actorAccountId, source: input.source, includeAccountShares: input.includeAccountShares,
-            ...(input.scope === 'custodian' ? { directOnly: true as const } : {}) }, after, limit,
+            ...(brokerPermissions ? { brokerPermissionPreparation: true } : input.scope === 'custodian' ? { deliveryMode: 'direct' } : {}) }, after, limit,
     });
     const processedCandidates = candidateWindow.slice(0, limit);
     const pageRows = processedCandidates.filter(matchesSource);
@@ -1701,6 +1730,18 @@ export async function readTeamCredentialSourceResourceAdministrationInTx(tx: Tx,
     const sourceResolutions = await resolveTeamCredentialResourceSourcesInTx(tx, pageRows.map((row, index) => ({
         custodianAccountId: row.custodianAccountId, source: parsedSources[index],
     })));
+    if (brokerPermissions) {
+        const brokerPermissionSources = pageRows.flatMap((row, index) => {
+            const source = parsedSources[index];
+            const resolution = sourceResolutions[index];
+            const delivery = readTeamCredentialDeliveryConfiguration(row.disclosureCeiling);
+            if (!row.teamId || !actors.get(row.teamId)?.qualification.ok
+                || source?.kind !== 'connected_account' || !resolution || !projectTeamCredentialBrokerAccountSource(resolution)
+                || !delivery.success || !delivery.data.policy.preferredAllowedModes.includes('brokered')) return [];
+            return [{ id: row.id, teamId: row.teamId, source }];
+        });
+        return { ok: true as const, readinessResources: [], page: { resources: [], nextCursor }, brokerPermissionSources };
+    }
     const [brokerPresentations, accountAudiences] = await Promise.all([
         projectTeamCredentialBrokerPresentationsInTx(tx, [input.actorAccountId]),
         readAudiencesInTx(tx, pageRows.filter(row => row.teamId === null)),
