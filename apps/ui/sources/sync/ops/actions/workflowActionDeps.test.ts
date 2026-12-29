@@ -1140,7 +1140,7 @@ describe('UI Workflow Action front door', () => {
         } finally { h.account.dispose(); }
     });
 
-    it.each(['plain', 'e2ee'] as const)('saves person action approval without %s captured-Home deployment content reads through the UI factory', async mode => {
+    it.each(['plain', 'e2ee'] as const)('saves person action approval through the UI factory on a %s Account without opening deployment contents', async mode => {
         const h = await createHarness(mode, { identity: true });
         const detail = createDeploymentEnvironmentDetailV1();
         detail.environment.serverId = h.account.serverIdentityId!;
@@ -1189,7 +1189,9 @@ describe('UI Workflow Action front door', () => {
             if (!saved.set.context) throw new Error('Expected saved action approval context');
             expect(saved.set.context.deploymentTriggers?.[0]).not.toHaveProperty('approval');
             expect(h.automationWrites).toHaveLength(1);
-            expect({ deploymentReads, artifactBatches, sourceReads }).toEqual({ deploymentReads: [], artifactBatches: [], sourceReads: 0 });
+            // An encrypted Account records the Environment's owner in its sealed trigger, so it reads that Environment once.
+            const ownerReads = mode === 'e2ee' ? [`/v1/deployments/environments/${detail.environment.id}`] : [];
+            expect({ deploymentReads, artifactBatches, sourceReads }).toEqual({ deploymentReads: ownerReads, artifactBatches: [], sourceReads: 0 });
             expect(h.transport).not.toHaveBeenCalled();
         } finally { h.account.dispose(); }
     });
