@@ -294,11 +294,21 @@ it.each([
           directory, backendTarget: { kind: 'backend', backendId: agentId }, modelSelection: { v: 1, updatedAt: 1, ref: a },
         }),
       });
-      const { operations: runtime } = await plan.config.createSessionRuntime({
-        directory, metadata: session.getMetadataSnapshot() ?? {}, machineId, session, transcriptSession: session,
-        providerBindingLaunchHandoff: active.handoff, messageBuffer: new MessageBuffer(), mcpServers: {}, permissionHandler,
-        getPermissionMode: () => 'default', setThinking() {}, memoryRecallGuidanceEnabled: false,
-      } as Parameters<typeof plan.config.createSessionRuntime>[0]);
+      const { operations: runtime, nativeRuntime } = await plan.config.createSessionRuntime({
+        directory, metadata: session.getMetadataSnapshot() ?? createTestMetadata(), machineId, agentTargetKey,
+        session, transcriptSession: session, providerBindingLaunchHandoff: active.handoff,
+        messageBuffer: new MessageBuffer(), mcpServers: {}, permissionHandler,
+        getPermissionMode: () => 'default', memoryRecallGuidanceEnabled: false,
+        runnerProcessIdentity: null, startupModelSelection: a,
+        runWithTerminalModelSelection: async effect => ({
+          status: 'completed',
+          value: await effect(null, async localEffect => ({ status: 'completed', value: await localEffect() })),
+        }),
+      });
+      if (!nativeRuntime?.models || !nativeRuntime.setRuntimeReplacementLifecycle) {
+        throw new Error('Expected the Agent model publication and replacement lifecycle');
+      }
+      const { models } = nativeRuntime;
       const answers: string[] = [];
       const subscription = runtime.subscribeRuntimeEvents?.(event => {
         if (event.kind === 'transcript-message-committed' && event.role === 'assistant') answers.push(event.text);
@@ -337,14 +347,14 @@ it.each([
         fencePromptAdmission: async epochId => { await inputConsumer.enforceProviderInputAdmission(admission(epochId)); },
         clearPromptAdmission: async epochId => { await inputConsumer.clearProviderInputAdmission(admission(epochId)); },
         transferPromptAdmission: (epochId, options) => inputConsumer.runProviderInputDispatchFromAdmission({ ...options, admission: admission(epochId) }),
-        readRuntimeModelId: () => runtime.models?.read().currentModelId ?? null,
+        readRuntimeModelId: () => models.read().currentModelId ?? null,
         subscribeRuntimeModelChanges: listener => {
-          const subscription = runtime.models?.subscribe(snapshot => listener(snapshot.currentModelId));
-          return () => subscription?.dispose();
+          const subscription = models.subscribe(snapshot => listener(snapshot.currentModelId));
+          return () => subscription.dispose();
         },
       });
       readActiveTarget = coordinator.readActiveTarget;
-      runtime.setRuntimeReplacementLifecycle?.({
+      nativeRuntime.setRuntimeReplacementLifecycle({
         beforeReplacement: async () => {},
         readPersonalModelSelection: coordinator.readReplacementPersonalModelSelection,
         onSuccessorBound: () => {},
