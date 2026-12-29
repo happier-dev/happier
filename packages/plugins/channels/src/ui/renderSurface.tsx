@@ -3504,6 +3504,14 @@ function ConversationsEmptyPage(props: Readonly<{
           onPress={props.onLink}
         />
       )}
+      secondaryAction={(
+        <Button
+          testID="channels-page-bots"
+          variant="plain"
+          title={t('plugins.channels.column.botsAndConnections', 'Bots & connections')}
+          onPress={props.onConnectBot}
+        />
+      )}
     />
   );
 }

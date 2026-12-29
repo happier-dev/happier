@@ -12900,12 +12900,16 @@ describe('Channels page (the one owner of linked conversations)', () => {
     }
   });
 
-  it('offers linking a conversation once a bot is connected and nothing is linked', async () => {
-    const { fixture, openedSurfaces } = await mountPage({ subPath: '', bindings: noBindingsResource });
+  it.each([false, true])('reaches bot setup with no conversations (column visible: %s)', async (columnVisible) => {
+    const { fixture, openedSurfaces } = await mountPage({
+      subPath: '',
+      bindings: noBindingsResource,
+      surfaceContext: { ...createChannelsPageSurfaceContext(), page: { columnVisible } },
+    });
     try {
-      await vi.waitFor(async () => { await fixture.getByText('Link a conversation to a session'); });
-      await fixture.press(await fixture.getByRole('button', { name: 'Link a conversation' }));
-      expect(opened(openedSurfaces)).toEqual(['conversations:link']);
+      await fixture.press(await fixture.findByRole('button', { name: 'Link a conversation' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Bots & connections' }));
+      expect(opened(openedSurfaces)).toEqual(['conversations:link', 'connections:']);
     } finally {
       await fixture.dispose();
     }
