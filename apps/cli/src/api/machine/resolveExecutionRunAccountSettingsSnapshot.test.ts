@@ -23,7 +23,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, type AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createExecutionRunAccountSettingsSnapshotResolver } from './resolveExecutionRunAccountSettingsSnapshot';
-import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DEFAULT_PROVIDER_SETTINGS_V1, formatSharedSavedSecretRefV1, ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
@@ -592,8 +592,13 @@ describe('Machine Execution Run owner account snapshot', () => {
             await prepared.dispose();
         }
     });
-    it.each([EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1])(
-        'retains the signed detached requester for %s without opening private Settings on the receiving Machine', async actionId => {
+    it.each([
+        { actionId: EXECUTION_RUN_START_ACTION_ID_V1, lendsProvider: false },
+        { actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, lendsProvider: true },
+        { actionId: EXECUTION_RUN_ENSURE_ACTION_ID_V1, lendsProvider: true },
+        { actionId: EXECUTION_RUN_SEND_ACTION_ID_V1, lendsProvider: true },
+    ])(
+        'retains the signed detached requester for $actionId without opening private Settings on the receiving Machine', async ({ actionId, lendsProvider }) => {
         const requester: StoredCredentials = {
             token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`,
             encryption: { type: 'legacy', secret: randomBytes(32) },
@@ -618,7 +623,6 @@ describe('Machine Execution Run owner account snapshot', () => {
         const machineAdmission = SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: 'requester',
             custodianAccountId: 'custodian', machineId: 'machine', installationId: f.installation.installationId,
             role: 'use', encryptionMode: 'e2ee' });
-        const isReviewRound = actionId === REVIEW_NEW_ROUND_ACTION_ID_V1;
         const connectionId = ProviderConnectionIdSchema.parse('guest-round-provider');
         const selection = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'fixture' };
         const secretRef = formatSharedSavedSecretRefV1('guest-round-provider-key');
@@ -652,7 +656,7 @@ describe('Machine Execution Run owner account snapshot', () => {
             accountId: machineAdmission.actorAccountId, custodianAccountId: machineAdmission.custodianAccountId,
             authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee', admittedMachineRole: 'use',
             serverIdentityId: 'srv_session_home', machineId: machineAdmission.machineId, installationId: machineAdmission.installationId,
-            actionId, ...(isReviewRound ? { fullRequesterStart: true } : {}), requestId: 'sealed-detached-run', requestEnvelopeDigest: 'a'.repeat(43),
+            actionId, ...(lendsProvider ? { fullRequesterStart: true } : {}), requestId: 'sealed-detached-run', requestEnvelopeDigest: 'a'.repeat(43),
             target: { kind: 'machine', machineId: 'machine' },
         } });
         const purpose = { kind: 'external_action' } as const;
@@ -660,7 +664,7 @@ describe('Machine Execution Run owner account snapshot', () => {
             credentials: await encodeRequesterCredentials(requester), accountProofKeys: resolveAccountProofKeys(requester), transportMaterial: { type: 'dataKey', machineKey: randomBytes(32) },
             invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user',
                 requesterPolicy: { actionId, requestId: root.binding.requestId, approvalRequired: false } },
-            ...(isReviewRound ? { runSignIns: { defaultsByAgentTargetKey: {}, accounts: [], providers, providerKeys } } : {}),
+            ...(lendsProvider ? { runSignIns: { defaultsByAgentTargetKey: {}, accounts: [], providers, providerKeys } } : {}),
             ...await readOwnInstallationRecipient(f.installation), randomBytes });
         vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
         let installedCurrent = true;
@@ -685,7 +689,7 @@ describe('Machine Execution Run owner account snapshot', () => {
                 expect(capture.authorization!.binding).toMatchObject({ accountId: 'requester', custodianAccountId: 'custodian' });
                 await expect(capture.read()).resolves.toBeNull();
                 await expect(capture.read({ mcpServerCatalog: true })).rejects.toMatchObject({ code: 'requester_account_material_unavailable' });
-                if (isReviewRound) {
+                if (lendsProvider) {
                     const scoped = await capture.read.readScopedRunProvider?.(selection);
                     expect(scoped?.snapshot.providerConnectionsCatalog).toMatchObject({
                         status: 'ready', catalog: { manualModelsByConnectionId: { [connectionId]: [{ id: selection.modelId }] } },
@@ -700,7 +704,7 @@ describe('Machine Execution Run owner account snapshot', () => {
                 expect(readInstalledCredentials).not.toHaveBeenCalled();
                 installedCurrent = false;
                 await expect(capture.read()).rejects.toMatchObject({ code: 'provider_authorization_changed' });
-                if (isReviewRound) await expect(capture.read.readScopedRunProvider!(selection))
+                if (lendsProvider) await expect(capture.read.readScopedRunProvider!(selection))
                     .rejects.toMatchObject({ code: 'provider_authorization_changed' });
             } finally { await capture.release(); }
         } finally { await resolver.dispose(); await prepared.dispose(); }

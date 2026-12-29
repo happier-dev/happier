@@ -32,7 +32,7 @@ import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUT
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { PluginUiSelectedActionInputCarrierV1Schema } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
 import { DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
-import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { MACHINE_PROVISIONERS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -4858,7 +4858,7 @@ describe('captured Account Action response decoding', () => {
         })).toBe(false);
     });
 
-    it.each(['named account', 'saved default', 'unreadable Git name', 'named Pool', 'deleted Pool', 'named Provider', 'own Agent', "own Agent with somebody else's secret", "own Agent with that computer owner's secret"] as const)(
+    it.each(['named account', 'saved default', 'unreadable Git name', 'named Pool', 'deleted Pool', 'named Provider', 'reopen Provider Run', 'send to kept Provider Run', 'own Agent', "own Agent with somebody else's secret", "own Agent with that computer owner's secret"] as const)(
         'lends an encrypted background Run on another person’s Machine only the account it uses (%s)', async variant => {
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
@@ -4883,7 +4883,9 @@ describe('captured Account Action response decoding', () => {
         const installationId = 'guest-run-installation';
         const custodian = { accountId: 'custodian' };
         const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
-        const actionId = EXECUTION_RUN_START_ACTION_ID_V1;
+        const isResume = variant === 'reopen Provider Run' || variant === 'send to kept Provider Run';
+        const actionId = variant === 'reopen Provider Run' ? EXECUTION_RUN_ENSURE_ACTION_ID_V1
+            : variant === 'send to kept Provider Run' ? EXECUTION_RUN_SEND_ACTION_ID_V1 : EXECUTION_RUN_START_ACTION_ID_V1;
         const root = { ...binding, actionId, requestId: 'guest-encrypted-run' };
         const account = { service: ownCodex.service, accountId: 'own-account' };
         const codex = getBundledAgentDeclaration('codex')!;
@@ -4906,7 +4908,11 @@ describe('captured Account Action response decoding', () => {
         const ownersKey = variant === "own Agent with that computer owner's secret";
         const [mine, borrowed] = await answerOwnAgents(sealing, ownersKey ? custodian.accountId : undefined);
         const providerConnectionId = 'pc_guest';
-        if (variant === 'named Provider') {
+        const namesProvider = variant === 'named Provider' || isResume;
+        const modelSelection = {
+            agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: ProviderConnectionIdSchema.parse(providerConnectionId),
+            modelId: 'fixture-model' };
+        if (namesProvider) {
             const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
                 connections: [{ v: 1, id: providerConnectionId, source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
                     role: 'named', displayName: 'Guest connection', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
@@ -4917,12 +4923,12 @@ describe('captured Account Action response decoding', () => {
                 content: sealProviderConnectionsContentV1({ mode: 'e2ee', catalog, ...sealing }),
             } });
         }
-        const input = { machineId, intent: 'delegate', instructions: 'Go', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
+        const input = isResume ? { machineId, sessionId: null, runId: 'kept-provider-run', resume: true,
+            ...(actionId === EXECUTION_RUN_SEND_ACTION_ID_V1 ? { message: 'Continue', delivery: 'prompt' } : {}) }
+            : { machineId, intent: 'delegate', instructions: 'Go', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
             ...(variant === 'saved default' ? { cwd: '/project' } : {}),
             ioMode: 'request_response', backendTarget: ownAgent ? { kind: 'configuredAcpBackend', backendId: variant === 'own Agent' ? 'mine' : 'borrowed' } : { kind: 'backend', backendId: 'codex' },
-            ...(variant === 'named Provider' ? { modelSelection: {
-                agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId, modelId: 'fixture-model',
-            } } : {}),
+            ...(variant === 'named Provider' ? { modelSelection } : {}),
             ...(variant === 'saved default' || variant === 'unreadable Git name' || variant === 'named Provider' || ownAgent ? {} : { connectedServices: variant === 'named account' ? ownCodex.selection : ownCodexPool(variant === 'named Pool' ? 'pool' : 'deleted') }) };
         await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
         homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'encrypted',
@@ -4944,6 +4950,7 @@ describe('captured Account Action response decoding', () => {
 
         const dispatched = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
             binding: root, input, authority: 'present_user',
+            ...(isResume ? { runResumeModelSelection: modelSelection } : {}),
             machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian },
         });
 
@@ -4966,7 +4973,7 @@ describe('captured Account Action response decoding', () => {
         const omissions = omitted ? ['skill', 'prompt_library']
             : variant === 'unreadable Git name' ? ['git_identity'] : undefined;
         expect(opened.runSignIns?.startContentOmissions).toEqual(omissions);
-        if (variant === 'named Provider') {
+        if (namesProvider) {
             expect(homes.requestsFor('/v4/connect/qualified/credential')).toHaveLength(0);
             expect(homes.requestsFor('/v1/account/entity-rows/connected-accounts/purposes')).toHaveLength(0);
             expect(opened.runSignIns).toMatchObject({ defaultsByAgentTargetKey: {}, accounts: [],

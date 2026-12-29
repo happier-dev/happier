@@ -4248,9 +4248,11 @@ Run or mismatched authority still receives its existing refusal.
 The daemon uses the saved Run marker to reach its live owner. For a detached Run,
 that owner checks the requester Account recorded at Run admission. This covers
 standalone and Workflow Runs on shared Machines. An unattributed Run uses the
-installed Account's scope. The live owner also decides whether the occurrence
-is current, including while a retained Run resumes before its updated activity
-marker is written.
+installed Account's scope. When a guest uses the App to resume a detached Run
+on a Full shared Machine, the guest lends the named personal Provider selected
+by that Run through the existing Machine grant. The live owner also decides
+whether the occurrence is current, including while a retained Run resumes
+before its updated activity marker is written.
 In unreleased 0.3, a verified Session broker refresh reports `access_removed`
 when the member loses brokered access or the custodian deletes the share. A
 request on an already admitted job also reports `access_removed` after deletion.

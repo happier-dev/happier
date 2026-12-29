@@ -19,7 +19,7 @@ import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient';
 import { createScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/createScopedSocketConnectParams';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import { EXECUTION_RUN_LIST_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isScopedDetachedRunActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_LIST_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1, isScopedDetachedRunActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import type { HomeCloudModelsListSelection } from '@happier-dev/protocol/actions/specs/agentCatalog';
 import { readActionOperationTerminalResultV1, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -64,6 +64,7 @@ import { resolveHomeCloudBundledAgentId } from '@happier-dev/agents/runtime/iden
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { deriveSessionCreationTagV1, resolveSessionSpawnCreationKeyV1, SESSION_CREATION_TAG_V1_PREFIX } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import type { SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { bindUiBrokerAccountCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
@@ -877,6 +878,7 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & ScopedSe
     /** The previous reviewer's choice, opened here with the requester's Account key. */
     reviewNewRoundChoicesReceipt?: string;
     runResumeReceipt?: string;
+    runResumeModelSelection?: PersonalSessionModelRef;
     signal?: AbortSignal;
     /** The invoking Action owns its budget; other Actions retain caller lifetime. */
     timeoutMs?: number;
@@ -2203,7 +2205,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                             reviewChoicesReceipt: sealReviewRunnerChoiceV1(contentRoot, root, reviewer, getRandomBytes, start) };
                     } else if (!runTeamSelection) {
                         const { readBackgroundRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
-                        runSignIns = await readBackgroundRunSignInsInContext(account, params.input,
+                        const resumeModelSelection = encryptedForeignRun && isKeptRunContinuationActionIdV1(binding.actionId)
+                            && runInput.resume === true && runInput.sessionId === null
+                            ? params.runResumeModelSelection : undefined;
+                        runSignIns = await readBackgroundRunSignInsInContext(account,
+                            resumeModelSelection ? { modelSelection: resumeModelSelection } : params.input,
                             { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal);
                     }
                     if (binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && runInput.sessionId == null && !root.workflowActionOrigin) {
@@ -3144,6 +3150,7 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSess
     /** The previous reviewer's choice, opened here with the requester's Account key. */
     reviewNewRoundChoicesReceipt?: string;
     runResumeReceipt?: string;
+    runResumeModelSelection?: PersonalSessionModelRef;
     /** The requester's evaluated Before rules; the Home signs them into an encrypted Restricted start. */
     restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
     startsWithoutSignIn?: ExternalActionExecutionAuthorizationRequestV1['startsWithoutSignIn'];
@@ -3497,6 +3504,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(params.reviewDiscussionId ? { reviewDiscussionId: params.reviewDiscussionId } : {}),
         ...(params.reviewNewRoundChoicesReceipt ? { reviewNewRoundChoicesReceipt: params.reviewNewRoundChoicesReceipt } : {}),
         ...(params.runResumeReceipt ? { runResumeReceipt: params.runResumeReceipt } : {}),
+        ...(params.runResumeModelSelection ? { runResumeModelSelection: params.runResumeModelSelection } : {}),
         ...(params.resourceContinuation ? { resourceContinuation: params.resourceContinuation } : {}),
         ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}),
         ...(params.restrictedSpawnBeforeActionSelection ? { restrictedSpawnBeforeActionSelection: params.restrictedSpawnBeforeActionSelection } : {}),

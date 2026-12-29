@@ -1911,9 +1911,12 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     const typed = phase.executionFailure ?? (error instanceof ManagedMachineControllerError
       ? error.toActionFailure(actionId.data) : typedFailure);
     const code = typed?.errorCode ?? (isPluginError(error) ? error.code : undefined);
-    return code ? { ok: false, errorCode: code, error: code, effectAttempted: false,
-      failureCause: typed?.failureCause ?? projectActionFailureCauseV1(error, actionId.data) }
-      : { ...projectUnexpectedActionFailureV1(false, requestId), effectAttempted: false };
+    if (code) return { ok: false, errorCode: code, error: code, effectAttempted: false,
+      failureCause: typed?.failureCause ?? projectActionFailureCauseV1(error, actionId.data) };
+    if (error instanceof SyntaxError) return { ok: false, errorCode: 'internal_error', effectAttempted: false,
+      error: 'The computer could not prepare the Action. Nothing was changed.', details: { requestId },
+      failureCause: projectActionFailureCauseV1(error, actionId.data) };
+    return { ...projectUnexpectedActionFailureV1(false, requestId), effectAttempted: false };
   };
   let internalExecution: ActionExecuteResult;
   try {

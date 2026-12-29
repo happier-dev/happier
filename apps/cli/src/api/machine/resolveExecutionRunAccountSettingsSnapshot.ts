@@ -6,7 +6,7 @@ import { projectSelectedProviderSnapshot } from '@/providers/settings/read';
 import { createExecutionRunCodedError } from '@/agent/runtime/bridges/executionRun/errors';
 import { isScopedDetachedRunAuthorization } from '@/agent/runtime/bridges/executionRun/requesterScope';
 import { isAxiosError } from 'axios';
-import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isKeptRunContinuationActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -291,7 +291,9 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
                     }
                     return null;
                 };
-                const reviewSignIns = custody.authorization.binding.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && custody.runSignIns;
+                const actionId = custody.authorization.binding.actionId;
+                const runSignIns = (actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 || isKeptRunContinuationActionIdV1(actionId))
+                    && custody.runSignIns;
                 return {
                     read: hasPrivateSettings ? createRequesterSnapshotReader({ serverHttpBaseUrl: requester.serverHttpBaseUrl,
                         savedSecretOperationContext: custody.savedSecretOperationContext,
@@ -301,8 +303,8 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
                         openMcpRequestAuth: input.bindMcpRequestAuth?.(custody),
                     }) : Object.assign(readWithoutPrivateSettings, {
                         readAgentExecutionContext: readAgentContext,
-                        ...(reviewSignIns ? { readScopedRunProvider: createScopedRunProviderReader(
-                            reviewSignIns, requesterBinding.accountId, current) } : {}),
+                        ...(runSignIns ? { readScopedRunProvider: createScopedRunProviderReader(
+                            runSignIns, requesterBinding.accountId, current) } : {}),
                     }),
                     authorization: retained.authorization,
                     release: async () => { snapshot = null; await retained.dispose(); },

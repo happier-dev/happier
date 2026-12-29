@@ -3966,7 +3966,7 @@ describe('executeExternalAction', () => {
       .toMatchObject({ ok: false, errorCode: 'target_not_local' });
   });
 
-  it.each(['controller', 'plugin', 'requester Home', 'untyped'] as const)('keeps a %s reviewed-child preparation refusal before dispatch', async kind => {
+  it.each(['controller', 'plugin', 'requester Home', 'untyped', 'syntax'] as const)('keeps a %s reviewed-child preparation refusal before dispatch', async kind => {
     const target = { kind: 'machine' as const, machineId: 'machine-1' };
     const input = { homeId: 'srv_home' };
     const failureCause = { phase: 'machines.managed.list', errorClass: 'Error',
@@ -3980,6 +3980,7 @@ describe('executeExternalAction', () => {
         if (kind === 'controller') throw new ManagedMachineControllerError('controller_unavailable', 503, undefined, failureCause);
         if (kind === 'plugin') throw new PluginError({ code: 'controller_unavailable', message: privateMessage, failureCause });
         if (kind === 'requester Home') rethrowRequesterHomeReadFailure({ response: { status: 503 } });
+        if (kind === 'syntax') throw new SyntaxError(privateMessage);
         throw Object.assign(new Error(privateMessage), { code: 'controller_unavailable' });
       },
       managedMachineAction,
@@ -3995,6 +3996,8 @@ describe('executeExternalAction', () => {
     expect(result).toMatchObject({ kind: 'response', response: { execution: {
       ok: false, effectAttempted: false,
       ...(kind === 'untyped' ? { errorCode: 'action_not_admitted' }
+        : kind === 'syntax' ? { errorCode: 'internal_error',
+          failureCause: { phase: 'machines.managed.list', errorClass: 'SyntaxError', errorCode: null } }
         : kind === 'requester Home' ? { errorCode: 'project_requester_home_unavailable',
           failureCause: { nativeErrorReason: 'server_error', httpStatus: 503 } }
         : { errorCode: 'controller_unavailable', error: 'controller_unavailable', failureCause }),

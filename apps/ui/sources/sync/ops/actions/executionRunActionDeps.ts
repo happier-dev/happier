@@ -1,4 +1,4 @@
-import { EXECUTION_RUN_ACTION_ACTION_ID_V1, EXECUTION_RUN_CANCEL_TURN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_ACTION_ACTION_ID_V1, EXECUTION_RUN_CANCEL_TURN_ACTION_ID_V1, EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { isExecutionRunDraftLaunchOriginV1 } from '@happier-dev/protocol/execution/runs/startRequest';
@@ -17,6 +17,7 @@ import { completeActionResult } from '@happier-dev/protocol/actions/executor/res
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 
 import { machineCapabilitiesDescribe } from '@/sync/ops/capabilities';
 import { projectExecutionRunMachineAdmissionFailure, readExecutionRunProtocolV2Support } from '@happier-dev/protocol/execution/runs/protocolSupport';
@@ -188,6 +189,7 @@ export function createUiExecutionRunActionDeps(
     const createRequesterAction = (
         runResumeReceipt?: ExecutionRunGetResponse['startEnvironmentReceipt'],
         reviewNewRoundChoicesReceipt?: string,
+        runResumeModelSelection?: NonNullable<ExecutionRunGetResponse['run']['resolvedSelection']>['modelSelection'],
     ) =>
         account ? createUiAccountActionTransport({ account, resolveFallbackMachineId: () => null,
         transport: async request => await executeOriginalAccountMachineAction({ account, actionId: request.actionId,
@@ -195,6 +197,7 @@ export function createUiExecutionRunActionDeps(
             requestId: request.requestId, authority: request.invocation.authority, invocation: request.invocation,
             ...(request.reviewDiscussionId ? { reviewDiscussionId: request.reviewDiscussionId } : {}),
             ...(runResumeReceipt ? { runResumeReceipt } : {}),
+            ...(runResumeModelSelection ? { runResumeModelSelection } : {}),
             ...(reviewNewRoundChoicesReceipt ? { reviewNewRoundChoicesReceipt } : {}),
             ...(request.onTransportIssued ? { onTransportIssued: request.onTransportIssued } : {}),
             ...(request.signal ? { signal: request.signal } : {}) }),
@@ -225,18 +228,37 @@ export function createUiExecutionRunActionDeps(
         opts: NonNullable<ExecutionRunOptions>,
         runResumeReceipt?: ExecutionRunGetResponse['startEnvironmentReceipt'],
     ) => {
-        const requesterAction = createRequesterAction(runResumeReceipt, opts.runtimeAccountContext?.reviewNewRoundChoicesReceipt);
         const refuse = (code: string) => actionId === 'execution.run.start'
             ? { ...executionRunFailure(code), details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') }
             : executionRunFailure(code);
         const sessionId = input && typeof input === 'object' && 'sessionId' in input ? normalizeId(input.sessionId) : null;
         const machineId = resolveExactExecutionRunMachineId(sessionId, opts);
         if (!machineId) return refuse('execution_run_target_not_selected');
-        if (!requesterAction || !account) return refuse('admission_unavailable');
+        if (!account) return refuse('admission_unavailable');
         if (opts.serverId && !areServerProfileIdentifiersEquivalent(opts.serverId, account.serverId)
             || opts.runtimeAccountId && opts.runtimeAccountId !== account.accountId) return refuse('content_unavailable');
         if (opts.externalActionTarget && (opts.externalActionTarget.kind !== 'machine'
             || opts.externalActionTarget.machineId !== machineId)) return refuse('target_not_local');
+        const request = readRecord(input);
+        let resumeModelSelection: NonNullable<ExecutionRunGetResponse['run']['resolvedSelection']>['modelSelection'];
+        if (sessionId === null && isKeptRunContinuationActionIdV1(actionId) && request.resume === true
+            && typeof request.runId === 'string' && opts.workDepth === undefined && isPresentUserHostInvocation(opts)
+            && !opts.signal?.aborted && account.accountLifetime.isCurrent() && await bringsReviewKey(null, opts)) {
+            const result = await openDetachedRun(EXECUTION_RUN_GET_ACTION_ID_V1, SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+                { runId: request.runId, includeLatestToolResult: false },
+                { ...opts, actionRequestId: undefined, onTransportIssued: undefined });
+            const failure = readActionFailureEnvelope(result);
+            if (failure) return failure;
+            const read = ExecutionRunGetResponseSchema.safeParse(result).data;
+            if (read?.run.runId === request.runId) {
+                if (actionId === EXECUTION_RUN_SEND_ACTION_ID_V1) runResumeReceipt = read.startEnvironmentReceipt;
+                const model = read.run.resolvedSelection?.modelSelection;
+                if (model && readSessionModelRefProviderConnectionId(model)) resumeModelSelection = model;
+            }
+        }
+        const requesterAction = createRequesterAction(runResumeReceipt, opts.runtimeAccountContext?.reviewNewRoundChoicesReceipt,
+            resumeModelSelection);
+        if (!requesterAction) return refuse('admission_unavailable');
         let issued = false;
         const context: ActionExecutorContext = {
             serverId: account.serverId, runtimeAccountId: account.accountId,
@@ -367,18 +389,15 @@ export function createUiExecutionRunActionDeps(
             ? await openDetachedRun(EXECUTION_RUN_GET_ACTION_ID_V1, SESSION_RPC_METHODS.EXECUTION_RUN_GET, request, opts)
             : await sessionExecutionRunGet(sessionId, request, readOptions(opts))),
         detachedExecutionRunSend: (sessionId, request, options) => withRunRequestSignal(options, async opts => {
+            if (sessionId === null) return await requesterRunAction(EXECUTION_RUN_SEND_ACTION_ID_V1, { ...request, sessionId }, opts);
             if (request.resume === true && opts.workDepth === undefined && isPresentUserHostInvocation(opts)
                 && await bringsReviewKey(sessionId, opts)) {
-                const read = { runId: request.runId, includeLatestToolResult: false };
-                const result = sessionId === null
-                    ? await openDetachedRun(EXECUTION_RUN_GET_ACTION_ID_V1, SESSION_RPC_METHODS.EXECUTION_RUN_GET, read, opts)
-                    : await sessionExecutionRunGet(sessionId, read, readOptions(opts));
+                const result = await sessionExecutionRunGet(sessionId,
+                    { runId: request.runId, includeLatestToolResult: false }, readOptions(opts));
                 const receipt = ExecutionRunGetResponseSchema.safeParse(result).data?.startEnvironmentReceipt;
-                if (receipt) return await requesterRunAction('execution.run.send', { ...request, sessionId }, opts, receipt);
+                if (receipt) return await requesterRunAction(EXECUTION_RUN_SEND_ACTION_ID_V1, { ...request, sessionId }, opts, receipt);
             }
-            return sessionId === null
-                ? await requesterRunAction('execution.run.send', { ...request, sessionId }, opts)
-                : await sessionExecutionRunSend(sessionId, request, { serverId: opts.serverId, scope, signal: opts.signal });
+            return await sessionExecutionRunSend(sessionId, request, { serverId: opts.serverId, scope, signal: opts.signal });
         }),
         executionRunStop: (sessionId, request, options) => withRunRequestSignal(options, async opts => request.sideQuestion === true
             ? await requesterRunAction('execution.run.stop', { ...request, sessionId }, opts)
@@ -398,7 +417,7 @@ export function createUiExecutionRunActionDeps(
                     ...(opts?.signal ? { signal: opts.signal } : {}) });
         }),
         executionRunEnsure: (sessionId, request, options) => withRunRequestSignal(options, async opts => sessionId === null || opts.surface === 'voice'
-            ? await requesterRunAction('execution.run.ensure', { ...request, sessionId }, opts)
+            ? await requesterRunAction(EXECUTION_RUN_ENSURE_ACTION_ID_V1, { ...request, sessionId }, opts)
             : await inStartedSession(request.resume === true ? sessionId : null, opts, () => sessionExecutionRunEnsure(sessionId, request, {
                 serverId: opts?.serverId, ...(scope ? { scope } : {}), ...(opts?.signal ? { signal: opts.signal } : {}) }))),
         executionRunAction: (sessionId, original, options) => withRunRequestSignal(options, async opts => {
