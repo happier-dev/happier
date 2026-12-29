@@ -109,7 +109,7 @@ export const WorkflowAttachedTriggerV1Schema = lazyZodSchema(() => z.strictObjec
   setUpBy: WorkflowTriggerSetUpByV1Schema,
 }));
 export type WorkflowAttachedTriggerV1 = z.infer<typeof WorkflowAttachedTriggerV1Schema>;
-/** Denied references are represented only by a scope-wide count, independent of the displayed page. */
+/** The first page counts all denied references in scope. Continuation pages count only those they read. */
 export const WorkflowAttachedTriggerPageV1Schema: z.ZodMiniObject<{
     attached: z.ZodMiniArray<typeof WorkflowAttachedTriggerV1Schema>;
     nextCursor: z.ZodMiniNullable<typeof OPAQUE_CURSOR_SCHEMA>;

@@ -8094,7 +8094,7 @@ Omitted-subject applicability still depends on its structural producer.
 
 The resource section controller consumes this selected page directly. Its `rows` contain direct
 attachments; `also` contains admitted context attachments. `read.attachedPage` retains the cursor,
-and `read.loadMore()` reads the next page while the producer's skipped count remains page independent.
+and `read.loadMore()` reads the next page. The controller keeps the highest skipped count.
 An empty or failed first read keeps Retry available; a failed refresh retains the last page.
 Canonical subjects can be read without execution placement; creation supplies its
 separate `executionContext`. The retained service host adapts to its Machine's canonical subject.
