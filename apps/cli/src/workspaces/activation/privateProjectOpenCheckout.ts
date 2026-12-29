@@ -16,6 +16,7 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import { logger } from '@/ui/logger';
 import { preparePrivateProjectCheckout, admitPrivateProjectCheckoutDestination, privateProjectCheckoutRefusal } from './privateProjectCheckout';
 import { prepareWorkspaceCheckoutEffect } from './workspaceEffect';
+import { readProjectAsMember } from './memberProjectInspection';
 import { deriveScmHostingProviderConnectedAccountPurposeAuthorization } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
 import { materializePrivateProjectCheckoutProcess, startPrivateProjectSyncProcess } from './privateProjectCheckoutProcess';
 import type { PrivateProjectNativeSync, PrivateProjectSyncEffectConfiguration, PrivateProjectSyncNetwork } from './privateProjectSyncEffect';
@@ -194,6 +195,10 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
       preparePrivateProjectCheckout({ requesterIdentity: selected, memberRoot, workspaceRefs,
         destinationDirectoryName: prepared.destinationDirectoryName,
         ...(existing ? { workspaceRefId: prepared.workspaceRefId } : {}), createId: () => prepared.workspaceRefId });
+    },
+    async readProject<T>(read: () => Promise<T>): Promise<T> {
+      return await readProjectAsMember({ agentIsolation, requesterIdentity: selected, workspaceRoot: memberRoot.workspaceRoot,
+        root: prepared.rootPath, signal: input.signal, read });
     },
     async materialize() {
       await verifyCurrent();

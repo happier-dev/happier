@@ -876,32 +876,37 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
       try {
         const projected = projectWorkspaceRefV1(acceptedRef);
         const association = { workspace: acceptedRef, project: { serverId: projected.serverId, projectId: projected.projectKey } };
-        // A declared secret is bound from the requester's own saved Secrets, as setup readiness binds it.
-        // An unreadable definition is left to the preparation owner, which reports its own refusal.
-        const repositoryRead = readProjectManifest({ root: association.workspace.rootPath });
-        const [repositorySnapshot, definition] = await Promise.all([
-          repositoryRead.catch(() => undefined),
-          readProjectEffectiveDefinition({ root: association.workspace.rootPath, account: requester.rows, repositorySnapshot: repositoryRead,
-            project: association.project, serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal: context.signal }).catch(() => undefined),
-        ]);
-        const requirements = definition?.effectiveDefinition.effectiveManifest?.environmentVariables ?? [];
-        const projectRuntime = requirements.some(isProjectSecretRequirement)
-          ? await runtime.resolveProjectRuntime?.(context) : undefined;
-        const secrets = projectRuntime ? await resolveProjectRequesterSecretInputs(projectRuntime,
-          { project: association.project, requirements }, context.signal) : undefined;
-        const prepared = await prepareProjectSetup({ ...runtime.setupPreparation, repositorySnapshot,
-          ...(definition ? { acceptedSetup: definition.acceptedSetup } : {}),
-          ...(secrets?.environmentBindings ? { environmentBindings: secrets.environmentBindings } : {}),
-          ...(secrets?.secretEnvironment ? { secretEnvironment: secrets.secretEnvironment } : {}),
-          requesterIdentity: executionIdentity,
-          approvalContext: context.localActionContext,
-          workspace: association.workspace, projectAssociation: association,
-          requester: { ...requester.rows, serverHttpBaseUrl: runtime.serverHttpBaseUrl }, purpose: 'setup',
-          ...(requester.rows.authorization && requester.credentials ? { requesterContentCredentials: requester.credentials } : {}),
-          nativeIo: runtime.setupPreparation?.nativeIo ?? projectNativeSystemIo,
-          platform: runtime.setupPreparation?.platform ?? { os: process.platform === 'win32' ? 'windows' : process.platform, arch: process.arch },
-          signal: context.signal,
-        });
+        const preparePassiveSetup = async () => {
+          // A declared secret is bound from the requester's own saved Secrets, as setup readiness binds it.
+          // An unreadable definition is left to the preparation owner, which reports its own refusal.
+          const repositoryRead = readProjectManifest({ root: association.workspace.rootPath });
+          const [repositorySnapshot, definition] = await Promise.all([
+            repositoryRead.catch(() => undefined),
+            readProjectEffectiveDefinition({ root: association.workspace.rootPath, account: requester.rows, repositorySnapshot: repositoryRead,
+              project: association.project, serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal: context.signal }).catch(() => undefined),
+          ]);
+          const requirements = definition?.effectiveDefinition.effectiveManifest?.environmentVariables ?? [];
+          const projectRuntime = requirements.some(isProjectSecretRequirement)
+            ? await runtime.resolveProjectRuntime?.(context) : undefined;
+          const secrets = projectRuntime ? await resolveProjectRequesterSecretInputs(projectRuntime,
+            { project: association.project, requirements }, context.signal) : undefined;
+          return await prepareProjectSetup({ ...runtime.setupPreparation, repositorySnapshot,
+            ...(definition ? { acceptedSetup: definition.acceptedSetup } : {}),
+            ...(secrets?.environmentBindings ? { environmentBindings: secrets.environmentBindings } : {}),
+            ...(secrets?.secretEnvironment ? { secretEnvironment: secrets.secretEnvironment } : {}),
+            requesterIdentity: executionIdentity,
+            approvalContext: context.localActionContext,
+            workspace: association.workspace, projectAssociation: association,
+            requester: { ...requester.rows, serverHttpBaseUrl: runtime.serverHttpBaseUrl }, purpose: 'setup',
+            ...(requester.rows.authorization && requester.credentials ? { requesterContentCredentials: requester.credentials } : {}),
+            nativeIo: runtime.setupPreparation?.nativeIo ?? projectNativeSystemIo,
+            platform: runtime.setupPreparation?.platform ?? { os: process.platform === 'win32' ? 'windows' : process.platform, arch: process.arch },
+            signal: context.signal,
+          });
+        };
+        const prepared = privateCheckout
+          ? await privateCheckout.readProject(preparePassiveSetup)
+          : await preparePassiveSetup();
         // The preparation owner already matched the saved completion against this checkout and its current inputs.
         if (prepared.kind === 'notRequired' || (prepared.kind === 'prepared' && prepared.previousSuccess)) {
           setup = 'notRequired';

@@ -113,14 +113,18 @@ import { requesterSessionCredentialPath } from '@/daemon/sessionEncryption/reque
 import { deriveWorkspaceSyncRelationshipId } from '@/workspaces/sync/workspaceSyncRelationshipIdentity';
 
 const socketIo = vi.hoisted(() => vi.fn());
-const nativeSyncFiles = vi.hoisted(() => ({ source: '' }));
+const nativeSyncFiles = vi.hoisted(() => ({ source: '', privateManifest: '' }));
 vi.mock('socket.io-client', () => ({ io: socketIo }));
 vi.mock('node:fs/promises', async original => {
   const actual = await original<typeof import('node:fs/promises')>();
   const { workspaceCheckoutFilesystemBoundary, workspaceCheckoutNativeBoundary } = await import('@/workspaces/activation/workspaceCheckoutNative.testkit');
   const { readRequesterWorkspaceSyncAccountFile } = await import('@/daemon/startup/requesterWorkspaceSyncFilesystem.testkit');
   const filesystem = workspaceCheckoutFilesystemBoundary(actual);
-  return { ...filesystem, readFile: (path: unknown, ...args: unknown[]) =>
+  return { ...filesystem, open: ((path, ...args) =>
+    path === nativeSyncFiles.privateManifest && workspaceCheckoutNativeBoundary.identity.getStore() !== 'member'
+      ? Promise.reject(Object.assign(new Error('Member private manifest read denied'), { code: 'EACCES' }))
+      : Reflect.apply(filesystem.open, filesystem, [path, ...args])) as typeof actual.open,
+    readFile: (path: unknown, ...args: unknown[]) =>
     (path === '/etc/nsswitch.conf' && args[0] === 'utf8' && workspaceCheckoutNativeBoundary.accountLookups.size > 0
       ? Promise.resolve('passwd: files\ngroup: files\n')
       : readRequesterWorkspaceSyncAccountFile(workspaceCheckoutNativeBoundary.accountLookups, path, args[0]))
@@ -220,7 +224,7 @@ describe('Project Open RPC', () => {
   beforeEach(async () => {
     await seedTestServerProfile({ id: 'srv_test_home', homeId: 'srv_test_home', serverUrl: 'https://home.example' });
   });
-  afterEach(() => { nativeBoundary.reset(); nativeSyncFiles.source = ''; vi.restoreAllMocks(); vi.unstubAllGlobals(); socketIo.mockReset(); withdrawActiveProjectAccountRowsSnapshot(); });
+  afterEach(() => { nativeBoundary.reset(); nativeSyncFiles.source = ''; nativeSyncFiles.privateManifest = ''; vi.restoreAllMocks(); vi.unstubAllGlobals(); socketIo.mockReset(); withdrawActiveProjectAccountRowsSnapshot(); });
 
   const projectOpenHolder = resolveSessionHolderExecutablePath();
   const projectOpenHelper = resolveProcessCustodySupportExecutable('linux');
@@ -1648,6 +1652,9 @@ describe('Project Open RPC', () => {
         expect(await nativeBoundary.identity.run('member', () => readFile(join(targetRoot, 'payload.txt'), 'utf8'))).toBe('member seed');
         return;
       }
+      if (mode === 'plain' && action === 'attach' && fault === 'none') {
+        nativeSyncFiles.privateManifest = join(root, '.happier/project.json');
+      }
       const opened = await register(RPC_METHODS.PROJECTS_OPEN, runtime)(input, context);
       if (fault === 'saved_subdir' || fault === 'overridden_subdir') {
         expect(opened, JSON.stringify(opened)).toMatchObject({ kind: 'opened', workspace: { rootPath: root },
@@ -1804,7 +1811,7 @@ describe('Project Open RPC', () => {
             expect(nativeBoundary.runAsUsers).toHaveLength(launches);
           }
         }
-      } else expect(nativeBoundary.runAsUsers).toEqual([member.username]);
+      } else expect(nativeBoundary.runAsUsers).toEqual([member.username, member.username]);
       // Home binding is proved by the real projection/installed-ingress tests;
       // this consumer receives host-private ports only after that admission.
       current = false;
