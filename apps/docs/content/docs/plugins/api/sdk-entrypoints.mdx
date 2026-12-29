@@ -69,6 +69,7 @@ shows this boundary; carrying an id grants no access or mutation permission.
 | `@happier-dev/plugin-sdk/actions/external-action-limits` | Measure External Action response envelopes and read request limits. | `import { measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '@happier-dev/plugin-sdk/actions/external-action-limits';` |
 | `@happier-dev/plugin-sdk/actions/input-hints` | Resolve Action input fields and normalize values using their field hints. | `import { resolveEffectiveActionInputFields } from '@happier-dev/plugin-sdk/actions/input-hints';` |
 | `@happier-dev/plugin-sdk/agents` | Cold Agent contribution and model configuration contracts. | `import type * as Agents from '@happier-dev/plugin-sdk/agents';` |
+| `@happier-dev/plugin-sdk/agents/claude-argv` | Read the directory flags accepted by the Claude CLI. | `import { CLAUDE_CLI_DIRECTORY_FLAGS } from '@happier-dev/plugin-sdk/agents/claude-argv';` |
 | `@happier-dev/plugin-sdk/agents/runtime` | Daemon-realm custom Agent runtime, factory, and session contracts. | `import type * as AgentRuntime from '@happier-dev/plugin-sdk/agents/runtime';` |
 | `@happier-dev/plugin-sdk/async` | Cancellation-aware asynchronous utility types. | `import type * as Async from '@happier-dev/plugin-sdk/async';` |
 | `@happier-dev/plugin-sdk/automations` | Automation admission and result-delivery contracts; it does not provide an Automation scheduler or run store. | `import type * as Automations from '@happier-dev/plugin-sdk/automations';` |
@@ -109,10 +110,12 @@ shows this boundary; carrying an id grants no access or mutation permission.
 | `@happier-dev/plugin-sdk/scm/git` | Daemon-realm temporary Git index creation and index-path resolution through an injected Git command adapter. | `import { createGitTemporaryIndex } from '@happier-dev/plugin-sdk/scm/git';` |
 | `@happier-dev/plugin-sdk/scm/hosting` | Daemon-realm SCM hosting-provider adapter contracts. | `import type * as ScmHosting from '@happier-dev/plugin-sdk/scm/hosting';` |
 | `@happier-dev/plugin-sdk/scm/hosting/runtime` | Read the host services for the current SCM hosting-provider invocation. | `import { readCurrentHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting/runtime';` |
+| `@happier-dev/plugin-sdk/scm/remote-identity` | Parse a Git remote URL into its source-control transport identity. | `import { parseScmRemoteUrl } from '@happier-dev/plugin-sdk/scm/remote-identity';` |
 | `@happier-dev/plugin-sdk/secrets` | Secret declaration, binding, and host-mediated service types. | `import type * as Secrets from '@happier-dev/plugin-sdk/secrets';` |
 | `@happier-dev/plugin-sdk/sessions` | Session handles, transcript projections, and session-service types. | `import type * as Sessions from '@happier-dev/plugin-sdk/sessions';` |
 | `@happier-dev/plugin-sdk/sessions/external` | Daemon-realm external-session source, observation, and takeover contracts. | `import type * as ExternalSessions from '@happier-dev/plugin-sdk/sessions/external';` |
 | `@happier-dev/plugin-sdk/sessions/file-stores` | Daemon-realm bounded session-file-store record and reader types. | `import type * as SessionFileStores from '@happier-dev/plugin-sdk/sessions/file-stores';` |
+| `@happier-dev/plugin-sdk/sessions/file-stores/identity` | Read a Session ID from a file name or bounded file header. | `import { parseSessionIdFromFileName } from '@happier-dev/plugin-sdk/sessions/file-stores/identity';` |
 | `@happier-dev/plugin-sdk/sessions/subagents` | Subagent observation, summary, and service types. | `import type * as Subagents from '@happier-dev/plugin-sdk/sessions/subagents';` |
 | `@happier-dev/plugin-sdk/sessions/work-state` | Agent work-state publication and summary types. | `import type * as WorkState from '@happier-dev/plugin-sdk/sessions/work-state';` |
 | `@happier-dev/plugin-sdk/settings` | Settings descriptor, snapshot, mutation, and service types. | `import type * as Settings from '@happier-dev/plugin-sdk/settings';` |
