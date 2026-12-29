@@ -21,7 +21,6 @@ import { createUiConnectedServiceConfigurationCatalogHost } from '@/sync/api/acc
 import { captureSavedSecretReferenceRevisionsInContext, readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { randomUUID } from '@/platform/randomUUID';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
-import { readHostedSocialOAuthAuthorizationOrigin, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/happier-plugin-ui/connected-account-authentication';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { createUiConnectedAccountBroker } from './connectedAccountBroker';
 import { createUiConnectedAccountAttemptTransactions } from './connectedAccountAttemptTransactions';
@@ -196,9 +195,10 @@ export async function createUiConnectedAccountAuthenticationRuntime(input: Reado
             },
             isCurrent: () => registration.lifecycle.isCurrent(), invoke,
         },
-        ...(broker && input.declaration.service.pluginId === SOCIAL_PLUGIN_ID ? {
+        ...(broker ? {
             async beginInstalledOAuth({ admission, ref, configuration: admitted, expectedCredentialRevision, expectedConfigurationRevision }) {
-                const authorizeOrigin = readHostedSocialOAuthAuthorizationOrigin(ref.service.localId, admission.modeId);
+                const mode = input.selected.runtime.authentication.modes[admission.modeId];
+                const authorizeOrigin = mode?.kind === 'oauthAuthorizationCode' ? mode.hostedAuthorizationOrigin : undefined;
                 if (!authorizeOrigin) return null;
                 const fields = admission.descriptor.configuration?.fields ?? [];
                 const entries = await Promise.all(fields.filter(field => field.secret).map(async field =>

@@ -13,7 +13,7 @@ import {
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
-import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { readHostedBrokerContributions } from '@/app/plugins/readHostedBrokerContributions';
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { createOutboundFetch, type ResolveAddresses } from '@/app/net/outboundIdentityFetch';
 
@@ -59,6 +59,8 @@ export type HostedBrokerContribution = Readonly<{
     pluginId: string;
     operations: readonly BrokerHostedOperation[];
     readCredentialLifecycle(service: string, authenticationModeId: string): HostedBrokerCredentialLifecycle | undefined;
+    /** Service and mode inventory for validating the cold declaration of a bundled entry. */
+    oauthAuthenticationModeIds?: Readonly<Record<string, readonly string[]>>;
     readOAuth?(service: string, authenticationModeId: string): HostedBrokerOAuth | undefined;
 }>;
 const signerUnavailable = () => brokerFailure('broker_signer_unavailable');
@@ -122,10 +124,10 @@ export async function admitBrokerPress(input: Readonly<{
     return { ok: true as const, entries, digests, digest };
 }
 
-type ReadOAuthMode = (scope: Pick<BrokerEntryHeaderV1, 'ref' | 'authenticationModeId'>) => HostedBrokerOAuth | undefined;
+type ReadOAuthMode = (scope: Pick<BrokerEntryHeaderV1, 'ref' | 'authenticationModeId'>) => boolean;
 
 function matchesCredentialMode(readOAuth: ReadOAuthMode, scope: Parameters<ReadOAuthMode>[0], hasCompletion: boolean) {
-    return Boolean(readOAuth(scope)) === hasCompletion;
+    return readOAuth(scope) === hasCompletion;
 }
 
 export function registerPrivateBrokerJobRoutes(
@@ -140,24 +142,10 @@ export function registerPrivateBrokerJobRoutes(
     app.addHook('onClose', () => outbound.close());
     const http = createFetchPluginHttpRuntime(outbound.fetch);
     const materialize = createBrokerEntryRenewal(store, settings, http);
-    const plugins = new Map<string, HostedBrokerContribution>();
-    const operations = new Map<BrokerPressV1['actionId'], BrokerHostedOperation>();
-    for (const plugin of settings.hostedContributions) {
-        if (plugins.has(plugin.pluginId)) throw new Error('Duplicate hosted Broker plugin');
-        plugins.set(plugin.pluginId, plugin);
-        for (const operation of plugin.operations) {
-            if (parseQualifiedPluginActionId(operation.actionId)?.pluginId !== plugin.pluginId || operations.has(operation.actionId)) {
-                throw new Error('Invalid hosted Broker Action declaration');
-            }
-            operations.set(operation.actionId, operation);
-        }
-    }
-    const readOAuthMode: ReadOAuthMode = ({ ref, authenticationModeId }) => 'service' in ref
-        ? plugins.get(ref.service.pluginId)?.readOAuth?.(ref.service.localId, authenticationModeId)
-        : undefined;
+    const { readAction, isOAuth: readOAuthMode, readOAuth } = readHostedBrokerContributions(settings.hostedContributions);
     const beginOAuth = settings.oauthCallbackUrl && settings.oauthAppCallbackUrl && registerBrokerOAuth(app, store, {
         callbackUrl: settings.oauthCallbackUrl, appCallbackUrl: settings.oauthAppCallbackUrl,
-        key: settings.key, previousKeys: settings.previousKeys, http, readContribution: readOAuthMode,
+        key: settings.key, previousKeys: settings.previousKeys, http, readContribution: readOAuth,
     });
     const matchesHome = (input: Pick<BrokerPressV1, 'homeId' | 'brokerId'>, request: FastifyRequest) =>
         input.brokerId === settings.brokerId && input.homeId === settings.authenticatedHome(request);
@@ -212,23 +200,23 @@ export function registerPrivateBrokerJobRoutes(
         if (!matchesHome(scope, request)) return reply.code(403).send(brokerUnavailable());
         const builtIn = settings.runBuiltInPress?.(payload, request, reply, outbound.fetch);
         if (builtIn) return await builtIn;
-        const action = parseQualifiedPluginActionId(scope.actionId);
-        const operation = action && operations.get(scope.actionId);
+        const selection = await readAction(scope.actionId);
+        if (!selection) return reply.code(403).send(brokerUnavailable());
+        const { operation, plugin } = selection;
         let run;
         try {
-            run = operation?.prepare(input);
+            run = operation.prepare(input);
         } catch {
             return reply.code(403).send(brokerUnavailable());
         }
-        const plugin = action && plugins.get(action.pluginId);
-        if (!run || !operation || !action || !plugin) return reply.code(403).send(brokerUnavailable());
+        if (!run) return reply.code(403).send(brokerUnavailable());
         const admitted = await admitBrokerPress({
             job: payload, store, settings, authenticatedHome: settings.authenticatedHome(request), operation, readOAuthMode,
         });
         if (!admitted.ok) return reply.code(403).send(admitted);
         const { entries, digests, digest } = admitted;
         const { operationId, requester } = scope;
-        if (entries.some(({ scope, envelope }) => !envelope || !('service' in scope.ref) || scope.ref.service.pluginId !== action.pluginId
+        if (entries.some(({ scope, envelope }) => !envelope || !('service' in scope.ref) || scope.ref.service.pluginId !== plugin.pluginId
             || !Object.hasOwn(operation.authenticationModeIds, scope.ref.service.localId)
             || !operation.authenticationModeIds[scope.ref.service.localId]?.includes(scope.authenticationModeId))) {
             return reply.code(403).send(brokerUnavailable());

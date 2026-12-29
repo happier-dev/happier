@@ -255,6 +255,7 @@ function oauthRuntime(provider: OAuthProvider) {
     return {
         authentication: { modes: { oauth: {
             kind: 'oauthAuthorizationCode',
+            ...(isHostedSocialProvider(provider) ? { hostedAuthorizationOrigin: new URL(config.authorizationUrl).origin } : {}),
             async begin(
                 input: ConnectedAccountOAuthBeginRequest, context: SocialOAuthContext, options?: { signal?: AbortSignal },
             ): Promise<ConnectedAccountOAuthBeginResult> {
@@ -486,9 +487,10 @@ function oauthDescriptor(provider: OAuthProvider, title: string) {
     const runtime = oauthRuntime(provider);
     const fallback = provider === 'mastodon' ? manualTokenMode('mastodon') : undefined;
     const authenticationModeId = 'oauth';
+    const { oauth } = runtime.authentication.modes;
     return {
-        hostedOAuth: isHostedSocialProvider(provider)
-            ? createHostedSocialOAuth(authenticationModeId, oauthConfigurations[provider].authorizationUrl, runtime.authentication.modes.oauth)
+        hostedOAuth: oauth.hostedAuthorizationOrigin
+            ? createHostedSocialOAuth(authenticationModeId, oauth.hostedAuthorizationOrigin, oauth)
             : undefined,
         declaration: { title, authentication: { defaultModeId: authenticationModeId, modes: [{
             id: authenticationModeId, title: { key: `plugins.social.account.signIn.${provider}`, fallback: 'Sign in with ' + title }, kind: 'oauthAuthorizationCode' as const, pkce: 'required' as const,
@@ -621,12 +623,12 @@ function throwHostedOAuthFailure(result: ConnectedAccountOAuthBeginResult | Conn
 
 function createHostedSocialOAuth(
     authenticationModeId: string,
-    authorizationUrl: string,
+    authorizationOrigin: string,
     runtime: ReturnType<typeof oauthRuntime>['authentication']['modes']['oauth'],
 ) {
     return {
         authenticationModeId,
-        authorizationOrigin: new URL(authorizationUrl).origin,
+        authorizationOrigin,
         async begin(input: ConnectedAccountOAuthBeginRequest & HostedOAuthTransport & Readonly<{
             configurationSecrets: HostedOAuthValues;
         }>) {
@@ -651,7 +653,7 @@ function createHostedSocialOAuth(
             if (result.status !== 'connected') throwHostedOAuthFailure(result);
             return {
                 providerAccountId: result.accountId ?? null,
-                providerIssuer: new URL(authorizationUrl).origin,
+                providerIssuer: authorizationOrigin,
                 displayName: result.displayName,
                 credentialValues: attemptCredentials.snapshot(),
                 configurationValues: {},

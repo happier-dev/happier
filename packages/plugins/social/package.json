@@ -4,6 +4,20 @@
   "license": "FSL-1.1-MIT",
   "private": true,
   "type": "module",
+  "happier": {
+    "hostedBroker": {
+      "pluginId": "happier.social",
+      "entry": "./hosted-broker",
+      "actions": { "post-publish": "write" },
+      "oauth": {
+        "x": ["oauth"],
+        "linkedin": ["oauth"],
+        "instagram": ["oauth"],
+        "facebook-pages": ["oauth"],
+        "threads": ["oauth"]
+      }
+    }
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -20,6 +34,16 @@
       "happier-source": "./src/manifest.ts",
       "types": "./dist/manifest.d.ts",
       "default": "./dist/manifest.js"
+    },
+    "./action-ids": {
+      "happier-source": "./src/actionIds.ts",
+      "types": "./dist/actionIds.d.ts",
+      "default": "./dist/actionIds.js"
+    },
+    "./hosted-broker": {
+      "happier-source": "./src/hostedBroker.ts",
+      "types": "./dist/hostedBroker.d.ts",
+      "default": "./dist/hostedBroker.js"
     },
     "./scheduled-posts": {
       "happier-source": "./src/scheduledPostsHosted.ts",

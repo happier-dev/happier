@@ -50,7 +50,7 @@ export function registerBrokerOAuth(app: FastifyInstance, store: Awaited<ReturnT
     callbackUrl: string;
     appCallbackUrl: string;
     http: OAuthOptions['http'];
-    readContribution: (entry: Pick<BrokerEntryV1, 'ref' | 'authenticationModeId'>) => HostedBrokerOAuth | undefined;
+    readContribution: (entry: Pick<BrokerEntryV1, 'ref' | 'authenticationModeId'>) => Promise<HostedBrokerOAuth | undefined>;
 }> & BrokerEntryKeyring) {
     const { callbackUrl, appCallbackUrl, key, http, readContribution } = settings;
     if (!readBrokerOAuthCallbackV1(callbackUrl) || !readBrokerOAuthAppCallbackV1(appCallbackUrl)) {
@@ -75,7 +75,7 @@ export function registerBrokerOAuth(app: FastifyInstance, store: Awaited<ReturnT
             await store.denyEntryOAuth(entryDigest, 'connected_account_oauth_denied');
             return reply.redirect(returnUrl(returnValue), 303);
         }
-        const mode = readContribution(scope);
+        const mode = await readContribution(scope);
         const sealed = readSealedAttempt(attempt.verifier);
         const attemptKey = sealed.success && readBrokerEntryWrappingKey(settings, sealed.data.keyId);
         const staged = mode && sealed.success && attemptKey && await openBrokerEntrySecret(attemptKey,
@@ -112,7 +112,7 @@ export function registerBrokerOAuth(app: FastifyInstance, store: Awaited<ReturnT
     });
 
     return async function beginBrokerOAuth(entry: BrokerEntryV1, sealedSecret: BrokerSealedSecretV1, entryDigest: string, signal: AbortSignal) {
-        const mode = readContribution(entry);
+        const mode = await readContribution(entry);
         if (!mode || entry.completion?.callbackUrl !== callbackUrl) return brokerUnavailable();
         if (await store.readEntryOAuth(entryDigest)) return readBrokerOAuthEntry(store, entryDigest);
         const { stateDigest } = entry.completion;

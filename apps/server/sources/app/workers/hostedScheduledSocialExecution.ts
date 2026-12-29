@@ -1,9 +1,8 @@
 import { createFetchPluginHttpRuntime } from '@happier-dev/cli-common/plugins/http';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
-import { detectSocialMediaType, executeHostedScheduledPost, hostedSecretPurpose, isHostedSocialProvider,
-    openHostedSocialProvider, prepareHostedSocialParts,
-    type HostedSocialMedia, type HostedSocialPart, type ScheduledPublishExecution,
-} from '@happier-dev/plugins-social/scheduled-posts';
+import { SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/action-ids';
+import { hostedBrokerPluginImports } from '@/app/plugins/hostedBrokerPluginImports';
+import type { HostedSocialMedia, HostedSocialPart, ScheduledPublishExecution } from '@happier-dev/plugins-social/scheduled-posts';
 
 import type { CloudAutomationClaim } from '@/app/automations/automationCloudClaimService';
 import { openScheduledArtifactKey, readAdmittedScheduledArtifactBlob } from '@/app/artifacts/scheduledArtifactBlobCustody';
@@ -30,6 +29,8 @@ export async function executeClaimedScheduledSocial(input: Readonly<{
 }>) {
     const { claim, signal } = input;
     if (claim.jobKind !== 'social_publish' || !claim.scheduledPostId) throw refusal('scheduled_occurrence_mismatch');
+    const { detectSocialMediaType, executeHostedScheduledPost, hostedSecretPurpose, isHostedSocialProvider,
+        openHostedSocialProvider, prepareHostedSocialParts } = await hostedBrokerPluginImports[SOCIAL_PLUGIN_ID].load();
     const store = createHostedGrowthStore(claim.requesterAccountId);
     let legacyWorker: ReturnType<typeof readConfiguredGrowthWorkerRecipientSecret> | undefined;
     let xWingWorker: ReturnType<typeof readConfiguredGrowthWorkerRecipientSecret> | undefined;

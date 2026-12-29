@@ -235,6 +235,139 @@ it.each(['plain', 'e2ee'] as const)('uses the starter’s closed Broker answer t
     } finally { account.dispose(); answerKey?.fill(0); recipient.secretKey.fill(0); }
 });
 
+it.each(['Social', 'non-Social'] as const)('starts Broker sign-in after the App registers the %s plugin', async plugin => {
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { createUiConnectedAccountAuthenticationRuntime } = await import('./connectedAccountAuthenticationRuntime');
+    const appConfig = await import('@/sync/runtime/appConfig');
+    const { PluginConnectedAccountDescriptorContributionV2Schema } =
+        await import('@happier-dev/protocol/connect/plugin-connected-account-authentication-v2');
+    const { BrokerEntrySubmissionV1Schema, computeBrokerEntryDigestV1, createBrokerEntrySealContextV1,
+        HOME_BROKER_ENTRIES_PATH_V1, readBrokerEntryHeaderV1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
+    const { BROKER_OAUTH_STATE_PLACEHOLDER_V1, sealBrokerOAuthAnswerV1 } = await import('@happier-dev/protocol/broker/brokerOAuthV1');
+    const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    const { openXWingBoxV1WithPortableKem } = await import('@happier-dev/protocol/crypto/xWingBoxV1');
+    const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+    const { createPluginUiClientExecutableRegistrationIndex, resolvePluginUiAccountConnectedAccountRegistration } =
+        await import('@/components/plugins/reactNative/clientExecutableContributions');
+    const { createLazyPluginUiExecutable } = await import('@/components/plugins/reactNative/lazyAccountExecutable');
+    const { answerAttemptTransaction } = await import('@/dev/testkit/fixtures/connectedAccountAuthentication');
+    const social = plugin === 'Social' ? await import('@happier-dev/plugins-social/happier-plugin-ui/connected-account-authentication') : null;
+    const service = social ? { pluginId: social.SOCIAL_PLUGIN_ID, localId: 'x' } : { pluginId: 'acme.hosted-auth', localId: 'directory' };
+    const modeId = social ? social.connectedAccounts.x.declaration.authentication.defaultModeId : 'custom-sign-in';
+    const authorizationOrigin = social ? 'https://x.com' : 'https://directory.example.test';
+    const artifact = { artifactId: 'connected-account-authentication', exportName: 'activate' };
+    const target = { ...artifact, realm: 'account', platform: 'web' } as const;
+    const definition = PluginConnectedAccountDescriptorContributionV2Schema.parse(social
+        ? { id: service.localId, ...social.connectedAccounts.x.declaration }
+        : { id: service.localId, title: 'Directory', authentication: { account: artifact, defaultModeId: modeId, modes: [{
+            id: modeId, kind: 'oauthAuthorizationCode', callbackUrl: 'https://directory-home.test/oauth/callback',
+            pkce: 'required', outcomeReconciliation: 'none',
+        }] } });
+    const contributes = { connectedAccountDescriptors: social
+        ? Object.entries(social.connectedAccounts).map(([id, account]) => PluginConnectedAccountDescriptorContributionV2Schema.parse({ id, ...account.declaration }))
+        : [definition] };
+    const homeId = 'srv_hosted-auth-home';
+    const serverUrl = 'https://directory-home.test';
+    const accountId = 'directory-owner';
+    const credentials = { token: createAccountTokenForTests(accountId) };
+    const serverId = await homes.addHome({ name: 'Directory Home', serverUrl, accountId, credentials,
+        accountEncryptionMode: 'plain', serverIdentityId: homeId });
+    const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(42));
+    const keyId = 'fixture-key';
+    const callbackUrl = 'https://broker.test/v1/broker/oauth/callback';
+    const appCallbackUrl = 'https://app.test/oauth/connected-account/callback';
+    vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ happierCloudBrokerPin: {
+        v: 1, brokerId: 'installed-broker', homeId, homeOrigin: serverUrl, callbackUrl, appCallbackUrl,
+        proofLifetimeMs: 55_000, wrappingKey: { keyId, publicKey: encodeBase64(recipient.publicKey, 'base64url') },
+    } });
+    const transactions: Parameters<typeof answerAttemptTransaction>[2] = new Map();
+    let enrollments = 0;
+    connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: homeId, accountId, credentials,
+        configureSocket: configureConnectedServerSocketBoundary, request: async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname !== HOME_BROKER_ENTRIES_PATH_V1) {
+                return (await answerAttemptTransaction(url, init, transactions)) ?? homes.request(input, init);
+            }
+            enrollments += 1;
+            const submission = BrokerEntrySubmissionV1Schema.parse(await new Response(init?.body).json());
+            expect(submission.entry).toMatchObject({ ref: { service }, authenticationModeId: modeId });
+            if (!submission.sealedSecret) throw new Error('Expected Broker OAuth enrollment');
+            const opened = await openXWingBoxV1WithPortableKem({ recipient, purpose: 'private-deployment-broker',
+                context: createBrokerEntrySealContextV1(readBrokerEntryHeaderV1(submission.entry), keyId),
+                envelope: decodeBase64(submission.sealedSecret.ciphertext, 'base64url') });
+            if (!opened) throw new Error('Could not open fixture enrollment');
+            const answerKey = decodeBase64(JSON.parse(new TextDecoder().decode(opened)).answerKey, 'base64url');
+            opened.fill(0);
+            try {
+                const authorizationUrl = new URL('/authorize', authorizationOrigin);
+                authorizationUrl.search = new URLSearchParams({ redirect_uri: callbackUrl,
+                    state: BROKER_OAUTH_STATE_PLACEHOLDER_V1 }).toString();
+                return Response.json(sealBrokerOAuthAnswerV1(answerKey, computeBrokerEntryDigestV1(submission.entry),
+                    { status: 'awaitingOAuth', authorizationUrl: authorizationUrl.href }, size => new Uint8Array(size).fill(1)));
+            } finally { answerKey.fill(0); }
+        } });
+    const account = await captureLazyActionAccountContext(serverId);
+    const mode = {
+        kind: 'oauthAuthorizationCode' as const, hostedAuthorizationOrigin: authorizationOrigin,
+        begin: vi.fn(async () => { throw new Error('App-local OAuth started'); }),
+        async complete() { throw new Error('App-local OAuth completed'); },
+        async cancel() {},
+    };
+    const index = createPluginUiClientExecutableRegistrationIndex();
+    const occurrenceId = 'broker-sign-in-fixture';
+    const authority = { kind: 'account' as const, serverId: account.accountLifetime.scope.serverId, accountId, custodyId: occurrenceId };
+    const hostAccountOrigin = { ...authority, sourceCustody: { kind: 'bundled_first_party' as const,
+        packagedRuntime: { kind: 'source_declaration' as const, packageName: social ? '@happier-dev/plugins-social' : '@acme/hosted-auth' } } };
+    const lazy = createLazyPluginUiExecutable({ pluginId: service.pluginId, contributes, target,
+        isCurrent: () => account.accountLifetime.isCurrent(),
+        async load() {
+            if (social) return { ok: true, exported: social.activate };
+            return { ok: true, exported: (api: import('@happier-dev/plugin-sdk').PluginAccountApi) => {
+                api.connectedAccounts.register(service.localId, { authentication: { modes: { [modeId]: mode } } });
+            } };
+        } });
+    const scope = index.createScope({ pluginId: service.pluginId, contributes, target, occurrenceId,
+        executionOrigin: null, pluginVersion: '1.0.0', authority, accountLifetime: account.accountLifetime,
+        lifecycle: { signal: new AbortController().signal, isCurrent: () => account.accountLifetime.isCurrent() },
+        prepareRegistration: lazy.prepareRegistration });
+    const disposeActivation = lazy.activate(scope.api);
+    try {
+        scope.commit();
+        const selected = await resolvePluginUiAccountConnectedAccountRegistration({ descriptor: {
+            id: service.localId, pluginId: service.pluginId, occurrenceId, definition, hostAccountOrigin,
+        }, platform: target.platform, reader: index });
+        if (!selected) throw new Error('Expected the App to select the registered Account runtime');
+        const runtime = await createUiConnectedAccountAuthenticationRuntime({
+            declaration: { service, occurrenceId, sourceCustody: { kind: 'host' }, descriptor: definition }, selected,
+        });
+        try {
+            const start = await runtime.attempts.beginConnect({ service, modeId });
+            const { attemptId } = start;
+            if (!attemptId) throw new Error('Expected a sign-in attempt');
+            if (social) {
+                expect(start.status).toBe('configurationRequired');
+                const control = await runtime.attempts.resolveConfigurationControlTarget({ attemptId });
+                if (!control) throw new Error('Expected Social application configuration');
+                const replacement = await runtime.configuration.replaceForControl({ ...control, expectedRevision: null,
+                    values: { clientId: 'public-client' }, secretValues: { clientSecret: 'fixture-secret' } });
+                if (replacement.status !== 'committed') throw new Error('Expected staged application configuration');
+                await runtime.attempts.continueConnect({ attemptId, expectedConfigurationRevision: replacement.snapshot.revision });
+            }
+            const result = await runtime.attempts.read({ attemptId, waitForProviderStart: true });
+            expect(enrollments, JSON.stringify(result)).toBe(1);
+            expect(result).toMatchObject({ status: 'awaitingOAuth', callbackUrl: appCallbackUrl,
+                authorizationUrl: expect.stringContaining(authorizationOrigin + '/authorize'),
+                brokerEntryDigest: expect.any(String) });
+            expect(mode.begin).not.toHaveBeenCalled();
+        } finally { runtime.dispose(); }
+    } finally {
+        await scope.unwind();
+        await disposeActivation();
+        account.dispose();
+        recipient.secretKey.fill(0);
+    }
+});
+
 it.each(['plain', 'e2ee'] as const)('keeps the Broker entry in the existing protected credential record (%s)', async mode => {
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { createUiConnectedAccountCredentialPersistence } = await import('./connectedAccountCredentialPersistence');

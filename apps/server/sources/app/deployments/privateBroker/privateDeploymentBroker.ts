@@ -7,7 +7,6 @@ import { z } from 'zod/mini';
 
 import { readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
 import { isDeploymentRollbackSourceEligibleV1 } from '@happier-dev/deployments/contracts/v1';
-import { readHostedSocialCredentialLifecycle, SOCIAL_PLUGIN_ID, socialHostedOAuth, socialHostedOperations } from '@happier-dev/plugins-social/scheduled-posts';
 import { BROKER_OAUTH_CALLBACK_PATH_V1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -41,7 +40,7 @@ import { connectPrivateBrokerStore, type BrokerTargetPin } from './privateBroker
 import { PrivateWebhookBrokerPinSchema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { registerPrivateWebhookBroker } from './privateWebhookBroker';
 import { createPrivateGscOAuth, type PrivateGscOAuthSettings } from './privateGscOAuth';
-import { defineBrokerHostedOperation, registerPrivateBrokerJobRoutes, type HostedBrokerContribution } from './privateBrokerJobs';
+import { registerPrivateBrokerJobRoutes, type HostedBrokerContribution } from './privateBrokerJobs';
 import { registerPrivateBrokerDataViewRoutes } from './privateBrokerDataView';
 import { registerPrivateProvisionBrokerRoutes, type PrivateProvisionBrokerKey } from './privateProvisionBrokerRoutes';
 import { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStore';
@@ -182,15 +181,7 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
                 ...deploymentSettings,
                 runBuiltInPress: (job, request, reply, fetchProvider) => savedSecretWithdrawal(job, request, reply)
                     ?? deployments.press(job, request, reply, fetchProvider),
-                hostedContributions: [{
-                    pluginId: SOCIAL_PLUGIN_ID,
-                    operations: socialHostedOperations.map(operation => defineBrokerHostedOperation(operation)),
-                    readCredentialLifecycle: readHostedSocialCredentialLifecycle,
-                    readOAuth(service, authenticationModeId) {
-                        const contribution = Object.hasOwn(socialHostedOAuth, service) ? socialHostedOAuth[service] : undefined;
-                        return contribution?.authenticationModeId === authenticationModeId ? contribution : undefined;
-                    },
-                }, ...(settings.hostedContributions ?? [])],
+                hostedContributions: settings.hostedContributions ?? [],
             });
         }
         const provisionStore = await connectPrivateProvisionBrokerStore(store.pool);
