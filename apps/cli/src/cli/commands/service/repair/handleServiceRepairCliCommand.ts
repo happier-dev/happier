@@ -424,9 +424,15 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
   }
   if (lingerNotice) console.log(lingerNotice);
 
-  const outstandingFindings = installerApproved
-    ? unappliedFindings.filter((finding) => finding.kind !== 'channel_switch_recommended' && !finding.kind.startsWith('automatic_startup_'))
-    : unappliedFindings;
+  if (parsed.execute && plan.manualWarnings.length > 0) {
+    console.log(['', ...plan.manualWarnings].join('\n'));
+  }
+
+  const outstandingFindings = unappliedFindings.filter((finding) =>
+    finding.kind !== 'automatic_startup_foreign_home' && (
+      !installerApproved
+      || (finding.kind !== 'channel_switch_recommended' && !finding.kind.startsWith('automatic_startup_'))
+    ));
   if (outstandingFindings.length > 0) {
     console.log('');
     const noun = outstandingFindings.length === 1 ? 'finding needs' : 'findings need';
