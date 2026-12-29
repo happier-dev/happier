@@ -11,7 +11,7 @@ import {
 import { readSessionModelTransitionFailureStatus } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
-import { PROVIDER_REQUEST_REFUSED_PREVIEW } from '@happier-dev/protocol/providers/refusalTextV1';
+import { PROVIDER_REQUEST_REFUSED_PREVIEW, readProviderRuntimeRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { projectNativeStartupFailureCauseMessage, projectNativeTurnFailureReason } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
@@ -44,7 +44,9 @@ export function readNativeFailureReason(
     if (startup) return { reason: startup, line: startup };
     const spendLimit = readSessionSpendLimitPreview(issue.source, issue.failureCause);
     if (spendLimit) return { reason: spendLimit, line: spendLimit };
-    const isRefusal = published.inputRejected === true || published.sanitizedPreview === PROVIDER_REQUEST_REFUSED_PREVIEW;
+    const isRefusal = published.inputRejected === true || published.sanitizedPreview === PROVIDER_REQUEST_REFUSED_PREVIEW
+        // A bare status names no cause either.
+        || readProviderRuntimeRefusalV1(published)?.kind === 'httpStatus';
     const unexplained = isRefusal || (REASON_SOURCES.has(issue.source)
             && published.sanitizedPreview === SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[published.source]);
     const reason = unexplained ? projectNativeTurnFailureReason(issue.failureCause) : undefined;
