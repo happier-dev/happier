@@ -51,7 +51,7 @@ describe('pending withdrawal confirmation', () => {
 
     it('withdraws nothing when the person declines an explicit Ask', async () => {
         const { result, record } = await withdraw(false, true);
-        expect(result.status).toBe('not_removed');
+        expect(result).toMatchObject({ status: 'not_removed', failure: { errorCode: 'approval_canceled' } });
         expect(record).toEqual({ confirmations: 1, withdrawals: 0, approvals: 0 });
     });
 });

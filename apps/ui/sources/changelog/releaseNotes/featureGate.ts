@@ -4,6 +4,12 @@ import { getFeatureBuildPolicyDecision } from '@/sync/domains/features/featureBu
 
 const RELEASE_NOTES_FEATURE_ID = 'app.ui.releaseNotes' as const satisfies FeatureId;
 
+const CHANGELOG_FEATURE_ID = 'app.ui.changelog' as const satisfies FeatureId;
+
+export function isChangelogHistoryEnabled(): boolean {
+    return getFeatureBuildPolicyDecision(CHANGELOG_FEATURE_ID) !== 'deny';
+}
+
 export function isReleaseNotesFeatureEnabled(): boolean {
     return getFeatureBuildPolicyDecision(RELEASE_NOTES_FEATURE_ID) !== 'deny';
 }

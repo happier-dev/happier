@@ -11,17 +11,19 @@ export type UseReleaseNotesUnreadResult = Readonly<{
     hasUnread: boolean;
 }>;
 
+const subscribeDisabled = () => () => {};
+
 /**
  * Lightweight hook for the AppUpdateStatus model and badge composition.
  *
  * Stays separate from `useChangelog` so the changelog domain remains the source of truth
  * for legacy numeric history while `releaseNotes` owns the curated story-deck unread state.
  */
-export function useReleaseNotesUnread(): UseReleaseNotesUnreadResult {
-    const enabled = isReleaseNotesFeatureEnabled();
+export function useReleaseNotesUnread(readUnread: boolean = true): UseReleaseNotesUnreadResult {
+    const enabled = readUnread && isReleaseNotesFeatureEnabled();
 
     const runtimeVersion = React.useSyncExternalStore(
-        subscribeReleaseNotesRuntime,
+        enabled ? subscribeReleaseNotesRuntime : subscribeDisabled,
         getReleaseNotesRuntimeVersion,
         getReleaseNotesRuntimeVersion,
     );

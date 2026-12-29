@@ -5,6 +5,7 @@ import type { VoiceHeldItemV1 } from '@happier-dev/protocol/actions/specs/sessio
 import type { VoiceVisualComputerBinding } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
+import { captureSessionMessageAttachmentDrafts } from '@/components/sessions/attachments/uploadSessionMessageAttachmentDrafts';
 import { readAttachmentsUploadConfig } from '@/components/sessions/attachments/useAttachmentsUploadConfig';
 import { readPrivateEntryMediaSignal } from '@/components/ui/forms/privateEntry';
 import { flattenAnnotatedImage } from '@/components/ui/media/annotation/flattenImage';
@@ -24,7 +25,7 @@ export function createHeldAttachmentSubmission(
 ): NonNullable<SendOptions['sessionMessageComposerSubmission']> {
     return {
         sourceComposerRef: { kind: 'session', sessionId }, isCurrent, reviewLabel,
-        legacyAttachments: { drafts: [{ id: randomUUID(), source, status: 'pending' }],
+        legacyAttachments: { drafts: captureSessionMessageAttachmentDrafts([{ id: randomUUID(), source, status: 'pending' }]),
             config: readAttachmentsUploadConfig(), originalMessage: message,
             onUploadedDraftCheckpoint: () => {}, onUploadedDraftCheckpointStale: () => {} },
     };

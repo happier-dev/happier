@@ -3595,8 +3595,14 @@ describe('PendingMessagesTranscriptBlock', () => {
         await hoverPendingMessageRow(screen, 'refused');
         expect(screen.findByTestId('pendingMessages.edit:refused') !== null).toBe(mode !== null);
         if (!mode) return;
+        onEditPendingMessage.mockResolvedValue({
+            status: 'not_removed', outcome: 'delivery_unknown',
+            failure: { ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' },
+        });
         await screen.pressByTestIdAsync('pendingMessages.edit:refused');
         expect(onEditPendingMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'refused', message, mode }));
+        expect(screen.findByTestId('pendingMessages.row:refused')).not.toBeNull();
+        expect(modalAlert).not.toHaveBeenCalled();
     });
 
     it.each([

@@ -22,7 +22,8 @@ import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
-import { DIAGNOSIS_SETTINGS } from '@/components/settings/diagnosis/diagnosisSettings';
+import { DEVELOPER_DEBUG_SETTINGS } from '@/components/settings/diagnosis/diagnosisSettings';
+import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 
 export default function DevScreen() {
     const router = useRouter();
@@ -145,16 +146,18 @@ export default function DevScreen() {
 
             {/* Debug Options */}
             <ItemGroup title="Debug Options">
-                <Item
-                    title="Debug Mode"
-                    rightElement={
-                        <Switch
-                            value={debugMode}
-                            onValueChange={value => { void writeSetting(DIAGNOSIS_SETTINGS.settings.debugMode, value); }}
-                        />
-                    }
-                    showChevron={false}
-                />
+                <SettingAnchor setting={DEVELOPER_DEBUG_SETTINGS.settings.debugMode}>
+                    <Item
+                        title="Debug Mode"
+                        rightElement={
+                            <Switch
+                                value={debugMode}
+                                onValueChange={value => { void writeSetting(DEVELOPER_DEBUG_SETTINGS.settings.debugMode, value); }}
+                            />
+                        }
+                        showChevron={false}
+                    />
+                </SettingAnchor>
                 <Item
                     title="Verbose Logging"
                     subtitle="Log all network requests and responses"

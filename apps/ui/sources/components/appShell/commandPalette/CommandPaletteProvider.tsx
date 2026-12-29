@@ -59,7 +59,7 @@ import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/l
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getChangelogEntries } from '@/changelog';
-import { getFeatureBuildPolicyDecision } from '@/sync/domains/features/featureBuildPolicy';
+import { isChangelogHistoryEnabled } from '@/changelog/releaseNotes/featureGate';
 import { useApplyLocalSettings, useApplySettings } from '@/sync/store/settingsWriters';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
@@ -451,7 +451,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
             compactAppDestinations: paletteDestinations,
             onActivateCompactAppDestination: activateCompactAppDestination,
             // "About this update" asks about the newest release the changelog owner lists.
-            ...(getFeatureBuildPolicyDecision('app.ui.changelog') !== 'deny' && getChangelogEntries()[0]
+            ...(isChangelogHistoryEnabled() && getChangelogEntries()[0]
                 ? { askHappierRelease: getChangelogEntries()[0] } : {}),
             nav: {
                 push: (path) => router.push(path as any),

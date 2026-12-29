@@ -21,7 +21,11 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+const settingsRoute = vi.hoisted(() => ({ pathname: '/settings', params: {} as Record<string, string> }));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+    pathname: () => settingsRoute.pathname,
+    params: () => settingsRoute.params,
+}).module);
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 // Expo's native OTA/reload API is a platform boundary; the language and Settings owners stay real.
@@ -33,6 +37,8 @@ const { LanguageSettingsScreen } = await import('@/app/(app)/settings/language')
 const { WorkspaceRouteBody: FeaturesSettingsScreen } = await import('@/app/(app)/settings/features');
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 const { SettingsView } = await import('@/components/settings/SettingsView');
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+const { useResolvedSettingsPageCatalog } = await import('./runtime/useResolvedSettingsPageCatalog');
 const { default: DevScreen } = await import('@/app/(app)/dev');
 const { HomesDeviceScreen } = await import('@/components/settings/server/collection/HomesDeviceScreen');
 const { HomesCollectionProvider } = await import('@/components/settings/server/collection/HomesCollection');
@@ -47,6 +53,62 @@ const choices = [
 ] as const;
 
 describe('remaining preference Action ingress', () => {
+    it('omits Debug Mode from search when Developer Tools is unavailable', async () => {
+        vi.stubGlobal('__DEV__', false);
+        vi.stubEnv('EXPO_PUBLIC_DEBUG', '');
+        const account = await createSecretSettingsTestHarness({ mode: 'e2ee' });
+        try {
+            const catalog = await renderHook(() => useResolvedSettingsPageCatalog(), {
+                wrapper: ({ children }) => <InjectedAuthProvider credentials={account.credentials}>{children}</InjectedAuthProvider>,
+            });
+            try {
+                await vi.waitFor(() => expect(catalog.getCurrent().search('Copy diagnosis report')
+                    .some(item => item.setting?.anchor === 'diagnosis.copyReport')).toBe(true));
+                expect(catalog.getCurrent().search('Debug')
+                    .some(item => item.setting?.anchor === 'diagnosis.debugMode')).toBe(false);
+            } finally {
+                await catalog.unmount();
+            }
+        } finally {
+            await account.dispose();
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it('opens the mounted Debug Mode toggle from the settings search result', async () => {
+        vi.stubGlobal('__DEV__', true);
+        const account = await createSecretSettingsTestHarness({ mode: 'e2ee' });
+        try {
+            const catalog = await renderHook(() => useResolvedSettingsPageCatalog(), {
+                wrapper: ({ children }) => <InjectedAuthProvider credentials={account.credentials}>{children}</InjectedAuthProvider>,
+            });
+            const result = () => catalog.getCurrent().search('Debug')
+                .find(item => item.setting?.anchor === 'diagnosis.debugMode');
+            let destination: URL;
+            try {
+                await vi.waitFor(() => expect(result()).toBeDefined());
+                destination = new URL(result()!.route, 'https://app.example.test');
+            } finally {
+                await catalog.unmount();
+            }
+            expect(destination.pathname).toBe('/dev');
+
+            // Apply the clicked result at the navigation boundary.
+            settingsRoute.pathname = destination.pathname;
+            settingsRoute.params = Object.fromEntries(destination.searchParams);
+            const screen = await renderSettingsView(<InjectedAuthProvider credentials={account.credentials}>
+                <DevScreen />
+            </InjectedAuthProvider>);
+            expect(screen.findByTestId('setting-reveal.diagnosis.debugMode')).not.toBeNull();
+            expect(screen.findRowByTitle('Debug Mode')).not.toBeNull();
+        } finally {
+            standardCleanup();
+            settingsRoute.pathname = '/settings';
+            settingsRoute.params = {};
+            await account.dispose();
+        }
+    });
+
     it.each(choices)('the mounted $anchor control uses its declared preference ingress', async choice => {
         const baseline = settingsParse({ actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } } });
         const account = await createSecretSettingsTestHarness({ mode: 'e2ee', settings: baseline });

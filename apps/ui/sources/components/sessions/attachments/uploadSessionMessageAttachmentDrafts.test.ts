@@ -30,8 +30,8 @@ const target: ExactSessionMachineTargetIdentity = { serverId: 'home-a', accountI
 const executionTarget = { serverId: 'home-a', machineId: 'machine-a' };
 const handle: SessionAttachmentHandleV1 = { v: 1, sessionId: target.sessionId, id: 'issued-a' };
 // These transfer/retry contracts inspect issued selections; the uploader also returns their media descriptors.
-async function uploadSessionMessageAttachmentDrafts(...args: Parameters<typeof uploadDrafts>) {
-    const uploaded = await uploadDrafts(...args);
+async function uploadSessionMessageAttachmentDrafts(input: Parameters<typeof uploadDrafts>[0]) {
+    const uploaded = await uploadDrafts({ ...input, drafts: captureSessionMessageAttachmentDrafts(input.drafts) });
     if (uploaded && 'ok' in uploaded) throw new Error(uploaded.error);
     return uploaded?.map(attachment => attachment.attachmentHandle) ?? null;
 }
@@ -49,13 +49,29 @@ function uploader() {
 describe('uploadSessionMessageAttachmentDrafts', () => {
     beforeEach(() => { modalShow.mockReset(); });
 
+    it('uploads the captured bytes to the target after the original memory changes', async () => {
+        const original = draft();
+        const [captured] = captureSessionMessageAttachmentDrafts([original]);
+        if (original.source.kind !== 'memory' || captured?.source.kind !== 'memory') throw new Error('Expected memory sources');
+        original.source.bytes.fill(9);
+        const uploadFile = uploader();
+
+        expect(await uploadDrafts({ target, executionTarget, drafts: [captured], config,
+            messageLocalId: 'message-a', isCurrent: () => true, uploadFile })).toMatchObject([{ attachmentHandle: handle }]);
+
+        const file = uploadFile.mock.calls[0]?.[0].file;
+        if (file?.kind !== 'memory') throw new Error('Expected a memory upload');
+        expect(file.bytes).toEqual(new Uint8Array([1, 2]));
+        expect(file.bytes).toBe(captured.source.bytes);
+    });
+
     it('retains a missing-source refusal through invocation capture and never uploads empty bytes', async () => {
         const uploadFile = uploader();
         const missing: AttachmentDraft = { id: 'missing', status: 'error', errorCode: 'attachment_source_missing',
             error: 'Please re-attach the missing source.',
             source: { kind: 'memory', name: 'Capture.png', mimeType: 'image/png', bytes: new Uint8Array(),
                 savedFile: { kind: 'capture', captureRef: 'deleted-file', content: 'source' } } };
-        expect(await uploadDrafts({ target, executionTarget, drafts: [missing], config,
+        expect(await uploadDrafts({ target, executionTarget, drafts: captureSessionMessageAttachmentDrafts([missing]), config,
             messageLocalId: 'message-a', isCurrent: () => true, uploadFile })).toMatchObject({ ok: false, errorCode: 'attachment_source_missing' });
         expect(uploadFile).not.toHaveBeenCalled();
     });
@@ -254,7 +270,7 @@ describe('uploadSessionMessageAttachmentDrafts', () => {
                 retryFinalize: async () => settleTransferFinalizeRecovery({ status: 'unavailable', reason: 'expired', error: 'Expired' }),
                 discard: async () => settleTransferFinalizeRecovery({ status: 'discarded' }),
             }) });
-        expect(await uploadDrafts({ target, executionTarget, drafts: [original], config,
+        expect(await uploadDrafts({ target, executionTarget, drafts: captureSessionMessageAttachmentDrafts([original]), config,
             messageLocalId: 'message-a', isCurrent: () => true, uploadFile })).toMatchObject({
             ok: false, errorCode: STAGED_UPLOAD_UNAVAILABLE_ERROR_CODE,
         });

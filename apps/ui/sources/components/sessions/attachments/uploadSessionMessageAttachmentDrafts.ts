@@ -54,7 +54,7 @@ export function captureSessionMessageAttachmentDrafts(drafts: readonly Attachmen
     }));
 }
 
-/** Upload original composer sources to one resolved leaf; source-session checkpoints have no authority here. */
+/** Upload the invocation capture to one resolved leaf; source-session checkpoints have no authority here. */
 export async function uploadSessionMessageAttachmentDrafts(args: Readonly<{
     target: ExactSessionMachineTargetIdentity;
     executionTarget: SessionExecutionTargetV1;
@@ -69,7 +69,7 @@ export async function uploadSessionMessageAttachmentDrafts(args: Readonly<{
     const isCurrent = () => !args.signal?.aborted && args.isCurrent();
     if (!isCurrent()) return null;
 
-    const drafts = captureSessionMessageAttachmentDrafts(args.drafts).map(draft => {
+    const drafts = args.drafts.map(draft => {
         const checkpoint = draft.targetUploadedCheckpoints?.find(entry => entry.id === draft.id
             && isAttachmentTargetUploadCheckpointFor(entry, args.target, args.messageLocalId, args.executionTarget));
         if (!checkpoint) return draft;

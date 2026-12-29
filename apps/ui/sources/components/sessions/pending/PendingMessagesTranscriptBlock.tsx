@@ -1,6 +1,7 @@
 import { isNextTurnHostInput, isNextTurnReturnedAnswer } from '@/sync/domains/session/input/hostAuthoredInput';
 import { PENDING_MESSAGE_COLLAPSED_LINES, PENDING_QUEUE_MAX_HEIGHT_PX } from './pendingQueueContentClipping';
 import { isSessionRuntimeRunning } from '@/sync/domains/session/attention/runtimePresentation';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isHostSentLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { PendingNativeAnswerRefusalV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { executeSessionMessageReactionAction } from '@/components/sessions/transcript/reactions/executeSessionMessageReactionAction';
@@ -486,7 +487,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             message,
             ...(mode === 'withdraw' ? { mode } : {}),
         });
-        if (taken?.status === 'not_removed') {
+        if (taken?.status === 'not_removed' && !isActionApprovalDeclinedErrorCode(taken.failure?.errorCode)) {
             const fallback = t('session.pendingMessages.errors.updateFailed');
             Modal.alert(t('common.error'), taken.failure
                 ? resolveActionExecutionFailureMessage(taken.failure, fallback) ?? fallback : fallback);

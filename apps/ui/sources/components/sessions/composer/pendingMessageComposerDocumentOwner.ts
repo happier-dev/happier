@@ -6,7 +6,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import type { createDefaultActionExecutor, UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { awaitActionApprovalResult, createActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
-import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionPendingWithdrawResultV1Schema } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 
 import {
@@ -136,5 +136,5 @@ export async function withdrawPendingMessageToComposerWithActionApproval(
         failure = result.failure;
         return result.outcome;
     } });
-    return failure && !isActionApprovalDeclinedErrorCode(failure.errorCode) ? { ...recovery, failure } : recovery;
+    return failure ? { ...recovery, failure } : recovery;
 }

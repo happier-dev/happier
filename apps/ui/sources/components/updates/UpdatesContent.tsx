@@ -170,7 +170,7 @@ const UpdatesGroupSection = React.memo(function UpdatesGroupSection(props: Reado
                         testID="updates.skipVersion"
                     />
                 ) : null}
-                {group.kind === 'app' ? (
+                {group.kind === 'app' && model.openWhatsNew ? (
                     <Item
                         title={t('updates.action.whatsNew')}
                         icon={<Icon name="sparkle" size={ICON_SIZE.xl} color={theme.colors.text.secondary} />}

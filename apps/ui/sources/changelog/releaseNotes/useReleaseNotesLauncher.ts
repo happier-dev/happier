@@ -19,9 +19,10 @@ function ReleaseNotesStoryModalSurface(props: ReleaseNotesStorySurfaceProps) {
     );
 }
 
-import { isReleaseNotesStoryCardsEnabled } from './featureGate';
+import { isChangelogHistoryEnabled, isReleaseNotesStoryCardsEnabled } from './featureGate';
 import { resolveReleaseNotesLaunchOutcome } from './launchPolicy';
 import { setLastSeenReleaseId } from './storage';
+import { useReleaseNotesUnread } from './useReleaseNotesUnread';
 
 export type UseReleaseNotesLauncherResult = Readonly<{
     /** Open the release-notes modal if there is unread content for the current release. */
@@ -33,10 +34,14 @@ export type UseReleaseNotesLauncherResult = Readonly<{
      * the full release notes.
      */
     openWhatsNew: () => void;
+    canOpenWhatsNew: boolean;
 }>;
 
 export function useReleaseNotesLauncher(): UseReleaseNotesLauncherResult {
     const router = useRouter();
+    const historyEnabled = isChangelogHistoryEnabled();
+    const { hasUnread } = useReleaseNotesUnread(!historyEnabled && isReleaseNotesStoryCardsEnabled());
+    const canOpenWhatsNew = historyEnabled || hasUnread;
 
     const open = React.useCallback((): boolean => {
         if (!isReleaseNotesStoryCardsEnabled()) return false;
@@ -64,15 +69,16 @@ export function useReleaseNotesLauncher(): UseReleaseNotesLauncherResult {
                 release,
                 onComplete: markSeenAndClose,
                 onDismiss: markSeenAndClose,
-                onViewFullChangelog: () => {
-                    setLastSeenReleaseId(release.releaseId);
-                    close();
-                    router.push('/changelog');
-                },
+                ...(historyEnabled ? {
+                    onViewFullChangelog: () => {
+                        markSeenAndClose();
+                        router.push('/changelog');
+                    },
+                } : {}),
             },
         });
         return true;
-    }, [router]);
+    }, [historyEnabled, router]);
 
     const preload = React.useCallback(async () => isReleaseNotesStoryCardsEnabled()
         && resolveReleaseNotesLaunchOutcome().kind === 'open-story'
@@ -80,8 +86,9 @@ export function useReleaseNotesLauncher(): UseReleaseNotesLauncherResult {
 
     const openWhatsNew = React.useCallback(() => {
         if (open()) return;
-        router.push('/(app)/changelog');
-    }, [open, router]);
+        if (historyEnabled) router.push('/(app)/changelog');
+    }, [historyEnabled, open, router]);
 
-    return React.useMemo(() => ({ open, preload, openWhatsNew }), [open, preload, openWhatsNew]);
+    return React.useMemo(() => ({ open, preload, openWhatsNew, canOpenWhatsNew }),
+        [open, preload, openWhatsNew, canOpenWhatsNew]);
 }

@@ -55,7 +55,7 @@ export type UpdatesContentModel = Readonly<{
     checkNow: () => void;
     skipAppVersion: (() => void) | null;
     /** Release notes stay reachable from the This app group (R13 (e)). */
-    openWhatsNew: () => void;
+    openWhatsNew: (() => void) | null;
     whatsNewUnread: boolean;
     /** What each group's Store item rows (`group.storeItems`) review through: the installed-updates owner's facts. */
     storeRows: StoreUpdateRowFacts;
@@ -264,8 +264,8 @@ export function useUpdatesContentModel(options: Readonly<{
         checkNow,
         checking,
         skipAppVersion: app.skipVersion ? skipAppVersion : null,
-        openWhatsNew: releaseNotesLauncher.openWhatsNew,
-        whatsNewUnread: releaseNotes.hasUnread,
+        openWhatsNew: releaseNotesLauncher.canOpenWhatsNew ? releaseNotesLauncher.openWhatsNew : null,
+        whatsNewUnread: releaseNotesLauncher.canOpenWhatsNew && releaseNotes.hasUnread,
         storeRows,
-    }), [app.skipVersion, batch, checkNow, checkedAt, checking, groups, homeLabel, releaseNotesLauncher.openWhatsNew, releaseNotes.hasUnread, runItem, sessionsRunningOn, skipAppVersion, stopAfterCurrent, storeRows, summary, uncheckedMachineCount, updateAll, updateGroup]);
+    }), [app.skipVersion, batch, checkNow, checkedAt, checking, groups, homeLabel, releaseNotesLauncher.canOpenWhatsNew, releaseNotesLauncher.openWhatsNew, releaseNotes.hasUnread, runItem, sessionsRunningOn, skipAppVersion, stopAfterCurrent, storeRows, summary, uncheckedMachineCount, updateAll, updateGroup]);
 }

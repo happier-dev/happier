@@ -55,7 +55,7 @@ import { HOMES_ADD_SETTINGS, SERVERS_SETTINGS } from '@/components/settings/serv
 import { SYSTEM_STATUS_SETTINGS } from '@/components/settings/systemStatus/systemStatusSettings';
 import { NOTIFICATIONS_SETTINGS } from '@/components/settings/notifications/notificationsSettings';
 import { NOTIFICATIONS_PUSH_SETTINGS } from '@/components/settings/notifications/notificationsPushSettings';
-import { DIAGNOSIS_SETTINGS } from '@/components/settings/diagnosis/diagnosisSettings';
+import { DEVELOPER_DEBUG_SETTINGS, DIAGNOSIS_SETTINGS } from '@/components/settings/diagnosis/diagnosisSettings';
 import { ATTACHMENTS_SETTINGS } from '@/components/settings/attachments/attachmentsSettings';
 import { DEPLOYMENTS_SETTINGS } from '@/components/settings/deployments/deploymentsSettings';
 import { OVERVIEW_SETTINGS } from '@/components/settings/overview/overviewSettings';
@@ -193,6 +193,7 @@ export const SETTINGS_PAGE_DECLARATIONS: readonly SettingsPageDeclaration[] = [
     NOTIFICATIONS_SETTINGS,
     NOTIFICATIONS_PUSH_SETTINGS,
     DIAGNOSIS_SETTINGS,
+    DEVELOPER_DEBUG_SETTINGS,
     ATTACHMENTS_SETTINGS,
     CONNECTED_SERVICES_SETTINGS,
     MULTI_PROVIDER_POOL_SETTINGS,

@@ -7,8 +7,7 @@ import { getChangelogEntries, getLatestReleaseId, setLastViewedReleaseId } from 
 import { Typography } from '@/constants/Typography';
 import { layout } from '@/components/ui/layout/layout';
 import { t } from '@/text';
-import type { FeatureId } from '@happier-dev/protocol/features/catalog';
-import { getFeatureBuildPolicyDecision } from '@/sync/domains/features/featureBuildPolicy';
+import { isChangelogHistoryEnabled } from '@/changelog/releaseNotes/featureGate';
 import { Text } from '@/components/ui/text/Text';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { AskHappierMark } from '@/components/sessions/bots/AskHappierOfferCard';
@@ -16,7 +15,6 @@ import { useAskHappierOpener } from '@/components/sessions/bots/useAskHappierOff
 import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
 
 
-const CHANGELOG_FEATURE_ID = 'app.ui.changelog' as const satisfies FeatureId;
 
 const styles = StyleSheet.create((theme, runtime) => ({
     container: {
@@ -144,7 +142,7 @@ function ChangelogScreenEnabled() {
 }
 
 export function WorkspaceRouteBody() {
-    if (getFeatureBuildPolicyDecision(CHANGELOG_FEATURE_ID) === 'deny') {
+    if (!isChangelogHistoryEnabled()) {
         return null;
     }
     return <ChangelogScreenEnabled />;

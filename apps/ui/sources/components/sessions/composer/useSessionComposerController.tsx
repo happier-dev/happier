@@ -333,7 +333,6 @@ import {
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
 import { classifyTransferFailure } from '@/sync/domains/transfers/runtime/transferRuntime';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcTimeoutError';
-import { captureSessionMessageAttachmentDrafts } from "@/components/sessions/attachments/uploadSessionMessageAttachmentDrafts";
 import { createSessionDraftMessageExecute, submitSessionDraft } from './submitSessionDraft';
 import { readSessionComposerMessageAdmission } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -8697,7 +8696,7 @@ export function useSessionComposerController({
                                 Modal.alert(t('common.error'), t('common.unavailable'));
                                 return;
                             }
-                            const capturedLegacyDrafts = hasAttachments ? captureSessionMessageAttachmentDrafts(submittedAttachmentDrafts) : [];
+                            const attachmentSelectionSummary = formatAttachmentSelectionSummary(submittedAttachmentDrafts.map(draft => describeAttachmentUploadSource(draft.source)));
                             const browserContextMeta = mergeBrowserContextMessageMetaOverrides({
                                 state: submittedBrowserContext, metaOverrides: structuredInputMetaOverrides,
                             });
@@ -8722,7 +8721,6 @@ export function useSessionComposerController({
                             const outboundMessage = resolvedReviewDrafts ? buildReviewCommentsOutboundMessage({
                                 sessionId, drafts: resolvedReviewDrafts, additionalMessage: composerSubmissionSnapshot.text,
                             }).text : composerSubmissionSnapshot.text;
-                            const attachmentSelectionSummary = formatAttachmentSelectionSummary(capturedLegacyDrafts.map(draft => describeAttachmentUploadSource(draft.source)));
                             const reviewedMessage = attachmentSelectionSummary ? [outboundMessage.trim(), attachmentSelectionSummary].filter(Boolean).join('\n\n') : outboundMessage;
                             if (sessionMessaging.kind === 'post_update' && structuredInput && hasRawStructuredInputSemanticContentV1({
                                 happierStructuredInputV1: structuredInput,
