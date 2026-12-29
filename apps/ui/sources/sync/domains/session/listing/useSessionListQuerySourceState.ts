@@ -18,6 +18,7 @@ import {
 } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { subscribeConcurrentSessionListQueryAvailability } from '@/sync/runtime/orchestration/concurrentSessionCache';
 import { buildSessionListIndexWithServerScope } from '@/sync/store/sessionListIndex/buildSessionListIndexWithServerScope';
 import type { buildMachineDisplaysByIdFromMachineList } from '@/sync/store/sessionListIndex/buildMachineDisplaysByIdFromMachineList';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
@@ -666,6 +667,18 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
         subscribeSessionListQueryHomeInvalidation(() => controllersRef.current, input.enabled ? liveQueryHomeIds : undefined)
     ), [input.enabled, liveQueryHomeIds]);
 
+    const subscribeQueryAvailability = React.useCallback((listener: () => void) => {
+        if (!input.enabled || liveQueryHomeIds.length === 0) return () => {};
+        return subscribeConcurrentSessionListQueryAvailability(serverId => {
+            if (liveQueryHomeIds.some(id => areServerProfileIdentifiersEquivalent(id, serverId))) listener();
+        });
+    }, [input.enabled, liveQueryHomeIds]);
+    // Query-only Homes have no ordinary Machine or Session snapshot status to drive this effect.
+    const readQueryAvailability = React.useCallback(() => input.enabled
+        ? liveQueryHomeIds.map(getSessionListQueryHomeAvailability).join(',')
+        : '', [input.enabled, liveQueryHomeIds]);
+    const queryAvailability = React.useSyncExternalStore(subscribeQueryAvailability, readQueryAvailability, readQueryAvailability);
+
     React.useEffect(() => {
         for (const home of homes) {
             controllersRef.current.get(home.serverId)?.observeOrdinaryLastSuccessAt(
@@ -702,7 +715,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
             controllerInputsRef.current.set(home.serverId, { home, input: update });
             void controller.update(update);
         }
-    }, [accountScopesByServerId, followingSupportByServerId, homes, input.enabled, machineStatusesByServerId, appliedSocketOnline, supportByServerId]);
+    }, [accountScopesByServerId, followingSupportByServerId, homes, input.enabled, machineStatusesByServerId, appliedSocketOnline, queryAvailability, supportByServerId]);
 
     React.useLayoutEffect(() => () => {
         for (const [serverId, controller] of [...controllersRef.current]) {

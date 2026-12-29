@@ -228,6 +228,7 @@ type ManagedConcurrentServer = {
 const REFRESH_DEBOUNCE_MS = 600;
 
 const managedServers = new Map<string, ManagedConcurrentServer>();
+const sessionListQueryAvailabilityListeners = new Set<(serverId: string) => void>();
 
 /** Identity discovery changes a Home's routing label, not its existing Account runtime. */
 function getManagedServer(serverId: string): ManagedConcurrentServer | undefined {
@@ -1068,12 +1069,25 @@ export async function refreshConcurrentMachineList(
 }
 
 export function isConcurrentSessionListQueryHomeOnline(serverIdRaw: string): boolean {
-    const serverId = normalizeServerId(serverIdRaw);
-    const entry = getManagedServer(serverId);
-    return Boolean(entry?.snapshotDemanded && entry.reachabilityState.phase === 'online');
+    return getConcurrentSessionListQueryHomeAvailability(serverIdRaw) === 'online';
 }
 
 export type ConcurrentSessionListQueryHomeAvailability = 'online' | 'pending' | 'offline';
+
+export function subscribeConcurrentSessionListQueryAvailability(listener: (serverId: string) => void): () => void {
+    sessionListQueryAvailabilityListeners.add(listener);
+    return () => { sessionListQueryAvailabilityListeners.delete(listener); };
+}
+
+// Ordinary Homes already publish inventory reachability. Query-only Homes have
+// no such projection; their mounted query readers observe this owner directly.
+function isQueryOnlySessionListHome(entry: ManagedConcurrentServer): boolean {
+    return entry.queryRowsDemanded && !entry.snapshotDemanded;
+}
+
+function notifySessionListQueryAvailability(serverId: string): void {
+    for (const listener of sessionListQueryAvailabilityListeners) listener(serverId);
+}
 
 /**
  * Query availability projected from this secondary runtime's existing reachability and
@@ -1085,13 +1099,14 @@ export function getConcurrentSessionListQueryHomeAvailability(
 ): ConcurrentSessionListQueryHomeAvailability {
     const serverId = normalizeServerId(serverIdRaw);
     const entry = getManagedServer(serverId);
-    if (entry?.snapshotDemanded) {
+    if (entry && observesConcurrentSessionListRows(entry)) {
         if (entry.reachabilityState.phase === 'online') return 'online';
         if (entry.reachabilityState.phase === 'idle' || entry.reachabilityState.phase === 'connecting') {
-            if (!entry.irohLease && storage.getState().concurrentSessionListCacheByServerId?.[serverId]?.listObservation?.phase === 'offline') {
-                return 'offline';
+            if (entry.irohLease) return 'pending';
+            // The ordinary observer already publishes acquisition failures when it owns a snapshot.
+            if (entry.snapshotDemanded && storage.getState().concurrentSessionListCacheByServerId?.[serverId]?.listObservation?.phase !== 'offline') {
+                return 'pending';
             }
-            return 'pending';
         }
         return 'offline';
     }
@@ -1124,7 +1139,15 @@ export async function fetchConcurrentSessionListQueryPage(
 ) {
     const serverId = normalizeServerId(serverIdRaw);
     const entry = getManagedServer(serverId);
-    if (!entry?.snapshotDemanded || entry.reachabilityState.phase !== 'online') {
+    // Filtered reads may use a query-only Home. Only an ordinary inventory owner
+    // can publish pages into the ordinary or archived list.
+    const filtered = page.membership === 'query' || page.membership === 'rowOnly';
+    const canRead = (runtime: ManagedConcurrentServer) => (
+        (filtered ? observesConcurrentSessionListRows(runtime) : runtime.snapshotDemanded)
+        && isManagedServerActive(runtime)
+        && runtime.reachabilityState.phase === 'online'
+    );
+    if (!entry || !canRead(entry)) {
         throw new HappyError('Selected Home query runtime is unavailable', true, {
             kind: 'network',
             code: 'home_unavailable',
@@ -1132,12 +1155,7 @@ export async function fetchConcurrentSessionListQueryPage(
     }
     const encryption = await getOrCreateEncryption(entry);
     const request = createServerRequest(entry, () => {}, page.signal);
-    const shouldContinue = () => (
-        !page.signal.aborted
-        && entry.snapshotDemanded
-        && managedServers.get(entry.id) === entry
-        && entry.reachabilityState.phase === 'online'
-    );
+    const shouldContinue = () => !page.signal.aborted && canRead(entry);
     const resolveProfileScopeId = captureServerProfileScopeResolver();
     const result = await fetchAndApplySessions({
         clientEncryptionRequirement: resolveEntryClientEncryptionRequirement(entry),
@@ -1386,6 +1404,7 @@ async function disposeManagedServer(entry: ManagedConcurrentServer): Promise<voi
         // New page demand must not join work bound to this retired entry.
         invalidateHomeAccountReadJoins(entry.id);
         managedServers.delete(entry.id);
+        if (isQueryOnlySessionListHome(entry)) notifySessionListQueryAvailability(entry.id);
     }
     invalidateCachedTransferRoutesForServer({ serverId: entry.id });
     await Promise.allSettled([
@@ -1587,6 +1606,9 @@ async function connectManagedServer(
         if (!isManagedServerActive(entry)) return;
         const previousPhase = entry.reachabilityState.phase;
         entry.reachabilityState = state;
+        if (state.phase !== previousPhase && isQueryOnlySessionListHome(entry)) {
+            notifySessionListQueryAvailability(entry.id);
+        }
         if (state.phase !== 'online') void entry.socketSupervisor?.stop();
 
         if (state.phase === 'auth_failed') {
@@ -2141,6 +2163,7 @@ async function reconcileConcurrentHome(
         && (existing.irohLease !== null || existing.carrierRecovery !== null)
     ) {
         const snapshotDemanded = target.observationOnly !== true;
+        const wasQueryOnly = isQueryOnlySessionListHome(existing);
         existing.queryRowsDemanded = target.queryRows === true;
         const machineInventoryDemanded = targetDemandsMachineInventory(target);
         if (existing.snapshotDemanded !== snapshotDemanded || existing.machineInventoryDemanded !== machineInventoryDemanded) {
@@ -2164,6 +2187,9 @@ async function reconcileConcurrentHome(
             if (retiringMachines) clearConcurrentMachineListCache(existing.id);
             if (snapshotDemanded) publishConcurrentSessionListObservation({ entry: existing, phase: 'loading' });
             publishConcurrentInventoryReachability(existing);
+        }
+        if (wasQueryOnly !== isQueryOnlySessionListHome(existing)) {
+            notifySessionListQueryAvailability(existing.id);
         }
         if (existing.serverName !== target.serverName) {
             existing.serverName = target.serverName;

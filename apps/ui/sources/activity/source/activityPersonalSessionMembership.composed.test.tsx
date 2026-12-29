@@ -86,7 +86,8 @@ it.each(['hidden', 'visible'] as const)('handles a delayed answer in a %s Sessio
     const { getActiveServerSnapshot, subscribeActiveServer } = await import('@/sync/domains/server/serverRuntime');
     const { resolveSessionLiveConsumption } = await import('@/sync/runtime/sessionLiveConsumption');
     const { useSessionSurfaceActivation } = await import('@/components/sessions/shell/view/useSessionSurfaceActivation');
-    const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+    const { isConcurrentOrdinarySessionListHome, startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } =
+        await import('@/sync/runtime/orchestration/concurrentSessionCache');
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     const { InboxModelProvider, useInboxItems, useInboxModel } = await import('@/hooks/inbox/useInboxModel');
     const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
@@ -170,34 +171,43 @@ it.each(['hidden', 'visible'] as const)('handles a delayed answer in a %s Sessio
 
         let updates: readonly string[] = [];
         let updatesCount = 0;
+        let sourceMembership: readonly string[] = [];
         function Updates() {
+            sourceMembership = useActivityPersonalSessionMembership().membershipByServerId[sourceId] ?? [];
             updates = useInboxItems('updates').flatMap(item => item.source.kind === 'session' && !item.read ? [item.source.id] : []);
             updatesCount = countInboxUpdates(useInboxModel());
             return null;
         }
-        function Tab() {
+        function Tab({ inboxOpen }: { inboxOpen: boolean }) {
             const active = React.useSyncExternalStore(subscribeActiveServer, getActiveServerSnapshot);
             const sourceFocused = active.serverId === sourceId;
             useSessionSurfaceActivation({
                 serverId: sourceId, sessionId, surfaceVisible: sourceFocused || visibility === 'visible',
                 surfaceFocused: sourceFocused, surfaceRetained: true, routeAnchor: false,
             });
+            if (!inboxOpen) return null;
             return <ActivityPersonalSessionMembershipProvider enabled>
                 <InboxSummaryProvider><InboxModelProvider hydratePendingRequests={false}><Updates /></InboxModelProvider></InboxSummaryProvider>
             </ActivityPersonalSessionMembershipProvider>;
         }
-        await renderScreen(<Tab />);
+        const tab = await renderScreen(<Tab inboxOpen={false} />);
         expect(resolveSessionLiveConsumption(sessionId, sourceId).isVisible).toBe(true);
         await act(async () => {
             expect(await selectClientHome({ serverId: inboxId, scope: 'tab' })).toBe('switched');
         });
         expect(getActiveServerSnapshot().serverId).toBe(inboxId);
+        await vi.waitFor(() => expect(isConcurrentOrdinarySessionListHome(sourceId)).toBe(false));
+        await act(async () => tab.tree.update(<Tab inboxOpen />));
         await vi.waitFor(() => {
             expect([...updates].sort()).toEqual([...existingUpdates].sort());
             expect(updatesCount).toBe(3);
         });
         await vi.waitFor(() => expect(findSourceSocket()).toBeDefined());
         expect(findSourceSocket()).not.toBe(focusedSocket);
+        await vi.waitFor(() => expect(isConcurrentOrdinarySessionListHome(sourceId)).toBe(false));
+        // The Inbox was first opened in A. B has no ordinary list demand and must
+        // supply its Inbox corpus through the query-only runtime after the switch.
+        await vi.waitFor(() => expect(sourceMembership).toContain(sessionId));
         const stillVisible = visibility === 'visible';
         expect(resolveSessionLiveConsumption(sessionId, sourceId)).toEqual({
             isVisible: stillVisible, isFullContentConsumer: stillVisible,
