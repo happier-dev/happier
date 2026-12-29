@@ -7,7 +7,7 @@ import { logger } from '@/ui/logger';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { createHash } from 'node:crypto';
 import type { ManagedServiceNativeInstanceV1, ManagedServiceNativeObservationV1 } from '@happier-dev/plugin-sdk/managed-services';
-import { MACHINE_SERVICE_ACTION_INPUT_SCHEMAS, MACHINE_SERVICE_ACTION_OUTPUT_SCHEMAS, MachineServiceDiscoveryCandidateV1Schema, MachineServiceAccountingV1Schema, type MachineServiceRowV1, type MachineServiceActionOutput, type MachineServiceDiscoveryCandidateV1, type MachineServicesDiscoveryResultV1, type MachineServiceAccountingV1, type MachineServicesListInputV1, type MachineServicesListResultV1 } from '@happier-dev/protocol/actions/specs/machine/services';
+import { MACHINE_SERVICE_USAGE_EXPIRY_MS, MACHINE_SERVICE_ACTION_INPUT_SCHEMAS, MACHINE_SERVICE_ACTION_OUTPUT_SCHEMAS, MachineServiceDiscoveryCandidateV1Schema, MachineServiceAccountingV1Schema, type MachineServiceRowV1, type MachineServiceActionOutput, type MachineServiceDiscoveryCandidateV1, type MachineServicesDiscoveryResultV1, type MachineServiceAccountingV1, type MachineServicesListInputV1, type MachineServicesListResultV1 } from '@happier-dev/protocol/actions/specs/machine/services';
 import { MachineServiceWatchV1Schema, MachineServiceWatchesFieldV1, getMachineServiceWatchesV1, readMachineServiceWatchesV1, mutateMachineServiceWatchesV1, machineServiceNativeIdentityKeyV1, type MachineServiceWatchV1, type MachineServiceWatchesV1 } from '@happier-dev/protocol/machines/machineServiceWatchesV1';
 import type { MachineMetadataFieldPortV1, MachineMetadataFieldReadV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -49,6 +49,7 @@ export function createMachineServicesRuntime(input: Readonly<{
     onSummary?(summary: MachineManagedServicesSummaryV1): void;
     readMetadata(): MachineMetadataFieldReadV1;
     captureMetadataPort(): MachineMetadataFieldPortV1;
+    demandLatestUsage?(): (() => void) | undefined;
     restoreEnvironmentServices?(owner: ResolvedExecutablePluginRuntimeRegistry['projectManagedServices'], signal: AbortSignal,
         observations: Pick<ResolvedExecutablePluginRuntimeRegistry, 'readHealthAlertSource' | 'currentDomainEdgeObservation' | 'readTelemetryCollectorEndpoint'>,
         environmentId?: string): Promise<void | readonly EnvironmentServiceRecoveryRow[]>;
@@ -64,6 +65,8 @@ export function createMachineServicesRuntime(input: Readonly<{
     let registry: ResolvedExecutablePluginRuntimeRegistry | undefined;
     let reconciliation: Promise<void> | undefined;
     const intentListeners = new Set<(intent: Intent | null, initial: boolean) => void>();
+    const usageListeners = new Set<(sampledAt: number) => void>();
+    let serviceUsage = new Map<string, NonNullable<MachineServiceRowV1['usage']>>();
     const adoptedHandles = new Map<string, MachineManagedServiceHandle>();
     let summaryOwner: ResolvedExecutablePluginRuntimeRegistry['projectManagedServices'] | undefined;
     let summarySubscription: { dispose(): void } | undefined;
@@ -402,6 +405,7 @@ export function createMachineServicesRuntime(input: Readonly<{
                 const environmentId = 'environmentId' in parsed.data ? parsed.data.environmentId : undefined;
                 const composeService = 'composeService' in parsed.data ? parsed.data.composeService : undefined;
                 const preflight = 'preflight' in parsed.data ? parsed.data.preflight : undefined;
+                const includeUsage = 'includeUsage' in parsed.data && parsed.data.includeUsage === true;
                 const selection = { environmentId, composeService, preflight };
                 let projection: Awaited<ReturnType<typeof projectServices>> | undefined;
                 let environmentObservationUnavailable: ActionExecuteFailure | undefined;
@@ -409,7 +413,16 @@ export function createMachineServicesRuntime(input: Readonly<{
                 const observation = request.actionId === 'machines.services.list' ? request.context.machineServicesListResource?.observation : undefined;
                 let nativeMatches: Awaited<ReturnType<typeof readMachineServicePreflightNativeMatches>> | undefined;
                 const listSnapshot = (services: MachineServiceRowV1[]): MachineServicesListResultV1 => {
-                    if (!preflight) return { kind: 'snapshot', services };
+                    if (!preflight) {
+                        if (!includeUsage) return { kind: 'snapshot', services };
+                        const now = Date.now();
+                        return { kind: 'snapshot', services: services.map(row => {
+                            const usage = row.generation === null ? undefined : serviceUsage.get(row.generation);
+                            const running = row.state === 'running' || row.state === 'healthy' || row.state === 'unhealthy';
+                            return { ...row, usage: running && usage && now < usage.sampledAt + MACHINE_SERVICE_USAGE_EXPIRY_MS
+                                ? usage : null };
+                        }) };
+                    }
                     const ports = nativeMatches?.ports.filter(port => !services.some(service => service.port === port)) ?? [];
                     const names = nativeMatches?.names.filter(name => !services.some(service => service.name === name
                         || service.native?.displayName === name || service.nativeInstance?.nativeResourceId === name)) ?? [];
@@ -426,7 +439,9 @@ export function createMachineServicesRuntime(input: Readonly<{
                         const homeServerIdentityId = await resolveServerProfileHomeIdentityId(target.serverId);
                         let released = false;
                         let pushActive = false;
+                        let releaseUsage: (() => void) | undefined;
                         let pushDirty = false;
+                        let usageDirty = false;
                         let pushing = false;
                         let lastFallbackDigest = '';
                         const isClosed = () => disposed || lifetime.signal.aborted || released || observation.signal.aborted;
@@ -434,13 +449,15 @@ export function createMachineServicesRuntime(input: Readonly<{
                             if (!pushActive || pushing || isClosed() || !observation.emit) return;
                             pushing = true;
                             try {
-                                while (pushDirty && !isClosed()) {
-                                    pushDirty = false;
-                                    if (isClosed()) return;
-                                    const next = await projectServices(request, serviceId, selection);
-                                    if (isClosed()) return;
-                                    projection = next;
-                                    await observation.emit(listSnapshot(next.rows), 'pages');
+                                while ((pushDirty || usageDirty) && !isClosed()) {
+                                    usageDirty = false;
+                                    if (pushDirty) {
+                                        pushDirty = false;
+                                        const next = await projectServices(request, serviceId, selection);
+                                        if (isClosed()) return;
+                                        projection = next;
+                                    }
+                                    if (projection) await observation.emit(listSnapshot(projection.rows), 'pages');
                                 }
                             } catch {
                                 if (!isClosed() && lastFallbackDigest) observation.invalidate(lastFallbackDigest);
@@ -461,7 +478,8 @@ export function createMachineServicesRuntime(input: Readonly<{
                         activatePush = () => {
                             if (isClosed()) return;
                             pushActive = true;
-                            if (pushDirty) void drainPush();
+                            if (includeUsage && !preflight) releaseUsage = input.demandLatestUsage?.();
+                            if (pushDirty || usageDirty) void drainPush();
                         };
                         const selectedIntentRevision = (intent: Intent | null) => revision(preflight
                             ? (intent?.watches.watches ?? []).filter(watch => matchesPreflight(rows.unknown(watch, target.machineId)))
@@ -506,12 +524,24 @@ export function createMachineServicesRuntime(input: Readonly<{
                             }
                         });
                         if (!environmentId) intentListeners.add(intentChanged);
+                        const usageChanged = (sampledAt: number) => {
+                            if (isClosed()) return;
+                            if (!observation.emit) {
+                                observation.invalidate(`sha256:${revision([sampledAt])}`);
+                                return;
+                            }
+                            usageDirty = true;
+                            if (pushActive) void drainPush();
+                        };
+                        if (includeUsage && !preflight) usageListeners.add(usageChanged);
                         let accessSubscription: { dispose(): Promise<void> } | undefined;
                         const dispose = async () => {
                             if (released) return;
                             released = true;
                             observation.signal.removeEventListener('abort', dispose);
                             intentListeners.delete(intentChanged);
+                            usageListeners.delete(usageChanged);
+                            releaseUsage?.();
                             subscription.dispose();
                             await accessSubscription?.dispose();
                         };
@@ -658,7 +688,8 @@ export function createMachineServicesRuntime(input: Readonly<{
                 ? handle.captureAccounting?.(signal) : undefined));
             const captures = prepared.flatMap(entry => entry.status === 'fulfilled' && entry.value ? [entry.value] : []);
             const batches = captures.length ? (await import('./nativeComposeLifecycle')).readNativeComposeAccountingBatches(captures, signal) : undefined;
-            return await Promise.all(handles.map(async (handle, index) => {
+            const sampledAt = Date.now();
+            const collected = await Promise.all(handles.map(async (handle, index) => {
                 const entry = prepared[index]!;
                 const result = entry.status === 'rejected' ? accountingFailure(entry.reason, signal)
                     : entry.value === null ? unavailable('unavailable')
@@ -669,6 +700,19 @@ export function createMachineServicesRuntime(input: Readonly<{
                 return { serviceId: handle.serviceId, cpuPercent: sumKnown(samples.map(sample => sample.cpuPercent)),
                     memoryBytes: sumKnown(samples.map(sample => sample.memoryBytes)) };
             }));
+            if (!disposed) {
+                const previous = serviceUsage;
+                serviceUsage = new Map();
+                for (const [index, { cpuPercent, memoryBytes }] of collected.entries()) {
+                    const handle = handles[index]!;
+                    if (!handle.isCurrent() || handle.retirementSignal.aborted || cpuPercent === null && memoryBytes === null) continue;
+                    serviceUsage.set(handle.instanceId, { sampledAt, cpuPercent, memoryBytes });
+                }
+                if (previous.size || serviceUsage.size) {
+                    for (const publish of usageListeners) publish(sampledAt);
+                }
+            }
+            return collected;
         } finally { await lease.release(); }
     }
     async function canReadHistory(serviceId: string, request: MachineServiceDisclosureRequest): Promise<boolean> {

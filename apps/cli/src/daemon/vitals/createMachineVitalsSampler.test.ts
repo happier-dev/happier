@@ -617,6 +617,26 @@ describe('createMachineVitalsSampler', () => {
         await sampler.stop();
     });
 
+    it('samples once a minute while a Services list is the only monitoring viewer', async () => {
+        const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'while_viewing', intervalMs: 2_000 } });
+        const reads: number[] = [];
+        const sampler = await setup({ readPolicy: () => policy }, async () =>
+            JSON.stringify({ busy: 20, total: 100, rx: 30, tx: 60, mem: 100, cpuPct: null } satisfies CounterFixture),
+        input => reads.push(input.intervalMs));
+        await sampler.start();
+        const release = sampler.demand('service_list');
+        try {
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(reads).toEqual([60_000, 60_000]);
+            release();
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(reads).toHaveLength(2);
+        } finally {
+            release();
+            await sampler.stop();
+        }
+    });
+
     it('preserves helper backoff when a watch renews before its first successful sample', async () => {
         const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'while_viewing', intervalMs: 2_000 } });
         const starts: number[] = [];

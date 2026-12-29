@@ -13,7 +13,9 @@ import { createCounterRateReader } from './readers/counterRates';
 import type { MachineVitalsMinuteCountersV1, MachineVitalsReader, MachineVitalsReaderResult } from './readers/types';
 import { omitMachineVitalsInotify } from './projectMachineVitalsRead';
 
-const MINUTE_MS = 60_000;
+import { MACHINE_SERVICE_USAGE_INTERVAL_MS } from '@happier-dev/protocol/actions/specs/machine/services';
+
+const MINUTE_MS = MACHINE_SERVICE_USAGE_INTERVAL_MS;
 export const MACHINE_VITALS_LIVE_INTERVAL_MS = 2_000;
 const HOUR_MS = 60 * MINUTE_MS;
 
@@ -57,7 +59,7 @@ export interface MachineVitalsSampler {
     subscribe(listener: (event: SampleEvent) => void): () => void;
     /** Observe each settled tick, including repeated reader failures. */
     subscribe(listener: () => void, phase: 'settled'): () => void;
-    demand(view: 'summary' | 'live'): () => void;
+    demand(view: 'summary' | 'live' | 'service_list'): () => void;
     demandOverview(includeInotify?: boolean): () => void;
     /** A successful parked reply can resume its accounting from the delivered cursor. */
     demandWatch(view: MachineVitalsWatchView, cursor: number): (rearming: boolean) => void;
@@ -102,6 +104,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
     let lives = 0;
     let overviews = 0;
     let inotifyViewers = 0;
+    let serviceLists = 0;
     let releaseMonitoring: (() => void) | null = null;
     let cpuCounterDelta = createCounterRateReader();
     let networkCounterDelta = createCounterRateReader();
@@ -112,7 +115,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
     const samplingAllowed = () => {
         const monitoring = readPolicy()?.monitoring;
         return monitoring !== undefined && monitoring.mode !== 'off'
-            && (monitoring.mode === 'always' || lives + summaries + overviews > 0);
+            && (monitoring.mode === 'always' || lives + summaries + overviews + serviceLists > 0);
     };
     const isSampling = () => running && samplingAllowed();
     const isMonitoringOff = () => readPolicy()?.monitoring.mode === 'off';
@@ -317,7 +320,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         return reading;
     }
 
-    function demand(view: 'summary' | 'live' | 'overview' | 'overview_details', cursor?: number): (rearming?: boolean) => void {
+    function demand(view: 'summary' | 'live' | 'overview' | 'overview_details' | 'service_list', cursor?: number): (rearming?: boolean) => void {
         const wasSampling = samplingAllowed();
         // Preserve the parked watch's observations through transport settlement,
         // but restart accounting if the cursor is unrelated or a minute was missed.
@@ -326,6 +329,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         function adjustDemand(by: 1 | -1) {
             if (view === 'live') lives += by;
             else if (view === 'summary') summaries += by;
+            else if (view === 'service_list') serviceLists += by;
             else {
                 overviews += by;
                 if (view === 'overview_details') inotifyViewers += by;

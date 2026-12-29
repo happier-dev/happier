@@ -508,7 +508,7 @@ export const ServicesColumnView = React.memo(function ServicesColumnView(
         ) : null}
         {[...openEnvironments].flatMap((environmentId) => {
           const machineId = machineOf(environmentId);
-          return machineId && serverId ? [<ProjectsTreeEnvironmentRead key={environmentId} onChildren={publishChildren}
+          return machineId && serverId ? [<ProjectsTreeEnvironmentRead key={environmentId} onChildren={publishChildren} showUsage
             environment={{ environmentId, serverId, machineId }} />] : [];
         })}
         {/* The tree's rows in drawn order, disclosed children included: the one list-row rule runs between them. */}

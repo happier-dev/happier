@@ -221,7 +221,7 @@ import { deploymentOverviewArrival } from './deploymentOverviewArrival';
 import { useMachineServicesList } from '@/components/machines/services/useMachineServicesList';
 import { Collection, ListSelectionActionBar, useHappierCollection, useListMultiSelectionController, type CollectionAnatomy, type CollectionField, type CollectionRowActions } from '@happier-dev/plugin-ui';
 import type { CollectionConditionBindings } from '@happier-dev/plugin-ui/components';
-import { MachineServiceStateWord, machineServiceColumnFields, machineServiceStateField } from '@/components/machines/services/machineServiceColumns';
+import { MachineServiceStateWord, formatServiceUsage, machineServiceColumnFields, machineServiceStateField } from '@/components/machines/services/machineServiceColumns';
 import { machineServiceIcon, machineServiceStateLabel } from '@/components/machines/services/machineServicesPresentation';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { readDeploymentFailureRecoverySentencesV1, type DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -3367,7 +3367,8 @@ function EnvironmentServiceRows(
     glyph: (item) => <Icon name={item.row ? machineServiceIcon(item.row) : 'cube'} size={ICON_SIZE.md} color={theme.colors.text.secondary} />,
     title: (item) => item.service.name,
     // What it is, then (on a phone, where the columns drop) where it is reached; volumes always stay on this line.
-    byline: (item, layout) => <EnvironmentServiceByline item={item} columns={layout?.fieldColumns === true} />,
+    byline: (item, layout) => <EnvironmentServiceByline item={item} columns={layout?.fieldColumns === true}
+      usage={item.row && layout?.fieldColumns !== true ? formatServiceUsage(list.usageFor(item.row.serviceId)) : null} />,
     // A phone drops the State column, so the state leads the second line instead (R14-D10), from the same owner.
     bylineLead: (item, layout) => layout?.fieldColumns === true ? null
       : item.row ? <MachineServiceStateWord row={item.row} />
@@ -3378,13 +3379,13 @@ function EnvironmentServiceRows(
           ? <MiddleEllipsisText variant="meta" style={[styles.mono, styles.cellQuiet]} value={item.serves.join(', ')} />
           : <Text variant="meta" style={styles.cellQuiet}>—</Text> }] : []),
       // Memory and State come from the service owner, so a stop the person asked for reads as that stop (FIDELITY G10).
-      ...machineServiceColumnFields<EnvironmentServiceItem>(serviceRowOf).filter((field) => field.key === 'memory'),
+      ...machineServiceColumnFields<EnvironmentServiceItem>(serviceRowOf, list.usageFor).filter((field) => field.key === 'memory' || field.key === 'cpu'),
       stateField,
     ],
     accessibilityLabel: (item) => item.row ? `${item.service.name}, ${machineServiceStateLabel(item.row)}` : item.service.name,
     testID: (item) => `project-deployments.environment.services.${item.service.name}`,
     columnTitles: { title: t('machineServices.columns.service') },
-  }), [anyReached, stateField, props.neverStarted, props.stoppedService, theme.colors.text.secondary]);
+  }), [anyReached, stateField, props.neverStarted, props.stoppedService, list.usageFor, theme.colors.text.secondary]);
   // Each row's one ⋯ (DESIGN-ACCEPT-OWNED-1202 §1 e): its operations join the list's own row menu, beside Select,
   // instead of a second menu of the row's own.
   const menuFor = React.useCallback((item: EnvironmentServiceItem): CollectionRowActions => {
@@ -3536,8 +3537,9 @@ function describeUsedConnection(edge: DeploymentConnection, detail: DeploymentEn
     onPress: onOpenDatabase && edge.service === null ? () => onOpenDatabase(edge.id) : null };
 }
 
-function EnvironmentServiceByline(props: Readonly<{ item: EnvironmentServiceItem; columns: boolean }>) {
+function EnvironmentServiceByline(props: Readonly<{ item: EnvironmentServiceItem; columns: boolean; usage: string | null }>) {
   const { service, serves, stores } = props.item;
+  const { usage } = props;
   const connections = [
     ...(!props.columns && serves.length ? [t('projects.deployments.overviewStatus.serviceServes', { hosts: serves.join(', ') })] : []),
     ...(stores.length ? [t('projects.deployments.overviewStatus.serviceStores', { paths: stores.join(', ') })] : []),
@@ -3547,6 +3549,7 @@ function EnvironmentServiceByline(props: Readonly<{ item: EnvironmentServiceItem
       {service.reference
         ? <Text variant="meta" style={[styles.cellQuiet, styles.mono]} numberOfLines={1}>{service.reference}</Text>
         : <Text variant="meta" style={styles.cellQuiet} numberOfLines={1}>{t('projects.deployments.serviceBuiltHere')}</Text>}
+      {usage ? <Text variant="meta" style={[styles.cellQuiet, styles.mono]}>{usage}</Text> : null}
       {connections ? <Text testID={`project-deployments.environment.services.${service.name}.connections`}
         variant="meta" style={styles.cellQuiet} numberOfLines={1}>{connections}</Text> : null}
     </View>

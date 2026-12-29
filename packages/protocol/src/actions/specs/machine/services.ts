@@ -27,6 +27,8 @@ export type MachineServiceActionId = typeof MACHINE_SERVICE_FRONTDOOR_ACTION_IDS
 export const MachineServiceActionIdSchema = lazyZodSchema(() => z.enum(MACHINE_SERVICE_FRONTDOOR_ACTION_IDS));
 const id = () => z.string().check(z.trim(), z.minLength(1));
 const machineTarget = () => ({ serverId: id(), machineId: id() });
+export const MACHINE_SERVICE_USAGE_INTERVAL_MS = 60_000;
+export const MACHINE_SERVICE_USAGE_EXPIRY_MS = 2 * MACHINE_SERVICE_USAGE_INTERVAL_MS;
 const unavailable = lazyZodSchema(() => z.strictObject({ kind: z.literal('unavailable'), reason: ManagedServiceUnavailableReasonV1Schema }));
 
 /** Canonical Services projection. An unavailable retained definition grants no executable or native custody. */
@@ -43,6 +45,11 @@ export const MachineServiceRowV1Schema = lazyZodSchema(() => z.strictObject({
   native: z.optional(ManagedServiceNativeStateV1Schema),
   configuration: z.optional(z.nullable(z.pick(DeploymentReviewServiceV1Schema, { ports: true }))),
   accounting: MachineServiceNativeRuntimeFactsV1Schema.shape.accounting,
+  usage: z.optional(z.nullable(z.strictObject({
+    sampledAt: z.number().check(z.int(), z.nonnegative()),
+    cpuPercent: z.nullable(z.number().check(z.nonnegative())),
+    memoryBytes: z.nullable(z.number().check(z.nonnegative())),
+  }))),
   health: z.optional(z.strictObject({
     since: MachineServiceNativeRuntimeFactsV1Schema.shape.healthSince,
     status: HealthCheckStatusV1Schema,
@@ -88,7 +95,7 @@ export const MachineServiceDiscoveryCandidateV1Schema = lazyZodSchema(() => z.st
 }));
 export type MachineServiceDiscoveryCandidateV1 = z.infer<typeof MachineServiceDiscoveryCandidateV1Schema>;
 export const MachineServicesListInputV1Schema = lazyZodSchema(() => z.strictObject({
-  ...machineTarget(), environmentId: z.optional(id()), composeService: z.optional(id()),
+  ...machineTarget(), environmentId: z.optional(id()), composeService: z.optional(id()), includeUsage: z.optional(z.literal(true)),
   /** Advisory exact query over managed-service and available Machine-native facts. */
   preflight: z.optional(z.strictObject({
     ports: z.array(LocalServiceEndpointV1Schema.shape.port),

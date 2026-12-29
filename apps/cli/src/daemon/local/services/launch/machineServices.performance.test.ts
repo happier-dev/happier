@@ -27,7 +27,7 @@ import { createCliActionExecutor } from '@/session/actions/createCliActionExecut
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { DaemonPluginUiResourceReadResponseSchema, DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { DaemonPluginUiResourceReadResponseSchema, DaemonPluginUiResourceWatchNextResponseSchema, DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import type { RpcHandler } from '@/api/rpc/types';
 import * as persistence from '@/persistence';
@@ -266,7 +266,7 @@ describe('Machine Services exact demand cost', () => {
         const next = handlers.get(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT)!;
         const close = handlers.get(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE)!;
         const read = handlers.get(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)!;
-        const listInput = target;
+        const listInput = { ...target, includeUsage: true as const };
         const request = { machineId: target.machineId, resource: { hostRead: 'machines.services.list', input: listInput },
             subscriptionId: 'services-resource-cost' };
         const readRequest = { machineId: target.machineId, resource: request.resource };
@@ -323,6 +323,15 @@ describe('Machine Services exact demand cost', () => {
                 { serviceId: 'instance/worker', cpuPercent: null, memoryBytes: 256 },
             ]);
             expect(accountingSamples).toBe(2);
+            const usageEvent = DaemonPluginUiResourceWatchNextResponseSchema.parse(await next(
+                { ...request, waitMs: DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS }, ingress));
+            if (!usageEvent.ok || usageEvent.status !== 'event' || usageEvent.event.kind !== 'pages') throw new Error('Expected the usage snapshot push');
+            const [usagePage] = usageEvent.event.pages;
+            expect(MachineServicesListResultV1Schema.parse(JSON.parse(Buffer.from(usagePage!.bytesBase64, 'base64').toString('utf8'))))
+                .toMatchObject({ kind: 'snapshot', services: expect.arrayContaining([
+                    expect.objectContaining({ serviceId: 'instance/web', usage: { sampledAt: expect.any(Number), cpuPercent: null, memoryBytes: 256 } }),
+                    expect.objectContaining({ serviceId: 'instance/worker', usage: null }),
+                ]) });
             expect(listReads()).toBe(baseline + 3);
             // These callbacks are the Account HTTP access-read boundary used by disclosure.
             expect(await runtime.canReadHistory('instance/web', { requesterAccountId: accountId,

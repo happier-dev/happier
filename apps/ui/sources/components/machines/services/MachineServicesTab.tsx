@@ -52,10 +52,7 @@ import { MachineDeploymentRolesSection, machineDeploymentRoleRows } from './Mach
 import { MachineServicePage } from './MachineServicePage';
 import { MachineServiceStateWord, machineServiceBylineLead, machineServiceByline, machineServiceColumnFields, renderMachineServicePort } from './machineServiceColumns';
 import { MachineServiceWatchMenu } from './MachineServiceWatchMenu';
-import {
-  useMachineServicesList,
-  type MachineServicesListState,
-} from './useMachineServices';
+import { useMachineServicesList } from './useMachineServices';
 
 type ServicesParams = Extract<MachinePageTabParams, { id: 'services' }>;
 
@@ -79,6 +76,7 @@ function MachineServicesTabBody(props: MachinePageTabBodyProps) {
     serverId: props.serverId,
     machineId: props.machineId,
     active: presented,
+    includeUsage: true,
   });
   const setParams = props.setParams;
   const open = React.useCallback(
@@ -122,8 +120,7 @@ function MachineServicesTabBody(props: MachinePageTabBodyProps) {
 function MachineServicesList(
   props: MachinePageTabBodyProps &
     Readonly<{
-      list: MachineServicesListState &
-        Readonly<{ refresh: () => Promise<void> }>;
+      list: ReturnType<typeof useMachineServicesList>;
       active: boolean;
       onOpen: (serviceId: string | null) => void;
     }>,
@@ -279,13 +276,14 @@ function MachineServicesList(
       byline: (item, layout) => item.kind === 'environment'
         ? t('machineServices.environmentRow.services', { count: item.rows.length })
         : machineServiceByline(item.row, layout?.fieldColumns === true,
-            item.row.environmentId ? environments.headers.get(item.row.environmentId)?.railpack : undefined),
+            item.row.environmentId ? environments.headers.get(item.row.environmentId)?.railpack : undefined,
+            list.usageFor(item.row.serviceId)),
       bylineLead: (item) => item.kind === 'environment' ? environmentLead(item.rows) : machineServiceBylineLead(item.row),
       // The port it listens on: a mono chip in the row's end column on a phone, the Ports column on a wide page.
       titleMeta: (item) => item.kind === 'service' ? renderMachineServicePort(item.row) : null,
       titleMetaAlign: 'row',
       // Ports, Memory and Up line up in tabular columns (lab `services/list`); the shared list drops them on a phone.
-      fields: machineServiceColumnFields<ServicesListItem>((item) => item.kind === 'service' ? item.row : null),
+      fields: machineServiceColumnFields<ServicesListItem>((item) => item.kind === 'service' ? item.row : null, list.usageFor),
       accessibilityLabel: (item) => item.kind === 'environment'
         ? `${environmentTitle(item.environmentId)}, ${t('machineServices.environmentRow.services', { count: item.rows.length })}`
         : `${machineServiceDisplayName(item.row)}, ${t(`machineServices.state.${item.row.state}`)}`,
@@ -293,7 +291,7 @@ function MachineServicesList(
         ? `machine-services-environment-${item.environmentId}` : `machine-service-${item.row.serviceId}`,
       columnTitles: { title: t('machineServices.columns.service'), titleMeta: t('machineServices.columns.port') },
     }),
-    [closedEnvironments, environmentLink, environmentTitle, environments.headers, narrow, theme.colors.text.secondary, theme.space.s20, theme.space.s8,
+    [closedEnvironments, environmentLink, environmentTitle, environments.headers, list.usageFor, narrow, theme.colors.text.secondary, theme.space.s20, theme.space.s8,
       toggleEnvironment],
   );
 

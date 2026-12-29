@@ -23,6 +23,7 @@ export function createApiMachineServicesBinding(input: Readonly<{
     machineId: string;
     readMetadata(): MachineMetadataFieldReadV1;
     captureMetadataPort(): MachineMetadataFieldPortV1;
+    demandLatestUsage?: Parameters<typeof createMachineServicesRuntime>[0]['demandLatestUsage'];
     restoreEnvironmentServices?: Parameters<typeof createMachineServicesRuntime>[0]['restoreEnvironmentServices'];
     readInstalledRuntime?: Parameters<typeof attachInfrastructureServiceHealthNotices>[0]['readInstalledRuntime'];
 }>) {
@@ -43,6 +44,7 @@ export function createApiMachineServicesBinding(input: Readonly<{
                 const serverId = await resolveServerProfileHomeIdentityId(input.profileId);
                 return serverId ? createMachineServicesRuntime({ target: { serverId, machineId: input.machineId },
                     readMetadata: input.readMetadata, captureMetadataPort: input.captureMetadataPort,
+                    demandLatestUsage: input.demandLatestUsage,
                     onSummary: input.publishSummary,
                     restoreEnvironmentServices: input.restoreEnvironmentServices }) : null;
             })();

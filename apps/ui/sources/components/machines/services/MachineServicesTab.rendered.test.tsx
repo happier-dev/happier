@@ -563,6 +563,16 @@ describe('MachineServicesTab rendered production wiring', () => {
             expect(classify).toHaveBeenCalledTimes(100);
             expect(screen.getTextContent()).toContain(t('machineServices.environmentRow.services', { count: 1 }));
             expect(screen.getTextContent().indexOf('Worker 01')).toBeLessThan(screen.getTextContent().indexOf('Worker 02'));
+            classify.mockClear();
+            compare.mockClear();
+            const withUsage = MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [
+                ...rows.slice(0, -1),
+                { ...moved, usage: { sampledAt: Date.now(), cpuPercent: 41, memoryBytes: 92_274_688 } },
+            ] });
+            await resource.publish(withUsage);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('41%'));
+            expect(classify).not.toHaveBeenCalled();
+            expect(compare).not.toHaveBeenCalled();
         } finally {
             classify.mockRestore();
             compare.mockRestore();
@@ -1068,6 +1078,56 @@ describe('MachineServicesTab rendered production wiring', () => {
         expect(screen.findHostByTestId('machine-service-stop')).toBeNull();
     });
 
+    it('shows recent usage for thirty services through one list read and omits old samples', async () => {
+        const sampledAt = Date.now();
+        const services = Array.from({ length: 30 }, (_, index) => ({
+            ...service(`Usage ${index}`),
+            state: 'running' as const,
+            usage: { sampledAt: index === 1 ? sampledAt - 180_000 : sampledAt,
+                cpuPercent: index === 1 ? 93 : 37, memoryBytes: index === 1 ? 549_453_824 : 80_740_352 },
+        }));
+        const list = answerResource({ kind: 'snapshot', services });
+        const { screen } = await mount();
+        try {
+            await vi.waitFor(() => expect(list.reads).toBe(1));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('37%'));
+            expect(screen.getTextContent()).toContain('77 MiB');
+            expect(screen.getTextContent()).not.toContain('93%');
+            expect(list.reads).toBe(1);
+        } finally { await screen.unmount(); }
+    });
+
+    it('keeps Services usage visible until a minute sample that arrives two seconds late', async () => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        const sampledAt = Date.now();
+        const row = { ...service('Usage'), state: 'running' as const };
+        const list = answerResource({ kind: 'snapshot', services: [
+            { ...row, usage: { sampledAt, cpuPercent: 37, memoryBytes: 80_740_352 } },
+        ] });
+        let mounted: Awaited<ReturnType<typeof mount>> | undefined;
+        try {
+            const { screen } = mounted = await mount();
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('37%'));
+            await act(async () => { await vi.advanceTimersByTimeAsync(sampledAt + 62_000 - Date.now()); });
+            expect(screen.getTextContent()).toContain('37%');
+            expect(screen.getTextContent()).toContain('77 MiB');
+
+            await list.publish({ kind: 'snapshot', services: [
+                { ...row, usage: { sampledAt: sampledAt + 60_000, cpuPercent: 41, memoryBytes: 92_274_688 } },
+            ] });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('41%'));
+            expect(screen.getTextContent()).toContain('88 MiB');
+
+            await act(async () => { await vi.advanceTimersByTimeAsync(sampledAt + 179_999 - Date.now()); });
+            expect(screen.getTextContent()).toContain('41%');
+            await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+            expect(screen.getTextContent()).not.toContain('41%');
+            expect(screen.getTextContent()).not.toContain('88 MiB');
+        } finally {
+            try { await mounted?.screen.unmount(); } finally { vi.useRealTimers(); }
+        }
+    });
+
     it('reads the current Services list after remount and still receives a real change', async () => {
         const list = answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [service('Web')] }));
         let mounted = await mount();
@@ -1089,7 +1149,7 @@ describe('MachineServicesTab rendered production wiring', () => {
         const row = service('Postgres', { port: 5432, nativeInstance: {
             adapter: { pluginId: 'happier.machine.services', localId: 'systemd' }, nativeResourceId: 'postgresql.service',
         }, native: { phase: 'running', readiness: 'ready', displayName: 'PostgreSQL service' } });
-        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        const list = answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
         answerAction('machines.services.detail', () => ({ kind: 'service', service: row,
             accounting: { kind: 'sample', samples: [{ nativeResourceId: 'postgresql.service', cpuPercent: 3, memoryBytes: 64 * 1024 * 1024 }] } }));
         answerResource(ManagedServiceNativeLogResultV1Schema.parse({ kind: 'page', page: {
@@ -1106,10 +1166,12 @@ describe('MachineServicesTab rendered production wiring', () => {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('64 MiB'));
         expect(screen.findHostByTestId('machine-service-facts')).not.toBeNull();
         expect(screen.findHostByTestId('machine-service-restart')).not.toBeNull();
+        expect(list.reads).toBe(1);
         await screen.pressByTestIdAsync('machine-service-back');
         await measureMountedCollections(screen);
         expect(setParams).toHaveBeenLastCalledWith({ id: 'services' });
         expect(screen.findHostByTestId('machine-service-postgres')).not.toBeNull();
+        expect(list.reads).toBe(1);
     });
 
     it('says why a Can use person has no way to add a service, on the empty and the listed page', async () => {

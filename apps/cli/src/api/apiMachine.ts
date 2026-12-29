@@ -1015,6 +1015,7 @@ export class ApiMachineClient {
         discardUnverifiedIrohEndpoint: state => this.discardUnverifiedIrohEndpoint(state),
         synchronizeIrohMachineEndpointAuthority: (state, hadEndpoint) => this.synchronizeIrohMachineEndpointAuthority(state, hadEndpoint),
     });
+    private machineVitalsSampler: DaemonMachineVitalsRoutes['sampler'] | undefined;
     private machineServicesBinding: ReturnType<typeof createApiMachineServicesBinding> | null = null;
     private scheduledObservation: ReturnType<typeof registerDaemonScheduledRpcHandlers> | null = null;
     private machineRebootAction: ReturnType<typeof createMachineRebootAction> | null = null;
@@ -4141,6 +4142,7 @@ export class ApiMachineClient {
     private getMachineServicesBinding() {
         return this.machineServicesBinding ??= createApiMachineServicesBinding({ profileId: this.machineRuntimeServerId,
             machineId: this.machine.id, readMetadata: () => this.getMachineMetadataSnapshot(),
+            demandLatestUsage: () => this.machineVitalsSampler?.demand('service_list'),
             readInstalledRuntime: async signal => {
                 const runtime = await this.resolveInstalledAccountRuntime(signal);
                 return runtime ? { ...runtime, isCurrent: runtime.isCustodyCurrent } : null;
@@ -4221,6 +4223,7 @@ export class ApiMachineClient {
     }
 
     registerMachineVitalsRoutes(options: DaemonMachineVitalsRoutes): void {
+        this.machineVitalsSampler = options.sampler;
         registerDaemonMachineVitalsRpcHandlers(this.rpcHandlerManager, { ...options, machineId: this.machine.id,
             canReadServiceHistory: (serviceId, admitted) => this.getMachineServicesBinding().canReadHistory(serviceId, {
                 requesterAccountId: admitted.accountId,
