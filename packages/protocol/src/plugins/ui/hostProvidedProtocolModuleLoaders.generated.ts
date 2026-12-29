@@ -1482,7 +1482,6 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/embed/embedConfigV1': () => require('@happier-dev/protocol/embed/embedConfigV1'),
     '@happier-dev/protocol/embed/embedSessionOptionsV1': () => require('@happier-dev/protocol/embed/embedSessionOptionsV1'),
     '@happier-dev/protocol/embed/embedSessionRecipientBindingSchemasV1': () => require('@happier-dev/protocol/embed/embedSessionRecipientBindingSchemasV1'),
-    '@happier-dev/protocol/embed/embedSessionRecipientBindingV1': () => require('@happier-dev/protocol/embed/embedSessionRecipientBindingV1'),
     '@happier-dev/protocol/embed/embedSessionRecipientBindingV2': () => require('@happier-dev/protocol/embed/embedSessionRecipientBindingV2'),
     '@happier-dev/protocol/embed/embedStyleV1': () => require('@happier-dev/protocol/embed/embedStyleV1'),
     '@happier-dev/protocol/embed/index': () => require('@happier-dev/protocol/embed/index'),
