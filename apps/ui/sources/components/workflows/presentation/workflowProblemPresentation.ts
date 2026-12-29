@@ -217,6 +217,12 @@ const WORKFLOW_PROBLEM_SHAPES = {
     workflow_not_set_up: { repair: 'none', accessibilitySemantics: 'alert' },
     workflow_tests_failed: { repair: 'none', accessibilitySemantics: 'alert' },
     browser_check_not_met: { repair: 'none', accessibilitySemantics: 'alert' },
+    // A test that wasn't set up: the Run page names what is missing and already offers another Run.
+    browser_request_rules_unsupported: { repair: 'none', accessibilitySemantics: 'alert' },
+    browser_request_unanswered: { repair: 'none', accessibilitySemantics: 'alert' },
+    test_inbox_invalid_pattern: { repair: 'none', accessibilitySemantics: 'alert' },
+    test_inbox_service_missing: { repair: 'none', accessibilitySemantics: 'alert' },
+    test_inbox_service_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     legacy_conversion_unsupported: { repair: 'none', accessibilitySemantics: 'alert' },
     native_goal_owner: { repair: 'none', accessibilitySemantics: 'alert' },
     session_already_started: { repair: 'none', accessibilitySemantics: 'alert' },
