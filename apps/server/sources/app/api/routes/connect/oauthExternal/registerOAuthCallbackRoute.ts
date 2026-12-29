@@ -401,15 +401,17 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                     error: "invalid_state",
                 }, selectedReturnUrl);
             }
+            const finishVerification = (result: Record<string, string>) =>
+                finishGitHubApp({ ...result, registrationId: binding.registrationId }, selectedReturnUrl);
             if (oauthError) {
-                return finishGitHubApp({
+                return finishVerification({
                     error: oauthError,
-                }, selectedReturnUrl);
+                });
             }
             if (!code) {
-                return finishGitHubApp({
+                return finishVerification({
                     error: "missing_code",
-                }, selectedReturnUrl);
+                });
             }
             const resolved = await resolveGitHubAppInstallationVerificationOAuth({
                 ...binding.authentication,
@@ -418,13 +420,13 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                 env: requestHomeEnv,
             });
             if (resolved.status !== "ready") {
-                return finishGitHubApp({
+                return finishVerification({
                     error: resolved.status === "forbidden" || resolved.status === "not_found"
                         ? "github_app_forbidden"
                         : resolved.status === "registration_revision_conflict" || resolved.status === "github_app_not_configured"
                             ? "auth_provider_configuration_changed"
                             : resolved.status,
-                }, selectedReturnUrl);
+                });
             }
             try {
                 const exchanged = await exchangeOAuthCodeForProfile({
@@ -452,21 +454,20 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                     administrator,
                 });
                 if (verified.status !== "verified") {
-                    return finishGitHubApp({
+                    return finishVerification({
                         error: verified.status === "registration_revision_conflict"
                             ? "auth_provider_configuration_changed"
                             : verified.status,
-                    }, selectedReturnUrl);
+                    });
                 }
-                return finishGitHubApp({
+                return finishVerification({
                     verified: "1",
-                    registrationId: binding.registrationId,
                     installationId: verified.installation.id,
-                }, selectedReturnUrl);
+                });
             } catch {
-                return finishGitHubApp({
+                return finishVerification({
                     error: "github_administrator_evidence_unavailable",
-                }, selectedReturnUrl);
+                });
             }
         }
 

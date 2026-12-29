@@ -312,8 +312,10 @@ starts a fresh OAuth proof with the registered App, checks the returned GitHub u
 an installation token to prove that user administers the exact organization. The callback is
 bound to the actor, owner, registration revision, security revision, installation revision,
 network-policy fingerprint, installation id, and organization id. A changed fact makes the
-attempt fail closed. Successful verification records the observed organization identity,
-permissions, repository selection, suspension state, and events.
+attempt fail closed. A recognized browser callback includes the bound App registration ID
+on success and failure so the App can return to the initiating page. Successful verification
+records the observed organization identity, permissions, repository selection, suspension
+state, and events.
 
 Installation administration separates current access requirements from prospective setup and
 repair requirements. `requirements` includes enabled Home identity providers, enabled Team

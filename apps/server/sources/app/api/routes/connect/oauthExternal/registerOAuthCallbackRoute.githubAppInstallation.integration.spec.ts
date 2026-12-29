@@ -240,6 +240,7 @@ describe("OAuth callback GitHub App installation verification", () => {
         expect(response.statusCode).toBe(302);
         const redirect = new URL(response.headers.location as string);
         expect(redirect.searchParams.get("error")).toBe("team_authentication_required");
+        expect(redirect.searchParams.get("registrationId")).toBe(created.registration.id);
         expect(redirect.searchParams.get("verified")).toBeNull();
         expect(await db.gitHubAppInstallation.count()).toBe(0);
     });
