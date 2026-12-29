@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
@@ -31,8 +31,11 @@ describe('buildServerBinaryArtifactPayload', () => {
     const faces = ['Inter-Regular.ttf', 'NotoEmoji[wght].ttf', 'LICENSE-Inter.txt'];
     for (const filename of faces) writeFileSync(join(fontSourceDir, filename), `${filename}\n`, 'utf8');
 
+    const stamps = new Map<string, Readonly<Record<string, string>> | undefined>();
     await buildServerBinaryArtifactPayload({
       repoRoot,
+      releaseChannel: 'alpha',
+      releaseVersion: '0.3.0-alpha.7',
       payloadDir,
       includeRuntimeSupport: false,
       serverComponent: 'happier-server-light',
@@ -40,12 +43,14 @@ describe('buildServerBinaryArtifactPayload', () => {
       target: resolveCurrentBinaryTarget({ availableTargets: SERVER_BINARY_TARGETS, platform: 'linux', arch: 'x64' }),
       commandProbe: () => true,
       runCommand: () => {},
-      compileBinary: async ({ outfile }) => writeFileSync(outfile, '#!/bin/sh\n', 'utf8'),
+      compileBinary: async ({ outfile, defines }) => { stamps.set(basename(outfile), defines); writeFileSync(outfile, '#!/bin/sh\n', 'utf8'); },
       readPublicProfileAssetFiles: async () => faces.map(filename => ({ filename, sourcePath: join(fontSourceDir, filename) })),
     });
 
     const staged = faces.filter(filename => existsSync(join(payloadDir, 'assets', 'public-profile', filename)));
     expect(staged).toEqual(faces);
+    // A rolling release keeps the source's base version, so the program is told which release it is.
+    expect(stamps.get('happier-server')).toMatchObject({ __HAPPIER_GUEST_CLI_CHANNEL__: '"alpha"', __HAPPIER_SERVER_RELEASE_VERSION__: '"0.3.0-alpha.7"' });
   });
 
   it('reads the face list from the server-owned module of the repository it packages', async () => {

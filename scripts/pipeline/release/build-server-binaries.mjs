@@ -75,6 +75,7 @@ async function main() {
     const stageDir = join(tempDir, `happier-server-v${version}-${target.os}-${target.arch}`);
     await buildServerBinaryArtifactPayload({
       releaseChannel: channel,
+      releaseVersion: version,
       repoRoot,
       payloadDir: stageDir,
       uiWebDistPath,

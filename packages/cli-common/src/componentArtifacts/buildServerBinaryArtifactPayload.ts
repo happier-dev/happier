@@ -142,6 +142,7 @@ export async function buildServerRuntimeSupportPayload({
 
 export async function buildServerBinaryArtifactPayload({
   releaseChannel = 'publicdev',
+  releaseVersion,
   repoRoot,
   payloadDir,
   uiWebDistPath,
@@ -161,6 +162,8 @@ export async function buildServerBinaryArtifactPayload({
   readPublicProfileAssetFiles = readServerPublicProfileAssetFiles,
 }: {
   releaseChannel?: PublicReleaseRingId;
+  /** The exact release, such as 0.3.0-alpha.7; the packaged manifest keeps only its base version. */
+  releaseVersion?: string;
   repoRoot: string;
   payloadDir: string;
   uiWebDistPath?: string;
@@ -221,7 +224,10 @@ export async function buildServerBinaryArtifactPayload({
     bunCommand,
     runCommand,
     buildRunnerEntrypoint: join(repoRoot, 'packages', 'cli-common', 'scripts', 'buildServerBunBinary.mjs'),
-    defines: { __HAPPIER_GUEST_CLI_CHANNEL__: JSON.stringify(releaseChannel) },
+    defines: {
+      __HAPPIER_GUEST_CLI_CHANNEL__: JSON.stringify(releaseChannel),
+      ...(releaseVersion ? { __HAPPIER_SERVER_RELEASE_VERSION__: JSON.stringify(releaseVersion) } : {}),
+    },
   });
 
   // The compiled executable's import.meta.url is Bun's virtual /$bunfs root, so the server

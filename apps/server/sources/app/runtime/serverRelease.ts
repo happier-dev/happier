@@ -5,6 +5,7 @@ import { readServerGuestCliPayloads } from './serverGuestCliPayload';
 
 declare const __HAPPIER_GUEST_CLI_SOURCE__: GuestCliIdentityV1['source'];
 declare const __HAPPIER_GUEST_CLI_CHANNEL__: GuestCliIdentityV1['channel'];
+declare const __HAPPIER_SERVER_RELEASE_VERSION__: string;
 
 /** The source program's line is explicit: unreleased package stamps can still say 0.2. */
 const GUEST_CLI_LINE = '0.3';
@@ -34,9 +35,11 @@ export function readServerGuestCliIdentity(env: NodeJS.ProcessEnv = process.env)
  * Release automation stamps this package's version at every release (`bump-version`, preview
  * versions), and the binary builds and the deployment image carry that `package.json`, so the
  * server can state which release it is instead of a client inferring it from a host runtime that
- * may not be the same binary. Diagnostic only; never a gate.
+ * may not be the same binary. A rolling release (alpha, dev) keeps the base version in that file,
+ * so its build stamps the exact version. Diagnostic only; never a gate.
  */
 export function readServerReleaseVersion(): string | null {
+    if (typeof __HAPPIER_SERVER_RELEASE_VERSION__ !== 'undefined') return __HAPPIER_SERVER_RELEASE_VERSION__;
     const version = typeof packageJson.version === 'string' ? packageJson.version.trim() : '';
     return version.length > 0 ? version : null;
 }

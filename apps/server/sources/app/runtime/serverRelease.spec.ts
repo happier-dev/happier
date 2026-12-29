@@ -6,7 +6,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { build } from 'esbuild';
 import { afterEach, expect, it, vi } from 'vitest';
-import { readServerGuestCliChannel, readServerGuestCliIdentity } from './serverRelease';
+import packageJson from '../../../package.json' with { type: 'json' };
+import { readServerGuestCliChannel, readServerGuestCliIdentity, readServerReleaseVersion } from './serverRelease';
 import fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { registerServerGuestCliPayloadRoutes } from './serverGuestCliPayload';
@@ -16,6 +17,12 @@ afterEach(() => vi.unstubAllGlobals());
 
 it('retains the source guest CLI channel without a build marker', () => {
     expect(readServerGuestCliChannel()).toBe('publicdev');
+});
+
+it('states the release it was built as, and the package version from source', () => {
+    expect(readServerReleaseVersion()).toBe(packageJson.version);
+    vi.stubGlobal('__HAPPIER_SERVER_RELEASE_VERSION__', '0.3.0-alpha.7');
+    expect(readServerReleaseVersion()).toBe('0.3.0-alpha.7');
 });
 
 it('refuses an unrecognized Home release marker', () => {
