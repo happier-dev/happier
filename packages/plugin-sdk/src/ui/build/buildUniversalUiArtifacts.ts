@@ -187,6 +187,8 @@ async function collectHostedStaticFiles(
                 legalComments: 'none',
                 charset: 'utf8',
                 target: 'es2020',
+                // React Native Web's animations read `global`; a browser page only has `globalThis`.
+                define: { global: 'globalThis' },
                 write: false,
                 logLevel: 'silent',
                 ...hostedWebModuleOutputNames,
@@ -202,7 +204,7 @@ async function collectHostedStaticFiles(
                     // host rewrites the banner URL and runs the same standalone
                     // body as a classic worker, which can load an opaque blob.
                     format: 'iife',
-                    define: { 'import.meta.url': '__happierHostedWorkerModuleUrl' },
+                    define: { ...options.define, 'import.meta.url': '__happierHostedWorkerModuleUrl' },
                     banner: { js: 'const __happierHostedWorkerModuleUrl = import.meta.url;' },
                 } satisfies BuildOptions : {}),
                 plugins: [

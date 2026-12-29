@@ -1,5 +1,6 @@
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { tmpdir } from 'node:os';
 import { evaluatePortableCommonJs } from '../../test-support/evaluatePortableCommonJs.js';
 
@@ -320,6 +321,18 @@ describe('buildUniversalPluginUiArtifacts hosted static staging', () => {
         const workerCode = await readFile(join(result.artifactsRoot, worker!.relativePath), 'utf8');
         expect(workerCode).toContain(wasmFile!.relativePath.split('/').at(-1));
         await expect(readFile(join(result.artifactsRoot, wasmFile!.relativePath))).resolves.toEqual(wasm);
+    });
+
+    it('runs a hosted entry that reads the Node-style global, as React Native Web does', async () => {
+        const root = await hostedFixture();
+        await writeFile(join(root, '.happier-plugin/ui/hosted-web/panel/entry.ts'), 'global.opened = true;');
+
+        const result = await buildUniversalPluginUiArtifacts(root);
+        const app = await readFile(join(result.artifactsRoot, 'hosted-web/panel/assets/app.js'), 'utf8');
+        const page: { opened?: boolean } = {};
+        runInNewContext(app, page);
+
+        expect(page.opened).toBe(true);
     });
 
     it('rejects symlinks anywhere in a hosted static artifact', async () => {
