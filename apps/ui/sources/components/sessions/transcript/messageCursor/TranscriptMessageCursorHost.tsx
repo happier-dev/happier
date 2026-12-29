@@ -193,7 +193,11 @@ export const TranscriptMessageCursorHost = React.memo(
     useEscapeLayer({
       enabled: cursorActive,
       priority: ESCAPE_LAYER_PRIORITIES.messageCursor,
-      onEscape: () => { exit(); return true; },
+      onEscape: () => {
+        if (!cursorSignal.get()) return false;
+        exit();
+        return true;
+      },
     });
 
     // A cursor never outlives the transcript that holds it.

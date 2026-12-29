@@ -292,6 +292,12 @@ describe('TranscriptMessageCursorHost', () => {
       return null;
     }
     const jumpToTarget = vi.fn(async () => ({ status: 'scrolled' }) as never);
+    function PressEscapeWhenVisible(props: { visible: boolean }) {
+      React.useLayoutEffect(() => {
+        if (props.visible) window.dispatchEvent(key({ key: 'Escape', code: 'Escape' }));
+      }, [props.visible]);
+      return null;
+    }
     function surface(presented: boolean) {
       return (
         <KeyboardShortcutProvider handlers={{}}>
@@ -301,14 +307,15 @@ describe('TranscriptMessageCursorHost', () => {
               <TranscriptMessageCursorHost address={address} items={items} jumpToTarget={jumpToTarget} />
             </InSource>
           </PluginSurfaceFocusEligibilityProvider>
+          <PressEscapeWhenVisible visible={!presented} />
         </KeyboardShortcutProvider>
       );
     }
     const screen = await renderScreen(surface(true));
     await act(async () => { window.dispatchEvent(key({ key: 'ArrowUp', code: 'ArrowUp', metaKey: true }, textarea)); });
     expect(readTranscriptMessageCursor()?.messageId).toBe('m5');
+    // The incoming page can receive a key before the outgoing cursor's passive registration is removed.
     await screen.update(surface(false));
-    await act(async () => { window.dispatchEvent(key({ key: 'Escape', code: 'Escape' })); });
     expect(leaveForeground).toHaveBeenCalledTimes(1);
     expect(readTranscriptMessageCursor()?.messageId).toBe('m5');
     await screen.update(surface(true));
