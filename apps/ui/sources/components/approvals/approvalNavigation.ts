@@ -1,7 +1,8 @@
 /** The existing Inbox detail route, typed for navigation and string-valued Action links. */
-export function buildApprovalHref(artifactId: string, serverId: string, completionHref?: string): `/inbox/approvals/${string}?serverId=${string}` {
+export function buildApprovalHref(artifactId: string, serverId: string, completionHref?: string, sessionId?: string | null): `/inbox/approvals/${string}?serverId=${string}` {
     const completion = completionHref ? `&completionHref=${encodeURIComponent(completionHref)}` : '';
-    return `/inbox/approvals/${encodeURIComponent(artifactId)}?serverId=${encodeURIComponent(serverId)}${completion}`;
+    const session = sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : '';
+    return `/inbox/approvals/${encodeURIComponent(artifactId)}?serverId=${encodeURIComponent(serverId)}${completion}${session}`;
 }
 
 /** Whether a string-valued link is the route above, so a surface that only carries strings can open it in the App. */

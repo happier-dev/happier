@@ -106,13 +106,14 @@ type ToolCallDetailsSectionsProps = Readonly<{
 export const ToolCallDetailsSections = React.memo(function ToolCallDetailsSections(props: ToolCallDetailsSectionsProps) {
   const copyApproval = useCopyToolApproval();
   return copyApproval
-    ? <CopyApprovalDetails approval={copyApproval} serverId={props.serverId ?? null} declinedApproval={props.declinedApproval ?? null} />
+    ? <CopyApprovalDetails approval={copyApproval} serverId={props.serverId ?? null} sessionId={props.sessionId} declinedApproval={props.declinedApproval ?? null} />
     : <GenericToolCallDetailsSections {...props} />;
 });
 
-function CopyApprovalDetails({ approval, serverId, declinedApproval }: Readonly<{
+function CopyApprovalDetails({ approval, serverId, sessionId, declinedApproval }: Readonly<{
   approval: NonNullable<ReturnType<typeof useCopyToolApproval>>;
   serverId: string | null;
+  sessionId?: string | null;
   declinedApproval: DeclinedApprovalDisposition | null;
 }>) {
   const router = useDestinationRouter();
@@ -123,7 +124,7 @@ function CopyApprovalDetails({ approval, serverId, declinedApproval }: Readonly<
       {failure ? <Item testID="tool-details-failure-reason" title={failure.headline} subtitle={failure.reason ?? undefined}
         subtitleLines={0} mode="info" showChevron={false} /> : null}
       {failure && failure.technicalDetails.length > 0 ? <ApprovalTechnicalDetails lines={failure.technicalDetails} /> : null}
-      <ApprovalRequestRow artifactId={artifactId} serverId={serverId} declinedApproval={declinedApproval}
+      <ApprovalRequestRow artifactId={artifactId} serverId={serverId} sessionId={sessionId} declinedApproval={declinedApproval}
         showRequestTitle={status !== null && status !== 'open'} />
     </ItemGroup>
     {content ? <BotTemplatePreview content={content} /> : null}
@@ -325,6 +326,7 @@ const GenericToolCallDetailsSections = React.memo(
             <ApprovalRequestRow
               artifactId={approvalRequest.artifactId}
               serverId={props.serverId ?? null}
+              sessionId={props.sessionId}
               declinedApproval={props.declinedApproval ?? null}
             />
           </ItemGroup>
@@ -369,12 +371,13 @@ function ApprovalRequestRow(
   props: Readonly<{
     artifactId: string;
     serverId: string | null;
+    sessionId?: string | null;
     declinedApproval: DeclinedApprovalDisposition | null;
     showRequestTitle?: boolean;
   }>,
 ) {
   const router = useDestinationRouter();
-  const { artifactId, serverId, declinedApproval, showRequestTitle } = props;
+  const { artifactId, serverId, sessionId, declinedApproval, showRequestTitle } = props;
   const artifact = useArtifact(serverId && !showRequestTitle ? artifactId : null);
   const header = artifact?.header;
   const artifactHome = artifact?.sourceServerId ?? header?.serverIdentityId ?? header?.serverId;
@@ -393,7 +396,7 @@ function ApprovalRequestRow(
       subtitleLines={0}
       onPress={
         serverId
-          ? () => router.push(buildApprovalHref(artifactId, serverId))
+          ? () => router.push(buildApprovalHref(artifactId, serverId, undefined, sessionId))
           : undefined
       }
       mode={serverId ? undefined : 'info'}

@@ -4629,6 +4629,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         actionRequired: '需要操作',
         waitingForYourResponse: '等待你的回覆',
         waitingForOwner: '等待擁有者',
+        approvalOwnerOnlyNamed: ({ name }: { name: string }) => `只有 ${name} 可以查看並回答此請求。`,
+        approvalOwnerOnly: '只有擁有者可以查看並回答此請求。',
         permissionRequired: '需要權限',
         activeNow: '目前活躍',
         unknown: '狀態未知',

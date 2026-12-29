@@ -4174,6 +4174,8 @@ export const zhHans: TranslationStructure = {
     actionRequired: "需要操作",
     waitingForYourResponse: "等待你的回复",
     waitingForOwner: "等待所有者",
+    approvalOwnerOnlyNamed: ({ name }: { name: string }) => `只有 ${name} 可以查看并回答此请求。`,
+    approvalOwnerOnly: '只有所有者可以查看并回答此请求。',
     permissionRequired: "需要权限",
     activeNow: "当前活跃",
     unknown: "状态未知",

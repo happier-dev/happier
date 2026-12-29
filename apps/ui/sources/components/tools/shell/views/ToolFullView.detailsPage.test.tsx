@@ -486,7 +486,7 @@ describe('ToolFullView as the tool-details page', () => {
         && typeof node.props.onPress === 'function')[0];
       expect(link).toBeDefined();
       await act(async () => { link!.props.onPress(); });
-      expect(approvalNavigation.push).toHaveBeenLastCalledWith(buildApprovalHref('approval-1', 'home-1'));
+      expect(approvalNavigation.push).toHaveBeenLastCalledWith(buildApprovalHref('approval-1', 'home-1', undefined, 's1'));
     }
   });
 
@@ -526,7 +526,7 @@ describe('ToolFullView as the tool-details page', () => {
           && typeof node.props.onPress === 'function')[0];
         expect(link).toBeDefined();
         await act(async () => { link!.props.onPress(); });
-        expect(approvalNavigation.push).toHaveBeenLastCalledWith(buildApprovalHref(artifactId, serverId));
+        expect(approvalNavigation.push).toHaveBeenLastCalledWith(buildApprovalHref(artifactId, serverId, undefined, 's1'));
       }
     } finally {
       await act(async () => store.setState({ artifacts: previousArtifacts }));
@@ -546,7 +546,7 @@ describe('ToolFullView as the tool-details page', () => {
       && typeof node.props.onPress === 'function')[0];
     expect(link).toBeDefined();
     await act(async () => { link.props.onPress(); });
-    expect(approvalNavigation.push).toHaveBeenLastCalledWith(buildApprovalHref('approval-1', 'home-1'));
+    expect(approvalNavigation.push).toHaveBeenLastCalledWith(buildApprovalHref('approval-1', 'home-1', undefined, 's1'));
   });
 
   it.each([

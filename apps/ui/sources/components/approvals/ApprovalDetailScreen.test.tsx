@@ -5677,6 +5677,41 @@ describe('ApprovalDetailScreen', () => {
     await waitForHomeGovernance(() => expect(artifactReads('artifact-1').length).toBeGreaterThan(readsBeforeRetry));
   });
 
+  it.each([
+    { level: 'owner', ownerName: null, ownerOnly: null },
+    { level: 'edit', ownerName: 'Mara Voss', ownerOnly: 'Only Mara Voss can see and answer this request.' },
+    { level: 'edit', ownerName: null, ownerOnly: 'Only the owner can see and answer this request.' },
+  ] as const)('explains an unreadable transcript approval for $level ($ownerName)', async ({ level, ownerName, ownerOnly }) => {
+    currentArtifact = null;
+    sessionFixtures['session-1'] = createSessionFixture({
+      id: 'session-1',
+      accessLevel: level === 'owner' ? undefined : level,
+      canApprovePermissions: true,
+      ...(ownerName ? { ownerProfile: { id: 'owner', firstName: 'Mara', lastName: 'Voss', username: null, avatar: null } } : {}),
+    });
+    const { TranscriptToolResultCard } = await import('@/components/sessions/transcript/references/TranscriptToolResultCard');
+    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+    const { makeToolCall } = await import('@/dev/testkit');
+    const tool = makeToolCall({ name: 'mcp__happier__action_execute', state: 'completed',
+      input: { actionId: 'approval.request.create', input: {} },
+      result: { content: [{ type: 'text', text: JSON.stringify({ artifactId: 'artifact-1' }) }] } });
+    await prepareApprovalFixture();
+    const card = await renderScreen(<TranscriptToolResultCard tool={tool} mediaPreviewEnabled={false}
+      sessionId="session-1" serverId={account.serverId} />);
+    if (ownerOnly) expect.soft(readRenderedText(card)).toContain(ownerOnly);
+    else expect.soft(readRenderedText(card)).not.toContain('can see and answer this request');
+    expect(artifactReads('artifact-1')).toHaveLength(0);
+
+    const page = await renderScreen(<ApprovalDetailScreen artifactId="artifact-1"
+      serverId={account.serverId} sessionId="session-1" />);
+    await vi.waitFor(() => {
+      expect(artifactReads('artifact-1').length).toBeGreaterThan(0);
+      expect(page.findByTestId('approvals.loadError')).not.toBeNull();
+      expect(readRenderedText(page)).toContain(ownerOnly ?? t('approvals.loadError'));
+      expect(Boolean(page.findByTestId('approvals.retry'))).toBe(!ownerOnly);
+    });
+  });
+
   it('shows retained encrypted approvals as locked without refetching them as missing bodies', async () => {
     currentArtifact = {
       id: 'artifact-1',

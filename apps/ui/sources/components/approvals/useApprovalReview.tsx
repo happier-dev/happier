@@ -28,6 +28,7 @@ import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useTargetActionApprovalPresentation } from './useTargetActionApprovalPresentation';
 import { useApprovalArtifact } from './useApprovalArtifact';
+import { useApprovalSessionOwnerOnlyMessage } from './useApprovalSessionOwnerOnlyMessage';
 import { presentLockedArtifact } from '@/components/artifacts/presentLockedArtifact';
 import {
   storage,
@@ -125,6 +126,7 @@ const resolveComputerPicker = () => openComputerTargetPickerForSession;
 export type ApprovalReviewInput = Readonly<{
   artifactId: string;
   serverId?: string;
+  sessionId?: string;
   includeAccountActorRoster?: boolean;
   completionHref?: Href;
   completionFocusFrom?: string;
@@ -150,7 +152,7 @@ type ApprovalReviewResult =
   | { kind: 'loading' }
   | { kind: 'locked'; goBack: () => void; message: string }
   | { kind: 'error'; goBack: () => void; message: string; diagnosticCode: string | null;
-      homeUnavailableReason: ReviewArtifact['homeUnavailableReason']; retry: (() => void) | null }
+      homeUnavailableReason: ReviewArtifact['homeUnavailableReason']; retry: (() => void) | null; ownerOnly: boolean }
   | {
       kind: 'ready';
       title: string;
@@ -223,6 +225,11 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
     artifactId: props.artifactId, serverId: requestedServerId,
     includeAccountActorRoster: props.includeAccountActorRoster ?? !props.confidentialTray,
   });
+  const missingApproval = loadErrorCode === 'artifact_not_found';
+  const ownerOnlyMessage = useApprovalSessionOwnerOnlyMessage(
+    missingApproval && !homeUnavailable ? props.sessionId : undefined,
+    requestedServerId,
+  );
   const error = loadError
     ? homeUnavailable
       ? t('actionConfirmations.homeUnavailable')
@@ -717,9 +724,12 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
     return { kind: 'locked' as const, goBack, message: presentLockedArtifact(artifact).body ?? t('approvals.loadError') };
   }
   if (error || !parsed) {
-    return { kind: 'error' as const, goBack, message: error || t('approvals.loadError'), diagnosticCode: loadErrorCode,
-      homeUnavailableReason,
-      retry: error ? () => { void refreshArtifact(); } : null };
+    return {
+      kind: 'error' as const, goBack, message: ownerOnlyMessage ?? (error || t('approvals.loadError')),
+      diagnosticCode: missingApproval ? null : loadErrorCode, homeUnavailableReason,
+      retry: error && !ownerOnlyMessage ? () => { void refreshArtifact(); } : null,
+      ownerOnly: ownerOnlyMessage !== null,
+    };
   }
 
   // Only an open request shows a recorded answer; any later stored status is the newer fact.

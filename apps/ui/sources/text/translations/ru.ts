@@ -10346,6 +10346,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     actionRequired: "Требуется действие",
     waitingForYourResponse: "Ожидание вашего ответа",
     waitingForOwner: "Ожидание владельца",
+    approvalOwnerOnlyNamed: ({ name }: { name: string }) => `Только ${name} может увидеть этот запрос и ответить на него.`,
+    approvalOwnerOnly: 'Только владелец сеанса может увидеть этот запрос и ответить на него.',
     permissionRequired: "Требуется разрешение",
     activeNow: "Активен сейчас",
     unknown: "Статус неизвестен",

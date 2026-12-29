@@ -341,7 +341,10 @@ export function useApprovalArtifact(input: Readonly<{
                 }
                 const observed = { artifactId, artifact: compatible ? full : null, invalidArtifact: Boolean(full && !compatible) };
                 setLoaded({ ...observed, parsed, serverId, resolution, accessGrants: compatible ? result?.grants ?? null : null });
-                setReadFailure(!full || !compatible ? { key: loadKey, code: null } : null);
+                setReadFailure(!full || !compatible ? {
+                    key: loadKey,
+                    code: result?.full === null ? 'artifact_not_found' : null,
+                } : null);
                 if (controller && full) onArtifactRead?.(observed);
                 return observed.artifact;
             } catch (failure) {

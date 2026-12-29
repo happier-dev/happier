@@ -88,7 +88,7 @@ export const ApprovalDetailScreen = React.memo((props: ApprovalReviewInput) => {
     return (
       <View style={styles.container}>
         <View style={styles.loading}>
-          <SurfaceStateCard testID="approvals.loadError" kind="error" size="line" title={review.message}
+          <SurfaceStateCard testID="approvals.loadError" kind={review.ownerOnly ? 'empty' : 'error'} size="line" title={review.message}
             diagnosticCode={review.diagnosticCode} />
           <View style={styles.recoveryActions}>
             {review.retry ? (

@@ -1,6 +1,7 @@
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions';
+import { APPROVAL_REQUEST_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import {
   isRecord,
@@ -67,6 +68,10 @@ export function resolveToolCallOutcome(
   const approval = ActionApprovalRequestCreatedResultSchema.safeParse(decoded);
   if (approval.success)
     return { kind: 'approval_requested', artifactId: approval.data.artifactId };
+  // An explicit Ask returns only the id of the approval it created.
+  if (actionId === APPROVAL_REQUEST_CREATE_ACTION_ID_V1 && isRecord(decoded)
+      && typeof decoded.artifactId === 'string' && decoded.artifactId.trim())
+    return { kind: 'approval_requested', artifactId: decoded.artifactId };
   // Only Session creation's strict settlement union gives `pending` this meaning.
   const settlement = actionId === 'session.spawn_new' ? SessionSpawnNewResultV1Schema.safeParse(decoded) : null;
   if (settlement?.success && settlement.data.type === 'pending') {

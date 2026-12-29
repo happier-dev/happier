@@ -4725,6 +4725,8 @@ export const ja: TranslationStructure = {
     actionRequired: "操作が必要",
     waitingForYourResponse: "回答を待っています",
     waitingForOwner: "所有者を待っています",
+    approvalOwnerOnlyNamed: ({ name }: { name: string }) => `このリクエストを確認して回答できるのは${name}さんだけです。`,
+    approvalOwnerOnly: 'このリクエストを確認して回答できるのは所有者だけです。',
     permissionRequired: "権限が必要です",
     activeNow: "アクティブ",
     unknown: "状態不明",
