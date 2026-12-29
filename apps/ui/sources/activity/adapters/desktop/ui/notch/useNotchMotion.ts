@@ -91,6 +91,7 @@ export function useNotchMotion(
   const presentRef = React.useRef(params.present);
   presentRef.current = params.present;
   const previousTargetRef = React.useRef(target);
+  const openRevealPendingRef = React.useRef(false);
   const previousPlacementKeyRef = React.useRef(params.placementKey);
   // A transition superseded while native was still growing the envelope must not start afterwards.
   const transitionTokenRef = React.useRef(0);
@@ -106,6 +107,7 @@ export function useNotchMotion(
     transitionTokenRef.current = token;
 
     if (params.reduceMotion || placementChanged) {
+      openRevealPendingRef.current = false;
       width.value = target.body.width;
       height.value = target.body.height;
       corner.value = target.corner;
@@ -114,15 +116,22 @@ export function useNotchMotion(
       centreY.value = target.centre.y;
       standardOpacity.value = target.standardShown ? 1 : 0;
       openOpacity.value = target.openShown ? 1 : 0;
-      islandOpacity.value = 0;
-      islandOpacity.value = withTiming(1, {
-        duration: placementChanged
-          ? motionTokens.overlay.panel.crossfadeMs
-          : motionTokens.overlay.panel.reducedMotionFadeMs,
-      });
+      if (placementChanged || !from.openShown || !target.openShown) {
+        islandOpacity.value = 0;
+        islandOpacity.value = withTiming(1, {
+          duration: placementChanged
+            ? motionTokens.overlay.panel.crossfadeMs
+            : motionTokens.overlay.panel.reducedMotionFadeMs,
+        });
+      }
       void presentRef.current(true);
       return;
     }
+
+    // The first reveal waits for both size springs. If measurement changes before they settle,
+    // the latest frame still owns the reveal. Resizing an already revealed panel keeps its opacity.
+    if (!target.openShown) openRevealPendingRef.current = false;
+    else if (!from.openShown) openRevealPendingRef.current = true;
 
     const shrinking = isShrinking(from, target);
     const shapeDelayMs = shrinking ? motionTokens.overlay.panel.exitMs : 0;
@@ -140,14 +149,14 @@ export function useNotchMotion(
       const spring = reanimatedMotionTokens.spring.travel;
       // A height-only resize can finish the width spring before the body fits the target frame.
       let sizeSpringsRemaining = 2;
-      // Growing into the open panel, the panel's content waits until the shape covers it: it is laid out at
-      // the panel's full size, so any earlier frame would show it cut by the moving edge (taste R2 N6).
-      const contentWaitsForShape = !shrinking && target.openShown;
       const settleSize = () => {
         if (transitionTokenRef.current !== token) return;
         sizeSpringsRemaining -= 1;
         if (sizeSpringsRemaining !== 0) return;
-        if (contentWaitsForShape) openOpacity.value = withTiming(1, { duration: motionTokens.durationMs.fast });
+        if (openRevealPendingRef.current) {
+          openRevealPendingRef.current = false;
+          openOpacity.value = withTiming(1, { duration: motionTokens.durationMs.fast });
+        }
         void presentRef.current(true);
       };
       const onSizeFinished = (finished?: boolean) => {
@@ -157,8 +166,8 @@ export function useNotchMotion(
       const shape = (toValue: number, onFinished?: typeof onSizeFinished) =>
         withDelay(shapeDelayMs, withSpring(toValue, spring, onFinished));
       enter(standardOpacity, target.standardShown);
-      if (contentWaitsForShape) openOpacity.value = 0;
-      else enter(openOpacity, target.openShown);
+      if (openRevealPendingRef.current) openOpacity.value = 0;
+      else if (!target.openShown) enter(openOpacity, false);
       islandOpacity.value = 1;
       height.value = shape(target.body.height, onSizeFinished);
       corner.value = shape(target.corner);

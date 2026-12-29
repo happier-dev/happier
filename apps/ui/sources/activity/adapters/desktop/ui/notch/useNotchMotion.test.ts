@@ -25,6 +25,52 @@ afterEach(() => {
 });
 
 describe('notch motion', () => {
+    it('delays the first reveal until the envelope fits and keeps open content visible while it grows', async () => {
+        const present = vi.fn<(settled: boolean) => void>();
+        const rest: NotchMotionTarget = {
+            form: 'standard',
+            body: { width: 220, height: 36 },
+            centre: { x: 0, y: 0 },
+            corner: 18,
+            shoulder: 8,
+            standardShown: true,
+            openShown: false,
+        };
+        const open: NotchMotionTarget = {
+            ...rest,
+            form: 'open',
+            body: { width: 464, height: 400 },
+            standardShown: false,
+            openShown: true,
+        };
+        const hook = await renderHook((target: NotchMotionTarget) => useNotchMotion({
+            target,
+            placementKey: 'left',
+            reduceMotion: false,
+            present,
+        }), { initialProps: rest });
+        const finishSize = async (target: NotchMotionTarget) => {
+            await act(async () => {
+                springFinished.get(target.body.width)?.(true);
+                springFinished.get(target.body.height)?.(true);
+            });
+        };
+        await hook.rerender(open);
+        expect(hook.getCurrent().openOpacity.value).toBe(0);
+        const firstFrame = { ...open, body: { ...open.body, height: 440 } };
+        await hook.rerender(firstFrame);
+        expect(hook.getCurrent().openOpacity.value).toBe(0);
+        await finishSize(firstFrame);
+        expect(hook.getCurrent().openOpacity.value).toBe(1);
+
+        const grown = { ...open, body: { ...open.body, height: 520 } };
+        await hook.rerender(grown);
+        expect(hook.getCurrent().openOpacity.value).toBe(1);
+        await finishSize(grown);
+        expect(hook.getCurrent().openOpacity.value).toBe(1);
+        await hook.unmount();
+    });
+
     it('holds the native paint envelope until a height-only shrink finishes', async () => {
         const present = vi.fn<(settled: boolean) => void>();
         const open: NotchMotionTarget = {
