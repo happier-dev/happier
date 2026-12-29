@@ -492,6 +492,31 @@ describe("private viewer read state (SQLite integration)", () => {
         expect(byAccount.get(owner.id)).toBe(5);
     });
 
+    it.each(["single", "batch"] as const)("publishes the first %s Mark as read to the acting Account", async (entry) => {
+        const { collaborator, session } = await createSharedSession({ seq: 5 });
+        await db.accountChange.deleteMany();
+        const emit = vi.spyOn(eventRouter, "emitUpdate");
+        try {
+            await withAuthenticatedTestApp(registerSessionReadStateRoutes, async app => {
+                const headers = { "x-test-user-id": collaborator.id };
+                const response = await app.inject(entry === "single"
+                    ? { method: "POST", url: `/v2/sessions/${session.id}/read-state`, headers, payload: { state: "read" } }
+                    : { method: "POST", url: "/v2/sessions/read-state", headers, payload: { sessionIds: [session.id] } });
+                expect(response.statusCode).toBe(200);
+                expect(await db.accountSessionReadState.findUnique({
+                    where: { accountId_sessionId: { accountId: collaborator.id, sessionId: session.id } },
+                })).toMatchObject({ lastViewedSessionSeq: 5 });
+                expect(await db.accountChange.findMany({ select: { accountId: true, kind: true, entityId: true } })).toEqual([
+                    { accountId: collaborator.id, kind: "session", entityId: session.id },
+                ]);
+                expect(emit.mock.calls.filter(([input]) => input.payload.body.t === "account-change")
+                    .map(([input]) => input.userId)).toEqual([collaborator.id]);
+                expect(entry === "single" ? response.json() : response.json().results[0])
+                    .toMatchObject({ success: true, lastViewedSessionSeq: 5, didChange: true });
+            });
+        } finally { emit.mockRestore(); }
+    });
+
     it("lets an accessible untracked reader mark its own frontier without enrolling it in attention", async () => {
         const { owner, collaborator, session } = await createSharedSession({ seq: 5 });
         await db.sessionGrant.updateMany({ where: { principalKind: 'account', sessionId: session.id, accountId: collaborator.id }, data: { accessLevel: "view" } });

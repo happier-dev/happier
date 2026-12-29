@@ -1124,7 +1124,7 @@ async function applyMarkReadBatchInTx(
         await tx.accountSessionReadState.createMany({ data: [...data] });
     }
     const cleared = await clearFulfilledAccountSessionFollowOnceBatchInTx(tx, { accountId, requests });
-    const advanced = new Map<string, number>();
+    const advanced = new Map<string, number>(toCreate.map(row => [row.sessionId, row.lastViewedSessionSeq]));
     const refreshed = new Map<string, ViewerReadStateRow>();
     const { sql, identifier } = storageSql();
     const table = identifier("AccountSessionReadState");
