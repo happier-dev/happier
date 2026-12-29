@@ -346,6 +346,27 @@ describe('answers of a newer Home', () => {
         expect(read.parse({ ...accepted, reason: 'later' })).toEqual(accepted);
     });
 
+    it('compares the forms of a nested union with the fuller forms beside it', () => {
+        const id = z.string();
+        const read = answerReader(z.union([
+            z.discriminatedUnion('status', [
+                z.discriminatedUnion('status', [
+                    z.strictObject({ status: z.literal('accepted'), id }), z.strictObject({ status: z.literal('expired'), id }),
+                ]),
+                z.strictObject({ status: z.literal('refused'), id }),
+            ]),
+            z.strictObject({ status: z.enum(['accepted', 'repeated']), id, failure: z.enum(['expired']) }),
+            z.strictObject({ status: z.literal('replied'), id, text: z.string() }),
+        ]));
+        const accepted = { status: 'accepted', id: 'm1' };
+        expect(read.parse({ ...accepted, later: 1 })).toEqual(accepted);
+        expect(read.parse({ ...accepted, failure: 'expired', later: 1 })).toEqual({ ...accepted, failure: 'expired' });
+        expect(read.safeParse({ ...accepted, failure: 'newer word' }).success).toBe(false);
+        // 'repeated' and 'replied' are different answers, so the name of the other's field is free here.
+        expect(read.parse({ status: 'repeated', id: 'm1', failure: 'expired', text: 'later' }))
+            .toEqual({ status: 'repeated', id: 'm1', failure: 'expired' });
+    });
+
     it('reads exact parts inside objects, unions and lazy schemas', () => {
         const proof = () => z.strictObject({ sessionId: z.string() });
         const known = { sessionId: 's1' };

@@ -114,12 +114,16 @@ function deriveReadSchema<T extends z.core.$ZodType>(schema: T, custom: (() => z
       break;
     case 'array': overrides = { element: project(def.element) }; break;
     case 'record': overrides = { keyType: project(def.keyType), valueType: project(def.valueType) }; break;
-    case 'union': overrides = {
+    case 'union': {
+      if (!policy.answer || 'discriminator' in def || def.inclusive === false) {
+        overrides = { options: def.options.map(project) };
+        break;
+      }
       // An answer that one closed member reads completely never loses a field to an earlier, smaller member.
-      options: policy.answer && !('discriminator' in def) && def.inclusive !== false
-        ? [...def.options, ...def.options.map(option => refuseFullerForms(option, project(option), def.options))]
-        : def.options.map(project),
-    }; break;
+      const forms = unionForms(def.options, policy);
+      overrides = { options: [...def.options, ...forms.map(form => refuseFullerForms(form, project(form), forms))] };
+      break;
+    }
     case 'intersection': overrides = { left: project(def.left), right: project(def.right) }; break;
     case 'tuple': overrides = { items: def.items.map(project), rest: def.rest ? project(def.rest) : null }; break;
     case 'optional': case 'nullable': case 'default': case 'prefault': case 'nonoptional': case 'readonly': case 'catch':
@@ -146,6 +150,16 @@ function deriveReadSchema<T extends z.core.$ZodType>(schema: T, custom: (() => z
   return read as T;
 }
 
+/** The forms of an answer. Those inside a nested union have fuller forms beside that union too. */
+function unionForms(options: readonly z.core.$ZodType[], policy: ReadPolicy): readonly z.core.$ZodType[] {
+  return options.flatMap(option => {
+    const { def } = (option as unknown as z.core.$ZodTypes)._zod;
+    const ownsRead = policy.customReads.has(option) || stored.customReads.has(option);
+    return def.type === 'union' && ('discriminator' in def || def.inclusive !== false) && !def.checks?.length && !ownsRead
+      ? unionForms(def.options, policy) : [option];
+  });
+}
+
 /** A field that a fuller form of the same answer declares is known: a smaller form refuses it instead of leaving it out. */
 function refuseFullerForms(option: z.core.$ZodType, read: z.core.$ZodType, options: readonly z.core.$ZodType[]): z.core.$ZodType {
   const ownDef = objectDefinition(option);
@@ -169,7 +183,12 @@ function objectDefinition(schema: z.core.$ZodType): z.core.$ZodObjectDef | undef
 }
 
 function haveDifferentTags(left: z.core.$ZodType, right: z.core.$ZodType): boolean {
-  const { def: a } = (left as unknown as z.core.$ZodTypes)._zod;
-  const { def: b } = (right as unknown as z.core.$ZodTypes)._zod;
-  return a.type === 'literal' && b.type === 'literal' && !a.values.some(value => b.values.includes(value));
+  const a = tagValues(left);
+  const b = tagValues(right);
+  return a !== undefined && b !== undefined && !a.some(value => b.includes(value));
+}
+
+function tagValues(schema: z.core.$ZodType): readonly unknown[] | undefined {
+  const { def } = (schema as unknown as z.core.$ZodTypes)._zod;
+  return def.type === 'literal' ? def.values : def.type === 'enum' ? Object.values(def.entries) : undefined;
 }
