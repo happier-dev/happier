@@ -9335,7 +9335,7 @@ export function useSessionComposerController({
                                         if (outboundDestination.kind === 'sessionAgent'
                                             && (isSessionActive || isRuntimeFreshActiveTurn || priorAgentSend || managedWake === 'asleep' || managedWake === 'starting')
                                             && !hasAttachments && !hasComposerAttachments && !shouldSendReviewComments
-                                            && !redirectTargets && !resetStart && !awaitedModelChoice
+                                            && !resetStart && !awaitedModelChoice
                                             && !hasBrowserContextComposerAttachments(submittedBrowserContext)) {
                                             if (priorAgentSend) showSentMessage(sentMessage, { text: trimmedText });
                                             const requestSettled = new Promise<void>(resolve => { finishHeldSend = resolve; });

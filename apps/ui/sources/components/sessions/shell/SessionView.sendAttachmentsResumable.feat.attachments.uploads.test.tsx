@@ -1316,6 +1316,56 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         }
     });
 
+    it(`${NATIVE_PERMISSION_REDIRECT_CASE} keeps the second Send when the first follows an approval`, async () => {
+        sessionState.session = createSessionFixture({ ...sessionState.session, active: true, presence: 'online',
+            agentState: { requests: { 'request-a': { tool: 'ExitPlanMode', kind: 'permission', arguments: { plan: 'Plan' }, turnId: 'turn-a',
+                nativeChoices: { requirementId: 'request-a', source: 'native-test', choices: [
+                    { id: 'keep-planning', label: 'Keep planning', decision: 'denied', scope: 'once', allowsFeedback: true,
+                        response: { approved: false } },
+                ] } } } },
+        });
+        let finishPermissionResponse!: () => void;
+        const permissionResponse = new Promise<void>(resolve => { finishPermissionResponse = resolve; });
+        permissionResponseBoundary.mockImplementationOnce(async () => {
+            await permissionResponse;
+            return { ok: false, errorCode: 'permission_request_not_found' };
+        });
+
+        const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+        try {
+            const readInput = () => findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})!;
+            async function changeText(text: string) {
+                await act(async () => invokeTestInstanceHandler(readInput(), 'onChangeText', text, 'AgentInput'));
+            }
+            const first = 'First message after Allow once';
+            const second = 'Second message after Allow once';
+            await changeText(first);
+            const redirect = readInput().props.permissionRedirect;
+            expect(redirect?.targets).toEqual([expect.objectContaining({ requestId: 'request-a', turnId: 'turn-a' })]);
+            await act(async () => invokeTestInstanceHandler(readInput(), 'onSend', { permissionRedirect: redirect.targets }, 'AgentInput'));
+            await vi.waitFor(() => expect(permissionResponseBoundary).toHaveBeenCalledTimes(1));
+
+            // Allow settled while the first send was resolving the older prompt projection.
+            markSessionPendingAnswer({ serverId: 'srv_session_view', sessionId: 's1' }, 'request-a', undefined, { turnId: 'turn-a' });
+            await changeText(second);
+            await act(async () => invokeTestInstanceHandler(readInput(), 'onSend', undefined, 'AgentInput'));
+
+            await act(async () => {
+                finishPermissionResponse();
+                await Promise.all(pendingFireAndForget);
+            });
+            expect(permissionGuidanceDeliveryBoundary.mock.calls).toEqual([
+                [expect.objectContaining({ message: first })],
+                [expect.objectContaining({ message: second })],
+            ]);
+            expect(readComposerText(readInput())).toBe('');
+        } finally {
+            finishPermissionResponse();
+            clearPendingNavigationState();
+            await screen.unmount();
+        }
+    });
+
     it('keeps attachment custody visible and refuses send during a transfer outage, then recovers', async () => {
         const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
         try {
