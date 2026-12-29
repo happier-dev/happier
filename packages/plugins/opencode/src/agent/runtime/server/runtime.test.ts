@@ -5750,7 +5750,7 @@ describe('createOpenCodeServerRuntime', () => {
           agentId: 'opencode',
           code: 'opencode_empty_provider_response',
           source: 'agent_session_error',
-          sanitizedPreview: expect.stringContaining('did not publish assistant'),
+          sanitizedPreview: expect.stringContaining('without writing an answer'),
         }),
       }),
       expect.objectContaining({
