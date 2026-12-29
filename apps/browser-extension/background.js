@@ -863,7 +863,7 @@ export function createExtensionController(chromeApi) {
       }
       return;
     }
-    ensureNativeConnection();
+    connect();
     const { kind, requestId } = message;
 
     const replyOk = (result) => {
@@ -1112,7 +1112,8 @@ export function createExtensionController(chromeApi) {
   }
 
   async function captureActiveTab({ mode, destination, sessionId, newSideChat }) {
-    ensureNativeConnection();
+    const connection = connect();
+    if (!connection.ok) return connection;
     const tabs = await chromeApi.tabs.query({ active: true, currentWindow: true });
     const activeTab = tabs[0];
     if (!activeTab || typeof activeTab.id !== 'number') {
@@ -1286,7 +1287,7 @@ export function createExtensionController(chromeApi) {
       return;
     }
     void (async () => {
-      ensureNativeConnection();
+      connect();
       const admission = await authorizeDragInWithDaemon({
         tabId,
         ownerSessionId,

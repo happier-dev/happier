@@ -895,6 +895,40 @@ describe('browser extension tab groups', () => {
     } finally { ext.dispose(); }
   });
 
+  it('explains a drag when the native port closes before reconnect hello', async () => {
+    const ext = await connectExtension();
+    try {
+      await ext.open();
+      const groupId = [...ext.mock.tabs.values()][0]!.groupId;
+      ext.mock.emitNativeDisconnect();
+      ext.mock.nativePort.postMessage.mockImplementationOnce(() => {
+        throw new Error('Attempting to use a disconnected port object');
+      });
+      ext.mock.tabs.set(77, { id: 77, url: 'https://other.test/', title: 'Other', groupId, windowId: 1 });
+      ext.mock.emitTabUpdated(77, { groupId });
+
+      await vi.waitFor(async () => {
+        const status = await ext.mock.sendPopupMessage({ kind: 'popup_status' });
+        expect(status).toMatchObject({ attachedCount: 1, groups: [{ tabCount: 2,
+          skippedTabs: [{ tabId: 77, reason: 'daemon_unavailable' }] }] });
+      });
+      expect(ext.controller.getAttachedTabs().has(77)).toBe(false);
+    } finally { ext.dispose(); }
+  });
+
+  it('settles capture when the native port closes before reconnect hello', async () => {
+    const ext = await connectExtension();
+    try {
+      await ext.open();
+      ext.mock.emitNativeDisconnect();
+      ext.mock.nativePort.postMessage.mockImplementationOnce(() => {
+        throw new Error('Attempting to use a disconnected port object');
+      });
+      await expect(ext.controller.triggerActiveTabCapture({ mode: 'tab', destination: 'side_chat' }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'daemon_unavailable' });
+    } finally { ext.dispose(); }
+  });
+
   it('stays disconnected with its tab groups kept until the person presses Reconnect', async () => {
     const ext = await connectExtension();
     try {
