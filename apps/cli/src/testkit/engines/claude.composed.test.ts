@@ -188,18 +188,19 @@ it('returns to Build after the person allows a plan once', () => withClaudeEngin
 }));
 
 it.each([
-  { choiceId: 'approve:acceptEdits', nativeMode: 'acceptEdits', savedPermission: 'safe-yolo' },
-  { choiceId: 'approve:default', nativeMode: 'default', savedPermission: 'default' },
-  { choiceId: 'approve:bypassPermissions', nativeMode: 'bypassPermissions', savedPermission: 'yolo' },
-  { choiceId: 'deny', nativeMode: 'plan', savedPermission: 'default' },
-])('keeps the SDK in the right mode after the App answers ExitPlanMode with $choiceId',
-  ({ choiceId, nativeMode, savedPermission }) => withClaudeEngine(async engine => {
+  { initialPermission: 'default' as const, choiceId: 'approve:acceptEdits', nativeMode: 'acceptEdits', savedPermission: 'safe-yolo' },
+  { initialPermission: 'default' as const, choiceId: 'approve:default', nativeMode: 'default', savedPermission: 'default' },
+  { initialPermission: 'default' as const, choiceId: 'approve:bypassPermissions', nativeMode: 'bypassPermissions', savedPermission: 'yolo' },
+  { initialPermission: 'yolo' as const, choiceId: 'approve:default', nativeMode: 'default', savedPermission: 'default' },
+  { initialPermission: 'default' as const, choiceId: 'deny', nativeMode: 'plan', savedPermission: 'default' },
+])('keeps the SDK in the right mode after the App answers ExitPlanMode with $choiceId from $initialPermission',
+  ({ choiceId, nativeMode, savedPermission, initialPermission }) => withClaudeEngine(async engine => {
     const { vendor } = engine;
     const conversation = await openSession(engine, 'Plan the draft revision', createTestMetadata({
       path: engine.cwd, flavor: 'claude', claudeSessionId: '4b2f4045-8042-48bd-8f31-d02b96cde67a',
-      permissionMode: 'default', permissionModeUpdatedAt: 1,
+      permissionMode: initialPermission, permissionModeUpdatedAt: 1,
       sessionModeOverrideV1: { v: 1, modeId: 'plan', updatedAt: 1 },
-    }));
+    }), undefined, undefined, initialPermission);
     try {
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
       expect(vendor.readEffectivePermissionMode()).toBe('plan');

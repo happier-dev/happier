@@ -121,21 +121,32 @@ export async function applyPermissionModeControl(
       && screen.generating
       && resolveClaudeScreenModeCycleVeto(screen) === null);
 
-  const initial = await captureScreenState(port);
-  if (initial.kind !== 'state') return captureFailureToResult(initial);
+  let cycle = ctx.pendingCycle;
+  let initial;
+  try {
+    initial = await captureScreenState(port);
+  } catch (error) {
+    if (cycle) return awaitPermissionModePaint(cycle);
+    throw error;
+  }
+  if (initial.kind !== 'state') {
+    return cycle && initial.kind === 'capture_failed'
+      ? awaitPermissionModePaint(cycle)
+      : captureFailureToResult(initial);
+  }
 
   let state = initial.state;
-  const previousCycle = ctx.pendingCycle;
   // A repeated footer immediately after Shift+Tab does not prove a cycle or a lost key.
   // Resume on the next readiness observation of a changed footer, without repeating that press.
-  if (previousCycle && (state.modeMarker === null || state.modeMarker === previousCycle.awaitingChangeFrom)) {
-    return awaitPermissionModePaint(previousCycle);
+  if (cycle && (state.modeMarker === null || state.modeMarker === cycle.awaitingChangeFrom)) {
+    return awaitPermissionModePaint(cycle);
   }
   if (!isSafeWindow(state)) {
     return {
       kind: 'scheduled',
       timing: 'queued_until_safe_window',
       reason: resolveModeCycleBlockedReason(state, ctx.window),
+      modeCycle: cycle,
     };
   }
 
@@ -146,7 +157,7 @@ export async function applyPermissionModeControl(
     return { kind: 'already_effective', effective: target.marker };
   }
 
-  const visited = new Set(previousCycle?.target === target.marker ? previousCycle.visited : undefined);
+  const visited = new Set(cycle?.target === target.marker ? cycle.visited : undefined);
   while (true) {
     const marker: ClaudeTuiModeMarker | null = state.modeMarker;
     if (marker === null) {
@@ -171,20 +182,30 @@ export async function applyPermissionModeControl(
         kind: 'scheduled',
         timing: 'queued_until_safe_window',
         reason: resolveModeCycleWindowVeto(state, ctx.window) ?? 'safe_window_lost',
+        modeCycle: cycle,
       };
     }
 
-    visited.add(marker);
-    const sendShiftTab = sendResultToFailure(await port.sendSpecialKey('ShiftTab'));
-    if (sendShiftTab) return sendShiftTab;
+    let captured;
+    try {
+      const sendFailure = sendResultToFailure(await port.sendSpecialKey('ShiftTab'));
+      if (sendFailure) return cycle ? awaitPermissionModePaint(cycle) : sendFailure;
 
-    await wait(timings.modeCycleSettleMs);
-    const captured = await captureScreenState(port);
-    if (captured.kind !== 'state') return captureFailureToResult(captured);
+      visited.add(marker);
+      cycle = { target: target.marker, visited, awaitingChangeFrom: marker };
+      await wait(timings.modeCycleSettleMs);
+      captured = await captureScreenState(port);
+    } catch (error) {
+      if (cycle) return awaitPermissionModePaint(cycle);
+      throw error;
+    }
+    if (captured.kind !== 'state') {
+      return captured.kind === 'capture_failed' ? awaitPermissionModePaint(cycle) : captureFailureToResult(captured);
+    }
     state = captured.state;
 
-    if (state.modeMarker === marker) {
-      return awaitPermissionModePaint({ target: target.marker, visited, awaitingChangeFrom: marker });
+    if (state.modeMarker === null || state.modeMarker === marker) {
+      return awaitPermissionModePaint(cycle);
     }
   }
 }

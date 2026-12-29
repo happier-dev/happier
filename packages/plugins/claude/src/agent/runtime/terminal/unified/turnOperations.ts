@@ -136,6 +136,7 @@ import {
   isClaudeScreenShowingRewoundPrompt,
   parseClaudeScreenState,
   resolveClaudeScreenInFlightSteerVeto,
+  type ClaudeScreenState,
 } from './screenState.js';
 import {
   createClaudeUnifiedProviderTranscriptPublisher,
@@ -1245,6 +1246,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   // Keep the Permissions choice so Build can restore it after a Session Mode override.
   let launchPermissionMode = params.permissionMode;
   let launchAgentModeId = readClaudeSessionPermissionModeOverride(params.agentModeId) === null ? null : params.agentModeId ?? null;
+  let observedModeMarker: ClaudeScreenState['completeModeMarker'] = null;
   let launchWorkspaceWrites = params.workspaceWrites ?? 'allow';
 
   /**
@@ -1478,6 +1480,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       );
       return;
     }
+    observedModeMarker = tuiController?.getLastVerifiedRuntimeConfig().modeMarker ?? null;
     launchPermissionMode = desired.permissionMode ?? launchPermissionMode;
     if (desired.agentModeId !== undefined) launchAgentModeId = desired.agentModeId;
     setRuntimeConfigDeliveryBlocker(null);
@@ -2303,8 +2306,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
       launchArgsForSpawn = undefined;
       throw recordTerminalHostStartupFailure(error) ?? error;
     }
+    observedModeMarker = null;
     state.handle = handle;
     await subscribeToHostExit(handle);
+    if (params.agentModeId === 'acceptEdits') {
+      await publishCapturedMode(params.ctx.agentRuntime.modes?.prepareObservation?.(), null, Date.now(), 'acceptEdits');
+    }
     return handle;
   }
 
@@ -3436,6 +3443,37 @@ export function createClaudeUnifiedTerminalTurnOperations(
     }
   }
 
+  type ModeObservation = ReturnType<NonNullable<NonNullable<AgentSessionHostServices['modes']>['prepareObservation']>>;
+
+  async function publishCapturedMode(
+    publish: ModeObservation | undefined,
+    modeId: string | null,
+    observedAt: number,
+    clearIfModeId?: string,
+  ): Promise<void> {
+    try {
+      await publish?.({ modeId, observedAt, ...(clearIfModeId ? { clearIfModeId } : {}) });
+    } catch (error) {
+      params.ctx.logger.debug('[ClaudeUnifiedTerminal] Could not publish captured mode', { error });
+    }
+  }
+
+  async function observeCapturedMode(screen: ClaudeScreenState, observedAt: number, publish: ModeObservation | undefined): Promise<void> {
+    const marker = screen.completeModeMarker;
+    if (!publish || !marker || readProviderInputReadinessBlocker()
+      || tuiController?.isControlInFlight() || tuiController?.hasPendingRuntimeConfig() || !isClaudeScreenReadyForInput(screen)) return;
+    const previous = observedModeMarker;
+    observedModeMarker = marker;
+    if (previous === null || previous === marker) return;
+    if (previous === 'plan' && launchAgentModeId === 'plan') launchAgentModeId = null;
+
+    if (marker === 'acceptEdits' || marker === 'plan') {
+      await publishCapturedMode(publish, marker, observedAt);
+    } else if (previous === 'acceptEdits' || previous === 'plan') {
+      await publishCapturedMode(publish, null, observedAt, previous);
+    }
+  }
+
   async function observeActiveTurnSteerWindow(): Promise<void> {
     const { handle, activeTurnId } = state;
     if (!params.activeInput || !handle || !activeTurnId || !isCanonicalTurnActive()) return;
@@ -3540,6 +3578,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       });
       return;
     }
+    const publishModeObservation = params.ctx.agentRuntime.modes?.prepareObservation?.();
     const interruptedAtCapture = interruptedCompaction;
     const inputState = await params.ctx.agentRuntime.terminalHost.captureInputState(handle).catch(() => null);
     let screen = inputState ? parseClaudeScreenState(inputState.currentInput, { cursor: inputState.cursor }) : null;
@@ -3622,6 +3661,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         });
         return;
       }
+      if (inputState.stable) await observeCapturedMode(screen, inputState.observedAt, publishModeObservation);
       // The chooser is released by the serialized injector. Readiness never sends keys.
       if (screen.usageLimitDialogVisible) {
         lastReadinessKind = 'usage_limit_dialog';
@@ -3946,10 +3986,13 @@ export function createClaudeUnifiedTerminalTurnOperations(
     if (!isCurrent()) return true;
     const handle = state.handle;
     if (!handle) return true;
+    const publishModeObservation = params.ctx.agentRuntime.modes?.prepareObservation?.();
     const inputState = await params.ctx.agentRuntime.terminalHost.captureInputState(handle).catch(() => null);
     if (!isCurrent()) return true;
     if (!inputState || !inputState.stable) return false;
     const screen = parseClaudeScreenState(inputState.currentInput, { cursor: inputState.cursor });
+    await observeCapturedMode(screen, inputState.observedAt, publishModeObservation);
+    if (!isCurrent()) return true;
     if (!hasClaudeUnifiedVisibleDialog(screen) && !resumeChoiceStartupHandler?.hasNativePrompt()
       && !resumeChoiceStartupHandler?.hasPendingUserAction()) return true;
     // Reuse the Lane 1 resolver as the probe — no second prober. Published / handled / awaiting-user
@@ -4480,6 +4523,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       await controller.whenControlIdle();
       await publishRuntimeConfigOutcome(outcome);
       if (outcome.status === 'applied' && outcome.promptMayProceed) {
+        observedModeMarker = controller.getLastVerifiedRuntimeConfig().modeMarker;
         launchPermissionMode = delta.permissionMode;
         return { status: 'applied' };
       }
@@ -4568,6 +4612,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
       return { sessionId: state.providerSessionId };
     },
     async updateProviderConfiguration(configurationUpdate) {
+      if (configurationUpdate.modeId === 'acceptEdits') {
+        // The saved label is display-only. Apply any independent configuration in the update.
+        const { modeId: _observedModeId, ...otherUpdates } = configurationUpdate;
+        if (Object.keys(otherUpdates).length === 0) return;
+        configurationUpdate = otherUpdates;
+      }
       const update = configurationUpdate.modeId === null
         ? { ...configurationUpdate, modeId: 'default' }
         : configurationUpdate;

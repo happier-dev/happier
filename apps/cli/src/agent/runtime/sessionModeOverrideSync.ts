@@ -9,6 +9,7 @@ export function createSessionModeOverrideSynchronizer(params: Readonly<{
   session: { getMetadataSnapshot: () => Metadata | null };
   runtime: { setSessionMode: (modeId: string) => Promise<RuntimeConfigUpdateOutcomeV1 | void> };
   isStarted: () => boolean;
+  resolveClearModeId?: (updatedAt: number) => string | undefined;
 }>): {
   syncFromMetadata: () => void;
   flushPendingAfterStart: () => Promise<void>;
@@ -25,13 +26,13 @@ export function createSessionModeOverrideSynchronizer(params: Readonly<{
     if (!params.isStarted()) return Promise.resolve();
 
     const next = pending;
-    if (next.modeId.trim().length === 0) {
+    const runtimeModeId = next.modeId.trim() ? next.modeId : params.resolveClearModeId?.(next.updatedAt);
+    if (!runtimeModeId) {
       lastAppliedUpdatedAt = next.updatedAt;
       if (pending && pending.updatedAt <= lastAppliedUpdatedAt) pending = null;
       return Promise.resolve();
     }
 
-    const runtimeModeId = next.modeId;
     const attempt =
       next.updatedAt === lastAttemptedUpdatedAt
         ? lastAttemptNumber + 1

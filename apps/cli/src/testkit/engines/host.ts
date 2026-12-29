@@ -405,6 +405,7 @@ type EngineSessionConversation = EngineConversation & {
   /** Responds to the open form using choice labels or the App’s structured answer. */
   answerQuestions(answer: readonly string[] | PersonQuestionForm | null): Promise<void>;
   chooseEffort(effort: string): Promise<void>;
+  sendWhileBusy(text: string, choice: BusyChoice, requestedPermission?: PermissionMode): Promise<void>;
   chooseTeamModel(selection: SessionModelSelectionV2, model: AgentSessionProviderBinding['model']): Promise<void>;
   chooseMode(modeId: string, updatedAt?: number): Promise<void>;
   answerNativeChoice(choiceId: string): Promise<void>;
@@ -476,7 +477,7 @@ export async function openSession(
     flavor: agent.id, machineId: ENGINE_MACHINE_ID, directory: engine.cwd, startedBy: 'daemon',
     permissionMode, permissionModeUpdatedAt: 0, sessionModeId: engine.acpSessionModeId, sessionModeUpdatedAt: 1,
     launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: {} }),
-  }).metadata : createTestMetadata({ permissionMode, permissionModeUpdatedAt: 0 });
+  }).metadata : createTestMetadata({ flavor: agent.id, permissionMode, permissionModeUpdatedAt: 0 });
   const session = homeSession?.client ?? createMutableApiSessionClientFixture({ sessionId: fixtureSessionId,
     agentState: storedAgentState,
     metadata: stored ?? applySessionConfigOptionOverridesToMetadata({ ...launchMetadata,
@@ -577,6 +578,7 @@ export async function openSession(
   const queue = createPermissionModeQueueState({ session, agentTargetKey: agent.id, initialPermissionMode: permissionMode, inFlightSteer: {
     isTurnInFlight, supportsInFlightSteer: () => operations.supportsInFlightSteer?.() === true,
     canSteerPrompt: () => operations.canSteerPrompt?.() ?? isTurnInFlight(),
+    applyConfigDeltaInFlight: delta => operations.applyConfigDeltaInFlight?.(delta) ?? Promise.resolve({ status: 'unsupported' }),
     isProviderNativeCommand: prompt => operations.isProviderNativeCommand?.(prompt) === true,
     steerText: async (steered, meta) => { await operations.steerInFlightTurn!(steered, meta); }, registerProviderAcceptedEffect: accepted.registerProviderAcceptedEffect,
     rejectPromptBeforeProvider: ({ localIds, reason }) => { for (const id of localIds ?? []) refused.set(id, reason ?? 'refused'); },
@@ -632,14 +634,14 @@ export async function openSession(
   };
   const send = async (message: string, requestedPermission?: PermissionMode) => { deliver(message, {}, requestedPermission); };
   // Home keeps a message until its own rule hands it over; the rule reads the Session's turn record.
-  const sendWhileBusy = async (message: string, choice: BusyChoice) => {
+  const sendWhileBusy = async (message: string, choice: BusyChoice, requestedPermission?: PermissionMode) => {
     const pendingRequestedAction = resolveSessionUserMessageRequestedAction(choice ? { requestedAction: { v: 1, kind: SESSION_CHOICE[choice] } } : {});
     const localId = await vi.waitFor(() => {
       const foreground = !turnOpen ? 'ready'
         : operations.supportsInFlightSteer?.() === true && operations.canSteerPrompt?.() !== false ? 'active_steerable' : 'active_unsteerable';
       const pendingProviderAction = resolvePendingPriorityInvocation(pendingRequestedAction.kind, foreground, true) ?? (foreground === 'ready' ? 'send' : null);
       if (!pendingProviderAction) throw new Error('The message still waits for the end of the turn');
-      return deliver(message, { pendingRequestedAction, pendingProviderAction });
+      return deliver(message, { pendingRequestedAction, pendingProviderAction }, requestedPermission);
     }, { timeout: 5_000 });
     await vi.waitFor(() => { if (!refused.has(localId) && queue.messageQueue.size()) throw new Error('The message is still in the queue'); }, { timeout: 5_000 });
     if (refused.has(localId)) throw new Error(`The Session refused the message: ${refused.get(localId)}`);

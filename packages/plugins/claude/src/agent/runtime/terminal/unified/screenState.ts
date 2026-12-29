@@ -116,6 +116,7 @@ export type ClaudeScreenState = Readonly<{
   shellComposerContent: string | null;
   composerCursorRelation: 'at_content_start' | 'inside_or_after_content' | null;
   modeMarker: ClaudeTuiModeMarker | null;
+  completeModeMarker: ClaudeTuiModeMarker | null;
   visibleModel: string | null;
   visibleEffort: string | null;
   modelConfirmationCount: number;
@@ -208,11 +209,6 @@ export const CLAUDE_WORKSPACE_TRUST_LABELS = {
   reject: /^no, exit$/iu,
 };
 const WORK_PROMPT = /what would you like to work on\?/i;
-
-const ACCEPT_EDITS_MARKER = /\baccept edits on\b/i;
-const PLAN_MODE_MARKER = /\bplan mode on\b/i;
-const AUTO_MODE_MARKER = /\bauto(?: mode)? on\b/i;
-const BYPASS_MARKER = /\bbypass permissions on\b/i;
 
 // `[1m]`-tolerant: the echo carries whatever id was typed, suffix included.
 const MODEL_CONFIRMATION = /set model to\s+(.+?)(?:\s+and saved\b|\s*$)/gim;
@@ -585,14 +581,12 @@ function readScrolledComposerState(
   };
 }
 
-function resolveModeMarker(footer: string): ClaudeTuiModeMarker | null {
-  // Only the current footer proves the active mode. Transcript echoes and clipped
-  // footers must not turn an unknown mode into default (2.1.289, short tmux panes).
-  if (ACCEPT_EDITS_MARKER.test(footer) || /(?:^|\n)\s*\u23f5\u23f5\s+accept edits\b/i.test(footer)) return 'acceptEdits';
-  if (PLAN_MODE_MARKER.test(footer) || /(?:^|\n)\s*\u23f8\s+plan\b/i.test(footer)) return 'plan';
-  if (BYPASS_MARKER.test(footer) || /(?:^|\n)\s*\u23f5\u23f5\s+bypass permissions\b/i.test(footer)) return 'bypassPermissions';
-  if (AUTO_MODE_MARKER.test(footer) || /(?:^|\n)\s*\u23f5\u23f5\s+auto\b/i.test(footer)) return 'auto';
-  if (/(?:^|\n)\s*\u23f8\s+manual\b/i.test(footer) || /\? for shortcuts\b/i.test(footer)) return 'default';
+function resolveModeMarker(line: string, allowClipped = false): ClaudeTuiModeMarker | null {
+  if (/^\u23f5\u23f5\s+accept edits on\b/i.test(line) || (allowClipped && /^\u23f5\u23f5\s+accept edits\b/i.test(line))) return 'acceptEdits';
+  if (/^\u23f8\s+plan mode on\b/i.test(line) || (allowClipped && /^\u23f8\s+plan\b/i.test(line))) return 'plan';
+  if (/^\u23f5\u23f5\s+bypass permissions on\b/i.test(line) || (allowClipped && /^\u23f5\u23f5\s+bypass permissions\b/i.test(line))) return 'bypassPermissions';
+  if (/^\u23f5\u23f5\s+auto mode on\b/i.test(line) || (allowClipped && /^\u23f5\u23f5\s+auto\b/i.test(line))) return 'auto';
+  if (/^(?:\u23f8\s+manual mode on\b|\? for shortcuts\b)/i.test(line) || (allowClipped && /^\u23f8\s+manual\b/i.test(line))) return 'default';
   return null;
 }
 
@@ -987,7 +981,16 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     || SELECTION_CURSOR_ROW.test(text)
     || (SELECTION_LIST_HINT.test(text) && !hasComposer);
 
-  const modeMarker = resolveModeMarker(currentFooter);
+  // The mode line is the first non-empty row after the composer frame.
+  const closingRuleIndex = composer?.framedContinuation?.closingRuleIndex;
+  const modeFooter = activeScrolledMatch
+    ? currentFooter
+    : closingRuleIndex != null
+      ? text.slice(closingRuleIndex).replace(/^[^\n]*/u, '')
+      : composer?.framedContinuation === null ? currentFooter : '';
+  const modeLine = modeFooter.trimStart().split('\n', 1)[0] ?? '';
+  const completeModeMarker = resolveModeMarker(modeLine);
+  const modeMarker = completeModeMarker ?? resolveModeMarker(modeLine, true);
   const modelConfirmations = readConfirmationRows(MODEL_CONFIRMATION, text);
   const effortConfirmations = readConfirmationRows(EFFORT_CONFIRMATION, text);
   const keptEffortNotices = readConfirmationRows(EFFORT_KEPT_NOTICE, text);
@@ -1032,6 +1035,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     shellComposerContent: anyDialog ? null : composerState.shellContent,
     composerCursorRelation: composerState.cursorRelation,
     modeMarker,
+    completeModeMarker,
     visibleModel: resolveVisibleModel(text, modelConfirmations.last),
     visibleEffort: resolveVisibleEffort(text, effortConfirmations.last),
     modelConfirmationCount: modelConfirmations.count,

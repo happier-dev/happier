@@ -1,3 +1,4 @@
+import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { createTmuxTerminalHostAdapter } from '@/integrations/tmux/adapter';
 import { randomUUID } from 'node:crypto';
 import { watch } from 'node:fs';
@@ -117,6 +118,8 @@ type TerminalVendor = SimulatedVendor & {
     complete(decision: 'yes' | 'no' | 'stop' | 'mode-refused'): Promise<void>;
   }>;
   observeStatusline(): Promise<void>;
+  beforeReturningNextCapture(callback: () => Promise<void>): void;
+  repaintAfterCompaction(): Promise<void>;
   readTerminalKeys(): readonly string[];
 };
 
@@ -126,6 +129,8 @@ const withTerminal = (
   permissionResponseLocation: 'app_only' | 'app_and_terminal' = 'app_only',
   retained = false,
   recordedComposer = false,
+  nativeDefaultMode = 'default',
+  terminalModes = ['default', 'acceptEdits', 'plan', 'auto'],
 ) => withClaudeEngine(async engine => {
   const terminal = createTerminalHostFixture();
   const transcript = createManualTranscriptFollowFixture();
@@ -197,6 +202,7 @@ const withTerminal = (
     },
   });
   let draftCaptures = 0;
+  let beforeReturningCapture: (() => Promise<void>) | undefined;
   let appliedEffort: string | null = null;
   let failSettingSubmit = false;
   let modelRefusal: string | undefined;
@@ -229,7 +235,6 @@ const withTerminal = (
   let modelPickerScreen: string | undefined;
   let submitQuestion: (() => Promise<void>) | undefined;
   let questionSubmissions = 0;
-  const terminalModes = ['default', 'acceptEdits', 'plan', 'auto'];
   const control = createFakeControlPort({
     captures: [],
     onSendLiteralText(text) { draft += text; },
@@ -271,6 +276,7 @@ const withTerminal = (
     },
   });
   const modeMarkers: Record<string, string> = {
+    bypassPermissions: '⏵⏵ bypass permissions on (shift+tab to cycle)',
     default: '? for shortcuts',
     acceptEdits: '⏵⏵ accept edits on (shift+tab to cycle)',
     plan: '⏸ plan mode on (shift+tab to cycle)',
@@ -293,7 +299,8 @@ const withTerminal = (
   } : null);
   vi.mocked(terminal.service.captureInputState).mockImplementation(async () => {
     if (awaitingCompactionRepaint) compactionEscapeCaptures++;
-    return {
+    draftCaptures += 1;
+    const capture = {
       // The old compaction pane can stay identical across both samples after Escape.
       stable: awaitingCompactionRepaint || !generating,
       currentInput: modelPickerScreen ?? permissionScreen ?? (generating
@@ -305,8 +312,11 @@ const withTerminal = (
       ...(draft && !permissionScreen ? { cursor: recordedComposer
         ? { x: draft === bareCompactionWithHint ? 11 : 2 + draft.length, y: 6 + Number(generating) }
         : { x: 4 + draft.length, y: 1 + Number(generating) } } : {}),
-      observedAt: ++draftCaptures,
     };
+    const before = beforeReturningCapture;
+    beforeReturningCapture = undefined;
+    await before?.();
+    return { ...capture, observedAt: Date.now() };
   });
   let startup = Promise.resolve();
   let input = Promise.resolve();
@@ -375,7 +385,7 @@ const withTerminal = (
     const pluginArg = args.indexOf('--plugin-dir');
     await loadHooks(pluginArg === -1 ? null : args[pluginArg + 1] ?? null);
     const permissionIndex = args.indexOf('--permission-mode');
-    permissionMode = permissionIndex === -1 ? 'default' : args[permissionIndex + 1]!;
+    permissionMode = permissionIndex === -1 ? nativeDefaultMode : args[permissionIndex + 1]!;
     resumed = args.includes('--resume') ? args[args.indexOf('--resume') + 1] ?? null : null;
     providerSessionId = resumed ?? randomUUID();
     if (!resumed) await writeFile(scope().transcript_path, '');
@@ -482,6 +492,11 @@ const withTerminal = (
       async observeStatusline() {
         if (!hooks?.onStatuslineUpdate) throw new Error('Claude has no statusline receiver');
         await hooks.onStatuslineUpdate({ ...scope(), version: '2.1.358' });
+      },
+      beforeReturningNextCapture(callback) { beforeReturningCapture = callback; },
+      async repaintAfterCompaction() {
+        await hook({ hook_event_name: 'PreCompact', trigger: 'manual' });
+        await hook({ hook_event_name: 'PostCompact', trigger: 'manual' });
       },
       delayNextInterrupt() { delayInterrupt = true; },
       async emitInterrupt(promptId) {
@@ -1423,6 +1438,169 @@ it.each([false, true])('restores App Ask after terminal Shift+Tab (previously se
       expect(vendor.readPermissionMode()).toBe('acceptEdits');
       await expect(session.updateConfiguration({ permissionMode: 'default' })).resolves.toMatchObject({ status: 'applied' });
       expect(vendor.readPermissionMode()).toBe('default');
+    } finally { await session.dispose(); }
+  }, true, 'app_only', false, true));
+
+it('applies Ask together with completing terminal Plan when Yolo was selected', () =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Plan the draft', undefined, undefined, undefined, 'yolo');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.terminalMode).toBe('plan'));
+      const before = vendor.readModeChanges().length;
+      const exit = vendor.askForTool({ name: 'ExitPlanMode', input: { plan: 'Revise the draft' } });
+      void exit.catch(() => undefined);
+      await session.answerNativeChoice('approve:default');
+      expect(await exit).toBe('allowed from now on');
+      await vendor.say('Ready to revise the draft');
+      await vendor.finishTurn();
+      expect((await session.outcome()).status).toBe('completed');
+      await session.send('Continue with the draft');
+      await vi.waitFor(() => {
+        expect(vendor.readModeChanges().slice(before)).not.toContain('bypassPermissions');
+        expect(vendor.prompts[1]?.terminalMode).toBe('default');
+      });
+      await vendor.finishTurn();
+      await session.outcome();
+    } finally { await session.dispose(); }
+  }, true, 'app_only', false, true, 'default', ['default', 'acceptEdits', 'bypassPermissions', 'plan', 'auto']));
+
+it('keeps App Ask first through terminal mode changes and reopening when Yolo was selected', () =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    let session = await openSession({ ...engine, acpSessionModeId: 'ask-first' }, 'Start', undefined, undefined, undefined, 'yolo');
+    const capture = async () => {
+      const before = vendor.readDraftCaptures();
+      await vendor.repaintAfterCompaction();
+      await vi.waitFor(() => expect(vendor.readDraftCaptures()).toBeGreaterThan(before));
+    };
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.terminalMode).toBe('default'));
+      await vendor.finishTurn();
+      await session.outcome();
+      await vendor.pressShiftTab();
+      await capture();
+      expect(readAcpSessionModeIntentFromMetadata(session.readMetadata()!)?.modeId).toBe('ask-first');
+      for (let i = 0; i < 3; i++) {
+        await vendor.pressShiftTab();
+        await capture();
+      }
+      expect(readAcpSessionModeIntentFromMetadata(session.readMetadata()!)?.modeId).toBe('ask-first');
+      expect(session.readMetadata()?.permissionMode).toBe('yolo');
+      session = await session.reopen('Continue with the draft') as typeof session;
+      await vi.waitFor(() => expect(vendor.prompts[1]?.terminalMode).toBe('default'));
+      await vendor.finishTurn();
+      await session.outcome();
+    } finally { await session.dispose(); }
+  }, true, 'app_only', false, true));
+
+it('applies a permission choice after the terminal leaves an observed Plan', () =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(engine, 'Start');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.finishTurn();
+      await session.outcome();
+      await vendor.pressShiftTab();
+      await vendor.pressShiftTab();
+      await vendor.repaintAfterCompaction();
+      await vi.waitFor(() => expect(readAcpSessionModeIntentFromMetadata(session.readMetadata()!)?.modeId).toBe('plan'));
+      await vendor.pressShiftTab();
+      await vendor.pressShiftTab();
+      await vendor.repaintAfterCompaction();
+      await vi.waitFor(() => expect(readAcpSessionModeIntentFromMetadata(session.readMetadata()!)?.modeId ?? null).toBeNull());
+      await session.updateConfiguration({ permissionMode: 'safe-yolo' });
+      expect(vendor.readPermissionMode()).toBe('auto');
+    } finally { await session.dispose(); }
+  }, true, 'app_only', false, true));
+
+it('clears a saved Accept Edits label when the new terminal opens in native Auto', () =>
+  withTerminal(async engine => {
+    const session = await openSession({ ...engine, acpSessionModeId: 'acceptEdits' }, 'Start');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts[0]?.terminalMode).toBe('auto'));
+      expect(readAcpSessionModeIntentFromMetadata(session.readMetadata()!)?.modeId ?? null).toBeNull();
+      expect(session.readMetadata()?.permissionMode).toBe('default');
+      await engine.vendor.finishTurn();
+      await session.outcome();
+    } finally { await session.dispose(); }
+  }, true, 'app_only', false, true, 'auto'));
+
+it('keeps App Plan when a capture of Accept Edits is still returning', () =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(engine, 'Start');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.finishTurn();
+      await session.outcome();
+      await vendor.pressShiftTab();
+      let chosePlan = false;
+      vendor.beforeReturningNextCapture(async () => {
+        await session.chooseMode('plan');
+        chosePlan = true;
+      });
+      await vendor.repaintAfterCompaction();
+      await vi.waitFor(() => expect(chosePlan).toBe(true));
+      await vi.waitFor(() => expect(vendor.readPermissionMode()).toBe('plan'));
+      expect(readAcpSessionModeIntentFromMetadata(session.readMetadata()!)?.modeId).toBe('plan');
+      expect(session.readMetadataWrites().some(metadata => metadata
+        && readAcpSessionModeIntentFromMetadata(metadata)?.modeId === 'acceptEdits')).toBe(false);
+    } finally { await session.dispose(); }
+  }, true, 'app_only', false, true));
+
+it.each(['acceptEdits', 'plan'])('returns to Build once after observing %s', modeId =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(engine, 'Start');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.finishTurn();
+      await session.outcome();
+      await vendor.pressShiftTab();
+      if (modeId === 'plan') await vendor.pressShiftTab();
+      await vendor.repaintAfterCompaction();
+      await vi.waitFor(() => expect(readAcpSessionModeIntentFromMetadata(session.readMetadata()!)?.modeId).toBe(modeId));
+      expect(session.readMetadata()?.permissionMode).toBe('default');
+      expect(vendor.readPermissionMode()).toBe(modeId);
+      const before = vendor.readModeChanges().length;
+      await session.chooseMode('');
+      await vi.waitFor(() => expect(vendor.readPermissionMode()).toBe('default'));
+      await vendor.repaintAfterCompaction();
+      expect(vendor.readModeChanges().slice(before).filter(mode => mode === 'default')).toEqual(['default']);
+    } finally { await session.dispose(); }
+  }, true, 'app_only', false, true));
+
+it.each(['turn', 'steering'])('restores Default for a restricted sender during %s', delivery =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(engine, 'Start', undefined, undefined, undefined, 'safe-yolo');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.terminalMode).toBe('auto'));
+      await vendor.finishTurn();
+      await session.outcome();
+      await vendor.pressShiftTab();
+      await vendor.pressShiftTab();
+      expect(vendor.readPermissionMode()).toBe('acceptEdits');
+      await vendor.repaintAfterCompaction();
+      await vi.waitFor(() => expect(readAcpSessionModeIntentFromMetadata(session.readMetadata()!)?.modeId).toBe('acceptEdits'));
+      if (delivery === 'steering') {
+        await session.send('Continue working');
+        await vi.waitFor(() => expect(vendor.prompts[1]?.terminalMode).toBe('acceptEdits'));
+        vendor.setGenerating(true);
+        const sent = session.sendWhileBusy('Restricted input', 'add to turn', 'default');
+        void sent.catch(() => undefined);
+        await vi.waitFor(() => expect(vendor.readQueuedAppPrompt()).toContain('Restricted input'));
+        expect(vendor.readPermissionMode()).toBe('default');
+        await sent;
+      } else {
+        await session.send('Restricted input', 'default');
+        await vi.waitFor(() => expect(vendor.prompts[1]?.terminalMode).toBe('default'));
+        await vendor.finishTurn();
+        await session.outcome();
+      }
+      expect(session.readMetadata()?.permissionMode).toBe('safe-yolo');
     } finally { await session.dispose(); }
   }, true, 'app_only', false, true));
 

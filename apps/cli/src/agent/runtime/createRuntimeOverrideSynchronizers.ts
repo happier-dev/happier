@@ -5,7 +5,12 @@ import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import { commitRequiredRuntimeTranscriptMessage, type RuntimeTranscriptProjectionSession } from './session/transcripts/projectRuntimeTranscriptEvent';
 import type { ProviderBoundModelRef, SessionModelTransitionResultV1 } from '@happier-dev/protocol';
 import { isRuntimeConfigUpdateOutcomeApplied } from '@happier-dev/agents/runtime/session/runtimeConfigUpdateOutcome';
-import type { RuntimeConfigUpdateOutcomeV1 } from '@happier-dev/agents';
+import {
+  getAgentSessionModeDescriptor,
+  normalizeBundledAgentRoutingId,
+  resolveAgentIdFromSessionMetadata,
+  type RuntimeConfigUpdateOutcomeV1,
+} from '@happier-dev/agents';
 import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
@@ -68,7 +73,7 @@ function createPermissionModeOverrideSynchronizer(params: Readonly<{
   runtime: Pick<RuntimeOverrideTarget, 'setPermissionMode'>;
   isStarted: () => boolean;
   onPermissionModeApplied?: (permissionMode: PermissionMode) => void;
-}>): RuntimeOverrideSynchronizers {
+}>): RuntimeOverrideSynchronizers & { hasPendingPermissionAt: (updatedAt: number) => boolean } {
   let lastAppliedUpdatedAt = 0;
   let pending: { permissionMode: PermissionMode; updatedAt: number } | null = null;
   let applyingPromise: Promise<void> | null = null;
@@ -126,7 +131,11 @@ function createPermissionModeOverrideSynchronizer(params: Readonly<{
     await applyPendingIfPossible();
   };
 
-  return { syncFromMetadata, flushPendingAfterStart };
+  return {
+    syncFromMetadata,
+    flushPendingAfterStart,
+    hasPendingPermissionAt: updatedAt => params.runtime.setPermissionMode !== undefined && pending?.updatedAt === updatedAt,
+  };
 }
 
 export function createRuntimeOverrideSynchronizers(params: Readonly<{
@@ -150,17 +159,24 @@ export function createRuntimeOverrideSynchronizers(params: Readonly<{
     getMetadataSnapshot: params.readConfigurationMetadata ?? (() => params.session.getMetadataSnapshot()),
     updateMetadataAsCurrentPublisher: params.session.updateMetadataAsCurrentPublisher?.bind(params.session),
   };
-  const modeSync = createSessionModeOverrideSynchronizer({
-    session: configurationSession,
-    runtime: params.runtime,
-    isStarted: params.isStarted,
-  });
   const permissionModeSync = createPermissionModeOverrideSynchronizer({
     session: params.session,
     readConfigurationMetadata: configurationSession.getMetadataSnapshot,
     runtime: params.runtime,
     isStarted: params.isStarted,
     onPermissionModeApplied: params.onPermissionModeApplied,
+  });
+  const modeSync = createSessionModeOverrideSynchronizer({
+    session: configurationSession,
+    runtime: params.runtime,
+    isStarted: params.isStarted,
+    resolveClearModeId: (updatedAt) => {
+      // The permission synchronizer sends a clear saved with the same permission stamp.
+      if (permissionModeSync.hasPendingPermissionAt(updatedAt)) return undefined;
+      const agentId = resolveAgentIdFromSessionMetadata(configurationSession.getMetadataSnapshot());
+      return agentId && getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(agentId))?.runtimeSwitch === 'provider-native'
+        ? 'default' : undefined;
+    },
   });
   const rejectionTranscript = params.configOptionRejectionTranscript;
   const configOptionSync = createSessionConfigOptionOverrideSynchronizer({

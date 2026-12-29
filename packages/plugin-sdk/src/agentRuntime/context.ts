@@ -566,6 +566,13 @@ export type AgentSessionModesSource = Readonly<{
 
 export type AgentSessionModesService = Readonly<{
   bind(source: AgentSessionModesSource): Disposable;
+  /** Snapshot the saved choices before reading the native mode. */
+  prepareObservation?(): (observation: Readonly<{
+    modeId: string | null;
+    observedAt: number;
+    /** Clear only this previously observed mode. */
+    clearIfModeId?: string;
+  }>) => Promise<void>;
   /** Accepted native completion clears only the matching saved mode selection. Catalog binding remains observational. */
   complete?(request: Readonly<{ modeId: string; consumedUpdatedAtMs?: number }>): Promise<void>;
 }>;

@@ -55,7 +55,11 @@ import {
 import { omitNativeSignInStandIns } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import { readProviderNamesOfPickedLaunch, resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import { readProtectedSessionDataKeyScope } from '@/api/client/openSessionDataEncryptionKey';
-import { readMachineAllowedPermissionIntents } from '@/agent/runtime/permissions/modeCanonical';
+import { admitSessionPermissionMode, readMachineAllowedPermissionIntents } from '@/agent/runtime/permissions/modeCanonical';
+import {
+    applyAcpSessionModeIntentSessionMetadata,
+    clearAcpSessionModeIntentSessionMetadata,
+} from '@happier-dev/agents/session/state/metadataWriters';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { isSessionAccountWithheld } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 import { readSessionTargetWorkspacePlacement } from '@/subprocess/supervision/sessionTargetRelay';
@@ -3000,6 +3004,37 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     });
                 };
             };
+            const prepareObservation: NonNullable<NativeAgentSessionPublications['services']['modes']['prepareObservation']> = () => {
+                const session = hostRuntimeParams.session;
+                const metadata = session.getMetadataSnapshot();
+                const permission = resolvePermissionIntentFromSessionMetadata(metadata);
+                const mode = metadata && readAcpSessionModeIntentFromMetadata(metadata);
+                return async ({ modeId, observedAt, clearIfModeId }) => {
+                    if (!identity.isCurrent() || !session.hasOwnerMetadataAuthority()) return;
+                    if (modeId === 'acceptEdits') {
+                        const activeTurn = readActiveTurnAdmissionWitness();
+                        const admitted = admitSessionPermissionMode({
+                            mode: 'safe-yolo',
+                            causalPermissionAuthority: activeTurn?.turnId === readObservedActiveTurnId()
+                                ? activeTurn?.causalPermissionAuthority : undefined,
+                        });
+                        if (!admitted.ok || admitted.mode !== 'safe-yolo'
+                            || permission?.intent === 'read-only' || hostRuntimeParams.getPermissionMode() === 'read-only') return;
+                    }
+                    await session.updateMetadataAsCurrentPublisher(current => {
+                        if (!identity.isCurrent()) return current;
+                        const currentPermission = resolvePermissionIntentFromSessionMetadata(current);
+                        const currentMode = readAcpSessionModeIntentFromMetadata(current);
+                        if (currentPermission?.updatedAt !== permission?.updatedAt || currentMode?.updatedAt !== mode?.updatedAt
+                            || currentMode?.modeId === modeId || resolveSessionModeKind(current) === 'ask-first') return current;
+                        if (modeId === null) return currentMode?.modeId === clearIfModeId
+                            ? clearAcpSessionModeIntentSessionMetadata(current) : current;
+                        return applyAcpSessionModeIntentSessionMetadata(current, {
+                            v: 1, modeId, updatedAt: Math.max(observedAt, permission?.updatedAt ?? 0),
+                        });
+                    });
+                };
+            };
             const nativeSessionServiceParams = {
                 permissionHandler: livePermissionHandler,
                 admittedE2ee: hostRuntimeParams.admittedE2ee,
@@ -3484,7 +3519,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         } };
                     },
                     ...(nativeHome ? { nativeHome } : {}),
-                    publications: publications.services,
+                    publications: {
+                        ...publications.services,
+                        modes: { ...publications.services.modes, prepareObservation },
+                    },
                     readToolExecutionCapability: () => runtime?.toolExecution?.capability ?? null,
                     beforeToolExecution: toolName => beforeToolExecution?.(toolName),
                     toolsDelivery: resolveAgentToolsDelivery(identity.agentId, params.agent.catalogEntry ?? null),
