@@ -7590,6 +7590,7 @@ describe('SessionView (direct sessions)', () => {
       })]);
       if (status === 'armed') {
         expect(findAgentInput(screen).props.armedRouteContinuation).toBeTruthy();
+        expect(findAgentInput(screen).props.resetStartEnabled).toBe(false);
         await act(async () => {
           const current = storage.getState().sessions.s1;
           if (!current.metadata) throw new Error('Expected fixture Session metadata');
@@ -8213,6 +8214,7 @@ describe('SessionView (direct sessions)', () => {
 
     const later = { ...next, modelId: 'later-model' };
     if (newerChoice) {
+      expect(findAgentInput(screen).props.resetStartEnabled).toBe(true);
       await act(async () => { findAgentInput(screen).props.onChangeText('Send with the first choice'); });
       await act(async () => { await findAgentInput(screen).props.onSend(); });
       expect(syncSubmitMessageSpy).toHaveBeenCalledWith(expect.objectContaining({ message: {

@@ -7160,6 +7160,20 @@ export function useSessionComposerController({
                 : armedModelLabel ? { modelLabel: armedModelLabel } : null,
             [armedModelLabel, armedRouteSourceLabel],
         );
+        const resolveComposerDestination = (
+            route: SessionComposerSendRoute,
+            hasMessage: boolean,
+            committedSubmission?: Parameters<typeof resolveSessionComposerSendDestination>[0]['committedSubmission'],
+        ): SessionComposerSendDestination => resolveSessionComposerSendDestination({
+            route,
+            armedContinuation: inSessionAgentPicker.armedContinuation,
+            armedRoute: armedRouteContinuation ? { turnActive: isRuntimeFreshActiveTurn, modelOnly: armedModelOnly } : null,
+            hasMessage,
+            armedContinuationLocalId: inSessionAgentPicker.armedContinuationLocalId,
+            committedSubmission,
+            machineId: typeof machineId === 'string' ? machineId : null,
+            pendingTransitionOutcome,
+        });
         // D15's explicit cancel: the Session's own un-arm Action restores the applied route and model;
         // nothing is sent and the draft stays. A refusal is said, never swallowed.
         const { unarm: unarmSessionModel } = useSessionModelUnarm({ sessionId, serverId: sessionRouteServerId });
@@ -8044,7 +8058,7 @@ export function useSessionComposerController({
                 sessionAddress={companionAddress}
                 resetStartEnabled={hasWriteAccess && !pendingComposerDocument
                     && !recipientState.recipient && !recipientState.scmDiffSummaryDiscussion
-                    && !isVoiceComposer}
+                    && !isVoiceComposer && resolveComposerDestination('sessionAgent', true).kind === 'sessionAgent'}
                 surfacePresentation={surfacePresentationSignal}
                 sessionTypingPresence={sessionTypingPresence}
                 contentPaddingHorizontal={COMPOSER_CONTENT_HORIZONTAL_INSET}
@@ -8896,18 +8910,8 @@ export function useSessionComposerController({
                                 sameDraft: composerTextBeforeSend === (retainedTransition.currentness?.text ?? retainedTransition.input.text),
                             }
                             : undefined;
-                        const resolveSendDestination = (
-                            route: SessionComposerSendRoute,
-                        ): SessionComposerSendDestination => resolveSessionComposerSendDestination({
-                            route,
-                            armedContinuation: inSessionAgentPicker.armedContinuation,
-                            armedRoute: armedRouteContinuation ? { turnActive: isRuntimeFreshActiveTurn, modelOnly: armedModelOnly } : null,
-                            hasMessage: hasOutboundMessage,
-                            armedContinuationLocalId: inSessionAgentPicker.armedContinuationLocalId,
-                            committedSubmission,
-                            machineId: typeof machineId === 'string' ? machineId : null,
-                            pendingTransitionOutcome,
-                        });
+                        const resolveSendDestination = (route: SessionComposerSendRoute) =>
+                            resolveComposerDestination(route, hasOutboundMessage, committedSubmission);
                         const outboundDestination = resolveSendDestination(
                             executionRunRecipient ? 'executionRun'
                                 : voiceComposerRouting?.kind === 'adapter_text' ? 'voiceAdapter' : 'sessionAgent',
