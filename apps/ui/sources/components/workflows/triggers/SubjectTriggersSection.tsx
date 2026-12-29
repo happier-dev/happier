@@ -9,6 +9,7 @@ import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deploymen
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 
+import type { ServiceCheckPlacement } from '@/components/machines/services/useServiceCheckPlacement';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
@@ -95,7 +96,7 @@ function describeAutomationsSection(kind: SubjectTriggersSectionProps['subject']
 type Opening =
   | Readonly<{ kind: 'scheduledJob' | 'deployOnPush'; anchor: React.RefObject<View | null> }>
   /** Add a check: the New trigger editor opened at the subject's own health form (the bound health-setup seed). */
-  | Readonly<{ kind: 'check'; anchor: React.RefObject<View | null> }>
+  | Readonly<{ kind: 'check'; anchor: React.RefObject<View | null>; monitoringMachineId?: string }>
   /** Link workflow: an existing workflow, a When from this resource's starts, and the same-step share question (D8). */
   | Readonly<{ kind: 'link'; anchor: React.RefObject<View | null>; exactTurn?: ExactTurnWorkflowTrigger }>
   /** Automate… and the sentence starters: the builder, seeded with this resource's place and the starter's When (D10). */
@@ -146,6 +147,7 @@ export type SubjectTriggersSectionProps = Readonly<{
       deploymentSourceName?: string;
       sourceAudience?: readonly PrincipalRefV1[];
       controllerMachineId?: string;
+      addCheckPlacement?: ServiceCheckPlacement | null;
       pushSetup?: DeploymentPushSetupConfig;
       /** The page already says its subject is offline: starts it can't read then add no line and hold no Link place. */
       offlineStatedAbove?: boolean;
@@ -270,8 +272,12 @@ export const SubjectTriggersSectionContent = React.memo(
       setLinkOpenRef.current?.(next?.kind === 'link' && next.exactTurn === undefined);
     }, []);
     React.useEffect(() => () => setLinkOpenRef.current?.(false), []);
-    const starterAvailable = (starter: SubjectTriggerStarter) => starter === 'scheduledJob'
-      ? props.deploymentEnvironment !== undefined : starter !== 'deployOnPush' || props.pushSetup !== undefined;
+    const { addCheckPlacement } = props;
+    const starterAvailable = (starter: SubjectTriggerStarter) => {
+      if (starter === 'addCheck') return addCheckPlacement !== null && addCheckPlacement?.kind !== 'unavailable';
+      if (starter === 'scheduledJob') return props.deploymentEnvironment !== undefined;
+      return starter !== 'deployOnPush' || props.pushSetup !== undefined;
+    };
     const empty = rows.length === 0;
     const serverId = accountLifetime?.scope.serverId;
     const subjectKind = props.subject.kind;
@@ -346,9 +352,14 @@ export const SubjectTriggersSectionContent = React.memo(
     }, [presented, props.exactTurnPrefill, session, openSentence]);
     const openStarter = React.useCallback((starter: SubjectTriggerStarter, anchor: React.RefObject<View | null>) => {
       if (starter === 'scheduledJob' || starter === 'deployOnPush') setOpening({ kind: starter, anchor });
-      else if (starter === 'addCheck') setOpening({ kind: 'check', anchor });
+      else if (starter === 'addCheck') setOpening({ kind: 'check', anchor,
+        monitoringMachineId: addCheckPlacement?.kind === 'open' ? addCheckPlacement.monitoringMachineId : undefined });
       else openSentence(starter, anchor);
-    }, [openSentence, setOpening]);
+    }, [addCheckPlacement, openSentence, setOpening]);
+    const renderStarter = (starter: SubjectTriggerStarter) => (
+      <StarterRow key={starter} starter={starter} onOpen={openStarter}
+        refusal={starter === 'addCheck' && addCheckPlacement?.kind === 'refused' ? addCheckPlacement.reason : undefined} />
+    );
     // Nothing known yet: the section keeps its place with its header and two placeholder rows, so the
     // page does not move when the rows land. With nothing retained, a failed read says so in place, with Retry.
     const held = !empty || props.hasRetainedContent === true;
@@ -384,9 +395,7 @@ export const SubjectTriggersSectionContent = React.memo(
     const sectionRows = refusal ? <SurfaceStateCard testID="subject-triggers-read" size="line" kind="unavailable"
       title={t('workflows.triggers.section.automationsLoadFailed')} diagnosticCode={DEMO_UNAVAILABLE} />
       : unsettled ? undefined : empty
-      ? starters.filter(starterAvailable).map((starter) => (
-          <StarterRow key={starter} starter={starter} onOpen={openStarter} />
-        ))
+      ? starters.filter(starterAvailable).map(renderStarter)
       : rows.map((row) => row.readOnly ? (
           <ReadOnlyAutomationRow key={`${row.automationId}:${row.triggerId ?? 'manual'}`} row={row} onOpen={openReadOnly}
             {...(props.canManageEnvironment && row.attachment?.environmentScheduleAttachment === true
@@ -418,9 +427,7 @@ export const SubjectTriggersSectionContent = React.memo(
           readState={unsettled && !refusal ? describeReadState({ status: status === 'failed' ? 'failed' : 'loading',
             onRetry: read.retryable === false ? undefined : read.retry }) : undefined}
           rows={sectionRows}
-          persistentStarters={empty ? null : persistentStarters.filter(starterAvailable).map((starter) => (
-            <StarterRow key={starter} starter={starter} onOpen={openStarter} />
-          ))}
+          persistentStarters={empty ? null : persistentStarters.filter(starterAvailable).map(renderStarter)}
           emptyTitle={nothingHere ? t('workflows.triggers.section.empty') : undefined}
           notSharedTitle={skippedNotSharedCount > 0 ? t('workflows.triggers.section.skippedNotShared', { count: skippedNotSharedCount }) : undefined}
           more={read.attachedPage?.nextCursor ? { label: t('workflows.triggers.section.showMore'), onPress: read.loadMore } : undefined}
@@ -453,7 +460,8 @@ export const SubjectTriggersSectionContent = React.memo(
             {...(project ? { initialProject: project } : {})}
             accountLifetime={accountLifetime}
             deploymentEnvironment={props.deploymentEnvironment}
-            eventSeed={legacy ? subjectStarterEventSeed('addCheck', { subject: legacy, controllerMachineId: props.controllerMachineId }) : undefined}
+            eventSeed={legacy ? subjectStarterEventSeed('addCheck', { subject: legacy,
+              controllerMachineId: opening.monitoringMachineId ?? props.controllerMachineId }) : undefined}
           />
         ) : null}
         {opening?.kind === 'sentence' ? (
@@ -481,6 +489,7 @@ export const SubjectTriggersSectionContent = React.memo(
 const StarterRow = React.memo(function StarterRow(
   props: Readonly<{
     starter: SubjectTriggerStarter;
+    refusal?: string;
     onOpen: (starter: SubjectTriggerStarter, anchor: React.RefObject<View | null>) => void;
   }>,
 ) {
@@ -492,7 +501,7 @@ const StarterRow = React.memo(function StarterRow(
     <View ref={anchorRef} collapsable={false}>
       <Item
         testID={`subject-triggers-starter:${props.starter}`}
-        subtitle={t('workflows.triggers.guided.starterState')}
+        subtitle={props.refusal ?? t('workflows.triggers.guided.starterState')}
         title={props.starter === 'deployOnPush' ? t('workflows.examples.deployOnPush.title')
           : props.starter === 'scheduledJob' ? t('workflows.examples.runJobOnSchedule.title')
           : t(`workflows.triggers.guided.starter.${props.starter}`)}
@@ -502,7 +511,7 @@ const StarterRow = React.memo(function StarterRow(
             color={theme.colors.text.secondary}
           />
         }
-        onPress={handlePress}
+        onPress={props.refusal === undefined ? handlePress : undefined}
       />
     </View>
   );

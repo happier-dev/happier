@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useRouter } from 'expo-router';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
@@ -43,6 +44,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import {
     formatScheduledRunQualifier,
     formatSessionLifecycleScope,
+    formatTriggerSetSentence,
     formatTriggerSummary,
     readNextScheduledRunRefreshAtMs,
 } from './formatTriggerSummary';
@@ -165,6 +167,7 @@ export type WorkflowTriggerSectionProps = Readonly<{
     workflowDefinitionId?: string;
     /** This Account's trigger set on this workflow, as last read; `null` with none. */
     set: WorkflowTriggerSetV1 | null;
+    sessionRows?: WorkflowTriggerEditing['sessionRows'];
     draft: WorkflowTriggerDraft;
     onChangeDraft: (next: WorkflowTriggerDraft) => void;
     /** The editor owns mode choices across its card and sentence presentations; standalone hosts keep them here. */
@@ -310,6 +313,7 @@ function useSavedFolderEditSeeds(set: WorkflowTriggerSetV1 | null, accountLifeti
  * (constant inputs, Roles, Visible to) follows the triggers.
  */
 export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): React.ReactElement {
+    const router = useRouter();
     const rows = React.useMemo(() => projectWorkflowTriggerRows(props.set, props.draft), [props.draft, props.set]);
     const folderSeeds = useSavedFolderEditSeeds(props.set, props.accountLifetime);
     const folderSeedForRow = (row: WorkflowTriggerRowModel) => {
@@ -442,7 +446,16 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         : machineNamesById[eventMachineId] ?? t('machine.unnamedMachine');
     const legacy = props.set ? describeLegacyTriggerSet(props.set,
         (id) => machineNamesById[id] ?? getMachineDisplayName({ id, absence: 'unlisted' })) : null;
-    const readState = props.status === 'ready' ? null : rows.length > 0 || legacy ? (
+    const sessionRows = props.sessionRows?.map(({ automationId, sessionId, trigger }) => {
+        const key = `${automationId}:${trigger.id}`;
+        const href = serverId ? resolveTriggerEditorHref({
+            serverId, automationId, triggerId: trigger.id, scopeSessionId: sessionId,
+        }) : null;
+        return <Item key={key} testID={`${props.testIDPrefix}-session-trigger:${key}`}
+            title={formatTriggerSetSentence([trigger])} dimmed={!trigger.enabled}
+            mode={href ? 'interactive' : 'info'} onPress={href ? () => router.push(href as never) : undefined} />;
+    }) ?? [];
+    const readState = props.status === 'ready' ? null : rows.length > 0 || sessionRows.length > 0 || legacy ? (
         <SurfaceFreshnessLine testID={`${props.testIDPrefix}-triggers-read`} busy={props.status === 'loading'}
             tone={props.status === 'failed' ? 'warning' : 'neutral'}
             reason={props.status === 'failed' ? t('workflows.triggers.section.loadFailed') : t('common.loading')}
@@ -478,6 +491,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                         }}
                     />
                 ))}
+                {sessionRows}
             </ItemGroup>
         );
     }
@@ -588,7 +602,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const ownNone = rows.length === 0 && pending.length === 0 && props.status === 'ready';
     const sharedSummaryError = shared.definitions.find(definition => definition.triggerSummaryErrorCode !== undefined)?.triggerSummaryErrorCode;
     const sharedSettled = definitionIds.length === 0 || (shared.status === 'loaded' && sharedSummaryError === undefined);
-    const nothingYet = ownNone && sharedTriggers.length === 0 && sharedSettled;
+    const nothingYet = ownNone && sessionRows.length === 0 && sharedTriggers.length === 0 && sharedSettled;
     const renderHistory = (row: WorkflowTriggerRowModel) => {
         const set = props.set;
         if (row.kind !== 'saved' || !set) return null;
@@ -804,7 +818,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         return (
             <View ref={scheduleAnchor} collapsable={false}>
                 <WorkflowTriggerSentenceLines testIDPrefix={props.testIDPrefix} lines={lines} startOptions={startOptions}
-                    onAdd={addStart} onStartsOpenChange={demandCatalog} addFooter={addFooter} hideEmptyPrompt={sharedReadFailure !== null}
+                    onAdd={addStart} onStartsOpenChange={demandCatalog} addFooter={addFooter} hideEmptyPrompt={sessionRows.length > 0 || sharedReadFailure !== null}
                     status={props.status === 'failed' ? readState : setStateCard ?? <WorkflowTriggerSentenceStatus testIDPrefix={props.testIDPrefix} custody={shownCustody}
                         pendingReason={pendingReason} pendingWait={pendingRows.some(row => row.item.when.kind === 'pluginEvent' && row.item.nativeEvent === undefined && row.incomplete)
                             ? renderCatalogWait(`${props.testIDPrefix}-triggers-pending-reason`) : null} />} editable />
@@ -814,8 +828,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                         copyOnceScheduleWarning={hasSchedule}
                         onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : null)}
                 {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} machineId={runsOn?.machineId ?? null} bringsSession={bringsSession} /> : null}
-                {sharedRows.length === 0 && sharedReadFailure === null && rows.length === 0 ? null : (
-                    <ItemGroup header="none" surface="none">{sharedRows}{sharedReadFailure}{rows.length === 0 ? null
+                {sessionRows.length === 0 && sharedRows.length === 0 && sharedReadFailure === null && rows.length === 0 ? null : (
+                    <ItemGroup header="none" surface="none">{sessionRows}{sharedRows}{sharedReadFailure}{rows.length === 0 ? null
                         : <WorkflowTriggerAudienceRow {...props} />}</ItemGroup>
                 )}
                 {queryEstimates}
@@ -823,7 +837,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             </View>
         );
     }
-    const after = sharedTriggers.length > 0 || sharedReadFailure !== null || rows.length > 0;
+    const after = sessionRows.length > 0 || sharedRows.length > 0 || sharedReadFailure !== null || rows.length > 0;
     const inspected = inspector === null ? undefined : lines.find(line => line.key === inspector.key);
     return (
         // Rows only: the editor's "When it runs" card owns the title and the one-sentence summary. The
@@ -849,6 +863,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} machineId={runsOn?.machineId ?? null} bringsSession={bringsSession} /> : null}
             {after ? (
                 <ItemGroup header="none" surface="none">
+                    {sessionRows}
                     {sharedRows}
                     {sharedReadFailure}
                     {rows.length === 0 ? null : (

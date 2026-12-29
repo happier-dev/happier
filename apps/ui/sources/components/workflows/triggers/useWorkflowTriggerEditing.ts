@@ -78,12 +78,21 @@ type WorkflowTriggerInputText = Readonly<Record<string, Readonly<{
 }>>>;
 const EMPTY_TRIGGER_INPUT_TEXT: WorkflowTriggerInputText = Object.freeze({});
 
+type SessionWorkflowTriggerRow = Readonly<{
+    automationId: string;
+    sessionId: string;
+    trigger: WorkflowTriggerSetV1['triggers'][number];
+}>;
+const NO_SESSION_TRIGGER_ROWS: readonly SessionWorkflowTriggerRow[] = Object.freeze([]);
+
 export type WorkflowTriggerEditing = Readonly<{
     inputText: WritableWorkflowEditorReadable<WorkflowTriggerInputText>;
     hasInvalidInputText: () => boolean;
     /** UI-only explicit Cron choices, shared by every mounted trigger presentation. */
     scheduleModes: WorkflowTriggerScheduleModes;
     set: WorkflowTriggerSetV1 | null;
+    /** Already-read triggers that run this Workflow and are edited in their own Sessions. */
+    sessionRows: readonly SessionWorkflowTriggerRow[];
     /** The set revision this editor's own last trigger write produced; `undefined` before it wrote one. */
     acceptedRevision: number | null | undefined;
     /** The authored set lifetime, also carried when a sentence opens the full editor. */
@@ -181,6 +190,16 @@ export function useWorkflowTriggerEditing(params: Readonly<{
         : sets.find(candidate => candidate.scopeSessionId === lifetimeSessionId
             && matchesWorkflowTriggerQuery(workflowQueryKey, candidate) === true) ?? null;
     const set = params.definitionId === null && accepted ? accepted.set : listedSet;
+    const sessionRows = React.useMemo((): readonly SessionWorkflowTriggerRow[] => {
+        if (lifetimeSessionId !== undefined) return NO_SESSION_TRIGGER_ROWS;
+        return sets.flatMap(({ scopeSessionId, automationId, enabled, triggers }) => scopeSessionId
+            ? triggers.map(trigger => ({
+                automationId,
+                sessionId: scopeSessionId,
+                trigger: enabled && trigger.enabled ? trigger : { ...trigger, enabled: false },
+            }))
+            : []);
+    }, [lifetimeSessionId, sets]);
     const pendingSave = React.useRef<Readonly<{ identity: object; draft: WorkflowTriggerDraft }> | null>(null);
     const [state, setState] = React.useState(() => ({ identity, draft: EMPTY_WORKFLOW_TRIGGER_DRAFT, start: EMPTY_WORKFLOW_TRIGGER_DRAFT, scheduleModes: EMPTY_SCHEDULE_MODE_CHOICES }));
     const draft = state.identity === identity ? state.draft : EMPTY_WORKFLOW_TRIGGER_DRAFT;
@@ -469,6 +488,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
         () => {
             // A trigger still being set up is one of the ways the workflow starts, as its own row below says.
             const triggers = [...projectWorkflowTriggerRows(set, draft).map(row => ({ ...row.trigger, enabled: row.enabled })),
+                ...sessionRows.map(row => row.trigger),
                 ...incomplete.pending.flatMap(({ when, enabled }) => {
                     const trigger = readUnfinishedTriggerSummary(when);
                     return trigger === null ? [] : [{ ...trigger, enabled }];
@@ -476,7 +496,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
             return triggers.length > 0 || status === 'ready' ? formatTriggerSetSentence(triggers)
                 : status === 'failed' ? t('workflows.triggers.section.loadFailed') : t('common.loading');
         },
-        [draft, incomplete.pending, set, status],
+        [draft, incomplete.pending, sessionRows, set, status],
     );
     const hasTriggerRow = React.useCallback((clientId: string) => {
         if (draft.adds.some((add) => add.clientId === clientId) || incomplete.pending.some((row) => row.clientId === clientId)) return true;
@@ -486,7 +506,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
     const valuesNeedSetup = [...incomplete.pending.map((row) => row.when), ...Object.values(incomplete.edits)]
         .some((when) => when.kind === 'pluginEvent' || when.kind === 'action');
     const complete = incomplete.pending.length === 0 && Object.keys(incomplete.edits).length === 0;
-    return { set, acceptedRevision: accepted ? accepted.set?.revision ?? null : undefined, lifetimeSession, draft, scheduleModes, readDraft, triggerEvents, valuesNeedSetup, intendedTriggers: eventProjection?.intendedTriggers, setDraft, startWith, starting, isEdited, captureSnapshot, restoreSnapshot, followWhere, status, retry,
+    return { set, sessionRows, acceptedRevision: accepted ? accepted.set?.revision ?? null : undefined, lifetimeSession, draft, scheduleModes, readDraft, triggerEvents, valuesNeedSetup, intendedTriggers: eventProjection?.intendedTriggers, setDraft, startWith, starting, isEdited, captureSnapshot, restoreSnapshot, followWhere, status, retry,
         inputText, hasInvalidInputText, dirty: inputTextInvalid || !complete || isWorkflowTriggerDraftDirty(draft), incomplete, complete,
         updateIncomplete, summary, hasTriggerRow, hasExpiredOnceTime, save };
 }

@@ -12,7 +12,7 @@ function readServiceControlRole(machine: Machine | null) {
     return isOwnedCheckMachine(machine) ? 'owner' : 'sharedManager';
 }
 
-type ServiceCheckPlacement =
+export type ServiceCheckPlacement =
     | { kind: 'open'; monitoringMachineId?: string }
     | { kind: 'refused'; reason: string }
     | { kind: 'unavailable' };

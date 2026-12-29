@@ -3244,6 +3244,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             retainedEvent,
             workflowDefinitionId: savedDefinitionId,
             set: triggers.set,
+            sessionRows: triggers.sessionRows,
             draft: triggers.draft,
             scheduleModes: triggers.scheduleModes,
             inputText: triggers.inputText,
@@ -3263,7 +3264,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         return {
             onSave: saveFromUi,
             triggersSummary: triggers.summary,
-            triggersOff: triggers.set?.enabled === false,
+            triggersOff: triggers.set?.enabled === false && !triggers.sessionRows.some(row => row.trigger.enabled),
             ...(triggerRows.length === 0 ? {} : {
                 triggerDispatch: {
                     priority: dispatch.priority,
@@ -3308,6 +3309,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         triggers.inputText,
         triggers.hasTriggerRow,
         triggers.retry,
+        triggers.sessionRows,
         triggers.set,
         triggers.status,
         triggers.summary,

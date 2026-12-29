@@ -960,6 +960,27 @@ describe('MachineServicesTab rendered production wiring', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('explains why a guest cannot add a suggested check to an addressless service', async () => {
+        await shareWith('manage');
+        const row = service('Web', { baseUrl: null });
+        homes.answer(serverId, 'POST /v3/automations/query', { body: {
+            automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0,
+        } });
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+        try {
+            const starter = 'subject-triggers-starter:addCheck';
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(starter)).not.toBeNull());
+            await screen.pressByTestIdAsync('machine-service-more');
+            const reason = t('projects.deployments.monitoring.addCheckServiceAddressRequired');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(reason));
+            const { Item } = await import('@/components/ui/lists/Item');
+            const suggestion = screen.findAllByType(Item).find(item => item.props.testID === starter);
+            expect(suggestion?.props.subtitle).toBe(reason);
+            expect(suggestion?.props.onPress).toBeUndefined();
+        } finally { await screen.unmount(); }
+    });
+
     it('offers Add Check in the watched Service menu to a Machine manager', async () => {
         await shareWith('manage');
         const row = service('Web');
