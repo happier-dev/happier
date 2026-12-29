@@ -2,7 +2,7 @@ import { isIPv6 } from 'node:net';
 
 import { parseTimeoutSeconds } from './keyscanInvocation.js';
 import { buildSshAskpassEnv } from './sshAskpass.js';
-import { SSH_COMMAND_FAILURE_MESSAGES, type SshCommandFailureCode } from '@happier-dev/protocol/ssh/commandFailure';
+import { readSshHostKeyFailure, SSH_COMMAND_FAILURE_MESSAGES, type SshCommandFailureCode } from '@happier-dev/protocol/ssh/commandFailure';
 import { buildSshTarget, parseSshTarget } from '@happier-dev/protocol/ssh/sshTarget';
 
 export type OpenSshAuth =
@@ -19,10 +19,9 @@ export function readOpenSshSignInFailure(diagnostic: string, login?: Readonly<{
   mode: OpenSshAuth['mode'];
 }>): Readonly<{ code: SshCommandFailureCode; message: string }> | undefined {
   let code: SshCommandFailureCode;
-  if (/REMOTE HOST IDENTIFICATION HAS CHANGED/iu.test(diagnostic)) {
-    code = 'ssh_host_key_changed';
-  } else if (/Host key verification failed/iu.test(diagnostic)) {
-    code = 'ssh_host_key_unverified';
+  const hostKeyFailure = readSshHostKeyFailure(diagnostic);
+  if (hostKeyFailure) {
+    code = hostKeyFailure;
   } else if (/password (?:has expired|change required)|required to change your password/iu.test(diagnostic)) {
     code = 'ssh_password_expired';
   } else if (login) {

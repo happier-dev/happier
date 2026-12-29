@@ -698,7 +698,7 @@ describe('Project Open RPC', () => {
     const git = promisify(execFile);
     const remote = join(root, 'remote.git');
     const seed = join(root, 'seed');
-    const scope = createEnvKeyScope(['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0']);
+    const scope = createEnvKeyScope(['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_SSH_COMMAND']);
     const provider = { id: 'happier.scm.forge.github/github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com' };
     const source = { id: 'cmv06f8oh0002tm6db61h8svg', revision: 2, name: 'Q1 Round 4 Source',
       owner: { kind: 'account' as const, accountId: 'account' }, createdByAccountId: 'account', audience: [], defaultRef: 'master', subdir: '.',
@@ -719,7 +719,7 @@ describe('Project Open RPC', () => {
         json: async () => ({ message: 'API rate limit exceeded' }), text: async (): Promise<string> => '' };
       const repository = { full_name: 'octocat/Hello-World',
         html_url: 'https://github.com/octocat/Hello-World', clone_url: 'https://github.com/octocat/Hello-World.git',
-        visibility: 'public', default_branch: 'master' };
+        ssh_url: 'git@github.com:octocat/Hello-World.git', visibility: 'public', default_branch: 'master' };
       return { ok: true, status: 200, statusText: 'OK', json: async () => repository,
         text: async () => JSON.stringify(repository) };
     });
@@ -920,6 +920,20 @@ describe('Project Open RPC', () => {
           failureCause: { phase: 'project_open.checkout_ref', errorCode: 'COMMAND_FAILED' } },
       } });
       await access(join(root, 'missing-ref', '.git'));
+      expect(rows).toHaveLength(acceptedRows);
+      const sshInput = { ...input, source: { kind: 'repository' as const,
+        selector: { ...source.repository, protocol: 'ssh' as const } },
+        materialization: { ...input.materialization, destinationDirectoryName: 'ssh-checkout' } };
+      for (const [stderr, code, reason] of [
+        ['Host key verification failed.', 'COMMAND_FAILED', 'ssh_host_key_unverified'],
+        ['WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\nHost key verification failed.', 'COMMAND_FAILED', 'ssh_host_key_changed'],
+        ['git@github.com: Permission denied (publickey).', 'REMOTE_AUTH_REQUIRED', 'native_ssh_key_authentication_failed'],
+      ]) {
+        // Git invokes this stand-in for OpenSSH. Repository discovery and clone run through their real owners.
+        scope.patch({ GIT_SSH_COMMAND: `printf '%s\\n' '${stderr}' >&2; exit 255 #` });
+        const refusal = OpenProjectResultV1Schema.parse(await handler(sshInput, context));
+        expect.soft(refusal).toMatchObject({ kind: 'refused', code, failureCause: { nativeErrorReason: reason } });
+      }
       expect(rows).toHaveLength(acceptedRows);
       loseAcknowledgement = true;
       expect(await handler({ ...input, materialization: { ...input.materialization, destinationDirectoryName: 'lost-ack' } }, context))

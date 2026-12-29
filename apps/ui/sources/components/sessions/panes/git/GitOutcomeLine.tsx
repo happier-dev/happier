@@ -12,7 +12,8 @@ import { hapticsError, hapticsSuccess } from '@/components/ui/theme/haptics';
 import type { ScmWriteOperation, ScmWriteTerminalOperation } from '@/scm/operations/selectScmWriteOperation';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import type { ScmProjectOperationKind } from '@/sync/runtime/orchestration/projectManager';
-import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
+import { readGitScmSshFailure } from '@happier-dev/protocol/scm';
+import { describeScmSshFailure, getScmUserFacingError } from '@/scm/operations/userFacingErrors';
 import { t } from '@/text';
 import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
 import { useMachine, useServerScopedMachine } from '@/sync/domains/state/storage';
@@ -311,7 +312,10 @@ function AttentionNotice(props: Readonly<{
     } else if (errorCode === 'REMOTE_AUTH_REQUIRED') {
         tone = 'danger';
         title = t('sessionGitPane.flow.failed.authTitle', { provider: operation.provider ?? target, machine });
-        description = props.authenticationCommand ? t('sessionGitPane.fidelity.authenticationHint', { command: props.authenticationCommand, machine }) : t('sessionGitPane.flow.failed.authBody', { machine });
+        const ssh = describeScmSshFailure(readGitScmSshFailure(outcome.message ?? ''));
+        description = ssh?.description ?? (props.authenticationCommand
+            ? t('sessionGitPane.fidelity.authenticationHint', { command: props.authenticationCommand, machine })
+            : t('sessionGitPane.flow.failed.authBody', { machine }));
         action = recovery.openTerminal ? { label: t('sessionGitPane.fidelity.openTerminal'), onPress: recovery.openTerminal } : action ?? (recovery.retry && RETRYABLE.has(operation.action) ? { label: t('sessionGitPane.flow.recover.tryAgain'), onPress: () => recovery.retry?.(operation.action) } : null);
     } else if (errorCode === 'REMOTE_NETWORK_FAILED') {
         title = t('sessionGitPane.flow.failed.networkTitle', { target });

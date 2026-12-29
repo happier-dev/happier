@@ -1,3 +1,4 @@
+import { describeScmSshFailure } from '@/scm/operations/userFacingErrors';
 import { t } from '@/text';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readProjectOpenRefusalGuidanceV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
@@ -23,7 +24,7 @@ export function projectOpenRefusalPresentation(code: string, gitRef: string | nu
     failureCause?: ActionFailureCauseV1,
     /** The subfolder this Open asked for; null when it asked for the whole repository. */
     subfolder?: string | null,
-    unavailableMachine?: Readonly<{ reason: MachineAvailabilityDiagnosticV1['reason']; name: string }>, message?: string): ProjectOpenRefusalPresentation {
+    unavailableMachine?: Readonly<{ reason: MachineAvailabilityDiagnosticV1['reason']; name: string }>, message?: string, sshUrl?: string): ProjectOpenRefusalPresentation {
     const failed = failureCause?.errorCode ?? failureCause?.errorClass;
     const nativeReason = failureCause && 'nativeErrorReason' in failureCause ? failureCause.nativeErrorReason : undefined;
     const details = [code];
@@ -38,9 +39,11 @@ export function projectOpenRefusalPresentation(code: string, gitRef: string | nu
     }
     if (code === PAIRING_CONTENT_RELINK_REQUIRED) return shown(t('errors.ownMachineKeysOutdated'));
     if (isInstallationKeyRefusalV1(code)) return shown(t('deploymentRecovery.remedy.installation_key_unbound'));
+    const ssh = describeScmSshFailure(nativeReason, sshUrl);
+    if (ssh?.title) return shown(ssh.title, ssh.description);
     if (code === 'REMOTE_AUTH_REQUIRED') return shown(
         repository ? t('projects.open.gitDenied', { repository }) : t('errors.authenticationFailed'),
-        remediation?.label ?? t('projects.open.gitDeniedHint'));
+        ssh?.description ?? remediation?.label ?? t('projects.open.gitDeniedHint'));
     if (code === 'github_account_access_required') return shown(
         repository ? t('projects.open.gitDenied', { repository }) : t('errors.authenticationFailed'),
         t('projects.open.githubAccountNeeded'));

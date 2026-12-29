@@ -1053,9 +1053,11 @@ describe('Project Open rendered choices', () => {
     });
 
     it.each([
-        ['FEATURE_UNSUPPORTED', () => t('projects.open.cloneUnsupported')],
-        ['invalid_materialization', () => 'Review the source and checkout options, then try opening the project again.'],
-    ] as const)('presents %s after submitting the shown clone destination through projects.open', async (code, expectedTitle) => {
+        { code: 'FEATURE_UNSUPPORTED', expectedTitle: () => t('projects.open.cloneUnsupported') },
+        { code: 'invalid_materialization', expectedTitle: () => 'Review the source and checkout options, then try opening the project again.' },
+        { code: 'COMMAND_FAILED', sshUrl: 'git@github.com:octocat/Hello-World.git',
+            expectedTitle: () => t('errors.scmSshHostUnknownNamed', { host: 'github.com' }) },
+    ])('presents $code after submitting the shown clone destination through projects.open', async ({ code, expectedTitle, sshUrl }) => {
         const draftId = '00000000-0000-4000-8000-000000000081';
         const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } =
             await import('@/dev/testkit/harness/homeGovernanceHarness');
@@ -1069,9 +1071,11 @@ describe('Project Open rendered choices', () => {
         const seeded = await seedOpenDraft(draftId, scope);
         const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
         const source = seeded.read().selection.value!.source!;
-        if (source.kind !== 'source') throw new Error('Expected Source');
+        if (source.kind !== 'source' || !source.selector) throw new Error('Expected a repository Source');
+        const selector = sshUrl ? { ...source.selector, protocol: 'ssh' as const,
+            repository: { ...source.selector.repository, sshUrl } } : source.selector;
         writeProjectOpenDraft({ scope, draftId, patch: { selection: {
-            serverId, source: { kind: 'repository', selector: source.selector },
+            serverId, source: { kind: 'repository', selector },
         } } });
         const { Item } = await import('@/components/ui/lists/Item');
         const screen = await renderScreen(<ProjectOpenScreen routeParams={{ draftId, serverId }} />);
@@ -1082,7 +1086,10 @@ describe('Project Open rendered choices', () => {
             .toBe(t('projects.open.cloneDetail', { path: '~/src/Hello-World' }));
         expect(screen.findByTestId('projects.open.submit')!.props.disabled).toBe(false);
 
-        projectOpenAccountActionBoundary.opened = { kind: 'refused', code };
+        projectOpenAccountActionBoundary.opened = { kind: 'refused', code, ...(sshUrl ? { failureCause: {
+            phase: 'scm.repository_auth.git', errorClass: 'Error', errorCode: null, httpStatus: null,
+            nativeErrorReason: 'ssh_host_key_unverified',
+        } } : {}) };
         projectOpenAccountActionBoundary.capture = true;
         await screen.pressByTestIdAsync('projects.open.submit');
         await vi.waitFor(() => expect(projectOpenAccountActionBoundary.calls).toHaveLength(1));
@@ -1096,7 +1103,8 @@ describe('Project Open rendered choices', () => {
         });
         const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
         const refusal = () => screen.findAllByType(AttentionBanner).find(node => node.props.testID === 'projects.open.refused');
-        await vi.waitFor(() => expect(refusal()?.props.details).toEqual([code]));
+        await vi.waitFor(() => expect(refusal()?.props.details).toEqual(sshUrl ? [code, 'Error', 'ssh_host_key_unverified'] : [code]));
+        if (sshUrl) expect(refusal()?.props.description).toContain('ssh -T git@github.com');
         expect(refusal()?.props.title).toBe(expectedTitle());
     });
 

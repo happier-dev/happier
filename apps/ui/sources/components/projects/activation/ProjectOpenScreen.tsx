@@ -648,7 +648,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
             /> : null}
           />
           <ProjectOpenSubfolderRow subject={subject} subdir={choiceBase.subdir ?? ''} onChangeSubdir={setSubdir} />
-          {destinationError === undefined && <ProjectOpenOutcome open={open} settledPress={settledPress} gitRef={ref} repository={refusalRepository} repositoryProvider={refusalRepositorySelector?.provider} subfolder={choiceBase.subdir ?? null}
+          {destinationError === undefined && <ProjectOpenOutcome open={open} settledPress={settledPress} gitRef={ref} repository={refusalRepository} sshUrl={refusalRepositorySelector?.repository.sshUrl} repositoryProvider={refusalRepositorySelector?.provider} subfolder={choiceBase.subdir ?? null}
             place={{ serverId: props.scope.serverId, machineId, machineHomeDir }}
             destination={effectiveDestination}
             onUseDestination={setDestination}
@@ -979,6 +979,7 @@ function ProjectOpenOutcome(props: ProjectOpenOutcomeProps & Readonly<{
 type ProjectOpenOutcomeProps = Readonly<{ open: ReturnType<typeof useProjectOpen>; gitRef: string | null;
     /** The repository being opened, as the Source row shows it, so a refusal can name it. */
     repository: string | null;
+    sshUrl?: string;
     repositoryProvider?: NonNullable<ProjectSourceV1['repository']>['provider'];
     /** The subfolder this Open asked for, so a refusal can name it. */
     subfolder: string | null;
@@ -1077,7 +1078,7 @@ function renderProjectOpenOutcome(props: ProjectOpenOutcomeProps): React.ReactEl
             return <AttentionBanner testID="projects.open.refused" tone="danger" announce="alert"
                 {...projectOpenRefusalPresentation(result.code, props.gitRef, result.remediation, props.repository, result.failureCause, props.subfolder,
                     result.unavailableMachine && { reason: result.unavailableMachine.diagnostic.reason,
-                        name: props.sentenceMachineName(result.unavailableMachine.machineId) }, result.message)}
+                        name: props.sentenceMachineName(result.unavailableMachine.machineId) }, result.message, props.sshUrl)}
                 action={connectGitHubAction(result.remediation, props.onConnectGitHub)} />;
     }
 }

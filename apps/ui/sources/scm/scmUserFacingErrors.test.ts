@@ -20,6 +20,20 @@ describe('getScmUserFacingError', () => {
         expect(getScmUserFacingError({ ...refusal, fallback: 'Failed operation' }))
             .toBe(t(messageKey));
     });
+    it.each([
+        ['Host key verification failed.', 'ssh -T git@gitlab.com'],
+        ['WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\nHost key verification failed.', 'saved key'],
+    ])('explains Git remote SSH diagnostic %s', (stderr, guidance) => {
+        const message = getScmUserFacingError({
+            errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
+            error: `${stderr}\nfatal: Could not read from remote repository.`,
+            fallback: 'Failed operation',
+            remoteUrl: 'git@gitlab.com:acme/app.git',
+        });
+        expect(message).toContain('gitlab.com');
+        expect(message).toContain(guidance);
+        if (guidance === 'saved key') expect(message).not.toContain('ssh -T');
+    });
     it('explains a missing root without blaming the source control tool', () => {
         expect(getScmUserFacingError({ errorCode: ScmOperationErrorCodeSchema.parse('ROOT_NOT_FOUND'), fallback: 'Git unavailable' }))
             .toContain('folder');

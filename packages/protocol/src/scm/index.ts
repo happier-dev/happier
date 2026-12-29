@@ -1,4 +1,5 @@
 import { ScmGitIdentitySchema, ScmGitIdentityResolutionSchema } from './gitIdentity.js';
+import { readSshHostKeyFailure } from '../ssh/commandFailure.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -1135,6 +1136,11 @@ export function mapSaplingScmErrorCode(stderr: string): ScmOperationErrorCode {
     return SCM_OPERATION_ERROR_CODES.REMOTE_REJECTED;
   }
   return SCM_OPERATION_ERROR_CODES.COMMAND_FAILED;
+}
+
+export function readGitScmSshFailure(diagnostic: string): ReturnType<typeof readSshHostKeyFailure> | 'native_ssh_key_authentication_failed' {
+  return readSshHostKeyFailure(diagnostic) ?? (/Permission denied \(publickey(?:,[\w@.+-]+)*\)\.?$/imu.test(diagnostic)
+    ? 'native_ssh_key_authentication_failed' : undefined);
 }
 
 export function mapGitScmErrorCode(stderr: string): ScmOperationErrorCode {

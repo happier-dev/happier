@@ -17,12 +17,15 @@ vi.mock('@/modal', async () => {
 });
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key) => key });
+    return createTextModuleMock({ translate: (key, params) => {
+        if (key === 'errors.scmSshHostUnknownCommand') return String(params?.command);
+        return key;
+    } });
 });
 
 const { executeScmRemoteOperation } = await import('./executeScmRemoteOperation');
 
-function run(failureFeedback: 'alert' | 'outcomeLine', behavior?: Readonly<{ execute?: (kind: 'fetch' | 'pull' | 'push', target: unknown, call: Readonly<{ confirmedByPerson: boolean; onDispatched: () => void }>) => Promise<ScmRemoteResponse>; refresh?: () => Promise<void>; policy?: ScmRemotePolicy; leaseSupported?: boolean; dirty?: boolean; pushRejectPolicy?: 'prompt_fetch' | 'auto_fetch'; kind?: 'pull' | 'push'; pushAfterPull?: boolean; shouldContinue?: () => boolean; refreshedBranch?: string | null }>) {
+function run(failureFeedback: 'alert' | 'outcomeLine', behavior?: Readonly<{ execute?: (kind: 'fetch' | 'pull' | 'push', target: unknown, call: Readonly<{ confirmedByPerson: boolean; onDispatched: () => void }>) => Promise<ScmRemoteResponse>; refresh?: () => Promise<void>; policy?: ScmRemotePolicy; leaseSupported?: boolean; dirty?: boolean; pushRejectPolicy?: 'prompt_fetch' | 'auto_fetch'; kind?: 'fetch' | 'pull' | 'push'; pushAfterPull?: boolean; shouldContinue?: () => boolean; refreshedBranch?: string | null }>) {
     const reportOperation = vi.fn<Parameters<typeof executeScmRemoteOperation>[0]['reportOperation']>((report) => reportSessionScmOperation({
         ...report, sessionId: 'remote-session', surface: 'update', state: {
             appendSessionProjectScmOperation: (sessionId, entry) => { projectManager.appendSessionProjectScmOperation(sessionId, entry); },
@@ -37,7 +40,9 @@ function run(failureFeedback: 'alert' | 'outcomeLine', behavior?: Readonly<{ exe
     }));
     const snapshot = {
         projectKey: 'machine:/repo', fetchedAt: 1, stashCount: 0, hasConflicts: false,
-        repo: { isRepo: true, rootPath: '/repo', backendId: 'git' },
+        repo: { isRepo: true, rootPath: '/repo', backendId: 'git', remotes: [
+            { name: 'origin', fetchUrl: 'git@read.example:org/repo', pushUrl: 'ssh://git@write.example:2222/org/repo' },
+        ] },
         branch: { head: 'v0.3', upstream: 'origin/v0.3', upstreamOid: 'a'.repeat(40), ahead: 3, behind: behavior?.kind === 'pull' ? 2 : 0, detached: false },
         capabilities: mergeScmCapabilities({ changeSetModel: 'index', writeRemotePush: true, writeRemotePull: true, writeRemoteFetch: true, writeRemotePolicies: true, writeRemoteForceWithLease: behavior?.leaseSupported ?? true }),
         totals: { includedFiles: 0, pendingFiles: behavior?.dirty ? 1 : 0, untrackedFiles: 0, includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 },
@@ -97,6 +102,22 @@ describe('executeScmRemoteOperation failure feedback', () => {
             failure: refusal,
         });
     });
+    it.each([
+        ['fetch', 'ssh -T git@read.example'],
+        ['pull', 'ssh -T git@read.example'],
+        ['push', 'ssh -T -p 2222 git@write.example'],
+    ] as const)('reports the SSH endpoint for %s', async (kind, command) => {
+        const { done, reportOperation } = run('outcomeLine', { kind, execute: async () => ({
+            success: false,
+            errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
+            error: 'Host key verification failed.\nfatal: Could not read from remote repository.',
+        }) });
+        await done;
+        expect(reportOperation).toHaveBeenCalledWith(expect.objectContaining({
+            status: 'failed', detail: expect.stringContaining(command),
+        }));
+    });
+
     it('records the dispatched remote target with a successful push for branch-qualified history', async () => {
         const { done, reportOperation } = run('outcomeLine', { execute: async () => ({ success: true }) });
         await done;

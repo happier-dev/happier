@@ -32,6 +32,12 @@ export const SSH_COMMAND_FAILURE_MESSAGES = {
 
 export type SshCommandFailureCode = keyof typeof SSH_COMMAND_FAILURE_MESSAGES;
 
+export function readSshHostKeyFailure(diagnostic: string): 'ssh_host_key_changed' | 'ssh_host_key_unverified' | undefined {
+    if (/REMOTE HOST IDENTIFICATION HAS CHANGED/iu.test(diagnostic)) return 'ssh_host_key_changed';
+    if (/Host key verification failed/iu.test(diagnostic)) return 'ssh_host_key_unverified';
+    return undefined;
+}
+
 export const SSH_HOST_KEY_UNAVAILABLE_MESSAGE = 'Could not read the SSH host key. Check that the SSH server is running and reachable.';
 
 export function formatGuestCliLibatomicFailure(command?: GuestCliLibatomicInstallCommand): string {
