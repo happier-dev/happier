@@ -13,30 +13,32 @@ import type { SettingsAnalyticsPropertyValue } from './types';
 const FULL_SNAPSHOT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 /**
- * The properties to send now for this subject (null for none), recorded as sent.
+ * Dispatch the properties for this subject, then record what was handed to the transport.
  *
  * A snapshot may leave out a property whose value is not known yet; PostHog keeps the value last
  * sent for it, so the record keeps it too and an unchanged value is not sent again once known.
  */
-export function takeAnalyticsPropertiesToSend(
+export function sendAnalyticsProperties(
     scope: AnalyticsPropertiesScope,
     subject: string,
     properties: Record<string, SettingsAnalyticsPropertyValue>,
-): Record<string, SettingsAnalyticsPropertyValue> | null {
+    send: (properties: Record<string, SettingsAnalyticsPropertyValue>) => void,
+): boolean {
     const now = Date.now();
     const sent = loadAnalyticsPropertiesSent(scope);
     const sentForSubject = sent?.subject === subject ? sent : null;
     if (!sentForSubject || now - sentForSubject.fullSentAtMs >= FULL_SNAPSHOT_INTERVAL_MS) {
+        send(properties);
         saveAnalyticsPropertiesSent(scope, {
             subject,
             fullSentAtMs: now,
             properties: { ...sentForSubject?.properties, ...properties },
         });
-        return properties;
+        return true;
     }
     const changed = diffAnalyticsProperties(sentForSubject.properties, properties);
-    if (changed) {
-        saveAnalyticsPropertiesSent(scope, { ...sentForSubject, properties: { ...sentForSubject.properties, ...changed } });
-    }
-    return changed;
+    if (!changed) return false;
+    send(changed);
+    saveAnalyticsPropertiesSent(scope, { ...sentForSubject, properties: { ...sentForSubject.properties, ...changed } });
+    return true;
 }

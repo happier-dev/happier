@@ -14,6 +14,8 @@ const { trackingMock, analyticsRuntimeState } = vi.hoisted(() => ({
         identify: vi.fn(),
         group: vi.fn(),
         flush: vi.fn(() => Promise.resolve()),
+        isConsentAllowed: () => true,
+        subscribeConsent: () => () => {},
     },
     analyticsRuntimeState: {
         settings: null as Settings | null,

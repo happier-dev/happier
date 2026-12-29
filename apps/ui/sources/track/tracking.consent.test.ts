@@ -1,3 +1,5 @@
+import React from 'react';
+import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // posthog-react-native is the vendor boundary: record what reaches the SDK.
@@ -227,6 +229,61 @@ describe('tracking consent', () => {
       'app_opened',
       'message_sent',
     ]);
+  });
+
+  it('sends the first full person and device snapshots only after the Account opts in', async () => {
+    await importTracking();
+    const { initializeTracking } = await import('./index');
+    const { SettingsAnalyticsRuntime } = await import('./settingsAnalytics/SettingsAnalyticsRuntime');
+    const { renderScreen } = await import('@/dev/testkit');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverProfiles');
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { settingsDefaults } = await import('@/sync/domains/settings/settings');
+
+    await storage.getState().activateSettingsScope({
+      serverId: getActiveServerSnapshot().serverId,
+      accountId: 'acct_consent',
+    });
+    storage.getState().applySettings({
+      ...settingsDefaults, analyticsOptOut: true, sessionListIdentityDisplay: 'avatar',
+    }, 1);
+    initializeTracking('anon-1');
+    storage.getState().applyLocalSettings({ themePreference: 'dark' }, { persist: false });
+    const screen = await renderScreen(React.createElement(SettingsAnalyticsRuntime));
+    const snapshots = () => sentEvents().filter(([method, , properties]) =>
+      method === 'group' || (method === 'identify' && properties !== undefined));
+    try {
+      expect(sentEvents()).toEqual([]);
+      await act(async () => {
+        storage.getState().applySettingsLocal({ analyticsOptOut: false });
+      });
+      expect(snapshots()).toEqual([
+        ['identify', 'anon-1', expect.objectContaining({
+          acct_setting__analyticsOptOut: false, acct_setting__sessionListIdentityDisplay: 'avatar',
+        })],
+        ['group', 'device_user', expect.stringMatching(/^anon-1:/), expect.objectContaining({
+          local_setting__themePreference: 'dark',
+        })],
+      ]);
+
+      const beforeOptOut = sentEvents().length;
+      await act(async () => {
+        storage.getState().applySettingsLocal({ analyticsOptOut: true, sessionListIdentityDisplay: 'none' });
+        storage.getState().applyLocalSettings({ themePreference: 'light' }, { persist: false });
+      });
+      expect(sentEvents()).toHaveLength(beforeOptOut);
+      await act(async () => {
+        storage.getState().applySettingsLocal({ analyticsOptOut: false });
+      });
+      expect(snapshots().slice(2)).toEqual([
+        ['identify', 'anon-1', expect.objectContaining({ acct_setting__sessionListIdentityDisplay: 'none' })],
+        ['group', 'device_user', expect.stringMatching(/^anon-1:/), expect.objectContaining({
+          local_setting__themePreference: 'light',
+        })],
+      ]);
+    } finally {
+      await screen.unmount();
+    }
   });
 
   it('sends nothing at startup when the known Account settings opt out', async () => {

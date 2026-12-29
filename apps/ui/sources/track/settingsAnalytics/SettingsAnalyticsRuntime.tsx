@@ -16,9 +16,12 @@ import type { FeatureLocalPolicySettings } from '@/sync/domains/features/feature
 import { buildAccountSettingsSnapshot } from './buildAccountSettingsSnapshot';
 import { buildFeatureAnalyticsSnapshot } from './buildFeatureAnalyticsSnapshot';
 import { buildLocalSettingsSnapshot } from './buildLocalSettingsSnapshot';
-import { takeAnalyticsPropertiesToSend } from './propertiesSendLedger';
+import { sendAnalyticsProperties } from './propertiesSendLedger';
 import { deriveDeviceUserGroupKey, getDeviceAnalyticsId } from './deviceAnalyticsIdentity';
 import { flushTrackingClient } from './flushTrackingClient';
+
+const subscribeConsent = tracking?.subscribeConsent ?? (() => () => {});
+const isConsentAllowed = tracking?.isConsentAllowed ?? (() => false);
 
 const accountAnalyticsKeys = [...new Set([
     ...Object.keys(ACCOUNT_SETTING_ANALYTICS_ARTIFACTS.trackedCurrentStateDefinitions),
@@ -51,8 +54,11 @@ export function SettingsAnalyticsRuntime() {
         getTrackingAnonymousUserId,
         getTrackingAnonymousUserId,
     );
+    const consentAllowed = React.useSyncExternalStore(subscribeConsent, isConsentAllowed, isConsentAllowed);
     React.useEffect(() => {
-        if (!tracking || !anonymousUserId) return;
+        const client = tracking;
+        // Consent can change between the render and this effect.
+        if (!client || !anonymousUserId || !client.isConsentAllowed()) return;
 
         const accountSnapshot = buildAccountSettingsSnapshot(settings);
         const featureSnapshot = buildFeatureAnalyticsSnapshot({
@@ -64,28 +70,23 @@ export function SettingsAnalyticsRuntime() {
             ...accountSnapshot.properties,
             ...featureSnapshot.properties,
         };
-        const accountPropertiesToSend = takeAnalyticsPropertiesToSend('person', anonymousUserId, accountProperties);
-        let didEmitAnalyticsUpdate = false;
-
-        if (accountPropertiesToSend) {
-            tracking.identify(anonymousUserId, accountPropertiesToSend);
-            didEmitAnalyticsUpdate = true;
-        }
+        const sentAccountProperties = sendAnalyticsProperties('person', anonymousUserId, accountProperties, (properties) => {
+            client.identify(anonymousUserId, properties);
+        });
 
         const deviceAnalyticsId = getDeviceAnalyticsId();
+        let sentDeviceProperties = false;
         if (deviceAnalyticsId) {
             const deviceUserKey = deriveDeviceUserGroupKey(anonymousUserId, deviceAnalyticsId);
-            const localPropertiesToSend = takeAnalyticsPropertiesToSend('device_user', deviceUserKey, localSnapshot.properties);
-            if (localPropertiesToSend) {
-                tracking.group('device_user', deviceUserKey, localPropertiesToSend);
-                didEmitAnalyticsUpdate = true;
-            }
+            sentDeviceProperties = sendAnalyticsProperties('device_user', deviceUserKey, localSnapshot.properties, (properties) => {
+                client.group('device_user', deviceUserKey, properties);
+            });
         }
 
-        if (didEmitAnalyticsUpdate) {
-            flushTrackingClient(tracking);
+        if (sentAccountProperties || sentDeviceProperties) {
+            flushTrackingClient(client);
         }
-    }, [anonymousUserId, localSettings, mainSelectionSnapshot, settings]);
+    }, [anonymousUserId, consentAllowed, localSettings, mainSelectionSnapshot, settings]);
 
     return null;
 }
