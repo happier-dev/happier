@@ -2,6 +2,8 @@ import { posix } from 'node:path';
 import { addAbortSignal, type Duplex } from 'node:stream';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { logger } from '@/ui/logger';
+
 import { writeManagedChannelFile } from './channelFileDelivery';
 
 function serializeManagedChannelEnvironment(environment: Readonly<NodeJS.ProcessEnv>): string {
@@ -60,7 +62,12 @@ export async function execWithManagedChannelEnvironment<T extends Readonly<{ sta
         return await input.exec(`trap ${q(remove)} EXIT\nchmod 600 ${q(input.path)} && . ${q(input.path)} && ${remove} || exit 1\ntrap - EXIT\n${input.command}`);
     } catch (error) {
         // The provider may refuse exec before its shell ever runs the trap.
-        await input.exec(remove);
+        try {
+            const cleanup = await input.exec(remove);
+            if (cleanup.status !== 0) logger.warnLocalFile('[managed] Guest environment removal failed', { status: cleanup.status });
+        } catch {
+            logger.warnLocalFile('[managed] Guest environment removal failed');
+        }
         throw error;
     }
 }
