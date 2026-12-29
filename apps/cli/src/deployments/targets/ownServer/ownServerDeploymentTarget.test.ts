@@ -5677,7 +5677,7 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     expect(stop).toBe(-1);
                     expect(native.some(call => call.args[0] === 'container' && call.args[1] === 'rm')).toBe(false);
                     const survivingIds = await docker.readContainerIds();
-                    expect(survivingIds).toEqual(expect.arrayContaining(incumbentNativeIds));
+                    expect(survivingIds).toEqual(expect.arrayContaining([...incumbentNativeIds]));
                     expect(survivingIds.length).toBeGreaterThan(incumbentNativeIds.length);
                     expect(result).toMatchObject({ ok: false, errorCode: 'outcome_unknown',
                         details: { requiredFact: 'caddyAdminConfig' },
