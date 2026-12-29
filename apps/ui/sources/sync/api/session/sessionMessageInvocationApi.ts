@@ -1,4 +1,5 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { readSessionMessageByLocalId } from './readSessionMessageByLocalId';
 import { persistSessionTranscriptMessage } from '@happier-dev/session-core/messages';
 import { SessionMessageInvocationV1Schema, deriveSessionMessageInvocationLocalIdV1,
@@ -35,9 +36,9 @@ export async function withSourceTranscript<TResult>(input: SourceTranscriptScope
         }));
 }
 
-async function readSourceRow(context: SourceTranscriptContext, sessionId: string, localId: string) {
+async function readSourceRow(context: SourceTranscriptContext, sessionId: string, localId: string, includeRetainedInput = false) {
     const { authority, guard, mode, encryption } = context;
-    const response = await readSessionMessageByLocalId(authority.request, sessionId, localId, guard.signal);
+    const response = await readSessionMessageByLocalId(authority.request, sessionId, localId, guard.signal, includeRetainedInput);
     guard.check();
     if (response.status === 404) return null;
     if (!response.ok) throw new Error('Source invocation unavailable');
@@ -47,26 +48,32 @@ async function readSourceRow(context: SourceTranscriptContext, sessionId: string
     const opened = await readStoredSessionMessage({ message: row.data, sessionEncryptionMode: mode,
         ...(encryption ? { decryptMessage: (message: typeof row.data) => encryption.decryptMessage(message) } : {}) });
     guard.check();
-    return { raw: opened?.content };
+    return { raw: opened?.content, receipt: row.data.inputAdmissionReceipt, messageRole: row.data.messageRole };
 }
 
-/** The text a Session's transcript already holds under this exact id; null when it holds none. */
-export async function readSessionUserMessageText(input: SourceTranscriptScope & Readonly<{ localId: string }>): Promise<string | null> {
-    return withSourceTranscript(input, async context => {
-        const raw = (await readSourceRow(context, input.sessionId, input.localId))?.raw;
-        return raw?.role === 'user' && raw.content.type === 'text' ? raw.content.text : null;
-    });
-}
-
-/**
- * Home already holds this message id under a different envelope (another route can wrap the same message
- * differently). Only equal stored text proves that this message arrived.
- */
+/** A matching message can already be waiting at Home or be stored under a different envelope. */
 export async function readConflictingSessionMessageArrival(
-    { message, ...source }: Parameters<typeof readSessionUserMessageText>[0] & Readonly<{ message: string }>,
+    { message, expectedHomePictureUploadIds, ...source }: SourceTranscriptScope & Readonly<{
+        localId: string;
+        message: string;
+        expectedHomePictureUploadIds?: readonly string[];
+    }>,
 ): Promise<'arrived' | 'absent' | 'different'> {
-    const stored = await readSessionUserMessageText(source);
-    return stored === message ? 'arrived' : stored === null ? 'absent' : 'different';
+    return withSourceTranscript(source, async context => {
+        const includesPictures = expectedHomePictureUploadIds !== undefined;
+        const row = await readSourceRow(context, source.sessionId, source.localId, includesPictures);
+        const raw = row?.raw;
+        if (raw?.role !== 'user' || raw.content.type !== 'text') return 'absent';
+        if (raw.content.text !== message) return 'different';
+        if (!includesPictures) return 'arrived';
+
+        if (context.mode !== 'plain' || row?.messageRole !== 'user'
+            || row.receipt?.issuer !== 'authenticatedAccount' || row.receipt.actorAccountId !== source.scope.accountId) {
+            return 'different';
+        }
+        const storedPictures = HomePictureUploadIdsV1Schema.safeParse(raw.meta?.[HOME_PICTURE_UPLOAD_IDS_META_KEY]);
+        return storedPictures.success && sameStrictJsonValue(storedPictures.data, expectedHomePictureUploadIds) ? 'arrived' : 'different';
+    });
 }
 
 /** Whether the Home has a conversation message under this exact id; its content stays unread. */

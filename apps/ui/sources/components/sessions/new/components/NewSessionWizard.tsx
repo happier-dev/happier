@@ -1,3 +1,4 @@
+import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
 import * as React from 'react';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachineManagedPresence } from '@/components/machines/useMachineManagedPresence';
@@ -262,6 +263,7 @@ export interface NewSessionWizardMachineProps {
 export interface NewSessionWizardFooterProps {
     textOnlyReason?: string;
     hostedByHome?: boolean;
+    homePictureLimits?: AgentUiCloudDeclarationV1['inputPictures'];
     isTemporaryComputer?: boolean;
     machineName?: string;
     promptStore: NewSessionPromptStore;
@@ -437,6 +439,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         flowId: props.footer.attachmentFlowId,
         textOnlyReason: props.footer.textOnlyReason,
         hostedByHome: props.footer.hostedByHome,
+        homePictureLimits: props.footer.homePictureLimits,
         isCreating: props.footer.isCreating,
         promptStore: props.footer.promptStore,
         handleCreateSession: props.footer.handleCreateSession,

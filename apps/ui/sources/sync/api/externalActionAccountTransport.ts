@@ -26,7 +26,10 @@ import { isMachineTerminalStreamActionIdV1, isSessionShellTargetV1 } from '@happ
 import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, projectSessionSpawnHomeV2, type SessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { SessionSpawnNewResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionSpawnNewHomeActionSuccessV1Schema, SessionSpawnNewResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { createHomeSessionPictureUpload, type HomeSessionPictureSubmission } from './homeSessionInputPictures';
 import { projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1,
     projectSessionSentSecretsV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRequesterRunTeamCredentialSelectionV1, readRestrictedSpawnTeamSelectionV1,
     type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1,
@@ -970,19 +973,80 @@ function readHomeCloudStartCredentialRef({ agentTarget: { identity }, connectedS
     return target?.kind === 'account' && !snapshot.directMaterialOrigins?.length ? target.account : null;
 }
 
+export async function executeWithStagedHomeSessionPictures(params: Readonly<{
+    request: ServerFetch;
+    assertCurrent: () => void;
+    sessionId: string;
+    input: Readonly<Record<string, unknown>>;
+    submission: HomeSessionPictureSubmission;
+    context: ActionExecutorContext;
+    execute: (input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
+}>): Promise<ActionExecuteResult> {
+    const { request, assertCurrent, context, execute, input, sessionId, submission } = params;
+    const pictures = createHomeSessionPictureUpload(request, { sessionId }, context.signal);
+    const alreadyStaged = submission.uploadIds !== undefined;
+    let issued = false;
+    let discard = !alreadyStaged;
+    try {
+        assertCurrent();
+        context.signal?.throwIfAborted();
+        const uploadIds = submission.uploadIds ?? await pictures.stage(submission.drafts);
+        submission.uploadIds = uploadIds;
+        if (!alreadyStaged) await submission.onUploadIdsChanged?.(uploadIds);
+        assertCurrent();
+        const result = await execute({ ...input, homePictureUploadIds: uploadIds }, {
+            ...context,
+            onTransportIssued: () => { issued = true; context.onTransportIssued?.(); },
+        });
+        if (result.ok) {
+            const settled = SessionMessageSendResultV1Schema.safeParse(result.result);
+            // A conflict cannot settle an earlier submission with already-staged pictures.
+            discard = settled.success && settled.data.status === 'rejected'
+                && (!alreadyStaged || settled.data.code !== 'session_input_idempotency_conflict');
+        } else if (issued && result.errorCode === 'invalid_action_output') {
+            // An unrecognized response to an issued request cannot settle the Send.
+            discard = false;
+            return failure('outcome_unknown');
+        } else {
+            discard = (issued || !alreadyStaged) && !isActionOutcomeUnknownErrorCodeV1(result.errorCode)
+                && (!alreadyStaged || result.errorCode !== 'session_input_idempotency_conflict');
+        }
+        return result;
+    } catch (error) {
+        if (issued) {
+            discard = false;
+            return failure('outcome_unknown');
+        }
+        const refusal = parseActionExecuteFailure(error);
+        if (refusal) return { ...refusal, effectAttempted: false };
+        const code = readServerUnreachableFetchCode(error);
+        if (code) return { ...failure(code), effectAttempted: false };
+        throw error;
+    } finally {
+        if (discard && submission.uploadIds) {
+            const uploadIds = submission.uploadIds;
+            await pictures.discard(uploadIds);
+            submission.uploadIds = undefined;
+            if (submission.onUploadIdsChanged) fireAndForget(Promise.resolve().then(() => submission.onUploadIdsChanged?.(undefined)),
+                { tag: 'session.send.clearRejectedHomePictures' });
+        }
+    }
+}
+
 /** A person sends a Cloud Action to the addressed Home with the original Account authority. */
 export async function executeAccountHomeCloudAction(params: Readonly<{
     account: LazyActionAccountContext;
     requestId: string;
     context?: ActionExecutorContext;
     signal?: AbortSignal;
+    pictureSubmission?: HomeSessionPictureSubmission;
 }> & (
     | { actionId: typeof SESSION_SPAWN_NEW_ACTION_ID_V1;
         input: SessionSpawnNewHomeActionInputV2 }
     | { actionId: typeof SESSION_MESSAGE_SEND_ACTION_ID_V1 | typeof SESSION_OPEN_ACTION_ID_V1 | typeof SESSION_STOP_ACTION_ID_V1;
         input: Readonly<{ sessionId: string }>; sessionEncryptionMode: 'plain' | 'e2ee' | undefined }
 )): Promise<ActionExecuteResult> {
-    const { account, actionId, context, requestId, signal } = params;
+    const { account, actionId, context, requestId, signal, pictureSubmission } = params;
     account.assertCurrent();
     signal?.throwIfAborted();
     const target = context?.externalActionTarget;
@@ -994,6 +1058,7 @@ export async function executeAccountHomeCloudAction(params: Readonly<{
         return { ...failure('admission_unavailable'), effectAttempted: false };
     }
     let issued = false;
+    let discardPictures: (() => Promise<void>) | undefined;
     try {
         if (params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
             if (await account.resolveAccountMode(signal) === 'e2ee') {
@@ -1018,9 +1083,24 @@ export async function executeAccountHomeCloudAction(params: Readonly<{
         signal?.throwIfAborted();
         // The authored input can contain native optional fields. Use the same
         // JSON projection as the Machine Action carrier before strict parsing.
-        const input = projectNativeJsonValueForTransport(params.input);
+        let input = projectNativeJsonValueForTransport(params.input);
+        if (pictureSubmission && params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
+            const pictureTarget = params.input.creationKey ? { creationKey: params.input.creationKey } : undefined;
+            if (!pictureTarget) return { ...failure('invalid_parameters'), effectAttempted: false };
+            const pictures = createHomeSessionPictureUpload(account.request, pictureTarget, signal);
+            const uploadIds = pictureSubmission.uploadIds ?? await pictures.stage(pictureSubmission.drafts);
+            pictureSubmission.uploadIds = uploadIds;
+            discardPictures = async () => {
+                await pictures.discard(uploadIds);
+                pictureSubmission.uploadIds = undefined;
+            };
+            await pictureSubmission.onUploadIdsChanged?.(uploadIds);
+            input = projectNativeJsonValueForTransport({ ...params.input, homePictureUploadIds: uploadIds });
+        }
+        account.assertCurrent();
+        signal?.throwIfAborted();
         const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, input });
-        return await account.requestEffectReceipt(`${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${actionId}`, {
+        const result = await account.requestEffectReceipt(`${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${actionId}`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(envelope), signal,
         }, { includeAuth: true, retry: 'none', requestOrigin: ACTION_REQUEST_ORIGIN, requestTraceId: requestId,
             onIssued: () => { issued = true; context?.onTransportIssued?.(); },
@@ -1033,8 +1113,18 @@ export async function executeAccountHomeCloudAction(params: Readonly<{
             const result = projectExternalActionHttpFailureV1(refusal.data);
             return isActionOutcomeUnknownErrorCodeV1(result.errorCode) ? result : { ...result, effectAttempted: false };
         });
+        if (discardPictures) {
+            if (!result.ok) {
+                if (!isActionOutcomeUnknownErrorCodeV1(result.errorCode)) await discardPictures();
+            } else if (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
+                const settled = SessionSpawnNewHomeActionSuccessV1Schema.safeParse(result.result);
+                if (settled.success && settled.data.initialInput.status === 'rejected') await discardPictures();
+            }
+        }
+        return result;
     } catch (error) {
         if (issued) return failure('outcome_unknown');
+        await discardPictures?.();
         const refusal = parseActionExecuteFailure(error);
         if (refusal) return { ...refusal, effectAttempted: false };
         signal?.throwIfAborted();

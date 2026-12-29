@@ -123,6 +123,7 @@ export function buildNewSessionScreenVariantModel(params: Readonly<{
                 ...params.wizardFooterProps,
                 textOnlyReason: params.sessionIsolation?.agentEnvironment?.textOnlyReason,
                 hostedByHome: params.sessionIsolation?.hostedByHome,
+                homePictureLimits: params.sessionIsolation?.homePictureLimits,
                 creationReviewSummary,
                 requesterIsolation: params.requesterIsolation,
                 sessionIsolation: params.sessionIsolation,

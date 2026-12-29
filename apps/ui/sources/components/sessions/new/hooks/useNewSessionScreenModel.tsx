@@ -3995,6 +3995,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
             onSelectNoFolder: () => { projectFilesPlacement.selectCloudNoFolder(); selectNoFolder(); },
         } : undefined;
     const cloudUsesHome = cloudHomeSelected && homeCloudStorageAllowed;
+    const homePicturesFeatureEnabled = useFeatureEnabled(cloudUsesHome ? 'attachments.homeSessionPictures' : null,
+        { scopeKind: 'spawn', serverId: targetServerId });
+    const homePictureLimits = cloudUsesHome && homePicturesFeatureEnabled ? cloudUi?.inputPictures : undefined;
     const cloudAccountMissing = connectedAccountDefaultsStatus === 'ready' && (cloudUsesHome
         ? cloudAccountChoice?.source !== 'connected' || cloudAccountChoice.selection !== 'profile'
         : cloudAccountDeclaration !== undefined && hostBoundMachineId === null && (cloudAccountChoice ?? { source: 'native' }).source === 'native');
@@ -6308,7 +6311,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         spaceMembership: organizationPlacementState.spaceMembership,
         setSpaceMembership: organizationPlacementState.setSpaceMembership,
         sessionIsolation: { snapshot: isolationSnapshot, proposedOutcome: proposedIsolationOutcome,
-            sharedMachine: requesterDisclosure, worktree, hostedByHome: cloudUsesHome,
+            sharedMachine: requesterDisclosure, worktree, hostedByHome: cloudUsesHome, homePictureLimits,
             agentEnvironment: cloudSelected && cloudOutcomeLabel ? {
                 text: cloudOutcomeLabel, textOnlyReason: cloudUi?.textOnlyKey ? translateCloud(cloudUi.textOnlyKey) : undefined,
             } : undefined,

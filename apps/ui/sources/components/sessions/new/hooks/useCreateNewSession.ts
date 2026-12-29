@@ -210,6 +210,7 @@ import {
     captureNewSessionDraftWorkflowCurrentness,
     clearCapturedNewSessionDraftAfterLaunch,
     preserveCreatedSessionDraftAfterUnacceptedFirstTurn,
+    preserveCreatedSessionPictureDrafts,
     preserveCreatedSessionSuccessorDraft,
     preserveRecoveredNewSessionFirstTurnDraft,
     readCapturedNewSessionFirstTurnText,
@@ -227,7 +228,7 @@ import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/c
 import { readSpawnAttemptCustodyState } from '@/sync/domains/session/spawn/spawnAttemptNonceStore';
 import type { ManagedMachineSelectionDraft, ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { isDeferredManagedMachineAuthorPresetDraft, readManagedMachineSelectionReceipt, readManagedMachineSelectionName, managedMachineCreationIntent } from '@/sync/domains/state/newSessionManagedMachineDraft';
-import { flushSessionDraftLocally, getSessionDraftSnapshot, readSessionDraftLaunchCurrentness } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { flushSessionDraftLocally, getSessionDraftSnapshot, readSessionDraftLaunchCurrentness, retainSessionDraftHomePictureStart } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { NewSessionPreparedInstructions } from '../modules/newSessionLaunchIntent';
 import { isManagedMachineGone } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { managedCreationThrownFailure, matchesManagedCreationRequest, readManagedHomeCreationProgress, runManagedMachineCreation, settleEarlierManagedCreation, usesManagedHomeCreationRow, type ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
@@ -244,6 +245,7 @@ import { bindNewManagedMachineCreationScope } from '@/sync/ops/actions/managedCr
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { awaitActionApprovalResult, createActionApprovalContinuation, type ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { createFrontDoorActionExecute, readActionApprovalRequestCreatedError } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { HomeSessionPictureSubmission } from '@/sync/api/homeSessionInputPictures';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { sessionInstructionsActions } from '@/sync/ops/promptLibrary/sessionInstructions';
@@ -268,14 +270,13 @@ export type CreatedSessionFollowUpContext = Readonly<{
     preuploadedAttachments?: readonly IssuedUploadedAttachment[];
 }>;
 
-export type NewSessionAfterCreatedSettlement =
-    /**
-     * Reporting a fabricated id, or reporting `rejected` for a submission that
-     * was accepted, would tell the Composer document owner its submitted
-     * snapshot never landed.
-     */
+export type NewSessionAfterCreatedSettlement = (
     | Readonly<{ status: 'accepted'; sessionId: string | null }>
-    | Readonly<{ status: 'rejected' }>;
+    | Readonly<{ status: 'rejected'; transferredPictureDrafts?: true }>
+) & Readonly<{
+    /** A replay settles its original launch capture and only these original picture drafts. */
+    settledReplayPictureDraftIds?: readonly string[];
+}>;
 
 export type TemporaryComputerCreatorSettlement = Readonly<{
     attachmentMessageLocalId: string;
@@ -299,6 +300,7 @@ export type HandleCreateSessionOptions = Readonly<{
     inputTextOverride?: string;
     initialInputStructuredInput?: RawIngressStructuredInputV1;
     initialInputReviewComments?: SessionSpawnNewInitialInputV1['reviewComments'];
+    homePictureDrafts?: HomeSessionPictureSubmission['drafts'];
     /** A first-line TITLE directive the caller read before wrapping or deferring the first turn. */
     initialTitle?: string;
     afterCreated?: (context: CreatedSessionFollowUpContext) => void | Promise<void>;
@@ -1745,6 +1747,11 @@ export function useCreateNewSession(params: Readonly<{
             managedMachineSelection: current.managedMachineSelection,
             hostBoundMachineId: hostCreationProfileRef.current?.machineId,
         }) ? current.authoringDraft : null;
+        if (opts?.homePictureDrafts?.length && !homeCloudDraft) {
+            reportAfterCreatedSettlement({ status: 'rejected' });
+            Modal.alert(t('common.error'), t('files.transfers.uploadUnavailable'));
+            return;
+        }
         const launchesWithoutFolder = Boolean(homeCloudDraft) || current.directoryKind === 'managed';
         const requestedPath = typeof current.getRequestedPath === 'function' && !launchesWithoutFolder
             ? current.getRequestedPath()
@@ -1989,18 +1996,29 @@ export function useCreateNewSession(params: Readonly<{
             if (homeCloudDraft) {
                 const resolvedInitialMessage = readInitialMessage();
                 try {
-                    const initialMessage = resolvedInitialMessage?.kind === 'send' ? resolvedInitialMessage.text : null;
-                    const attempt = isNewSessionLaunchAttemptInScope(launchAttemptRef.current, launchScopeKey)
+                    const pendingStart = sourceDraft?.localSupplement.launchCurrentnessCapture;
+                    const retainedStart = pendingStart?.homePictureStart
+                        && areServerAccountScopesEqual(pendingStart.homePictureStart.scope, executionAccountScope) ? pendingStart : undefined;
+                    const retainedPictures = retainedStart?.homePictureStart;
+                    const selectedPictures = opts?.homePictureDrafts ?? [];
+                    const pictureDrafts = retainedPictures
+                        ? retainedPictures.sourceIds.flatMap(id => selectedPictures.filter(draft => draft.id === id))
+                        : selectedPictures;
+                    const hasInitialPictures = Boolean(retainedPictures || pictureDrafts.length);
+                    const initialMessage = retainedPictures ? retainedPictures.input.initialInput?.text ?? ''
+                        : resolvedInitialMessage?.kind === 'send' ? resolvedInitialMessage.text : hasInitialPictures ? '' : null;
+                    const attempt = !retainedStart && isNewSessionLaunchAttemptInScope(launchAttemptRef.current, launchScopeKey)
                         ? launchAttemptRef.current
                         : createNewSessionLaunchAttempt({
                             prompt: initialMessage ?? '',
                             displayText: initialMessage ?? '',
                             scopeKey: launchScopeKey,
-                            attemptId: launchUserAttemptIdForCurrentIntentRef.current,
-                            configurationUpdatedAtMs: homeCloudDraft.permissionModeUpdatedAt ?? nowServerMs(),
+                            attemptId: retainedStart?.userAttemptId ?? launchUserAttemptIdForCurrentIntentRef.current,
+                            configurationUpdatedAtMs: retainedStart?.configurationUpdatedAtMs
+                                ?? homeCloudDraft.permissionModeUpdatedAt ?? nowServerMs(),
                         });
                     const creationKey = buildManualSessionCreationKey(attempt.attemptId);
-                    const input = (resolvedInitialMessage === null || resolvedInitialMessage.kind === 'send')
+                    const authoredStart = !retainedPictures && (resolvedInitialMessage === null || resolvedInitialMessage.kind === 'send')
                         && !current.authoringOrigin && !current.sourceContext?.continuation && !embeddedHost?.sideChatUiRouteV1
                         ? buildHomeCloudSessionSpawnFromAuthoringDraft({
                             draft: { ...homeCloudDraft, sessionName: submittedSessionName ?? undefined },
@@ -2008,20 +2026,43 @@ export function useCreateNewSession(params: Readonly<{
                             configurationUpdatedAtMs: attempt.configurationUpdatedAtMs,
                             creationKey,
                             initialMessage,
+                            hasInitialPictures,
                             initialStructuredInput: opts?.initialInputStructuredInput,
                             initialReviewComments: opts?.initialInputReviewComments,
                         })
                         : null;
+                    let input = retainedPictures?.input;
+                    if (authoredStart) {
+                        const { initialTriggers, ...start } = authoredStart;
+                        const firstTriggers = initialTriggers?.length
+                            ? await prepareHomeSessionInitialTriggers(initialTriggers, attempt.attemptId, executionAccountScope, sourceDraftCancellation.signal)
+                            : undefined;
+                        input = { ...start, ...(firstTriggers ? { initialTriggers: firstTriggers } : {}) };
+                    }
                     if (!input) {
                         launchDialogs.alert(t('common.error'), t('errors.errorWithCode', {
                             message: t('common.requestFailed'), code: 'invalid_parameters',
                         }));
                         return;
                     }
-                    const { initialTriggers, ...start } = input;
-                    const firstTriggers = initialTriggers?.length
-                        ? await prepareHomeSessionInitialTriggers(initialTriggers, attempt.attemptId, executionAccountScope, sourceDraftCancellation.signal)
-                        : undefined;
+                    const startInput = input;
+                    let expectedPictureIds = retainedPictures?.input.homePictureUploadIds;
+                    const homeStartPictureSubmission: HomeSessionPictureSubmission | undefined = hasInitialPictures ? {
+                        drafts: pictureDrafts,
+                        uploadIds: expectedPictureIds,
+                        onUploadIdsChanged: async uploadIds => {
+                            if (!uploadIds) return;
+                            expectedPictureIds = [...uploadIds];
+                            if (retainedPictures || !current.draftScope || !current.draftId) return;
+                            const address = { kind: 'newSession', draftId: current.draftId } as const;
+                            if (!retainSessionDraftHomePictureStart({
+                                scope: current.draftScope, address, userAttemptId: attempt.attemptId,
+                                start: { scope: executionAccountScope, sourceIds: pictureDrafts.map(draft => draft.id),
+                                    input: { ...startInput, homePictureUploadIds: [...uploadIds] } },
+                            })) throw new Error('Session draft changed before Home Start');
+                            await flushSessionDraftLocally({ scope: current.draftScope, address });
+                        },
+                    } : undefined;
                     if (sourceDraftCancellation.signal.aborted
                         || readLaunchIntent(latestParamsRef.current) !== submittedIntent.signature
                         || (sourceDraftExisted && current.draftScope && current.draftId
@@ -2037,15 +2078,13 @@ export function useCreateNewSession(params: Readonly<{
                     }
                     submittedLaunch.attemptId(attempt.attemptId);
                     submittedLaunch.attempt(markNewSessionLaunchAttemptSpawning(attempt));
-                    const result = await executeSessionSpawnNewAction({
-                        ...start, ...(firstTriggers ? { initialTriggers: firstTriggers } : {}),
-                    }, {
+                    const result = await executeSessionSpawnNewAction(startInput, {
                         surface: 'ui',
                         serverId: resolvedTargetServerId,
                         expectedAccountId: executionAccountScope.accountId,
                         actionRequestId: attempt.attemptId,
                         signal: sourceDraftCancellation.signal,
-                    });
+                    }, homeStartPictureSubmission ? { execute: createFrontDoorActionExecute(undefined, { homeStartPictureSubmission }) } : undefined);
                     if (!isLaunchScopeStillActive() || sourceDraftCancellation.signal.aborted) return;
                     if (!result.ok) {
                         if (isActionOutcomeUnknownErrorCodeV1(result.errorCode)) {
@@ -2071,7 +2110,9 @@ export function useCreateNewSession(params: Readonly<{
                     }
                     const { sessionId } = result.result;
                     const initialInput = await confirmNewSessionFirstTurn({ sessionId, authorScope: executionAccountScope,
-                        text: input.initialInput?.text }, result.result.initialInput);
+                        text: startInput.initialInput?.text,
+                        expectedHomePictureUploadIds: expectedPictureIds,
+                    }, result.result.initialInput);
                     const admittedFirstTurn = initialInput.status === 'accepted' || initialInput.status === 'alreadyAccepted'
                         ? initialInput : null;
                     const firstTurnLocalId = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: deriveSessionCreationTagV1({
@@ -2079,10 +2120,22 @@ export function useCreateNewSession(params: Readonly<{
                     }) });
                     const createdAttempt = markNewSessionLaunchAttemptCreated(attempt, { createdSessionId: sessionId });
                     submittedLaunch.attempt(createdAttempt);
-                    if (initialMessage && !admittedFirstTurn) {
+                    let transferredPictureDrafts = false;
+                    if (initialMessage !== null && !admittedFirstTurn) {
                         preserveCreatedSessionDraftAfterUnacceptedFirstTurn({
                             sessionId, draftText: initialMessage, scope: executionAccountScope,
                         });
+                        if (pictureDrafts?.length) {
+                            try {
+                                await preserveCreatedSessionPictureDrafts({
+                                    sessionId, scope: executionAccountScope, drafts: pictureDrafts,
+                                });
+                                transferredPictureDrafts = true;
+                            } catch (error) {
+                                captureExceptionIfEnabled(error, { tags: { area: 'new_session', action: 'preserve_first_turn_pictures' } });
+                                launchDialogs.alert(t('common.error'), t('attachments.alerts.recoveryFailedBody'));
+                            }
+                        }
                         const rejectionLabel = getFirstTurnRefusalLabelKey(initialInput);
                         const message = t(rejectionLabel ?? 'newSession.initialInputNotConfirmed');
                         launchDialogs.alert(t(rejectionLabel
@@ -2107,26 +2160,34 @@ export function useCreateNewSession(params: Readonly<{
                             sessionId, serverId: resolvedTargetServerId, accountId: executionAccountScope.accountId,
                             requestId: attempt.attemptId, router: launchRouter, isStillActive: isLaunchScopeStillActive,
                             destination: createdDestination,
-                            prepareDestination: initialMessage ? () => {
+                            prepareDestination: initialMessage !== null ? () => {
                                 const text = readFirstMessageTitle(initialMessage)?.body ?? initialMessage;
                                 projectSettledNewSessionFirstTurn({
                                     authorScope: executionAccountScope, sessionId, localId: firstTurnLocalId,
                                     text,
+                                    homePictures: hasInitialPictures ? {
+                                        draftIds: retainedPictures?.sourceIds ?? pictureDrafts.map(draft => draft.id),
+                                    } : undefined,
                                     fallbackAgentId: current.agentType,
                                     fallbackPermissionMode: current.permissionMode,
                                     fallbackModelMode: current.modelMode,
-                                }, initialInput, input.initialInput);
+                                }, initialInput, startInput.initialInput);
                             } : undefined,
                         }),
-                        clearCapturedDraft: async () => {
-                            if (!opts?.deferAcceptedDraftClearToDocument) current.disableDraftPersistence?.();
-                            await clearCompletedDraft(attempt.attemptId);
-                        },
+                        clearCapturedDraft: !admittedFirstTurn && hasInitialPictures && !transferredPictureDrafts
+                            ? undefined : async () => {
+                                if (!opts?.deferAcceptedDraftClearToDocument) current.disableDraftPersistence?.();
+                                await clearCompletedDraft(attempt.attemptId);
+                            },
                     });
                     await completion.complete();
                     submittedLaunch.attempt(null);
-                    reportAfterCreatedSettlement(initialMessage && !admittedFirstTurn
-                        ? { status: 'rejected' } : { status: 'accepted', sessionId });
+                    const replaySettlement = retainedPictures ? {
+                        settledReplayPictureDraftIds: admittedFirstTurn || transferredPictureDrafts ? retainedPictures.sourceIds : [],
+                    } : {};
+                    reportAfterCreatedSettlement(initialMessage !== null && !admittedFirstTurn
+                        ? { ...replaySettlement, status: 'rejected', ...(transferredPictureDrafts ? { transferredPictureDrafts: true } : {}) }
+                        : { ...replaySettlement, status: 'accepted', sessionId });
                 } finally {
                     if (submittedLaunch.isSubmittedDraftShown()) current.setIsCreating(false);
                 }

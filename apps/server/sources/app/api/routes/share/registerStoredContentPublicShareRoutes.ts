@@ -44,6 +44,7 @@ import { isMessageReactionMutationError, statusForMessageReactionMutationError }
 import { statusForDiscussionFailure } from '@/app/api/routes/discussions/registerDiscussionRoutes';
 import { discussionFailure, discussionSuccess, type DiscussionFailureCode } from '@/app/discussions/serviceTypes';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
+import { readCommittedHomeSessionInputPicture } from '@/app/session/inputPictures/readCommittedHomeSessionInputPicture';
 
 const subjectId = z.string().check(z.minLength(1));
 const subjectQuery = z.union([
@@ -234,6 +235,39 @@ function registerArtifactReviewRoutes(app: Fastify): void {
     });
 }
 
+type PublicSessionMessageRequest = ReviewRequest & { params: { messageId: string } };
+
+async function admitPublicSessionMessageInTx(tx: Tx, request: PublicSessionMessageRequest, configEnv: NodeJS.ProcessEnv) {
+    const hash = createHash('sha256').update(request.params.lookupId, 'utf8').digest();
+    const admitted = await admitFragmentPublicShareInTx(tx, {
+        hash, configEnv, hostname: request.hostname, ip: request.ip, consent: request.query.consent,
+    });
+    if (admitted.type !== 'ok') return admitted;
+    const { share } = admitted;
+    const header = request.headers[PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER];
+    if (!share.sessionId || share.artifactId || !validatePublicShareMessagesAccessToken({
+        token: typeof header === 'string' ? header : undefined, publicShareId: share.id, sessionId: share.sessionId, tokenHashHex: hash.toString('hex'),
+    })) return { type: 'missing' as const };
+    const session = await tx.session.findUnique({
+        where: { id: share.sessionId }, select: withSessionContentSelect({ encryptionMode: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT }),
+    }).then(decodeSessionStoredContent);
+    if (!session || !isSessionTranscriptShareable(session) || (session.encryptionMode !== 'plain' && session.encryptionMode !== 'e2ee')) return { type: 'missing' as const };
+    if (session.encryptionMode === 'e2ee' ? tryParseEncryptedDataKeyV0Bytes(share.encryptedDataKey).type === 'error' : share.encryptedDataKey !== null) return { type: 'missing' as const };
+    const message = await tx.sessionMessage.findFirst({ where: buildShareableSessionMessagePublicationWhere({
+        where: { sessionId: share.sessionId, id: request.params.messageId, sidechainId: null }, publication: session,
+    }), select: { contentBytes: true, id: true, content: true, surfaceItemReference: true,
+        localId: true, authorAccountId: true, messageRole: true, inputAdmissionReceipt: true,
+    } }).then(row => decodeStoredSessionMessage(row));
+    if (!message || !publicShareMessagesMatchSessionMode([message], session.encryptionMode)) return { type: 'missing' as const };
+    return { type: 'ok' as const, sessionId: share.sessionId, networkOff: share.networkOff, accountId: session.accountId,
+        encryptionMode: session.encryptionMode, message };
+}
+
+function sendPublicSessionMessageError(reply: import('fastify').FastifyReply, type: 'consent' | 'limited' | 'unavailable' | 'missing') {
+    if (type === 'consent') return reply.code(403).send({ error: 'consent_required', requiresConsent: true });
+    return reply.code(type === 'limited' ? 429 : type === 'unavailable' ? 503 : 404).send({ error: 'public_share_unavailable' });
+}
+
 export function registerStoredContentPublicShareRoutes(app: Fastify): void {
     registerArtifactReviewRoutes(app);
     app.get('/v1/public-shares/:lookupId/visual/:messageId', { schema: {
@@ -242,36 +276,33 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
     } }, async (request, reply) => {
         reply.header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer');
         if (request.headers.authorization || request.headers.cookie) return reply.code(403).send({ error: 'public_share_credentials_forbidden' });
-        const hash = createHash('sha256').update(request.params.lookupId, 'utf8').digest();
         const configEnv = await readRequestHomeEnv(request);
         const result = await inReadSnapshot(async tx => {
-            const share = await tx.publicSessionShare.findUnique({ where: { tokenHash: hash } });
-            const origin = share && resolveStoredContentPublicShareSubjectOrigin(share, configEnv);
-            if (!share?.sessionId || share.artifactId || share.keyDerivation !== 'fragment_v1'
-                || !isPublicSessionShareActive(share) || !origin || new URL(origin).hostname !== request.hostname) return { type: 'missing' as const };
-            const rate = checkStoredContentPublicShareRateLimit(share.id, request.ip, configEnv);
-            if (rate !== 'allowed') return { type: rate };
-            if (share.isConsentRequired && request.query.consent !== 'true') return { type: 'consent' as const };
-            const header = request.headers[PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER];
-            if (!validatePublicShareMessagesAccessToken({ token: typeof header === 'string' ? header : undefined,
-                publicShareId: share.id, sessionId: share.sessionId, tokenHashHex: hash.toString('hex') })) return { type: 'missing' as const };
-            const session = await tx.session.findUnique({ where: { id: share.sessionId }, select: withSessionContentSelect({ encryptionMode: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT }) }).then(decodeSessionStoredContent);
-            if (!session || !isSessionTranscriptShareable(session) || (session.encryptionMode !== 'plain' && session.encryptionMode !== 'e2ee')) return { type: 'missing' as const };
-            const message = await tx.sessionMessage.findFirst({ where: buildShareableSessionMessagePublicationWhere({
-                where: { sessionId: share.sessionId, id: request.params.messageId, sidechainId: null }, publication: session,
-            }), select: { contentBytes: true, id: true, content: true, surfaceItemReference: true } }).then(row => decodeStoredSessionMessage(row));
-            const reference = readSessionTranscriptSurfaceItemReferencesV1(message?.surfaceItemReference)?.[request.query.referenceIndex ?? 0];
-            if (!message || !reference || !publicShareMessagesMatchSessionMode([message], session.encryptionMode)) return { type: 'missing' as const };
-            if (session.encryptionMode === 'e2ee' ? tryParseEncryptedDataKeyV0Bytes(share.encryptedDataKey).type === 'error' : share.encryptedDataKey !== null) return { type: 'missing' as const };
-            const record = await readPublishedSessionSurfaceItemInTx(tx, { accountId: session.accountId, sessionId: share.sessionId,
-                itemId: reference.itemId, encryptionMode: session.encryptionMode });
+            const admitted = await admitPublicSessionMessageInTx(tx, request, configEnv);
+            if (admitted.type !== 'ok') return admitted;
+            const { message, accountId, sessionId, encryptionMode, networkOff } = admitted;
+            const reference = readSessionTranscriptSurfaceItemReferencesV1(message.surfaceItemReference)?.[request.query.referenceIndex ?? 0];
+            if (!reference) return { type: 'missing' as const };
+            const record = await readPublishedSessionSurfaceItemInTx(tx, { accountId, sessionId, itemId: reference.itemId, encryptionMode });
             if (!record || !isSessionSystemRecordRevisionAtLeastAcknowledged(record.revision, reference.itemRevision)) return { type: 'missing' as const };
-            return { type: 'ok' as const, value: { messageId: message.id, encryptionMode: session.encryptionMode, networkOff: share.networkOff,
-                reference, record } };
+            return { type: 'ok' as const, value: { messageId: message.id, encryptionMode, networkOff, reference, record } };
         });
-        if (result.type === 'consent') return reply.code(403).send({ error: 'consent_required', requiresConsent: true });
-        if (result.type !== 'ok') return reply.code(result.type === 'limited' ? 429 : result.type === 'unavailable' ? 503 : 404).send({ error: 'public_share_unavailable' });
-        return reply.send(result.value);
+        return result.type === 'ok' ? reply.send(result.value) : sendPublicSessionMessageError(reply, result.type);
+    });
+    app.get('/v1/public-shares/:lookupId/pictures/:messageId/:uploadId', { schema: {
+        params: z.strictObject({ ...lookupParams.shape, messageId: subjectId, uploadId: subjectId }),
+        querystring: z.strictObject({ consent: consentQuery }),
+    } }, async (request, reply) => {
+        reply.header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer');
+        if (request.headers.authorization || request.headers.cookie) return reply.code(403).send({ error: 'public_share_credentials_forbidden' });
+        const configEnv = await readRequestHomeEnv(request);
+        const admitted = await inReadSnapshot(tx => admitPublicSessionMessageInTx(tx, request, configEnv));
+        if (admitted.type !== 'ok') return sendPublicSessionMessageError(reply, admitted.type);
+        if (admitted.encryptionMode !== 'plain') return sendPublicSessionMessageError(reply, 'missing');
+        const picture = await readCommittedHomeSessionInputPicture({ sessionId: admitted.sessionId,
+            uploadId: request.params.uploadId, row: admitted.message });
+        if (!picture) return sendPublicSessionMessageError(reply, 'missing');
+        return reply.header('X-Content-Type-Options', 'nosniff').type(picture.mimeType).send(picture.bytes);
     });
     app.post("/v1/public-shares", { preHandler: app.authenticate,
         config: { apiTokenSessionAction: 'session.public_link.create',

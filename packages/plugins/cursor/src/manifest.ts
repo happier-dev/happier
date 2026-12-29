@@ -24,6 +24,8 @@ const {
   ...CURSOR_AGENT_SETTINGS_DECLARATION
 } = CURSOR_AGENT_SETTINGS_CONTRIBUTION;
 
+import { CURSOR_CLOUD_UI } from './ui/cloud.js';
+
 export const CURSOR_PLUGIN = definePlugin({
   ui: { translations: [
     { locale: 'en', resourceId: 'i18n-en' },
@@ -178,6 +180,7 @@ export const CURSOR_PLUGIN = definePlugin({
         },
         sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
         primary: 'sessions',
+        ui: { behavior: { cloud: CURSOR_CLOUD_UI } },
         connectedAccounts: [{
           purpose: CURSOR_NATIVE_PURPOSE_ID, service: CURSOR_CLOUD_ACCOUNT_SERVICE.localId, required: false,
           credentialKinds: ['token', 'oauth'], materializationKinds: ['environment'],

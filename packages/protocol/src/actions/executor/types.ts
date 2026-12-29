@@ -3144,6 +3144,8 @@ export type ActionExecutorDeps = Readonly<{
     serverId?: string | null;
     sessionInputSource?: NonNullable<Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0]['sessionInputSource']>;
   }>) => Promise<unknown>;
+  /** In-process authority for exact pictures staged by this caller before Action parsing. */
+  ownsStagedSessionPictureUploadIds?: (ids: readonly string[]) => boolean;
   sessionSendMessage?: (args: Readonly<{
     context: ActionExecutorContext;
     /** Validated author intent retained for same-Action transport relays. */

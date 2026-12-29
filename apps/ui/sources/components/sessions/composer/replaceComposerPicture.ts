@@ -3,6 +3,7 @@ import type { AttachmentUploadSource } from '@/sync/domains/attachments/attachme
 import { Image } from 'react-native';
 import { isEmptyEdit, type ImageMarksDocumentV1, type ImageMarksOperationV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import { MediaAnnotationApplyResultV1Schema } from '@happier-dev/protocol/actions/mediaAnnotationAction';
+import { randomUUID } from '@/platform/randomUUID';
 import { encodeBase64 } from '@/encryption/base64';
 import { flattenAnnotatedImage } from '@/components/ui/media/annotation/flattenImage';
 import type { ImageAnnotationSource } from '@/components/ui/media/annotation/annotatorStore';
@@ -23,7 +24,8 @@ export function replaceComposerPicture(occurrence: ComposerPictureOccurrence, re
   const drafts = occurrence.getDraftsSnapshot();
   if (!drafts.some(draft => draft.id === occurrence.attachmentId)) return false;
   occurrence.replaceDrafts(drafts.map(draft => draft.id === occurrence.attachmentId
-    ? { id: draft.id, source: replacement.source, status: 'pending', ...(replacement.edit ? { edit: replacement.edit } : {}),
+    ? { id: draft.id, source: replacement.source,
+      sourceRevision: replacement.source === draft.source ? draft.sourceRevision : randomUUID(), status: 'pending', ...(replacement.edit ? { edit: replacement.edit } : {}),
       ...(draft.browserAnnotation ? { browserAnnotation: draft.browserAnnotation } : {}) }
     : draft));
   return true;

@@ -63,7 +63,7 @@ import type { AgentInputExtraActionChip, AgentInputStatusBadge, AgentInputStatus
 import { projectAgentInputAttachmentRowItems } from "@/components/sessions/agentInput/agentInputContracts";
 import { AttachmentFilePicker } from "@/components/sessions/attachments/AttachmentFilePicker";
 import { readSessionImageInputAvailability } from '@/sync/domains/session/media/sessionImageInputAvailability';
-import type { AttachmentDraft } from "@/components/sessions/attachments/attachmentDraftModel";
+import { readAttachmentDraftSourceId, type AttachmentDraft } from "@/components/sessions/attachments/attachmentDraftModel";
 import { openAttachmentFilePickerFiles, openAttachmentFilePickerImages, takeAttachmentPhoto } from "@/components/sessions/attachments/attachmentFilePickerActions";
 import { usePhoneAskSheet } from '@/components/sessions/composer/phoneAsk/phoneAskSheetState';
 import { useSessionReplayForkLauncher } from '@/components/sessions/model/useSessionReplayForkLauncher';
@@ -85,7 +85,7 @@ import { SESSION_ACTION_STOP_ID } from '@/components/sessions/actions/sessionAct
 import { stopSessionAndRunAction, type SessionStopRetryPresentation } from '@/components/sessions/sessionStopArchiveFlow';
 import type { CurrentUiContextCommandInvocation } from "@/components/appShell/currentUiContext/CurrentUiContextCommands";
 import { type SessionConnectedServiceAuthSwitchResult, readSessionConnectedServiceAuthSwitchActionResult } from "@/sync/ops/connectedServices/sessionAuthSwitch";
-import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, type PublicActionInputById, type PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveActionSurfaceAvailability } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
@@ -174,7 +174,7 @@ import { PROVIDER_REASONING_EFFORT_OPTION_ID } from "@happier-dev/protocol/provi
 import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix } from "@/sync/domains/scope/serverAccountScope";
 import type { SubmitSessionUserMessageResult } from '@/sync/domains/session/input/types';
 import { readMessageDisplayText } from "@happier-dev/session-core/messages";
-import { alertUntilSentMessageAtHome, observeSentMessageAtHome, returnUnarrivedSend, selectCanonicalOutboundHandoffForLocalId, settleSentMessageRow, showSentMessage, useAbandonedSends, type SentMessageAddress } from "@/components/sessions/composer/sentMessageCustody";
+import { alertUntilSentMessageAtHome, clearAcceptedSessionMessageDraftAttempt, observeSentMessageAtHome, returnUnarrivedSend, selectCanonicalOutboundHandoffForLocalId, settleSentMessageRow, showSentMessage, useAbandonedSends, type SentMessageAddress } from "@/components/sessions/composer/sentMessageCustody";
 import { useWorkspaceScopeForSession } from "@/sync/domains/session/resolveWorkspaceScopeForSession";
 import { resolveSessionResumeEligibility } from "@/agents/runtime/resumeCapabilities";
 import { resolveConnectedServiceProfileActionRoute } from "@/sync/domains/connectedServices/resolveConnectedServiceProfileActionRoute";
@@ -215,7 +215,7 @@ import { expandPromptTemplateInvocation } from "@/sync/domains/input/slashComman
 import type { SessionArmedAgentContinuationSubmission, SessionDraftValueFieldId } from "@/sync/domains/input/draftValues/sessionDraftValueTypes";
 import { SESSION_DRAFT_VALUE_SCHEMAS } from "@/sync/domains/input/draftValues/sessionDraftValueTypes";
 import { readExecutionRunRequestedAction } from "@/sync/domains/input/participants/executionRunRequestedAction";
-import { captureSessionDraftCurrentness, getOrCreateSessionMessagingDraftMutationAttempt, readSessionMessagingDraftMutationAttempt, clearSessionMessagingDraftMutationAttempt, saveSessionDraftsForSend, clearSessionDraftCurrentnessLocal, flushSessionDraft, flushSessionDraftLocally, getSessionDraftSnapshot, readSessionDiscussionSelectionSourceFromDraft, readSessionNextPromptPermissionModeFromDraft, subscribeSessionDraft, writeExistingSessionDraft, type SessionDraftCurrentness } from "@/sync/ops/sessionDrafts/sessionDraftRepository";
+import { areSessionDraftCurrentnessCapturesEqual, captureSessionDraftCurrentness, getOrCreateSessionMessagingDraftMutationAttempt, readSessionMessagingDraftMutationAttempt, clearSessionMessagingDraftMutationAttempt, retainSessionMessagingDraftHomePictures, saveSessionDraftsForSend, clearSessionDraftCurrentnessLocal, flushSessionDraft, flushSessionDraftLocally, getSessionDraftSnapshot, readSessionDiscussionSelectionSourceFromDraft, readSessionNextPromptPermissionModeFromDraft, subscribeSessionDraft, writeExistingSessionDraft, type SessionDraftCurrentness } from "@/sync/ops/sessionDrafts/sessionDraftRepository";
 import { applyPermissionModeSelection, waitForPendingPermissionModeSelection } from "@/sync/domains/permissions/permissionModeApply";
 import { t, tLoose } from "@/text";
 import { translateUsageLimitRecoveryPresentationKey } from "@/components/sessions/usageLimitRecovery/translateUsageLimitRecoveryPresentationKey";
@@ -250,6 +250,7 @@ import { submitAppSessionComposerMessage } from "@/components/sessions/transcrip
 import { isWaitingForPersonRefusal } from "@/sync/ops/actions/submitSessionMessage";
 import { requireActionSuccess } from "@/sync/ops/actions/frontDoorRuntimeActionExecutor";
 import { HappyError } from "@/utils/errors/errors";
+import type { HomeSessionPictureSubmission } from "@/sync/api/homeSessionInputPictures";
 import { getErrorMessage } from "@/utils/errors/getErrorMessage";
 import { readGoalOperationResult } from "@/sync/ops/sessionGoalOperationResult";
 import { resolveNonSteerableSendPlan, type NonSteerableSendPlan } from "@/components/sessions/agentInput/nonSteerableSendPreflight";
@@ -331,6 +332,7 @@ import { classifyTransferFailure } from '@/sync/domains/transfers/runtime/transf
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcTimeoutError';
 import { captureSessionMessageAttachmentDrafts } from "@/components/sessions/attachments/uploadSessionMessageAttachmentDrafts";
 import { createSessionDraftMessageExecute, submitSessionDraft } from './submitSessionDraft';
+import { readSessionComposerMessageAdmission } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { describeAttachmentUploadSource } from "@/components/sessions/attachments/uploadAttachmentDraftsToSession";
 import { formatAttachmentSelectionSummary } from "@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1";
@@ -638,6 +640,7 @@ export type SessionComposerControllerOptions = Readonly<{
     initialAttachmentDrafts: readonly AttachmentDraft[] | null;
     attachmentsUploadsEnabled: boolean;
     attachmentsUploadsAvailable: boolean;
+    homePictureMaxFileBytes: number | undefined;
     browserContextStateForComposer: BrowserContextState | null;
     browserContextComposerContext: SessionBrowserContextRuntime['composerContext'] | null;
     pendingMessages: readonly PendingMessage[];
@@ -679,8 +682,9 @@ export function useSessionComposerController({
     participantTargets,
     approvalRequests,
     initialAttachmentDrafts,
-    attachmentsUploadsEnabled,
-    attachmentsUploadsAvailable,
+    attachmentsUploadsEnabled: machineAttachmentsUploadsEnabled,
+    attachmentsUploadsAvailable: machineAttachmentsUploadsAvailable,
+    homePictureMaxFileBytes,
     browserContextStateForComposer,
     browserContextComposerContext,
     pendingMessages,
@@ -813,6 +817,9 @@ export function useSessionComposerController({
     const { theme } = useUnistyles();
     const ownerMetadata = readSessionOwnerMetadataView(session);
     const cloudSession = sessionUsesCloudRuntime(ownerMetadata);
+    const homePicturesAvailable = homePictureMaxFileBytes !== undefined;
+    const attachmentsUploadsEnabled = machineAttachmentsUploadsEnabled || homePicturesAvailable;
+    const attachmentsUploadsAvailable = machineAttachmentsUploadsAvailable || homePicturesAvailable;
     const composerOptionsInput = session.composerOptionsInput === undefined ? ownerMetadata : session.composerOptionsInput;
     const externalSessionOperationPresentation = React.useMemo(
         () => readExternalSessionOperationPresentationFromMetadata(
@@ -3181,11 +3188,12 @@ export function useSessionComposerController({
         pictureEditAddress: () => sessionAccountLifetime?.isCurrent()
             ? { scope: sessionAccountLifetime.scope, ref: activeComposerRefRef.current } : null,
         enabled: attachmentsUploadsAvailable,
-        maxFileBytes: attachmentsUploadConfig.maxFileBytes,
+        maxFileBytes: homePictureMaxFileBytes ?? attachmentsUploadConfig.maxFileBytes,
+        imagesOnly: homePicturesAvailable,
         initialDrafts: initialSessionAttachmentDrafts,
         memoryKey: mainAttachmentDraftScope && sessionAccountLifetime?.isCurrent() ? sessionAttachmentDraftKey(mainAttachmentDraftScope) : null,
         isCurrent: () => sessionAccountLifetime?.isCurrent() === true,
-        eagerUpload: sessionAccountLifetime ? { sessionId, config: attachmentsUploadConfig,
+        eagerUpload: sessionAccountLifetime && !homePicturesAvailable ? { sessionId, config: attachmentsUploadConfig,
             sessionTarget: { ...sessionAccountLifetime.scope, sessionId } } : undefined,
         onPickedDrafts: (drafts) => {
             if (!sessionAccountLifetime?.isCurrent()) return;
@@ -4009,7 +4017,8 @@ export function useSessionComposerController({
         const cleared = clearSessionDraftCurrentnessLocal({ scope: sessionAccountScope, address,
             currentness: sentDraftAttempt.currentness, clearComposerReferencesWithCurrentText: true,
             fieldIds: ['composer.text', 'composer.mentions', 'composer.attachments', ...SENT_DRAFT_CHOICE_FIELD_IDS] });
-        clearSessionMessagingDraftMutationAttempt({ scope: sessionAccountScope, sessionId, localId: sentDraftAttempt.localId });
+        fireAndForget(clearAcceptedSessionMessageDraftAttempt({ lifetime: sessionAccountLifetime, sessionId, localId: sentDraftAttempt.localId }),
+            { tag: 'composer.clearAcceptedHomePictures' });
         if (!cleared) return;
         if (existingSessionComposerOwner.read().document.text === '') clearTransientInputState();
         setComposerDocumentRenderEpoch((current) => current + 1);
@@ -5756,7 +5765,7 @@ export function useSessionComposerController({
         readPromptPicker: () => promptPickerOpenRequestRef.current?.read() ?? null,
         openAttachmentPicker: () => {
             if (!attachmentsUploadsAvailable || isUploadingAttachments || activeComposerRefRef.current.kind !== 'session' || !filePickerRef.current) return false;
-            openAttachmentFilePickerFiles(filePickerRef.current);
+            (homePicturesAvailable ? openAttachmentFilePickerImages : openAttachmentFilePickerFiles)(filePickerRef.current);
             return true;
         },
         hasActionChip: hasComposerActionChip,
@@ -5835,7 +5844,7 @@ export function useSessionComposerController({
             ? promptPickerOpenRequestRef.current?.read() ?? null : null,
         openAttachmentPicker: () => {
             if (!attachmentsUploadsAvailable || isUploadingAttachments || activeComposerRefRef.current.kind !== 'session' || !filePickerRef.current) return false;
-            openAttachmentFilePickerFiles(filePickerRef.current);
+            (homePicturesAvailable ? openAttachmentFilePickerImages : openAttachmentFilePickerFiles)(filePickerRef.current);
             return true;
         },
         hasActionChip: hasComposerActionChip,
@@ -5989,11 +5998,11 @@ export function useSessionComposerController({
             sessionAccess: embedded ? null : sessionAccessChip,
             attachmentsUploadsEnabled,
             attachmentsUploadsAvailable,
-            imageInputDisabledReason: imageInputAvailability.available
+            imageInputDisabledReason: homePicturesAvailable || imageInputAvailability.available
                 ? undefined : t('common.imageInputUnsupported', { agent: currentAgentLabel }),
             isReadOnly,
             isUploadingAttachments,
-            onPickAttachmentFile: pickComposerAttachmentFile,
+            onPickAttachmentFile: homePicturesAvailable ? undefined : pickComposerAttachmentFile,
             onPickAttachmentImage: pickComposerAttachmentImage,
             onTakeAttachmentPhoto: takeComposerAttachmentPhoto,
             onAttachmentsPicked: addPickedAttachments,
@@ -8438,10 +8447,78 @@ export function useSessionComposerController({
                         if (!(await pendingModeWrite) || callerSignal.aborted || !outboundAccountLifetime.isCurrent()) return;
                     }
 
+                    const outstanding = sendOptions?.preserveDraft ? null : readSentDraftAttempt();
+                    const retainedPictures = outstanding?.homePictures;
+                    const retainedSendInput = outstanding?.homePictureSendInput;
+                    if (outstanding && retainedPictures && retainedSendInput) {
+                        const semanticDraft = captureComposerSemanticDraftCurrentnessSnapshot();
+                        const sourceIds = getAttachmentDraftsSnapshot().map(readAttachmentDraftSourceId);
+                        const draftUnchanged = areSessionDraftCurrentnessCapturesEqual(outstanding.currentness, semanticDraft.repositoryCurrentness)
+                            && retainedPictures.sourceIds.length === sourceIds.length
+                            && retainedPictures.sourceIds.every((sourceId, index) => sourceId === sourceIds[index]);
+                        const message: SentMessageAddress = { lifetime: acceptedOutboundAccountLifetime, sessionId, localId: outstanding.localId };
+                        setIsComposerSending(true);
+                        try {
+                            const homePictureSubmission: HomeSessionPictureSubmission = {
+                                drafts: [], uploadIds: retainedPictures.uploadIds, retainedSendInput,
+                            };
+                            const execute = createFrontDoorActionExecute(undefined, {
+                                sessionMessageAuthoringInput: () => retainedSendInput,
+                                sessionMessageComposerSubmission: {
+                                    sourceComposerRef: { kind: 'session', sessionId },
+                                    isCurrent: outboundAccountLifetime.isCurrent,
+                                    homePictureSubmission,
+                                },
+                            });
+                            const result = await execute(SESSION_MESSAGE_SEND_ACTION_ID_V1, retainedSendInput, {
+                                surface: 'ui', signal: callerSignal, serverId: outboundAccountLifetime.scope.serverId,
+                                expectedAccountId: outboundAccountLifetime.scope.accountId, actionRequestId: outstanding.localId,
+                            });
+                            if (callerSignal.aborted || !outboundAccountLifetime.isCurrent()) return;
+                            const admission = result.ok ? readSessionComposerMessageAdmission(result.result) : null;
+                            const accepted = admission?.kind === 'accepted' && admission.receipt.localId === outstanding.localId
+                                ? admission.receipt : null;
+                            if (accepted || selectCanonicalOutboundHandoffForLocalId(storage.getState(), sessionId, outstanding.localId) !== 'absent') {
+                                settleSentMessageRow(message, true);
+                                if (draftUnchanged) {
+                                    submissionResult = { ok: true, result: accepted ?? { status: 'alreadyAccepted', localId: outstanding.localId } };
+                                    if (clearSemanticDraftValuesAfterOutboundHandoff(semanticDraft).textCleared) clearTransientInputState();
+                                    trackMessageSent();
+                                    requestMountedTranscriptFollow();
+                                }
+                                await clearAcceptedSessionMessageDraftAttempt(message);
+                                if (draftUnchanged || callerSignal.aborted || !outboundAccountLifetime.isCurrent()) return;
+                            } else {
+                                // Transport releases staged IDs only when it can settle this attempt.
+                                const refused = homePictureSubmission.uploadIds === undefined;
+                                if (refused && clearSessionMessagingDraftMutationAttempt({ scope: outboundAccountLifetime.scope,
+                                    sessionId, localId: outstanding.localId })) {
+                                    await flushSessionDraftLocally({ scope: outboundAccountLifetime.scope, address: outstanding.currentness.address });
+                                    settleSentMessageRow(message, false);
+                                }
+                                if (!refused || draftUnchanged) {
+                                    const errorCode = !result.ok ? result.errorCode : admission?.kind === 'unaccepted' ? admission.code : 'invalid_action_output';
+                                    const errorMessage = !result.ok ? result.error : errorCode;
+                                    submissionResult = result.ok ? { ok: false, errorCode, error: errorMessage } : result;
+                                    presentDeliveryRefusal({ type: 'send_failed', persistence: 'none', errorCode, errorMessage,
+                                        ...(!result.ok ? { failureCause: result.failureCause, details: result.details, requestId: result.requestId }
+                                            : { details: admission?.receipt }),
+                                        wake: { attempted: false, state: 'not_needed' } }, message, composerMessage);
+                                    return;
+                                }
+                            }
+                        } catch (error) {
+                            presentSessionActionOutcome(error, outboundAccountLifetime);
+                            return;
+                        } finally {
+                            if (composerPresentationMountedRef.current) setIsComposerSending(false);
+                        }
+                    }
+
                     // Resolve the cleaned authoring text before combining a main message with a permission decision.
                     const composerForResolution = prepareComposerSubmissionSnapshot(
                         readSessionComposerSubmissionSnapshot(composerMessage),
-                        getAttachmentDraftsSnapshot().map(draft => draft.id),
+                        homePicturesAvailable ? [] : getAttachmentDraftsSnapshot().map(draft => draft.id),
                     );
                     const messageForResolution = composerForResolution.text;
                     const noAttachmentsOrReview = getAttachmentDraftsSnapshot().length === 0
@@ -8530,9 +8607,9 @@ export function useSessionComposerController({
                         const submittedSnapshot = sendIntent?.preserveDraft
                             ? { ...sourceComposerSubmissionSnapshot, text: messageToSend, references: [], attachments: [] }
                             : sourceComposerSubmissionSnapshot;
-                        const composerSubmissionSnapshot = prepareComposerSubmissionSnapshot(
-                            submittedSnapshot, submittedAttachmentDrafts.map(draft => draft.id),
-                        );
+                        const hasHomePictureDrafts = homePicturesAvailable && submittedAttachmentDrafts.length > 0;
+                        const localAttachmentReferenceIds = hasHomePictureDrafts ? [] : submittedAttachmentDrafts.map(draft => draft.id);
+                        const composerSubmissionSnapshot = prepareComposerSubmissionSnapshot(submittedSnapshot, localAttachmentReferenceIds);
                         if (messageToSend === sourceComposerSubmissionSnapshot.text) messageToSend = composerSubmissionSnapshot.text;
                         const additionalMessage = messageToSend;
                         const trimmedText = messageToSend.trim();
@@ -8621,7 +8698,7 @@ export function useSessionComposerController({
                                 },
                             );
                         };
-                        const structuredInputMetaOverrides = shouldUseComposerSubmissionCoordinator
+                        const structuredInputMetaOverrides = shouldUseComposerSubmissionCoordinator || hasHomePictureDrafts
                             ? buildDetachedComposerSubmissionMetaOverrides(composerSubmissionSnapshot)
                             : mergeMessageMetaOverrides(
                                 sendIntent?.structuredInputMetaOverrides,
@@ -9092,10 +9169,11 @@ export function useSessionComposerController({
                         };
                         // The draft's retained Send identity (the one `submitSessionDraft` already uses): a resend of the
                         // same draft rejoins its input instead of creating a second one when an acknowledgement was lost.
-                        const directSendAttempt = sendIntent?.preserveDraft || executionRunRecipient || hasAttachments || resetStart
-                            || outboundDestination.kind === 'armedAgentContinuation' ? null : getOrCreateSessionMessagingDraftMutationAttempt({
+                        const directSendAttempt = sendIntent?.preserveDraft || executionRunRecipient || (hasAttachments && !homePicturesAvailable)
+                            || resetStart || outboundDestination.kind === 'armedAgentContinuation' ? null : getOrCreateSessionMessagingDraftMutationAttempt({
                                 scope: outboundAccountLifetime.scope, sessionId,
                                 currentness: semanticDraftSnapshot.repositoryCurrentness, intent: { kind: 'send', target: sessionId },
+                                hasLocalPictureDrafts: hasHomePictureDrafts,
                             });
                         const sentMessage: SentMessageAddress = {
                             lifetime: acceptedOutboundAccountLifetime, sessionId,
@@ -9195,7 +9273,7 @@ export function useSessionComposerController({
                             }
                             return submitComposerSnapshot({
                                 snapshot: sourceComposerSubmissionSnapshot,
-                                attachmentDraftIds: submittedAttachmentDrafts.map(draft => draft.id),
+                                attachmentDraftIds: localAttachmentReferenceIds,
                                 signal: composerPluginActionScopeSignal,
                                 route: {
                                     kind: 'session',
@@ -9482,6 +9560,16 @@ export function useSessionComposerController({
                                         || currentDrafts.every((draft) => submittedAttachmentDraftIds.has(draft.id));
                                 };
                                 let attachmentDraftsForRestore: readonly AttachmentDraft[] = readSubmittedAttachmentDraftsFromCurrent();
+                                let homePictureSubmission: HomeSessionPictureSubmission | undefined;
+                                const clearHomePictureAttempt = () => {
+                                    if (!homePictureSubmission || !directSendAttempt) return;
+                                    if (clearSessionMessagingDraftMutationAttempt({ scope: outboundAccountLifetime.scope,
+                                        sessionId, localId: directSendAttempt.localId })) {
+                                        fireAndForget(flushSessionDraftLocally({
+                                            scope: outboundAccountLifetime.scope, address: directSendAttempt.currentness.address,
+                                        }), { tag: 'composer.clearFailedHomePictureSend' });
+                                    }
+                                };
                                 let uploaded: readonly IssuedUploadedAttachment[] | undefined;
                                 let didObserveHomeHandoff = false;
                                 let stopObservingHomeHandoff: (() => void) | undefined;
@@ -9517,30 +9605,58 @@ export function useSessionComposerController({
                                     if (attachmentSendDestination.kind === 'refused') {
                                         return presentRefusedArmedSend(attachmentSendDestination);
                                     }
-                                    if (!resetStart && attachmentSendDestination.kind === 'sessionAgent'
+                                    if (homePicturesAvailable && (attachmentSendDestination.kind !== 'sessionAgent' || resetStart
+                                        || redirectTargets)) {
+                                        Modal.alert(t('common.error'), t('files.transfers.uploadUnavailable'));
+                                        return { status: 'rejected' };
+                                    }
+                                    if (!homePicturesAvailable && !resetStart && attachmentSendDestination.kind === 'sessionAgent'
                                         && !readLatestSessionForSubmit().active && isResumable && resumeEligibility !== 'unknown') {
                                         const resumed = await handleResumeSession();
                                         // Resume already said why it can't start; the text and file stay.
                                         if (!resumed || !outboundAccountLifetime.isCurrent()) return { status: 'rejected' };
                                     }
 
+                                    if (homePicturesAvailable) {
+                                        const sourceIds = submittedAttachmentDrafts.map(readAttachmentDraftSourceId);
+                                        homePictureSubmission = {
+                                            drafts: submittedAttachmentDrafts,
+                                            onUploadIdsChanged: (uploadIds) => { if (!uploadIds) clearHomePictureAttempt(); },
+                                            onSendPrepared: async (sendInput) => {
+                                                if (!directSendAttempt || !outboundAccountLifetime.isCurrent() || !('homePictureUploadIds' in sendInput)
+                                                    || !sendInput.homePictureUploadIds || !retainSessionMessagingDraftHomePictures({ scope: outboundAccountLifetime.scope,
+                                                        sessionId, localId: directSendAttempt.localId,
+                                                        pictures: { sourceIds, uploadIds: sendInput.homePictureUploadIds }, sendInput })) {
+                                                    throw new HappyError('admission_unavailable', false, { code: 'admission_unavailable' });
+                                                }
+                                                await flushSessionDraftLocally({
+                                                    scope: outboundAccountLifetime.scope, address: directSendAttempt.currentness.address,
+                                                });
+                                            },
+                                        };
+                                    }
+
                                     // Starting the Session can refresh plugin presentation without closing the composer.
-                                    const sendUpload = attachmentDraftManager.beginSendUpload(callerSignal);
-                                    const attachmentUpload = await uploadAttachmentDraftsToSession({
-                                        sessionId,
-                                        sessionTarget: { ...outboundAccountLifetime.scope, sessionId },
-                                        signal: sendUpload.signal,
-                                        drafts: submittedAttachmentDrafts,
-                                        messageLocalId: attachmentSendDestination.kind === 'armedAgentContinuation'
-                                            ? attachmentSendDestination.localId : sentMessage.localId,
-                                        config: attachmentsUploadConfig,
-                                        applyDraftPatch: applyAttachmentDraftPatch,
-                                    }).finally(sendUpload.finish);
-                                    uploaded = attachmentUpload.uploaded;
+                                    let attachmentMessageLocalId = sentMessage.localId;
+                                    if (!homePicturesAvailable) {
+                                        const sendUpload = attachmentDraftManager.beginSendUpload(callerSignal);
+                                        const attachmentUpload = await uploadAttachmentDraftsToSession({
+                                            sessionId,
+                                            sessionTarget: { ...outboundAccountLifetime.scope, sessionId },
+                                            signal: sendUpload.signal,
+                                            drafts: submittedAttachmentDrafts,
+                                            messageLocalId: attachmentSendDestination.kind === 'armedAgentContinuation'
+                                                ? attachmentSendDestination.localId : sentMessage.localId,
+                                            config: attachmentsUploadConfig,
+                                            applyDraftPatch: applyAttachmentDraftPatch,
+                                        }).finally(sendUpload.finish);
+                                        uploaded = attachmentUpload.uploaded;
+                                        attachmentMessageLocalId = attachmentUpload.messageLocalId;
+                                    }
                                     if (!outboundAccountLifetime.isCurrent()) return { status: 'rejected' };
                                     // Input admission consumes issued handles. The daemon alone
                                     // resolves them into transcript attachment descriptions.
-                                    const attachmentsMetaOverrides = buildSessionAttachmentIngressMeta(uploaded);
+                                    const attachmentsMetaOverrides = uploaded ? buildSessionAttachmentIngressMeta(uploaded) : undefined;
 
                                     const outbound = shouldSendReviewComments
                                         ? buildReviewCommentsOutboundMessage({
@@ -9579,7 +9695,9 @@ export function useSessionComposerController({
                                         if (!acceptedOutboundAccountLifetime.isCurrent()) return;
                                         if (didClearForAttachmentHandoff) return;
                                         didClearForAttachmentHandoff = true;
-                                        attachmentDraftManager.removeSubmittedDrafts(submittedAttachmentDrafts);
+                                        if (homePictureSubmission) fireAndForget(clearAcceptedSessionMessageDraftAttempt(sentMessage),
+                                            { tag: 'composer.clearAcceptedHomePictures' });
+                                        else attachmentDraftManager.removeSubmittedDrafts(submittedAttachmentDrafts);
                                         handoff.accept();
                                     };
                                     if (attachmentSendDestination.kind === 'armedAgentContinuation') {
@@ -9605,7 +9723,7 @@ export function useSessionComposerController({
                                     }
                                     if (resetStart) {
                                         return await admitResetStart({ ...outbound, metaOverrides: outboundMetaOverridesWithBrowserContext,
-                                            localId: attachmentUpload.messageLocalId }, () => {
+                                            localId: attachmentMessageLocalId }, () => {
                                             clearAttachmentsAfterProjectionHandoff();
                                             if (shouldSendReviewComments) clearSentReviewCommentDrafts();
                                         });
@@ -9627,8 +9745,12 @@ export function useSessionComposerController({
                                     const result = await submitAppSessionComposerMessage(sessionSubmitPort, {
                                         ...(redirectActionContext ? { actionContext: { surface: 'ui', ...redirectActionContext } } : {}),
                                         sessionId,
-                                        localId: attachmentUpload.messageLocalId,
+                                        localId: attachmentMessageLocalId,
                                         session: sessionForSubmit,
+                                        ...(homePictureSubmission ? {
+                                            homePictureSubmission,
+                                            actionContext: { surface: 'ui' as const, signal: callerSignal, actionRequestId: attachmentMessageLocalId },
+                                        } : {}),
                                         ...(homeKeepsMessage ? { homeKeepsMessage: true as const } : {}),
                                         // Omitting the recipient keeps the main Session's exact fast
                                         // path; an attached run is the same canonical admission with
@@ -9686,7 +9808,7 @@ export function useSessionComposerController({
                                     });
                                     if (!outboundAccountLifetime.isCurrent()) return { status: 'rejected' };
                                     // A lost confirmation names no message; the composer still knows which one it sent.
-                                    const submittedLocalId = result.localId ?? attachmentUpload.messageLocalId;
+                                    const submittedLocalId = result.localId ?? attachmentMessageLocalId;
                                     clearReviewDraftsAfterSubmit(result, submittedLocalId);
                                     if (!composerPresentationMountedRef.current) return { status: 'rejected' };
                                     if (result.type === 'wake_failed') presentSubmitWakeFailure(result);
@@ -9699,6 +9821,7 @@ export function useSessionComposerController({
                                             return { status: 'accepted' };
                                         }
                                         if (result.persistence === 'none') {
+                                            if (homePictureSubmission && !homePictureSubmission.uploadIds) clearHomePictureAttempt();
                                             recoverAttachmentDraftsAfterRejection(result);
                                             if (canRestoreFailedAttachmentHandoffSnapshot()) {
                                                 restoreAfterFailedOutboundHandoff(attachmentDraftsForRestore);
@@ -9727,6 +9850,7 @@ export function useSessionComposerController({
                                         return { status: 'accepted' };
                                     }
                                     if (e instanceof AttachmentUploadCancelled) return { status: 'rejected' };
+                                    if (homePictureSubmission && !homePictureSubmission.uploadIds) clearHomePictureAttempt();
                                     if (outboundAccountLifetime.isCurrent()
                                         && !hasCanonicalOutboundHandoffForLocalId(sessionId, outboundHandoffLocalId)) {
                                         recoverAttachmentDraftsAfterRejection(e);

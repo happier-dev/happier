@@ -23,15 +23,20 @@ import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScop
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import type {
     SessionMediaInlineImageAvailableSummary,
-    SessionMediaInlineMediaSummary,
-    SessionMediaInlineImageSummary,
     SessionMediaInlineImageUnavailableSummary,
     SessionMediaInlineVideoAvailableSummary,
 } from '@/sync/domains/session/media/sessionMediaMessageMeta';
 
+/** Stored file summaries know their size. An authenticated resource can supply it with the bytes. */
+export type SessionMediaInlinePicturePreview = Omit<SessionMediaInlineImageAvailableSummary, 'sizeBytes'> & Readonly<{
+    sizeBytes?: number;
+}>;
+
+type InlineImagePreview = SessionMediaInlinePicturePreview | SessionMediaInlineImageUnavailableSummary;
+
 /** One preview identity per tile, shared with its Media stage item so the stage reuses the loaded bytes. */
 function inlinePreviewInput(
-    media: SessionMediaInlineImageAvailableSummary | SessionMediaInlineVideoAvailableSummary,
+    media: SessionMediaInlinePicturePreview | SessionMediaInlineVideoAvailableSummary,
     sessionId: string,
     serverId: string | null | undefined,
     workspaceScope: WorkspaceScopeBase | null | undefined,
@@ -54,12 +59,13 @@ function inlinePreviewInput(
 
 /** Where an inline picture's bytes come from: the Session's files by default, or an owner's own resource read. */
 export type SessionMediaInlinePreviewSource = (
-    media: SessionMediaInlineImageAvailableSummary | SessionMediaInlineVideoAvailableSummary,
+    media: SessionMediaInlinePicturePreview | SessionMediaInlineVideoAvailableSummary,
 ) => UseFilePreviewSourceInput;
 
 type SessionMediaInlineRenderableSummary =
-    | SessionMediaInlineImageSummary
-    | SessionMediaInlineMediaSummary;
+    | InlineImagePreview
+    | (InlineImagePreview & Readonly<{ mediaKind: 'image' }>)
+    | SessionMediaInlineVideoAvailableSummary;
 
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
@@ -117,11 +123,11 @@ function isInlineVideo(
 }
 
 /** A browser recording reads as what it is; its generated file name is never its title (RU2 J2). */
-function displayName(media: SessionMediaInlineImageAvailableSummary | SessionMediaInlineVideoAvailableSummary): string {
+function displayName(media: SessionMediaInlinePicturePreview | SessionMediaInlineVideoAvailableSummary): string {
     return isInlineVideo(media) && media.browserRecording ? t('screenCapture.recording.title') : media.name;
 }
 
-function recordingStatus(media: SessionMediaInlineImageAvailableSummary | SessionMediaInlineVideoAvailableSummary): string | undefined {
+function recordingStatus(media: SessionMediaInlinePicturePreview | SessionMediaInlineVideoAvailableSummary): string | undefined {
     switch (media.browserRecording?.outcomeReason) {
         case 'policy_revoked': return t('browserRecording.status.stoppedForPrivacy');
         case 'session_closed': return t('browserRecording.status.endedWithSource');
@@ -130,13 +136,13 @@ function recordingStatus(media: SessionMediaInlineImageAvailableSummary | Sessio
 }
 
 function RecordingStatusLabel({ media }: Readonly<{
-    media: SessionMediaInlineImageAvailableSummary | SessionMediaInlineVideoAvailableSummary;
+    media: SessionMediaInlinePicturePreview | SessionMediaInlineVideoAvailableSummary;
 }>): React.ReactElement | null {
     const status = recordingStatus(media);
     return status ? <Text variant="meta" style={stylesheet.recordingStatus}>{status}</Text> : null;
 }
 
-function resolveInlineImageAccessibilityLabel(media: SessionMediaInlineImageSummary): string {
+function resolveInlineImageAccessibilityLabel(media: InlineImagePreview): string {
     const status = media.status !== 'unavailable' ? recordingStatus(media) : undefined;
     const label = media.category === 'attachment'
         ? t('files.sessionMedia.attachmentImageA11y', { name: media.name })
@@ -204,7 +210,7 @@ function SessionMediaInlineVideoTile(props: Readonly<{
 
 function SessionMediaInlineImageTile(props: Readonly<{
     previewInput: UseFilePreviewSourceInput;
-    media: SessionMediaInlineImageAvailableSummary;
+    media: SessionMediaInlinePicturePreview;
     imageIndex: number;
     testIdPrefix: string;
     onOpenPath: (path: string) => void;
@@ -283,7 +289,7 @@ function SessionMediaInlineImageTile(props: Readonly<{
 }
 
 function SessionMediaInlineInertTile(props: Readonly<{
-    media: SessionMediaInlineImageAvailableSummary | SessionMediaInlineVideoAvailableSummary;
+    media: SessionMediaInlinePicturePreview | SessionMediaInlineVideoAvailableSummary;
     testIdPrefix: string;
 }>): React.ReactElement {
     const styles = stylesheet;

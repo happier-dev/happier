@@ -17,6 +17,7 @@ import { SubagentCommandV1Schema } from '../../../messages/structured/subagentCo
 import { BackendTargetRefV2Schema } from '../../../backends/targets/backendTargetRefV2.js';
 import { RuntimeDescriptorV1Schema } from '../../../sessions/metadata/runtimeDescriptorV1.js';
 import { PluginSessionInputIdempotencyKeyV1Schema, PluginSessionUserTextAuthoredFieldSchemasV1, requireSessionInputContent, SessionMessageSendActionResultV1Schema } from '../../../sessions/messages/sessionInputAdmission.js';
+import { HomePictureUploadIdsV1Schema } from '../../../sessions/messages/homePictureUploadIdsV1.js';
 import { PendingLocalIdSchema } from '../../../sessions/pending/pendingLocalId.js';
 import { SessionMessageExplicitReplyV1Schema, SessionMessageReplyMutationResultV1Schema } from '../../../sessions/messages/sessionMessageReplyV1.js';
 import { AutonomousExchangeObservedRevisionV1Schema, AutonomousExchangeStatusV1Schema } from '../../../sessions/messages/autonomousExchangeV1.js';
@@ -74,6 +75,7 @@ export const SessionSendUserTextInputFieldsSchema = lazyZodSchema(() => z.strict
   message: z.string(),
   /** Raw Composer context; the target's existing input owner admits it before commit. */
   structuredInput: z.optional(RawIngressStructuredInputV1Schema),
+  homePictureUploadIds: z.optional(HomePictureUploadIdsV1Schema),
   /** Authored per-message configuration; trusted input provenance is stamped by the receiver. */
   messageMeta: z.optional(SessionUserMessageSendMetaSchema),
   requestedAction: z.optional(PendingMessageRequestedActionV1Schema),
@@ -187,7 +189,7 @@ export const SessionSendMessageInputSchema = lazyZodSchema(() => z.union([
   SessionSendSubagentCommandInputSchema,
 ]));
 const sessionSendMessageToolInputSchema = lazyZodSchema(() => z.union([
-  z.omit(SessionSendUserTextInputFieldsSchema, { messageMeta: true }).check(z.superRefine(requireSessionInputContent), z.superRefine(validateSessionSendProviderSelection)),
+  z.omit(SessionSendUserTextInputFieldsSchema, { messageMeta: true, homePictureUploadIds: true }).check(z.superRefine(requireSessionInputContent), z.superRefine(validateSessionSendProviderSelection)),
   SessionSendSubagentLaunchPluginInputV1Schema,
   SessionSendSubagentCommandInputSchema,
 ]));
@@ -200,7 +202,7 @@ export type VoiceHeldItemV1 = z.infer<typeof VoiceHeldItemV1Schema>;
 // Voice's tool list keeps a field's description but not its named shape, so the description states the shape.
 const VOICE_HELD_ITEM_DESCRIPTION = 'Attach the marked picture {"kind":"picture"} or finished recording {"kind":"recording","recordingId":"…"}. held_item_unavailable means no message was sent.';
 /** What the App's Composer attaches. The Voice model has none: a held item put there would be dropped, and the words alone sent. */
-const composerSendFields = { structuredInput: true, messageMeta: true, forgeEvidence: true } as const;
+const composerSendFields = { structuredInput: true, messageMeta: true, forgeEvidence: true, homePictureUploadIds: true } as const;
 const sessionSendMessageVoiceInputFieldsSchema = lazyZodSchema(() => z.extend(z.omit(SessionSendUserTextInputFieldsSchema, { ...pluginOnlySendFields, ...composerSendFields }), {
   heldItem: z.optional(VoiceHeldItemV1Schema).check(z.describe(VOICE_HELD_ITEM_DESCRIPTION)),
   sessionTitle: z.optional(z.string().check(z.trim(), z.minLength(1))).check(z.describe(

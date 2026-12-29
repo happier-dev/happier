@@ -188,28 +188,32 @@ export async function flushAttachmentDraftsForKey(key: string, retryFailedSave =
 export function moveAttachmentDraftsForKey(fromKey: string, toKey: string): Promise<void> {
     if (fromKey === toKey) return flushAttachmentDraftsForKey(toKey);
     const releaseSource = retainAttachmentDraftsForKey(fromKey);
-    const releaseDestination = retainAttachmentDraftsForKey(toKey);
-    const sourceReady = flushAttachmentDraftsForKey(fromKey);
     const source = entryFor(fromKey);
+    const carried = flushAttachmentDraftsForKey(fromKey).then(() => source.drafts);
+    return preserveAttachmentDraftsForKey(toKey, carried).then(async () => {
+        // Retire only sources accepted by the durable destination.
+        settleAttachmentDraftsForKey(fromKey, await carried);
+    }).finally(releaseSource);
+}
+
+/** Preserve a submitted occurrence alongside any newer destination intake. */
+export function preserveAttachmentDraftsForKey(
+    toKey: string,
+    drafts: readonly AttachmentDraft[] | Promise<readonly AttachmentDraft[]>,
+): Promise<void> {
+    const releaseDestination = retainAttachmentDraftsForKey(toKey);
     const destination = entryFor(toKey);
     const previousSave = destination.saving;
     const moving = (async () => {
-        await Promise.all([sourceReady, load(toKey, destination), previousSave]);
+        const [carried] = await Promise.all([drafts, load(toKey, destination), previousSave]);
         if (destination.loadError) throw destination.loadError;
-        const carried = source.drafts;
         const destinationIds = new Set(destination.drafts.map(draft => draft.id));
         destination.drafts = [...carried.filter(draft => !destinationIds.has(draft.id)), ...destination.drafts];
         notify(toKey, 'changed');
         await persist(toKey, destination);
-        // Retire only sources accepted by the destination. Its durable write
-        // precedes this cleanup, which follows the source's existing save queue.
-        settleAttachmentDraftsForKey(fromKey, carried);
     })();
     observeSave(toKey, destination, moving);
-    return moving.finally(() => {
-        releaseSource();
-        releaseDestination();
-    });
+    return moving.finally(releaseDestination);
 }
 
 /** A delivery owns the exact sources from preparation through receipt settlement. */

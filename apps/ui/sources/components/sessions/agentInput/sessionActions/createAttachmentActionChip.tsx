@@ -31,7 +31,7 @@ const SCREEN_CAPTURE_LABELS = {
 } as const satisfies Record<ScreenCaptureAttachmentAction['id'], string>;
 
 function buildAttachmentRootStep(params: Readonly<{
-    onPickFile: () => void;
+    onPickFile?: () => void;
     onPickImage: () => void;
     onTakePhoto?: () => void;
     onPasteImage?: () => void;
@@ -70,12 +70,12 @@ function buildAttachmentRootStep(params: Readonly<{
                         subtitle: params.imageInputDisabledReason,
                         onSelect: () => { if (!params.disabled && !params.imageInputDisabledReason) params.onTakePhoto?.(); },
                     }] : []),
-                    {
+                    ...(params.onPickFile ? [{
                         id: 'add-file',
                         label: t('common.addFile'),
                         disabled: params.disabled,
-                        onSelect: () => params.onPickFile(),
-                    },
+                        onSelect: () => params.onPickFile?.(),
+                    }] : []),
                 ],
             },
             ...(params.screenCapture.length > 0 ? [{
@@ -92,7 +92,7 @@ function buildAttachmentRootStep(params: Readonly<{
 }
 
 export function createAttachmentActionChip(params: Readonly<{
-    onPickFile: () => void;
+    onPickFile?: () => void;
     onPickImage: () => void;
     onTakePhoto?: () => void;
     onPasteImage?: () => void;
@@ -106,6 +106,7 @@ export function createAttachmentActionChip(params: Readonly<{
     const mobile = Platform.OS === 'ios' || Platform.OS === 'android';
     const showChooser = mobile || screenCapture.length > 0;
     const disabled = params.disabled === true || Boolean(params.disabledReason);
+    const defaultPicker = params.onPickFile ?? (params.imageInputDisabledReason ? undefined : params.onPickImage);
     // Per-chip instance guard (avoid cross-screen/test interference from module-level state).
     let lastWebPickerOpenAtMs = 0;
     const runPickerOpenWithWebCooldown = (action: () => void) => {
@@ -135,8 +136,8 @@ export function createAttachmentActionChip(params: Readonly<{
         key: 'attachments-add',
         keyboardShortcutHandlers: {
             'composer.attachFile': () => {
-                if (disabled) return 'pass';
-                runPickerOpenWithWebCooldown(params.onPickFile);
+                if (disabled || !defaultPicker) return 'pass';
+                runPickerOpenWithWebCooldown(defaultPicker);
                 return 'handled';
             },
         },
@@ -173,9 +174,9 @@ export function createAttachmentActionChip(params: Readonly<{
                 subtitle: params.disabledReason,
                 icon: normalizeNodeForView(<Icon name="paperclip" size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={tint} />),
                 onPress: () => {
-                    if (disabled) return;
+                    if (disabled || !defaultPicker) return;
                     blurInput();
-                    runPickerOpenWithWebCooldown(params.onPickFile);
+                    runPickerOpenWithWebCooldown(defaultPicker);
                     dismiss();
                 },
             }),
@@ -190,8 +191,8 @@ export function createAttachmentActionChip(params: Readonly<{
                     if (disabled) return;
                     if (showChooser) {
                         ctx.toggleCollapsedPopover?.('attachments-add');
-                    } else {
-                        runPickerOpenWithWebCooldown(params.onPickFile);
+                    } else if (defaultPicker) {
+                        runPickerOpenWithWebCooldown(defaultPicker);
                     }
                 }}
                 disabled={disabled}

@@ -75,11 +75,13 @@ import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/r
 import { ensureOtherComputerSignInInTx } from '@/app/auth/accountSignIns';
 import { deriveWorkflowSessionInputLocalIdV2, buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
+import { registerHomeSessionInputPictureRoutes } from '@/app/api/routes/session/registerHomeSessionInputPictureRoutes';
 import { startSocket } from '@/app/api/socket';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRpcHandlers';
 import { createAuthenticatedFakeSocket, triggerSocketHandler } from '@/app/api/testkit/socketHarness';
 import { registerSessionMessageRoutes } from '@/app/api/routes/session/registerSessionMessageRoutes';
+import { publicShareRoutes } from '@/app/api/routes/share/publicShareRoutes';
 import { registerSessionArchiveRoutes } from '@/app/api/routes/session/registerSessionArchiveRoutes';
 import { registerSessionTurnMutationRoute } from '@/app/api/routes/session/registerSessionTurnMutationRoute';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
@@ -282,9 +284,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
     };
 
     beforeAll(async () => {
-        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-home-domain-reads-', initAuth: true, initEncrypt: true,
+        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-home-domain-reads-', initAuth: true, initEncrypt: true, initFiles: true,
             env: { HAPPIER_PLANS__CONFIG: 'cloud', HAPPIER_FEATURE_PLANS__ENABLED: '1',
-                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+                HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test',
+                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.org',
+                HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER: '1' } });
         ({ accountId } = await createRotatedE2eeAccount({ seed: 56 }));
         bearer = await issue([planCase, analyticsCase, ...casesWithStrictRefusals, ...otherReads].map(({ actionId }) => actionId));
         fullBearer = await issue();
@@ -325,6 +330,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         registerSessionPatchRoute(app);
         registerSessionListingRoutes(app);
         registerSessionMessageRoutes(app);
+        publicShareRoutes(app);
         registerSessionArchiveRoutes(app);
         registerSessionTurnMutationRoute(app);
         sessionPendingRoutes(app);
@@ -2298,8 +2304,18 @@ describe('External Home-domain reads on an encrypted Account', () => {
         }
     });
 
-    async function exerciseCursorRuntime({ branch }: (typeof cursorRuntimeCases | typeof cursorPublicationFailureCases)[number] | { branch: 'cancel_silent' | 'read_refused' | 'encrypted_rotation' | 'key_removed' }) {
-        const losesFirst = branch === 'lost_first' || branch === 'lost_first_encrypted' || branch === 'interrupted_first';
+    it('sends Home pictures to Cursor on Start and through a waiting Send after restart', () =>
+        exerciseCursorRuntime({ branch: 'pictures' }), 300_000);
+
+    it('sends parallel draft pictures in one Home Start and enforces the Agent picture limit', () =>
+        exerciseCursorRuntime({ branch: 'pictures_limit' }), 300_000);
+    it('sends a Home picture without text through the real Send Action', () =>
+        exerciseCursorRuntime({ branch: 'pictures_captionless' }), 300_000);
+    it('sends an uncertain Home picture input as new through the Pending recovery route', () =>
+        exerciseCursorRuntime({ branch: 'pictures_send_as_new' }), 300_000);
+
+    async function exerciseCursorRuntime({ branch }: (typeof cursorRuntimeCases | typeof cursorPublicationFailureCases)[number] | { branch: 'key_removed' | 'cancel_silent' | 'read_refused' | 'encrypted_rotation' | 'pictures' | 'pictures_limit' | 'pictures_send_as_new' | 'pictures_captionless' }) {
+        const losesFirst = branch === 'pictures_send_as_new' || branch === 'lost_first' || branch === 'lost_first_encrypted' || branch === 'interrupted_first';
         const answersQueued = branch === 'answer_queue';
         const reopenLostAnswer = branch === 'answer_reopen' || branch === 'answer_reopen_restart';
         const otherRowFails = branch === 'other_row_write';
@@ -2316,6 +2332,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             target: 'UPDATE OF "ownerMetadata" ON "Session"', match: `instr(NEW."ownerMetadata", 'bc-00000000-0000-0000-0000-000000000001') > 0`,
             sessionId: 'NEW."id"',
         } : null;
+        const pictures = branch === 'pictures';
         const takeUpFails = branch === 'take_up_failed';
         const checksModels = branch === 'model_start' || branch === 'model_send';
         const selectedModelId = 'composer-2';
@@ -2324,7 +2341,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const watchesCursorUsage = branch === 'usage_sender';
         const rotatesDuringStream = branch === 'encrypted_rotation';
         const stopsCursor = branch === 'cancel' || branch === 'cancel_refused' || branch === 'cancel_removed' || branch === 'cancel_silent';
-        const takesUp = branch === 'take_up' || branch === 'take_up_withdrawn' || takeUpFails;
+        const takesUp = pictures || branch === 'take_up' || branch === 'take_up_withdrawn' || takeUpFails;
         const pullRequestUrl = 'https://example.test/repo/pull/42';
         const turnsEncryptionOn = branch === 'encryption_turned_on' ? await createSavedSecretWriteRecipient(57) : null;
         const rotated = turnsEncryptionOn?.rotated
@@ -2389,7 +2406,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const fetchVendor: typeof globalThis.fetch = async (input, init) => {
             const url = new URL(input instanceof Request ? input.url : input);
             if (url.origin !== 'https://api.cursor.com') {
-                if (readsCursor) throw new Error(`Unexpected request to ${url.origin}`);
+                if (readsCursor || pictures) throw new Error(`Unexpected request to ${url.origin}`);
                 return priorFetch(input, init);
             }
             vendorRequests.push(url.pathname);
@@ -2538,6 +2555,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 registerSavedSecretResourceRoutes(targetApp);
                 if (branch === 'refusal' || branch === 'unknown' || branch === 'renewed' || branch === 'embed' || turnsEncryptionOn
                     || losesFirst || branch === 'conversation_lost') sessionPendingRoutes(targetApp);
+                if (branch === 'pictures_send_as_new') registerHomeSessionInputPictureRoutes(targetApp);
                 if (branch === 'embed') {
                     registerAccountApiTokenManagementRoutes(targetApp);
                     registerSessionListingRoutes(targetApp);
@@ -2601,7 +2619,35 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 accountId: owner.id, folderKey: 'release', folderHash: hashSessionOrganizationKey('release'),
             } }) : null;
             const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.cursor', localId: 'cursor' } } as const;
+            const creationKey = randomUUID();
+            const imageData = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0AAAAABJRU5ErkJggg==';
+            const image = { data: imageData, mimeType: 'image/png' };
+            const postPicture = (target: URLSearchParams, headers: typeof startHeaders) => targetApp.inject({
+                method: 'POST', url: `/v1/session-input-pictures?${target}`,
+                headers: { ...headers, 'content-type': 'application/octet-stream' },
+                payload: Buffer.from(imageData, 'base64'),
+            });
+            const upload = async (target: URLSearchParams, headers: typeof startHeaders) => {
+                const response = await postPicture(target, headers);
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ uploadId: expect.any(String) });
+                return response.json().uploadId as string;
+            };
+            const draftTarget = new URLSearchParams({ creationKey });
+            if (pictures) {
+                const envKey = 'HAPPIER_FEATURE_ATTACHMENTS_UPLOADS__ENABLED';
+                const previous = process.env[envKey];
+                const refused = await (async () => {
+                    vi.stubEnv(envKey, '0');
+                    try { return await postPicture(draftTarget, startHeaders); }
+                    finally { vi.stubEnv(envKey, previous); }
+                })();
+                expect(refused.statusCode, refused.body).toBe(404);
+                expect(refused.json()).toEqual({ error: 'session_input_picture_target_unavailable' });
+            }
+            const draftUpload = pictures || branch === 'pictures_send_as_new' ? await upload(draftTarget, startHeaders) : null;
             const startInput = {
+                ...(draftUpload ? { creationKey, homePictureUploadIds: [draftUpload] } : {}),
                 agentTarget,
                 directory: { kind: 'managed' }, sessionPlacement: { kind: 'home' },
                 configuration: {
@@ -2616,6 +2662,41 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 initialInput: { text: 'first prompt' },
                 ...(section ? { creationKey: 'one-start', organizationPlacement: { sectionId: section.id, tagIds: [] } } : {}),
             };
+            if (branch === 'pictures_limit') {
+                const abandonedUpload = await upload(draftTarget, startHeaders);
+                const markedDraftTarget = new URLSearchParams({ creationKey, beginAttempt: 'true', uploadAttemptId: randomUUID() });
+                const uploadIds = await Promise.all(
+                    Array.from({ length: 6 }, () => upload(markedDraftTarget, startHeaders)),
+                );
+                expect(await db.uploadedFile.findUnique({ where: { id: abandonedUpload } })).toBeNull();
+                const refused = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+                    ...startInput, creationKey, homePictureUploadIds: uploadIds,
+                }, startHeaders, targetApp);
+                expect.soft(refused.json(), refused.body).toMatchObject({
+                    execution: { ok: false, errorCode: 'invalid_parameters' },
+                });
+                expect.soft(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
+                expect.soft(vendorSubmissions).toEqual([]);
+                const started = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+                    ...startInput, creationKey, homePictureUploadIds: uploadIds.slice(0, 5),
+                }, startHeaders, targetApp);
+                const reply = SessionSpawnNewHomeActionSuccessV1Schema.parse(started.json().execution.result);
+                expect(reply.initialInput.status).toBe('accepted');
+                await vi.waitFor(() => expect(vendorSubmissions[0]?.input).toMatchObject({
+                    prompt: { text: 'first prompt', images: Array(5).fill(image) },
+                }), { timeout: 30_000 });
+                const sessionTarget = new URLSearchParams({ sessionId: reply.sessionId });
+                const sendIds: string[] = [];
+                for (let index = 0; index < 6; index++) sendIds.push(await upload(sessionTarget, startHeaders));
+                const refusedSend = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+                    sessionId: reply.sessionId, message: 'Too many pictures', homePictureUploadIds: sendIds,
+                }, startHeaders, targetApp);
+                expect(refusedSend.json(), refusedSend.body).toMatchObject({
+                    execution: { ok: false, errorCode: 'invalid_parameters' },
+                });
+                expect(vendorSubmissions).toHaveLength(1);
+                return;
+            }
             if (encrypted) {
                 const other = await save({ t: 'plain', v: { ...storedContent.v, hostedWorkerConsents: [otherConsent] } }, randomUUID());
                 expect(other.statusCode, other.body).toBe(200);
@@ -3358,6 +3439,112 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 expect(failures()).toEqual([expectedFailure]);
                 return;
             }
+            if (pictures) {
+                const runPath = agentPath + '/runs/run-1';
+                await vi.waitFor(() => expect(vendorRequests).toContain(runPath + '/stream'), { timeout: 30_000 });
+                expect(vendorSubmissions).toEqual([
+                    { path: '/v1/agents', input: expect.objectContaining({ prompt: { text: 'first prompt', images: [image] } }) },
+                ]);
+                const otherPicture = await upload(new URLSearchParams({ sessionId }), reopenHeaders);
+                const wrongDraftPicture = await upload(new URLSearchParams({ creationKey: randomUUID() }), startHeaders);
+                expect(draftUpload).not.toBeNull();
+                const transcript = await targetApp.inject({
+                    method: 'GET', url: `/v1/sessions/${sessionId}/messages`, headers: reopenHeaders,
+                });
+                expect(transcript.statusCode, transcript.body).toBe(200);
+                const message = transcript.json().messages.find((row: { content?: { v?: { meta?: { homePictureUploadIdsV1?: string[] } } } }) =>
+                    row.content?.v?.meta?.homePictureUploadIdsV1?.includes(draftUpload!));
+                expect(message).toMatchObject({ messageRole: 'user' });
+                expect(transcript.body).not.toContain('data:image/');
+                const readPicture = (messageId: string, uploadId: string, headers = startHeaders) => targetApp.inject({
+                    method: 'GET', url: `/v1/sessions/${sessionId}/messages/${messageId}/pictures/${uploadId}`, headers,
+                });
+                for (const headers of [startHeaders, reopenHeaders]) {
+                    const response = await readPicture(message.id, draftUpload!, headers);
+                    expect.soft(response.statusCode).toBe(200);
+                    expect.soft(response.headers['content-type']).toBe('image/png');
+                    expect.soft(response.rawPayload).toEqual(Buffer.from(imageData, 'base64'));
+                }
+                expect([403, 404]).toContain((await readPicture(message.id, draftUpload!, outsiderHeaders)).statusCode);
+                expect((await readPicture(message.id, otherPicture, reopenHeaders)).statusCode).toBe(404);
+                expect((await readPicture(randomUUID(), draftUpload!, startHeaders)).statusCode).toBe(404);
+
+                const lookupId = randomUUID();
+                const link = await targetApp.inject({
+                    method: 'POST', url: '/v1/public-shares', headers: startHeaders, payload: {
+                        subject: { kind: 'session', id: sessionId }, lookupId, keyDerivation: 'fragment_v1', maxUses: 1,
+                    },
+                });
+                expect(link.statusCode, link.body).toBe(200);
+                const publicHeaders = { host: new URL(link.json().viewerOrigin).host };
+                const publicBase = `/v1/public-shares/${lookupId}`;
+                const publicTranscript = await targetApp.inject({ method: 'GET', url: publicBase + '/content', headers: publicHeaders });
+                expect(publicTranscript.statusCode, publicTranscript.body).toBe(200);
+                expect(publicTranscript.json().content.messages).toContainEqual(expect.objectContaining({ id: message.id }));
+                const grantHeaders = { ...publicHeaders, 'x-public-share-messages-access-token': publicTranscript.json().messagesAccessToken };
+                const readPublicPicture = (messageId: string, uploadId: string, headers = grantHeaders) => targetApp.inject({
+                    method: 'GET', url: `${publicBase}/pictures/${messageId}/${uploadId}`, headers,
+                });
+                const publicPicture = await readPublicPicture(message.id, draftUpload!);
+                expect.soft(publicPicture.statusCode).toBe(200);
+                expect.soft(publicPicture.headers['content-type']).toBe('image/png');
+                expect.soft(publicPicture.rawPayload).toEqual(Buffer.from(imageData, 'base64'));
+                expect((await readPublicPicture(message.id, draftUpload!, { ...publicHeaders, 'x-public-share-messages-access-token': '' })).statusCode).toBe(404);
+                expect((await readPublicPicture(message.id, otherPicture)).statusCode).toBe(404);
+                expect((await readPublicPicture(randomUUID(), draftUpload!)).statusCode).toBe(404);
+                for (const uploadId of [otherPicture, wrongDraftPicture]) {
+                    const refused = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+                        sessionId, message: 'refused picture', homePictureUploadIds: [uploadId],
+                    }, startHeaders, targetApp);
+                    expect(refused.json(), refused.body).toMatchObject({
+                        execution: { ok: true, result: { status: 'rejected', code: 'session_input_invalid' } },
+                    });
+                }
+                const ownPicture = await upload(new URLSearchParams({ sessionId }), startHeaders);
+                const queued = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+                    sessionId, message: 'waiting picture', homePictureUploadIds: [ownPicture],
+                }, startHeaders, targetApp);
+                expect(queued.json(), queued.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                const waitingId = queued.json().execution.result.localId;
+                const waiting = (await readPending()).find(({ localId }: { localId: string }) => localId === waitingId);
+                const { homePictureUploadIdsV1: omittedPictureRefs, ...editMeta } = waiting.content.v.meta;
+                expect(omittedPictureRefs).toEqual([ownPicture]);
+                const replacementLocalId = randomUUID();
+                const editPictureText = (headers: typeof startHeaders) => targetApp.inject({
+                    method: 'PATCH', url: `/v2/sessions/${sessionId}/pending/${waitingId}`, headers,
+                    payload: { replacementLocalId, replacementMutationFingerprint: Buffer.alloc(32, 1).toString('base64url'),
+                        content: { t: 'plain', v: { ...waiting.content.v, meta: editMeta,
+                        content: { type: 'text', text: 'edited waiting picture' } } } },
+                });
+                const editedByOther = await editPictureText(reopenHeaders);
+                expect.soft(editedByOther.statusCode, editedByOther.body).toBe(403);
+                const edited = await editPictureText(startHeaders);
+                expect(edited.statusCode, edited.body).toBe(200);
+                expect(await readPending()).toContainEqual(expect.objectContaining({ localId: replacementLocalId }));
+                expect(vendorSubmissions).toHaveLength(1);
+                await restartHomeCloud();
+                await homeCloud.takeUpRunningTurns([sessionId]);
+                firstRunFinished = true;
+                await vi.waitFor(() => expect(vendorSubmissions).toEqual([
+                    { path: '/v1/agents', input: expect.objectContaining({ prompt: { text: 'first prompt', images: [image] } }) },
+                    { path: agentPath + '/runs', input: expect.objectContaining({ prompt: { text: 'edited waiting picture', images: [image] } }) },
+                ]), { timeout: 30_000 });
+                const { homePictureUploadIds: _firstDraftPictures, ...startFields } = startInput;
+                const second = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+                    ...startFields, creationKey: randomUUID(), initialInput: { text: 'second session' },
+                }, startHeaders, targetApp);
+                expect(second.statusCode, second.body).toBe(200);
+                const secondSession = SessionSpawnNewHomeActionSuccessV1Schema.parse(second.json().execution.result);
+                expect(secondSession.sessionId).not.toBe(sessionId);
+                const firstSessionPicture = await upload(new URLSearchParams({ sessionId }), startHeaders);
+                const crossSession = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+                    sessionId: secondSession.sessionId, message: 'refused cross-Session picture', homePictureUploadIds: [firstSessionPicture],
+                }, startHeaders, targetApp);
+                expect(crossSession.json(), crossSession.body).toMatchObject({
+                    execution: { ok: true, result: { status: 'rejected', code: 'session_input_invalid' } },
+                });
+                return;
+            }
             if (takesUp) {
                 const runPath = agentPath + '/runs/run-1';
                 const readTurns = () => db.sessionTurn.findMany({ where: { sessionId }, orderBy: { startedAt: 'asc' },
@@ -3455,6 +3642,37 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     { path: agentPath + '/runs', input: expect.objectContaining({ prompt: { text: 'follow-up prompt' } }) },
                 ]);
                 await endRuntime();
+                return;
+            }
+            if (branch === 'pictures_captionless') {
+                await waitForReply('reply from run-1');
+                const uploadId = await upload(new URLSearchParams({ sessionId }), startHeaders);
+                const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+                    sessionId, message: '', homePictureUploadIds: [uploadId],
+                }, startHeaders, targetApp);
+                expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                await vi.waitFor(() => expect(vendorSubmissions.at(1)?.input).toMatchObject({
+                    prompt: { text: '', images: [image] },
+                }), { timeout: 30_000 });
+                return;
+            }
+            if (branch === 'pictures_send_as_new') {
+                const original = await vi.waitFor(async () => {
+                    const first = (await readPending())[0];
+                    expect(first).toMatchObject({ deliveryStatus: { status: 'blocked', reason: 'delivery_outcome_uncertain' } });
+                    return first as { localId: string; recovery?: { canSendAsNew?: boolean } };
+                }, { timeout: 30_000 });
+                expect.soft(original.recovery?.canSendAsNew).toBe(true);
+                const result = await targetApp.inject({
+                    method: 'POST', url: `/v2/sessions/${sessionId}/pending/${original.localId}/delivery/send-as-new`,
+                    headers: startHeaders, payload: {},
+                });
+                expect(result.statusCode, result.body).toBe(200);
+                expect(result.json()).toMatchObject({ ok: true, newLocalId: expect.any(String) });
+                expect(result.json().newLocalId).not.toBe(original.localId);
+                await vi.waitFor(() => expect(vendorSubmissions).toEqual([1, 2].map(() => ({
+                    path: '/v1/agents', input: expect.objectContaining({ prompt: { text: 'first prompt', images: [image] } }),
+                }))), { timeout: 30_000 });
                 return;
             }
             if (losesFirst) {

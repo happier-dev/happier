@@ -19,6 +19,7 @@ import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follo
 import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_AUTHORITY_META_KEY, SessionInputRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { PendingMessage, DiscardedPendingMessage, Session } from '@/sync/domains/state/storageTypes';
 import type { PendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { HOME_PICTURE_UPLOAD_IDS_META_KEY } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { resolvePendingMessagesPresentationByRecipient } from './pendingMessageVisualState';
@@ -2172,11 +2173,13 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(screen.findByTestId('pendingMessages.retryDelivery:withdrawn')).toBeNull();
     });
 
-    it.each([true, false])('uses projected Send as new eligibility on the uncertain row and its menu (%s)', async canSendAsNew => {
+    it.each([true, false])('uses projected Send as new eligibility on the uncertain picture row and its menu (%s)', async canSendAsNew => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const pendingMessage: PendingMessage = {
             id: 'reply-custody', localId: 'reply-custody', text: 'uncertain original',
-            createdAt: 0, updatedAt: 0, rawRecord: {}, source: 'server_pending',
+            createdAt: 0, updatedAt: 0, source: 'server_pending',
+            rawRecord: { role: 'user', content: { type: 'text', text: 'uncertain original' },
+                meta: { [HOME_PICTURE_UPLOAD_IDS_META_KEY]: ['protected-picture-upload-id'] } },
             pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'delivery_outcome_uncertain',
             pendingRecovery: { canSendAsNew },
         };

@@ -47,7 +47,7 @@ export function useSessionAgentInputExtraActionChips(params: Readonly<{
     imageInputDisabledReason?: string;
     isReadOnly: boolean;
     isUploadingAttachments: boolean;
-    onPickAttachmentFile: () => void;
+    onPickAttachmentFile?: () => void;
     onPickAttachmentImage: () => void;
     onTakeAttachmentPhoto?: () => void;
     onAttachmentsPicked: AttachmentFilePickerProps['onAttachmentsPicked'];
@@ -148,7 +148,7 @@ export function useSessionAgentInputExtraActionChips(params: Readonly<{
                 disabled: params.isUploadingAttachments || params.attachmentsUploadsAvailable === false,
                 disabledReason: params.attachmentsUploadsAvailable === false ? t('files.transfers.uploadUnavailable') : undefined,
                 imageInputDisabledReason: params.imageInputDisabledReason,
-                screenCapture: params.sessionAddress && params.accountScope ? createScreenCaptureAttachmentActions({
+                screenCapture: params.onPickAttachmentFile && params.sessionAddress && params.accountScope ? createScreenCaptureAttachmentActions({
                     targetSession: { ...params.sessionAddress, accountId: params.accountScope.accountId },
                     execute: async (actionId, input) => (await import('@/sync/ops/actions/defaultActionExecutor'))
                         .createDefaultActionExecutor().execute(actionId, input, { surface: 'ui' }),

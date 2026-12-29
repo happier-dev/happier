@@ -10,6 +10,7 @@ import { isPluginError, PluginError } from '../errors.js';
 import { buildQualifiedPluginContributionKey } from '../identity.js';
 import { isRecord } from '../sessions/fileStores/records.js';
 import type { AgentSessionInputFilesService, AgentSessionRuntimeContext } from './context.js';
+import { readAgentInputImageReferences } from './verifiedInputImages.js';
 import { publishAgentSessionInputCustody } from './projections.js';
 import { buildAgentProviderLimitDiagnostic, buildAgentResumeStateMissingDiagnostic } from './providerFailureDiagnostic.js';
 import type {
@@ -263,9 +264,10 @@ export function createCloudTurnRuntime(
 
   function readTurnRefusal(input: AgentSessionSendRequest, signal: AbortSignal, invalidInput: PluginDiagnosticData): PluginDiagnosticData | undefined {
     const structured = input.input.structuredInput;
-    const suppliesImages = imageInput !== undefined && structured && typeof structured === 'object' && 'imageInputs' in structured;
+    const images = imageInput && readAgentInputImageReferences(structured);
+    const suppliesImages = Boolean(images?.length);
     if (signal.aborted || input.delivery.kind === 'steer' || (structured !== undefined && !suppliesImages)
-      || input.input.outputSchema !== undefined || !input.input.text.trim()) {
+      || input.input.outputSchema !== undefined || (!suppliesImages && !input.input.text.trim())) {
       return invalidInput;
     }
 

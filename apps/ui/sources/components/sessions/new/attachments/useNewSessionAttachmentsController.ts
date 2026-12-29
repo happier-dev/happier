@@ -1,3 +1,4 @@
+import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
 import * as React from 'react';
 import { z } from 'zod/mini';
 
@@ -24,6 +25,7 @@ import {
     buildComposerSnapshotStructuredInputMetaOverrides,
 } from '@/components/sessions/composer/composerScopeAdapters';
 import {
+    prepareComposerSubmissionSnapshot,
     submitComposerSnapshot,
     type ComposerSubmissionResult,
     type ComposerSubmissionSnapshot,
@@ -126,6 +128,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
     targetServerId?: string | null;
     selectedMachineId?: string | null;
     hostedByHome?: boolean;
+    homePictureLimits?: AgentUiCloudDeclarationV1['inputPictures'];
     isTemporaryComputer?: boolean;
     selectedMachineHomeDir?: string | null;
     selectedPath?: string | null;
@@ -154,8 +157,11 @@ export function useNewSessionAttachmentsController(params: Readonly<{
 }> {
     const hostCreatesSession = useNewSessionHostSpawnExecutor() !== undefined;
     // A creation profile can only remove attachments, never enable them past the feature.
-    const attachmentsUploadsEnabled = useFeatureEnabled('attachments.uploads')
-        && params.attachmentsAllowed !== false && !params.textOnlyReason;
+    const machineAttachmentsEnabled = useFeatureEnabled('attachments.uploads');
+    const homePictureLimits = params.hostedByHome === true ? params.homePictureLimits : undefined;
+    const homePicturesAvailable = homePictureLimits !== undefined;
+    const attachmentsUploadsEnabled = params.attachmentsAllowed !== false
+        && (params.hostedByHome ? homePicturesAvailable : machineAttachmentsEnabled && !params.textOnlyReason);
     const reviewCommentsFeatureEnabled = useFeatureEnabled('files.reviewComments');
     const attachmentsUploadConfig = useAttachmentsUploadConfig();
     const normalizedFlowId = React.useMemo(() => {
@@ -174,7 +180,8 @@ export function useNewSessionAttachmentsController(params: Readonly<{
             return document?.isCurrent() && scope ? { scope, ref: document.ref } : null;
         },
         enabled: attachmentsUploadsEnabled,
-        maxFileBytes: attachmentsUploadConfig.maxFileBytes,
+        maxFileBytes: homePictureLimits?.maxFileBytes ?? attachmentsUploadConfig.maxFileBytes,
+        imagesOnly: homePicturesAvailable,
         memoryKey: normalizedFlowId ? newSessionAttachmentDraftKey(normalizedFlowId, draftScope) : null,
         isCurrent: () => !normalizedFlowId || removedFlowRef.current !== normalizedFlowId,
         onPickedDrafts: (drafts) => {
@@ -218,9 +225,9 @@ export function useNewSessionAttachmentsController(params: Readonly<{
     React.useEffect(() => bindPickedAttachments?.({ getDraftsSnapshot, replaceDrafts }), [bindPickedAttachments, getDraftsSnapshot, replaceDrafts]);
     React.useEffect(() => bindAttachmentPicker?.(() => {
         if (!attachmentsUploadsEnabled || params.isCreating || !filePickerRef.current) return false;
-        openAttachmentFilePickerFiles(filePickerRef.current);
+        (homePicturesAvailable ? openAttachmentFilePickerImages : openAttachmentFilePickerFiles)(filePickerRef.current);
         return true;
-    }), [attachmentsUploadsEnabled, bindAttachmentPicker, filePickerRef, params.isCreating]);
+    }), [attachmentsUploadsEnabled, bindAttachmentPicker, filePickerRef, homePicturesAvailable, params.isCreating]);
     const discoverableReviewCommentsScope = React.useMemo<WorkspaceScopeBase | null>(() => {
         return resolveNewSessionReviewCommentsScope({
             targetServerId: params.targetServerId,
@@ -281,7 +288,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
 
         if (attachmentsUploadsEnabled) {
             chips.push(createAttachmentActionChip({
-                onPickFile: () => openAttachmentFilePickerFiles(filePickerRef.current),
+                onPickFile: homePicturesAvailable ? undefined : () => openAttachmentFilePickerFiles(filePickerRef.current),
                 onPickImage: () => openAttachmentFilePickerImages(filePickerRef.current),
                 onTakePhoto: () => takeAttachmentPhoto(filePickerRef.current),
                 onPasteImage: pasteAttachmentImage,
@@ -323,6 +330,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         discoverableReviewCommentDrafts,
         filePickerRef,
         hasDiscoverableReviewCommentDrafts,
+        homePicturesAvailable,
         params.baseActionChips,
         params.sourceContextPresentation,
         params.isCreating,
@@ -353,8 +361,9 @@ export function useNewSessionAttachmentsController(params: Readonly<{
             params.requestMachineForSend();
             return;
         }
-        if (params.textOnlyReason && (getDraftsSnapshot().length > 0 || hasReviewCommentDrafts)) {
-            Modal.alert(t('common.error'), params.textOnlyReason);
+        if ((!homePicturesAvailable && params.textOnlyReason && (getDraftsSnapshot().length > 0 || hasReviewCommentDrafts))
+            || (params.hostedByHome && !attachmentsUploadsEnabled && getDraftsSnapshot().length > 0)) {
+            Modal.alert(t('common.error'), params.textOnlyReason ?? t('files.transfers.uploadUnavailable'));
             return;
         }
         const releaseAttachmentDrafts = attachmentDraftManager.retainDraftsForSubmit();
@@ -386,6 +395,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
             || latest.textOnlyReason !== params.textOnlyReason
             || latest.selectedMachineId !== params.selectedMachineId
             || latest.hostedByHome !== params.hostedByHome
+            || latest.homePictureLimits !== params.homePictureLimits
             || latest.targetServerId !== params.targetServerId)) {
             if (documentAtPress.isCurrent()) showComposerSubmissionUnavailable('document_changed');
             return;
@@ -429,7 +439,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                 maxFileBytes: attachmentsUploadConfig.maxFileBytes,
             } : undefined;
             // Text travels with the start: a computer still to be made outlives this page. Files need the page to upload them.
-            if (!hostCreatesSession && !params.isTemporaryComputer && !hasAttachments) {
+            if (!hostCreatesSession && !params.isTemporaryComputer && (!hasAttachments || homePicturesAvailable)) {
                 const rawStructuredInput = input.structuredInputMetaOverrides?.happierStructuredInputV1;
                 const structuredInput = rawStructuredInput === undefined
                     ? undefined
@@ -452,14 +462,22 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                         drafts: resolvedReviewCommentDrafts,
                         additionalMessage: input.initialPrompt,
                     })
-                    : submission.initialPrompt;
+                    : homePicturesAvailable && hasAttachments ? input.initialPrompt : submission.initialPrompt;
                 submit({
                     inputTextOverride: initialPrompt,
+                    ...(homePicturesAvailable && hasAttachments ? { homePictureDrafts: draftSnapshot, ...initialTitle } : {}),
                     ...(structuredInput ? { initialInputStructuredInput: structuredInput } : {}),
                     ...(reviewComments ? { initialInputReviewComments: reviewComments, ...initialTitle } : {}),
-                    ...(input.onAfterCreatedSettled || reviewComments ? {
+                    ...(input.onAfterCreatedSettled || reviewComments || (homePicturesAvailable && hasAttachments) ? {
                         onAfterCreatedSettled: (settlement: import('@/components/sessions/new/hooks/useCreateNewSession').NewSessionAfterCreatedSettlement) => {
-                            if (settlement.status === 'accepted' && reviewComments) clearReviewCommentsForFlow();
+                            const replayPictureIds = settlement.settledReplayPictureDraftIds;
+                            if (!replayPictureIds && settlement.status === 'accepted' && reviewComments) clearReviewCommentsForFlow();
+                            if (homePicturesAvailable && hasAttachments
+                                && (settlement.status === 'accepted' || settlement.transferredPictureDrafts)) {
+                                clearDraftsForFlow(replayPictureIds
+                                    ? draftSnapshot.filter(draft => replayPictureIds.includes(draft.id))
+                                    : draftSnapshot);
+                            }
                             input.onAfterCreatedSettled?.(settlement);
                         },
                     } : {}),
@@ -576,6 +594,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                 showComposerSubmissionUnavailable('snapshot_unavailable');
                 return;
             }
+            let replayedStart = false;
             await submitComposerSnapshot({
                 snapshot: composerSnapshot,
                 additionalSendableContent: hasAttachments || frozenReviewComments !== null,
@@ -586,16 +605,20 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                     ref: composerSnapshot.ref,
                     readCurrentExecutionTarget: () => composerDocument.readCurrentExecutionTarget?.() ?? null,
                     admit: (submittedSnapshot) => new Promise((resolve) => {
+                        const authoredSnapshot = homePicturesAvailable && hasAttachments
+                            ? prepareComposerSubmissionSnapshot(submittedSnapshot)
+                            : submittedSnapshot;
                         const structuredInputMetaOverrides = buildDetachedComposerSnapshotMetaOverrides({
-                            snapshot: submittedSnapshot,
+                            snapshot: authoredSnapshot,
                             options: options?.structuredInputMetaOverrides,
                         });
                         void submitAfterCreated({
-                            initialPrompt: submittedSnapshot.text,
+                            initialPrompt: authoredSnapshot.text,
                             ...(structuredInputMetaOverrides ? { structuredInputMetaOverrides } : {}),
                             deferAcceptedDraftClearToDocument: true,
-                            composerSnapshot: { ...composerSnapshot, ...submittedSnapshot },
+                            composerSnapshot: { ...composerSnapshot, ...authoredSnapshot },
                             onAfterCreatedSettled: (settlement) => {
+                                replayedStart = settlement.settledReplayPictureDraftIds !== undefined;
                                 resolve(settlement.status === 'accepted'
                                     ? { status: 'accepted' }
                                     : { status: 'rejected' });
@@ -603,7 +626,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                         }).catch(() => resolve({ status: 'rejected' }));
                     }),
                 },
-                clearAcceptedSnapshot: composerDocument.clearAcceptedSnapshot,
+                clearAcceptedSnapshot: snapshot => !replayedStart && composerDocument.clearAcceptedSnapshot(snapshot),
             }).then((result) => {
                 if (
                     result.status === 'blocked'
@@ -651,6 +674,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         attachmentDraftManager.retainDraftsForSubmit,
         attachmentDraftManager.prepareDraftsForSubmit,
         hasReviewCommentDrafts,
+        homePicturesAvailable,
         includedReviewCommentDrafts,
         params.composerDocument,
         params.handleCreateSession,
@@ -660,6 +684,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         params.promptStore,
         params.selectedMachineId,
         params.hostedByHome,
+        params.homePictureLimits,
         params.isTemporaryComputer,
         params.targetServerId,
         params.textOnlyReason,

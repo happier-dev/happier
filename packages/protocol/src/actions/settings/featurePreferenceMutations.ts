@@ -534,6 +534,7 @@ export const UI_FEATURE_REGISTRY = {
     'attachments.uploads': {
         settingsToggle: undefined,
     },
+    'attachments.homeSessionPictures': { settingsToggle: undefined },
     'scm.writeOperations': {
         settingsToggle: {
             showInSettings: true,

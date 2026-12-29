@@ -1,3 +1,4 @@
+import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
 import type { SessionSpaceMembershipTargetV1 } from '@happier-dev/protocol/actions';
 import type { SessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import type { NewSessionTemporaryComputerLaunch } from '../components/NewSessionLaunchSurface';
@@ -105,6 +106,7 @@ export type NewSessionScreenModel =
             snapshot: import('@/sync/domains/machines/machineIsolationPolicy').MachineIsolationPresentationV1;
             agentEnvironment?: import('@/components/sessions/new/placement/sessionIsolationOutcome').SessionIsolationOutcomeInput['agentEnvironment'];
             hostedByHome?: boolean;
+            homePictureLimits?: AgentUiCloudDeclarationV1['inputPictures'];
             /** The chosen Machine, for the outcome line (`SessionIsolationOutcomeLine`). */
             serverId: string | null;
             machineName: string | null;

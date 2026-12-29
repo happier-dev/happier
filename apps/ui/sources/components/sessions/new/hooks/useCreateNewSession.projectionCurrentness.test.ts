@@ -9,7 +9,7 @@ import { createDeferred, renderHook, renderScreen } from '@/dev/testkit';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createExistingSessionDirectoryPreflightResult, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createExistingSessionDirectoryPreflightResult, createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import { createAuthoringMemoryHttpBoundary } from '@/dev/testkit/mocks/authoringMemoryHttp';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -38,7 +38,8 @@ import type { NewSessionLaunchAttempt } from '../modules/newSessionLaunchAttempt
 import type { NewSessionConnectedServicesSelectionContentProps } from '../components/NewSessionConnectedServicesSelectionContent';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRowsListResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
-import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionSpawnNewActionIdV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
 import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
@@ -46,6 +47,7 @@ import { MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1 } from '@happier-dev/protocol/ma
 import { SessionSpawnNewResultV1Schema, projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { buildNewSessionLaunchIntentSignature, type NewSessionPreparedInstructions } from '../modules/newSessionLaunchIntent';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
+import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
 import { BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 
 // Register the person-dialog boundary before the runtime harness imports its owners.
@@ -112,6 +114,7 @@ let managedFirstMessage: string | null = null;
 let managedFirstMessageLocalId: string | null = null;
 const managedSessionLookups: unknown[] = [];
 let managedSessionLookupGate: Promise<void> | null = null;
+let homePictureHttp: ((url: URL, init?: RequestInit) => Promise<Response | null>) | null = null;
 let managedConsentHttp: ((path: string, init?: RequestInit) => Promise<Response | null>) | null = null;
 let managedConsentRpc: ((method: string, params: unknown) => Promise<unknown | null>) | null = null;
 const scopeRules = new Map<string, AutomationDefinitionDetail>();
@@ -139,6 +142,7 @@ beforeEach(async () => {
     managedActionHttp = null;
     managedAcquireRequests.length = 0;
     managedConsentHttp = null;
+    homePictureHttp = null;
     managedCancelRequests.length = 0;
     managedCancelRefused = false;
     managedFailedOperationId = null;
@@ -198,6 +202,8 @@ const runtime = installSessionPaneRuntimeTestHarness({
         const requestUrl = new URL(String(url));
         const kvResponse = await accountKv.handleFetch(String(url), init);
         if (kvResponse) return kvResponse;
+        const pictureResponse = await homePictureHttp?.(requestUrl, init);
+        if (pictureResponse) return pictureResponse;
         const consentResponse = await managedConsentHttp?.(requestUrl.pathname, init);
         if (consentResponse) return consentResponse;
         const actionBoundary = managedActionHttp;
@@ -615,6 +621,439 @@ describe('shared guest Send through the screen action caller', () => {
 });
 
 describe('useCreateNewSession (projection currentness admission)', () => {
+    it.each([
+        { mode: 'caption', prompt: 'Describe the picture', retry: false },
+        { mode: 'picture only', prompt: '', retry: false },
+        { mode: 'caption and Retry after refusal', prompt: 'Describe the picture', retry: true },
+        { mode: 'picture only and Retry after refusal', prompt: '', retry: true },
+        { mode: 'Retry when the same ID contains text only', prompt: 'Describe the picture', retry: true, conflict: 'text-only' },
+        { mode: 'Retry when the same ID contains a different picture', prompt: 'Describe the picture', retry: true, conflict: 'different-picture' },
+        { mode: 'Retry when the same ID contains the staged picture', prompt: 'Describe the picture', retry: true, conflict: 'same-picture' },
+        { mode: 'Retry with saved upload IDs and no local original', prompt: '', retry: true, missingOriginal: true },
+        { mode: 'uncertain Start when the same ID contains text only', prompt: 'Describe the picture', retry: true, initialConflict: true },
+    ])('starts Cursor on Home with a picked picture and $mode', async ({ prompt, retry, conflict, missingOriginal, initialConflict }) => {
+        const { useNewSessionAttachmentsController } = await import('../attachments/useNewSessionAttachmentsController');
+        const { useNewSessionComposerDocument } = await import('./screenModel/useNewSessionComposerDocument');
+        const { writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { clearNewSessionAttachmentDrafts } = await import('../attachments/newSessionAttachmentDraftStore');
+        const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+        const { SessionSpawnNewHomeActionInputV2Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+        const { HOME_PICTURE_UPLOAD_IDS_META_KEY } = await import('@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1');
+        const { buildSessionMessageByLocalIdPath } = await import('@/sync/api/session/readSessionMessageByLocalId');
+        const { SESSION_MESSAGE_RETAINED_INPUT_QUERY_V1 } = await import('@happier-dev/protocol/sessions/messages/sessionMessagesPageV1');
+        const { SESSION_MESSAGE_SEND_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { PendingMessagesTranscriptBlock } = await import('@/components/sessions/pending/PendingMessagesTranscriptBlock');
+        const { useSessionPendingMessages } = await import('@/sync/store/hooks');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { readSessionAttachmentDrafts, clearSessionAttachmentDrafts, resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey } =
+            await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
+        const { resolveAttachmentSourceName } = await import('@/components/sessions/attachments/attachmentDraftPresentation');
+        const { loadAttachmentDraftsForKey, retainAttachmentDraftsForKey } =
+            await import('@/components/sessions/attachments/attachmentDraftMemoryStore');
+        const { deleteSessionDraft, getSessionComposerDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const sessionId = 'created-session';
+        const scope = { serverId: runtime.serverId, accountId: 'account-a' };
+        const address = { kind: 'session' as const, sessionId };
+        const attachmentScope = resolveSessionAttachmentDraftScope({ ...scope, sessionId });
+        const attachmentKey = sessionAttachmentDraftKey(attachmentScope);
+        const releaseAttachments = retainAttachmentDraftsForKey(attachmentKey);
+        const readPictureNames = () => readSessionAttachmentDrafts(attachmentScope).map(draft => resolveAttachmentSourceName(draft.source));
+        const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+        const received: unknown[] = [];
+        const retries: Array<Readonly<{ localId: string; homePictureUploadIds: readonly string[] }>> = [];
+        const retryUploads: unknown[] = [];
+        const retiredUploads: string[] = [];
+        let created = false;
+        let initialLocalId: string | undefined;
+        let initialReceiptReads = 0;
+        homePictureHttp = async (url, init) => {
+            if (url.pathname === `/v2/sessions/${sessionId}` && created) {
+                const session = createPlainSessionByIdResponseFixture(createSessionFixture({
+                    id: sessionId, serverId: runtime.serverId, ownerAccountId: scope.accountId,
+                    metadata: { path: '', host: '', flavor: 'cursor',
+                        runtimeDescriptorV1: { v: 1, agentId: 'cursor', agent: { source: 'cloud', providerSessionId: 'cursor-session' } },
+                    },
+                })).session;
+                return Response.json({ session: { ...session, runtimePlacement: { kind: 'home' } } });
+            }
+            if (initialConflict && url.pathname === `/v2/sessions/${sessionId}/pending`) {
+                return Response.json({ pending: [], discarded: [], pendingVersion: 0 });
+            }
+            const sent = retries[0];
+            const conflictingLocalId = initialConflict ? initialLocalId : conflict ? sent?.localId : undefined;
+            if (conflictingLocalId && url.pathname === buildSessionMessageByLocalIdPath(sessionId, conflictingLocalId)) {
+                if (initialConflict) initialReceiptReads++;
+                const pending = conflict === 'same-picture';
+                if (pending && url.searchParams.get('include') !== SESSION_MESSAGE_RETAINED_INPUT_QUERY_V1) {
+                    return Response.json({ error: 'Message not found' }, { status: 404 });
+                }
+                return Response.json({ message: {
+                    id: 'first-message', seq: pending ? 0 : 1, localId: conflictingLocalId, messageRole: 'user', createdAt: 1, updatedAt: 1,
+                    inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: scope.accountId, sessionRelationship: 'owner' },
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: prompt },
+                        ...(conflict === 'same-picture' && sent ? { meta: { [HOME_PICTURE_UPLOAD_IDS_META_KEY]: sent.homePictureUploadIds } }
+                            : conflict === 'different-picture' ? { meta: { [HOME_PICTURE_UPLOAD_IDS_META_KEY]: ['another-picture'] } } : {}),
+                    } },
+                } });
+            }
+            if (url.pathname === '/v1/session-input-pictures' && init?.method === 'POST') {
+                const upload = { bytes: [...new Uint8Array(await new Response(init.body).arrayBuffer())] };
+                const targetSession = url.searchParams.get('sessionId');
+                if (targetSession !== null) {
+                    retryUploads.push({ sessionId: targetSession, ...upload });
+                    return Response.json({ uploadId: `staged-retry-picture-${retryUploads.length}` });
+                }
+                received.push({ creationKey: url.searchParams.get('creationKey'), ...upload });
+                return Response.json({ uploadId: 'staged-start-picture' });
+            }
+            if (url.pathname.startsWith('/v1/session-input-pictures/') && init?.method === 'DELETE') {
+                retiredUploads.push(url.pathname.slice('/v1/session-input-pictures/'.length));
+                return new Response(null, { status: 204 });
+            }
+            if (url.pathname === `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${SESSION_MESSAGE_SEND_ACTION_ID_V1}` && init?.method === 'POST') {
+                const request = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init.body)));
+                const sent = request.input as (typeof retries)[number];
+                retries.push(sent);
+                const { localId } = sent;
+                const result = conflict || initialConflict
+                    ? { status: 'rejected', code: 'session_input_idempotency_conflict' }
+                    : retries.length > 1 ? { status: 'accepted', localId }
+                        : missingOriginal ? { status: 'outcomeUnknown', localId, code: 'outcome_unknown' }
+                            : { status: 'rejected', code: 'session_input_storage_unavailable' };
+                return Response.json({ v: 1, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, requestId: request.requestId,
+                    execution: { ok: true, result } });
+            }
+            if (url.pathname === `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${SESSION_SPAWN_NEW_ACTION_ID_V1}` && init?.method === 'POST') {
+                const request = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init.body)));
+                const start = SessionSpawnNewHomeActionInputV2Schema.parse(request.input);
+                received.push(start);
+                created = true;
+                if (initialConflict && start.creationKey) initialLocalId = buildSessionSpawnInitialInputLocalIdV1({
+                    sessionCreationTag: deriveSessionCreationTagV1({
+                        callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey: start.creationKey,
+                    }),
+                });
+                return Response.json({ v: 1, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId: request.requestId,
+                    execution: { ok: true, result: { type: 'success', disposition: 'created',
+                        sessionId, executionTarget: { kind: 'home', homeId: runtime.serverIdentityId },
+                        organizationPlacement: { sectionId: null, tagIds: [] },
+                        initialInput: initialConflict ? { status: 'outcomeUnknown', localId: initialLocalId, code: 'outcome_unknown' }
+                            : retry ? { status: 'rejected', code: 'session_input_storage_unavailable' }
+                            : { status: 'accepted', localId: 'first-home-picture' } } } });
+            }
+            return null;
+        };
+        const target = { kind: 'agent', identity: BUNDLED_CANONICAL_AGENT_DECLARATIONS.cursor.identity } as const;
+        function Notice() {
+            const { messages, discarded } = useSessionPendingMessages(sessionId);
+            return React.createElement(PendingMessagesTranscriptBlock, { sessionId, serverId: runtime.serverId,
+                pendingMessages: messages, discardedMessages: discarded });
+        }
+        const promptStore = createNewSessionPromptStore(prompt);
+        const draftId = '578ed375-3972-45d3-83ae-fdc1948cde6e';
+        writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
+            input: prompt, selectedMachineId: null, selectedPath: '', agentType: 'cursor', backendTarget: target,
+            selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
+        } });
+        const creation = await mount(null, { draftId, selectedMachineId: null, selectedMachine: null, selectedPath: '',
+            directoryKind: 'managed', agentType: 'cursor', staticAgentId: 'cursor', runtimeCarrierAgentId: 'cursor',
+            backendTarget: target, spawnBackendTarget: target,
+            promptStore, authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({
+                directory: '', directoryKind: 'managed', prompt, agentTarget: target, permissionMode: 'default',
+                providerEnvironment: { selection: { repository: 'https://github.com/example/photos' } },
+                connectedServices: null,
+            }),
+        });
+        const composer = await renderHook(() => {
+            const document = useNewSessionComposerDocument({
+                draftId, draftScope: scope, promptStore, scopeKey: draftId,
+                persistedAttachments: [], composerAttachmentEntriesById: {},
+                canSubmitRef: React.useRef(true), isSubmitting: false,
+            });
+            const controller = useNewSessionAttachmentsController({
+                flowId: draftId, composerDocument: document,
+                isCreating: false, promptStore, selectedProfileId: null, selectedMachineId: null,
+                targetServerId: runtime.serverId, hostedByHome: true, homePictureLimits: resolveAgentUiBehavior('cursor')?.cloud?.inputPictures,
+                handleCreateSession: opts => creation.getCurrent().handleCreateSession(opts),
+            });
+            return { document, controller };
+        }, { wrapper: runtime.Wrapper });
+        try {
+            await act(async () => {
+                composer.getCurrent().controller.addPickedAttachments([
+                    { kind: 'web', file: new File([bytes], 'first.png', { type: 'image/png' }) },
+                ]);
+            });
+            expect(composer.getCurrent().controller.agentInputAttachments).toEqual([expect.objectContaining({ label: 'first.png' })]);
+            expect(composer.getCurrent().document.readCurrentDocumentSnapshot()?.references).toHaveLength(1);
+            expect(received).toEqual([]);
+            await act(async () => { composer.getCurrent().controller.handleSend(); });
+            await vi.waitFor(() => expect(received).toHaveLength(2));
+            expect(received).toEqual([
+                { creationKey: expect.any(String), bytes: [...bytes] },
+                expect.objectContaining({ creationKey: (received[0] as { creationKey: string }).creationKey,
+                    sessionPlacement: { kind: 'home' }, agentTarget: target,
+                    initialInput: expect.objectContaining({ text: prompt }), homePictureUploadIds: ['staged-start-picture'] }),
+            ]);
+            if (retry) {
+                const { creationKey } = received[0] as { creationKey: string };
+                const localId = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: deriveSessionCreationTagV1({
+                    callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey,
+                }) });
+                await vi.waitFor(() => expect(storage.getState().sessionPending[sessionId]?.messages)
+                    .toEqual(expect.arrayContaining([expect.objectContaining({ localId, sendState: 'failed' })])));
+                const notice = await renderScreen(React.createElement(Notice), {
+                    wrapper: runtime.Wrapper,
+                    createNodeMock: () => Object.assign(new EventTarget(), {
+                        getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, width: 400, height: 100 }),
+                        scrollTop: 0,
+                        scrollLeft: 0,
+                    }),
+                });
+                try {
+                    await vi.waitFor(() => expect(notice.findByTestId(`pendingMessages.retrySend:${localId}`)).toBeTruthy());
+                    expect(getSessionComposerDraftSnapshot(scope, address)?.composer.text.value ?? '').toBe(prompt);
+                    await loadAttachmentDraftsForKey(attachmentKey);
+                    expect(readPictureNames()).toEqual(['first.png']);
+                    if (initialConflict) {
+                        expect(storage.getState().sessionPending[sessionId]?.messages).toEqual(expect.arrayContaining([
+                            expect.objectContaining({ localId, pendingLaunch: expect.objectContaining({ state: 'unresolved' }) }),
+                        ]));
+                        clearSessionAttachmentDrafts(attachmentScope);
+                        const { Modal } = await import('@/modal');
+                        await notice.pressByTestIdAsync(`pendingMessages.retrySend:${localId}`);
+                        await vi.waitFor(() => expect(Modal.alert).toHaveBeenLastCalledWith(
+                            'newSession.initialInputRejectedTitle', 'files.transfers.failureReasons.sourceUnavailable',
+                        ));
+                        expect(initialReceiptReads).toBe(1);
+                        expect(retries).toEqual([]);
+                        expect(retryUploads).toEqual([]);
+                        expect(notice.findByTestId(`pendingMessages.retrySend:${localId}`)).toBeTruthy();
+                        return;
+                    }
+                    await notice.pressByTestIdAsync(`pendingMessages.retrySend:${localId}`);
+                    const readFirstTurn = () => storage.getState().sessionPending[sessionId]?.messages.find(row => row.localId === localId);
+                    if (conflict === 'text-only' || conflict === 'different-picture') {
+                        await vi.waitFor(() => expect(readFirstTurn()?.pendingLaunch?.state).toBe('unresolved'));
+                        expect(readPictureNames()).toEqual(['first.png']);
+                        expect(notice.findByTestId(`pendingMessages.retrySend:${localId}`)).toBeTruthy();
+                    } else {
+                        if (missingOriginal) {
+                            await vi.waitFor(() => expect(readFirstTurn()?.pendingLaunch).toMatchObject({
+                                state: 'unresolved', homePictures: { uploadIds: ['staged-retry-picture-1'] },
+                            }));
+                            clearSessionAttachmentDrafts(attachmentScope);
+                            expect(readPictureNames()).toEqual([]);
+                        } else if (!conflict) {
+                            await vi.waitFor(() => expect(retiredUploads).toContain('staged-retry-picture-1'));
+                            expect(readPictureNames()).toEqual(['first.png']);
+                        }
+                        if (!conflict) {
+                            await notice.pressByTestIdAsync(`pendingMessages.retrySend:${localId}`);
+                            await vi.waitFor(() => expect(retries).toHaveLength(2));
+                        }
+                        const expectedIds = conflict ? ['staged-retry-picture-1']
+                            : ['staged-retry-picture-1', missingOriginal ? 'staged-retry-picture-1' : 'staged-retry-picture-2'];
+                        expect(retryUploads).toEqual(Array.from({ length: new Set(expectedIds).size }, () => ({ sessionId, bytes: [...bytes] })));
+                        expect(retries).toMatchObject(expectedIds.map(uploadId => ({
+                            sessionId, localId, message: prompt, homePictureUploadIds: [uploadId],
+                        })));
+                        await vi.waitFor(() => expect(notice.findByTestId(`pendingMessages.retrySend:${localId}`)).toBeNull());
+                        expect(readSessionAttachmentDrafts(attachmentScope)).toEqual([]);
+                    }
+                } finally {
+                    await notice.unmount();
+                }
+            }
+            await vi.waitFor(() => expect(composer.getCurrent().controller.agentInputAttachments).toEqual([]));
+            expect(spawnRequests).toEqual([]);
+        } finally {
+            await composer.unmount();
+            await creation.unmount();
+            clearSessionAttachmentDrafts(attachmentScope);
+            releaseAttachments();
+            await deleteSessionDraft({ scope, address });
+            clearNewSessionAttachmentDrafts(draftId, scope);
+            await deleteSessionDraft({ scope, address: { kind: 'newSession', draftId } });
+        }
+    });
+
+    it.each(['unchanged', 'edited and accepted', 'edited and refused'] as const)(
+        'reopens a lost Home picture Start (%s)', async scenario => {
+        const edited = scenario !== 'unchanged';
+        const refused = scenario === 'edited and refused';
+        const replacementPrompt = 'Keep this edited caption';
+        const { clearOrdinaryNewSessionDraftIdExact, readOrdinaryNewSessionDraftId, rememberOrdinaryNewSessionDraftId } =
+            await import('@/sync/domains/state/newSessionTargetUiState');
+        const { resolveNewSessionDraftAttachmentFlowId } = await import('../attachments/newSessionDraftAttachmentFlowId');
+        const { useNewSessionAttachmentsController } = await import('../attachments/useNewSessionAttachmentsController');
+        const { useNewSessionComposerDocument } = await import('./screenModel/useNewSessionComposerDocument');
+        const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } =
+            await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { clearNewSessionAttachmentDrafts } = await import('../attachments/newSessionAttachmentDraftStore');
+        const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+        const { SessionSpawnNewHomeActionInputV2Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+        const { deleteSessionDraft, flushSessionDraftLocally, reloadSessionDraftFromLocalPersistence } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { readSessionAttachmentDrafts, clearSessionAttachmentDrafts, resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey } =
+            await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
+        const { resolveAttachmentSourceName } = await import('@/components/sessions/attachments/attachmentDraftPresentation');
+        const { retainAttachmentDraftsForKey, flushAttachmentDraftsForKey } =
+            await import('@/components/sessions/attachments/attachmentDraftMemoryStore');
+        const scope = { serverId: runtime.serverId, accountId: 'account-a' };
+        const { storage } = await import('@/sync/domains/state/storage');
+        const workspaceMaxFileBytes = 1024;
+        storage.getState().applySettingsForScope(scope, {
+            ...storage.getState().settings, attachmentsUploadsMaxFileBytes: workspaceMaxFileBytes,
+        }, 1);
+        const draftId = {
+            unchanged: '18189a83-7f6d-486c-9fa5-f4e11110012d',
+            'edited and accepted': 'a466f311-5616-4710-a5eb-6cd463c5c455',
+            'edited and refused': '5a2aab8a-6bc4-4f66-87e1-be21cff40164',
+        }[scenario];
+        const flowId = resolveNewSessionDraftAttachmentFlowId(draftId);
+        rememberOrdinaryNewSessionDraftId(scope, draftId);
+        const target = { kind: 'agent', identity: BUNDLED_CANONICAL_AGENT_DECLARATIONS.cursor.identity } as const;
+        const prompt = 'Describe the original picture';
+        const address = { kind: 'newSession' as const, draftId };
+        const sessionId = `replayed-home-picture-${scenario.replaceAll(' ', '-')}`;
+        const attachmentScope = resolveSessionAttachmentDraftScope({ ...scope, sessionId });
+        const attachmentKey = sessionAttachmentDraftKey(attachmentScope);
+        const releaseAttachments = retainAttachmentDraftsForKey(attachmentKey);
+        const bytes = new Uint8Array(edited ? 16 : workspaceMaxFileBytes + 1);
+        bytes.set([0x89, 0x50, 0x4e, 0x47]);
+        const uploads: unknown[] = [];
+        const starts: unknown[] = [];
+        const settled = vi.fn();
+        const homeFoundFirstTurn = vi.fn();
+        homePictureHttp = async (url, init) => {
+            if (starts.length > 0 && (url.pathname === `/v2/sessions/${sessionId}` || url.pathname === '/v2/sessions/lookup-by-tags')) {
+                const session = createPlainSessionByIdResponseFixture(createSessionFixture({
+                    id: sessionId, serverId: runtime.serverId, ownerAccountId: scope.accountId,
+                    metadata: { path: '', host: '', flavor: 'cursor',
+                        runtimeDescriptorV1: { v: 1, agentId: 'cursor', agent: { source: 'cloud', providerSessionId: 'cursor-session' } },
+                    },
+                })).session;
+                const row = { ...session, runtimePlacement: { kind: 'home' } };
+                return url.pathname === '/v2/sessions/lookup-by-tags' ? Response.json({ sessions: [row] }) : Response.json({ session: row });
+            }
+            const firstTurnPrefix = `/v2/sessions/${sessionId}/messages/by-local-id/`;
+            if (url.pathname.startsWith(firstTurnPrefix) && starts.length === 1 && scenario === 'edited and accepted') {
+                homeFoundFirstTurn();
+                // The generic recovery probe knows only that the ID exists. This row cannot confirm picture custody.
+                return Response.json({ message: { localId: decodeURIComponent(url.pathname.slice(firstTurnPrefix.length)) } });
+            }
+            if (url.pathname === '/v1/session-input-pictures' && init?.method === 'POST') {
+                uploads.push([...new Uint8Array(await new Response(init.body).arrayBuffer())]);
+                return Response.json({ uploadId: `start-picture-${uploads.length}` });
+            }
+            if (url.pathname === `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${SESSION_SPAWN_NEW_ACTION_ID_V1}` && init?.method === 'POST') {
+                const request = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init.body)));
+                const start = SessionSpawnNewHomeActionInputV2Schema.parse(request.input);
+                starts.push({ requestId: request.requestId, input: start });
+                if (starts.length === 1) return new Response(null, { status: 502 });
+                return Response.json({ v: 1, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId: request.requestId,
+                    execution: { ok: true, result: { type: 'success', disposition: 'rejoined',
+                        sessionId, executionTarget: { kind: 'home', homeId: runtime.serverIdentityId },
+                        organizationPlacement: { sectionId: null, tagIds: [] },
+                        initialInput: refused
+                            ? { status: 'rejected', code: 'session_input_storage_unavailable' }
+                            : { status: 'accepted', localId: 'first-home-picture' } } } });
+            }
+            return null;
+        };
+        writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
+            input: prompt, selectedMachineId: null, selectedPath: '', agentType: 'cursor', backendTarget: target,
+            selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
+        } });
+        const reopen = async () => {
+            const saved = readNewSessionDraftFromRepository({ scope, draftId })!;
+            const promptStore = createNewSessionPromptStore(saved.input);
+            const creation = await mount(null, { draftId, selectedMachineId: null, selectedMachine: null, selectedPath: '',
+                directoryKind: 'managed', agentType: 'cursor', staticAgentId: 'cursor', runtimeCarrierAgentId: 'cursor',
+                backendTarget: target, spawnBackendTarget: target, launchUserAttemptId: saved.launchUserAttemptId,
+                setIsCreating: settled, promptStore, authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({
+                    directory: '', directoryKind: 'managed', prompt: saved.input, agentTarget: target, permissionMode: 'default',
+                    providerEnvironment: { selection: { repository: 'https://github.com/example/photos' } }, connectedServices: null,
+                }),
+            });
+            const composer = await renderHook(() => {
+                const document = useNewSessionComposerDocument({
+                    draftId, draftScope: scope, promptStore, scopeKey: draftId, persistedAttachments: [],
+                    composerAttachmentEntriesById: {}, canSubmitRef: React.useRef(true), isSubmitting: false,
+                });
+                return useNewSessionAttachmentsController({
+                    flowId, composerDocument: document, isCreating: false, promptStore,
+                    selectedProfileId: null, selectedMachineId: null, targetServerId: runtime.serverId,
+                    hostedByHome: true, homePictureLimits: resolveAgentUiBehavior('cursor')?.cloud?.inputPictures,
+                    handleCreateSession: opts => creation.getCurrent().handleCreateSession(opts),
+                });
+            }, { wrapper: runtime.Wrapper });
+            return { composer, close: async () => { await composer.unmount(); await creation.unmount(); } };
+        };
+        try {
+            const first = await reopen();
+            try {
+                await act(async () => first.composer.getCurrent().addPickedAttachments([
+                    { kind: 'web', file: new File([bytes], 'first.png', { type: 'image/png' }) },
+                ]));
+                await vi.waitFor(() => expect(first.composer.getCurrent().agentInputAttachments)
+                    .toEqual([expect.objectContaining({ label: 'first.png' })]));
+                await act(async () => first.composer.getCurrent().handleSend());
+                await vi.waitFor(() => expect(settled).toHaveBeenLastCalledWith(false));
+                expect(starts).toHaveLength(1);
+            } finally { await first.close(); }
+            await reloadSessionDraftFromLocalPersistence({ scope, address });
+            if (edited) {
+                const { writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+                writeNewSessionDraft({ scope, draftId, patch: { text: replacementPrompt } });
+            }
+            if (scenario === 'edited and accepted') {
+                const { useNewSessionLaunchRecovery } = await import('./screenModel/useNewSessionActionOperationReconciliation');
+                const requestId = readNewSessionDraftFromRepository({ scope, draftId })!.launchUserAttemptId;
+                const recovery = await renderHook(() => useNewSessionLaunchRecovery({
+                    draftId, draftScope: scope, requestId: requestId ?? null,
+                }), { wrapper: runtime.Wrapper });
+                try {
+                    await vi.waitFor(() => expect(homeFoundFirstTurn).toHaveBeenCalled());
+                    await act(async () => flushSessionDraftLocally({ scope, address }));
+                    expect(readNewSessionDraftFromRepository({ scope, draftId })?.launchUserAttemptId).toBe(requestId);
+                } finally { await recovery.unmount(); }
+            }
+            const second = await reopen();
+            try {
+                await vi.waitFor(() => expect(second.composer.getCurrent().agentInputAttachments.map(picture => picture.label))
+                    .toEqual(['first.png']));
+                if (edited) {
+                    await act(async () => second.composer.getCurrent().addPickedAttachments([
+                        { kind: 'web', file: new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1])], 'next.png', { type: 'image/png' }) },
+                    ]));
+                    expect(second.composer.getCurrent().agentInputAttachments.map(picture => picture.label))
+                        .toEqual(['first.png', 'next.png']);
+                }
+                await act(async () => second.composer.getCurrent().handleSend());
+                await vi.waitFor(() => expect(starts).toHaveLength(2));
+                expect(uploads).toEqual([[...bytes]]);
+                expect(starts[1]).toEqual(starts[0]);
+                await vi.waitFor(() => {
+                    expect(second.composer.getCurrent().agentInputAttachments.map(picture => picture.label))
+                        .toEqual(edited ? ['next.png'] : []);
+                    expect(readNewSessionDraftFromRepository({ scope, draftId })?.input ?? '')
+                        .toEqual(edited ? expect.stringContaining(`${replacementPrompt} [next.png]`) : '');
+                    expect(readOrdinaryNewSessionDraftId(scope)).toBe(edited ? draftId : null);
+                    expect(readSessionAttachmentDrafts(attachmentScope)
+                        .map(draft => resolveAttachmentSourceName(draft.source))).toEqual(refused ? ['first.png'] : []);
+                });
+            } finally { await second.close(); }
+        } finally {
+            clearSessionAttachmentDrafts(attachmentScope);
+            releaseAttachments();
+            await flushAttachmentDraftsForKey(attachmentKey);
+            clearOrdinaryNewSessionDraftIdExact(scope, draftId);
+            clearNewSessionAttachmentDrafts(flowId, scope);
+            await deleteSessionDraft({ scope, address });
+        }
+    });
+
     it.each(['Team currentness refresh', 'Team availability refresh', 'launch attempt persistence', 'Send composer flush', 'Send composer flush with retained attempt', 'Instructions materialization', 'Instructions edit during preparation', 'Instructions preparation with a new folder',
         'authored text edit', 'authored text edit without render', 'draft switch', 'draft deletion', 'Account scope change', 'Home change', 'unmount'] as const)(
         'respects admitted authored intent through %s during custody', async cause => {

@@ -49,7 +49,7 @@ import { isManagedMachineCreationEnded } from '@happier-dev/protocol/machines/ma
 import { findManualSessionCreation } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { areSessionDraftCurrentnessCapturesEqual, captureSessionDraftCurrentness, readSessionDraftLaunchCurrentness } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { areSessionDraftCurrentnessCapturesEqual, captureSessionDraftCurrentness, readSessionDraftLaunchCapture } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
 type NewSessionReentryRouter = Readonly<{
     replace(path: unknown, options?: unknown): void;
@@ -84,7 +84,11 @@ async function settleCreatedNewSessionLaunch(input: Readonly<{
 }>): Promise<boolean> {
     const { sessionId, destinationServerId, draftScope, requestId, capturedFirstTurnText, settlementRequestId } = input;
     const address = { kind: 'newSession' as const, draftId: input.draftId };
-    const readSubmission = () => readSessionDraftLaunchCurrentness({ scope: draftScope, address, userAttemptId: requestId });
+    const readSubmission = () => {
+        const capture = readSessionDraftLaunchCapture({ scope: draftScope, address, userAttemptId: requestId });
+        // The picture-bearing Start must settle its own capture against the exact first input.
+        return capture?.homePictureStart ? null : capture?.currentness;
+    };
     if (!input.isStillActive() || !readSubmission()) return false;
     const draft = readNewSessionDraftFromRepository({ scope: draftScope, draftId: input.draftId });
     const sourceOriginAccount = draft?.authoringOrigin ? await captureLazyActionAccountContext(draftScope.serverId) : null;

@@ -60,7 +60,8 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
   attachments: z._default(z.optional(z
     .object({
       uploads: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
-    })), { uploads: DEFAULT_GATE_DISABLED }),
+      homeSessionPictures: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+    })), { uploads: DEFAULT_GATE_DISABLED, homeSessionPictures: DEFAULT_GATE_DISABLED }),
   pets: z._default(z.optional(z
     .object({
       companion: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),

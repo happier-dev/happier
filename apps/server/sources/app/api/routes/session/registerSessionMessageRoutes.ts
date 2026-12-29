@@ -144,6 +144,7 @@ import { resolveCommittedExternalActionInputMachine } from "@/app/api/socket/ext
 import { projectSessionFollowWakeBatchDelivery } from "@/app/session/follow/projectSessionFollowWakeBatchDelivery";
 import { readSessionMessageRepliesInTx, readSessionMessageReplyInTx, mutateSessionMessageReplyForAccountInTx, listSessionMessageRepliesPendingInTx } from '@/app/session/messages/sessionMessageReply';
 import { readCommittedSessionMessageInTx } from '@/app/session/messages/readCommittedSessionMessage';
+import { readCommittedHomeSessionInputPicture } from '@/app/session/inputPictures/readCommittedHomeSessionInputPicture';
 import { SESSION_MESSAGE_CLAIMED_INPUT_QUERY_V1, SESSION_MESSAGE_RETAINED_INPUT_QUERY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SessionMessageReplyReadResultV1Schema, SessionMessageReplyMutationResultV1Schema, SessionMessageReplyPendingPageV1Schema, SessionMessageReplyCapabilityV1Schema, SessionMessageReplyAccountMutationV1Schema,
     SessionMessageReplyReadBatchRequestV1Schema, SessionMessageReplyReadBatchResponseV1Schema,
@@ -276,7 +277,32 @@ const sessionReactionFailureStatus = {
     'transaction-unavailable': 503,
 } as const;
 
+import { registerHomeSessionInputPictureRoutes } from './registerHomeSessionInputPictureRoutes';
+
 export function registerSessionMessageRoutes(app: Fastify) {
+    registerHomeSessionInputPictureRoutes(app);
+    app.get('/v1/sessions/:sessionId/messages/:messageId/pictures/:uploadId', {
+        preHandler: app.authenticate,
+        config: {
+            restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId' },
+            apiTokenSessionAction: 'session.transcript.get',
+        },
+        schema: { params: z.object({ sessionId: z.string(), messageId: z.string(), uploadId: z.string() }) },
+    }, async (request, reply) => {
+        const { sessionId, messageId, uploadId } = request.params;
+        const accountId = request.userId;
+        const authentication = readSessionAccessAuthenticationFromRequest(request);
+        const targetMachineId = authentication.apiTokenGrant
+            ? await resolveCommittedExternalActionInputMachine({ accountId, sessionId }) : undefined;
+        const { row, accessDecision } = await captureReadSnapshot(tx =>
+            readCommittedSessionMessageInTx(tx, { accountId, sessionId, messageId, authentication, targetMachineId }));
+        if (accessDecision.status === 'authentication_required') return reply.code(403).send({ error: 'team_authentication_required' });
+        if (accessDecision.status === 'authentication_unavailable') return reply.code(503).send({ error: 'team_authentication_unavailable' });
+        const picture = await readCommittedHomeSessionInputPicture({ sessionId, uploadId, row });
+        if (!picture) return reply.code(404).send({ error: 'picture_not_found' });
+        return reply.header('Cache-Control', 'no-store').header('X-Content-Type-Options', 'nosniff')
+            .type(picture.mimeType).send(picture.bytes);
+    });
     // Held reply waits settle as `server_shutdown` before Home stops accepting their responses.
     const shutdown = new AbortController();
     app.addHook('preClose', async () => { shutdown.abort(); });

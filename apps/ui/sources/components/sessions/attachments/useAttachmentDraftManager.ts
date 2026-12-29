@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import type { AttachmentUploadSource, AddWebAttachmentsOptions } from '@/sync/domains/attachments/attachmentsUploadFileSource';
+import { describeAttachmentUploadFileSource, type AttachmentUploadSource, type AddWebAttachmentsOptions } from '@/sync/domains/attachments/attachmentsUploadFileSource';
 import type { PickedAttachment, AttachmentFilePickerHandle } from '@/components/sessions/attachments/AttachmentFilePicker.types';
 import type { AgentInputAttachment } from '@/components/sessions/agentInput/agentInputContracts';
 import { Modal } from '@/modal';
@@ -20,6 +20,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 export function useAttachmentDraftManager(params: Readonly<{
     enabled: boolean;
     maxFileBytes: number;
+    imagesOnly?: boolean;
     initialDrafts?: readonly AttachmentDraft[];
     /** Existing Account/draft/occurrence address; this manager binds the shared memory owner. */
     memoryKey?: string | null;
@@ -144,7 +145,12 @@ export function useAttachmentDraftManager(params: Readonly<{
 
     const admitSources = React.useCallback((sources: readonly AttachmentUploadSource[]): readonly AttachmentDraft[] => {
         if (!params.enabled || !isCurrent()) return [];
-        const { drafts: next, skippedOversizeCount } = admitAttachmentDraftSources({ sources, maxFileBytes: params.maxFileBytes });
+        const eligible = params.imagesOnly ? sources.filter(source => source.kind !== 'folder'
+            && describeAttachmentUploadFileSource(source).mimeType?.startsWith('image/')) : sources;
+        if (eligible.length !== sources.length) {
+            Modal.alert(t('common.error'), t('files.transfers.uploadUnavailable'));
+        }
+        const { drafts: next, skippedOversizeCount } = admitAttachmentDraftSources({ sources: eligible, maxFileBytes: params.maxFileBytes });
 
         if (skippedOversizeCount > 0) {
             Modal.alert(
@@ -153,7 +159,7 @@ export function useAttachmentDraftManager(params: Readonly<{
             );
         }
         return next;
-    }, [isCurrent, params.enabled, params.maxFileBytes]);
+    }, [isCurrent, params.enabled, params.imagesOnly, params.maxFileBytes]);
 
     const addSources = React.useCallback((sources: readonly AttachmentUploadSource[]): readonly AttachmentDraft[] => {
         const next = admitSources(sources);

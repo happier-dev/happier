@@ -12,7 +12,7 @@ import { openSessionAtHome } from './openSessionAtHome';
 import { createActionConfirmationPresenter } from './actionConfirmationPresenter';
 import { createReviewSessionSetupReader } from './reviewSessionSetup';
 import { mayVoiceApproveBySpokenConsent, projectVoiceApprovalGuidance, resolveVoiceApprovalGuidance, type VoiceApprovalGuidance } from './voiceActionApprovalAuthority';
-import { supportsAccountPendingForSessionInput } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildUnavailableSessionInputTargetFailureV1, supportsAccountPendingForSessionInput } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createUiPluginCollectionSharingActionDeps } from './pluginCollectionSharingActionDeps';
 import { readAgentTargetReadinessV1 } from '@happier-dev/protocol/actions/executor/agents/agentBackendReadiness';
 import { requireActionSuccess } from './actionResult';
@@ -209,7 +209,7 @@ import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/
 import { readSkillRulesForItemV1 } from '@happier-dev/protocol/prompts/library/skillRulesActionsV1';
 import { readSkillUsageCatalogV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionOperations';
 import { readPromptLibraryCatalogProjectionInContext, mutatePromptLibraryRoleOverrideInContext, PromptLibraryRowOperationError } from '@/sync/api/account/apiPromptLibraryCatalog';
-import { doesExternalActionConsumeRequesterAccountContentV1, getActionContextualDefaults, getActionSpec, hasDeclaredActionDaemonIngress, resolveActionExecutionPlacementForInput, type PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
+import { doesExternalActionConsumeRequesterAccountContentV1, getActionContextualDefaults, getActionSpec, hasDeclaredActionDaemonIngress, SessionSendMessageInputSchema, resolveActionExecutionPlacementForInput, type PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_INVOKE_ACTION_ID_V1, AGENT_BACKENDS_LIST_ACTION_ID_V1, ActionIdSchema, isWorkspaceSyncRelationshipWriteActionId, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkspaceSyncRelationshipWriteActionInputV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -320,7 +320,7 @@ import type { SessionRollbackRpcParams } from '@happier-dev/protocol/sessions/ro
 import { completeUiProjectOpenResult } from './projectOpenResult';
 import { ROLLBACK_RESPONSE_UNAVAILABLE } from './actionResult';
 import { executeOriginalAccountActionTransport, executeOriginalAccountMachineAction, projectPortableActionHomeInput, projectSessionSpawnHome,
-  readOriginalAccountActionAuthentication, executeAccountHomeCloudAction, type UiActionResponseRecovery } from '@/sync/api/externalActionAccountTransport';
+  readOriginalAccountActionAuthentication, executeAccountHomeCloudAction, executeWithStagedHomeSessionPictures, type UiActionResponseRecovery } from '@/sync/api/externalActionAccountTransport';
 import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { createUiLanguageIntelligenceApplyAction, createUiWorkspaceFileReplaceAction } from './workspaceFileReplaceAction';
 import { readSpawnSessionRpcTimeoutMsFromEnv } from '@/sync/domains/session/spawn/spawnSessionRpcTimeout';
@@ -1046,6 +1046,8 @@ function deferActionPort<T>(create: () => T): () => T {
   screenCaptureDiscard?: import('./screenCaptureActions').ScreenCaptureNativePort['discard'];
   /** Exact captured host Composer; never Action input, plugin metadata, or serialized authority. */
   sessionMessageComposerSubmission?: SessionMessageComposerSubmission;
+  /** Exact picture sources for this device's Home Start. */
+  homeStartPictureSubmission?: import('@/sync/api/homeSessionInputPictures').HomeSessionPictureSubmission;
   /** Captured local file sources for this invocation; approval stores descriptors only. */
   discussionAttachmentSources?: readonly import('@/sync/domains/attachments/prepareAttachmentPayloads').PreparedAttachmentSource[];
   /** The mounted Discussion's key envelope, carried only through the immediate UI Action. */
@@ -4850,7 +4852,7 @@ function deferActionPort<T>(create: () => T): () => T {
     sessionSpawnNewDirectoryApprovalPreflight: createUiSessionSpawnNewDirectoryApprovalPreflight(accountContext ?? null),
     ...(accountContext ? { sessionSpawnNewHome: (input, context) => executeAccountHomeCloudAction({
       account: accountContext, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input, requestId: context.actionRequestId ?? randomUUID(),
-      context, signal: context.signal,
+      context, signal: context.signal, pictureSubmission: opts?.homeStartPictureSubmission,
     }) } : {}),
     sessionSpawnNew: async (args, continuation) => {
       const {
@@ -5914,6 +5916,10 @@ function deferActionPort<T>(create: () => T): () => T {
         context: { ...context, serverId: accountContext.serverId, runtimeAccountId: accountContext.accountId,
           externalActionTarget: { kind: 'machine', machineId } },
       });
+    },
+    ownsStagedSessionPictureUploadIds: ids => {
+      const owned = opts?.sessionMessageComposerSubmission?.homePictureSubmission?.uploadIds;
+      return owned !== undefined && owned.length === ids.length && owned.every((id, index) => id === ids[index]);
     },
     sessionSendMessage: async (args) => {
       const targetFailure = opts?.admitSessionMessageTarget?.(args);
@@ -7394,10 +7400,29 @@ function deferActionPort<T>(create: () => T): () => T {
     let machineContext = await resolveMachineAdmissionContext(actionId, input, resolved);
     if (machineContext && 'ok' in machineContext) return machineContext;
     if (machineContext?.requesterReviewRequired) { resolved = machineContext; machineContext = null; }
+    const executeHere = async (input: unknown, context: ActionExecutorContext) =>
+      await confirmCarriedReview(actionId, input, context,
+        await executor.execute(actionId, input, confirmInFlow ? bindPresentUserActionConfirmation(actionId, input, context) : context));
+    const composerSubmission = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 ? opts?.sessionMessageComposerSubmission : undefined;
+    if (composerSubmission?.homePictureSubmission) {
+      const sessionId = resolveSessionIdFromInput(input, resolved);
+      const source = composerSubmission.sourceComposerRef;
+      if (!composerSubmission.isCurrent()) {
+        return { ok: false, errorCode: 'session_account_scope_retired', error: 'session_account_scope_retired', effectAttempted: false };
+      }
+      if (!accountContext || machineContext || !sessionId || source.kind !== 'session' || source.sessionId !== sessionId || !isRecord(input)) {
+        return buildUnavailableSessionInputTargetFailureV1();
+      }
+      const result = await executeWithStagedHomeSessionPictures({
+        request: accountContext.request, assertCurrent: () => accountContext.assertCurrent(),
+        sessionId, input, submission: composerSubmission.homePictureSubmission,
+        context: resolved, execute: executeHere,
+      });
+      return projectVoiceApprovalGuidance(resolved, actionId, result);
+    }
     const result = machineContext
       ? await executeAtMachineOrSession(actionId, input, machineContext, resolved, confirmInFlow)
-      : await confirmCarriedReview(actionId, input, resolved,
-        await executor.execute(actionId, input, confirmInFlow ? bindPresentUserActionConfirmation(actionId, input, resolved) : resolved));
+      : await executeHere(input, resolved);
     return projectVoiceApprovalGuidance(resolved, actionId, result);
   };
   const appExecutor: ReturnType<typeof buildDefaultActionExecutor> = {
@@ -8405,12 +8430,44 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
     return { transport, presentation, scoped };
   };
   const apiTokenComposerSubmissionFailure = (actionId: ActionId) =>
-    actionId === 'session.message.send' && opts?.sessionMessageComposerSubmission
+    actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && opts?.sessionMessageComposerSubmission
+      && !opts.sessionMessageComposerSubmission.homePictureSubmission
       // Session-scoped token transport cannot acquire the Account/Machine
       // source custody required by the private target-preparation adapter.
       ? { ok: false as const, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable',
           failureCause: projectActionFailureCauseV1(undefined, 'session.message.api_token_attachment_custody') }
       : null;
+  const executeScopedApiTokenAction = async (
+    api: NonNullable<Awaited<ReturnType<typeof apiTokenTransport>>>,
+    actionId: ActionId,
+    input: unknown,
+    context: ActionExecutorContext,
+  ): Promise<ActionExecuteResult> => {
+    const execute = (value: unknown, actionContext: ActionExecutorContext) =>
+      executeApiTokenAction(api.transport, actionId, value, actionContext).then(api.presentation.settled);
+    const composer = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 ? opts?.sessionMessageComposerSubmission : undefined;
+    if (!composer?.homePictureSubmission) return execute(input, context);
+    const { target } = api.transport;
+    const source = composer.sourceComposerRef;
+    if (target?.kind !== 'session' || source.kind !== 'session' || source.sessionId !== target.sessionId
+      || !isRecord(input) || resolveSessionIdFromInput(input, context) !== target.sessionId) {
+      return buildUnavailableSessionInputTargetFailureV1();
+    }
+    const assertCurrent = () => {
+      if (!composer.isCurrent() || api.scoped && !api.scoped.isCurrent()) {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'session_account_scope_retired',
+          error: 'session_account_scope_retired', effectAttempted: false });
+      }
+    };
+    const submission = composer.homePictureSubmission;
+    return executeWithStagedHomeSessionPictures({ request: api.transport.request, assertCurrent, sessionId: target.sessionId,
+      input, submission, context, execute: async (value, actionContext) => {
+        const input = submission.retainedSendInput ?? value;
+        await submission.onSendPrepared?.(SessionSendMessageInputSchema.parse(input));
+        assertCurrent();
+        return execute(input, actionContext);
+      } });
+  };
   const accountScopeFailure = (error: unknown) => isActionAccountScopeChangedError(error)
     ? { ok: false as const, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' }
     : error instanceof AccountStorageCurrentnessUnavailableError || error instanceof ServerScopedTransportUnavailableError
@@ -8423,12 +8480,13 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
     const prepareAuthoredInput = (settings?: ActionAdmissionSettings['settings']) => {
       if (!authorInput) return { ok: true as const, input };
       const value = authorInput(settings);
-      if (!confirmInFlow) return { ok: true as const, input: value };
+      if (!confirmInFlow || opts?.sessionMessageComposerSubmission?.homePictureSubmission) return { ok: true as const, input: value };
       const parsed = getActionSpec(actionId).inputSchema.safeParse(value);
       return parsed.success ? { ok: true as const, input: parsed.data }
         : actionInputValidationFailure(parsed.error);
     };
-    if (confirmInFlow && !authorInput) {
+    if (confirmInFlow && !authorInput
+      && !(actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && opts?.sessionMessageComposerSubmission?.homePictureSubmission)) {
       const parsed = getActionSpec(actionId).inputSchema.safeParse(input);
       if (!parsed.success) return actionInputValidationFailure(parsed.error);
       input = parsed.data;
@@ -8450,7 +8508,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
       const failure = apiTokenComposerSubmissionFailure(actionId);
       if (failure) return failure;
       const prepared = prepareAuthoredInput();
-      return prepared.ok ? await executeApiTokenAction(api.transport, actionId, prepared.input, actionContext).then(api.presentation.settled) : prepared;
+      return prepared.ok ? await executeScopedApiTokenAction(api, actionId, prepared.input, actionContext) : prepared;
     }
     const serverId = resolveDefaultActionInvocationServerId(actionId, input, context, opts?.resolveServerIdForSessionId);
     if (serverId === null) return refuseUnresolvedActionSessionHome(actionId, input, context);
@@ -8521,7 +8579,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
         const failure = apiTokenComposerSubmissionFailure(actionId);
         let result: Promise<ActionExecuteResult> | undefined;
         return failure ? { kind: 'settled', result: failure }
-          : { kind: 'ready', invocation: { run: () => result ??= executeApiTokenAction(api.transport, actionId, input, actionContext).then(api.presentation.settled) } };
+          : { kind: 'ready', invocation: { run: () => result ??= executeScopedApiTokenAction(api, actionId, input, actionContext) } };
       }
       const serverId = resolveDefaultActionInvocationServerId(actionId, input, context, opts?.resolveServerIdForSessionId);
       if (serverId === null) return { kind: 'settled', result: refuseUnresolvedActionSessionHome(actionId, input, context) };

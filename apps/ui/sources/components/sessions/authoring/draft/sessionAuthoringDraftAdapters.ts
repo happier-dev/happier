@@ -1470,7 +1470,7 @@ export function selectsHomeCloudSession(params: HomeCloudPlacementInput & Readon
 }
 
 export function buildHomeCloudSessionSpawnFromAuthoringDraft(
-    params: SessionSpawnNewInputFromAuthoringParams,
+    params: SessionSpawnNewInputFromAuthoringParams & Readonly<{ hasInitialPictures?: boolean }>,
 ): (Omit<SessionSpawnNewHomeActionInputV2, 'initialTriggers'> & Pick<SessionAuthoringDraft, 'initialTriggers'>) | null {
     const { draft } = params;
     const {
@@ -1489,7 +1489,8 @@ export function buildHomeCloudSessionSpawnFromAuthoringDraft(
     }
     const input = SessionSpawnNewHomeActionInputV2Schema.safeParse({
         sessionPlacement: { kind: 'home' },
-        directory, agentTarget, configuration, permissionMode, connectedServices, title, creationKey, initialInput,
+        directory, agentTarget, configuration, permissionMode, connectedServices, title, creationKey,
+        initialInput: initialInput ?? (params.hasInitialPictures ? { text: '' } : undefined),
         ...(organizationPlacement.folderId || organizationPlacement.tagIds.length ? { organizationPlacement: {
             sectionId: organizationPlacement.folderId, tagIds: organizationPlacement.tagIds,
         } } : {}),

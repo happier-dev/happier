@@ -17,6 +17,8 @@ import { deleteSessionMessageReactionsForSessionsInTx } from '@/app/expressions/
 import { publishNativeCredentialPolicyChangesInTx } from '@/app/teams/credentials/nativePolicyChanges';
 import { deleteSessionApprovalConsentsInTx } from '@/app/artifacts/sessionApprovalConsentWriteAdmission';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { removeHomeSessionInputPictureCustodyInTx } from '@/app/session/inputPictures/homeSessionInputPictures';
+import { readRetainedCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
 
 export class SessionDeleteConditionLostError extends Error {
     constructor() {
@@ -191,11 +193,19 @@ export async function deleteRetiredAccountSessionTreesInTx(
 ): Promise<void> {
     for (const chunk of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 2 })) {
         const ids = [...chunk];
+        const placements = await tx.session.findMany({
+            where: { accountId, id: { in: ids } }, select: { id: true, accountId: true, runtimeMachineTarget: true },
+        });
+        const homeIds = placements.flatMap(session => {
+            const placement = readRetainedCommittedSessionInputMachineTarget(session);
+            return placement && 'kind' in placement ? [session.id] : [];
+        });
         await deleteSessionTranscriptRowsInTx(tx, ids);
         await deleteSessionTreeAccessKeysInTx(tx, ids);
         await tx.accountLiveActivityTarget.deleteMany({ where: { accountId, sessionId: { in: ids } } });
         const result = await tx.session.deleteMany({ where: { accountId, id: { in: ids } } });
         if (result.count !== ids.length) throw new SessionDeleteConditionLostError();
+        if (homeIds.length > 0) await removeHomeSessionInputPictureCustodyInTx(tx, homeIds);
         for (const sessionId of ids) publishSessionTreeRemovalAfterCommit(tx, sessionId);
     }
 }

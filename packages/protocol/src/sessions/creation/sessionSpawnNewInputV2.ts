@@ -1,6 +1,7 @@
 import { VoiceConversationBirthV1Schema } from '../../voice/voiceConversationBirthV1.js';
 import { readAgentSessionCloudLaunchV1 } from '../../runtime/agentSessionConfigurationV1.js';
 import * as zMini from '../../zodRuntimePolicy.js';
+import { HomePictureUploadIdsV1Schema } from '../messages/homePictureUploadIdsV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -223,9 +224,12 @@ export function refineCloudSessionSpawn(
 function refineCloudSessionFirstInput(
   first: SessionSpawnNewInitialInputV1 | undefined,
   context: z.core.$RefinementCtx,
+  allowsPictureOnly = false,
 ): void {
-  if (!first?.text?.trim() || first.attachments || first.structuredInput || first.reviewComments) {
-    context.addIssue({ code: 'custom', ...actionInputRefinementMessage('Cloud Sessions require a first text message in the same Action', ['initialInput']) });
+  if (first?.text === undefined || (!allowsPictureOnly && !first.text.trim()) || first.attachments || first.structuredInput || first.reviewComments) {
+    const message = allowsPictureOnly ? 'Cloud Sessions require a first message in the same Action'
+      : 'Cloud Sessions require a first text message in the same Action';
+    context.addIssue({ code: 'custom', ...actionInputRefinementMessage(message, ['initialInput']) });
   }
 }
 
@@ -296,7 +300,7 @@ export function projectSessionSpawnHomeV2(input: SessionSpawnNewActionAuthoringI
 export const SessionSpawnNewHomePlacementV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('home') }));
 export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {
   const {
-    agentTarget, configuration, creationKey, connectedServices, title, initialInput,
+    agentTarget, configuration, creationKey, connectedServices, title,
     permissionMode, allowedTools, unlistedTools,
   } = SessionSpawnNewInputV2BaseSchema.shape;
   return z.strictObject({
@@ -305,12 +309,14 @@ export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {
     creationKey,
     connectedServices,
     title,
-    initialInput,
+    // The App stages pictures after this authoring parse. Home admission checks the final input.
+    initialInput: z.optional(z.strictObject(SessionSpawnNewInitialInputV1Schema.shape)),
     permissionMode,
     allowedTools,
     unlistedTools,
     directory: ManagedSessionDirectoryIntentV1Schema,
     sessionPlacement: SessionSpawnNewHomePlacementV1Schema,
+    homePictureUploadIds: z.optional(HomePictureUploadIdsV1Schema),
     initialTriggers: z.optional(z.strictObject({
       preparedFinalSessionId: asProtocolZod(SessionIdSchema),
       definitions: z.array(SessionInitialTriggerAdmissionV1Schema),
@@ -320,7 +326,10 @@ export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {
     if (!readAgentSessionCloudLaunchV1(input.configuration)) {
       context.addIssue({ code: 'custom', ...actionInputRefinementMessage('Home execution requires a Cloud Agent selection', ['configuration']) });
     }
-    refineCloudSessionFirstInput(applyFirstMessageTitle(input).initialInput, context);
+    refineCloudSessionFirstInput(applyFirstMessageTitle(input).initialInput, context, true);
+    if (input.homePictureUploadIds && !input.creationKey) {
+      context.addIssue({ code: 'custom', ...actionInputRefinementMessage('Home pictures require a draft creation key', ['creationKey']) });
+    }
   }));
 });
 export type SessionSpawnNewHomeActionInputV2 = z.infer<typeof SessionSpawnNewHomeActionInputV2Schema>;

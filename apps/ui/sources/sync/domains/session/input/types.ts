@@ -138,6 +138,8 @@ export type SubmitSessionUserMessageOptions = Readonly<{
     resumeTargetOverride?: SessionSubmitWakeTargetOverride | null;
     permissionOverride?: PermissionModeOverrideForSpawn | null;
     serverId?: string | null;
+    /** Exact local picture sources for an immediate ordinary Home Action. */
+    homePictureSubmission?: import('@/sync/api/homeSessionInputPictures').HomeSessionPictureSubmission;
     /** Exact route credential lifetime; authoritative for every asynchronous admission effect. */
     accountLifetime?: ServerAccountScopeLifetime;
     /** Original in-process Action custody; never persisted with pending input. */

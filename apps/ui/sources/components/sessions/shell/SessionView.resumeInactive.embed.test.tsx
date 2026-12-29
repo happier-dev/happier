@@ -11,6 +11,7 @@ import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { buildEmbedParentGrantV1 } from '@happier-dev/protocol/embed';
+import { HOME_PICTURE_UPLOAD_IDS_META_KEY } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -330,6 +331,98 @@ describe('inactive Session in the admitted frame realm', () => {
             await screen?.unmount();
             sync.disposeEmbedSession();
             encryption.dispose();
+        }
+    });
+
+    it('shows the committed Home picture in the admitted embed transcript', async () => {
+        expect(isEmbedWindowContext()).toBe(true);
+        const { AppSessionTranscriptSourceProvider } = await import('../transcript/source/appSessionTranscriptSource');
+        const { useSessionTranscriptSource } = await import('../transcript/source/SessionTranscriptSourceContext');
+        const { MessageView } = await import('../transcript/MessageView');
+        const encryption = await createEmbedEncryption();
+        const credentials = { token: `hap_v1_11111111-1111-4111-8111-111111111111_${'A'.repeat(43)}` };
+        const parentGrant = buildEmbedParentGrantV1({ send: false, approve: false,
+            changeModel: false, models: null, permissionModes: null, sites: [], create: null }, {
+            v: 1, ui: { attachments: false }, newChat: null,
+            organization: { folderId: null, tagIds: [] }, style: null,
+        });
+        const grant: ApiTokenGrantV1 = { ...parentGrant, targets: { sessions: ['s1'], machines: [] } };
+        admittedGrant = grant;
+
+        const messageId = 'committed-message';
+        const uploadId = 'home-picture';
+        const messagePath = '/v1/sessions/s1/messages';
+        const picturePath = `${messagePath}/${messageId}/pictures/${uploadId}`;
+        const transcriptRequests: Array<{ path: string; authorization: string | null }> = [];
+        setRuntimeFetch(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v2/sessions/s1') {
+                return Response.json(createPlainSessionByIdResponseFixture({ ...sourceSession, seq: 1, access: createSessionAccessFixture('view') }));
+            }
+            if (path === messagePath || path === picturePath) {
+                transcriptRequests.push({ path, authorization: new Headers(init?.headers).get('authorization') });
+            }
+            if (path === messagePath) {
+                return Response.json({ messages: [{
+                    id: messageId, seq: 1, localId: 'original-send', createdAt: 1, updatedAt: 1,
+                    content: { t: 'plain', v: {
+                        role: 'user', content: { type: 'text', text: 'Picture caption' },
+                        meta: { [HOME_PICTURE_UPLOAD_IDS_META_KEY]: [uploadId] },
+                    } },
+                }], hasMore: false, nextBeforeSeq: null });
+            }
+            if (path === picturePath) {
+                const picture = decodeBase64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL5sAAAAASUVORK5CYII=');
+                return new Response(new Uint8Array(picture), { headers: { 'Content-Type': 'image/png' } });
+            }
+            return request(input, init);
+        });
+
+        // JSDOM has no object URL registry. Keep the real preview sink and replace its browser boundary.
+        vi.stubGlobal('URL', class extends URL {
+            static createObjectURL = () => 'blob:committed-home-picture';
+            static revokeObjectURL = () => {};
+        });
+
+        function CommittedMessage() {
+            const source = useSessionTranscriptSource();
+            const ids = source.useMessageIdsOldestFirst();
+            const message = source.useMessagesByIds(ids).find(item => item?.realID === messageId);
+            return message ? <MessageView message={message} sessionId="s1" metadata={null} /> : null;
+        }
+
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            await sync.create(credentials, encryption.encryption, undefined, {
+                scope: { kind: 'embedSession', sessionId: 's1' }, endpointUrl,
+                accountId: 'account-a', accountMode: 'plain', approvalGranted: false,
+                composerOptionsGrant: grant, isCurrent: () => true,
+            });
+            const binding = resolveAdmittedEmbedServerCredentialAccountScope(endpointUrl);
+            if (binding.kind !== 'bound' || !binding.lifetime) throw new Error('Frame admission has no current lifetime');
+            const lifetime = binding.lifetime;
+            const Wrapper = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>
+                <SessionViewerSourceAccountScopeProvider accountLifetime={lifetime}>
+                    <AppPaneProvider>{children}</AppPaneProvider>
+                </SessionViewerSourceAccountScopeProvider>
+            </InjectedAuthProvider>;
+            const rendered = screen = await renderScreen(
+                <AppSessionTranscriptSourceProvider sessionId="s1" serverId={endpointUrl} navigation="none" readOnly>
+                    <CommittedMessage />
+                </AppSessionTranscriptSourceProvider>,
+                { wrapper: Wrapper },
+            );
+            await vi.waitFor(() => expect(rendered.getTextContent()).toContain('Picture caption'));
+            await vi.waitFor(() => expect(transcriptRequests).toEqual(expect.arrayContaining([
+                { path: messagePath, authorization: `Bearer ${credentials.token}` },
+                { path: picturePath, authorization: `Bearer ${credentials.token}` },
+            ])));
+            await vi.waitFor(() => expect(rendered.findByTestId(`message-attachments-inline-image-preview:${uploadId}`)).not.toBeNull());
+        } finally {
+            await screen?.unmount();
+            sync.disposeEmbedSession();
+            encryption.dispose();
+            vi.unstubAllGlobals();
         }
     });
 

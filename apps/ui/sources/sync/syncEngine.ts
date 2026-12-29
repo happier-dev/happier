@@ -1,3 +1,4 @@
+import { isHomeSessionPictureUploadRequest } from '@/sync/api/homeSessionInputPictures';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import type { AccountEnvelopeRepairCandidatesV1 } from '@happier-dev/protocol/account/profile';
 import type { PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui';
@@ -3087,6 +3088,7 @@ class Sync {
                 isCurrent: () => this.embedSessionScope?.controller === controller && options.isCurrent(),
             });
             const sessionPath = encodeURIComponent(options.scope.sessionId);
+            const transcriptPath = `/v1/sessions/${sessionPath}/messages`;
             const embedOptions = options;
             const sync = this;
             function request(path: string, init?: RequestInit, requestOptions?: ServerFetchOptions): Promise<Response>;
@@ -3098,11 +3100,14 @@ class Sync {
                 const permitted = url.origin === new URL(embedOptions.endpointUrl).origin && (
                     read && (url.pathname === '/v1/features' || url.pathname === '/v2/cursor'
                         || url.pathname === `/v2/sessions/${sessionPath}`
-                        || url.pathname === `/v1/sessions/${sessionPath}/messages`
+                        || url.pathname === transcriptPath
+                        || url.pathname.startsWith(transcriptPath)
+                            && /^\/[^/]+\/pictures\/[^/]+$/u.test(url.pathname.slice(transcriptPath.length))
                         || url.pathname.startsWith(`/v2/sessions/${sessionPath}/messages/by-local-id/`)
                         || url.pathname === `/v1/sessions/${sessionPath}/turns`
                         || url.pathname === '/v2/changes' && url.searchParams.get('sessionId') === embedOptions.scope.sessionId)
                     || (url.pathname === `/v2/sessions/${sessionPath}/pending` || url.pathname.startsWith(`/v2/sessions/${sessionPath}/pending/`))
+                    || isHomeSessionPictureUploadRequest(url, method, embedOptions.scope.sessionId)
                     || method === 'POST' && (/^\/v1\/actions\/[^/]+$/.test(url.pathname)
                         || embedOptions.actionProof !== undefined && url.pathname === ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1)
                 );

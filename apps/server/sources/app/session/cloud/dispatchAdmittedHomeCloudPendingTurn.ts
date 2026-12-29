@@ -6,9 +6,11 @@ import {
     resolveSessionProviderInputBlockReason,
     type SessionProviderInputOutcome,
 } from '@happier-dev/agent-session-host/providerInputOutcome';
+import type { AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 
+import { readAdmittedHomeSessionInputPicture } from '@/app/session/inputPictures/homeSessionInputPictures';
 import type { HomeSessionPublisherAuthority } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
 import { blockPendingDelivery, resolveAcceptedPendingDelivery } from '@/app/session/pending/pendingMessageService';
 import { publishAcceptedPendingSettlement, publishBlockedPendingDelivery } from '@/app/session/pending/publishPendingSettlement';
@@ -64,6 +66,15 @@ export async function dispatchAdmittedHomeCloudPendingTurn(params: Readonly<{
 }>): Promise<void> {
     const { publisher, opened, turn, localId, userMessageSeq, signal, reportPublicationFailure } = params;
     const { runtime, publication } = opened;
+    const { pictureUploadIds } = turn;
+    const readVerifiedImage: AgentSessionInputFilesService['readVerifiedImage'] | undefined = pictureUploadIds
+        && (async (input, options) => input.kind === 'localImage' && input.path === input.id && pictureUploadIds.includes(input.id)
+            ? await readAdmittedHomeSessionInputPicture({
+                actorAccountId: turn.requester.accountId, sessionId: publisher.sessionId,
+                localId: turn.pictureCustodyLocalId ?? localId,
+                uploadId: input.id, signal: options?.signal,
+            })
+            : null);
     await opened.runAdmittedEffect(turn.requester, signal, async () => {
         const turnEnded = new AbortController();
         const publicationSignal = AbortSignal.any([signal, turnEnded.signal]);
@@ -93,6 +104,9 @@ export async function dispatchAdmittedHomeCloudPendingTurn(params: Readonly<{
             try {
                 await runtime.sendTurnPrompt(turn.text, {
                     localId, userMessageSeq, causalPermissionAuthority: turn.causalPermissionAuthority,
+                    ...(pictureUploadIds ? { structuredInput: { v: 1, imageInputs: pictureUploadIds.map(id => ({
+                        kind: 'localImage' as const, id, path: id,
+                    })) } } : {}),
                 });
                 await runtime.waitForTurnCompletion();
             } catch (error) {
@@ -114,5 +128,5 @@ export async function dispatchAdmittedHomeCloudPendingTurn(params: Readonly<{
         } finally {
             unsubscribe();
         }
-    });
+    }, undefined, readVerifiedImage);
 }

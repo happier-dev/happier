@@ -776,6 +776,27 @@ describe("isolated public viewer browser boundary", () => {
         expect(result).toMatchObject({ status: 'ready', text: 'Published text', messages: [{ id: 'published-message', seq: 3 }], nextBeforeSeq: 3 });
         expect(fetch).toHaveBeenCalledTimes(1);
     });
+    it('displays a Home picture on its own message using only the public transcript grant', async () => {
+        const payload = { subject: { kind: 'session', id: 'session' }, encryptionMode: 'plain', encryptedDataKey: null,
+            keyDerivation: 'fragment_v1', isConsentRequired: false, messagesAccessToken: 'grant',
+            content: { kind: 'session', metadata: null, metadataVersion: 0, agentState: null, agentStateVersion: 0,
+                messages: [{ id: 'published-message', seq: 1, localId: null, createdAt: 1, messageRole: 'user', content: { t: 'plain', v: {
+                    role: 'user', content: { type: 'text', text: 'Shared picture' }, meta: { homePictureUploadIdsV1: ['picture-key'] },
+                } } }], hasMore: false, nextBeforeSeq: null } };
+        const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL5sAAAAASUVORK5CYII=', 'base64');
+        const fetch = vi.fn<BrowserFetchBoundary>().mockResolvedValueOnce(Response.json(payload))
+            .mockResolvedValueOnce(new Response(new Uint8Array(bytes), { headers: { 'Content-Type': 'image/png' } }));
+        const result = await loadPublicShareViewerContent({ location, fetch });
+        const { root, elements } = createBrowserBoundary();
+        renderPublicShareViewer(root as unknown as HTMLElement, result);
+        const row = elements.find(element => element.attributes['data-message-id'] === 'published-message');
+        expect(row).toBeDefined();
+        await vi.waitFor(() => expect(attachedElements([row!]).find(element => element.tag === 'img')?.src).toMatch(/^blob:/));
+        expect(fetch.mock.calls[1]).toEqual([`${location.origin}/v1/public-shares/lookup/pictures/published-message/picture-key`, expect.objectContaining({
+            credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', headers: { 'x-public-share-messages-access-token': 'grant' },
+        })]);
+        renderPublicShareViewer(root as unknown as HTMLElement, { status: 'unavailable' });
+    });
     it.each(['plain', 'e2ee'] as const)('lazily opens a message-anchored %s visual with the fragment key and refuses a substituted item', async mode => {
         const key = new Uint8Array(32).fill(9);
         const revision = 'ssr1.AAAACHN5c3JlY18xAAAAAQ';

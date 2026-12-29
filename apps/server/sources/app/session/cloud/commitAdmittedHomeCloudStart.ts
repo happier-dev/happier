@@ -9,16 +9,19 @@ import {
 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { canCloudAgentFollowPermissionV1, parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
+import { hasSessionInputContentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAuthoringV1';
 import type { SessionSpawnNewHomeActionSuccessV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
+import { retireUnboundHomeSessionInputPictures } from '@/app/session/inputPictures/homeSessionInputPictures';
 import { projectPendingInputAdmissionResult } from '@/app/session/pending/pendingMessageService';
 import { db } from '@/storage/db';
 
 import { createHomeCloudSessionBirth } from './createHomeCloudSessionBirth';
 import { enqueueAdmittedHomeCloudInput } from './enqueueAdmittedHomeCloudInput';
+import { readHomeCloudAgentInputPictures } from './homeCloudAgentCatalog';
 import { readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
 import { projectHomeCloudActionContext, type HomeCloudRequester } from './homeCloudRequester';
-import { prepareAdmittedHomeCloudRuntime, readHomeCloudStartSelection } from './prepareAdmittedHomeCloudRuntime';
+import { prepareAdmittedHomeCloudRuntime, readHomeCloudStartSelection, readRetainedHomeCloudSelection } from './prepareAdmittedHomeCloudRuntime';
 import type { OpenHomeCloudPublisher } from './registerAdmittedHomeCloudPublisher';
 import { wakeIdleHomeCloudSession } from './reopenAdmittedHomeCloudSession';
 
@@ -45,7 +48,10 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
     const input = { ...authored, permissionMode };
     const identity = resolveSessionSpawnCreationIdentity(input, projectHomeCloudActionContext(requester, context));
     const firstInput = input.initialInput;
-    if (!identity || !firstInput?.text) throw new PluginError({ code: 'invalid_parameters', effectAttempted: false });
+    const uploadIds = input.homePictureUploadIds;
+    if (!identity || !firstInput || !hasSessionInputContentV1({ text: firstInput.text, attachmentCount: uploadIds?.length ?? 0 })) {
+        throw new PluginError({ code: 'invalid_parameters', effectAttempted: false });
+    }
     const origin = requester.sessionActionOrigin;
     if (origin && !origin.agentStartAdmission) {
         throw new PluginError({ code: 'session-origin-forbidden', effectAttempted: false });
@@ -59,6 +65,16 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
         throw new PluginError({ code: 'present_user_required', effectAttempted: false });
     }
     const retained = existing && await readAdmittedHomeCloudOwnerMetadata({ sessionId: existing.id, ownerAccountId: requester.accountId });
+    const scope = { kind: 'creation' as const, creationKey: identity.creationKey };
+    await retireUnboundHomeSessionInputPictures({
+        actorAccountId: requester.accountId, authentication: requester.authentication, scope, keepUploadIds: uploadIds,
+    });
+    const selection = retained ? readRetainedHomeCloudSelection(retained.ownerEnvelope.v, retained.hasTurn) : readHomeCloudStartSelection(input);
+    const pictureLimits = uploadIds && selection ? await readHomeCloudAgentInputPictures(selection.identity) : undefined;
+    if (uploadIds && !pictureLimits) throw new PluginError({ code: 'unsupported_action', effectAttempted: false });
+    if (uploadIds && pictureLimits && uploadIds.length > pictureLimits.maxCount) {
+        throw new PluginError({ code: 'invalid_parameters', effectAttempted: false });
+    }
     const descriptor = retained?.ownerEnvelope.v.nativeSession?.runtimeDescriptorV1;
     const source = descriptor ? { descriptor } : await prepareNewSession();
     const prepared = 'agent' in source ? source : null;
@@ -87,7 +103,10 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
             },
         });
         if (birth.kind === 'rejected') return birth;
-        const initialInput = { text: firstInput.text, localId: buildSessionSpawnInitialInputLocalIdV1(identity) };
+        const initialInput = {
+            text: firstInput.text, localId: buildSessionSpawnInitialInputLocalIdV1(identity),
+            pictures: uploadIds && pictureLimits ? { scope, uploadIds, maxFileBytes: pictureLimits.maxFileBytes } : undefined,
+        };
         if (birth.kind === 'rejoined' || !prepared) {
             // A rejoin continues from the committed Session's selection. This invocation's
             // incoming environment and credential selection belong to a fresh birth only.
@@ -110,7 +129,6 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
             throw new PluginError({ code: 'permission_mode_not_granted', effectAttempted: false,
                 message: `No Session was created. This API token doesn’t allow the permission "${permissionMode}" that this start needs. Use a token that allows it.` });
         }
-        const selection = readHomeCloudStartSelection(input);
         if (!selection) throw new PluginError({ code: 'invalid_parameters', effectAttempted: false });
         return await prepareAdmittedHomeCloudRuntime({
             ...selection, ownerAccountId: requester.accountId, accountEncryptionMode: params.accountEncryptionMode,
@@ -137,6 +155,7 @@ export async function startAdmittedHomeCloudSession(params: AdmittedStart & Read
             placement,
             localId: initialInput.localId,
             text: initialInput.text,
+            pictures: initialInput.pictures,
             reportPublicationFailure: params.reportCleanupFailure,
         });
         const admission = projectPendingInputAdmissionResult(initialInput.localId, pending);

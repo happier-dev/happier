@@ -24,7 +24,7 @@ export type ResourceFilePreviewSource = Readonly<{
     /** Qualified resource/message/blob identity, including the owning Home and Account. */
     id: string;
     name: string;
-    readBytes: (signal: AbortSignal) => Promise<Uint8Array>;
+    readBytes: (signal: AbortSignal) => Promise<Uint8Array | Readonly<{ bytes: Uint8Array; mimeType: string }>>;
     lifetime: Pick<ServerAccountScopeLifetime, 'isCurrent' | 'onRetire'>;
 }>;
 
@@ -210,11 +210,21 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
             setProgress(previous => previous?.identity === identity && sameShownProgress(previous.value, value)
                 ? previous : { identity, value });
         };
+        const readResourcePreview = async (current: ResourceFilePreviewSource, signal: AbortSignal) => {
+            const resource = await current.readBytes(signal);
+            return createBytesPreviewSource({
+                bytes: resource instanceof Uint8Array ? resource : resource.bytes,
+                mimeType: resource instanceof Uint8Array ? mimeType : resource.mimeType,
+                fileName: filePath,
+                maxBytes: normalizedMaxBytes,
+                signal,
+            });
+        };
         const load = async (signal: AbortSignal, onProgress: (value: ImagePreviewCacheProgress) => void): Promise<ImagePreviewCacheValue> => {
             const current = sourceRef.current;
             try {
                 const result = current.kind === 'resource'
-                    ? await createBytesPreviewSource({ bytes: await current.readBytes(signal), fileName: filePath, mimeType, maxBytes: normalizedMaxBytes, signal })
+                    ? await readResourcePreview(current, signal)
                     : current.kind === 'composerStage'
                     ? await createComposerStagedMediaPreviewSource({ handle: current.handle, maxBytes: normalizedMaxBytes, signal })
                     : current.kind === 'attachment'

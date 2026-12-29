@@ -138,21 +138,22 @@ export function hasManualNewSessionFirstTurnArrived(params: Readonly<{
     return hasSessionInputAtHome({ scope: params.authorScope, sessionId: params.sessionId, localId }).catch(() => false);
 }
 
-/**
- * An unconfirmed first message may have arrived. One look at the text Home stores under its id, before a draft
- * or a notice offers it again: equal text is delivered; no text, another text or a failed read stays unconfirmed.
- */
+/** Confirm an uncertain first input against the content Home holds under its original id. */
 export async function confirmNewSessionFirstTurn(params: Readonly<{
     sessionId: string;
     authorScope: ServerAccountScope;
     text: string | null | undefined;
+    expectedHomePictureUploadIds?: readonly string[];
 }>, result: SessionSpawnNewInitialInputDispositionV1): Promise<SessionSpawnNewInitialInputDispositionV1> {
-    if (result.status !== 'outcomeUnknown' || !params.text) return result;
+    if (result.status !== 'outcomeUnknown' || params.text == null) return result;
     try {
-        const waiting = await readWaitingFirstTurn({ ...params, localId: result.localId });
-        if (waiting?.text === params.text) return { status: 'alreadyAccepted', localId: result.localId };
+        if (params.expectedHomePictureUploadIds === undefined) {
+            const waiting = await readWaitingFirstTurn({ ...params, localId: result.localId });
+            if (waiting?.text === params.text) return { status: 'alreadyAccepted', localId: result.localId };
+        }
         const arrival = await readConflictingSessionMessageArrival({ scope: params.authorScope, sessionId: params.sessionId,
-            localId: result.localId, message: params.text, isCurrent: () => true });
+            localId: result.localId, message: params.text,
+            expectedHomePictureUploadIds: params.expectedHomePictureUploadIds, isCurrent: () => true });
         return arrival === 'arrived' ? { status: 'alreadyAccepted', localId: result.localId } : result;
     } catch {
         return result;
@@ -160,7 +161,10 @@ export async function confirmNewSessionFirstTurn(params: Readonly<{
 }
 
 export function projectSettledNewSessionFirstTurn(
-    params: NewSessionFirstTurnProjection & Readonly<{ authorScope: ServerAccountScope }>,
+    params: NewSessionFirstTurnProjection & Readonly<{
+        authorScope: ServerAccountScope;
+        homePictures?: Extract<PendingMessage['pendingLaunch'], { state: 'unresolved' }>['homePictures'];
+    }>,
     result: SessionSpawnNewInitialInputDispositionV1 | null,
     authoredInput?: SessionSpawnNewInitialInputV1,
 ): void {
@@ -179,7 +183,10 @@ export function projectSettledNewSessionFirstTurn(
             ...(authoredInput?.structuredInput ? { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: authoredInput.structuredInput } : {}),
             ...(review ? { happier: { kind: 'review_comments.v1', payload: { sessionId: params.sessionId, comments: review.comments } } } : {}),
         },
-    }, refusalLabel ? { state: 'failed', draftId: null, message: t(refusalLabel) } : { state: 'unresolved' });
+    }, {
+        ...(refusalLabel ? { state: 'failed', draftId: null, message: t(refusalLabel) } : { state: 'unresolved' }),
+        ...(params.homePictures ? { homePictures: params.homePictures } : {}),
+    });
 }
 
 /**
@@ -193,8 +200,12 @@ export function settleNewSessionFirstTurnLaunch(params: Readonly<{
 }>): void {
     const row = storage.getState().sessionPending[params.sessionId]?.messages
         .find(message => message.localId === params.localId && message.pendingLaunch !== undefined);
-    if (!row) return;
-    storage.getState().upsertPendingMessage(params.sessionId, { ...row, pendingLaunch: params.settlement });
+    if (!row?.pendingLaunch) return;
+    const homePictures = row.pendingLaunch.state === 'starting' ? undefined : row.pendingLaunch.homePictures;
+    storage.getState().upsertPendingMessage(params.sessionId, {
+        ...row,
+        pendingLaunch: { ...(homePictures ? { homePictures } : {}), ...params.settlement },
+    });
 }
 
 /** The launch handed its first input to another owner (for example the Session's own composer draft). */

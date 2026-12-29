@@ -24,18 +24,32 @@ const HOME_CLOUD_AGENT_ARTIFACTS: Record<HomeCloudBundledAgentId, () => Promise<
     droid: async () => (await import('@happier-dev/plugins-droid/manifest')).DROID_PLUGIN,
 };
 
+async function readHomeCloudAgentArtifact(identity: PluginContributionIdentityV1) {
+    const agentId = resolveHomeCloudBundledAgentId(identity);
+    if (agentId === null) return null;
+    const artifact = await HOME_CLOUD_AGENT_ARTIFACTS[agentId]();
+    const admitted = ingestPluginManifestV2(artifact.manifest);
+    if (!admitted.ok) return null;
+    const { manifest } = admitted;
+    const declaration = manifest.contributes.agents?.find(agent => agent.id === identity.localId);
+    if (!declaration || !('primary' in declaration) || declaration.primary !== 'sessions'
+        || !declaration.capabilities.sessions) return null;
+    return { agentId, artifact, manifest, declaration, sessionCapabilities: declaration.capabilities.sessions };
+}
+
+export async function readHomeCloudAgentInputPictures(identity: PluginContributionIdentityV1) {
+    return (await readHomeCloudAgentArtifact(identity))?.declaration.ui?.behavior?.cloud?.inputPictures;
+}
+
 export async function activateHomeCloudAgent(
     identity: PluginContributionIdentityV1,
     signal: AbortSignal,
     reportCleanupFailure: (error: unknown) => void,
 ) {
-    const agentId = resolveHomeCloudBundledAgentId(identity);
-    if (agentId === null) return null;
-    const artifact = await HOME_CLOUD_AGENT_ARTIFACTS[agentId]();
+    const selected = await readHomeCloudAgentArtifact(identity);
     signal.throwIfAborted();
-    const admitted = ingestPluginManifestV2(artifact.manifest);
-    if (!admitted.ok) return null;
-    const { manifest } = admitted;
+    if (!selected) return null;
+    const { agentId, artifact, manifest, declaration, sessionCapabilities } = selected;
     const { activate } = artifact;
     const scope = createPluginRegistrationScope({
         pluginId: manifest.id,
@@ -73,9 +87,6 @@ export async function activateHomeCloudAgent(
             || buildQualifiedPluginContributionKey(cloudPurpose.consumer) !== buildQualifiedPluginContributionKey(identity)) {
             return await unavailable();
         }
-        const declaration = manifest.contributes.agents?.find(agent => agent.id === identity.localId);
-        if (!declaration || !('primary' in declaration) || declaration.primary !== 'sessions'
-            || !declaration.capabilities.sessions) return await unavailable();
         const accountPurpose = declaration.connectedAccounts?.find(purpose => purpose.purpose === cloudPurpose.purpose
             && purpose.materializationKinds?.includes('httpHeaders'));
         if (!accountPurpose) return await unavailable();
@@ -96,7 +107,7 @@ export async function activateHomeCloudAgent(
             localId: identity.localId,
             sessions,
             cloudModels: (rawFactory as AgentRuntimeRegistrationOptions).preflightSessionControls?.cloudModels,
-            capabilities: { ...declaration.capabilities, sessions: declaration.capabilities.sessions },
+            capabilities: { ...declaration.capabilities, sessions: sessionCapabilities },
             resolveCloudSource: (
                 selection: Parameters<typeof resolveNativeCloudSessionSource>[1],
             ) => resolveNativeCloudSessionSource(sessions, selection),

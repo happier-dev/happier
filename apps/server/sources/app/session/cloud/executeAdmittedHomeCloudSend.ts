@@ -9,6 +9,9 @@ import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/
 import type { HomeSessionRuntimePlacement } from '@/app/session/messages/sessionInputAdmission';
 import { projectPendingInputAdmissionResult } from '@/app/session/pending/pendingMessageService';
 
+import { readHomeCloudAgentInputPictures } from './homeCloudAgentCatalog';
+import { readRetainedHomeCloudSelection } from './prepareAdmittedHomeCloudRuntime';
+import { readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
 import { enqueueAdmittedHomeCloudInput } from './enqueueAdmittedHomeCloudInput';
 import { projectHomeCloudActionContext, type HomeCloudRequester } from './homeCloudRequester';
 
@@ -21,6 +24,7 @@ export async function executeAdmittedHomeCloudSend(params: Readonly<{
     reportPublicationFailure(error: unknown): void;
 }>): Promise<ActionExecuteResult> {
     const { input, placement, requester } = params;
+    const uploadIds = 'homePictureUploadIds' in input ? input.homePictureUploadIds : undefined;
     const context = projectHomeCloudActionContext(requester, params.context);
     const actionId = SESSION_MESSAGE_SEND_ACTION_ID_V1;
     const admission = resolveSessionMessageSendAdmission(context,
@@ -33,9 +37,10 @@ export async function executeAdmittedHomeCloudSend(params: Readonly<{
         actionId, data: input, parsed: { data: input }, ctx: context,
         sessionMessageSendAdmission: admission,
         dispatchFacts: { executionRunStartDispatched: false, dispatchedPluginSessionInputLocalId: null },
+        acceptsHomePictureUploadIds: true,
         deps: {
             async sessionSendMessage(send) {
-                // The native Cloud publisher accepts ordinary text in its primary Session.
+                // Home admits ordinary composer input for its primary Session.
                 if (send.recipient || (send.reply && send.reply !== 'none') || send.source || send.attachments
                     || send.modelOverride !== undefined || send.modelSelection || send.providerConnectionId !== undefined
                     || send.messageMeta?.[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1] !== undefined || send.displayText !== undefined) {
@@ -43,9 +48,24 @@ export async function executeAdmittedHomeCloudSend(params: Readonly<{
                 }
                 if (!send.localId) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
                 send.signal?.throwIfAborted();
+                let pictureLimits: Awaited<ReturnType<typeof readHomeCloudAgentInputPictures>> = undefined;
+                if (uploadIds) {
+                    const metadata = await readAdmittedHomeCloudOwnerMetadata({
+                        sessionId: placement.sessionId, ownerAccountId: placement.accountId,
+                    });
+                    const selection = metadata && readRetainedHomeCloudSelection(metadata.ownerEnvelope.v, metadata.hasTurn);
+                    pictureLimits = selection ? await readHomeCloudAgentInputPictures(selection.identity) : undefined;
+                    if (!pictureLimits) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+                    if (uploadIds.length > pictureLimits.maxCount) {
+                        return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+                    }
+                }
                 const result = await enqueueAdmittedHomeCloudInput({
                     placement, requester, localId: send.localId,
                     text: send.message, requestedAction: send.requestedAction, messageMeta: send.messageMeta,
+                    pictures: uploadIds && pictureLimits ? {
+                        scope: { kind: 'session', sessionId: placement.sessionId }, uploadIds, maxFileBytes: pictureLimits.maxFileBytes,
+                    } : undefined,
                     requestedPermissionCeiling: permission?.data, reportPublicationFailure: params.reportPublicationFailure,
                 });
                 if (!result.ok && 'code' in result && result.code === 'encryption_material_unavailable') {

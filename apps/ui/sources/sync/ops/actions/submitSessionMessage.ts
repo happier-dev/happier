@@ -86,8 +86,10 @@ export async function submitUiSessionMessage(port: SessionSubmitPort, options: S
             return { type: 'rejected', persistence: 'none', errorCode: SESSION_INPUT_ACCOUNT_SCOPE_RETIRED_ERROR_CODE,
                 wake: { attempted: false, state: 'not_needed' } };
         }
-        if (options.homeKeepsMessage) return await keepAtHome();
+        if (options.homeKeepsMessage && !options.homePictureSubmission) return await keepAtHome();
         if (scope.accountMode !== 'plain' || options.session.encryptionMode !== 'plain') {
+            if (options.homePictureSubmission) throw new HappyError('session_input_picture_target_unavailable', false,
+                { code: 'session_input_picture_target_unavailable' });
             // Session input carries the frame's Session cipher and child authority.
             // The public Action carrier has no encrypted Session-input body.
             return await submitSessionUserMessage(port, options);
@@ -96,6 +98,11 @@ export async function submitUiSessionMessage(port: SessionSubmitPort, options: S
     const surface = options.actionContext?.surface ?? (options.hostAdmissionOrigin === 'voice' ? 'voice' : 'ui');
     let submitted: SubmitSessionUserMessageResult | undefined;
     const execute = createFrontDoorActionExecute(undefined, {
+        ...(options.homePictureSubmission?.drafts.length ? { sessionMessageComposerSubmission: {
+            sourceComposerRef: { kind: 'session' as const, sessionId: options.sessionId },
+            isCurrent: () => options.accountLifetime?.isCurrent() === true,
+            homePictureSubmission: options.homePictureSubmission,
+        } } : {}),
         sessionMessageAuthoringInput: settings => {
             const record = buildOutgoingUserTextRecord({ text: options.text, displayText: options.displayText,
                 session: options.session, permissionMode: options.session.permissionMode ?? 'default',
@@ -159,7 +166,7 @@ export async function submitUiSessionMessage(port: SessionSubmitPort, options: S
     // An admitted local effect retains the submit owner's failure/custody result.
     // Admission refusals still throw below because no local effect ran.
     if (submitted && (submitted.type === 'send_failed' || submitted.type === 'wake_failed' || submitted.type === 'rejected')) return submitted;
-    if (embedded && !execution.ok && isWaitingForPersonRefusal(execution)) {
+    if (embedded && !options.homePictureSubmission && !execution.ok && isWaitingForPersonRefusal(execution)) {
         // Nothing is starting, whatever an earlier resume announced.
         storage.getState().clearSessionResuming(options.sessionId);
         return await keepAtHome();

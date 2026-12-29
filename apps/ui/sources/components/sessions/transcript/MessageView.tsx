@@ -103,6 +103,7 @@ import { SessionMediaInlineImages } from '@/components/sessions/media/SessionMed
 import { SessionMessageMedia, SessionMessagePicturesRow } from '@/components/sessions/media/SessionMessageMedia';
 import { resolveMessageMediaComposition } from '@/components/sessions/media/messageMediaComposition';
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
+import { HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import type { TranscriptRollbackAction } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 import { CommittedMessageActions } from '@/components/sessions/transcript/messageActions/CommittedMessageActions';
 import { useOpenDiscussionSecondOpinion } from '@/components/discussions/useOpenDiscussionSecondOpinion';
@@ -1174,6 +1175,14 @@ function UserTextBlock(props: {
   }), [props.message, props.sessionId, props.serverId, props.interaction, handleJumpToAnchor,
     props.messageDisplayCommon.debugInformationEnabled]);
   const sessionMediaMeta = React.useMemo(() => readTranscriptDisplaySessionMediaMeta(props.message.meta, 'user'), [props.message.meta]);
+  const homePictureRefs = props.message.meta?.[HOME_PICTURE_UPLOAD_IDS_META_KEY];
+  const homePictureServerId = transcriptSource.sessionId === props.sessionId ? transcriptSource.serverId ?? props.serverId : null;
+  const homePictureMessageId = props.message.realID;
+  const committedHomePictures = React.useMemo(() => {
+    if (transcriptSource.kind !== 'app' || !homePictureServerId || !homePictureMessageId || homePictureRefs == null) return null;
+    const uploadIds = HomePictureUploadIdsV1Schema.safeParse(homePictureRefs);
+    return uploadIds.success ? { serverId: homePictureServerId, messageId: homePictureMessageId, uploadIds: uploadIds.data } : null;
+  }, [transcriptSource.kind, homePictureServerId, homePictureMessageId, homePictureRefs]);
   const isStructuredOnly = structuredNode != null;
 
   const attachmentsMeta = React.useMemo(() => readTranscriptAttachmentsMeta(props.message.meta), [props.message.meta]);
@@ -1335,6 +1344,7 @@ function UserTextBlock(props: {
               serverId={mediaAddress?.serverId}
               attachments={attachmentsMeta}
               sessionMedia={sessionMediaMeta}
+              committedHomePictures={committedHomePictures}
               onOpenPath={handleOpenAttachmentPath}
               canOpenFiles={props.canOpenFiles}
               canPreviewMedia={props.canPreviewMedia}
@@ -1378,6 +1388,7 @@ function UserTextBlock(props: {
             serverId={mediaAddress?.serverId}
             attachments={attachmentsMeta}
             sessionMedia={sessionMediaMeta}
+            committedHomePictures={committedHomePictures}
             onOpenPath={handleOpenAttachmentPath}
             canOpenFiles={props.canOpenFiles}
             canPreviewMedia={props.canPreviewMedia}
@@ -1458,13 +1469,14 @@ function UserTextBlock(props: {
           </ReturnedAnswerQuote>
           ) : (
           <View style={styles.userMessageBubbleAligner}>
-          {inlineComposition && (attachmentsMeta || sessionMediaMeta) ? (
+          {inlineComposition && (attachmentsMeta || sessionMediaMeta || committedHomePictures) ? (
             <SessionMessagePicturesRow
               testID={`transcript-message-pictures:${props.message.id}`}
               sessionId={props.sessionId}
               serverId={mediaAddress?.serverId}
               attachments={attachmentsMeta}
               sessionMedia={sessionMediaMeta}
+              committedHomePictures={committedHomePictures}
               onOpenPath={handleOpenAttachmentPath}
               canOpenFiles={props.canOpenFiles}
               canPreviewMedia={props.canPreviewMedia}

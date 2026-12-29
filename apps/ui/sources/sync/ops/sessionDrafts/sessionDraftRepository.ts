@@ -22,6 +22,9 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValu
 import { ProjectOpenDraftDocumentV2Schema, type ProjectOpenDraftDocumentV2 } from '@happier-dev/protocol/projects/openProjectDraftV1';
 import { ActionResolvedSessionTargetsV1Schema, ActionSessionAddressV1Schema } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { createActionExecuteResultSchema, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SessionSendMessageInputSchema, type SessionMessageSendAuthoredInput } from '@happier-dev/protocol/actions/actionSpecs';
+import { SessionSpawnNewHomeActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 import { randomUUID as platformRandomUUID } from '@/platform/randomUUID';
@@ -83,7 +86,14 @@ export type SessionDraftLaunchCurrentnessCapture = Readonly<{
      * the attempt id after a reload must replay the identical Action input.
      */
     configurationUpdatedAtMs?: number;
+    homePictureStart?: z.infer<typeof homePictureStartSchema>;
 }>;
+
+const homePictureStartSchema = z.strictObject({
+    scope: z.strictObject({ serverId: z.string(), accountId: z.string() }),
+    sourceIds: z.array(z.string()),
+    input: SessionSpawnNewHomeActionInputV2Schema,
+});
 
 const discussionDraftComposer = DiscussionDraftDocumentV2Schema.shape.composer.shape;
 const heldDiscussionComposerSchema = z.strictObject({
@@ -132,6 +142,17 @@ export type SessionMessagingDraftMutationAttempt = Readonly<{
     intent: SessionDraftSessionMessagingValueV1;
     /** Private, device-local execution custody; never read from a transcript or synchronized draft. */
     custody?: SessionMessagingDraftCustody;
+    homePictures?: SessionMessagingDraftHomePictures;
+    homePictureSendInput?: SessionMessageSendAuthoredInput;
+}>;
+
+const sessionMessagingDraftHomePicturesSchema = z.strictObject({
+    sourceIds: z.array(z.string()),
+    uploadIds: HomePictureUploadIdsV1Schema,
+});
+type SessionMessagingDraftHomePictures = Readonly<{
+    sourceIds: readonly string[];
+    uploadIds: readonly string[];
 }>;
 
 const sessionMessagingDraftCustodySchema = z.strictObject({
@@ -1011,9 +1032,12 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
         const currentness = readCapturedDraftCurrentness(captureCandidate.currentness, expectedAddress);
         if (capturedAttemptId === launchUserAttemptId && currentness) {
             const configurationUpdatedAtMs = captureCandidate.configurationUpdatedAtMs;
+            const homePictureStart = homePictureStartSchema.safeParse(captureCandidate.homePictureStart);
             normalized.launchCurrentnessCapture = {
                 userAttemptId: capturedAttemptId,
                 currentness,
+                ...(homePictureStart.success && homePictureStart.data.input.homePictureUploadIds?.length === homePictureStart.data.sourceIds.length
+                    ? { homePictureStart: homePictureStart.data } : {}),
                 ...(typeof configurationUpdatedAtMs === 'number' && Number.isFinite(configurationUpdatedAtMs) && configurationUpdatedAtMs >= 0
                     ? { configurationUpdatedAtMs }
                     : {}),
@@ -1065,10 +1089,15 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
     if (expectedAddress.kind === 'session' && isRecord(messagingAttempt)) {
         const currentness = readCapturedDraftCurrentness(messagingAttempt.currentness, expectedAddress);
         const intent = SessionDraftSessionMessagingValueV1Schema.safeParse(messagingAttempt.intent);
+        const homePictures = sessionMessagingDraftHomePicturesSchema.safeParse(messagingAttempt.homePictures);
+        const homePictureSendInput = SessionSendMessageInputSchema.safeParse(messagingAttempt.homePictureSendInput);
         if (currentness && intent.success && typeof messagingAttempt.localId === 'string' && messagingAttempt.localId.trim()) {
             normalized.sessionMessagingMutationAttempt = {
                 localId: messagingAttempt.localId.trim(), currentness, intent: intent.data,
                 ...(messagingAttempt.custody === undefined ? {} : { custody: readSessionMessagingDraftCustody(messagingAttempt.custody) }),
+                ...(homePictures.success && homePictures.data.sourceIds.length === homePictures.data.uploadIds.length
+                    ? { homePictures: homePictures.data,
+                        ...(homePictureSendInput.success ? { homePictureSendInput: homePictureSendInput.data } : {}) } : {}),
             };
         }
     }
@@ -2151,15 +2180,24 @@ export class SessionDraftRepository {
         sessionId: string;
         currentness: SessionDraftCurrentness;
         intent: SessionDraftSessionMessagingValueV1;
+        hasLocalPictureDrafts?: boolean;
     }>): SessionMessagingDraftMutationAttempt | null {
         const address = { kind: 'session', sessionId: params.sessionId } as const;
-        const replica = this.readReplica(params.scope, address);
-        if (!replica?.localRawDocument || !addressesEqual(params.currentness.address, address)) return null;
+        if (!addressesEqual(params.currentness.address, address)) return null;
+        let replica = this.readReplica(params.scope, address);
+        let currentness = params.currentness;
+        // A picture by itself is authored content, but its source lives in the local attachment store.
+        if (!replica && params.hasLocalPictureDrafts) {
+            this.applyWrites(params.scope, address, [], 'userEdit');
+            replica = this.readReplica(params.scope, address);
+            currentness = this.captureSessionDraftCurrentness({ scope: params.scope, address });
+        }
+        if (!replica?.localRawDocument) return null;
         const intent = SessionDraftSessionMessagingValueV1Schema.parse(params.intent);
         const retained = replica.localSupplement.sessionMessagingMutationAttempt;
-        if (retained && areSessionDraftCurrentnessCapturesEqual(retained.currentness, params.currentness)
+        if (retained && areSessionDraftCurrentnessCapturesEqual(retained.currentness, currentness)
             && areJsonValuesEqual(StrictJsonValueSchema.parse(retained.intent), StrictJsonValueSchema.parse(intent))) return retained;
-        const attempt = { localId: this.randomUUID(), currentness: structuredClone(params.currentness), intent };
+        const attempt = { localId: this.randomUUID(), currentness: structuredClone(currentness), intent };
         this.writeReplica(params.scope, {
             ...replica, localSupplement: { ...replica.localSupplement, sessionMessagingMutationAttempt: attempt },
         });
@@ -2182,6 +2220,21 @@ export class SessionDraftRepository {
             StrictJsonValueSchema.parse(params.custody.targets))) throw new Error('Session message targets are already frozen');
         this.writeSessionDraftLocalSupplement({ scope: params.scope, address: attempt.currentness.address,
             patch: { sessionMessagingMutationAttempt: { ...attempt, custody: params.custody } } });
+        return true;
+    }
+
+    retainSessionMessagingDraftHomePictures(params: Readonly<{
+        scope: SessionDraftRepositoryScope;
+        sessionId: string;
+        localId: string;
+        pictures: SessionMessagingDraftHomePictures;
+        sendInput?: SessionMessageSendAuthoredInput;
+    }>): boolean {
+        const attempt = this.readSessionMessagingDraftMutationAttempt(params);
+        if (!attempt || attempt.localId !== params.localId) return false;
+        this.writeSessionDraftLocalSupplement({ scope: params.scope, address: attempt.currentness.address,
+            patch: { sessionMessagingMutationAttempt: { ...attempt, homePictures: params.pictures,
+                ...(params.sendInput ? { homePictureSendInput: params.sendInput } : {}) } } });
         return true;
     }
 
@@ -2244,6 +2297,25 @@ export class SessionDraftRepository {
             && addressesEqual(capture.currentness.address, params.address)
             ? capture
             : null;
+    }
+
+    retainSessionDraftHomePictureStart(params: Readonly<{
+        scope: SessionDraftRepositoryScope;
+        address: SessionDraftAddressV2;
+        userAttemptId: string;
+        start: NonNullable<SessionDraftLaunchCurrentnessCapture['homePictureStart']>;
+    }>): boolean {
+        const replica = this.readReplica(params.scope, params.address);
+        const capture = replica?.localSupplement.launchCurrentnessCapture;
+        if (!replica || !capture || capture.userAttemptId !== params.userAttemptId) return false;
+        this.writeReplica(params.scope, {
+            ...replica,
+            localSupplement: {
+                ...replica.localSupplement,
+                launchCurrentnessCapture: { ...capture, homePictureStart: params.start },
+            },
+        });
+        return true;
     }
 
     readSessionDraftLaunchCurrentness(params: Readonly<{
@@ -3826,9 +3898,11 @@ export const captureSessionDraftCurrentness = singleton.captureSessionDraftCurre
 export const readSessionMessagingDraftMutationAttempt = singleton.readSessionMessagingDraftMutationAttempt.bind(singleton);
 export const retainSessionMessagingDraftCustody = singleton.retainSessionMessagingDraftCustody.bind(singleton);
 export const getOrCreateSessionMessagingDraftMutationAttempt = singleton.getOrCreateSessionMessagingDraftMutationAttempt.bind(singleton);
+export const retainSessionMessagingDraftHomePictures = singleton.retainSessionMessagingDraftHomePictures.bind(singleton);
 export const clearSessionMessagingDraftMutationAttempt = singleton.clearSessionMessagingDraftMutationAttempt.bind(singleton);
 export const captureSessionDraftLaunchCurrentness = singleton.captureSessionDraftLaunchCurrentness.bind(singleton);
 export const readSessionDraftLaunchCapture = singleton.readSessionDraftLaunchCapture.bind(singleton);
+export const retainSessionDraftHomePictureStart = singleton.retainSessionDraftHomePictureStart.bind(singleton);
 export const readSessionDraftLaunchCurrentness = singleton.readSessionDraftLaunchCurrentness.bind(singleton);
 export const clearSessionDraftLaunchCurrentness = singleton.clearSessionDraftLaunchCurrentness.bind(singleton);
 export const holdSubmittedComposerDraft = singleton.holdSubmittedComposerDraft.bind(singleton);

@@ -172,6 +172,12 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: [],
     representation: 'server',
   },
+  'attachments.homeSessionPictures': {
+    description: 'Private picture uploads for plain Sessions running on the Home.',
+    defaultFailMode: 'fail_closed',
+    dependencies: ['attachments.uploads'],
+    representation: 'server',
+  },
   'sharing.session': {
     description: 'Session sharing with Accounts, Teams and Groups: access grants, responsibility and atomic initial access.',
     defaultFailMode: 'fail_closed',

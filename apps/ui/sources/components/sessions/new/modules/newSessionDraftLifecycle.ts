@@ -1,7 +1,8 @@
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { composerRefV1Key } from '@happier-dev/protocol/plugins/ui/composerRef';
 import { resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey, writeSessionAttachmentDrafts } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
-import { moveAttachmentDraftsForKey } from '@/components/sessions/attachments/attachmentDraftMemoryStore';
+import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
+import { moveAttachmentDraftsForKey, preserveAttachmentDraftsForKey } from '@/components/sessions/attachments/attachmentDraftMemoryStore';
 import { captureExceptionIfEnabled } from '@/utils/system/sentry';
 import { newSessionAttachmentDraftKey, readNewSessionAttachmentDrafts } from '../attachments/newSessionAttachmentDraftStore';
 import { resolveNewSessionDraftAttachmentFlowId } from '../attachments/newSessionDraftAttachmentFlowId';
@@ -70,6 +71,15 @@ export function preserveCreatedSessionDraftAfterUnacceptedFirstTurn(params: Read
         patch: { text: draftText },
         materializationIntent: 'seeded',
     });
+}
+
+export function preserveCreatedSessionPictureDrafts(params: Readonly<{
+    scope: ServerAccountScope;
+    sessionId: string;
+    drafts: readonly AttachmentDraft[];
+}>): Promise<void> {
+    const scope = resolveSessionAttachmentDraftScope({ ...params.scope, sessionId: params.sessionId });
+    return preserveAttachmentDraftsForKey(sessionAttachmentDraftKey(scope), params.drafts);
 }
 
 export async function preserveRecoveredNewSessionFirstTurnDraft(params: Readonly<{
@@ -195,13 +205,10 @@ export async function clearCapturedNewSessionDraftAfterLaunch(params: Readonly<{
 }>): Promise<void> {
     const address = addressFor(params.draftId);
     const launchUserAttemptId = params.launchUserAttemptId?.trim() || null;
-    const currentness = launchUserAttemptId
-        ? readSessionDraftLaunchCurrentness({
-            scope: params.scope,
-            address,
-            userAttemptId: launchUserAttemptId,
-        })
-        : params.currentness ?? null;
+    const capture = launchUserAttemptId
+        ? readSessionDraftLaunchCapture({ scope: params.scope, address, userAttemptId: launchUserAttemptId })
+        : null;
+    const currentness = launchUserAttemptId ? capture?.currentness : params.currentness;
     const localState = getSessionDraftSnapshot(params.scope, address)?.localSupplement.newSessionLocalState;
     if (localState?.managedMachineAcquisition) {
         const { managedMachineAcquisition: _used, ...rest } = localState;
@@ -216,6 +223,12 @@ export async function clearCapturedNewSessionDraftAfterLaunch(params: Readonly<{
             address,
             userAttemptId: launchUserAttemptId,
         });
+    }
+    const capturedPictures = capture?.homePictureStart;
+    if (capturedPictures) {
+        const text = getSessionComposerDraftSnapshot(params.scope, address)?.composer.text.value;
+        const pictures = readNewSessionAttachmentDrafts(resolveNewSessionDraftAttachmentFlowId(params.draftId), params.scope);
+        if ((typeof text === 'string' && text.trim()) || pictures.some(picture => !capturedPictures.sourceIds.includes(picture.id))) return;
     }
     clearOrdinaryNewSessionDraftIdExact(params.scope, params.draftId);
 }

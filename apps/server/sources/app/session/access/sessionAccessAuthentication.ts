@@ -19,7 +19,7 @@ import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/proto
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
 
 /** The standing of an API token that decides whose request its message is. */
-type ApiTokenSender = Readonly<{ grant: ApiTokenGrantV1; parentTokenId: string | null; embedConfig: EmbedConfigV1 | null }>;
+type ApiTokenSender = Readonly<{ grant: ApiTokenGrantV1; parentTokenId: string | null; embedConfig: EmbedConfigV1 | null; credentialId?: string }>;
 
 /** An Embed's visitor. Its owner may let visitors start a stopped cloud computer; without that choice they don't. */
 export type EmbedVisitorSender = Readonly<{ sentByEmbedVisitor: true; embedVisitorMayStartComputer?: 'own' }>;
@@ -50,6 +50,8 @@ export type SessionAccessAuthentication = Readonly<{
     apiTokenGrant?: ApiTokenGrantV1;
     /** An Embed's visitor uses this Account's token: another person, without an Account of their own. */
     sentByEmbedVisitor?: EmbedVisitorSender;
+    /** Verified child credential distinguishing visitors that share the Embed owner Account. */
+    embedVisitorCredentialId?: string;
     /** Verified caller constraints also survive signed Action-effect admission. */
     callerInputConstraints?: CallerInputConstraintsV1;
     /** Home-signed scope of the installed decision's non-publishing reply settlement. */
@@ -138,7 +140,7 @@ export function readSessionAccessAuthenticationFromRequest(request: Readonly<{
         ...(request.apiTokenPrincipal
             && !(request.externalActionExecutionAuthorized === true && request.externalActionSessionAccessAdmitted === true)
             ? { apiTokenGrant: request.apiTokenPrincipal.grant } : {}),
-        ...(embedVisitor ? { sentByEmbedVisitor: embedVisitor } : {}),
+        ...(embedVisitor ? { sentByEmbedVisitor: embedVisitor, embedVisitorCredentialId: request.apiTokenPrincipal?.credentialId } : {}),
         ...(tokenEpoch !== undefined ? { tokenEpoch } : {}),
         ...(request.sessionRuntimePrincipal
             ? { sessionRuntimePrincipal: request.sessionRuntimePrincipal }
@@ -184,7 +186,7 @@ export function readSessionAccessAuthenticationFromSocket(socket: Pick<Socket, "
         ...(apiTokenPrincipal ? { apiTokenGrant: apiTokenPrincipal.grant,
             callerInputConstraints: { models: apiTokenPrincipal.grant.models, permissionModes: apiTokenPrincipal.grant.permissionModes },
         } : {}),
-        ...(embedVisitor ? { sentByEmbedVisitor: embedVisitor } : {}),
+        ...(embedVisitor ? { sentByEmbedVisitor: embedVisitor, embedVisitorCredentialId: apiTokenPrincipal?.credentialId } : {}),
     };
 }
 

@@ -20,6 +20,7 @@ import { PluginError, isPluginError } from '@happier-dev/plugin-sdk';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { readPluginActionError, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import type { LoggerService, PluginInvocationContext, PluginServices } from '@happier-dev/plugin-sdk';
+import type { AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import type { ConnectedAccountMaterializationRequest } from '@happier-dev/protocol/connect/connected-account-purposes';
 
@@ -60,12 +61,14 @@ export function createHomeCloudInvocationServices(params: Readonly<{
     logSink: PluginInvocationLogSink;
 }>): Readonly<{
     services: PluginServices;
+    inputFiles: AgentSessionInputFilesService;
     protectProviderContent(content: unknown): unknown;
     readInvocation(): InvocationFacts | undefined;
     readAdmittedRequester(): HomeCloudRequester | undefined;
     bindTurnUsage(read: () => Promise<void>): (() => Promise<void>) | undefined;
     notifyProviderStopAccepted(): void;
-    run<T>(invocation: HomeCloudInvocation, effect: () => T | Promise<T>, stop?: HomeCloudStopObservation): Promise<T>;
+    run<T>(invocation: HomeCloudInvocation, effect: () => T | Promise<T>, stop?: HomeCloudStopObservation,
+        readVerifiedImage?: AgentSessionInputFilesService['readVerifiedImage']): Promise<T>;
 }> {
     const execution = new AsyncLocalStorage<Readonly<{
         http: HttpService;
@@ -77,6 +80,7 @@ export function createHomeCloudInvocationServices(params: Readonly<{
         invocation: HomeCloudInvocation;
         signal: AbortSignal;
         stop?: HomeCloudStopObservation;
+        readVerifiedImage?: AgentSessionInputFilesService['readVerifiedImage'];
     }>>();
     const purposeHost = createConnectedAccountHttpPurposeHost<InvocationSeed, InvocationBinding>({
         bind: ({ seed }) => ({
@@ -126,6 +130,15 @@ export function createHomeCloudInvocationServices(params: Readonly<{
     };
     return {
         services: createUnavailablePluginServices({ bindings: { http, logger, connectedAccounts } }),
+        inputFiles: {
+            async readVerifiedImage(input, options) {
+                const active = execution.getStore();
+                if (!active?.readVerifiedImage || active.signal.aborted) return null;
+                return active.readVerifiedImage(input, {
+                    signal: options?.signal ? AbortSignal.any([active.signal, options.signal]) : active.signal,
+                });
+            },
+        },
         readInvocation() {
             const active = execution.getStore();
             return active && !active.signal.aborted ? active.facts : undefined;
@@ -151,7 +164,7 @@ export function createHomeCloudInvocationServices(params: Readonly<{
         notifyProviderStopAccepted() {
             execution.getStore()?.stop?.onProviderStopAccepted();
         },
-        async run(invocation, effect, stop) {
+        async run(invocation, effect, stop, readVerifiedImage) {
             const { requester } = invocation;
             const completion = new AbortController();
             const signal = AbortSignal.any([params.signal, invocation.signal, completion.signal]);
@@ -180,6 +193,7 @@ export function createHomeCloudInvocationServices(params: Readonly<{
                     requester,
                     invocation,
                     stop,
+                    readVerifiedImage,
                     http: host.bind(seed, { networkRevocationSignal: params.signal }),
                     materialize(purpose, request, options) {
                         if (options?.nativeService || request.kind !== 'httpHeaders') {

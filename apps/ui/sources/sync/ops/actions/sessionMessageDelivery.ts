@@ -101,6 +101,7 @@ export type SessionMessageComposerSubmission = Readonly<{
     isCurrent: () => boolean;
     /** What is attached, in the host's own words, when the approval is the only place the person sees it. */
     reviewLabel?: string;
+    homePictureSubmission?: import('@/sync/api/homeSessionInputPictures').HomeSessionPictureSubmission;
     legacyAttachments?: Readonly<{
       drafts: readonly import('@/components/sessions/attachments/attachmentDraftModel').AttachmentDraft[];
       config: import('@/sync/domains/transfers/ops/uploadSessionAttachment').AttachmentsUploadConfig;
@@ -197,12 +198,18 @@ export function createSessionMessageDelivery(params: Readonly<{
         }
         if (opened) opened = { ...opened, session: { ...opened.session, archivedAt: null } };
       }
+      const pictureSubmission = composerSubmission?.homePictureSubmission;
+      if (pictureSubmission && (participantRecipient || target.runtimePlacement?.kind !== 'home')) {
+        return buildUnavailableSessionInputTargetFailureV1();
+      }
       if (target.runtimePlacement?.kind === 'home') {
         if (args.sessionInputSource || composerSubmission?.legacyAttachments) {
           return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.message.send' };
         }
+        const input = pictureSubmission?.retainedSendInput ?? { ...authoredInput, sessionId };
+        await pictureSubmission?.onSendPrepared?.(input);
         const execution = await executeAccountHomeCloudAction({
-          account, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: { ...authoredInput, sessionId },
+          account, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: { ...input, sessionId },
           sessionEncryptionMode: target.encryptionMode, requestId: actionContext.actionRequestId ?? randomUUID(),
           context: { ...actionContext, actionCaller: args.actionCaller ?? actionContext.actionCaller }, signal,
         });

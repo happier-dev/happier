@@ -247,10 +247,13 @@ export interface PendingMessage extends TranscriptAccountActorMetadata {
      * open its retained New Session draft. On a committed Session, `sendState: 'failed'` offers a
      * retry of the original Message identity after rejection or an unconfirmed outcome.
      */
-    pendingLaunch?: Readonly<{ state: 'starting' }> | Readonly<{ state: 'unresolved' }>
+    pendingLaunch?: Readonly<{ state: 'starting' }> | (Readonly<{
+        /** The failed Home first turn owns these exact occurrences in the Session draft. */
+        homePictures?: Readonly<{ draftIds: readonly string[]; uploadIds?: readonly string[] }>;
+    }> & (Readonly<{ state: 'unresolved' }>
         | Readonly<{ state: 'failed'; message: string; draftId: string | null;
             /** The producer's refusal, including its recovery remedy; never inferred from display copy. */
-            failure?: Extract<import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1').SessionSpawnNewResultV1, { type: 'error' }> }>;
+            failure?: Extract<import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1').SessionSpawnNewResultV1, { type: 'error' }> }>));
     /** Durable-outbox authority for local outbound rows; never inferred from the active server. */
     pendingOutboxScope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope;
     /** Durable local outbox operation; `cancel` must never be presented or retried as a send. */

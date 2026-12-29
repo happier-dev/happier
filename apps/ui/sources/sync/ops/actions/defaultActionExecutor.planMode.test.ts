@@ -52,7 +52,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionPermissionModeSetInputSchema } from '@happier-dev/protocol/actions/specs/session/state';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
-import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { pushRuntimeFetchOverlay, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { answerExternalActionAccountForHome, createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
@@ -2575,28 +2575,40 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(acknowledged).toBe(result.ok ? result.result : undefined);
     expect(requests).toBe(1);
   });
-  it('preserves definitive API-token send outcomes at the transcript boundary', async () => {
+  it('preserves definitive API-token send outcomes and delivers a picked Home picture for the scoped Session', async () => {
     const read = installSession('external-send', { path: '/repo', machineId: 'machine-a', flavor: 'claude' });
     if (!connection) throw new Error('Missing connected Home fixture');
     const { sync } = await import('@/sync/sync');
     const { getCurrentAuth, setCurrentAuth } = await import('@/auth/context/currentAuth');
-    const http = await import('@/sync/http/client');
     const previousAuth = getCurrentAuth();
     const endpointUrl = 'https://mode-actions.test';
     let outcome = SessionMessageSendResultV1Schema.parse({ status: 'accepted', localId: 'real-input' });
     const sentInputs: unknown[] = [];
+    const stagedPictures: unknown[] = [];
+    const discardedPictures: string[] = [];
+    let losePictureReceipt = false;
     // The endpoint HTTP adapter is the genuine boundary. Scope lifetime,
     // bootstrap, public Action transport, output parsing and the source stay real.
-    vi.spyOn(http, 'createServerFetchAtEndpoint').mockImplementation(({ endpointUrl }) => async (path: string, init?: RequestInit) => {
-      const url = new URL(path, endpointUrl);
+    const restoreRuntimeFetch = pushRuntimeFetchOverlay(next => async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input, endpointUrl);
+      if (url.origin !== endpointUrl) return next(input, init);
       if (url.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
       if (url.pathname === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
       if (url.pathname === '/v2/sessions/external-send') return Response.json({ session: read() });
       if (url.pathname === '/v1/sessions/external-send/turns') return Response.json({ v: 1, sessionId: 'external-send', updatedAt: 1, turns: [] });
       if (url.pathname === '/v1/sessions/external-send/messages') return Response.json({ messages: [], hasMore: false });
       if (url.pathname === '/v2/sessions/external-send/pending') return Response.json({ pending: [], count: 0, version: 0 });
+      if (url.pathname === '/v1/session-input-pictures' && init?.method === 'POST') {
+        stagedPictures.push({ sessionId: url.searchParams.get('sessionId'), bytes: [...new Uint8Array(init.body as ArrayBuffer)] });
+        return Response.json({ uploadId: 'staged-embed-picture' });
+      }
+      if (url.pathname === '/v1/session-input-pictures/staged-embed-picture' && init?.method === 'DELETE') {
+        discardedPictures.push(url.searchParams.get('sessionId') ?? '');
+        return new Response(null, { status: 204 });
+      }
       if (url.pathname === '/v1/actions/session.message.send') {
         sentInputs.push(typeof init?.body === 'string' ? JSON.parse(init.body) : null);
+        if (losePictureReceipt) return Response.json({ v: 1 });
         return Response.json({ v: 1, actionId: 'session.message.send', execution: { ok: true, result: outcome } });
       }
       if (url.pathname === '/v1/actions/session.permission_mode.set') {
@@ -2672,11 +2684,33 @@ describe('default Action executor mode and catalog contracts', () => {
         prepared: { kind: 'settled', result: { ok: false, errorCode: 'session_input_target_unavailable' } },
       });
       expect(sentInputs.slice(inputsBeforePrivateComposer)).toEqual([]);
+      const picture = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1]);
+      const pictureExecutor = createDefaultActionExecutor({ sessionMessageComposerSubmission: {
+        sourceComposerRef: { kind: 'session', sessionId: 'external-send' }, isCurrent: () => true,
+        homePictureSubmission: { drafts: [{ id: 'picked-embed-picture', status: 'pending',
+          source: { kind: 'memory', name: 'photo.png', mimeType: 'image/png', bytes: picture } }] },
+      } });
+      const scopedPictureInput = { sessionId: 'external-send', message: '', localId: 'embed-picture-input' };
+      expect(await pictureExecutor.execute('session.message.send', { ...scopedPictureInput, sessionId: 'other-session' }, { surface: 'ui' }))
+        .toMatchObject({ ok: false, errorCode: 'session_input_target_unavailable' });
+      expect(stagedPictures).toEqual([]);
+      outcome = SessionMessageSendResultV1Schema.parse({ status: 'accepted', localId: scopedPictureInput.localId });
+      losePictureReceipt = true;
+      expect(await pictureExecutor.execute('session.message.send', scopedPictureInput, { surface: 'ui' }))
+        .toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+      expect(discardedPictures).toEqual([]);
+      losePictureReceipt = false;
+      expect(await pictureExecutor.execute('session.message.send', scopedPictureInput, { surface: 'ui' }))
+        .toMatchObject({ ok: true, result: outcome });
+      expect(stagedPictures).toEqual([{ sessionId: 'external-send', bytes: [...picture] }]);
+      expect(sentInputs.at(-1)).toMatchObject({ target: { kind: 'session', sessionId: 'external-send' },
+        input: { ...scopedPictureInput, homePictureUploadIds: ['staged-embed-picture'] } });
       expect(await composerExecutor.execute('session.permission_mode.set', {
         sessionId: 'external-send', permissionMode: 'read-only',
       }, { surface: 'ui' })).toEqual({ ok: false, errorCode: 'unsupported_action', error: 'endpoint-owned-refusal' });
     } finally {
       sync.disposeEmbedSession();
+      restoreRuntimeFetch();
       setCurrentAuth(previousAuth);
     }
   });

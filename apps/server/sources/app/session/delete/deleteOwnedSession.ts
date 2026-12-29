@@ -16,6 +16,7 @@ import { hasSessionFollowSessionSource } from '@/app/session/follow/sessionFollo
 import { publishSessionProviderBrokerConsumersChangedInTx } from '@/app/providers/brokerConsumerChanges';
 import { readNativeCredentialPolicyPublicationAccountIdsInTx } from '@/app/teams/credentials/nativePolicyChanges';
 import { publishSessionAfterCommit } from '@/app/session/publishSessionAfterCommit';
+import { removeHomeSessionInputPictureCustodyInTx } from '@/app/session/inputPictures/homeSessionInputPictures';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 import {
@@ -27,7 +28,7 @@ import {
 import { applyManagedCreationScopeEndInTx } from '@/app/machines/managed/managedCreationBirth';
 import { emitSessionDeletedUpdate } from './emitSessionDeletedUpdate';
 import { loadSessionDeleteRecipients } from './loadSessionDeleteRecipients';
-import { readStoredSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
+import { readRetainedCommittedSessionInputMachineTarget, readStoredSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import { readMachineOnlineAvailabilityDiagnostic } from '@/app/machines/machineStateGuards';
 
 /**
@@ -297,6 +298,8 @@ export async function deleteSessionWithRecipientsInTx(
                 kind: 'session', entityId: params.sessionId, hint: SESSION_DELETED_CHANGE_HINT }));
         },
     });
+    const placement = readRetainedCommittedSessionInputMachineTarget(session);
+    if (placement && 'kind' in placement) await removeHomeSessionInputPictureCustodyInTx(tx, [session.id]);
 
     afterTx(tx, () => {
         log(

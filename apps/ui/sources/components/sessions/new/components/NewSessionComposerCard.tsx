@@ -105,6 +105,7 @@ export function NewSessionComposerCard(input: Readonly<{
         attachmentsAllowed: input.attachments !== false,
         textOnlyReason: props.sessionIsolation?.agentEnvironment?.textOnlyReason,
         hostedByHome: props.sessionIsolation?.hostedByHome,
+        homePictureLimits: props.sessionIsolation?.homePictureLimits,
         flowId: props.attachmentFlowId,
         isCreating: props.isCreating,
         promptStore: props.promptStore,

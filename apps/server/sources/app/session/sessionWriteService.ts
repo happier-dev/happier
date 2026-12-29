@@ -15,7 +15,7 @@ import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/pro
 import { refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
 import { type UsageTimingBoundsV1, type UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { nextSessionUsageTiming } from './metadata/sessionUsageTiming';
-import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
+import { normalizeSessionMessageContentForStorage, stripUnboundHomePictureCustody } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { projectSessionInputRepliesFromTurnInTx } from './messages/sessionMessageReply';
 import * as z from 'zod/mini';
 import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, readRetainedSessionMachineBinding, readStoredSessionInputAdmissionReceipt, SessionInputPermissionModesDisjointError } from "./messages/sessionInputAdmission";
@@ -1968,7 +1968,7 @@ async function createSessionMessageAttempt(
     if (rawContent.t === "plain" && !("v" in rawContent)) {
         return { ok: false, error: "invalid-params" };
     }
-    const content = normalizeSessionMessageContentForStorage(rawContent);
+    const content = normalizeSessionMessageContentForStorage(stripUnboundHomePictureCustody(rawContent));
     if (!content) return { ok: false, error: "invalid-params" };
     const readPlainRecord = createPlainTranscriptRecordReader(content);
 

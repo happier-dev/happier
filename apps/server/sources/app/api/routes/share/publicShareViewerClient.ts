@@ -18,6 +18,9 @@ import { StoredContentPublicShareVisualReadResponseV1Schema } from '@happier-dev
 import { isSessionSurfaceItemIdentityCorrespondingV1, SessionSurfaceItemV1StoredSchema, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board/item';
 import { readSessionTranscriptSurfaceItemReferencesV1, type SessionTranscriptSurfaceItemReferenceInputV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import type { SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
+import { HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
+import { SESSION_MEDIA_IMAGE_MIME_TYPES_V1 } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
+import { z } from 'zod/mini';
 import { readWorkflowDefinitionTitleV1 } from '@happier-dev/protocol/workflows/workflowDefinitionTitleV1';
 import { readPublicSessionVisualMessages } from './publicSessionVisuals';
 import type { UiSurfaceNetworkRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
@@ -36,8 +39,12 @@ export type PublicSessionOpenedMessage = Readonly<{
     id: string; publishedSessionId: string; seq: number; localId: string | null; createdAt: number; raw: unknown;
     reference: SessionTranscriptSurfaceItemReferenceInputV1 | null;
     messageRole?: SessionMessageRole;
+    pictures?: readonly PublicSessionPicture[];
     loadVisual?: (referenceIndex?: number, signal?: AbortSignal) => Promise<PublicSessionVisualResult>;
 }>;
+
+type PublicSessionPicture = (signal: AbortSignal) => Promise<Blob | null>;
+const publicUserPictureMeta = z.object({ role: z.literal('user'), meta: z.object({ [HOME_PICTURE_UPLOAD_IDS_META_KEY]: HomePictureUploadIdsV1Schema }) });
 
 export type PublicShareViewerResult =
     | { status: "ready"; title: string; text: string; mime?: string; networkOff?: boolean; messages?: readonly PublicSessionOpenedMessage[]; html?: ArtifactHtmlBundleV1; widgetDefinition?: WidgetDefinitionV1; binary?: { bytes: Uint8Array; mime: string }; artifact?: { kind: string; header: ArtifactReadOnlyViewerInputV1['header']; body: ArtifactReadOnlyViewerInputV1['body'] }; revision?: number; encrypted?: boolean; review?: PublicShareViewerReview; nextBeforeSeq: number | null; messagesAccessToken: string | null }
@@ -203,8 +210,19 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
                     return { status: 'ready', item, networkOff: visual.networkOff };
                 } catch { return { status: 'invalid_content' }; }
             } : undefined;
+            const pictureMeta = share.encryptionMode === 'plain' && share.messagesAccessToken ? publicUserPictureMeta.safeParse(raw).data : undefined;
+            const pictures = pictureMeta?.meta[HOME_PICTURE_UPLOAD_IDS_META_KEY].map((id): PublicSessionPicture => async signal => {
+                const url = new URL(`/v1/public-shares/${encodeURIComponent(lookupId)}/pictures/${encodeURIComponent(message.id)}/${encodeURIComponent(id)}`, input.location.origin);
+                if (input.consent) url.searchParams.set('consent', 'true');
+                try {
+                    const response = await input.fetch(url.toString(), { credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+                        cache: 'no-store', headers: { 'x-public-share-messages-access-token': share.messagesAccessToken! }, signal });
+                    const mimeType = response.headers.get('content-type');
+                    return response.ok && SESSION_MEDIA_IMAGE_MIME_TYPES_V1.some(type => type === mimeType) ? await response.blob() : null;
+                } catch { return null; }
+            });
             return { id: message.id, publishedSessionId: share.subject.id, seq: message.seq, localId: message.localId ?? null, createdAt: message.createdAt,
-                raw, reference, ...(message.messageRole ? { messageRole: message.messageRole } : {}), ...(loadVisual ? { loadVisual } : {}) };
+                raw, reference, ...(pictures ? { pictures } : {}), ...(message.messageRole ? { messageRole: message.messageRole } : {}), ...(loadVisual ? { loadVisual } : {}) };
         }));
         messages.sort((a, b) => a.seq - b.seq);
         let cachedText: string | undefined;
@@ -231,7 +249,7 @@ type MountedTranscriptMessage =
     | { kind: 'tool-call'; title: string; status: ToolStatusIndicatorKind }
     | { kind: 'agent-event' };
 type SessionMessageRow = { element: HTMLElement; body: HTMLElement; visuals: Map<string, SessionVisualRow>;
-    transcript?: MountedTranscriptMessage };
+    transcript?: MountedTranscriptMessage; disposePictures?: () => void };
 type SessionPresentation = { active: boolean; rows: Map<string, SessionMessageRow> };
 const sessionPresentations = new WeakMap<HTMLElement, SessionPresentation>();
 
@@ -276,8 +294,11 @@ export function disposePublicShareViewerContent(root: HTMLElement): void {
     const presentation = sessionPresentations.get(root);
     if (presentation) {
         presentation.active = false;
-        for (const row of presentation.rows.values()) for (const visual of row.visuals.values()) {
-            visual.observer?.disconnect(); visual.request?.abort(); visual.dispose?.();
+        for (const row of presentation.rows.values()) {
+            row.disposePictures?.();
+            for (const visual of row.visuals.values()) {
+                visual.observer?.disconnect(); visual.request?.abort(); visual.dispose?.();
+            }
         }
         sessionPresentations.delete(root);
     }
@@ -355,6 +376,54 @@ function sessionRowKey(messageId: string, blockIndex = 0): string {
     return JSON.stringify([messageId, blockIndex]);
 }
 
+function renderSessionPictures(row: SessionMessageRow, pictures: readonly PublicSessionPicture[]): void {
+    if (row.disposePictures) return;
+    const document = row.element.ownerDocument;
+    const group = document.createElement('div');
+    const request = new AbortController();
+    const urls: string[] = [];
+    const open = async (picture: PublicSessionPicture, slot: HTMLElement) => {
+        const blob = await picture(request.signal);
+        if (request.signal.aborted) return;
+        if (!blob) {
+            const unavailable = document.createElement('p');
+            unavailable.textContent = 'This picture could not be opened.';
+            slot.append(unavailable);
+            return;
+        }
+        const image = document.createElement('img');
+        const url = URL.createObjectURL(blob);
+        urls.push(url);
+        image.src = url;
+        image.alt = 'Attached picture';
+        image.style.cssText = 'display:block;max-width:min(100%,32rem);max-height:24rem;object-fit:contain';
+        slot.append(image);
+    };
+    const load = () => {
+        if (group.childElementCount > 0 || request.signal.aborted) return;
+        for (const picture of pictures) {
+            const slot = document.createElement('div');
+            group.append(slot);
+            void open(picture, slot);
+        }
+    };
+    const observer = typeof globalThis.IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
+        if (!entries.some(entry => entry.isIntersecting)) return;
+        observer?.disconnect();
+        load();
+    }) : null;
+    row.element.append(group);
+    if (observer) observer.observe(row.element);
+    else load();
+    row.disposePictures = () => {
+        observer?.disconnect();
+        request.abort();
+        for (const url of urls) URL.revokeObjectURL(url);
+        row.element.removeChild(group);
+        row.disposePictures = undefined;
+    };
+}
+
 function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessionOpenedMessage[], head: HTMLElement, action: (() => void) | undefined,
     options: PublicShareViewerRenderOptions): void {
     const document = root.ownerDocument;
@@ -384,6 +453,11 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
     }
     for (const message of messages) {
         const visuals = visible.get(message.id);
+        if (message.pictures?.length) {
+            const row = rowFor(message.id);
+            if (!rowsByElement.has(row.element)) rowsByElement.set(row.element, { ...message, transcriptBlockIndex: 0 });
+            renderSessionPictures(row, message.pictures);
+        }
         if (!visuals?.length) continue;
         // A stored message's visuals share its first block's slot, including when it renders no transcript blocks.
         const row = rowFor(message.id);
@@ -519,6 +593,7 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
     }
     if (options.newerMessagesControl) children.push(options.newerMessagesControl);
     const retained = new Set<Node>(children);
+    for (const row of current.rows.values()) if (!retained.has(row.element)) row.disposePictures?.();
     for (const child of Array.from(root.childNodes)) {
         if (!retained.has(child)) root.removeChild(child);
     }

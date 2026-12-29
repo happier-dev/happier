@@ -1,7 +1,7 @@
 import { createNativeAgentSessionPublications } from '@happier-dev/agent-session-host/nativeAgentSessionPublications';
 import type { PluginInvocationLogSink } from '@happier-dev/agent-session-host/pluginLogger';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import type { AgentSessionHostServices, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionHostServices, AgentSessionInputFilesService, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import type { HomeSessionPublisherAuthority } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
 import { ingestUsageEvent } from '@/app/usage/ingestUsageEvent';
@@ -52,13 +52,14 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
         logSink: params.logSink,
     });
     const runAdmittedEffect = <T>(requester: HomeCloudRequester, effectSignal: AbortSignal,
-        effect: () => T | Promise<T>, stop?: HomeCloudStopObservation): Promise<T> =>
+        effect: () => T | Promise<T>, stop?: HomeCloudStopObservation,
+        readVerifiedImage?: AgentSessionInputFilesService['readVerifiedImage']): Promise<T> =>
         invocationServices.run(createAdmittedHomeCloudInvocation({
             agent, publisher: authority, credentialSelection, requester, occurrenceId,
             onCredentialRenewed: (pin) => { credentialSelection = { ...credentialSelection, ...pin }; },
             signal: AbortSignal.any([signal, effectSignal]),
             logger: invocationServices.services.logger,
-        }), effect, stop);
+        }), effect, stop, readVerifiedImage);
     const metadataPublication = bindHomeCloudMetadataPublication({
         publisher: authority, agentId: identity.agentId, reportPublicationFailure: params.reportCleanupFailure,
     });

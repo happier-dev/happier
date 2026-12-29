@@ -3,13 +3,18 @@ import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1 } 
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, RawIngressStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { readSessionComposerMessageAdmission } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
+import { getAttachmentDraftsSnapshotForKey, loadAttachmentDraftsForKey, retainAttachmentDraftsForKey, settleAttachmentDraftsForKey } from '@/components/sessions/attachments/attachmentDraftMemoryStore';
+import { assertAttachmentDraftSourcesAvailable, type AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
+import { resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
 import { settleNewSessionFirstTurnLaunch } from '@/components/sessions/new/navigation/presentCreatedNewSession';
 import { Modal } from '@/modal';
+import type { HomeSessionPictureSubmission } from '@/sync/api/homeSessionInputPictures';
 import { readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storage';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { captureSessionDraftCurrentness, clearSessionDraftCurrentness, getSessionComposerDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -17,6 +22,7 @@ import { getSessionInputFailureLabelKey, hasOrdinaryRowForFirstTurn, isRetryable
 
 async function hasFirstMessageArrived({ scope, ...message }: Readonly<{
     scope: ServerAccountScope; sessionId: string; localId: string; message: string;
+    expectedHomePictureUploadIds?: readonly string[];
 }>): Promise<boolean> {
     try {
         const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
@@ -42,6 +48,47 @@ export async function resendNewSessionFirstTurn({ sessionId, scope, message, exe
     message: RetryableNewSessionFirstTurn;
     executor: Pick<ReturnType<typeof createDefaultActionExecutor>, 'execute'>;
 }>): Promise<void> {
+    const homePictures = message.pendingLaunch.homePictures;
+    const key = homePictures ? sessionAttachmentDraftKey(resolveSessionAttachmentDraftScope({ ...scope, sessionId })) : null;
+    const release = key ? retainAttachmentDraftsForKey(key) : undefined;
+    let drafts: AttachmentDraft[] | undefined;
+    const readRow = () => storage.getState().sessionPending[sessionId]?.messages
+        .find((row): row is RetryableNewSessionFirstTurn => row.localId === message.localId && isRetryableNewSessionFirstTurn(row));
+    try {
+        if (key && homePictures) {
+            try {
+                await loadAttachmentDraftsForKey(key);
+                const byId = new Map(getAttachmentDraftsSnapshotForKey(key).map(draft => [draft.id, draft]));
+                drafts = homePictures.draftIds.flatMap(id => byId.get(id) ?? []);
+                if (homePictures.uploadIds === undefined) {
+                    if (drafts.length !== homePictures.draftIds.length) throw new Error('Missing first-turn picture');
+                    assertAttachmentDraftSourcesAvailable(drafts);
+                }
+            } catch {
+                if (homePictures.uploadIds === undefined) {
+                    Modal.alert(t('newSession.initialInputRejectedTitle'), t('files.transfers.failureReasons.sourceUnavailable'));
+                    return;
+                }
+            }
+        }
+        await resend({
+            sessionId, scope, message, executor, drafts, readRow,
+            onAccepted: () => { if (key && drafts) settleAttachmentDraftsForKey(key, drafts); },
+        });
+    } finally {
+        release?.();
+    }
+}
+
+async function resend({ sessionId, scope, message, executor, drafts, readRow, onAccepted }: Readonly<{
+    sessionId: string;
+    scope: ServerAccountScope;
+    message: RetryableNewSessionFirstTurn;
+    executor: Pick<ReturnType<typeof createDefaultActionExecutor>, 'execute'>;
+    drafts?: readonly AttachmentDraft[];
+    readRow(): RetryableNewSessionFirstTurn | undefined;
+    onAccepted(): void;
+}>): Promise<void> {
     const address = { kind: 'session' as const, sessionId };
     const text = message.text;
     const savedText = getSessionComposerDraftSnapshot(scope, address)?.composer.text.value;
@@ -49,19 +96,52 @@ export async function resendNewSessionFirstTurn({ sessionId, scope, message, exe
         ? captureSessionDraftCurrentness({ scope, address, fieldIds: ['composer.text'] }) : null;
     const meta = message.rawRecord?.meta;
     const structuredInput = RawIngressStructuredInputV1Schema.safeParse(meta?.[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]);
-    const result = await executor.execute(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+    const homePictures = message.pendingLaunch.homePictures;
+    let attemptedUploadIds = homePictures?.uploadIds;
+    const pictureSubmission: HomeSessionPictureSubmission | undefined = homePictures
+        ? {
+            drafts: drafts ?? [],
+            uploadIds: attemptedUploadIds,
+            onUploadIdsChanged(uploadIds) {
+                if (uploadIds !== undefined) attemptedUploadIds = uploadIds;
+                const latest = readRow();
+                if (!latest || latest.pendingLaunch.homePictures?.draftIds !== homePictures.draftIds) return;
+                settleNewSessionFirstTurnLaunch({
+                    sessionId, localId: message.localId,
+                    settlement: { ...latest.pendingLaunch, homePictures: { ...homePictures, uploadIds } },
+                });
+            },
+        } : undefined;
+    const input = {
         sessionId, localId: message.localId, message: text, requestedAction: { v: 1, kind: 'send_now' },
         ...(structuredInput.success ? { structuredInput: structuredInput.data } : {}),
-        messageMeta: { displayText: message.displayText, happier: meta?.happier },
-    }, { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId });
+        ...(!pictureSubmission ? { messageMeta: { displayText: message.displayText, happier: meta?.happier } } : {}),
+    } as const;
+    const execute = pictureSubmission ? createFrontDoorActionExecute(undefined, {
+        sessionMessageAuthoringInput: () => input,
+        sessionMessageComposerSubmission: {
+            sourceComposerRef: address,
+            isCurrent: () => readRow()?.pendingLaunch.homePictures?.draftIds === homePictures?.draftIds,
+            homePictureSubmission: pictureSubmission,
+        },
+    }) : executor.execute;
+    const result = await execute(SESSION_MESSAGE_SEND_ACTION_ID_V1, input, {
+        surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId,
+        ...(pictureSubmission ? { actionRequestId: message.localId } : {}),
+    });
     const admission = result.ok ? readSessionComposerMessageAdmission(result.result) : null;
     const failureCode = !result.ok ? result.errorCode : admission?.kind === 'unaccepted' ? admission.code : null;
     if (isActionApprovalDeclinedErrorCode(failureCode)) return;
     // The first try may have reached Home by another route, which wraps the same message differently.
     const conflicts = failureCode === 'session_input_idempotency_conflict';
-    const arrived = conflicts && await hasFirstMessageArrived({ scope, sessionId, localId: message.localId, message: text });
+    const arrived = conflicts && await hasFirstMessageArrived({
+        scope, sessionId, localId: message.localId, message: text,
+        expectedHomePictureUploadIds: pictureSubmission ? attemptedUploadIds ?? [] : undefined,
+    });
     // Without an answer the ordinary queue keeps the message and its id, and delivers it itself.
-    const queued = hasOrdinaryRowForFirstTurn(storage.getState().sessionPending[sessionId]?.messages ?? [], message.localId, scope);
+    const queued = !pictureSubmission && hasOrdinaryRowForFirstTurn(
+        storage.getState().sessionPending[sessionId]?.messages ?? [], message.localId, scope,
+    );
     if (failureCode !== null && !arrived && !queued) {
         // Only a definite refusal of a message that was never in doubt may say it wasn't sent.
         const refused = message.pendingLaunch.state === 'failed' && !conflicts && !isActionOutcomeUnknownErrorCodeV1(failureCode)
@@ -72,9 +152,9 @@ export async function resendNewSessionFirstTurn({ sessionId, scope, message, exe
             t(label ?? 'newSession.initialInputNotConfirmed'));
         return;
     }
-    const row = storage.getState().sessionPending[sessionId]?.messages
-        .find(row => row.localId === message.localId && isRetryableNewSessionFirstTurn(row));
+    const row = readRow();
     if (row) storage.getState().removePendingMessage(sessionId, row.id);
+    onAccepted();
     if (currentness) fireAndForget(clearSessionDraftCurrentness({ scope, address, currentness, fieldIds: ['composer.text'] }),
         { tag: 'PendingMessages.clearRetriedFirstMessageDraft' });
 }

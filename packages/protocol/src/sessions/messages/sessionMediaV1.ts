@@ -74,6 +74,24 @@ export const SESSION_MEDIA_IMAGE_MIME_TYPES_V1 = [
   'image/gif',
 ] as const;
 
+// WebP's bytes 8–11 are the longest signature inspected.
+export const SESSION_MEDIA_IMAGE_SIGNATURE_BYTES_V1 = 12;
+
+function matchesImageSignature(bytes: Uint8Array, offset: number, signature: readonly number[]): boolean {
+  return signature.every((value, index) => bytes[offset + index] === value);
+}
+
+/** Identify the supported image container from its signature at the input boundary. */
+export function sniffSessionMediaImageMimeTypeV1(bytes: Uint8Array): typeof SESSION_MEDIA_IMAGE_MIME_TYPES_V1[number] | null {
+  if (matchesImageSignature(bytes, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png';
+  if (matchesImageSignature(bytes, 0, [0xff, 0xd8, 0xff])) return 'image/jpeg';
+  if (matchesImageSignature(bytes, 0, [0x47, 0x49, 0x46, 0x38])
+    && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) return 'image/gif';
+  if (matchesImageSignature(bytes, 0, [0x52, 0x49, 0x46, 0x46])
+    && matchesImageSignature(bytes, 8, [0x57, 0x45, 0x42, 0x50])) return 'image/webp';
+  return null;
+}
+
 export const SESSION_MEDIA_VIDEO_MIME_TYPES_V1 = [
   'video/webm',
   'video/mp4',

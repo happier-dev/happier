@@ -21,6 +21,7 @@ import { settingsDefaults } from '@/sync/domains/settings/settings';
 import type { Message, UserTextMessage } from "@happier-dev/session-core/messages";
 import { resolveTranscriptToolRouteMessageId } from "@/components/sessions/transcript/transcriptSessionCommon";
 import type { MediaStageProps } from '@/components/ui/media/stage/mediaStageItems';
+import { HOME_PICTURE_UPLOAD_IDS_META_KEY } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { DEFAULT_SESSION_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/sessionCapabilities';
 import { PENDING_INPUT_PROTOCOL_VERSION_V4 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import {
@@ -1342,6 +1343,32 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
         const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />);
 
         expect(screen.tree.toJSON()).toBeNull();
+    });
+
+    it('opens a committed Home picture for a transcript-only reader', async () => {
+        const { MessageView } = await import('./MessageView');
+        const uploadId = 'home-picture';
+        const requests: string[] = [];
+        const served = await serveStructuredSubmitHome(request => {
+            requests.push(request.path);
+            if (request.path !== `/v1/sessions/s1/messages/published-message/pictures/${uploadId}`) return undefined;
+            return new Response(Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL5sAAAAASUVORK5CYII='), character => character.charCodeAt(0)),
+                { headers: { 'Content-Type': 'image/png' } });
+        });
+        const message: UserTextMessage = {
+            kind: 'user-text', id: 'local-render-id', realID: 'published-message', localId: 'original-local-id', createdAt: 1,
+            text: 'Show this picture', meta: { [HOME_PICTURE_UPLOAD_IDS_META_KEY]: [uploadId] },
+        };
+        const source = createStructuredTranscriptSource({ serverId: served.homes.review!.id, interaction: viewOnlyInteraction });
+        const screen = await renderWithSessionTranscriptSource(<MessageView message={message} metadata={null} sessionId="s1" />,
+            { ...source, kind: 'app' });
+        await vi.waitFor(() => expect(screen.findByTestId(`message-attachments-inline-image-preview:${uploadId}`)).not.toBeNull());
+        expect(requests).toContain(`/v1/sessions/s1/messages/published-message/pictures/${uploadId}`);
+        modalShowSpy.mockClear();
+        await screen.pressByTestIdAsync(`message-attachments-inline-image:${uploadId}`);
+        expect(modalShowSpy).toHaveBeenCalledTimes(1);
+        const modalConfig = modalShowSpy.mock.calls[0]?.[0] as { props?: MediaStageProps } | undefined;
+        expect(modalConfig?.props).toMatchObject({ initialIndex: 0, items: [{ kind: 'image' }] });
     });
 
     it('renders a placeholder tile for inline image attachments when the attachment exceeds the preview budget', async () => {

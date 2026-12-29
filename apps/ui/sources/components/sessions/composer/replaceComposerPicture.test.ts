@@ -51,10 +51,12 @@ describe('composer picture replacement', () => {
     const source = { kind: 'memory' as const, bytes: new Uint8Array([9, 8, 7]), name: 'Marked.png', mimeType: 'image/png' };
     expect(replaceComposerPicture(occurrence, { source, edit: { original, document } })).toBe(true);
     expect(replaceDrafts).toHaveBeenCalledTimes(1);
-    expect(drafts[3]).toEqual({ id: '3', status: 'pending', source, edit: { original, document } });
+    expect(drafts[3]).toEqual({ id: '3', status: 'pending', source, edit: { original, document }, sourceRevision: expect.any(String) });
+    const replacedSourceRevision = drafts[3]!.sourceRevision;
     for (let i = 0; i < 20; i++) if (i !== 3) expect(drafts[i]).toBe(previous[i]);
     expect(replaceComposerPicture(occurrence, { source: original })).toBe(true);
     expect(drafts[3]!.source).toBe(original);
+    expect(drafts[3]!.sourceRevision).not.toBe(replacedSourceRevision);
     expect(createHash('sha256').update(original.bytes).digest('hex')).toBe(createHash('sha256').update((drafts[3]!.source as typeof original).bytes).digest('hex'));
     expect(drafts[3]!.edit).toBeUndefined();
   });

@@ -1,6 +1,7 @@
 import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import { createHash, randomUUID } from 'node:crypto';
 
+import { HOME_PICTURE_CUSTODY_LOCAL_ID_META_KEY, HOME_PICTURE_UPLOAD_IDS_META_KEY } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from "@happier-dev/protocol/sessions/messages/spawnedFirstTurn";
 import { APPROVAL_RESULT_LOCAL_ID_PREFIX } from "@happier-dev/protocol/approvals/approvalRequestV1";
 import { restoreRestrictedSessionSignInInTx } from '@/app/auth/accountSignIns';
@@ -16,7 +17,7 @@ import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 import { isTransactionStorageError } from '@/storage/transactionErrors';
 import { PENDING_TRANSACTION_RETRY_AFTER_MS } from './pendingTransactionRetry';
 import { admitPendingResetWitness, canPendingResetEndOnMachine, pendingResetStartActionWhere, queuedPrimaryPendingWhere } from './pendingResetCustody';
-import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
+import { normalizeSessionMessageContentForStorage, stripUnboundHomePictureCustody } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
 import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmission, isSameSessionInputAdmissionIssuer, readCurrentSessionInputMachineTargetInTx, readRetainedSessionMachineBinding, readStoredCommittedSessionInputMachineTarget, readStoredSessionMachineBinding, resolveCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx, areCurrentSessionInputMachineTargetsInTx, SessionInputPermissionModesDisjointError } from "@/app/session/messages/sessionInputAdmission";
 import { markSessionProjectionRecipientsChanged, type SessionRecipientCursor, type SessionRecipientPublication } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
@@ -944,7 +945,7 @@ type PendingMessageInput = {
     requestEqualityEvidenceV1?: SessionInputRequestEqualityEvidenceV1;
     diagnosticCorrelationId?: string;
     homeCloudAction?: Readonly<{ placement: HomeSessionRuntimePlacement; requestId: HomeCloudRequester['requestId'];
-        workflowInvocation?: HomeCloudRequester['workflowInvocation'] }>;
+        workflowInvocation?: HomeCloudRequester['workflowInvocation']; bindPicturesInTx?(tx: Tx): Promise<boolean> }>;
 } & (
     | Readonly<{ ciphertext: string; content?: never }>
     | Readonly<{ content: PrismaJson.SessionPendingMessageContent; ciphertext?: never }>
@@ -1244,7 +1245,9 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
     }
     if (rawContent.t === "encrypted" && (!rawContent.c || typeof rawContent.c !== "string")) return { ok: false, error: "invalid-params" };
     if (rawContent.t === "plain" && !("v" in rawContent)) return { ok: false, error: "invalid-params" };
-    const content = normalizeSessionMessageContentForStorage(rawContent);
+    const content = normalizeSessionMessageContentForStorage(
+        params.homeCloudAction?.bindPicturesInTx ? rawContent : stripUnboundHomePictureCustody(rawContent),
+    );
     if (!content) return { ok: false, error: "invalid-params" };
     if (admission.kind === 'machine' && params.reply) {
         params = { ...params, reply: bindWorkflowReplyAdmission(params.reply, content) };
@@ -2256,6 +2259,10 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     sessionActionOrigin: admission.sessionActionOrigin,
                 })
                 : requesterBootstrap;
+            const bindPicturesInTx = params.homeCloudAction?.bindPicturesInTx;
+            if (bindPicturesInTx && !await bindPicturesInTx(tx)) {
+                return { ok: false, error: 'invalid-params', admissionRejectionCode: 'session_input_invalid' } as const;
+            }
             const position = await peekNextPendingQueuePosition(tx, sessionId);
             const created = await tx.sessionPendingMessage.create({
                 data: {
@@ -4198,16 +4205,39 @@ export async function updatePendingMessage(params: {
                 admittedTarget: retainedReceipt?.admittedTarget,
                 callerInputConstraints: params.authentication.callerInputConstraints ?? params.authentication.apiTokenGrant,
                 sentByEmbedVisitor: params.authentication.sentByEmbedVisitor });
-            // The Home's own provider acts for whoever wrote the words it runs, with that person's sign-in.
+            // A picture stays with the requester and occurrence that admitted its bytes.
             const cloudRequester = readHomeCloudPendingRequester(existing.requesterBootstrap);
+            const retainedMeta = cloudRequester ? readPlainMessageMeta(existing.content) : undefined;
+            const pictureRefs = retainedMeta?.[HOME_PICTURE_UPLOAD_IDS_META_KEY];
+            if (pictureRefs !== undefined && (cloudRequester?.accountId !== actorUserId
+                || cloudRequester.authentication?.embedVisitorCredentialId !== params.authentication.embedVisitorCredentialId)) {
+                return { ok: false, error: 'forbidden' } as const;
+            }
+            const meta = readPlainMessageMeta(content);
+            let editedContent = content;
+            if (pictureRefs !== undefined || meta?.[HOME_PICTURE_UPLOAD_IDS_META_KEY] !== undefined
+                || meta?.[HOME_PICTURE_CUSTODY_LOCAL_ID_META_KEY] !== undefined) {
+                if (content.t !== 'plain' || !content.v || typeof content.v !== 'object' || Array.isArray(content.v)) {
+                    return { ok: false, error: 'invalid-params' } as const;
+                }
+                const editedMeta = { ...meta };
+                delete editedMeta[HOME_PICTURE_UPLOAD_IDS_META_KEY];
+                delete editedMeta[HOME_PICTURE_CUSTODY_LOCAL_ID_META_KEY];
+                if (pictureRefs !== undefined) {
+                    editedMeta[HOME_PICTURE_UPLOAD_IDS_META_KEY] = pictureRefs;
+                    editedMeta[HOME_PICTURE_CUSTODY_LOCAL_ID_META_KEY] =
+                        retainedMeta?.[HOME_PICTURE_CUSTODY_LOCAL_ID_META_KEY] ?? localId;
+                }
+                editedContent = { t: 'plain', v: { ...content.v, meta: editedMeta } };
+            }
 
             await tx.sessionPendingMessage.update({
                 where: { sessionId_localId: { sessionId, localId } },
                 data: {
-                    content,
+                    content: editedContent,
                     ...(params.usageTimingV1 !== undefined
                         ? { usageTimingV1: params.usageTimingV1 ?? getActivePrismaRuntime().DbNull }
-                        : isDeepStrictEqual(existing.content, content) ? {}
+                        : isDeepStrictEqual(existing.content, editedContent) ? {}
                             : { usageTimingV1: getActivePrismaRuntime().DbNull }),
                     messageRole,
                     requestEqualityEvidenceV1: getActivePrismaRuntime().DbNull,
@@ -5637,6 +5667,13 @@ export async function sendPendingDeliveryAsNew(params: {
                 select: { targetExecutionRunId: true, status: true, deliveryState: true, messageRole: true, content: true, requestedAction: true },
             });
             const replacementAction = { v: 1, kind: "enqueue" } as const;
+            const cloudRequester = readHomeCloudPendingRequester(existing.requesterBootstrap);
+            // A replacement gets a new delivery and keeps its original admitted picture custody.
+            if (cloudRequester && readPlainMessageMeta(existing.content)?.[HOME_PICTURE_UPLOAD_IDS_META_KEY] !== undefined
+                && (cloudRequester.accountId !== actorUserId
+                    || cloudRequester.authentication?.embedVisitorCredentialId !== params.authentication.embedVisitorCredentialId)) {
+                return { ok: false, error: "forbidden" } as const;
+            }
             if (alreadyResent) {
                 if (
                     replacement
@@ -5670,7 +5707,6 @@ export async function sendPendingDeliveryAsNew(params: {
             const session = await tx.session.findUniqueOrThrow({ where: { id: sessionId },
                 select: { id: true, accountId: true, runtimeMachineTarget: true, active: true } });
             // The Home's own provider acts for whoever wrote it. A computer's key packet stays with the first delivery.
-            const cloudRequester = readHomeCloudPendingRequester(existing.requesterBootstrap);
             await tx.sessionPendingMessage.create({
                 data: {
                     sessionId,

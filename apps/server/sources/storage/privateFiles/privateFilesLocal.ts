@@ -70,7 +70,9 @@ async function ensureSafeParentDirectories(resolved: ResolvedPrivateFilePath): P
         current = join(current, part);
         const stats = await readOptionalPathStats(current);
         if (!stats) {
-            await mkdir(current);
+            await mkdir(current).catch((error: NodeJS.ErrnoException) => {
+                if (error.code !== "EEXIST") throw error;
+            });
             await assertSafeDirectory(current);
             continue;
         }
