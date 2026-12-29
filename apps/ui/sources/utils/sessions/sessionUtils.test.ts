@@ -2593,3 +2593,12 @@ describe('reachable target session display helpers', () => {
         expect(getSessionAvatarId(session)).toBe('machine-target:/Users/test/workspace/live');
     });
 });
+
+it.each(['C:\\work\\demo\\', 'C:/work/demo/', 'C:/work\\demo\\'])(
+    'names an unnamed Session by the Windows folder in %s',
+    async (path) => {
+        const { getSessionName } = await import('./sessionUtils');
+        const session = createBaseSession({ metadata: { host: 'devbox', path } });
+        expect(getSessionName(session, undefined, { snapshotOnly: true })).toBe('demo');
+    },
+);

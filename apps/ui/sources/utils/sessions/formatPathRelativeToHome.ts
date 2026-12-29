@@ -1,7 +1,7 @@
 import { readMachineMemberHomeRelativePathV1, readMachineMemberWorkspaceRelativePathV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 
 import { t } from '@/text';
-import { resolveAbsolutePath } from '@/utils/path/pathUtils';
+import { leafFolderName, resolveAbsolutePath } from '@/utils/path/pathUtils';
 
 /**
  * A separated member's workspace is a place of its own, apart from the member's home: its root reads
@@ -67,5 +67,5 @@ export function readSessionPathName(path: string): string | null {
     const relative = readMachineMemberWorkspaceRelativePathV1(path);
     if (relative === '') return t('workspacePresentation.memberWorkspace');
     if (readMachineMemberHomeRelativePathV1(path) === '') return t('workspacePresentation.homeFolder');
-    return path.split('/').filter(Boolean).pop() ?? null;
+    return leafFolderName(path);
 }
