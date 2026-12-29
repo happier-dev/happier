@@ -13,6 +13,8 @@ import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { useSettingActionWriter } from './useSettingActionWriter';
 import { getPreferredLanguage, setPreferredLanguageFromSettings } from '@/text/i18n';
+import { t } from '@/text';
+import { Modal } from '@/modal';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -72,8 +74,17 @@ describe('remaining preference Action ingress', () => {
                         && typeof node.props.onValueChange === 'function')[0]!.props.onValueChange(true); });
                 }
             };
+            vi.mocked(Modal.alert).mockClear();
             await change();
             expect(choice.read()).toBe(false);
+            if (choice.anchor === 'servers.standardOnly') {
+                await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(
+                    expect.any(String),
+                    t('actionConfirmations.turnedOffMessage'),
+                    expect.arrayContaining([expect.objectContaining({ text: t('actionConfirmations.openActionSettings') })]),
+                ));
+                expect(screen.findByTestId('settings.server.standardOnly.switch')?.props.value).toBe(false);
+            }
             await act(async () => { account.replaceSettings(settingsParse({ ...baseline,
                 actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
             })); });

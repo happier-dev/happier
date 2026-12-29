@@ -26,7 +26,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { useLocalSetting } from '@/sync/domains/state/storage';
 import { findPersonalHomeBootstrapCompletedProfile, resolveServerProfileScopeId, type ServerProfile } from '@/sync/domains/server/serverProfiles';
-import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
+import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -92,7 +92,7 @@ export const HomesDeviceScreen = React.memo(function HomesDeviceScreen() {
     const router = useRouter();
     const { controller } = useHomesCollection();
     const homeApplicationCarrierEligibility = useLocalSetting('homeApplicationCarrierEligibility');
-    const writeSetting = useSettingActionWriter();
+    const { setSetting } = useSettingActionFeedback();
     const [connectionDetailsExpanded, setConnectionDetailsExpanded] = React.useState(false);
     // The managed Personal Home this desktop runs is administered from its Home console (Runtime).
     const personalHomeProfile = React.useMemo(
@@ -120,7 +120,7 @@ export const HomesDeviceScreen = React.memo(function HomesDeviceScreen() {
                         testID="settings.server.standardOnly.switch"
                         value={homeApplicationCarrierEligibility === 'standard_only'}
                         onValueChange={(enabled) => {
-                            void writeSetting(SERVERS_SETTINGS.settings.standardOnly, enabled);
+                            void setSetting(SERVERS_SETTINGS.settings.standardOnly, enabled);
                         }}
                     />}
                 />
