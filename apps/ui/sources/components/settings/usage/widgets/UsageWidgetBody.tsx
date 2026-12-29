@@ -167,7 +167,7 @@ export const UsageWidgetBody = React.memo(function UsageWidgetBody(
 type UsageQueryWidgetBodyInput = UsageWidgetBodyInput & Readonly<{ id: UsageQueryWidgetId }>;
 
 const UsageStandaloneQueryWidgetBody = React.memo(function UsageStandaloneQueryWidgetBody(props: UsageQueryWidgetBodyInput) {
-  if (props.widgetSurface && (props.id === 'usage_resets' || props.id === 'usage_plan_fit' || props.id === 'usage_projections')) {
+  if (props.widgetSurface) {
     return <UsageStandalonePageAuthority serverId={props.serverId}>
       <UsageQueryWidgetBody {...props} />
     </UsageStandalonePageAuthority>;
