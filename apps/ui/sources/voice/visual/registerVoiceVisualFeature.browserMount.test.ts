@@ -220,6 +220,58 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
         }
     });
 
+    it.each(['auto', 'live_watch'] as const)('keeps the person’s mark and lets Local Voice move its own arrow in %s', async (observationMode) => {
+        const { feature, selection, attempt } = await mountedBrowser('see');
+        const { stopControl, readView } = await mountBrowserControl(selection);
+        const source = { uri: 'data:image/png;base64,CQ==', width: 1000, height: 1000, scale: 1 };
+        const { adapter, stopAnnotation } = await mountBrowserDraft(selection, readView, source);
+        const { getStorage } = await import('@/sync/domains/state/storage');
+        const storage = getStorage();
+        const previous = storage.getState();
+        const personMark = { id: 'my-mark', kind: 'rectangle', rect: { x: 10, y: 10, width: 40, height: 40 },
+            color: 'blue', size: 'm' } as const;
+        const arrow = { id: 'voice-arrow', kind: 'arrow', from: { x: 0, y: 0 }, to: { x: 100, y: 100 },
+            color: 'red', size: 'm' } as const;
+        try {
+            storage.setState({ settingsScope: scope, settings: { ...previous.settings, voice: { ...previous.settings.voice,
+                visual: { ...previous.settings.voice.visual, observationMode } } } });
+            await adapter.applyOperations?.({ operations: [{ kind: 'mark.add', mark: personMark }] });
+            const first = await feature.prepareSharedSpokenTurn('add-arrow', 'Local conversation', attempt.signal, true);
+            if (first?.status !== 'sent') throw new Error('Expected the held Browser picture');
+            const original = first.result.images[0]?.annotation;
+            if (!original) throw new Error('Expected an addressable Browser picture');
+            expect(original.marks?.marks).toEqual([personMark]);
+            expect(feature.executeComputerAnnotation({ actionId: 'media.annotation.apply', input: {
+                scope, target: { kind: 'capture', captureRef: original.captureId }, operations: [{ kind: 'mark.add', mark: arrow }],
+            } })).toEqual({ status: 'replaced' });
+
+            const second = await feature.prepareSharedSpokenTurn('move-arrow', 'Local conversation', attempt.signal, true);
+            if (second?.status !== 'sent') throw new Error('Expected the held Browser picture on the next question');
+            expect(second.result.images).toHaveLength(1);
+            expect(second.result.images[0]?.bytes).toEqual(first.result.images[0]?.bytes);
+            const next = second.result.images[0]?.annotation;
+            if (!next) throw new Error('Expected an addressable Browser picture');
+            expect(next.marks?.marks).toEqual([personMark]);
+            expect(next.voiceMarks?.marks).toEqual([arrow]);
+            const moved = { ...arrow, to: { x: 150, y: 200 } };
+            expect(feature.executeComputerAnnotation({ actionId: 'media.annotation.apply', input: {
+                scope, target: { kind: 'capture', captureRef: next.captureId }, operations: [{ kind: 'mark.update', mark: moved }],
+            } })).toEqual({ status: 'replaced' });
+            expect(feature.readBrowserPictures(scope, selection.target)?.readGuidance(adapter.readFrozenDraft?.() ?? null)?.voice.marks)
+                .toEqual([moved]);
+            expect(adapter.readFrozenDraft?.()?.document.marks).toEqual([personMark]);
+
+            feature.stopSharing(selection);
+            expect(second.result.source.isCurrent?.()).toBe(false);
+            expect(await feature.prepareSharedSpokenTurn('after-stop', 'Local conversation', attempt.signal, true)).toBeNull();
+        } finally {
+            storage.setState({ settingsScope: previous.settingsScope, settings: previous.settings });
+            stopAnnotation();
+            stopControl();
+            attempt.abort();
+        }
+    });
+
     it.each(['crop', 'element', 'arrow', 'large', 'wide'] as const)('sends one framed Browser picture from the %s tool', async (tool) => {
         const { feature, selection, attempt } = await mountedBrowser('see');
         const { stopControl, readView } = await mountBrowserControl(selection);

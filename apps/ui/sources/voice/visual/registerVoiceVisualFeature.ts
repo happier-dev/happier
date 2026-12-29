@@ -248,8 +248,10 @@ function readSharedBrowserObservation(
                 if (!isCurrent()) return null;
                 const { uri, width, height, scale } = marked.source;
                 if (localVoice && !concealment && uri.startsWith(prefix)) {
+                    const voiceMarks = held?.readGuidance(marked)?.voice;
                     return preparePicture({
                         kind: 'image', mimeType: 'image/png', bytes: decodeBase64(uri.slice(prefix.length)), marks: marked.document,
+                        ...(voiceMarks ? { voiceMarks } : {}),
                     }, { width, height, scale }, target.navigationGeneration, signal);
                 }
                 const [{ flattenAnnotatedImage }, { focusMarkedImage, omitCoveredWords }] = await Promise.all([
