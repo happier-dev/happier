@@ -3939,7 +3939,7 @@ function deferActionPort<T>(create: () => T): () => T {
       accountIdentityConnectAction: args => readCertificateIdentity().execute(args),
       accountSecurityGetAction: async ({ signal }) => {
         accountContext.assertCurrent();
-        const result = await settleTypedAppFailure(() => fetchAccountSecurity(accountContext.request, signal));
+        const result = await settleTypedAppFailure(() => fetchAccountSecurity(accountContext.request, signal, { includeEncryptionOffPreview: true }));
         accountContext.assertCurrent();
         return result;
       },

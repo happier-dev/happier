@@ -88,6 +88,9 @@ const TransitionRequestDigestWireV1Schema = lazyZodSchema(() =>
   z.string().check(z.regex(/^aemrb1_[A-Za-z0-9_-]{43}$/)),
 );
 
+/** Only readers that opt in get the advisory encryption-off preview. */
+export const ACCOUNT_SECURITY_ENCRYPTION_OFF_PREVIEW_PURPOSE_V1 = 'account-security:encryption-off-preview';
+
 /** Older strict readers retain the existing Account Security response. */
 export const ACCOUNT_SECURITY_RECOVERY_ROTATION_ACCEPT_V1 = 'application/json; happier-recovery-rotation=1';
 
@@ -134,6 +137,7 @@ export const AccountSecurityGetResponseV1Schema = lazyZodSchema(() =>
   z.strictObject({
     v: z.literal(1),
     recoveryKeyRotation: z.optional(z.literal('available')),
+    encryptionOffSignInWarning: z.optional(z.string()),
     encryptionMode: z.enum(['plain', 'e2ee']),
     nativeEmail: z.nullable(z.string()),
     password: z.discriminatedUnion('status', [

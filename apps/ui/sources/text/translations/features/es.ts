@@ -3422,6 +3422,7 @@ const es: Copy = {
     encryptionKeepAccessGroups: ({ count }: { count: number }) => `${count} ${count === 1 ? 'grupo' : 'grupos'}`,
     encryptionKeepAccessShowNames: 'Mostrar nombres',
     encryptionRecoveryKeyRequired: "Introduce tu clave de recuperación para continuar. La clave permanece en este dispositivo.",
+    encryptionOffSignInWarning: ({ provider }: { provider: string }) => `Añade antes una contraseña u otro método de inicio de sesión, porque después no podrás iniciar sesión en este Home con ${provider} y no tendrás otra forma de entrar.`,
     encryptionStaysOnHere: "Este Home no permite volver a desactivar el cifrado.",
     encryptionUpdateRequired: "Actualiza Happier en este dispositivo y vuelve a activar el cifrado de extremo a extremo.",
     encryptionSetupRequiredForSharedReaders: "El cifrado de extremo a extremo está activado. Algunas personas deben terminar de configurar el cifrado para poder abrir el contenido compartido.",

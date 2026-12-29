@@ -3539,6 +3539,7 @@ const pl: Copy = {
     encryptionKeepAccessGroups: ({ count }: { count: number }) => `${count} ${count === 1 ? 'grupa' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'grupy' : 'grup'}`,
     encryptionKeepAccessShowNames: 'Pokaż nazwy',
     encryptionRecoveryKeyRequired: "Wpisz klucz odzyskiwania, aby kontynuować. Klucz pozostaje na tym urządzeniu.",
+    encryptionOffSignInWarning: ({ provider }: { provider: string }) => `Najpierw dodaj hasło lub inną metodę logowania, bo po tej zmianie nie zalogujesz się do tego Home za pomocą ${provider} i nie będziesz mieć innego sposobu dostępu.`,
     encryptionStaysOnHere: "Ten Home nie pozwala później wyłączyć szyfrowania.",
     encryptionUpdateRequired: "Zaktualizuj Happier na tym urządzeniu i ponownie włącz szyfrowanie od końca do końca.",
     encryptionSetupRequiredForSharedReaders: "Szyfrowanie end-to-end jest włączone. Niektóre osoby muszą dokończyć konfigurację szyfrowania, zanim będą mogły otworzyć udostępnione treści.",

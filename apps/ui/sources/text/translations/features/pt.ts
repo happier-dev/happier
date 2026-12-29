@@ -3521,6 +3521,7 @@ const pt: Copy = {
     encryptionKeepAccessGroups: ({ count }: { count: number }) => `${count} ${count === 1 ? 'grupo' : 'grupos'}`,
     encryptionKeepAccessShowNames: 'Mostrar nomes',
     encryptionRecoveryKeyRequired: "Digite sua chave de recuperação para continuar. A chave fica neste dispositivo.",
+    encryptionOffSignInWarning: ({ provider }: { provider: string }) => `Adicione primeiro uma senha ou outro método de login, pois depois desta mudança você não poderá mais acessar este Home com ${provider} e não terá outra forma de entrar.`,
     encryptionStaysOnHere: "Este Home não permite desativar a criptografia depois.",
     encryptionUpdateRequired: "Atualize o Happier neste dispositivo e ative a criptografia de ponta a ponta novamente.",
     encryptionSetupRequiredForSharedReaders: "A encriptação de ponta a ponta está ativa. Algumas pessoas precisam concluir a configuração da encriptação antes de abrir o conteúdo partilhado.",

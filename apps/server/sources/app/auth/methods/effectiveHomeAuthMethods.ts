@@ -6,6 +6,7 @@ import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
 import {
     createProviderAuthMethodActionTable,
     isAccountProvisionModePermittedByHomePolicy,
+    isAuthMethodActionEnabled,
     applyHomePolicyToAuthMethodDecision,
     projectProviderDecisionPresentation,
     resolveEffectiveAuthMethodDecisions,
@@ -365,16 +366,6 @@ function findHomeAuthMethodDecision(result: EffectiveHomeAuthMethodsResult, meth
     if (result.status !== "ready") return undefined;
     const id = normalizeId(methodId);
     return result.decisions.find((decision) => decision.id === id);
-}
-
-function isAuthMethodActionEnabled(
-    decision: EffectiveAuthMethodDecision | undefined,
-    actionId: AuthMethodActionId,
-    mode?: EffectiveAuthMethodAction["mode"],
-): boolean {
-    return decision?.actions.some((action) => action.enabled
-        && action.id === actionId
-        && (mode === undefined || action.mode === mode || action.mode === "either")) === true;
 }
 
 /** Use an already resolved Home policy for ordinary method admission. */

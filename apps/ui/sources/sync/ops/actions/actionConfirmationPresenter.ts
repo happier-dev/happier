@@ -156,7 +156,7 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
         teamMembersQueryKey('all'))?.data?.some(member => member.id === removedMember.data.membershipId && member.accountId === reading.text) === true;
     const present = (reviewPreview: unknown) => presentActionApproval({ ...presentationInput,
       gatewayDestination: machine?.text || null,
-      preview: reviewPreview, kind: 'confirmation', removedAccountKey, heldByProvider, providerKeyStays, subject: reading.named && !idInDetails ? reading.text : null, role, formatPath });
+      preview: reviewPreview, kind: 'confirmation', accountScope: accountContext, removedAccountKey, heldByProvider, providerKeyStays, subject: reading.named && !idInDetails ? reading.text : null, role, formatPath });
     const presentation = present(preview);
     const removalNotices: (string | null)[] = [];
     if (removedMember?.success) {

@@ -60,7 +60,8 @@ import { presentLocalServiceControlApproval, presentLocalServiceShareApproval, r
 import { isRequesterAppWorkflowStartV1, type ApprovalRequest, type StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { DiscussionPostInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { isDiscussionPostActionIdV1, type DiscussionExternalSourceV1 } from '@happier-dev/protocol/discussions';
-import { readAccountEncryptionConversionApprovalCopyV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
+import { readEncryptionOffSignInWarning } from '@/components/settings/account/accountSecurityProjectionStore';
+import { isAccountEncryptionDowngradeSettingsInvocationV1, readAccountEncryptionConversionApprovalCopyV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { SettingsDeclarationActionInputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -85,6 +86,7 @@ export type ActionApprovalPresentationInput = Readonly<{
     actionId: string;
     /** Immediate product consent names the operation; retained requests keep their approval verb. */
     kind?: 'confirmation';
+    accountScope?: Readonly<{ serverId: string; accountId: string }>;
     actionArgs?: unknown;
     status?: ApprovalRequest['status'];
     execution?: ApprovalRequest['execution'];
@@ -500,9 +502,13 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         const consequence = t(settingsReview.summaryKey);
         const notice = readRecord(input.preview).accountEncryptionNotice;
         const limit = notice === ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE ? t('settingsAccount.encryptionStaysOnHere') : null;
+        const provider = input.kind === 'confirmation' && input.accountScope
+            && isAccountEncryptionDowngradeSettingsInvocationV1(input.actionArgs)
+            ? readEncryptionOffSignInWarning(input.accountScope) : undefined;
+        const signInWarning = provider ? t('settingsAccount.encryptionOffSignInWarning', { provider }) : null;
         return {
             title,
-            summary: limit ? `${consequence}\n\n${limit}` : consequence,
+            summary: [consequence, limit, signInWarning].filter(Boolean).join('\n\n'),
             confirmLabel: input.kind === 'confirmation' ? title : resolveActionConfirmVerb(undefined),
         };
     }

@@ -80,8 +80,9 @@ function openEntry(scopeKey: string): Entry {
         if (event.source === 'socket' && event.changesCatchUp) return;
         if (event.settingsDocumentChange === 'only') return;
         const accountChange = event.changeKinds?.includes('account') === true;
-        // Security mutations publish "self". Sign-in writes name their own row.
-        if (!event.changeKinds || (accountChange && (!event.entityIds || event.entityIds.includes('self')))) {
+        // Linked identities and Home authentication policy can change the Account's ways in.
+        if (!event.changeKinds || (accountChange && (!event.entityIds || event.entityIds.some(id =>
+            isAccountCurrentnessEntityIdV1(id) || id === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1)))) {
             current.projectionCurrent = false;
             current.latest += 1;
             current.inFlight = null;
@@ -116,6 +117,12 @@ export function observeAccountSecurityProjection(scopeKey: string, refresh: () =
     const current = entry?.scopeKey === scopeKey ? entry : openEntry(scopeKey);
     current.projectionReaders.add(refresh);
     return () => { current.projectionReaders.delete(refresh); };
+}
+
+/** Advisory confirmation copy requires the current projection for this exact scope. */
+export function readEncryptionOffSignInWarning(scope: Readonly<{ serverId: string; accountId: string }>): string | undefined {
+    const scopeKey = accountSecurityProjectionScopeKey(scope.serverId, scope.accountId);
+    return entry?.scopeKey === scopeKey && entry.projectionCurrent ? entry.projection?.encryptionOffSignInWarning : undefined;
 }
 
 /** The last projection read for this exact scope, or null. */

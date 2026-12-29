@@ -131,6 +131,16 @@ export function createProviderAuthMethodActionTable(
     };
 }
 
+export function isAuthMethodActionEnabled(
+    decision: EffectiveAuthMethodDecision | undefined,
+    actionId: AuthMethodActionId,
+    mode?: EffectiveAuthMethodAction["mode"],
+): boolean {
+    return decision?.actions.some((action) => action.enabled
+        && action.id === actionId
+        && (mode === undefined || action.mode === mode || action.mode === "either")) === true;
+}
+
 function actionHasPermittedAccountMode(
     action: EffectiveAuthMethodAction,
     permittedModes: readonly AccountProvisionMode[],

@@ -3527,6 +3527,7 @@ const ca: Copy = {
     encryptionKeepAccessGroups: ({ count }: { count: number }) => `${count} ${count === 1 ? 'grup' : 'grups'}`,
     encryptionKeepAccessShowNames: 'Mostra els noms',
     encryptionRecoveryKeyRequired: "Introdueix la clau de recuperació per continuar. La clau es queda en aquest dispositiu.",
+    encryptionOffSignInWarning: ({ provider }: { provider: string }) => `Afegeix primer una contrasenya o un altre mètode d’inici de sessió, perquè després ja no podràs iniciar sessió en aquest Home amb ${provider} i no tindràs cap altra manera d’entrar-hi.`,
     encryptionStaysOnHere: "Aquesta Home no et permet tornar a desactivar el xifratge.",
     encryptionUpdateRequired: "Actualitza Happier en aquest dispositiu i torna a activar el xifratge d’extrem a extrem.",
     encryptionSetupRequiredForSharedReaders: "El xifrat d’extrem a extrem està activat. Algunes persones han de completar la configuració del xifrat abans de poder obrir el contingut compartit.",

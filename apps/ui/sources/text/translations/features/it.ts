@@ -3534,6 +3534,7 @@ const it: Copy = {
     encryptionKeepAccessGroups: ({ count }: { count: number }) => `${count} ${count === 1 ? 'gruppo' : 'gruppi'}`,
     encryptionKeepAccessShowNames: 'Mostra i nomi',
     encryptionRecoveryKeyRequired: "Inserisci la chiave di recupero per continuare. La chiave resta su questo dispositivo.",
+    encryptionOffSignInWarning: ({ provider }: { provider: string }) => `Aggiungi prima una password o un altro metodo di accesso, perché dopo questa modifica non potrai più accedere a questo Home con ${provider} e non avrai altri modi per entrare.`,
     encryptionStaysOnHere: "Questo Home non consente di disattivare di nuovo la crittografia.",
     encryptionUpdateRequired: "Aggiorna Happier su questo dispositivo, poi riattiva la crittografia end-to-end.",
     encryptionSetupRequiredForSharedReaders: "La crittografia end-to-end è attiva. Alcune persone devono completare la configurazione della crittografia prima di aprire i contenuti condivisi.",

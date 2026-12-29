@@ -3430,6 +3430,7 @@ const zhHans: Copy = {
     encryptionKeepAccessGroups: ({ count }: { count: number }) => `${count}个群组`,
     encryptionKeepAccessShowNames: '显示名称',
     encryptionRecoveryKeyRequired: "输入恢复密钥以继续。密钥保留在此设备上。",
+    encryptionOffSignInWarning: ({ provider }: { provider: string }) => `请先添加密码或其他登录方式，因为更改后你将无法再使用 ${provider} 登录此 Home，也没有其他登录方式。`,
     encryptionStaysOnHere: "此 Home 不允许之后再关闭加密。",
     encryptionUpdateRequired: "请先在此设备上更新 Happier，然后重新开启端到端加密。",
     encryptionSetupRequiredForSharedReaders: "端到端加密已开启。部分共享对象需要先完成加密设置，才能打开共享内容。",

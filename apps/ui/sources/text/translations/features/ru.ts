@@ -3538,6 +3538,7 @@ const ru: Copy = {
     encryptionKeepAccessGroups: ({ count }: { count: number }) => `${count} ${count % 10 === 1 && count % 100 !== 11 ? 'группа' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'группы' : 'групп'}`,
     encryptionKeepAccessShowNames: 'Показать имена',
     encryptionRecoveryKeyRequired: "Введите ключ восстановления, чтобы продолжить. Ключ остаётся на этом устройстве.",
+    encryptionOffSignInWarning: ({ provider }: { provider: string }) => `Сначала добавьте пароль или другой способ входа, поскольку после этого вы больше не сможете войти в этот Home через ${provider}, а другого способа входа у вас нет.`,
     encryptionStaysOnHere: "Этот Home не позволяет потом отключить шифрование.",
     encryptionUpdateRequired: "Обновите Happier на этом устройстве и снова включите сквозное шифрование.",
     encryptionSetupRequiredForSharedReaders: "Сквозное шифрование включено. Некоторым участникам нужно завершить настройку шифрования, прежде чем они смогут открыть общий контент.",

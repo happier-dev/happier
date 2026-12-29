@@ -163,6 +163,8 @@ const { writeNotificationChannelCatalogInContext } = await import('@/sync/api/ac
 const { readSavedSecretReferenceInContext } = await import('@/sync/api/account/apiSavedSecretCatalog');
 const { executeSessionFollowAction } = await import('@/sync/api/session/sessionFollowApi');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { useAccountSecurityProjection } = await import('./useAccountSecurityProjection');
+const { readEncryptionOffSignInWarning } = await import('./accountSecurityProjectionStore');
 const { AccountEncryptionSettingsSection } = await import('./AccountEncryptionSettingsSection');
 const { renderScreen, renderSettingsView } = await import('@/dev/testkit');
 const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
@@ -502,17 +504,22 @@ it.each([false, true])('converts an enrolled Account with a purposes row present
 
 type CurrentAccount = Parameters<Parameters<typeof withCurrentAccount>[0]>[0];
 
+function ReadAccountSecurityForEncryptionReview() {
+    useAccountSecurityProjection();
+    return null;
+}
+
 async function withEncryptionSettings({ scope, credentials }: CurrentAccount,
     run: (toggle: (enable: boolean, options?: Readonly<{ approve?: boolean; inspectReview?: (summary: string | undefined, confirmLabel: unknown) => void | Promise<void>; closeRecovery?: () => void; enterRecovery?: Uint8Array; recoveryLocator?: Uint8Array;
         /** The switch refuses before it asks anything. */ refusesFirst?: true;
         /** Takes the switch's own work and goes on while it runs. */ running?: (work: Promise<void>) => void }>) => Promise<void>,
-        alert: MockInstance<typeof Modal.alertAsync>, screen: Awaited<ReturnType<typeof renderSettingsView>>) => Promise<void>) {
+        alert: MockInstance<typeof Modal.alertAsync>, screen: Awaited<ReturnType<typeof renderSettingsView>>) => Promise<void>, readAccountSecurity = false) {
     storage.getState().applySettingsLocal({ experiments: true, featureToggles: { 'encryption.accountOptOut': true },
         clientEncryptionRequirementV1: 'follow_account', clientEncryptionRequirementLocalV1: 'follow_account' });
     await updateEffectiveHomeViewState(current => ({ ...current, activeTargetKind: 'server', activeTargetId: scope.serverId }), { scope: 'tab' });
     const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
     const alert = vi.spyOn(Modal, 'alertAsync').mockResolvedValue();
-    const screen = await renderSettingsView(<AuthProvider initialCredentials={credentials}><ModalProvider><AccountEncryptionSettingsSection /></ModalProvider></AuthProvider>);
+    const screen = await renderSettingsView(<AuthProvider initialCredentials={credentials}><ModalProvider>{readAccountSecurity && <ReadAccountSecurityForEncryptionReview />}<AccountEncryptionSettingsSection /></ModalProvider></AuthProvider>);
     try {
         const switchControl = () => screen.findAllByTestId('settings-account-encryption-mode-switch')
             .find(node => typeof node.props.onValueChange === 'function');
@@ -575,6 +582,50 @@ async function withEncryptionSettings({ scope, credentials }: CurrentAccount,
         alert.mockRestore();
     }
 }
+
+it.each(['last company sign-in', 'another sign-in remains', 'unreadable', 'pending'] as const)(
+    'reviews turning encryption off with %s', async accountSecurity => {
+        await withCurrentAccount(async fixture => {
+            let securityReadCompleted = false;
+            let securityReadStarted = false;
+            let release = () => {};
+            const pending = new Promise<void>(resolve => { release = resolve; });
+            setRuntimeFetch(async (input, init) => {
+                if (new URL(String(input)).pathname !== '/v1/account/security' || securityReadStarted) return homeFetch(input, init);
+                securityReadStarted = true;
+                if (accountSecurity === 'pending') await pending;
+                if (accountSecurity === 'unreadable' || accountSecurity === 'pending') {
+                    securityReadCompleted = true;
+                    return new Response(null, { status: 503 });
+                }
+                const response = await homeFetch(input, init);
+                const body = await response.json() as object;
+                securityReadCompleted = true;
+                return Response.json({
+                    ...body,
+                    ...(accountSecurity === 'last company sign-in' ? { encryptionOffSignInWarning: 'Company sign-in' } : {}),
+                }, { status: response.status });
+            });
+            try {
+                await withEncryptionSettings(fixture, async toggle => {
+                    await vi.waitFor(() => expect(securityReadStarted).toBe(true));
+                    if (accountSecurity !== 'pending') await vi.waitFor(() => expect(securityReadCompleted).toBe(true));
+                    await toggle(false, { inspectReview: summary => {
+                        if (accountSecurity === 'last company sign-in') {
+                            expect(summary).toContain('settingsAccount.encryptionOffSignInWarning(provider=Company sign-in)');
+                        } else {
+                            expect(summary).not.toContain('settingsAccount.encryptionOffSignInWarning');
+                        }
+                    } });
+                    expect(migrations).toEqual([200]);
+                }, true);
+            } finally {
+                release();
+                setRuntimeFetch(homeFetch);
+            }
+        });
+    },
+);
 
 const alternateHomeUrl = 'https://encryption-settings-alternate.test';
 
@@ -1741,12 +1792,25 @@ it('turns encryption off with one Settings review when the action has waived app
 });
 
 it.each([
-    ['agent', 'default'], ['agent', 'waived'], ['cli', 'default'], ['cli', 'waived'],
-] as const)('shows the same Account encryption review when requested from %s with %s approval', async (surface, preference) => {
+    ['agent', 'default', false], ['agent', 'waived', true], ['cli', 'default', false], ['cli', 'waived', true],
+] as const)('shows the same Account encryption review when requested from %s with %s approval', async (surface, preference, projectionLoaded) => {
     await withCurrentAccount(async fixture => {
         await setEncryptionReviewPreference(fixture, preference);
+        let securityReads = 0;
+        setRuntimeFetch(async (input, init) => {
+            if (new URL(String(input)).pathname !== '/v1/account/security') return homeFetch(input, init);
+            securityReads += 1;
+            const response = await homeFetch(input, init);
+            return Response.json({
+                ...(await response.json() as object), encryptionOffSignInWarning: 'GitHub',
+            }, { status: response.status });
+        });
         await withEncryptionSettings(fixture, async () => {
             const { scope } = fixture;
+            if (projectionLoaded) {
+                await vi.waitFor(() => expect(readEncryptionOffSignInWarning(scope)).toBe('GitHub'));
+            }
+            const previousReads = securityReads;
             const signal = new AbortController().signal;
             const receive = createUiClientActionReverseHandler({ ...scope, isCurrent: () => !signal.aborted });
             const reverse = createClientActionReverseDispatcher(() => ({
@@ -1769,14 +1833,21 @@ it.each([
                     vi.waitFor(() => {
                         const review = vi.mocked(Modal.show).mock.calls.filter(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal').at(-1);
                         const chrome = review?.[0].chrome;
-                        expect(chrome?.kind === 'card' ? chrome.subtitle : undefined).toContain('settingsAccount.turnOffEncryptionSummary');
+                        const summary = chrome?.kind === 'card' ? chrome.subtitle : undefined;
+                        expect(summary).toContain('settingsAccount.turnOffEncryptionSummary');
+                        if (projectionLoaded) {
+                            expect(summary).toContain('settingsAccount.encryptionOffSignInWarning(provider=GitHub)');
+                        } else {
+                            expect(summary).not.toContain('settingsAccount.encryptionOffSignInWarning');
+                        }
                         return 'reviewed';
                     }, { timeout: 5000 }),
                 ])).resolves.toBe('reviewed');
             } finally { approval.settle(false); }
             await expect(result).resolves.toMatchObject({ ok: false });
             expect(migrations).toEqual([]);
-        });
+            expect(securityReads).toBe(previousReads);
+        }, projectionLoaded);
     }, 'rotated');
 });
 

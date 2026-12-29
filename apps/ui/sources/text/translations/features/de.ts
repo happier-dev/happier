@@ -3540,6 +3540,7 @@ const de: Copy = {
     encryptionKeepAccessGroups: ({ count }: { count: number }) => `${count} ${count === 1 ? 'Gruppe' : 'Gruppen'}`,
     encryptionKeepAccessShowNames: 'Namen anzeigen',
     encryptionRecoveryKeyRequired: "Gib deinen Wiederherstellungsschlüssel ein, um fortzufahren. Der Schlüssel bleibt auf diesem Gerät.",
+    encryptionOffSignInWarning: ({ provider }: { provider: string }) => `Füge zuerst ein Passwort oder eine andere Anmeldemethode hinzu, denn danach kannst du dich nicht mehr mit ${provider} in dieses Home einloggen und hast keine andere Möglichkeit, dich anzumelden.`,
     encryptionStaysOnHere: "Auf diesem Home kannst du die Verschlüsselung danach nicht wieder deaktivieren.",
     encryptionUpdateRequired: "Aktualisiere Happier auf diesem Gerät und aktiviere die Ende-zu-Ende-Verschlüsselung dann erneut.",
     encryptionSetupRequiredForSharedReaders: "Die Ende-zu-Ende-Verschlüsselung ist aktiv. Manche Personen müssen die Verschlüsselung noch einrichten, bevor sie geteilte Inhalte öffnen können.",

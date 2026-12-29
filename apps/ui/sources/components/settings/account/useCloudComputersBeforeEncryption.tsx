@@ -242,7 +242,8 @@ export function confirmEncryptionSwitch({ actionId, input, preview, context }: P
     cloudRunsStop: boolean, workingSessionNames: readonly string[], retainedFinishedRuns: number,
     access?: Awaited<ReturnType<typeof presentEncryptionKeepAccess>>): Promise<boolean> {
     const serverId = context.serverId ?? null;
-    const { title, summary, confirmLabel } = presentActionApproval({ actionId, actionArgs: input, preview, serverId, kind: 'confirmation' });
+    const accountScope = serverId && context.expectedAccountId ? { serverId, accountId: context.expectedAccountId } : undefined;
+    const { title, summary, confirmLabel } = presentActionApproval({ actionId, actionArgs: input, preview, serverId, kind: 'confirmation', accountScope });
     const deletes = computers.length > 0;
     const retainedHistory = retainedFinishedRuns > 0
         ? t(readAccountEncryptionConversionTargetV1(input) === 'e2ee' ? 'settingsAccount.encryptionRetainedFinishedRunsPlain'

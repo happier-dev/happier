@@ -1,9 +1,9 @@
-import { ACCOUNT_EMAIL_CHANGE_PATH_V1, ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_PATH_V1, ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1, ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, ACCOUNT_PASSWORD_REMOVE_PATH_V1, ACCOUNT_SECURITY_PATH_V1, ACCOUNT_SECURITY_RECOVERY_ROTATION_ACCEPT_V1, NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1, AccountEmailChangeCompleteRequestV1Schema, AccountEmailChangeRequestV1Schema, AccountEmailChangeRequestResponseV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordEnrollRequestV1Schema, AccountPasswordEnrollEmailRequestV1Schema, AccountPasswordRemoveRequestV1Schema, AccountSecurityGetRequestV1Schema, AccountSecurityGetResponseV1Schema, AccountSecurityRouteErrorV1Schema, AccountPasswordMutationResponseV1Schema, PasswordMutationPreparationRequestV1Schema, PasswordMutationPreparationResponseV1Schema, PlainPasswordResetSubmitRequestV1Schema, PlainPasswordResetSubmitResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
+import { ACCOUNT_SECURITY_ENCRYPTION_OFF_PREVIEW_PURPOSE_V1, ACCOUNT_EMAIL_CHANGE_PATH_V1, ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_PATH_V1, ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1, ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, ACCOUNT_PASSWORD_REMOVE_PATH_V1, ACCOUNT_SECURITY_PATH_V1, ACCOUNT_SECURITY_RECOVERY_ROTATION_ACCEPT_V1, NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1, AccountEmailChangeCompleteRequestV1Schema, AccountEmailChangeRequestV1Schema, AccountEmailChangeRequestResponseV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordEnrollRequestV1Schema, AccountPasswordEnrollEmailRequestV1Schema, AccountPasswordRemoveRequestV1Schema, AccountSecurityGetRequestV1Schema, AccountSecurityGetResponseV1Schema, AccountSecurityRouteErrorV1Schema, AccountPasswordMutationResponseV1Schema, PasswordMutationPreparationRequestV1Schema, PasswordMutationPreparationResponseV1Schema, PlainPasswordResetSubmitRequestV1Schema, PlainPasswordResetSubmitResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { createPasswordCredentialTargetDigestV1, createPasswordCredentialMutationDigestV1, type PasswordCredentialMutationV1 } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import { decodePasswordCredentialFieldV1, parseAccountPasswordCredentialV1, type AccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 
-import { requireNonMachinePresentUserSignIn } from "@/app/api/utils/requirePresentUser";
+import { isNonMachinePresentUserSignIn, requireNonMachinePresentUserSignIn } from "@/app/api/utils/requirePresentUser";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { eventRouter } from "@/app/events/eventRouter";
@@ -19,8 +19,8 @@ import { resolveAuthEmailReadiness } from "@/app/auth/email/resolveAuthEmailDeli
 import { createHomeAuthEmailDelivery } from "@/app/auth/email/homeAuthEmailDelivery";
 import type { AuthEmailDelivery } from "@/app/auth/email/authEmailDelivery";
 import { consumePasswordMutationKeyChallengeInTx, issuePasswordMutationKeyChallengeV1 } from "@/app/auth/keyChallengeV2";
-import { buildAccountLoginViabilityFactsAfterProviderRemoval, checkAccountRetainsLoginRouteForDecisions, readAccountLoginViabilityFactsAfterProviderRemovalInTx, resolveEffectiveAccountLoginMethodsForDecisions } from "@/app/auth/methods/effectiveAccountLoginMethods";
-import { captureHomeAuthenticationAvailabilityForWithdrawalInTx, isEffectiveHomeAuthMethodActionEnabledInTx, isResolvedHomeAuthMethodActionEnabled, resolveEffectiveHomeAuthMethodsInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
+import { buildAccountLoginViabilityFactsAfterProviderRemoval, checkAccountRetainsLoginRouteForDecisions, readAccountLoginViabilityFactsAfterProviderRemovalInTx, resolveEffectiveAccountLoginMethodsForDecisions, resolveEncryptionOffSignInWarningForDecisions } from "@/app/auth/methods/effectiveAccountLoginMethods";
+import { captureHomeAuthenticationAvailabilityForWithdrawalInTx, captureHomeAuthenticationAvailabilityInTx, isEffectiveHomeAuthMethodActionEnabledInTx, isResolvedHomeAuthMethodActionEnabled, resolveEffectiveHomeAuthMethodsInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { prepareE2eeAccountPasswordCredentialV1, preparePlainAccountPasswordCredentialV1, verifyAccountPasswordAuthenticationKey } from "@/app/auth/password/accountPasswordCredentialPreparation";
 import { isCurrentE2eePasswordEnvelopeBindingInTx, isE2eePasswordCredentialBoundToAccount } from "@/app/auth/password/e2eePasswordCredentialAccountBinding";
 import { replaceAccountPasswordCredentialAtRevisionInTx } from "@/app/auth/password/recoveryRotationPasswordCredential";
@@ -253,10 +253,27 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
             && row.encryptionMode === 'e2ee' && row.pqSigningPublicKey
             && row.xWingContentPublicKey && request.authAuthority === 'present_user' && request.authSignInId
             ? { recoveryKeyRotation: 'available' as const } : {};
+        let encryptionOffSignInWarning: string | undefined;
+        if (row.encryptionMode === 'e2ee' && isNonMachinePresentUserSignIn(request)
+            && request.headers['x-happier-request-purpose'] === ACCOUNT_SECURITY_ENCRYPTION_OFF_PREVIEW_PURPOSE_V1) {
+            // The preview is advisory. Account Security still returns its usual facts if this read fails.
+            encryptionOffSignInWarning = await (async () => {
+                const env = await readRequestHomeEnv(request);
+                return await inReadSnapshot(async tx => {
+                    const home = await captureHomeAuthenticationAvailabilityInTx(tx, { env });
+                    if (home.effectiveHome.status !== 'ready') return;
+                    const facts = await readAccountLoginViabilityFactsAfterProviderRemovalInTx(tx, {
+                        accountId: request.userId, env, excludedProviderId: null, identityEligibility: 'current',
+                    });
+                    return facts ? resolveEncryptionOffSignInWarningForDecisions(home.effectiveHome.decisions, facts, home.providerDescriptors) : undefined;
+                });
+            })().catch(() => undefined);
+        }
         return reply.send({
             v: 1, encryptionMode: row.encryptionMode, nativeEmail: row.AccountIdentity[0]?.providerUserId ?? null,
             password,
             ...recoveryKeyRotation,
+            ...(encryptionOffSignInWarning ? { encryptionOffSignInWarning } : {}),
         });
     });
 

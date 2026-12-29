@@ -3563,6 +3563,7 @@ const fr: Copy = {
     encryptionKeepAccessGroups: ({ count }: { count: number }) => `${count} ${count === 1 ? 'groupe' : 'groupes'}`,
     encryptionKeepAccessShowNames: 'Afficher les noms',
     encryptionRecoveryKeyRequired: "Saisis ta clé de récupération pour continuer. La clé reste sur cet appareil.",
+    encryptionOffSignInWarning: ({ provider }: { provider: string }) => `Ajoutez d’abord un mot de passe ou un autre moyen de connexion, car après ce changement vous ne pourrez plus vous connecter à ce Home avec ${provider} et vous n’aurez aucun autre moyen d’y accéder.`,
     encryptionStaysOnHere: "Ce Home ne permet pas de désactiver ensuite le chiffrement.",
     encryptionUpdateRequired: "Mets à jour Happier sur cet appareil, puis réactive le chiffrement de bout en bout.",
     encryptionSetupRequiredForSharedReaders: "Le chiffrement de bout en bout est activé. Certaines personnes doivent terminer la configuration du chiffrement pour ouvrir le contenu partagé.",

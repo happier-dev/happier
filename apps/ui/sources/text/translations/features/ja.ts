@@ -3485,6 +3485,7 @@ const ja: Copy = {
     encryptionKeepAccessGroups: ({ count }: { count: number }) => `${count}グループ`,
     encryptionKeepAccessShowNames: '名前を表示',
     encryptionRecoveryKeyRequired: "続けるにはリカバリーキーを入力してください。キーはこのデバイスに留まります。",
+    encryptionOffSignInWarning: ({ provider }: { provider: string }) => `この変更後は、${provider} でこの Home にサインインできず、ほかのサインイン方法もなくなるため、先にパスワードか別のサインイン方法を追加してください。`,
     encryptionStaysOnHere: "このHomeでは、暗号化を後からオフに戻すことはできません。",
     encryptionUpdateRequired: "このデバイスで Happier を更新してから、もう一度エンドツーエンド暗号化を有効にしてください。",
     encryptionSetupRequiredForSharedReaders: "エンドツーエンド暗号化を有効にしました。一部の共有相手は、暗号化の設定を完了するまで共有コンテンツを開けません。",

@@ -8,8 +8,8 @@ import type { TeamAuthenticationReadCapture } from '@/app/auth/entry/teamAuthent
 
 import { resolveMtlsHomeAdmissionForDecisions } from "@/app/auth/methods/mtlsHomeAdmission";
 import { isMtlsLinkRefusedAtSignIn } from "@/app/auth/providers/mtls/mtlsIdentity";
-import type { HomeLoginDecisions } from "@/app/auth/methods/effectiveHomeAuthMethods";
-import type { EffectiveAuthMethodDecision } from "@/app/auth/methods/effectiveAuthMethods";
+import type { HomeAuthenticationAvailabilityCapture, HomeLoginDecisions } from "@/app/auth/methods/effectiveHomeAuthMethods";
+import { isAuthMethodActionEnabled, type EffectiveAuthMethodDecision } from "@/app/auth/methods/effectiveAuthMethods";
 
 /**
  * A concrete way this Account can still get back in.
@@ -265,6 +265,23 @@ export function resolveEffectiveAccountLoginMethodsForDecisions(
     facts: AccountLoginViabilityFacts,
 ): AccountLoginViability {
     return resolveAccountAuthenticationRoutesForDecisions(decisions, facts, "login");
+}
+
+/** A linked sign-in the person would lose, when no effective plain login route remains. */
+export function resolveEncryptionOffSignInWarningForDecisions(
+    decisions: readonly EffectiveAuthMethodDecision[],
+    facts: AccountLoginViabilityFacts,
+    providerDescriptors: HomeAuthenticationAvailabilityCapture["providerDescriptors"],
+): string | undefined {
+    if (!facts.accountActive || facts.encryptionMode !== "e2ee"
+        || resolveEffectiveAccountLoginMethodsForDecisions(decisions, { ...facts, encryptionMode: "plain" }).viable) return;
+
+    // A returning encrypted OAuth sign-in starts through the same keyed action as signup.
+    const provider = decisions.find(decision => decision.ui?.displayName
+        && providerDescriptors.some(({ reference }) => reference.id === decision.id)
+        && isAuthMethodActionEnabled(decision, "provision", "keyed")
+        && facts.providerIdentities.some(identity => !identity.blocked && identity.providerId === decision.id));
+    return provider?.ui?.displayName;
 }
 
 function matchesAccountLoginActionMode(

@@ -3451,6 +3451,7 @@ const zhHant: Copy = {
     encryptionKeepAccessGroups: ({ count }: { count: number }) => `${count}個群組`,
     encryptionKeepAccessShowNames: '顯示名稱',
     encryptionRecoveryKeyRequired: "輸入復原金鑰以繼續。金鑰會留在此裝置上。",
+    encryptionOffSignInWarning: ({ provider }: { provider: string }) => `請先新增密碼或其他登入方式，因為變更後你將無法再使用 ${provider} 登入此 Home，也沒有其他登入方式。`,
     encryptionStaysOnHere: "此 Home 不允許之後再關閉加密。",
     encryptionUpdateRequired: "請先在此裝置上更新 Happier，然後重新開啟端對端加密。",
     encryptionSetupRequiredForSharedReaders: "端對端加密已啟用。部分共享對象需要先完成加密設定，才能開啟共享內容。",

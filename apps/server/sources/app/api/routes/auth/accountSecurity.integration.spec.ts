@@ -44,6 +44,91 @@ describe("Account Security native password lifecycle", () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
+    it.each([
+        { providerId: "company", displayName: "Company sign-in", otherProviderId: "github" },
+        { providerId: "github", displayName: "GitHub", otherProviderId: "company" },
+    ])("previews a lost $displayName only when turning encryption off leaves no way in", async ({ providerId, displayName, otherProviderId }) => {
+        const env = {
+            AUTH_SIGNUP_PROVIDERS: providerId,
+            GITHUB_CLIENT_ID: "test-github-client",
+            GITHUB_CLIENT_SECRET: "test-github-secret",
+            GITHUB_REDIRECT_URL: "https://home.example.test/v1/oauth/github/callback",
+            AUTH_PROVIDERS_CONFIG_JSON: JSON.stringify([{
+                id: "company", type: "oidc", displayName: "Company sign-in",
+                issuer: "https://issuer.example.test", clientId: "test-client", clientSecret: "test-secret",
+                redirectUrl: "https://home.example.test/v1/oauth/company/callback",
+            }]),
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "0",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_ENABLED: "true",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS: otherProviderId,
+        };
+        harness.resetEnv(env);
+        const signing = tweetnacl.sign.keyPair();
+        const account = await db.account.create({ data: {
+            encryptionMode: "e2ee", publicKey: Buffer.from(signing.publicKey).toString("hex"),
+            AccountIdentity: { create: { provider: providerId, providerUserId: "preview-linked-user", profile: {} } },
+        } });
+        const token = await auth.createToken(account.id, undefined, {
+            signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user",
+            authenticationEvidence: [{ kind: "home_method", methodId: providerId }],
+        });
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        enableSchemaValidation(app);
+        enableAuthentication(app);
+        registerAccountSecurityRoutes(app);
+        const read = async (preview = true, authorization: string | null = token, automation = false) => await app.inject({
+            method: "GET", url: "/v1/account/security", headers: {
+                ...(authorization ? { authorization: `Bearer ${authorization}` } : {}),
+                ...(preview ? { "x-happier-request-purpose": "account-security:encryption-off-preview" } : {}),
+                ...(automation ? { [AUTHORITY_CEILING_HEADER_V1]: "account_automation" } : {}),
+            },
+        });
+        try {
+            expect((await read(true, null)).statusCode).toBe(401);
+            const legacy = await read(false);
+            expect(legacy.statusCode).toBe(200);
+            expect(legacy.json()).not.toHaveProperty("encryptionOffSignInWarning");
+            const atRisk = await read();
+            expect(atRisk.statusCode).toBe(200);
+            expect(atRisk.json()).toMatchObject({ encryptionOffSignInWarning: displayName });
+            const automation = await read(true, token, true);
+            expect(automation.statusCode).toBe(200);
+            expect(automation.json()).not.toHaveProperty("encryptionOffSignInWarning");
+
+            harness.resetEnv({ ...env, HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS: providerId });
+            const providerStillWorks = await read();
+            expect(providerStillWorks.statusCode).toBe(200);
+            expect(providerStillWorks.json()).not.toHaveProperty("encryptionOffSignInWarning");
+
+            harness.resetEnv({ ...env, HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1" });
+            const withKey = await read();
+            expect(withKey.statusCode).toBe(200);
+            expect(withKey.json()).not.toHaveProperty("encryptionOffSignInWarning");
+            harness.resetEnv(env);
+
+            const field = (length: number) => encodePasswordCredentialFieldV1(new Uint8Array(length));
+            await db.account.update({ where: { id: account.id }, data: {
+                AccountIdentity: { create: { provider: "email", providerUserId: `preview-${providerId}@example.test`, profile: {} } },
+                AccountPasswordCredential: { create: { credential: {
+                    v: 1, kind: "e2ee_password_envelope",
+                    authVerifier: { v: 1, hash: await hashPasswordMaterial(new Uint8Array(32)) },
+                    envelope: {
+                        v: 1, accountSigningPublicKey: encodePasswordCredentialFieldV1(signing.publicKey),
+                        kdf: { algorithm: "argon2id13", salt: field(16), opsLimit: 3, memLimitBytes: 67108864, outputBytes: 32 },
+                        cipher: { algorithm: "aes256gcm", nonce: field(12), ciphertext: field(48) },
+                    },
+                } } },
+            } });
+            const withPassword = await read();
+            expect(withPassword.statusCode).toBe(200);
+            expect(withPassword.json()).toMatchObject({ password: { status: "enrolled" } });
+            expect(withPassword.json()).not.toHaveProperty("encryptionOffSignInWarning");
+        } finally {
+            await app.close();
+            harness.resetEnv();
+        }
+    });
+
     it("keeps the password while the Account's certificate link does not fit the identity field", async () => {
         const password = "keep this password beside an old certificate link";
         const account = await db.account.create({ data: {

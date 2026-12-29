@@ -15,6 +15,7 @@ export const en = {
     encryptionKeepAccessGroups: ({ count }: { count: number }) => `${count} ${count === 1 ? 'Group' : 'Groups'}`,
     encryptionKeepAccessShowNames: 'Show names',
     encryptionRecoveryKeyRequired: "Enter your recovery key to continue. The key stays on this device.",
+    encryptionOffSignInWarning: ({ provider }: { provider: string }) => `After this, you can’t sign in to this Home with ${provider} anymore and you have no other way in, so add a password or another sign-in first.`,
     encryptionStaysOnHere: "This Home doesn’t let you turn encryption off again.",
     encryptionUpdateRequired: "Update Happier on this device, then turn on end-to-end encryption again.",
     encryptionSetupRequiredForSharedReaders: "End-to-end encryption is on. Some people need to finish encryption setup before they can open shared content.",
