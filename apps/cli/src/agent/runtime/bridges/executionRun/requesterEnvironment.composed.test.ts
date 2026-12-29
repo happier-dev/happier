@@ -787,7 +787,7 @@ it.each([
       expect(readNames(fixture.nativeOpen.mock.calls[0]![0].launchEnvironment)).toEqual(expected);
       expect(bridge.get(runId)?.admittedAccountId).toBe(receipt === 'admitted guest' ? 'account-b' : expected === inherited ? accountId : null);
       expect(bridge.get(runId)?.launch?.actionRequestAttributionV1?.requester?.accountId)
-        .toBe(receipt === 'admitted guest' ? 'account-b' : undefined);
+        .toBe(receipt === 'admitted guest' ? 'account-b' : expected === inherited ? accountId : undefined);
     } finally {
       await bridge.stop(runId);
       await bridge.waitForTerminal(runId);
