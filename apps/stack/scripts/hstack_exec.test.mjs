@@ -1228,6 +1228,12 @@ test('all runs on a worker share what Vitest translated, and a run has few threa
   // Another installation shares it, one with other versions of foreign packages does not: they may translate differently.
   write('packages/a/package.json', JSON.stringify({ name: '@happier-dev/a', version: '1.0.0', main: 'src/index.js', keywords: ['other'] })); lock('packages/a', 1);
   assert.deepEqual(cache(), { path, kept: ['_metadata.json', 'module'] });
+  // In an installation from before `nested` foreign packages lie elsewhere, and a translation names its files.
+  const mirrors = join(worker, '.happier-stack/run/mirrors');
+  for (const one of readdirSync(mirrors, { recursive: true })) if (/^[^/]+\/installed-[\d-]+$/u.test(one)) rmSync(join(mirrors, one, 'nested'), { recursive: true, force: true });
+  const plain = cache().path;
+  for (const one of readdirSync(mirrors, { recursive: true })) if (/^[^/]+\/installed-[\d-]+$/u.test(one)) mkdirSync(join(mirrors, one, 'nested'));
+  assert.notEqual(cache().path, plain);
   lock('packages/a', 2);
   assert.deepEqual(cache().kept, ['_metadata.json']);
   // A checkout from before our patch would keep the folders of this run in it.

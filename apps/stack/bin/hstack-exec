@@ -721,10 +721,11 @@ serve() { # checkout-id folder wait size places needs command...
   temporary=$(mktemp -d /tmp/hs.XXXXXX); export TMPDIR="$temporary" HSTACK_RUNNING=worker
   # Translating the sources takes most of the time of a test run, so all runs share what Vitest keeps. Our patch to Vitest
   # leaves the two folders named here out of it; a checkout from before that patch keeps nothing. Other versions of foreign
-  # packages may translate differently and get a cache of their own.
+  # packages may translate differently and get a cache of their own, and so do the installations from before `nested`: a
+  # translation names the files it imports, and those lie elsewhere there.
   if grep -qs VITEST_FS_MODULE_CACHE_FOLDERS "$run"/patches/vitest@*; then
     export VITEST_FS_MODULE_CACHE_FOLDERS="[\"$run\",\"$installed\"]"
-    VITEST_FS_MODULE_CACHE_PATH=$base/cache/vitest-$(awk '/^[^ ]/ { skip = /^importers:/ } !skip' "$run/pnpm-lock.yaml" | cksum | tr ' ' -)
+    VITEST_FS_MODULE_CACHE_PATH=$base/cache/vitest-$([ ! -d "$installed/nested" ] || echo nested-)$(awk '/^[^ ]/ { skip = /^importers:/ } !skip' "$run/pnpm-lock.yaml" | cksum | tr ' ' -)
     export VITEST_FS_MODULE_CACHE_PATH; mkdir -p "$VITEST_FS_MODULE_CACHE_PATH/_metadata.json"
   else export VITEST_FS_MODULE_CACHE=false; fi
   # What a Home, a daemon or a Session keeps that a run starts from source names the files by their full path, so each
