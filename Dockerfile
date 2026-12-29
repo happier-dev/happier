@@ -501,6 +501,7 @@ COPY --from=server-runtime --chown=node:node /repo/packages/database-protocol /r
 COPY --from=server-runtime --chown=node:node /repo/packages/databases /repo/packages/databases
 COPY --from=server-runtime --chown=node:node /repo/packages/deployment-protocol /repo/packages/deployment-protocol
 COPY --from=server-runtime --chown=node:node /repo/packages/deployments /repo/packages/deployments
+COPY --from=server-runtime --chown=node:node /repo/packages/email-transports-protocol /repo/packages/email-transports-protocol
 COPY --from=server-runtime --chown=node:node /repo/packages/iroh-native /repo/packages/iroh-native
 COPY --from=server-runtime --chown=node:node /repo/packages/peer-mediation /repo/packages/peer-mediation
 COPY --from=server-runtime --chown=node:node /repo/packages/peer-transport /repo/packages/peer-transport
@@ -508,6 +509,7 @@ COPY --from=server-runtime --chown=node:node /repo/packages/plugin-sdk /repo/pac
 COPY --from=server-runtime --chown=node:node /repo/packages/plugin-ui /repo/packages/plugin-ui
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/analytics-views /repo/packages/plugins/analytics-views
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channel-discord /repo/packages/plugins/channel-discord
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channel-email /repo/packages/plugins/channel-email
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channel-slack /repo/packages/plugins/channel-slack
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channel-telegram /repo/packages/plugins/channel-telegram
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channels /repo/packages/plugins/channels
