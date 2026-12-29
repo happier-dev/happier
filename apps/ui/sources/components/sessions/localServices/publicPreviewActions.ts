@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { DaemonLocalServicePublicPreviewCopyUrlResponseV1Schema, DaemonLocalServicePublicPreviewCreateResponseV1Schema, DaemonLocalServicePublicPreviewRevokeResponseV1Schema, type DaemonLocalServicePublicPreviewCopyUrlRequestV1, type DaemonLocalServicePublicPreviewCreateRequestV1, type DaemonLocalServicePublicPreviewRevokeRequestV1, type LocalServicePublicExposureV1 } from '@happier-dev/protocol/local/services/public/v1';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { LocalServiceLaunchTargetV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { FrontDoorRuntimeActionExecute as RuntimeActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
@@ -11,14 +12,14 @@ import {
     isPublicPreviewCreateResponseForRequest,
     isPublicPreviewRevokeResponseForRequest,
 } from '@/sync/domains/local/services/publicPreview/api';
-import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
-import { writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
+import { useClipboardWriteResult } from '@/hooks/ui/useClipboardWrite';
+import { isClipboardWriteCopied, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { createServerAccountScope, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveLocalServiceBrowserTarget, type LocalServiceBrowserTargetResult } from '@/sync/domains/local/services/preview/resolveLaunchTarget';
 import { executeLocalServiceActionWithAdmission, type LocalServiceActionAdmission } from './localServiceActionAdmission';
 
-type CopyToClipboard = (value: string) => Promise<boolean>;
+type CopyToClipboard = (value: string) => Promise<ActionExecuteResult>;
 export type LocalServicePublicPreviewActionTarget = LocalServiceLaunchTargetV1 | Extract<BrowserViewTargetV1, { kind: 'localServicePreview' }>;
 
 /**
@@ -182,19 +183,20 @@ export function createLocalServicePublicPreviewActions(
                 return false;
             }
             const request: DaemonLocalServicePublicPreviewCopyUrlRequestV1 = exposureRequest(exposure);
-            let refusal: unknown = false;
-            const copied = await writeResolvedClipboardTextFromUi(async () => {
+            let refusal: unknown;
+            const clipboard = await writeResolvedClipboardTextFromUi(async () => {
                 const result = await runtimeActionExecute({
                     actionId: 'localServices.publicPreview.copyUrl',
                     input: request,
                     context: context(input),
                 });
                 const parsed = DaemonLocalServicePublicPreviewCopyUrlResponseV1Schema.safeParse(result);
-                if (!parsed.success) refusal = result;
+                if (!parsed.success) refusal = result ?? false;
                 else if (isPublicPreviewCopyUrlResponseForRequest(parsed.data, request)) return parsed.data.publicUrl;
+                else refusal = false;
                 return undefined;
             }, copyToClipboard);
-            return copied || refusal;
+            return refusal ?? (isClipboardWriteCopied(clipboard) || clipboard);
         },
         async revoke(exposure) {
             if (!runtimeActionExecute) {
@@ -223,7 +225,7 @@ export function useLocalServicePublicPreviewActions(
     const machineId = normalizeNonEmptyString(input.machineId);
     const sessionId = normalizeNonEmptyString(input.sessionId);
     const serverId = normalizeNonEmptyString(input.serverId);
-    const writeClipboard = useClipboardWrite(input.serverId ?? undefined);
+    const writeClipboard = useClipboardWriteResult(input.serverId ?? undefined);
     const copyToClipboard = input.copyToClipboard ?? writeClipboard;
 
     return React.useMemo(() => {

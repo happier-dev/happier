@@ -844,7 +844,7 @@ describe('ProjectRightPanelServicesView', () => {
         });
         const actions = createLocalServicePublicPreviewActions({
             runtimeActionExecute: createFrontDoorRuntimeActionExecutor(), machineId: scope.machineId, serverId, sessionId,
-            expectedAccountId: scope.accountId, copyToClipboard: async () => true,
+            expectedAccountId: scope.accountId, copyToClipboard: async () => ({ ok: true, result: { status: 'copied' } } as const),
         });
         function MountedControls() {
             const state = useLocalServicePublicPreviewState({ ...scope, statusClient: receiveStatus });

@@ -7,6 +7,9 @@ export type ClipboardStringInput = Readonly<ClipboardWriteInput>;
 
 export const CANCELLED_CLIPBOARD_WRITE = { ok: false, errorCode: 'cancelled', error: 'cancelled' } as const satisfies ActionExecuteResult;
 
+const CLIPBOARD_UNAVAILABLE = { ok: false, errorCode: 'clipboard_unavailable', error: 'clipboard_unavailable' } as const satisfies ActionExecuteResult;
+const CLIPBOARD_COPIED = { ok: true, result: { status: 'copied' } } as const satisfies ActionExecuteResult;
+
 export function isClipboardWriteCopied(result: ActionExecuteResult): boolean {
     return result.ok && typeof result.result === 'object' && result.result !== null
         && 'status' in result.result && result.result.status === 'copied';
@@ -81,13 +84,15 @@ export async function writeClipboardStringFromUi(value: string | ClipboardString
     actionId: 'clipboard.write', input: ClipboardStringInput,
 ) => Promise<ActionExecuteResult>): Promise<ActionExecuteResult> {
     if (Platform.OS !== 'web') return execute('clipboard.write', typeof value === 'string' ? { text: value } : value);
-    return writeWebClipboardStringFromUi(value);
+    return writeClipboardStringSafeResult(value);
 }
 
-export async function writeWebClipboardStringFromUi(value: string | ClipboardStringInput): Promise<ActionExecuteResult> {
+export { writeClipboardStringSafeResult as writeWebClipboardStringFromUi };
+
+export async function writeClipboardStringSafeResult(value: string | ClipboardStringInput): Promise<ActionExecuteResult> {
     return await setClipboardStringSafe(value)
-        ? { ok: true, result: { status: 'copied' } }
-        : { ok: false, errorCode: 'clipboard_unavailable', error: 'clipboard_unavailable' };
+        ? CLIPBOARD_COPIED
+        : CLIPBOARD_UNAVAILABLE;
 }
 
 /** A PNG (standard base64, no data-URI prefix) onto the system clipboard; false when the platform refuses. */
@@ -137,13 +142,14 @@ export function reserveClipboardTextFromUi(): Readonly<{
 /** Begin the web write during the gesture while the source Action resolves the text. */
 export async function writeResolvedClipboardTextFromUi(
     resolveText: () => Promise<string | undefined>,
-    writeText: (text: string) => Promise<boolean>,
-): Promise<boolean> {
+    writeText: (text: string) => Promise<ActionExecuteResult>,
+): Promise<ActionExecuteResult> {
     const pending = reserveClipboardTextFromUi();
     try {
         const text = await resolveText();
-        if (!text) return false;
-        return await (pending?.write ?? writeText)(text);
+        if (!text) return CLIPBOARD_UNAVAILABLE;
+        if (!pending) return await writeText(text);
+        return await pending.write(text) ? CLIPBOARD_COPIED : CLIPBOARD_UNAVAILABLE;
     } finally {
         await pending?.refuse();
     }

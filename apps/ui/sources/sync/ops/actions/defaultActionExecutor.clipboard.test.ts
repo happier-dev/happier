@@ -256,6 +256,47 @@ describe('UI clipboard Action', () => {
     }
   });
 
+  it.each([false, true])('reports a webhook clipboard effect only when native approval was granted (%s)', async approved => {
+    const serverId = await homes.addHome({ name: 'Webhook copy', serverUrl: 'https://webhook-copy.test', accountId: 'alice' });
+    await homes.requireUiApproval(serverId, 'clipboard.write');
+    clipboard.mockResolvedValue(false);
+    const { useCopyWebhookUrl } = await import('@/components/settings/plugins/webhooks/useCopyWebhookUrl');
+    const { Modal } = await import('@/modal');
+    const { t } = await import('@/text');
+    const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const alert = vi.spyOn(Modal, 'alertAsync').mockResolvedValue(undefined);
+    const approval = holdNativeConfirmation();
+    const webhookEndpointId = 'wh_ep_AAECAwQFBgcICQoLDA0ODw';
+    const publicUrl = 'https://example.test/v1/plugins/webhooks/opaque';
+    const executeAction = vi.fn(async () => ({
+      webhookEndpointId, publicUrl, revision: 1, sourceInstanceId: 'source-1',
+      routing: 'accountEndpoint', readiness: 'ready', createdAt: 1,
+      contribution: { pluginId: 'happier.channel.email', localId: 'resend-inbound' },
+      targetMaterialization: { machineId: 'machine-1', materializationId: 'materialization-1', pluginId: 'happier.channel.email' },
+    }));
+    const hook = await renderHook(() => useCopyWebhookUrl({ serverId, accountId: 'alice' }, executeAction));
+    try {
+      let copying: Promise<void> | undefined;
+      await act(async () => { copying = hook.getCurrent().copy(webhookEndpointId); });
+      await waitForHomeGovernance(() => expect(approval.presented).toHaveLength(1));
+      expect(executeAction).toHaveBeenCalledWith('plugin.webhook.endpoint.read', { webhookEndpointId });
+      expect(clipboard).not.toHaveBeenCalled();
+
+      await act(async () => { approval.settle(approved); await copying; });
+      expect(hook.getCurrent().copied).toBe(false);
+      if (approved) {
+        expect(clipboard).toHaveBeenCalledExactlyOnceWith(publicUrl);
+        expect(alert).toHaveBeenCalledExactlyOnceWith(t('common.error'), t('items.failedToCopyToClipboard'));
+      } else {
+        expect(clipboard).not.toHaveBeenCalled();
+        expect(alert).not.toHaveBeenCalled();
+      }
+    } finally {
+      approval.settle(false);
+      alert.mockRestore();
+    }
+  });
+
   it('honors clipboard Action admission when copying the current code selection', async () => {
     const serverId = await homes.addHome({ name: 'Selection', serverUrl: 'https://selection.test', accountId: 'alice' });
     await homes.setActionPolicy(serverId, 'clipboard.write', 'ui', 'off');

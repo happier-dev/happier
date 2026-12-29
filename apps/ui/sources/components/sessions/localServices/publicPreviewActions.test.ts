@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { FrontDoorRuntimeActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { installPressBoundClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
-import { setClipboardStringSafe } from '@/utils/ui/clipboard';
+import { writeClipboardStringSafeResult } from '@/utils/ui/clipboard';
 // Load the real clipboard/Action graph during collection, outside a timed assertion.
 import './publicPreviewActions';
 
@@ -64,6 +64,9 @@ const snapshot = {
     diagnostics: [],
 } satisfies LocalServicePublicPreviewSnapshotV1;
 
+const clipboardUnavailable = { ok: false, errorCode: 'clipboard_unavailable', error: 'clipboard_unavailable' } as const;
+const clipboardCopied = { ok: true, result: { status: 'copied' } } as const;
+
 describe('local service public preview actions', () => {
     it('shares a declared service after registration returns a stable browser locator', async () => {
         // #130 C41: the daemon publishes an occurrence binding beside a stable
@@ -93,7 +96,7 @@ describe('local service public preview actions', () => {
         };
         const { createLocalServicePublicPreviewActions } = await import('./publicPreviewActions');
         const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, serverId: 'server_1',
-            sessionId: 'viewing-session', copyToClipboard: async () => false });
+            sessionId: 'viewing-session', copyToClipboard: async () => clipboardUnavailable });
         const prepared = await actions.preparePreview!(launchTarget);
         expect(prepared).toMatchObject({ status: 'succeeded' });
         if (!('status' in prepared) || prepared.status !== 'succeeded') throw new Error('Registration failed');
@@ -115,7 +118,7 @@ describe('local service public preview actions', () => {
         const runtimeActionExecute: FrontDoorRuntimeActionExecute = async () => ({ protocolVersion: 1, status: 'created', preview,
             snapshot: { v: 1, machineId: resource.machineId, generatedAt: 2_000, refreshState: 'idle', resources: [resource], previews: [preview], diagnostics: [] } });
         const { createLocalServicePublicPreviewActions } = await import('./publicPreviewActions');
-        const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, copyToClipboard: async () => false });
+        const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, copyToClipboard: async () => clipboardUnavailable });
         await expect(actions.preparePreview!(launchTarget)).resolves.toEqual({ status: 'denied', reasonCode: 'preview_not_eligible' });
     });
 
@@ -133,7 +136,7 @@ describe('local service public preview actions', () => {
             return { ok: false, errorCode: 'approval_required', error: 'approval_required' };
         };
         const { createLocalServicePublicPreviewActions } = await import('./publicPreviewActions');
-        const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, serverId: 'home-b', copyToClipboard: async () => false });
+        const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, serverId: 'home-b', copyToClipboard: async () => clipboardUnavailable });
         expect(await actions.create(qualifiedTarget, { mode: 'secret_link', ttlMs: 600_000 })).toBeUndefined();
         expect(requests).toEqual([]);
     });
@@ -154,7 +157,7 @@ describe('local service public preview actions', () => {
             if (request.actionId === 'localServices.publicPreview.copyUrl') return { protocolVersion: 1, machineId: 'machine_1', previewId: 'preview_1', exposureId: 'public_preview_1', serviceTarget, publicUrl: serviceExposure.publicUrl };
             return { protocolVersion: 1, exposureId: 'public_preview_1', revokedAt: 3_000, snapshot: { ...serviceSnapshot, exposures: [{ ...serviceExposure, state: 'revoked', revokedAt: 3_000 }] } };
         };
-        const copyToClipboard = vi.fn(async () => true);
+        const copyToClipboard = vi.fn(async () => clipboardCopied);
         const { createLocalServicePublicPreviewActions } = await import('./publicPreviewActions');
         const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, serverId: 'server_1', sessionId: 'invoking-session', copyToClipboard });
         const browserTarget = { kind: 'localServicePreview' as const, targetId: 'preview_1', machineId: 'machine_1', serviceTarget };
@@ -174,7 +177,7 @@ describe('local service public preview actions', () => {
         const runtimeActionExecute = vi.fn(async () => ({ protocolVersion: 1, machineId: 'machine_1', sessionId: exposure.sessionId,
             previewId: 'preview_1', exposureId: 'public_preview_1', publicUrl: exposure.publicUrl }));
         const { createLocalServicePublicPreviewActions } = await import('./publicPreviewActions');
-        const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, copyToClipboard: setClipboardStringSafe });
+        const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, copyToClipboard: writeClipboardStringSafeResult });
         await expect(clipboard.press(() => actions.copyUrl(exposure))).resolves.toBe(true);
         expect(clipboard.copied).toEqual([exposure.publicUrl]);
     });
@@ -186,7 +189,7 @@ describe('local service public preview actions', () => {
         const serviceExposure = { ...baseExposure, serviceTarget } satisfies LocalServicePublicExposureV1;
         const runtimeActionExecute = vi.fn(async () => ({ protocolVersion: 1, machineId: 'machine_1', previewId: 'preview_1', exposureId: 'public_preview_1',
             serviceTarget: { ...serviceTarget, managedServiceId: 'another-instance' }, publicUrl: exposure.publicUrl }));
-        const copyToClipboard = vi.fn(async () => true);
+        const copyToClipboard = vi.fn(async () => clipboardCopied);
         const { createLocalServicePublicPreviewActions } = await import('./publicPreviewActions');
         const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, copyToClipboard });
         await expect(actions.copyUrl(serviceExposure)).resolves.toBe(false);
@@ -195,7 +198,7 @@ describe('local service public preview actions', () => {
     it('creates a link directly from a browser preview target through the same action owner', async () => {
         const runtimeActionExecute = vi.fn(async () => ({ protocolVersion: 1 as const, exposure, snapshot }));
         const { createLocalServicePublicPreviewActions } = await import('./publicPreviewActions');
-        const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, serverId: 'server_1', copyToClipboard: async () => false });
+        const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, serverId: 'server_1', copyToClipboard: async () => clipboardUnavailable });
         await expect(actions.create(target.browserTarget, { mode: 'secret_link', ttlMs: 600_000 })).resolves.toMatchObject({ exposure });
         expect(runtimeActionExecute).toHaveBeenCalledWith(expect.objectContaining({
             actionId: 'localServices.publicPreview.create',
@@ -205,7 +208,7 @@ describe('local service public preview actions', () => {
     it('sends each share the sheet decides through the one create Action agents use', async () => {
         const runtimeActionExecute = vi.fn<FrontDoorRuntimeActionExecute>(async () => undefined);
         const { createLocalServicePublicPreviewActions } = await import('./publicPreviewActions');
-        const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, serverId: 'server_1', copyToClipboard: async () => false });
+        const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, serverId: 'server_1', copyToClipboard: async () => clipboardUnavailable });
         const audience = [{ kind: 'account' as const, accountId: 'account_b' }];
 
         await actions.create(target, { mode: 'people', ttlMs: 3_600_000, audience });
@@ -230,7 +233,7 @@ describe('local service public preview actions', () => {
 
         const actions = createLocalServicePublicPreviewActions({
             runtimeActionExecute,
-            copyToClipboard: async () => false,
+            copyToClipboard: async () => clipboardUnavailable,
             machineId: 'machine_1',
             sessionId: 'session_1',
             serverId: 'server_1',
@@ -267,7 +270,7 @@ describe('local service public preview actions', () => {
             exposureId: 'public_preview_1',
             publicUrl: exposure.publicUrl,
         }));
-        const copyToClipboard = vi.fn(async () => true);
+        const copyToClipboard = vi.fn(async () => clipboardCopied);
         const { createLocalServicePublicPreviewActions } = await import('./publicPreviewActions');
 
         const actions = createLocalServicePublicPreviewActions({
@@ -308,7 +311,7 @@ describe('local service public preview actions', () => {
             runtimeActionExecute,
             machineId: 'machine_1',
             sessionId: 'session_1',
-            copyToClipboard: async () => false,
+            copyToClipboard: async () => clipboardUnavailable,
         });
 
         await expect(actions.revoke(exposure)).resolves.toEqual(expect.objectContaining({

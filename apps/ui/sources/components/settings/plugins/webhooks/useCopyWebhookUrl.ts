@@ -3,14 +3,14 @@ import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PluginWebhookEndpointReadResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
-import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { useClipboardWriteResult } from '@/hooks/ui/useClipboardWrite';
 import { Modal } from '@/modal';
 import type { PluginWebhookAdministrationHttpClient } from '@/sync/api/plugins/webhooks/endpointActions';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
-import { writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
+import { isClipboardWriteCopied, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 
 export function alertWebhookOperationFailure(error: unknown): Promise<void> {
     const message = resolveActionExecutionErrorMessage(error, t('settingsPlugins.webhookAdministration.operationFailed'), { closedCodesOnly: true });
@@ -21,14 +21,15 @@ export function alertWebhookOperationFailure(error: unknown): Promise<void> {
 export function useCopyWebhookUrl(scope: ServerAccountScope | null, executeAction: PluginWebhookAdministrationHttpClient['executeAction']): Readonly<{
     copied: boolean; copy: (webhookEndpointId: string) => Promise<void>;
 }> {
-    const writeClipboard = useClipboardWrite(scope);
+    const writeClipboard = useClipboardWriteResult(scope);
     const feedback = useHappierCopyFeedback();
     const { markCopied } = feedback;
     const copy = React.useCallback(async (webhookEndpointId: string) => {
         try {
-            const copied = await writeResolvedClipboardTextFromUi(async () => PluginWebhookEndpointReadResultV1Schema.parse(
+            const result = await writeResolvedClipboardTextFromUi(async () => PluginWebhookEndpointReadResultV1Schema.parse(
                 await executeAction('plugin.webhook.endpoint.read', { webhookEndpointId })).publicUrl, writeClipboard);
-            if (copied) markCopied();
+            if (!result.ok && isActionApprovalDeclinedErrorCode(result.errorCode)) return;
+            if (isClipboardWriteCopied(result)) markCopied();
             else await Modal.alertAsync(t('common.error'), t('items.failedToCopyToClipboard'));
         } catch (error) {
             if (error instanceof HappyError && isActionApprovalDeclinedErrorCode(error.code)) return;

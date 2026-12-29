@@ -14,9 +14,9 @@ import {
     type BrowserAddressNormalizationResult,
 } from '@/sync/domains/browser/shell';
 import { t } from '@/text';
-import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { useClipboardWriteResult } from '@/hooks/ui/useClipboardWrite';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
+import { isClipboardWriteCopied, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 
 /**
@@ -212,7 +212,7 @@ export function BrowserUrlField(props: BrowserUrlFieldProps): React.ReactElement
     const densityKey = props.density ?? 'toolbar';
     const density = DENSITY[densityKey];
     const trailingAction = props.trailingAction ?? 'none';
-    const writeClipboard = useClipboardWrite(props.clipboardScope, { enabled: trailingAction === 'copy' });
+    const writeClipboard = useClipboardWriteResult(props.clipboardScope, { enabled: trailingAction === 'copy' });
     const inputRef = React.useRef<RNTextInput | null>(null);
     React.useImperativeHandle(props.focusRef, () => ({
         focus: () => {
@@ -330,10 +330,10 @@ export function BrowserUrlField(props: BrowserUrlFieldProps): React.ReactElement
 
     const handleCopyUrl = React.useCallback(async () => {
         if (!props.value || props.disabled) return;
-        const copied = props.resolveCopyUrl
+        const outcome = props.resolveCopyUrl
             ? await writeResolvedClipboardTextFromUi(props.resolveCopyUrl, writeClipboard)
             : await writeClipboard(props.value);
-        if (copied) {
+        if (isClipboardWriteCopied(outcome)) {
             copyFeedback.markCopied('url');
         }
     }, [copyFeedback, props.disabled, props.resolveCopyUrl, props.value, writeClipboard]);

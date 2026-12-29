@@ -361,6 +361,28 @@ describe('BrowserUrlField — toolbar address density', () => {
         expect(await copy.promise).toBe('https://app.happier.test/private-preview');
     });
 
+    it('leaves managed preview copy feedback hidden when the browser refuses the reserved write', async ({ onTestFinished }) => {
+        class ClipboardItemPort {
+            constructor(readonly data: Record<string, Promise<Blob>>) {}
+        }
+        vi.stubGlobal('ClipboardItem', ClipboardItemPort);
+        const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+        const write = vi.fn(async () => { throw new DOMException('Clipboard access denied', 'NotAllowedError'); });
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { write } });
+        onTestFinished(() => {
+            vi.unstubAllGlobals();
+            if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+            else Reflect.deleteProperty(navigator, 'clipboard');
+        });
+        const screen = await renderScreen(<BrowserUrlField testID={TEST_ID} trailingAction="copy"
+            value="http://localhost:5173/" onSubmitUrl={vi.fn()}
+            resolveCopyUrl={async () => 'https://app.happier.test/private-preview'} />);
+
+        await screen.pressByTestIdAsync(`${TEST_ID}-copy`);
+        expect(write).toHaveBeenCalledOnce();
+        expect(screen.findHostByTestId(`${TEST_ID}-copy-feedback`)).toBeNull();
+    });
+
     it('surfaces an inline invalid message and does not navigate when the input is not an address', async () => {
         const onNavigate = vi.fn();
         const screen = await renderScreen(

@@ -15,8 +15,8 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useRegistrySourceDescriptor } from '@/registries/useRegistrySourceRevision';
 import { Modal } from '@/modal';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
-import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
-import { writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
+import { useClipboardWriteResult } from '@/hooks/ui/useClipboardWrite';
+import { isClipboardWriteCopied, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { ValueRefEditorModal, getValueRefEditorModalTitle } from '@/components/ui/forms/valueRefs/ValueRefEditorModal';
@@ -95,9 +95,9 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
   );
   const readInstallLink = useMcpServerInstallLink(detail.execution, server.id, props.catalogRevision);
   const { onDuplicate } = props;
-  const writeClipboard = useClipboardWrite(props.scope);
+  const writeClipboard = useClipboardWriteResult(props.scope);
   const copyInstallLink = useEventCallback(async () => {
-    const copied = await writeResolvedClipboardTextFromUi(readInstallLink, writeClipboard);
+    const copied = isClipboardWriteCopied(await writeResolvedClipboardTextFromUi(readInstallLink, writeClipboard));
     publishPresentationNotice({
       key: INSTALL_LINK_NOTICE_KEY,
       severity: copied ? 'info' : 'error',

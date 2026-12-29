@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
-import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { useClipboardWriteResult } from '@/hooks/ui/useClipboardWrite';
 import { Modal } from '@/modal';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -69,7 +69,7 @@ export async function readWorkflowDocumentClipboard(): Promise<string | null> {
 }
 
 export function useCopyWorkflowDocument() {
-    const writeClipboard = useClipboardWrite();
+    const writeClipboard = useClipboardWriteResult();
     return React.useCallback(async (
         format: 'yaml' | 'json',
         params: Parameters<typeof exportWorkflowDocumentViaAction>[0],

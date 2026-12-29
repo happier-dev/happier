@@ -541,7 +541,7 @@ describe('composed UI Action front-door adapters', () => {
             actions: createLocalServicePublicPreviewActions({ runtimeActionExecute: async request => {
                 const outcome = await execute(request); outcomes.push(outcome); return outcome;
             }, serverId,
-                expectedAccountId: 'alice', copyToClipboard: async () => true }),
+                expectedAccountId: 'alice', copyToClipboard: async () => ({ ok: true, result: { status: 'copied' } } as const) }),
         }));
         try {
             const testID = operation === 'create' ? 'local-service-public-preview-controls-target:preview-1-create'

@@ -17,7 +17,7 @@ import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAc
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { isTeamActionApprovalPendingError, runTeamAction } from '@/sync/ops/teams/teamActionClient';
 import { t } from '@/text';
-import { setClipboardStringSafe, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
+import { isClipboardWriteCopied, writeClipboardStringSafeResult, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 
 type ReferralProps = Readonly<{
     referralCode?: string;
@@ -48,7 +48,7 @@ function ScopedPlanReferralsSection({ scope, scopeKey, referralCode }: ReferralP
     const copyLink = async () => {
         setBusy(true);
         try {
-            const copied = await writeResolvedClipboardTextFromUi(async () => {
+            const outcome = await writeResolvedClipboardTextFromUi(async () => {
                 if (approvedLink) return approvedLink;
                 const result = await runTeamAction({
                     scope, actionId: CUSTOMER_REFERRAL_LINK_ACTION_ID, input: {},
@@ -57,8 +57,8 @@ function ScopedPlanReferralsSection({ scope, scopeKey, referralCode }: ReferralP
                     onApprovalFailed: () => setCopyStatus('failed'),
                 });
                 return result.kind === 'succeeded' ? result.value.url : undefined;
-            }, setClipboardStringSafe);
-            setCopyStatus(copied ? 'copied' : 'failed');
+            }, writeClipboardStringSafeResult);
+            setCopyStatus(isClipboardWriteCopied(outcome) ? 'copied' : 'failed');
         } catch (error) {
             if (isTeamActionApprovalPendingError(error)) requestApproval(error.registration);
             else setCopyStatus('failed');

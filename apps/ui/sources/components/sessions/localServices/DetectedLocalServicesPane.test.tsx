@@ -647,7 +647,7 @@ describe('DetectedLocalServicesPane', () => {
         });
         const { createLocalServicePublicPreviewActions } = await import('./publicPreviewActions');
         const actions = createLocalServicePublicPreviewActions({ machineId: 'machine-a', serverId,
-            copyToClipboard: async () => false,
+            copyToClipboard: async () => ({ ok: false, errorCode: 'clipboard_unavailable', error: 'clipboard_unavailable' } as const),
             runtimeActionExecute: async (request) => {
                 expect(request.input).toMatchObject({ machineId: 'worker', sessionId: 'worker-session' });
                 const exposures = request.actionId === 'localServices.publicPreview.create' ? [exposure] : [];

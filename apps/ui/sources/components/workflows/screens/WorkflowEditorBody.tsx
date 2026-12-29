@@ -27,9 +27,9 @@ import { inferProjectTitleFromPath } from '@/utils/path/browseSegments';
 import type { PaneBuiltinAdapter } from '@/components/appShell/panes/types';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { useClipboardWriteResult } from '@/hooks/ui/useClipboardWrite';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
-import { writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
+import { isClipboardWriteCopied, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { KeyboardAwareScrollView } from '@/components/ui/keyboardAvoidance/KeyboardAwareScrollView';
@@ -1383,16 +1383,17 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const settingsOpen = shownCompanion !== null;
     const activeScope = useActiveServerAccountScope();
     const navigationScope = props.accountLifetime === undefined ? activeScope : props.accountLifetime?.scope ?? null;
-    const writeClipboard = useClipboardWrite(navigationScope, { enabled: documentEditable });
+    const writeClipboard = useClipboardWriteResult(navigationScope, { enabled: documentEditable });
     const copyBlockYaml = useEventCallback(async (block: WorkflowEditorDraft['blocks'][number]) => {
         const lifetime = props.accountLifetime;
         let copied = false;
         try {
-            copied = await writeResolvedClipboardTextFromUi(async () => {
+            const outcome = await writeResolvedClipboardTextFromUi(async () => {
                 const { serializeWorkflowBlockYamlV1 } = await import('@happier-dev/protocol/workflows/workflowDocumentV1');
                 const yaml = await serializeWorkflowBlockYamlV1(block);
                 return lifetime?.isCurrent() === false ? undefined : yaml;
             }, writeClipboard);
+            copied = isClipboardWriteCopied(outcome);
         } catch {
             // A serialization or clipboard refusal is reported at the copy control's notice owner.
         }

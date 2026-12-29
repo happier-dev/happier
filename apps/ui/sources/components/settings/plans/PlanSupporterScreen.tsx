@@ -57,7 +57,7 @@ import { readCostsCovered, type CostsCovered } from '@/sync/api/supporters/readC
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useFeatureLocalPolicySettings } from '@/hooks/server/useFeatureLocalPolicySettings';
 import { fetchAccountPlanCheckoutPrice, fetchAccountPlanSwitchEstimate, fetchAccountSupporter } from '@/sync/api/account/apiAccountPlan';
-import { setClipboardStringSafe, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
+import { isClipboardWriteCopied, writeClipboardStringSafeResult, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyViewed';
 import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
 import { getAccountPlanEntry, refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
@@ -1202,11 +1202,11 @@ function SupporterCodeCopyRow() {
     }, [status]);
     const copy = React.useCallback(async () => {
         // The clipboard write starts in the press itself (WebKit), and takes the code once the server answers.
-        const copied = await writeResolvedClipboardTextFromUi(
+        const outcome = await writeResolvedClipboardTextFromUi(
             () => fetchAccountSupporter().then(({ record }) => record?.code).catch(() => undefined),
-            setClipboardStringSafe,
+            writeClipboardStringSafeResult,
         );
-        setStatus(copied ? 'copied' : 'failed');
+        setStatus(isClipboardWriteCopied(outcome) ? 'copied' : 'failed');
     }, []);
     return (
         <Item
