@@ -216,6 +216,43 @@ describe('ChainTranscriptList presentation parity', () => {
         } finally { storage.setState(previous); }
     });
 
+    it('renews the thinking pulse on a delta to the same sidechain row and then lets it expire', async () => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        vi.setSystemTime(3_000);
+        settings.transcriptThinkingPulseStaleMs = 1_000;
+        const transcript = (updatedAtMs: number, content: string) => {
+            const message: Message = {
+                kind: 'agent-text', id: 'thinking-row', localId: null,
+                createdAt: 1_000, text: content, isThinking: true,
+                meta: { happierStreamSegmentV1: {
+                    v: 1, segmentKind: 'thinking', segmentLocalId: 'sidechain-thinking',
+                    segmentState: 'streaming', updatedAtMs,
+                } },
+            };
+            return <ChainTestRoot sessionId="s1" datasetKey="side-question" messages={[message]}
+                metadata={null} interaction={{ canSendMessages: false, canApprovePermissions: false }} />;
+        };
+        const expectPulse = (activeThinkingMessageId: string | null) => {
+            expect(messageViewWithCommonSpy.mock.lastCall?.[0]).toMatchObject({
+                message: { id: 'thinking-row' }, activeThinkingMessageId,
+            });
+        };
+        try {
+            const screen = await renderScreen(transcript(1_000, 'First thought'));
+            try {
+                expectPulse(null);
+                await screen.update(transcript(3_000, 'First thought continues'));
+                expectPulse('thinking-row');
+                await React.act(async () => { await vi.advanceTimersByTimeAsync(1_001); });
+                expectPulse(null);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('renders the Run chain transcript with tool calls shown', async () => {
         settings.transcriptToolCalls = 'shown';
         settings.transcriptGroupToolCalls = false;

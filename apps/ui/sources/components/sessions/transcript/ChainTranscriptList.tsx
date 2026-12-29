@@ -13,6 +13,7 @@ import { resolveTranscriptRhythmLayout } from './messageActions/messageActionNei
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 
 import { type Message } from "@happier-dev/session-core/messages";
+import { readStreamSegmentMetaV1 } from "@happier-dev/session-core/reducer";
 import type { DiscardedPendingMessage, PendingMessage } from '@/sync/domains/state/storageTypes';
 import type { Metadata } from '@happier-dev/session-core/state';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
@@ -388,25 +389,13 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
     const latestCommittedMessageId = React.useMemo(() => resolveLatestCommittedMessageId(props.messages), [props.messages]);
     const latestThinkingMessage = React.useMemo(() => findLatestThinkingMessage(props.messages), [props.messages]);
     const latestThinkingMessageId = latestThinkingMessage?.id ?? null;
-    const latestThinkingMessageActivityAtMs = latestThinkingMessage?.createdAt ?? null;
+    const latestThinkingMessageActivityAtMs = React.useMemo(() =>
+        readStreamSegmentMetaV1(latestThinkingMessage?.meta)?.updatedAtMs ?? latestThinkingMessage?.createdAt ?? null,
+    [latestThinkingMessage]);
     const staleMs = typeof transcriptThinkingPulseStaleMs === 'number' && Number.isFinite(transcriptThinkingPulseStaleMs)
         ? transcriptThinkingPulseStaleMs
         : settingsDefaults.transcriptThinkingPulseStaleMs;
     const [thinkingPulseNow, setThinkingPulseNow] = React.useState(() => Date.now());
-
-    React.useEffect(() => {
-        if (latestCommittedMessageId == null || latestThinkingMessageId == null) return;
-        if (latestCommittedMessageId !== latestThinkingMessageId) return;
-        if (typeof latestThinkingMessageActivityAtMs !== 'number') return;
-        if (typeof staleMs !== 'number' || !Number.isFinite(staleMs) || staleMs <= 0) return;
-
-        const staleAt = latestThinkingMessageActivityAtMs + staleMs;
-        const delayMs = staleAt - Date.now();
-        if (delayMs <= 0) return;
-
-        const timer = setTimeout(() => setThinkingPulseNow(Date.now()), delayMs);
-        return () => clearTimeout(timer);
-    }, [latestCommittedMessageId, latestThinkingMessageActivityAtMs, latestThinkingMessageId, staleMs]);
 
     const activeThinkingMessageId = React.useMemo(() => {
         return resolveActiveThinkingMessageId({
@@ -414,10 +403,19 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
             latestThinkingMessageId,
             latestCommittedMessageId,
             latestThinkingMessageActivityAtMs,
-            nowMs: thinkingPulseNow,
+            nowMs: Math.max(thinkingPulseNow, Date.now()),
             staleMs,
         });
     }, [latestCommittedMessageId, latestThinkingMessageActivityAtMs, latestThinkingMessageId, staleMs, thinkingPulseNow]);
+
+    React.useEffect(() => {
+        if (activeThinkingMessageId == null || latestThinkingMessageActivityAtMs == null || staleMs <= 0) return;
+
+        // The freshness window includes its final millisecond, as it does for the root transcript.
+        const staleAt = latestThinkingMessageActivityAtMs + staleMs + 1;
+        const timer = setTimeout(() => setThinkingPulseNow(Date.now()), Math.max(0, staleAt - Date.now()));
+        return () => clearTimeout(timer);
+    }, [activeThinkingMessageId, latestThinkingMessageActivityAtMs, staleMs]);
 
     const thinkingDefaultExpanded =
         sessionThinkingDisplayMode === 'inline' && sessionThinkingInlinePresentation === 'full';
