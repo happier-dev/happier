@@ -569,7 +569,7 @@ describe('AskUserQuestionView', () => {
             },
         }));
 
-        await chooseOptionAndSubmit(screen, 'Trust and proceed');
+        await chooseOptionAndSubmit(screen, 'Trust and proceed, Trust this workspace for this prompt.');
 
         expect(sessionAllowWithAnswers).toHaveBeenCalledExactlyOnceWith({
             id: 'toolu_1', requestCreatedAt: 1, answers: { claudeUnifiedTerminalTrustFolder: ['trust_once'] },
@@ -803,8 +803,8 @@ describe('AskUserQuestionView', () => {
         expect(firstChoice.props.accessibilityRole).toBe('checkbox');
         expect(choiceState(screen, 'ask-user-question.option:0:0')).toEqual({ checked: false, disabled: false });
 
-        await pressPressableByLabel(screen, 'API, gateway');
-        await pressPressableByLabel(screen, 'UI');
+        await pressPressableByLabel(screen, 'API, gateway, Update the API gateway.');
+        await pressPressableByLabel(screen, 'UI, Update the UI.');
 
         const submit = findPressableByLabel(screen, 'tools.askUserQuestion.submit');
         expect(submit).toBeTruthy();
