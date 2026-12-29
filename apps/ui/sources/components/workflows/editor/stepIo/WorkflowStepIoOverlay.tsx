@@ -333,6 +333,7 @@ export function WorkflowStepIoOverlay(
       {props.runChoices.length > 1 ? <DropdownMenu
         open={runPickerOpen}
         onOpenChange={setRunPickerOpen}
+        matchTriggerWidth={false}
         items={props.runChoices.map(run => ({ ...run, checked: run.id === props.runId }))}
         selectedId={props.runId}
         onSelect={runId => { setRunPickerOpen(false); props.onSelectRun(runId); }}
