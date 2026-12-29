@@ -7655,6 +7655,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                   const receipt = ArtifactActionOutputSchemasV1[ARTIFACT_CREATE_ACTION_ID_V1].parse(requireResult(
                     await artifactAction({ actionId: ARTIFACT_CREATE_ACTION_ID_V1, input, context: ctx, signal: ctx.signal })));
                   if (receipt.artifactId !== artifactId) throw createActionExecuteFailureError(invalidActionOutputFailure());
+                  const saved = await ports.getArtifact(artifactId);
+                  const lineage = readStoreArtifactCopyLineageV1(saved?.header);
+                  if (saved?.header.kind !== PROMPT_DOC_ARTIFACT_KIND_V2 || lineage?.memberKey !== prompt.key
+                      || !sameStrictJsonValue(lineage.source, source)) {
+                    throw createActionExecuteFailureError({ ok: false, errorCode: 'currentness_conflict', error: 'currentness_conflict' });
+                  }
                   return async () => {
                     requireResult(await artifactAction({ actionId: ARTIFACT_DELETE_ACTION_ID_V1, context: ctx,
                       input: { artifactId, expectedRevision: receipt.revision }, admittedDeleteKind: PROMPT_DOC_ARTIFACT_KIND_V2 }));
@@ -7677,14 +7683,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                 case WORKFLOW_STORE_ACTION_IDS_V1.adopt: {
                   const input = WorkflowActionInputSchemasV1[workflowId].parse(parsed.data);
                   const use = captureStoreCommunityUseV1(input.source, deps, ctx);
-                  const definitionId = await adoptStoreWorkflow(input.source, {
+                  const receipt = await adoptStoreWorkflow(input.source, {
                     ...ports,
                     executeRegistry: async (id, input) => completeActionResult(await deps.registryActionExecute!({
                       actionId: id, input, context: ctx, onReadSources: use.onReadSources,
                     })),
-                  });
+                  }, undefined, input.setup);
                   await use.record();
-                  return { definitionId };
+                  return { definitionId: receipt.definitionId, ...(input.setup ? { receipt } : {}) };
                 }
                 case WORKFLOW_STORE_ACTION_IDS_V1.check:
                   return checkStoreCopyUpdate({ ...WorkflowActionInputSchemasV1[workflowId].parse(parsed.data), ports, signal: ctx.signal });

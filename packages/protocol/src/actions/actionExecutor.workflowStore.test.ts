@@ -3,6 +3,7 @@ import { SessionAgentSpawnPolicyV1StrictSchema } from '../account/settings/sessi
 import { expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { createActionExecutor } from './actionExecutor.js';
+import { getActionSpec } from './actionSpecs.js';
 import { WORKFLOW_STORE_ACTION_IDS_V1 as ids } from './actionIds.js';
 import { createWorkflowActionExecutor } from './executor/workflowAccountActions.js';
 import { createWorkflowDefinitionActions, type WorkflowDefinitionArtifactReadResult } from './executor/workflowDefinitions.js';
@@ -836,4 +837,73 @@ it('stops replace_unedited on the first edited member without opening later sibl
   registryFailure = undefined;
   expect(await executor.execute(ids.version, { definitionId: rootId, latestVersion: '1' }, context))
     .toMatchObject({ ok: false, errorCode: 'content_unavailable' });
+});
+
+
+it('keeps already saved Store setup members after a failed retry and completes with the same ids', async () => {
+  const definitionId = randomUUID();
+  const members = [0, 1].map(index => ({
+    sourceRef: randomUUID(), key: randomUUID(), copyId: randomUUID(), title: `Review ${index}`,
+    definition: { version: 1 as const, inputs: [], defaults: {}, blocks: [{ kind: 'wait' as const,
+      id: 'review', document: { text: `Published member ${index}`, references: [], attachments: [] } }] },
+  }));
+  const root = (refs: string[]) => ({ version: 1 as const, inputs: [], defaults: {},
+    blocks: refs.map((workflowRef, index) => ({ kind: 'workflow' as const, id: `review-${index}`, workflowRef })) });
+  const source = { sourceId: 'community', itemId: 'retry-bundle', version: '1' };
+  const publication = freezeRegistryWorkflowV1({ version: source.version,
+    definition: root(members.map(member => member.sourceRef)),
+    members: members.map(({ sourceRef, key, title, definition }) => ({ sourceRef, key, title, definition })),
+  });
+  const setup = { definitionId, definition: root(members.map(member => member.copyId)), title: 'Edited root',
+    memberIds: Object.fromEntries(members.map(member => [member.key, member.copyId])), promptIds: {} };
+  const unavailableId = members[1]!.copyId;
+  const stored = new Map<string, WorkflowDefinitionArtifactReadResult>();
+  const deleted: string[] = [];
+  let unavailable = false;
+  const definitions = createWorkflowDefinitionActions({ encodeListCursor: () => '', artifactStore: {
+    list: async () => ({ items: [] }),
+    read: async id => unavailable && id === unavailableId ? null : stored.get(id) ?? null,
+    create: async input => {
+      if (unavailable && input.artifactId === unavailableId) throw Object.assign(new Error('Member unavailable'), { code: 'storage_unavailable' });
+      // The Home treats a repeated request with the same ID as a successful write.
+      if (stored.has(input.artifactId)) return;
+      stored.set(input.artifactId, { ...input, ownerAccountId: 'requester', access: 'owner',
+        revision: { headerVersion: 1, bodyVersion: 1 } });
+    },
+    update: async () => { throw new Error('Store setup must create, not update'); },
+    delete: async id => { deleted.push(id); stored.delete(id); return { ok: true }; },
+  } });
+  const workflowAction = createWorkflowActionExecutor({ definitions, isWorkflowFeatureEnabled: () => true,
+    runs: { execute: async () => { throw new Error('Store setup must not start a Run'); } } });
+  const executor = createActionExecutor({ workflowAction, randomUUID, registryActionExecute: async () => ({
+    item: { summary: { ...source, kind: 'workflow', title: 'Published root' }, payload: publication, fetchedAt: 1 },
+  }) });
+  const context = { surface: 'ui', authority: 'present_user', runtimeAccountId: 'requester', serverId: 'home' } satisfies ActionExecutorContext;
+  const save = () => executor.execute(ids.adopt, { source, setup }, context);
+  const loseAnswer = async () => {
+    const result = await save();
+    if (!result.ok) throw new Error(`The first Save failed: ${result.errorCode} ${result.error}`);
+    expect(result.result).toMatchObject({ definitionId, receipt: { metadata: { title: setup.title } } });
+    throw new Error('Save response was lost');
+  };
+
+  await expect(loseAnswer()).rejects.toThrow('Save response was lost');
+  expect(stored.size).toBe(3);
+  const originals = new Map(stored);
+  unavailable = true;
+  expect(await save()).toMatchObject({ ok: false, errorCode: 'storage_unavailable' });
+  expect(deleted).toEqual([]);
+  expect(stored).toEqual(originals);
+  unavailable = false;
+  expect(await save()).toMatchObject({ ok: true, result: { definitionId, receipt: { definition: setup.definition } } });
+  expect(stored).toEqual(originals);
+});
+
+it('explains in the Store setup approval what supplies the root and the bundle members', () => {
+  const spec = getActionSpec(ids.adopt);
+  const source = { sourceId: 'community', itemId: 'retry-bundle', version: '1' };
+  const setup = { definitionId: randomUUID(), title: 'Edited root', memberIds: {}, promptIds: {},
+    definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'review',
+      document: { text: 'Edited instructions', references: [], attachments: [] } }] } };
+  expect(spec.approvalPresentation?.summary?.({ source, setup })).toMatch(/edited.*root.*bundled Workflows and Prompts.*publication/i);
 });

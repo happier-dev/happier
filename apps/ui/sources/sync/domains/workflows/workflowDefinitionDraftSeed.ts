@@ -66,6 +66,8 @@ export type WorkflowDefinitionDraftSeed = Readonly<{
     /** A Store listing that names no Agent opens unsaved, so the person chooses one first. */
     storeCopy?: WorkflowDefinitionMetadataV1['storeCopy'];
     onStoreCopySaved?: () => void;
+    /** A Store bundle allocates its private members at the editor's first Save. */
+    storeBundle?: WorkflowEditorDraft['storeBundle'];
 }>;
 
 const WORKFLOW_DEFINITION_DRAFT_SEED_KIND = 'workflow-definition-draft-seed';

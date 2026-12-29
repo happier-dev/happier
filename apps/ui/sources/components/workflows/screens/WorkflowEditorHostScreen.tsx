@@ -598,6 +598,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const stageDraftDuringRender = (next: WorkflowEditorDraft | null) => writeDraft(next, draftStore.stage);
     React.useLayoutEffect(() => { draftStore.publish(); });
     const draftId = useWorkflowEditorSelector(draftStore, (value) => value?.draftId ?? null);
+    const hasStoreBundle = useWorkflowEditorSelector(draftStore, (value) => value?.storeBundle !== undefined);
     const debugBlockId = debugRun === null ? null : workflowEditorBlockIdForRunOccurrence(debugRun.fromOccurrencePath);
     const debugBlockRemoved = useWorkflowEditorSelector(draftStore, draft =>
         debugBlockId !== null && draft !== null && findWorkflowBlock(draft, debugBlockId) === null);
@@ -1430,7 +1431,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const [runWaitsForStart, setRunWaitsForStart] = React.useState(false);
     const runOpenedByLinkRef = React.useRef(false);
     const canStartTestFromPress = canEditDefinition && (definitionAccess === 'owner'
-        || (props.source.kind === 'new' && saved === null && createOwner === undefined && !props.source.importFromLink));
+        || (props.source.kind === 'new' && saved === null && !hasStoreBundle && createOwner === undefined && !props.source.importFromLink));
     const openDraftRunReview = React.useCallback((testingDraft: boolean) => {
         if (draftStore.get() === null || runNow.isPending(pendingRunId ?? '')) return;
         // Remember the field focused before the review takes focus; Start's navigation carries it.
@@ -3382,7 +3383,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             {scheduleNotice ? <Text>{scheduleNotice}</Text> : null}
             <WorkflowEditorBody
                 triggerEvents={triggers.triggerEvents}
-                createOwnerField={sourceKind === 'new' && saved === null && activeAccountScope ? <ArtifactCreateOwnerField
+                createOwnerField={sourceKind === 'new' && saved === null && !hasStoreBundle && activeAccountScope ? <ArtifactCreateOwnerField
                     serverId={activeAccountScope.serverId} testID="workflow-editor:create-owner" owner={createOwner}
                     onChange={setCreateOwner} disabled={savePending} /> : undefined}
                 approvals={approvals}

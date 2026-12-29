@@ -1934,6 +1934,7 @@ export const zhHantApprovalSummaries = {
     "Check the backup and take a safety backup first. Nothing is replaced yet.": "檢查備份，並先建立一份安全備份。暫時不會取代任何內容。",
     "Reactivate the original volume preserved by this restore and check its services. The running code stays as it is.": "重新啟用此次還原時保留的原始磁碟區，並檢查其服務。執行中的程式碼維持原狀。",
     "Replace this Environment's data with the checked backup. The running code stays as it is.": "用已檢查的備份取代此環境的資料。執行中的程式碼維持原狀。",
+    "Approving saves the edited Workflow draft as the root and copies bundled Workflows and Prompts from the Store publication. Automations stay off.": "核准後，編輯過的工作流程草稿會儲存為根工作流程，並從商店發佈內容複製隨附的工作流程和提示詞。自動化仍保持關閉。",
     "Approving allows the private Broker to sync the reviewed Search Console property on this schedule.": "核准後，私人代理可依此排程同步已審核的 Search Console 資源。",
     "Approving allows Happier Cloud to deliver this Data View on the chosen schedule to the selected destination.": "核准後，Happier Cloud 可依選取的排程將此資料檢視傳送到指定位置。",
     "Approving means this trigger runs these Actions without asking again.": "核准後，此觸發條件執行這些動作，無須再次詢問。",

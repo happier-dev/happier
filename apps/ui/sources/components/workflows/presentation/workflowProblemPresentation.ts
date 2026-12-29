@@ -435,6 +435,11 @@ function resolveWorkflowProblemCopy(
         ...GENERIC_SHAPE, messageKey: 'projects.noneOpenDescription', repair: 'none',
     });
     if (code === null && error instanceof WorkflowActionError) {
+        const details = error.rawDetails;
+        if (error.rawCode === 'listing_unavailable' || (error.rawCode === 'not_found'
+            && details && typeof details === 'object' && 'registryStatus' in details)) {
+            return present(null, { ...GENERIC_SHAPE, messageKey: 'capabilities.store.listing.removedBody', repair: 'none' });
+        }
         const authorizationCopy = readWorkflowAuthorizationProblemCopy(error.rawCode);
         if (authorizationCopy) {
             return present(null, { ...workflowProblemShape('access_denied'), messageKey: authorizationCopy.key });
@@ -464,7 +469,6 @@ function resolveWorkflowProblemCopy(
             ...GENERIC_SHAPE, messageKey: 'workflows.triggers.hosted.cloudReadableLogin', repair: 'none',
         });
         const discussionCode = DiscussionErrorCodeV1Schema.safeParse(error.rawCode);
-        const details = error.rawDetails;
         const originatedInDiscussion = details && typeof details === 'object' && 'origin' in details && details.origin === 'discussion';
         if (discussionCode.success || (originatedInDiscussion && error.rawCode === 'outcome_unknown')) {
             const code = discussionCode.success ? discussionCode.data : 'outcome_unknown';

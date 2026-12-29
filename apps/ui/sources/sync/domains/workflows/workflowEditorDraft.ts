@@ -5,6 +5,8 @@ import type { WorkflowStarterExampleSelection, WorkflowStarterSessionTarget } fr
 import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { WorkflowDefinitionEditabilityV1 } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import type { WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import type { RegistryItemPointerV1 } from '@happier-dev/protocol/registries';
+import type { WorkflowStoreSetupV1 } from '@happier-dev/protocol/workflows/workflowStoreActionsV1';
 import { findLast } from '@/utils/findLast';
 
 /** An unfinished default belongs to the editor buffer until it parses into its declared type. */
@@ -17,6 +19,8 @@ export type WorkflowEditorDraft = Omit<WorkflowDefinitionDraftV1, 'inputs'> & Re
   captureProvenance?: WorkflowDefinitionMetadataV1['captureProvenance'];
   /** Where an unsaved Store copy came from; its first Save writes it, later ones leave the saved record alone. */
   storeCopy?: WorkflowDefinitionMetadataV1['storeCopy'];
+  /** The pinned publication and private member IDs the editor will use at first Save. */
+  storeBundle?: Readonly<{ source: RegistryItemPointerV1 } & Pick<WorkflowStoreSetupV1, 'memberIds' | 'promptIds'>>;
 }>;
 
 /** Every editor Add entry point uses the same scope-aware creation and previous-result default. */

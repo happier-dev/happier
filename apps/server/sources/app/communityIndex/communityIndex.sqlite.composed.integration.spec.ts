@@ -495,6 +495,36 @@ describe('Community Index through the server API', () => {
         }, { authentication: 'real' });
     });
 
+    it('publishes a Workflow with a bundled Prompt when only the root needs the recipient to choose its Agent', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const creator = await db.account.create({ data: { publicKey: 'root-agent-prompt-publisher' } });
+        const native = await auth.createToken(creator.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const slug = 'root-agent-prompt-bundle';
+        const { buildMentionRefForKindV1, MENTION_KIND_V1 } = await import('@happier-dev/protocol/runtime/input/mentionRefV1');
+        const { formatInlineReferenceTokenV1 } = await import('@happier-dev/protocol/runtime/input/inlineReferenceTokenV1');
+        const kind = MENTION_KIND_V1.artifact;
+        const ref = buildMentionRefForKindV1(kind, '3f4455fb-7fb7-43dd-aa25-c79b9f1f065f');
+        const token = formatInlineReferenceTokenV1({ label: 'Release notes', ref });
+        const payload = freezeRegistryWorkflowV1({
+            version: '1',
+            definition: { version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent',
+                identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'publisher-local' } },
+                blocks: [{ kind: 'step', id: 'release', document: { text: token, references: [{ kind, ref, token }], attachments: [] },
+                    input: [], result: { kind: 'text' } }] },
+            prompts: [{ sourceRef: '3f4455fb-7fb7-43dd-aa25-c79b9f1f065f', key: '2e6b5368-15d2-48bc-b2f4-bee5f67bd03f', title: 'Release notes', markdown: 'Check the changelog.' }],
+        });
+        expect(payload).not.toBeNull();
+        await withAuthenticatedTestApp(registerCommunityIndexRoutes, async app => {
+            const response = await app.inject({ method: 'POST', url: '/v1/community-index/listings', headers: bearer(native),
+                payload: { slug, kind: 'workflow', version: '1', payload, title: 'Release notes', summary: '', markdownDescription: '',
+                    galleryKeys: [], tags: [], cover: null, category: null, license: 'CC0-1.0', publisherByline: 'Release author' } });
+            expect(response.statusCode, response.body).toBe(201);
+            const read = await app.inject({ method: 'GET', url: `/v1/community-index/listings/${slug}/versions/1`, headers: bearer(native) });
+            expect(read.statusCode).toBe(200);
+            expect(read.json().payload).toMatchObject({ definition: { defaults: {} }, prompts: [{ key: '2e6b5368-15d2-48bc-b2f4-bee5f67bd03f' }] });
+        }, { authentication: 'real' });
+    });
+
     it('allocates distinct Store versions for successive Workflow member edits at the same root revision', async () => {
         harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
         const creator = await db.account.create({ data: { publicKey: 'workflow-member-version-creator' } });

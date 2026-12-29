@@ -104,6 +104,7 @@ export async function listWorkflowDefinitions(params: Readonly<{
 export async function getWorkflowDefinition(params: Readonly<{
     definitionId: string;
     signal?: AbortSignal;
+    context?: WorkflowActionCallerContext;
     accountLifetime?: ServerAccountScopeLifetime | null;
 }>): Promise<WorkflowDefinitionGetResultV1> {
     const input = WorkflowDefinitionGetRequestV1Schema.parse({ definitionId: params.definitionId });
@@ -112,6 +113,7 @@ export async function getWorkflowDefinition(params: Readonly<{
         input,
         parseResult: (value) => WorkflowDefinitionGetResultV1Schema.parse(value),
         ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }),
+        ...(params.context === undefined ? {} : { context: params.context }),
         ...signalOption(params.signal),
     });
 }

@@ -6,7 +6,7 @@ import {
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
 import { beforeEach, expect, it, onTestFinished, vi, type Mock } from 'vitest';
-import { act, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
@@ -793,6 +793,142 @@ it('opens a Store Workflow without an Agent as a draft, keeps its source once sa
         pendingCreate: null, retainCreate: () => {}, accountLifetime: recipient, onStoreCopySaved: seed.onStoreCopySaved, isCurrent: () => true, acknowledge: () => {} });
     expect((await getWorkflowDefinition({ definitionId: duplicate!.definitionId, accountLifetime: recipient })).metadata.storeCopy).toBeUndefined();
     expect(acceptedWrites).toEqual([1]);
+});
+
+it.each([
+    { scenario: 'recovers an unsaved draft and saves its Workflow and Prompt', mode: 'unsaved' },
+    { scenario: 'updates the same Workflow after a lost reply, reload and edit', mode: 'lost' },
+    { scenario: 'keeps a newer edit made elsewhere after a lost reply', mode: 'edited-elsewhere' },
+    { scenario: 'refuses a Prompt ID already held by an unrelated Prompt', mode: 'collision' },
+    { scenario: 'explains why a withdrawn listing cannot be saved', mode: 'withdrawn' },
+])('Store Workflow setup $scenario', async ({ mode }) => {
+    const { answer, fixture, serve, sourceId } = await setup(`workflow-agent-prompt-${mode}`, 'workflow');
+    const { freezeRegistryWorkflowV1, readStoreWorkflowPromptCandidatesV1 } = await import('@happier-dev/protocol/registries');
+    const { buildMentionRefForKindV1, MENTION_KIND_V1 } = await import('@happier-dev/protocol/runtime/input/mentionRefV1');
+    const { formatInlineReferenceTokenV1 } = await import('@happier-dev/protocol/runtime/input/inlineReferenceTokenV1');
+    const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+    const { buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowAuthoring');
+    const { setWorkflowDefaultField } = await import('@happier-dev/protocol/workflows/workflowDefinitionEditV1');
+    const { saveWorkflowEditorDefinition } = await import('@/components/workflows/editor/saveWorkflowEditorDefinition');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+
+    const source = { sourceId, itemId: 'release-review', version: '1' };
+    const sourceRef = '2a14018c-10cc-4bc6-8cec-cf5f7c25e831';
+    const prompt = { sourceRef, key: '2e6b5368-15d2-48bc-b2f4-bee5f67bd03f', title: 'Release checklist', markdown: 'Check the release notes.' };
+    const kind = MENTION_KIND_V1.artifact;
+    const ref = buildMentionRefForKindV1(kind, sourceRef);
+    const token = formatInlineReferenceTokenV1({ label: prompt.title, ref });
+    const target = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' } };
+    const payload = freezeRegistryWorkflowV1({ version: source.version, definition: { version: 1, inputs: [],
+        defaults: { agentTarget: { ...target, definitionId: 'publisher-agent' } },
+        blocks: [{ kind: 'step', id: 'check', document: { text: token, references: [{ kind, ref, token }], attachments: [] },
+            input: [], result: { kind: 'text' } }] }, prompts: [prompt],
+        automations: [{ name: 'Daily review', triggers: [{ kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' } }] }] });
+    if (!payload) throw new Error('Expected the frozen Workflow bundle');
+    expect(payload.definition.defaults).toEqual({});
+    const versionPath = '/v1/community-index/listings/release-review/versions/1';
+    answer(versionPath, { body: { fetchedAt: 1,
+        summary: { ...source, kind: 'workflow', title: 'Release review' }, payload } });
+    const opened: { params: { definitionDraftSeedId: string } }[] = [];
+    let state: ListingState = { kind: 'unavailable' };
+    await renderScreen(<StoreListingController reference={{ type: 'registryItem', kind: 'workflow', ...source }}
+        onClose={() => {}} onOpen={route => { if (typeof route === 'object' && 'params' in route) opened.push(route as typeof opened[number]); }}>
+        {value => { state = value; return null; }}</StoreListingController>);
+    await waitForHomeGovernance(() => expect(state).toMatchObject({ kind: 'workflow', item: expect.anything() }));
+    const selected = state as ListingState;
+    if (selected.kind !== 'workflow' || !selected.item || !selected.config.detailFooter) throw new Error('Expected the Workflow Add action');
+    const add = selected.config.detailFooter(selected.item).primary.onPress;
+    const recipient = captureActiveServerAccountScopeLifetime()!;
+    await act(async () => { await add(); });
+    expect(fixture.boundary.list()).toEqual([]);
+    // Leave the first draft without saving and open a fresh one.
+    await act(async () => { await add(); });
+    expect(fixture.boundary.list()).toEqual([]);
+    const seed = readWorkflowDefinitionDraftSeed(opened[1]!.params.definitionDraftSeedId, recipient.scope);
+    if (!seed?.definition) throw new Error('Expected a recipient draft');
+    const empty = buildWorkflowEditorDraftFromDefinition({ draftId: '6916eaa6-b8fa-4394-90ed-9783edc76094', ...seed, definition: seed.definition });
+    expect(validateWorkflowEditorDraft(empty).issues).toMatchObject([{ code: 'target_unavailable' }]);
+    const chosenAgent = { ...target, definitionId: 'recipient-agent' };
+    const draft = setWorkflowDefaultField(empty, 'agentTarget', chosenAgent);
+    const { useWorkflowDeviceDraft } = await import('@/components/workflows/screens/useWorkflowDeviceDraft');
+    const deviceKey = 'new:store-workflow-setup';
+    const mounted = await renderHook(() => useWorkflowDeviceDraft(recipient, deviceKey));
+    await act(async () => mounted.getCurrent().write({ baseRevision: null, snapshot: {
+        draft, description: 'Edited while choosing the Agent', projectTarget: null, executionTarget: 'session',
+        triggers: { rows: [], project: null, inputs: {} }, incompleteTriggers: { pending: [], edits: {} },
+    } }));
+    const save = (editable: typeof draft, description: string, isCurrent = () => true) =>
+        saveWorkflowEditorDefinition({ draft: editable, description, definition: validateWorkflowEditorDraft(editable).normalizedDefinition!,
+            saved: null, baseline: { draft: empty, description: '' }, pendingCreate: null, retainCreate: () => {},
+            accountLifetime: recipient, isCurrent, acknowledge: () => {} });
+    if (mode === 'lost' || mode === 'edited-elsewhere') {
+        // The Home commits, but the editor closes before it can record the receipt.
+        expect(await save(draft, 'Edited while choosing the Agent', () => false)).toBeNull();
+        expect(fixture.boundary.list()).toHaveLength(2);
+    } else {
+        expect(fixture.boundary.list()).toEqual([]);
+    }
+    await mounted.unmount();
+
+    const reopened = await renderHook(() => useWorkflowDeviceDraft(recipient, deviceKey));
+    const recovered = reopened.getCurrent().recovered;
+    if (!recovered) throw new Error('Expected the editor to recover the device draft');
+    expect(recovered.snapshot.draft.defaults.agentTarget).toEqual(chosenAgent);
+    expect(recovered.snapshot.description).toBe('Edited while choosing the Agent');
+    await act(async () => reopened.getCurrent().write(null));
+    await reopened.unmount();
+    if (mode === 'collision') {
+        const { ARTIFACT_CREATE_ACTION_ID_V1 } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
+        const { PROMPT_DOC_ARTIFACT_KIND_V2 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+        const artifactId = recovered.snapshot.draft.storeBundle!.promptIds[prompt.key]!;
+        const body = JSON.stringify({ v: 1, markdown: 'My personal checklist.', createdAtMs: 1, updatedAtMs: 1 });
+        const header = { kind: PROMPT_DOC_ARTIFACT_KIND_V2, v: 1, title: 'Personal notes', origin: 'imported' };
+        expect(await scopedHomeActionExecutor(recipient.scope).confirmed(ARTIFACT_CREATE_ACTION_ID_V1, { artifactId, header, body },
+            { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+        await expect(save(recovered.snapshot.draft, recovered.snapshot.description)).rejects.toMatchObject({ rawCode: 'currentness_conflict' });
+        expect(fixture.boundary.list()).toHaveLength(1);
+        expect(fixture.boundary.readPlainBody(artifactId)).toBe(body);
+        return;
+    }
+    if (mode === 'edited-elsewhere') {
+        const { updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const elsewhere = await getWorkflowDefinition({ definitionId: draft.draftId, accountLifetime: recipient });
+        await updateWorkflowDefinition({ definitionId: draft.draftId, expectedRevision: elsewhere.revision, definition: elsewhere.definition,
+            metadata: { ...elsewhere.metadata, title: 'Edited on another device' }, accountLifetime: recipient });
+        await expect(save({ ...recovered.snapshot.draft, name: 'Older draft' }, recovered.snapshot.description))
+            .rejects.toMatchObject({ rawCode: 'currentness_conflict' });
+        expect((await getWorkflowDefinition({ definitionId: draft.draftId, accountLifetime: recipient })).metadata.title).toBe('Edited on another device');
+        return;
+    }
+    if (mode === 'withdrawn') {
+        const { t } = await import('@/text');
+        const { formatWorkflowProblemMessage } = await import('@/components/workflows/presentation/workflowProblemPresentation');
+        serve(async path => path.split('?')[0] === versionPath
+            ? Response.json({ error: 'listing_unavailable' }, { status: 404 }) : null);
+        const problem = await save(recovered.snapshot.draft, recovered.snapshot.description).catch((error: unknown) => error);
+        expect(formatWorkflowProblemMessage(problem)).toBe(t('capabilities.store.listing.removedBody'));
+        expect(fixture.boundary.list()).toEqual([]);
+        return;
+    }
+    const edited = mode === 'lost' ? { ...recovered.snapshot.draft, name: 'Release review checklist' } : recovered.snapshot.draft;
+    const saved = await save(edited, recovered.snapshot.description);
+    const copy = await getWorkflowDefinition({ definitionId: saved!.definitionId, accountLifetime: recipient });
+    if (mode === 'lost') {
+        expect(saved!.definitionId).toBe(draft.draftId);
+        expect(copy.metadata.title).toBe(edited.name);
+        expect(copy.revision.headerVersion).toBeGreaterThan(1);
+    }
+    const promptIds = [...readStoreWorkflowPromptCandidatesV1(copy.definition)];
+    expect(fixture.boundary.list()).toHaveLength(2);
+    expect(promptIds).toHaveLength(1);
+    expect(promptIds[0]).not.toBe(sourceRef);
+    expect(promptIds[0]).not.toBe(prompt.key);
+    expect(JSON.parse(fixture.boundary.readPlainBody(promptIds[0]!)!).markdown).toBe(prompt.markdown);
+    expect(copy.definition.defaults.agentTarget).toEqual(chosenAgent);
+    expect(copy.metadata.storeCopy).toMatchObject({ lineage: { source }, automations: [{ name: 'Daily review' }] });
+    expect(fixture.requests.filter(request => request.path.startsWith('/v3/automations'))).toEqual([]);
 });
 
 it('says why a Store Workflow bundle that lost its Agent cannot be added, and saves nothing', async () => {

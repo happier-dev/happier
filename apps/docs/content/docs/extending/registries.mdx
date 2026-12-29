@@ -77,10 +77,11 @@ for themselves. If a Workflow can't be saved without it, **Use** opens an
 unsaved copy in the editor. Fill in your own, then save. When a later version
 names no Agent, an update keeps the one you set as the Workflow's default.
 
-In 0.3 development, the Community Store refuses to publish a Workflow bundle
-if any Workflow in it needs an Agent from the recipient's Machine before it
-can be saved. If you open an existing bundle with this problem, you can't add
-it from the Store.
+If only the main Workflow needs setup, **Use** opens its draft. When you
+save it, Happier also saves private copies of its bundled Workflows and Prompts.
+Happier creates no copies until you press **Save**. Its Automations stay off
+until you turn them on. A bundled Workflow must already be usable before the
+bundle can be published or added.
 
 ## Updating Store copies in 0.3 development
 

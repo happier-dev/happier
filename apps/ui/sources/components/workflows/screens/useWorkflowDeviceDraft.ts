@@ -11,6 +11,7 @@ import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { matchesConfidentialInputPath, readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionCaptureProvenanceV1Schema, WorkflowDefinitionMetadataV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowDefinitionEditabilityV1Schema } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
+import { WorkflowStoreAdoptInputV1Schema, WorkflowStoreSetupV1Schema } from '@happier-dev/protocol/workflows/workflowStoreActionsV1';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, WorkflowDraftBlockSchema, WorkflowDefinitionBaseSchema } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -40,6 +41,11 @@ const draftSchema = z.extend(z.omit(WorkflowDefinitionBaseSchema, { version: tru
     editability: z.optional(WorkflowDefinitionEditabilityV1Schema),
     captureProvenance: z.optional(WorkflowDefinitionCaptureProvenanceV1Schema),
     storeCopy: WorkflowDefinitionMetadataV1Schema.shape.storeCopy,
+    storeBundle: z.optional(z.object({
+        source: WorkflowStoreAdoptInputV1Schema.shape.source,
+        memberIds: WorkflowStoreSetupV1Schema.shape.memberIds,
+        promptIds: WorkflowStoreSetupV1Schema.shape.promptIds,
+    })),
 });
 
 const recordSchema = z.object({

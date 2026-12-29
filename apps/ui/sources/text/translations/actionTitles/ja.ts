@@ -1934,6 +1934,7 @@ export const jaApprovalSummaries = {
     "Check the backup and take a safety backup first. Nothing is replaced yet.": "バックアップを確認し、先に安全のためのバックアップを作成します。まだ何も置き換えません。",
     "Reactivate the original volume preserved by this restore and check its services. The running code stays as it is.": "復元時に保管した元のボリュームを再度有効にし、サービスを確認します。実行中のコードはそのままです。",
     "Replace this Environment's data with the checked backup. The running code stays as it is.": "この環境のデータを確認済みのバックアップで置き換えます。実行中のコードはそのままです。",
+    "Approving saves the edited Workflow draft as the root and copies bundled Workflows and Prompts from the Store publication. Automations stay off.": "承認すると、編集したワークフローの下書きがルートとして保存され、ストアの公開内容に含まれるワークフローとプロンプトがコピーされます。自動化はオフのままです。",
     "Approving allows the private Broker to sync the reviewed Search Console property on this schedule.": "承認すると、非公開ブローカーが確認済みの Search Console プロパティをこのスケジュールで同期できるようになります。",
     "Approving allows Happier Cloud to deliver this Data View on the chosen schedule to the selected destination.": "承認すると、Happier Cloud が指定のスケジュールでこのデータビューを選んだ送信先に配信できるようになります。",
     "Approving means this trigger runs these Actions without asking again.": "承認すると、このトリガーがこれらの操作を再確認なしで実行します。",

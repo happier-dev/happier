@@ -1,5 +1,6 @@
 import { buildStoreWorkflowCopyMetadataV1, materializeRegistryWorkflowV1, readRegistryWorkflowSetupV1, type RegistryItemPointerV1, type RegistryItemV1 } from '@happier-dev/protocol/registries';
 
+import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import type { StorePublishDestination } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
@@ -21,10 +22,15 @@ export function openStoreWorkflowDraft(item: RegistryItemV1, source: RegistryIte
   destination?: StorePublishDestination) {
   const { payload } = item;
   if (payload.kind !== 'workflow' || !('format' in payload)) return null;
-  const copy = materializeRegistryWorkflowV1(payload, new Map());
+  const memberIds = new Map((payload.members ?? []).map(member => [member.key, randomUUID()]));
+  const promptIds = new Map((payload.prompts ?? []).map(prompt => [prompt.key, randomUUID()]));
+  const copy = materializeRegistryWorkflowV1(payload, memberIds, promptIds);
   if (!copy) return null;
+  const storeBundle = memberIds.size || promptIds.size
+    ? { source, memberIds: Object.fromEntries(memberIds), promptIds: Object.fromEntries(promptIds) }
+    : undefined;
   const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({ name: item.summary.title, definition: copy.definition,
     storeCopy: buildStoreWorkflowCopyMetadataV1({ source, definition: copy.definition, automations: copy.automations }),
-    ...(destination ? { onStoreCopySaved: () => { recordStoreUse(destination, source); } } : {}) }, recipient);
+    ...(storeBundle ? { storeBundle } : destination ? { onStoreCopySaved: () => { recordStoreUse(destination, source); } } : {}) }, recipient);
   return { pathname: '/workflows/new' as const, params: { definitionDraftSeedId, serverId: recipient.scope.serverId } };
 }
