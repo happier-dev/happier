@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useGlobalSearchParams, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useGlobalSearchParams, useLocalSearchParams, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -36,7 +36,8 @@ export function usePluginsOpenItem(continuationId?: string) {
     React.useEffect(() => () => releaseMcpAddDraftContinuation(continuationId), [continuationId]);
     const router = useRouter();
     const pathname = usePathname();
-    const params = useGlobalSearchParams<{ view?: string; plugin?: string; source?: string; itemId?: string; version?: string; selection?: string; project?: string; machine?: string; browserProfile?: string }>();
+    // On a phone the directory stays mounted under the listing. The selection that can open a page belongs to the directory's own route.
+    const params = useLocalSearchParams<{ view?: string; plugin?: string; source?: string; itemId?: string; version?: string; selection?: string; project?: string; machine?: string; browserProfile?: string }>();
     const project = React.useMemo(() => readStoreProjectRoute(params), [params.project]);
     const machine = React.useMemo(() => readStoreMachineRoute(params), [params.machine]);
     const browserProfile = React.useMemo(() => readStoreBrowserProfileRoute(params), [params.browserProfile]);

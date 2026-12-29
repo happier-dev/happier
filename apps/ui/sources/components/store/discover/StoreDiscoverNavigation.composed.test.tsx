@@ -604,6 +604,7 @@ it('keeps Discover rows in the covered native scene when its listing carries a M
   expect(nav.top().params.machine).toBe(JSON.stringify({ serverId, machineId: 'workstation' }));
   expect(screen.findHostByTestId(choiceId)).toBe(choice);
   await act(async () => { nav.back(); });
+  expect(nav.top().pathname).toBe('/plugins');
   expect(screen.findHostByTestId(choiceId)).toBe(choice);
 });
 
