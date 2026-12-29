@@ -89,6 +89,7 @@ import { CLAUDE_TERMINAL_YOLO_ALLOW_FLAG } from '../argv.js';
 import { buildClaudeEffortCliArgs, isClaudeUltracodeSupportedModelId } from '../../reasoningEffort.js';
 import {
   buildClaudePermissionModeArgs,
+  mapToClaudePermissionMode,
   readClaudeSessionPermissionModeOverride,
   resolveClaudePermissionModeFromRuntimeMode,
 } from '../../permissionMode.js';
@@ -3933,6 +3934,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     update: Readonly<Record<string, unknown>>,
     providerModel?: AgentSessionProviderBinding['model'],
     desired?: ClaudeDesiredRuntimeConfig,
+    canVerifyPermissionMode = true,
   ): 'before_next_prompt' | 'skipped_already_effective' | null {
     let sawRecognizedDirective = false;
     let awaitsNativeEvidence = false;
@@ -3972,7 +3974,13 @@ export function createClaudeUnifiedTerminalTurnOperations(
       }
       if (key === 'permissionMode') {
         if (value === null) continue;
-        return null;
+        // The native screen decides wherever it can be read. Without live controls the launch mode is
+        // all there is, and repeating it must not hold the prompt back.
+        const requested = readNonEmptyString(value);
+        if (canVerifyPermissionMode || requested === null) return null;
+        sawRecognizedDirective = true;
+        if (mapToClaudePermissionMode(requested) !== mapToClaudePermissionMode(launchPermissionMode)) return null;
+        continue;
       }
       if (key === 'configOption') {
         if (value === null) continue;
@@ -4504,6 +4512,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         // deferred; verified native equality can report already effective.
         const convergedTiming = resolveRuntimeConfigConvergenceTiming(
           update, effectiveProviderModel, resolution.kind === 'desired' ? resolution.desired : undefined,
+          readNonEmptyString(update.permissionMode) === null || await ensureTuiController() !== null,
         );
         if (convergedTiming) {
           return commitProviderModelIfApplied(rememberRuntimeConfigUpdateOutcome(
