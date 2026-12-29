@@ -144,7 +144,7 @@ describe('opaque browser bundle boundary', () => {
             await page.goto(hostUrl);
             await page.addScriptTag({ content: owners });
             const config = { identity: { instanceId: 'plain-caller', mountNonce: 'plain-nonce' }, frameOrigin: 'null', hostOrigin: new URL(hostUrl).origin };
-            const surface = createSurfaceContextFixture();
+            const surface: { theme: { colors: { text: string } } } = createSurfaceContextFixture();
             const admission = admitCallerAuthoredUiSurfaceCapabilitiesV1({ request, admittedHostMethods: ['context', 'watchContext'] });
             if (admission.kind !== 'admitted') throw new Error('expected_caller_admission');
             const methods = admission.advertisedHostMethods;
@@ -184,7 +184,7 @@ describe('opaque browser bundle boundary', () => {
                 const frame = document.createElement('iframe'); frame.setAttribute('sandbox', 'allow-scripts');
                 frame.srcdoc = await Reflect.get(globalThis, '__E2__').buildHostedHtmlDocument(input, config, { externalHttpLinks: true });
                 document.body.append(frame);
-            }, { input, config, surface: surface as unknown, methods });
+            }, { input, config, surface, methods });
             const frame = page.frames().find(frame => frame !== page.mainFrame())!;
             await frame.waitForLoadState('load');
             await expect.poll(() => page.evaluate(() => Reflect.get(globalThis, '__plainCaller').received.some((message: { kind: string }) => message.kind === 'ready'))).toBe(true);
