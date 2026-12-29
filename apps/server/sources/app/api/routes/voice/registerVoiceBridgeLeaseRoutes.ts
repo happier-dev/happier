@@ -88,7 +88,10 @@ export function registerVoiceBridgeLeaseRoutes(
                 },
             });
             if (claim.count === 0) return conflict;
-            const providerUsage = mergeHostedVoiceProviderUsage(lease.providerUsage);
+            const accumulatedUsage = mergeHostedVoiceProviderUsage(lease.providerUsage);
+            const providerUsage = lease.claimedAt === null
+                ? { ...accumulatedUsage, modelRequestCount: 0 }
+                : accumulatedUsage;
             if (onLeaseCommitted) {
                 afterTx(tx, () => onLeaseCommitted(getHostedVoiceLeaseRecoveryDeadlineMs({ claimedAt, lastHeartbeatAt: now })));
             }

@@ -34,6 +34,10 @@ Before enabling a cap, let Billing reconcile existing paid subscriptions. Active
 
 Deploy a version that supports subscriber caps across the serving pool before setting them. Before rolling back, remove the override map and any inline `maxActiveSubscribers` fields from your deployment catalog.
 
+### Hosted Voice model requests in 0.3 development
+
+A Home owner can include a settled Hosted Voice conversation ID as `voiceConversationId` when calling `POST /v1/home/economics/period`. Choose a UTC period containing the call and, if filtering by Account, include its Account. The returned `voiceConversation.modelRequestCount` counts each model request the bridge sent, including a retry within the same answer. A null count means that the bridge did not report a full count. A missing or out-of-period call returns `voiceConversation: null`. The count is for operator visibility and does not affect what anyone pays.
+
 ## Backup Vault in 0.3 development
 
 To buy Cloud Backup Vault in 0.3 development, open Plans & Supporter on the web or in the desktop app and choose a storage tier under Add-ons. Checkout is available without a verified Happier email. After checkout, the app offers to use the receipt address if your Account has no verified email. Continue to Account Security to verify it through the usual email flow, or dismiss the offer and keep using Backup Vault.

@@ -26,6 +26,7 @@ import { db } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
+import { hostedRealtimeBridgeProviderId } from '@/voice/providers/hostedRealtimeBridge';
 import { registerHomeEconomicsRoutes } from './homeEconomicsRoutes';
 import { refreshPriorDayVoiceCosts } from './operatorCosts';
 
@@ -49,6 +50,37 @@ describe('owner Economics period read on SQLite', () => {
         harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-economics-route-', initAuth: true, initEncrypt: true });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it('shows the request count of the selected Hosted call and leaves legacy counts unknown', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), homeRole: 'owner' } });
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const totals = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0,
+            sttAudioBytes: 0, ttsCharacters: 0, llmUsageIncomplete: false };
+        const settled = await Promise.all([2, 0, undefined].map(modelRequestCount => db.voiceConversation.create({ data: {
+            accountId: account.id, providerId: hostedRealtimeBridgeProviderId, providerConversationId: randomUUID(), durationSeconds: 30,
+            createdAt: new Date('2027-09-14T13:00:00Z'),
+            providerUsage: { ...totals, ...(modelRequestCount === undefined ? {} : { modelRequestCount }) },
+        } })));
+        const app = createAuthenticatedTestApp();
+        registerHomeEconomicsRoutes(app, { HAPPIER_PLANS__CONFIG: 'cloud' });
+        const read = (voiceConversationId: string, actorId = owner.id, accountId = account.id) => app.inject({
+            method: 'POST', url: '/v1/home/economics/period', headers: { 'x-test-user-id': actorId },
+            payload: { fromDay: '2027-09-14', toDay: '2027-09-15', accountId, voiceConversationId },
+        });
+        try {
+            for (const [index, call] of settled.entries()) {
+                const result = await read(call.id);
+                expect(result.statusCode, result.body).toBe(200);
+                expect(HomeEconomicsPeriodV1Schema.parse(result.json())).toMatchObject({
+                    voiceConversation: { modelRequestCount: [2, 0, null][index] },
+                });
+            }
+            expect((await read(settled[0]!.id, account.id)).statusCode).toBe(403);
+            expect((await read(settled[0]!.id, owner.id, owner.id)).json()).toMatchObject({ voiceConversation: null });
+        } finally {
+            await app.close();
+        }
+    });
 
     it('carries settled revenue, Voice and measured storage from period analysis to Account detail and CSV', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), homeRole: 'owner' } });

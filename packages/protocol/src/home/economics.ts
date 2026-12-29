@@ -29,6 +29,7 @@ export const HomeEconomicsOverviewInputV1Schema = z.strictObject(periodDates);
 export const HomeEconomicsPeriodInputV1Schema = z.strictObject({
     ...periodDates,
     accountId: z.optional(z.string().check(z.minLength(1))),
+    voiceConversationId: z.optional(z.string().check(z.minLength(1))),
 });
 
 const revenueTotals = {
@@ -47,6 +48,7 @@ const periodStatus = z.optional(z.strictObject({ open: z.boolean(), pendingReven
 
 export const HomeEconomicsPeriodV1Schema = z.strictObject({
     periodStatus,
+    voiceConversation: z.optional(z.nullable(z.strictObject({ modelRequestCount: z.nullable(count) }))),
     revenue: z.array(z.strictObject({ accountId: z.nullable(z.string()), ...revenueTotals })),
     costs: z.array(z.strictObject({ accountId: z.nullable(z.string()), ...costTotals })),
     fixedCosts: z.array(fixedCost),

@@ -3,6 +3,7 @@ import { calculateHostedVoiceProviderCost } from '@happier-dev/protocol/voice/ho
 
 import type { Tx } from '@/storage/inTx';
 import { storedDateTimestamp } from '@/storage/storageSql';
+import { hostedRealtimeBridgeProviderId } from '@/voice/providers/hostedRealtimeBridge';
 
 import { dayBounds, isOperatorVoiceCostMeasured, rateCardEffectiveAt, type CostRateVersion } from './operatorCosts';
 import { readUncoveredVoiceDays, voiceSql, type VoiceDay } from './operatorVoiceSettlementCoverage';
@@ -17,6 +18,22 @@ function parseStoredUsage(payload: string | null): ReturnType<typeof hostedVoice
         try { decoded = JSON.parse(payload); } catch { /* Invalid legacy usage remains incomplete. */ }
     }
     return hostedVoiceProviderUsageSchema.safeParse(decoded);
+}
+
+/** Read one settled Hosted call within the authorized period and Account selection. */
+export async function readHostedVoiceConversationUsage(
+    tx: Tx, id: string, fromDay: string, toDay: string, accountId?: string,
+): Promise<{ modelRequestCount: number | null } | null> {
+    const call = await tx.voiceConversation.findUnique({
+        where: {
+            id, ...(accountId === undefined ? {} : { accountId }), providerId: hostedRealtimeBridgeProviderId,
+            createdAt: { gte: dayBounds(fromDay).start, lt: dayBounds(toDay).start },
+        },
+        select: { providerUsage: true },
+    });
+    if (!call) return null;
+    const usage = hostedVoiceProviderUsageSchema.safeParse(call.providerUsage);
+    return { modelRequestCount: usage.data?.modelRequestCount ?? null };
 }
 
 /** Reprice just missing or changed daily observations inside the caller's read snapshot. */

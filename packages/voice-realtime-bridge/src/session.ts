@@ -379,7 +379,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       // The model sometimes ends a reply without a word or a tool call. The person would wait in silence, so ask it once more.
       let answered = false;
       let finish = 'unknown';
-      for (let attempt = 1; !exact; attempt += 1) {
+      for (let attempt = 1; !exact && !signal.aborted; attempt += 1) {
+        if (usage.modelRequestCount !== undefined) usage.modelRequestCount += 1;
         for await (const event of providers.llm(messages, session.tools, signal, outputTokens)) {
           if (signal.aborted) break;
           if ('text' in event && event.text.trim() || 'calls' in event && event.calls.length) answered = true;

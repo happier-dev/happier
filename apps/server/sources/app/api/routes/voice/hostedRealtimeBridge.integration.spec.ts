@@ -438,6 +438,7 @@ it("projects the authenticated account balance and admits only known personas an
         const now = Date.now();
         const claim = await callback("claim", { sessionId: "dictation-1" });
         expect(claim.statusCode).toBe(200);
+        expect(claim.json().providerUsage).toHaveProperty("modelRequestCount", 0);
         expect(claim.json().providerUsage).not.toHaveProperty("interruptedInputTokens");
         expect(claim.json().providerUsage).not.toHaveProperty("interruptedOutputTokens");
         expect(onLeaseCommitted).toHaveBeenCalledTimes(1);
@@ -1350,6 +1351,7 @@ it.each([
         const [conversation] = conversations;
         expect(conversation!.accountId).toBe(account.id);
         const usage = hostedVoiceProviderUsageSchema.parse(conversation!.providerUsage);
+        expect(usage.modelRequestCount).toBe(providerBodies.length);
         expect(usage.imageInputTokens).toBe(imageSent ? 4 : 0);
         expect(usage.llmUsageIncomplete).toBe(false);
         if (interrupted) {

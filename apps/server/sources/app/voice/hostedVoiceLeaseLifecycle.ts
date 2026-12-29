@@ -103,10 +103,14 @@ function readStoredProviderUsage(stored: unknown): HostedVoiceProviderUsage {
 
 /** Cumulative reports can arrive out of order; a fenced socket can only add observed usage. */
 export function mergeHostedVoiceProviderUsage(stored: unknown, reported?: HostedVoiceProviderUsage): HostedVoiceProviderUsage {
-    const previous = readStoredProviderUsage(stored);
-    if (!reported) return previous;
+    const storedUsage = readStoredProviderUsage(stored);
+    if (!reported) return storedUsage;
+    const { modelRequestCount, ...previous } = storedUsage;
     const aggregate = {
         inputTokens: Math.max(previous.inputTokens, reported.inputTokens),
+        // A report from a bridge without the counter leaves the full call total unknown.
+        ...(reported.modelRequestCount !== undefined
+            ? { modelRequestCount: Math.max(modelRequestCount ?? 0, reported.modelRequestCount) } : {}),
         outputTokens: Math.max(previous.outputTokens, reported.outputTokens),
         cachedInputTokens: Math.max(previous.cachedInputTokens, reported.cachedInputTokens),
         ...(previous.interruptedInputTokens !== undefined || reported.interruptedInputTokens !== undefined

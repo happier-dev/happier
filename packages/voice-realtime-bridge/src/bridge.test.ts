@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import WebSocket, { WebSocketServer } from 'ws';
 import { afterEach, expect, it, vi } from 'vitest';
-import { voiceHeartbeatGraceMs, type HostedVoiceDeadlineCause } from '@happier-dev/protocol/voice/hostedVoice';
+import { emptyHostedVoiceProviderUsage, voiceHeartbeatGraceMs, type HostedVoiceDeadlineCause } from '@happier-dev/protocol/voice/hostedVoice';
 import * as bridgeModule from './index.js';
 
 type Wire = { type: string; [key: string]: any }; // Deliberately loose external wire fixture.
@@ -467,7 +467,8 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
       if (claimed.has(leaseId)) return { ok: false, reason: 'already_claimed' };
       claimed.add(leaseId);
       const previous = closedLeases.findLast(lease => lease.leaseId === leaseId);
-      const providerUsage = previous?.providerUsage ?? initialUsage;
+      const providerUsage = previous?.providerUsage ?? initialUsage
+        ?? { ...emptyHostedVoiceProviderUsage, modelRequestCount: 0 };
       return {
         ok: true, reservedSeconds: Math.ceil(expiresInMs / 1000),
         ...(options.mediaModel ? { supportsImageInput: true } : {}),
@@ -1375,7 +1376,9 @@ it('asks the model once more when a reply has neither words nor a tool call', as
   expect(f.requests).toHaveLength(2);
   expect(f.requests[1]?.messages).toEqual(f.requests[0]?.messages);
   client.ws.close();
-  await vi.waitFor(() => expect(f.closedLeases[0]?.providerUsage).toMatchObject({ inputTokens: 20, outputTokens: 10 }));
+  await vi.waitFor(() => expect(f.closedLeases[0]?.providerUsage).toMatchObject({
+    inputTokens: 20, outputTokens: 10, modelRequestCount: f.requests.length,
+  }));
 });
 
 it.each([[1, 1], [1.5, 2]])('accounts empty and retried text replies toward the $%s budget', async (maxDollars, attempts) => {

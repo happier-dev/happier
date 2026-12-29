@@ -41,6 +41,7 @@ export const hostedVoiceProviderModalityUsageSchema = z.object({
 export const hostedVoiceProviderUsageReportSchema = z.object({
     inputTokens: usageCounter,
     outputTokens: usageCounter,
+    modelRequestCount: z.optional(usageCounter),
     cachedInputTokens: usageCounter,
     ...hostedVoiceProviderModalityUsageSchema.shape,
     interruptedInputTokens: z.optional(usageCounter),

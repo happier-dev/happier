@@ -324,6 +324,7 @@ function createHomeGovernanceActionSpecs() {
       { path: 'fromDay', title: 'From day', widget: 'text', required: true },
       { path: 'toDay', title: 'To day', widget: 'text', required: true },
       { path: 'accountId', title: 'Account ID', widget: 'text' },
+      { path: 'voiceConversationId', title: 'Hosted Voice conversation ID', widget: 'text' },
     ] },
   }),
   homeDomainActionRow({
