@@ -839,10 +839,7 @@ import type {
   ConnectedServiceProviderOutcomeTarget,
   ConnectedServiceRuntimeFailureClassification,
 } from '../connectedServices/runtimeAuth/types';
-import {
-  hasConnectedServiceInputReportSource,
-  sanitizeConnectedServiceRuntimeFailureClassification,
-} from '../connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
+import { hasConnectedServiceInputReportSource } from '../connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { isConnectedServiceAuthGroupLimiterFailureKind } from '../connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { createConnectedServicePredictiveSwitchGuard } from '../connectedServices/accountGroups/switching/connectedServicePredictiveSwitchGuard';
 import type { PredictiveSoftSwitchCapability } from '../connectedServices/accountGroups/switching/predictiveSoftSwitchPolicy';
@@ -2835,8 +2832,7 @@ export async function startDaemonSessionControlRuntime(
     });
     return ConnectedServicePoolSelectionGetResponseV1Schema.parse({ group: request.group, ...result });
   });
-  // The latest refusal of a pool that pays for a Session's model. The Session's process can't name
-  // the account behind the pool, so its failed-turn report is completed from here.
+  // The daemon supplies the exact connected account when the Session reports its failed turn.
   const modelSourceRefusals = new WeakMap<TrackedSession, {
     classification: ConnectedServiceRuntimeFailureClassification;
     reported: boolean;
@@ -2866,56 +2862,51 @@ export async function startDaemonSessionControlRuntime(
     const application = await readSessionApplicationScope(tracked, serviceId);
     return application.status === 'supported' && application.scope === 'request_time_auth';
   };
+  const publishSessionRequestAuthRefusal = async (
+    sessionId: string,
+    accountContext: RequesterSessionRuntimeContext | null,
+    refusal: ConnectedServiceRuntimeFailureClassification,
+    switching: boolean,
+  ) => {
+    const reportingSession = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
+    const readsOnRequest = await readsPoolForEveryRequest(reportingSession, refusal.serviceId);
+    const readByAgent = refusal.groupId !== null && !readsOnRequest
+      && (accountContext?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry)
+      .getBySessionId(sessionId)?.connectedServiceSelections.some(selection => selection.serviceId === refusal.serviceId);
+    if (readByAgent) return { noticeSessionId: null, refusedSession: null };
+    if (!reportingSession
+      || (readsOnRequest && reportingSession.spawnOptions?.runtimeDescriptorV1?.agent.source === 'cloud')
+      || (refusal.kind !== 'usage_limit' && !(switching && isConnectedServiceAuthGroupLimiterFailureKind(refusal.kind)))) {
+      return { noticeSessionId: sessionId, refusedSession: null };
+    }
+    const previous = modelSourceRefusals.get(reportingSession);
+    const earlier = previous?.usedUp && previous.reported ? undefined : previous;
+    const usageLimitRecoveryStartedAtMs = refusal.kind === 'usage_limit' && earlier?.classification.serviceId === refusal.serviceId
+      && earlier.classification.groupId === refusal.groupId ? earlier.classification.usageLimitRecoveryStartedAtMs : undefined;
+    modelSourceRefusals.set(reportingSession, {
+      classification: { ...refusal, usageLimitRecoveryStartedAtMs }, reported: false, continuedOn: earlier?.continuedOn ?? null,
+      triedProfileIds: new Set([...(earlier?.triedProfileIds ?? []), refusal.profileId].filter(id => typeof id === 'string')),
+      turnId: reportingSession.activeTurnId ?? earlier?.turnId ?? null,
+      resetsAtMs: refusal.groupId ? readEarliestTimeMs(earlier?.resetsAtMs, refusal.resetsAtMs) : refusal.resetsAtMs,
+      usedUp: false,
+    });
+    return { noticeSessionId: sessionId, refusedSession: reportingSession };
+  };
   const switchAfterConnectedAccountRequestAuthFailure = async (
     input: Readonly<{
       accountContext: RequesterSessionRuntimeContext | null;
       parentSessionId: string | null;
-      /** The Session whose own model request was refused; null for a Run or another request made for the Session. */
-      refusedSessionId: string | null;
+      publication: Awaited<ReturnType<typeof publishSessionRequestAuthRefusal>> | null;
       service: QualifiedConnectedAccountServiceRef;
-      failure: Parameters<
-        ConnectedAccountRequestAuthRecoveryInput['switchAfterClassifiedFailure']
-      >[0];
+      failure: Parameters<ConnectedAccountRequestAuthRecoveryInput['switchAfterClassifiedFailure']>[0];
     }>,
   ): Promise<unknown> => {
-    const support =
-      params.resolveQualifiedConnectedAccountV4Support?.() ?? 'absent';
-    if (support !== 'advertised') {
-      return null;
-    }
-    const { accountContext, parentSessionId, refusedSessionId } = input;
+    if (params.resolveQualifiedConnectedAccountV4Support?.() !== 'advertised') return null;
+    const { accountContext, parentSessionId } = input;
+    const { noticeSessionId, refusedSession } = input.publication ?? {};
     const serviceKey = buildQualifiedPluginContributionKey(input.service);
-    // A per-Session sign-in reports its failed turn with the account included.
-    // Request-time sign-ins and model sources need the refusal from the request owner.
-    const reportingSession = refusedSessionId === null
-      ? null : findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), refusedSessionId);
-    const readsOnRequest = await readsPoolForEveryRequest(reportingSession, serviceKey);
-    const refusedInCloud = readsOnRequest && reportingSession?.spawnOptions?.runtimeDescriptorV1?.agent.source === 'cloud';
-    const noticeSessionId = refusedSessionId && (readsOnRequest || !(accountContext?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry)
-      .getBySessionId(refusedSessionId)?.connectedServiceSelections.some(selection => selection.serviceId === serviceKey))
-      ? refusedSessionId : null;
-    const refusedSession = noticeSessionId && !refusedInCloud ? reportingSession : null;
-    const refusal = refusedSession && isConnectedServiceAuthGroupLimiterFailureKind(input.failure.reason)
-      ? sanitizeConnectedServiceRuntimeFailureClassification({
-          ...input.failure, kind: input.failure.reason, serviceId: serviceKey, profileId: input.failure.observedProfileId,
-          groupGeneration: input.failure.expectedFailureSource?.groupGeneration,
-          expectedCredentialRevision: input.failure.expectedFailureSource?.credentialRevision,
-          source: 'structured_provider_error',
-        }) : null;
-    let usageLimitRecoveryStartedAtMs: number | undefined;
-    if (refusedSession && refusal) {
-      const previous = modelSourceRefusals.get(refusedSession);
-      const earlier = previous?.usedUp && previous.reported ? undefined : previous;
-      if (refusal.kind === 'usage_limit' && earlier?.classification.serviceId === refusal.serviceId
-        && earlier.classification.groupId === refusal.groupId) {
-        usageLimitRecoveryStartedAtMs = earlier.classification.usageLimitRecoveryStartedAtMs;
-      }
-      modelSourceRefusals.set(refusedSession, {
-        classification: { ...refusal, usageLimitRecoveryStartedAtMs }, reported: false, continuedOn: earlier?.continuedOn ?? null,
-        triedProfileIds: new Set([...(earlier?.triedProfileIds ?? []), input.failure.observedProfileId].filter(id => typeof id === 'string')),
-        turnId: refusedSession.activeTurnId ?? earlier?.turnId ?? null,
-        resetsAtMs: readEarliestTimeMs(earlier?.resetsAtMs, refusal.resetsAtMs), usedUp: false });
-    }
+    const usageLimitRecoveryStartedAtMs = input.failure.reason === 'usage_limit' && refusedSession
+      ? modelSourceRefusals.get(refusedSession)?.classification.usageLimitRecoveryStartedAtMs : undefined;
     /** Says once per move of the pool that this Session goes on with another account; the notice's id is the pool's generation. */
     const noteNextAccount = (event: Readonly<{ toProfileId: string | null } & Record<string, unknown>>): void => {
       if (!noticeSessionId || !event.toProfileId || event.toProfileId === input.failure.observedProfileId) return;
@@ -3127,10 +3118,36 @@ export async function startDaemonSessionControlRuntime(
               latestConnectedServiceProjectionSnapshot,
             )
           : null;
+        const { modelSourceSessionId, bindingAuthority } = input.subject;
+        // The Account that owns the binding may differ from the Session's Account.
+        const readOwnPoolSessionId = async () => parentSessionId
+          ? bindingAccount?.context === accountContext ? parentSessionId : null
+          : modelSourceSessionId && await withSessionProcessContext(modelSourceSessionId, async sessionContext =>
+              resolveBindingAccountRuntime({ bindingAuthority, installedAccountId: params.externalActionAccountId,
+                sessionContext })?.context === sessionContext, undefined, input.signal).catch(() => false)
+            ? modelSourceSessionId : null;
+        let ownPoolSessionId: Promise<string | null> | undefined;
+        let publication: Awaited<ReturnType<typeof publishSessionRequestAuthRefusal>> | null = null;
         const recovery = await applyConnectedAccountRequestAuthRecovery({
           resolved: input.resolved,
           failure: input.failure,
           signal: input.signal,
+          onClassifiedFailure: async ({ serviceId, ...failure }, action) => {
+            if (!bindingAccount || !input.subject.isCurrent() || (failure.kind !== 'usage_limit' && action !== 'switch_account')) return;
+            const switching = action === 'switch_account' && failure.groupId !== null
+              && params.resolveQualifiedConnectedAccountV4Support?.() === 'advertised';
+            if (failure.kind !== 'usage_limit' && !switching) return;
+            const classification = { ...failure, serviceId: buildQualifiedPluginContributionKey(serviceId) };
+            if (!modelSourceSessionId) {
+              if (bindingAuthority && failure.kind === 'usage_limit') {
+                executionRunConnectedServicesBridge.recordRequestAuthUsageLimit(bindingAuthority, classification);
+              }
+              return;
+            }
+            if (await (ownPoolSessionId ??= readOwnPoolSessionId()) !== modelSourceSessionId || !input.subject.isCurrent()) return;
+            input.signal.throwIfAborted();
+            publication = await publishSessionRequestAuthRefusal(modelSourceSessionId, bindingAccount.context, classification, switching);
+          },
           refreshCredential: async (refreshInput) => {
             input.signal.throwIfAborted();
             if (!input.allowCredentialRefresh) return false;
@@ -3169,18 +3186,10 @@ export async function startDaemonSessionControlRuntime(
             if (parentSessionId)
               await assertSessionProcessCurrent(parentSessionId, accountContext);
             if (!bindingAccount) return null;
-            const { modelSourceSessionId, bindingAuthority } = input.subject;
-            // Another Account's pool is switched as that Account, not as this Session's.
-            const ownPoolSessionId = parentSessionId
-              ? bindingAccount.context === accountContext ? parentSessionId : null
-              : modelSourceSessionId && await withSessionProcessContext(modelSourceSessionId, async sessionContext =>
-                  resolveBindingAccountRuntime({ bindingAuthority, installedAccountId: params.externalActionAccountId,
-                    sessionContext })?.context === sessionContext, undefined, input.signal).catch(() => false)
-                ? modelSourceSessionId : null;
             const result = await switchAfterConnectedAccountRequestAuthFailure({
               accountContext: bindingAccount.context,
-              parentSessionId: ownPoolSessionId,
-              refusedSessionId: ownPoolSessionId === modelSourceSessionId ? ownPoolSessionId : null,
+              parentSessionId: await (ownPoolSessionId ??= readOwnPoolSessionId()),
+              publication,
               service: input.resolved.account.service,
               failure,
             }).catch(() => null);
@@ -9822,6 +9831,18 @@ export async function startDaemonSessionControlRuntime(
             || (signInPool && accountSettings?.usageLimitRecoverySettingsV1?.mode === 'auto_wait'));
         return { status: 'pool_used_up' as const, resetsAtMs: modelSourceRefusal.resetsAtMs,
           ...(preservePoolWait ? { preservePoolWait: true as const } : {}) };
+      }
+      if (admittedSource && modelSourceRefusal?.reported && !input.requestedSwitch
+        && input.recoveryInvocationSource !== 'scheduler_retry'
+        && input.classification.kind === 'usage_limit' && input.classification.quotaScope === 'account'
+        && input.classification.groupId === null
+        && modelSourceRefusal.classification.profileId === input.classification.profileId
+        && modelSourceRefusal.classification.expectedCredentialRevision === input.classification.expectedCredentialRevision) {
+        const settings = accountContext
+          ? accountContext.readAccountSettingsSnapshot().settings : getActiveAccountSettingsSnapshot()?.settings;
+        if (settings?.usageLimitRecoverySettingsV1?.mode !== 'auto_wait') {
+          return { status: 'awaiting_limit_reset' as const };
+        }
       }
       const sessionCredentials =
         accountContext?.bootstrap.credentials ?? params.credentials;

@@ -8605,6 +8605,8 @@ describe('startDaemonSessionControlRuntime', () => {
         refuseCurrentAccount: (resetsAtMs?: number, request?: RefusedRequest) => Promise<unknown>; reportFailedTurn: (sessionId?: string, input?: { text: string; localId: string }, savedChoice?: 'second') => Promise<unknown>;
         /** Sends a request on the pool's current key; the vendor refuses it only when the returned call runs. */
         sendRequest: (sessionId: string) => Promise<() => Promise<unknown>>;
+        readSingleAccountRefusal: (turnId: string, resetAtMs: number) => Promise<unknown>;
+        reachSingleAccountReset: (resetAtMs: number) => Promise<void>;
         finishTurn: () => Promise<unknown>;
         /** A command the Agent answers by itself, without its provider. */
         finishLocalCommand: () => Promise<unknown>; startTurn: (turnId: string) => Promise<unknown>; stopTurn: (turnId: string) => Promise<unknown>; readRecoveryStatus: () => string | undefined;
@@ -8866,6 +8868,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const waits = new Map<string, string>();
         let waitMetadata: import('@happier-dev/protocol').SessionUsageLimitRecoveryV1 | undefined;
         let runtimeIssue: SessionRuntimeIssueV1 | undefined;
+        let singleChatGptAccount = false;
         const credentials = { token: 'token-daemon', encryption: null };
         const accountApi = { push: () => ({}), getAccountEncryptionMode: async () => 'plain' as const } as never;
         const refreshCoordinator = claudeIdentity || piSignIn ? new ConnectedServiceRefreshCoordinator({
@@ -8897,7 +8900,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const runtimeInput = (registry: ConnectedServiceRuntimeRegistry, trackedSessionsByKey: Map<SessionTrackingKey, TrackedSession>):
             Parameters<typeof startDaemonSessionControlRuntime>[0] => ({
             machineId: 'machine-1', credentials: { token: 'token-daemon', encryption: null },
-            api: claudeIdentity || piSignIn ? accountApi : { push: () => ({}), getAccountEncryptionMode: async () => ({ mode: 'plain', updatedAt: 1 }) } as never,
+            api: claudeIdentity || piSignIn ? accountApi : { push: () => ({}), getAccountEncryptionMode: async () => singleChatGptAccount ? 'plain' : { mode: 'plain', updatedAt: 1 } } as never,
             connectedServicesMaterializationBaseDir: lentActive ? requestAuthDirectory : '/tmp/connected-services',
             activatePurposeBindings: ownedPoolAccounts?.activatePurposeBindings,
             daemonSessionMutationCustody: { stageTranscriptEvent: async ({ sessionId, eventId, data, usageLimitRecovery }) => {
@@ -9628,6 +9631,101 @@ describe('startDaemonSessionControlRuntime', () => {
                         return response.json();
                     },
                     refuseCurrentAccount, reportFailedTurn, sendRequest,
+                    readSingleAccountRefusal: async (turnId, resetAtMs) => {
+                        const { CONNECTED_ACCOUNT_REQUEST_AUTH_LEAF_POLICY_SOURCE } = await import(
+                            '../../../../../packages/plugin-sdk/src/connected-accounts/requestAuth');
+                        singleChatGptAccount = true;
+                        const chatgpt = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+                        const chatgptServiceId = buildQualifiedPluginContributionKey(chatgpt);
+                        const connectedServices = { v: 2, bindingsByServiceId: {
+                            [chatgptServiceId]: { source: 'connected', selection: 'profile', profileId: 'first' },
+                        } };
+                        registry.registerTarget({ pid: tracked.pid, sessionId: 'pool-session', agentId: 'opencode',
+                            connectedServicesBindingsRaw: connectedServices, connectedServiceSelectionsEnv: {
+                                [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+                                    kind: 'profile', serviceId: chatgptServiceId, profileId: 'first', credentialRevision,
+                                }]),
+                            },
+                        });
+                        const readHome = accountRead.getMockImplementation()!;
+                        accountRead.mockImplementation(async (url, options) => {
+                            const request = new URL(String(url));
+                            if (request.pathname !== '/v4/connect/qualified/credential') return await readHome(url, options);
+                            const ref = JSON.parse(request.searchParams.get('ref')!);
+                            expect(ref).toEqual({ service: chatgpt, accountId: 'first' });
+                            return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+                                ref, authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision,
+                                configurationRevision: null, metadata: { scopes: [] },
+                                content: { t: 'plain', v: { v: 1, values: { accessToken: 'fixture-token', refreshToken: 'fixture-refresh' } } },
+                            }) };
+                        });
+                        const readMetadata = () => ({ machineId: 'machine-1', flavor: 'opencode', path: '/repo',
+                            connectedServices, sessionUsageLimitRecoveryV1: waitMetadata });
+                        const readSession = async () => ({
+                            id: 'pool-session', active: false, encryptionMode: 'plain', metadataVersion: 1,
+                            latestTurnId: turnId, latestTurnStatus: 'failed', lastRuntimeIssue: runtimeIssue,
+                            metadata: JSON.stringify(readMetadata()),
+                        });
+                        fetchSessionByIdCompatMock.mockImplementation(readSession);
+                        sendSessionMessageMock.mockImplementation(async input => {
+                            const admitted = await input.canAdmitPendingInput?.({
+                                rawSession: await readSession() as never, metadata: readMetadata(),
+                            });
+                            expect(admitted).toBe(true);
+                            return { ok: true, sessionId: 'pool-session', localId: 'continuation', waited: false };
+                        });
+                        const subject = await readRequestSubject('pool-session');
+                        if (!subject) throw new Error('Expected the Session request-auth subject');
+                        const report = new Function('reportConnectedAccountQuotaFailure',
+                            CONNECTED_ACCOUNT_REQUEST_AUTH_LEAF_POLICY_SOURCE + '\nreturn requestAuthReportExactFailure;')(
+                            (request: Parameters<typeof requestAuth.reportQuotaFailure>[0]['request']) =>
+                                dependencies.reportQuotaFailure({
+                                    subject,
+                                    resolved: { account: { service: chatgpt, accountId: 'first' }, credentialRevision },
+                                    failure: request.normalizedFailure, signal: new AbortController().signal,
+                                }));
+                        await report(new Response(JSON.stringify({ error: {
+                            type: 'usage_limit_reached', resets_at: resetAtMs / 1000,
+                        } }), { status: 429, headers: { 'content-type': 'application/json' } }),
+                        'https://chatgpt.com/backend-api/codex/responses', {});
+                        const reply = await controlServerInput.agentRuntimeDaemonServices!.dispatch(
+                            AgentRuntimeDaemonServiceRequestV1Schema.parse({
+                                v: 1, context: { token: 'e'.repeat(43), sessionId: 'pool-session' },
+                                operation: { kind: 'provider_broker.refusal.read', requestId: turnId, turnId },
+                            }), {
+                                sessionId: 'pool-session', trackedSession: tracked,
+                                runner: { pid: tracked.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'snapshot:pool' },
+                                retainedAgent: createAgentSessionRunnerFactoryBinding({
+                                    v: 1, pluginId: 'happier.agent.opencode', pluginVersion: '1.0.0', agentId: 'opencode', localAgentId: 'opencode',
+                                    sourceCustody: { kind: 'managed', immutableGenerationId: 'single', installSource: 'localPath' },
+                                    locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+                                    normalizedModulePath: '/immutable/runtime.mjs', loadMode: 'immutable-js',
+                                }),
+                                invocationContext: { cwd: requestAuthDirectory, environment: {}, providerBindingActive: false },
+                                isCurrent: async () => true,
+                            });
+                        if (reply.ok && reply.result.kind === 'provider_broker.refusal' && reply.result.requestAuthUsageLimit) {
+                            runtimeIssue = { v: 1, scope: 'primary_session', agentId: 'opencode', agentTurnId: turnId,
+                                status: 'failed', source: 'usage_limit', code: 'usage_limit', occurredAt: Date.now(),
+                                usageLimit: reply.result.requestAuthUsageLimit };
+                        }
+                        return reply;
+                    },
+                    reachSingleAccountReset: async (resetAtMs) => {
+                        const clock = vi.spyOn(Date, 'now').mockReturnValue(resetAtMs + 1);
+                        try {
+                            const recoveries = controlServerInput.runtimeAuthRecoveryScheduler!;
+                            const result = await recoveries.wake({ sessionId: 'pool-session', reason: 'timer' });
+                            await recoveries.wake({ sessionId: 'pool-session', reason: 'timer' });
+                            expect(sendSessionMessageMock, JSON.stringify({
+                                result, intents: recoveries.readForSession('pool-session'), runtimeIssue,
+                                binding: registry.getBySessionId('pool-session')?.activeBindings, waitMetadata,
+                                diagnostics: vi.mocked(logger.debug).mock.calls.filter(([message]) => /recovery diagnostic/i.test(message)).slice(-8),
+                            })).toHaveBeenCalledOnce();
+                        } finally {
+                            clock.mockRestore();
+                        }
+                    },
                     readLimitWait: () => waitMetadata,
                     advancePastPoolCooldown: () => { offsetMs += DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2.cooldownMs + 1; },
                     enableLimitWait: async () => {
@@ -10221,6 +10319,41 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(await reportFailedTurn()).toMatchObject({ status: 'not_applicable' });
                 expect(sendSessionMessageMock).not.toHaveBeenCalled();
                 expect(readNotices(staged)).toEqual([]);
+            });
+        });
+
+        it.each(['auto_wait', 'ask'] as const)('hands a single ChatGPT refusal to the Session for %s recovery', async mode => {
+            getActiveAccountSettingsSnapshotMock.mockImplementation(() => ({
+                settings: { usageLimitRecoverySettingsV1: { mode, resumePromptMode: 'standard' } },
+            }) as never);
+            onTestFinished(() => {
+                getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
+            });
+            await withSessionsOnPool('direct', false, async ({
+                startTurn, readSingleAccountRefusal, reportFailedTurn, readLimitWait, enableLimitWait, reachSingleAccountReset,
+            }) => {
+                const resetAtMs = Math.ceil(Date.now() / 1000 + 60) * 1000;
+                await startTurn('stopped');
+                await expect(readSingleAccountRefusal('stopped', resetAtMs)).resolves.toMatchObject({
+                    ok: true, result: { kind: 'provider_broker.refusal', requestAuthUsageLimit: {
+                        resetAtMs, quotaScope: 'account', connectedService: { profileId: 'first' },
+                    } },
+                });
+                const failure = await reportFailedTurn();
+                await expect.poll(readLimitWait, { message: JSON.stringify(failure), timeout: 5000 }).toMatchObject({
+                    status: mode === 'auto_wait' ? 'waiting' : 'cancelled', resetAtMs,
+                });
+                await expect(reportFailedTurn()).resolves.toMatchObject({ status: 'not_applicable' });
+                if (mode === 'ask') {
+                    const enabled = await enableLimitWait();
+                    expect(enabled, JSON.stringify({ enabled, wait: readLimitWait(),
+                        diagnostics: vi.mocked(logger.debug).mock.calls.filter(([message]) => /recovery diagnostic/i.test(message)).slice(-8),
+                    })).toMatchObject({ ok: true, status: 'waiting' });
+                    await expect.poll(readLimitWait, { timeout: 5000 }).toMatchObject({ status: 'waiting', resetAtMs });
+                }
+                expect(sendSessionMessageMock).not.toHaveBeenCalled();
+                await reachSingleAccountReset(resetAtMs);
+                expect(sendSessionMessageMock).toHaveBeenCalledOnce();
             });
         });
 

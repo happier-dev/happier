@@ -183,6 +183,10 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: ClassifiedPro
         };
     }
     const providerRetryAtMs = resolveEarliestFutureWaitCandidateMs([resolveRuntimeAuthRecoveryProviderFloorMs(input)], input.nowMs);
+    if (outer?.status === 'awaiting_limit_reset' && input.singleAccountUsageLimit) {
+        return { kind: 'terminal', reason: outer.status,
+            ...(providerRetryAtMs === null ? {} : { nextRetryAtMs: providerRetryAtMs }) };
+    }
     const accountResetAtMs = input.singleAccountUsageLimit ? readNonNegativeNumber(input.classificationResetsAtMs) : null;
     const accountRetryAtMs = accountResetAtMs !== null && accountResetAtMs <= input.nowMs
         ? Math.max(providerRetryAtMs ?? 0, resolvePostResetQuotaCheckAtMs(accountResetAtMs, input.nowMs))

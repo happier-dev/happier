@@ -1,3 +1,5 @@
+import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+
 import { ConnectedAccountOwnMachineRequiredError } from '../connectedAccountMachinePlacement';
 import { REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE } from '@/session/shared/spawnSessionContract';
 import { randomUUID } from 'node:crypto';
@@ -289,6 +291,7 @@ export type ExecutionRunConnectedServicesBridge = Readonly<{
     recoverRejectedStart: ConnectedServiceRunRejectedStartHandler;
     refreshRuntimeAuth: ConnectedServiceRunRuntimeAuthRefreshHandler;
     recoverRuntimeFailure: ConnectedServiceRunRuntimeFailureRecoveryHandler;
+    recordRequestAuthUsageLimit: (authority: object, failure: ConnectedServiceRuntimeFailureClassification) => void;
     completeRuntimeTurn: ConnectedServiceRunRuntimeTurnCompletedHandler;
     reattestLiveMaterialization: (input: Pick<Parameters<typeof reattestRunningExecutionRunConnectedServices>[0], 'runId' | 'runnerPid' | 'registration'>) => Promise<boolean>;
     adoptLiveMaterialization: (input: Readonly<{
@@ -386,6 +389,7 @@ export function createExecutionRunConnectedServicesBridge(
     deps: CreateExecutionRunConnectedServicesBridgeDeps,
 ): ExecutionRunConnectedServicesBridge {
     const retainedCleanupByRunKey = new Map<string, RunReleaseEntry>();
+    const requestAuthRefusals = new WeakMap<object, ConnectedServiceRuntimeFailureClassification | null>();
     const pendingMaterializationByRunKey =
         new Map<string, PendingRunMaterialization>();
     const mutationTailByRunKey = new Map<string, Promise<void>>();
@@ -724,6 +728,7 @@ export function createExecutionRunConnectedServicesBridge(
                 contributionLeaseReleased: false,
             };
             retainedCleanupByRunKey.set(input.runKey, entry);
+            if (purposeBindingLease?.requestAuth) requestAuthRefusals.set(purposeBindingLease.requestAuth, null);
             activationOpen = false;
             return entry;
         } catch (error) {
@@ -1459,6 +1464,7 @@ export function createExecutionRunConnectedServicesBridge(
                 || entry.activationId !== input.activationId || entry.runnerPid !== input.runnerPid
                 || runner.identity !== entry.runnerIdentity || !runner.isCurrent() || !entry.isCurrent()
                 || !deps.getRunRuntimeTarget?.(input.runId)) return { ok: true, accepted: false };
+            if (entry.purposeBindingLease?.requestAuth) requestAuthRefusals.set(entry.purposeBindingLease.requestAuth, null);
             await recordRuntimeTurnCompleted({ runId: input.runId });
             return { ok: true, accepted: true };
         });
@@ -1492,8 +1498,14 @@ export function createExecutionRunConnectedServicesBridge(
             && runner.isCurrent() && entry.isCurrent());
         if (!entry || !runner || !target || !hasCurrentAuthority()) return { status: 'failed', reason: 'runtime_recovery_stale' };
         try {
-            let failure = input.classification ?? (deps.classifyRuntimeFailure
+            const authority = entry.purposeBindingLease?.requestAuth;
+            const refusal = authority && requestAuthRefusals.get(authority);
+            const diagnosticFailure = input.classification ?? (deps.classifyRuntimeFailure
                 ? await deps.classifyRuntimeFailure({ target, diagnostic: input.diagnostic }) : null);
+            let failure = refusal && !input.classification
+                && (diagnosticFailure?.kind === 'usage_limit'
+                    || readSessionRuntimeFailureCause(input.diagnostic)?.failureReason === 'usage_limit')
+                ? refusal : diagnosticFailure;
             const binding = failure ? readConnectedServiceRuntimeAuthFailureSourceBinding(target, failure.serviceId) : null;
             if (failure && binding && binding.credentialRevision !== null
                 && (binding.groupId === null || binding.generation !== null)
@@ -1721,6 +1733,9 @@ export function createExecutionRunConnectedServicesBridge(
         release,
         recoverRejectedStart,
         recoverRuntimeFailure,
+        recordRequestAuthUsageLimit(authority, failure) {
+            if (requestAuthRefusals.has(authority)) requestAuthRefusals.set(authority, failure);
+        },
         completeRuntimeTurn,
         refreshRuntimeAuth,
         reattestLiveMaterialization,

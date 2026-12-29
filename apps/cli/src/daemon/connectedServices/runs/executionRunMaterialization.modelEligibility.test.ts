@@ -98,6 +98,7 @@ import {
 } from '@/plugins/runtime/invocation/services/unavailable';
 import { createConnectedAccountPurposeBindingOwner } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
+import { applyConnectedAccountRequestAuthRecovery, type ConnectedAccountRequestAuthRecoveryInput } from '../requestAuth/ConnectedAccountRequestAuthRecovery';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '../requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 import { readConnectedServiceChildSelectionsFromEnv } from '../connectedServiceChildEnvironment';
 import {
@@ -691,6 +692,7 @@ async function createScenario() {
         );
       },
     });
+  let requestAuth: Awaited<ReturnType<typeof purposeOwner.activatePurposeBindings>>['requestAuth'] | undefined;
   const bridge = createExecutionRunConnectedServicesBridge({
     recordRuntimeTurnCompleted: async ({ runId }) => {
       const lifecycle = {
@@ -850,9 +852,11 @@ async function createScenario() {
       };
     },
     purposeBindingOwner: {
-      activatePurposeBindings: async (input) => ({
-        lease: await purposeOwner.activatePurposeBindings(input),
-      }),
+      activatePurposeBindings: async (input) => {
+        const lease = await purposeOwner.activatePurposeBindings(input);
+        requestAuth = lease.requestAuth;
+        return { lease };
+      },
     },
     requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(),
     resolveRequestAuthHttpPort: () => 42427,
@@ -992,6 +996,36 @@ async function createScenario() {
     runtimeRegistry: runtimeLease.registry,
     prepareAgentNativeLaunch,
     recoveryScheduler,
+    reportUsageLimit: async (resetAtMs: number, materialization: Materialization) => {
+      const { profileId, groupId, groupGeneration, expectedCredentialRevision } = classification(materialization);
+      const authority = requestAuth;
+      if (!authority || !profileId || !groupId || groupGeneration == null || !expectedCredentialRevision) {
+        throw new Error('Expected the Run’s connected account lease and pool selection');
+      }
+      const { CONNECTED_ACCOUNT_REQUEST_AUTH_LEAF_POLICY_SOURCE } = await import(
+        '../../../../../../packages/plugin-sdk/src/connected-accounts/requestAuth');
+      const report = new Function('reportConnectedAccountQuotaFailure',
+        CONNECTED_ACCOUNT_REQUEST_AUTH_LEAF_POLICY_SOURCE + '\nreturn requestAuthReportExactFailure;')(
+        ({ normalizedFailure }: { normalizedFailure: ConnectedAccountRequestAuthRecoveryInput['failure'] }) =>
+          applyConnectedAccountRequestAuthRecovery({
+            resolved: {
+              account: { service, accountId: profileId },
+              group: { groupId, generation: groupGeneration },
+              credentialRevision: expectedCredentialRevision,
+            },
+            failure: normalizedFailure,
+            refreshCredential: async () => false,
+            switchAfterClassifiedFailure: async () => ({ status: 'no_eligible_member', resetsAtMs: resetAtMs }),
+            recordTemporaryRetry: async () => ({ status: 'recorded' }),
+            onClassifiedFailure: async (failure) => {
+              bridge.recordRequestAuthUsageLimit(authority, { ...failure, serviceId });
+            },
+          }));
+      await report(new Response(JSON.stringify({ error: {
+        type: 'usage_limit_reached', resets_at: resetAtMs / 1000,
+      } }), { status: 429, headers: { 'content-type': 'application/json' } }),
+      'https://chatgpt.com/backend-api/codex/responses', {});
+    },
     nextRecoveryArmed: () =>
       new Promise<void>((resolve) => {
         reportArmed = resolve;
@@ -2088,6 +2122,32 @@ describe('composed finite Run model recovery', () => {
         : { status: 'continue' });
     },
   );
+
+  it('uses the Run’s exact request-auth refusal at the exhausted pool reset', async () => {
+    const materialized = await scenario.materialize();
+    const resetAtMs = 20_000;
+    scenario.exhaustPoolUntil(resetAtMs);
+    await scenario.reportUsageLimit(resetAtMs, materialized);
+
+    const armed = scenario.nextRecoveryArmed();
+    const recovery = scenario.bridge.recoverRuntimeFailure({
+      runId, runnerPid, activationId: materialized.activationId,
+      nativeResumeId: 'provider-thread', interruptedOriginId: 'failed-turn',
+      diagnostic: {
+        code: 'opencode_session_retry', severity: 'error',
+        message: 'You have hit your ChatGPT usage limit (plus plan).',
+        details: { failureCause: { phase: 'turn', failureReason: 'usage_limit' } },
+      },
+    }, new AbortController().signal);
+    expect(await Promise.race([armed.then(() => 'waiting'), recovery.then(() => 'terminal')])).toBe('waiting');
+    const key = connectedServiceRecoveryScopeKey({ kind: 'run', runId });
+    expect(scenario.recoveryScheduler.read(key)).toMatchObject({ nextRetryAtMs: resetAtMs, scope: { kind: 'run', runId } });
+    expect(scenario.parentApplications()).toBe(0);
+    scenario.setRecoveryClock(resetAtMs);
+    await scenario.recoveryScheduler.wake({ sessionId: key, reason: 'timer' });
+    expect(await recovery).toMatchObject({ status: 'continue', rematerialize: true });
+    expect(scenario.commits).toEqual([]);
+  });
 
   it('waits at exhausted pool reset and cancels only the exact Run recovery', async () => {
     const materialized = await scenario.materialize();
