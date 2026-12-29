@@ -259,7 +259,7 @@ it.skipIf(!analyticsUrl).each(['Machine', 'Cloud'] as const)(
                 } as unknown as PluginInvocationContext['services'];
                 const host = await createPluginTestkit({ manifest: social.manifest, module: social.plugin, services });
                 try {
-                    await host.invokeAction(SOCIAL_ACTIONS.weeklyLearning, {}, { surface: 'ui', invokedAtMs, requesterAccount: { accountId: owner.id } });
+                    await host.invokeAction(SOCIAL_ACTIONS.weeklyLearning, {}, { surface: 'ui', requesterAccount: { accountId: owner.id } });
                     return markdown;
                 } finally { await host.dispose(); }
             }

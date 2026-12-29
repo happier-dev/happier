@@ -8,6 +8,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { createCliActionDeps } from '../../../../apps/cli/src/session/actions/createCliActionDeps';
 import { createAutomationDefinition, getAutomationDefinition } from '../../../../apps/cli/src/api/automations';
@@ -81,7 +82,7 @@ it('lets the owning Account pause and remove triggers after Environment deletion
         if (!environment.ok) throw new Error(environment.error);
         const automationId = randomUUID();
         const childIds = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
-        await createAutomationDefinition({ token: home.token, input: {
+        await createAutomationDefinition({ token: home.token, input: AutomationDefinitionCreateRequestSchema.parse({
             automationId, name: 'Trigger removal regression', enabled: true,
             assignments: [{ machineId: home.machines[0]!.id, enabled: true }],
             executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, managedTarget: null,
@@ -91,7 +92,7 @@ it('lets the owning Account pause and remove triggers after Environment deletion
                         blocks: [{ kind: 'wait', id: 'wait', document: { text: 'Wait', references: [], attachments: [] } }] }) } } },
             triggers: childIds.map(triggerId => ({ triggerId, trigger: { kind: 'schedule', enabled: true,
                 schedule: { kind: 'interval', scheduleExpr: null, everyMs: 60_000, timezone: null } } })),
-        } });
+        }) });
         const context = { surface: 'cli' as const, authority: 'present_user' as const,
             actionCaller: { kind: 'host' as const }, runtimeAccountId: home.accountId,
             serverId: home.homeId, serverIdentityId: home.homeId,

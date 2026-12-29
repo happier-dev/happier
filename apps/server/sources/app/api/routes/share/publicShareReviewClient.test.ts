@@ -292,7 +292,7 @@ describe('public share guest review client', () => {
         const reopen = async () => {
             const result = await reviewClient.list();
             if (!result.ok) throw new Error(result.failure);
-            const sticker = result.value.comments[0]?.opened?.parts[0];
+            const sticker = result.value.comments[0]?.opened?.parts?.[0];
             if (!sticker || typeof sticker === 'string' || !sticker.readImage) throw new Error('Expected a published sticker');
             return { fallback: sticker.fallback, image: await sticker.readImage(new AbortController().signal) };
         };

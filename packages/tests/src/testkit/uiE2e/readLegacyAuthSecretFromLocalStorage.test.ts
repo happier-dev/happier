@@ -111,8 +111,8 @@ function withWindowStorage<T>(
     }
 }
 
-function runSerializedScript(fn: (snapshot: unknown) => void, arg: unknown): void {
-    const serialized = (0, eval)(`(${String(fn)})`) as (value: unknown) => void;
+function runSerializedScript(source: string, arg: unknown): void {
+    const serialized = (0, eval)(`(${source})`) as (value: unknown) => void;
     serialized(arg);
 }
 
@@ -120,29 +120,33 @@ function createWritablePage(options: Readonly<{
     throwOnEvaluate?: boolean;
     initialSnapshot?: StorageSnapshot;
 }> = {}): AuthBootstrapStorageWritablePage & {
-    initScripts: Array<{ fn: (snapshot: unknown) => void; arg: unknown }>;
+    initScripts: Array<{ source: string; arg: unknown }>;
     currentSnapshot: StorageSnapshot;
 } {
-    const initScripts: Array<{ fn: (snapshot: unknown) => void; arg: unknown }> = [];
+    const initScripts: Array<{ source: string; arg: unknown }> = [];
     let currentSnapshot: StorageSnapshot = {
         localStorage: { ...(options.initialSnapshot?.localStorage ?? {}) },
         sessionStorage: { ...(options.initialSnapshot?.sessionStorage ?? {}) },
     };
 
     return {
-        addInitScript: vi.fn(async (fn: unknown, arg?: unknown) => {
-            initScripts.push({
-                fn: fn as (snapshot: unknown) => void,
-                arg,
-            });
-        }) as Page['addInitScript'],
+        addInitScript: vi.fn<Page['addInitScript']>(async (fn, arg) => {
+            if (typeof fn !== 'function') throw new Error('Expected an inline storage initialization script');
+            const script = { source: String(fn), arg };
+            initScripts.push(script);
+            const dispose = async () => {
+                const index = initScripts.indexOf(script);
+                if (index >= 0) initScripts.splice(index, 1);
+            };
+            return { dispose, [Symbol.asyncDispose]: dispose };
+        }),
         evaluate: vi.fn(async (fn: unknown, arg?: unknown) => {
             if (options.throwOnEvaluate) {
                 throw new Error('SecurityError: localStorage is not available for opaque origins');
             }
             if (typeof fn !== 'function') return undefined;
             return await withWindowStorage(currentSnapshot, async (state) => {
-                const result = runSerializedScript(fn as (snapshot: unknown) => void, arg);
+                const result = runSerializedScript(String(fn), arg);
                 currentSnapshot = {
                     localStorage: Object.fromEntries(state.localStorage.entries()),
                     sessionStorage: Object.fromEntries(state.sessionStorage.entries()),
@@ -264,7 +268,7 @@ describe('installAuthBootstrapStorageSnapshot', () => {
             localStorage: { 'auth_credentials__srv_server-a': 'current-credential' },
             sessionStorage: { activeServerId: 'server-b' },
         }, () => {
-            for (const { fn, arg } of page.initScripts) runSerializedScript(fn, arg);
+            for (const { source, arg } of page.initScripts) runSerializedScript(source, arg);
             expect(window.localStorage.getItem('auth_credentials__srv_server-a')).toBe('current-credential');
             expect(window.sessionStorage.getItem('activeServerId')).toBe('server-b');
         }, 'child');
@@ -287,8 +291,8 @@ describe('installAuthBootstrapStorageSnapshot', () => {
         expect(page.evaluate).toHaveBeenCalledTimes(1);
 
         await withWindowStorage({}, async () => {
-            for (const { fn, arg } of page.initScripts) {
-                runSerializedScript(fn, arg);
+            for (const { source, arg } of page.initScripts) {
+                runSerializedScript(source, arg);
             }
             expect(window.localStorage.getItem('server-profiles:server-state-v1')).toBe(
                 snapshot.localStorage?.['server-profiles:server-state-v1'] ?? null,
@@ -350,8 +354,8 @@ describe('installAuthBootstrapStorageSnapshot', () => {
                 activeServerId: 'stale-server',
             },
         }, async () => {
-            for (const { fn, arg } of page.initScripts) {
-                runSerializedScript(fn, arg);
+            for (const { source, arg } of page.initScripts) {
+                runSerializedScript(source, arg);
             }
             expect(window.localStorage.getItem('server-profiles:server-state-v1')).toBeNull();
             expect(window.localStorage.getItem('auth_credentials__srv_stale-server')).toBeNull();

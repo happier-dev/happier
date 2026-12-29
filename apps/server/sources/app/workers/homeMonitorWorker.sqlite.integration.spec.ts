@@ -812,24 +812,31 @@ it('clears Passing when a moved heartbeat endpoint is revoked and lets a live en
     const status = async (id: string) => JSON.parse((await db.automationTrigger.findUniqueOrThrow({ where: { id } })).definitionEnvelope!).previousStatus;
     vi.stubEnv('HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED', '1');
     try {
-        for (const [triggerId, webhookEndpointId] of [[movedId, revoked.id], [liveId, live.id]] as const) {
+        const place = async (triggerId: typeof movedId, webhookEndpointId: string) => {
             expect(await setHomeMonitor({ accountId: account.id, now: new Date(now), input: {
                 placement: 'server', automationId: automation.id, triggerId, expectedRevision: null,
-                ...(triggerId === movedId ? { sourceSelectorId, previousStatus: 'up' as const } : {}),
+                ...(triggerId === movedId ? { sourceSelectorId } : {}),
                 definition: { kind: 'heartbeat', target: { webhookEndpointId, graceMs: 0 },
                     intervalSeconds: 60, timeoutMs: 1_000, consecutiveFailuresBeforeAlerting: 1 },
             } })).toMatchObject({ ok: true, placement: 'server' });
-        }
-        await worker.settled();
+            await worker.settled();
+        };
+        const advance = async () => {
+            now += 60_000;
+            const wake = timers.get(now);
+            expect(wake).toBeTypeOf('function');
+            wake?.();
+            await worker.settled();
+        };
+        await place(movedId, revoked.id);
+        await inTx(tx => persistPluginWebhookHeartbeatReceiptV1(tx, { endpointId: revoked.id, receivedAt: new Date(now) }));
+        await advance();
+        await place(liveId, live.id);
         expect(await status(movedId)).toBe('up');
         expect(await status(liveId)).toBeUndefined();
         expect(await revokePluginWebhookEndpointV1({ accountId: account.id, webhookEndpointId: revoked.id,
             idempotencyKey: randomUUID(), expectedRevision: revoked.revision, now: new Date(now) })).toMatchObject({ kind: 'revoked' });
-        now += 60_000;
-        const wake = timers.get(now);
-        expect(wake).toBeTypeOf('function');
-        wake?.();
-        await worker.settled();
+        await advance();
         expect(await status(movedId)).toBe('unknown');
         expect(await status(liveId)).toBeUndefined();
         expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(0);

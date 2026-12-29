@@ -18,7 +18,9 @@ describe('GitHub API private media', () => {
     const client = await createTestGithubApiClient(transport);
     const response = await client.requestMediaStream('https://api.github.com/repos/octo-org/example-app/actions/jobs/91/logs', transport.context.signal);
     expect(response.status).toBe(200);
-    expect(await Array.fromAsync(response.chunks)).toEqual([new Uint8Array([0, 255, 1])]);
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of response.chunks) chunks.push(chunk);
+    expect(chunks).toEqual([new Uint8Array([0, 255, 1])]);
     await response.dispose();
     expect(transport.requests).toHaveLength(2);
   });
