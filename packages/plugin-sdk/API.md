@@ -2373,10 +2373,13 @@
 | `./database` | `captureSummaryFailed` | value | any |
 | `./database` | `databaseAccessRefusalMessageV1` | value | any |
 | `./database` | `databaseActionLocalIdV1` | value | any |
+| `./database` | `databaseStatementTable` | value | any |
+| `./database` | `databaseStatementTableRow` | value | any |
 | `./database` | `deploymentProductAnalyticsReader` | value | any |
 | `./database` | `hasUniqueDeploymentTelemetryFunnelIdsV1` | value | any |
 | `./database` | `isDatabaseActionIdV1` | value | any |
 | `./database` | `isTelemetryCollectorDestructiveActionV1` | value | any |
+| `./database` | `measureDatabaseStatementTableJson` | value | any |
 | `./database` | `metricPeriodAlignment` | value | any |
 | `./database` | `productAnalyticsCollectorActions` | value | any |
 | `./database` | `projectTelemetryMetricsActionReadResultV1` | value | any |
