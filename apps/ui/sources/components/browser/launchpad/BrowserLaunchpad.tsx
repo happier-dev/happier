@@ -5,8 +5,8 @@ import { StyleSheet } from 'react-native-unistyles';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { useStickySectionHeads } from '@/components/ui/lists/stickySectionHeads';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
-import { ConstrainedScreenContent } from '@/components/ui/layout/ConstrainedScreenContent';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import {
     CheckoutReachabilityLineView,
@@ -405,6 +405,7 @@ export function BrowserLaunchpad(props: Readonly<{
     const servicePreviews = useLocalServicePreviewState({ machineId: serviceMachineId, serverId: props.localServicePreviewServerId, enabled: opensPreview });
     const serviceMachineName = useMachinePresenceSummary(props.localServicePreviewServerId ?? null, serviceMachineId).name;
     const { theme } = useUnistyles();
+    const stickyHeads = useStickySectionHeads();
     const recentMark = React.useMemo(
         () => <Icon name="clock-counter-clockwise" size={18} color={theme.colors.text.secondary} />,
         [theme.colors.text.secondary],
@@ -430,22 +431,10 @@ export function BrowserLaunchpad(props: Readonly<{
         ? resolveReasonCopy({ reasonCode: props.refreshError, kind: 'browserLaunchpad' })
         : null;
 
-    return (
-        <ItemList presentation="grouped"
-            testID={testID}
-            style={stylesheet.list}
-            containerStyle={stylesheet.listContent}
-            keyboardShouldPersistTaps="handled"
-        >
-            {/*
-              * The launchpad is a READING surface — a list of names and ports — not a rendered page,
-              * so it takes the app's content width instead of the pane's. At 2560px the rows and the
-              * URL entry used to stretch edge to edge, which is the widest-viewport defect the
-              * capture brief's C1/C4 target. `ConstrainedScreenContent` is the canonical owner and it
-              * reads the user's own `uiContentWidthMode`, so this is a preference, not a magic number.
-              * The page frame is deliberately NOT constrained: a webview must fill its pane.
-              */}
-            <ConstrainedScreenContent>
+    // A reading surface, a list of names and ports, not a rendered page: each block takes the app's content width
+    // (`useStickySectionHeads`), so a wide pane never stretches the rows edge to edge.
+    const list = stickyHeads.layout([
+        { key: 'lead', content: <>
                 {props.urlEntry === false ? null : <View style={stylesheet.urlEntry}>
                     <View style={stylesheet.urlEntryField}>
                     <BrowserUrlField
@@ -503,94 +492,101 @@ export function BrowserLaunchpad(props: Readonly<{
                             />
                         )}
                     </View>
-                ) : (
-                    <>
-                        {offline ? (
-                            <BrowserLaunchpadOffline reachability={offline} machine={props.machine} testID={`${testID}-offline`} hasRows />
-                        ) : props.refreshStatus !== 'idle' ? (
-                            <View style={stylesheet.banner}>
-                                <ItemGroup>
-                                    <BrowserLaunchpadRefreshBanner
-                                        testID={testID}
-                                        status={props.refreshStatus}
-                                        reason={refreshReason?.body}
-                                        onRefresh={props.onRefresh}
+                ) : offline ? (
+                    <BrowserLaunchpadOffline reachability={offline} machine={props.machine} testID={`${testID}-offline`} hasRows />
+                ) : props.refreshStatus !== 'idle' ? (
+                    <View style={stylesheet.banner}>
+                        <ItemGroup>
+                            <BrowserLaunchpadRefreshBanner
+                                testID={testID}
+                                status={props.refreshStatus}
+                                reason={refreshReason?.body}
+                                onRefresh={props.onRefresh}
+                            />
+                        </ItemGroup>
+                    </View>
+                ) : null}
+        </> },
+        ...(hasRows ? SECTION_ORDER.flatMap((section) => {
+            const rows = grouped.get(section) ?? [];
+            if (rows.length === 0) return [];
+            return [
+                { key: `${section}-head`, head: true, content: (
+                    // The same group label as Local services (lab Lp): what the rows share, and how many.
+                    <CollectionListGroupLabel
+                        testID={`${testID}-section-${section}-label`}
+                        title={titleForSection(section)}
+                        count={rows.length}
+                        first={section === firstSection && props.refreshStatus === 'idle'}
+                    />
+                ) },
+                { key: `${section}-rows`, content: <>
+                    {section === 'recent' && showDevServerHint ? (
+                        <SurfaceStateCard kind="empty" size="line" title={t('browserLaunchpad.guidance.restartDevServer')} />
+                    ) : null}
+                    {/* Flat rows under the label, as Local services draws the same rows (lab Lp): no second sheet. */}
+                    <ItemGroup
+                        header="none"
+                        accessibilityLabel={titleForSection(section)}
+                        surface="none"
+                        selectableItemCountOverride={rows.length}
+                    >
+                        {rows.map((row) => {
+                            if (row.serviceRow) {
+                                const serviceRowId = row.serviceRow.id;
+                                return (
+                                    <ServiceRowView
+                                        key={row.id}
+                                        row={row.serviceRow}
+                                        {...serviceActions.handlers}
+                                        onOpenServiceInBrowser={openService}
+                                        previews={row.serviceRow.target.machineId === serviceMachineId ? servicePreviews : null}
+                                        machineName={row.serviceRow.target.machineId === serviceMachineId ? serviceMachineName : null}
+                                        expanded={expandedServiceId === serviceRowId}
+                                        onExpandedChange={(next) => setExpandedServiceId(next ? serviceRowId : null)}
+                                        testID={`${testID}-service:${serviceRowId}`}
                                     />
-                                </ItemGroup>
-                            </View>
-                        ) : null}
-                        {SECTION_ORDER.map((section) => {
-                            const rows = grouped.get(section) ?? [];
-                            if (rows.length === 0) {
-                                return null;
+                                );
                             }
+                            const openDisabled = row.launchMode === 'currentView'
+                                ? !props.onNavigateInPlace
+                                : !props.onOpenTarget;
+                            const disabled = Boolean(openDisabled || row.disabledReason || !row.target);
                             return (
-                                <React.Fragment key={section}>
-                                {/* The same group label as Local services (lab Lp): what the rows share, and how many. */}
-                                <CollectionListGroupLabel
-                                    testID={`${testID}-section-${section}-label`}
-                                    title={titleForSection(section)}
-                                    count={rows.length}
-                                    first={section === firstSection && props.refreshStatus === 'idle'}
+                                <Item
+                                    key={row.id}
+                                    testID={`${testID}-card:${row.id}`}
+                                    title={row.title}
+                                    subtitle={row.subtitle}
+                                    subtitleStyle={row.sourceKind === 'recent' ? stylesheet.monoSubtitle : undefined}
+                                    icon={row.sourceKind === 'recent' ? recentMark : undefined}
+                                    detail={reasonForRow(row)}
+                                    detailTestID={disabled ? `${testID}-card:${row.id}-disabled` : `${testID}-card:${row.id}-available`}
+                                    disabled={disabled}
+                                    mode="interactive"
+                                    showChevron={!disabled}
+                                    onPress={() => {
+                                        if (!disabled) return handleOpenTarget(row);
+                                    }}
                                 />
-                                {section === 'recent' && showDevServerHint ? (
-                                    <SurfaceStateCard kind="empty" size="line" title={t('browserLaunchpad.guidance.restartDevServer')} />
-                                ) : null}
-                                {/* Flat rows under the label, as Local services draws the same rows (lab Lp): no second sheet. */}
-                                <ItemGroup
-                                    header="none"
-                                    accessibilityLabel={titleForSection(section)}
-                                    surface="none"
-                                    selectableItemCountOverride={rows.length}
-                                >
-                                    {rows.map((row) => {
-                                        if (row.serviceRow) {
-                                            const serviceRowId = row.serviceRow.id;
-                                            return (
-                                                <ServiceRowView
-                                                    key={row.id}
-                                                    row={row.serviceRow}
-                                                    {...serviceActions.handlers}
-                                                    onOpenServiceInBrowser={openService}
-                                                    previews={row.serviceRow.target.machineId === serviceMachineId ? servicePreviews : null}
-                                                    machineName={row.serviceRow.target.machineId === serviceMachineId ? serviceMachineName : null}
-                                                    expanded={expandedServiceId === serviceRowId}
-                                                    onExpandedChange={(next) => setExpandedServiceId(next ? serviceRowId : null)}
-                                                    testID={`${testID}-service:${serviceRowId}`}
-                                                />
-                                            );
-                                        }
-                                        const openDisabled = row.launchMode === 'currentView'
-                                            ? !props.onNavigateInPlace
-                                            : !props.onOpenTarget;
-                                        const disabled = Boolean(openDisabled || row.disabledReason || !row.target);
-                                        return (
-                                            <Item
-                                                key={row.id}
-                                                testID={`${testID}-card:${row.id}`}
-                                                title={row.title}
-                                                subtitle={row.subtitle}
-                                                subtitleStyle={row.sourceKind === 'recent' ? stylesheet.monoSubtitle : undefined}
-                                                icon={row.sourceKind === 'recent' ? recentMark : undefined}
-                                                detail={reasonForRow(row)}
-                                                detailTestID={disabled ? `${testID}-card:${row.id}-disabled` : `${testID}-card:${row.id}-available`}
-                                                disabled={disabled}
-                                                mode="interactive"
-                                                showChevron={!disabled}
-                                                onPress={() => {
-                                                    if (!disabled) return handleOpenTarget(row);
-                                                }}
-                                            />
-                                        );
-                                    })}
-                                </ItemGroup>
-                                </React.Fragment>
                             );
                         })}
-                    </>
-                )}
-            </ConstrainedScreenContent>
-            {serviceActions.review}
+                    </ItemGroup>
+                </> },
+            ];
+        }) : []),
+        { key: 'review', content: serviceActions.review },
+    ]);
+
+    return (
+        <ItemList presentation="grouped"
+            testID={testID}
+            style={[stylesheet.list, stickyHeads.scrollStyle]}
+            containerStyle={stylesheet.listContent}
+            keyboardShouldPersistTaps="handled"
+            stickyHeaderIndices={list.stickyHeaderIndices}
+        >
+            {list.children}
         </ItemList>
     );
 }

@@ -3,7 +3,7 @@ import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { useShallow } from 'zustand/react/shallow';
 
-import { HappierPageHeader } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS, HappierPageHeader } from '@happier-dev/plugin-ui/presentation';
 
 import { usePaneHeaderSlotBinding, usePaneHeaderSlotContent, type PaneHeaderLine } from '@/components/appShell/panes/paneHeaderSlot';
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
@@ -16,13 +16,14 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ConstrainedScreenContent } from '@/components/ui/layout/ConstrainedScreenContent';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
-import { ListPresentationProvider, PageColumnProvider, useListPresentation } from '@/components/ui/lists/listPresentation';
+import { ListPresentationProvider, PageColumnProvider, useListPresentation, usePageSectionRhythm } from '@/components/ui/lists/listPresentation';
 import { renderPageHeaderText } from '@/components/ui/layout/PageHeader';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { useStickySectionHeads } from '@/components/ui/lists/stickySectionHeads';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceFreshnessLine, type SurfaceFreshnessAction } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -78,6 +79,8 @@ import {
 import type { LocalServiceOpenApp } from './LocalServiceCaptureView';
 
 const NO_PROGRAM_ACTIONS = {};
+/** Above a pinned section title; the rest of the section gap scrolls away. */
+const PINNED_HEAD_PADDING_TOP_PX = 8;
 
 /** Each occurrence reads its actual Machine through the existing qualified owners. */
 const TargetServiceRow = React.memo(function TargetServiceRow(props: React.ComponentProps<typeof ServiceRowView> & Readonly<{
@@ -223,6 +226,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         paddingHorizontal: theme.space.s8,
         paddingTop: theme.space.s4,
+    },
+    pinnedHead: {
+        paddingTop: PINNED_HEAD_PADDING_TOP_PX,
     },
     /** A pending effect review discloses above what it decides (lab s-scripts Approval motion). */
     effectReview: {
@@ -896,6 +902,8 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
     // A side pane lists in grouped rows, while a contributed section (Databases) always heads itself as a page section:
     // the pane's own sections take the page presentation too, so every section on the surface has the same head.
     const pagePresentation = useListPresentation() === 'page';
+    const stickyHeads = useStickySectionHeads();
+    const sectionGapPx = usePageSectionRhythm() === 'column' ? HAPPIER_PAGE_METRICS.sectionHeadingGapAbovePx : HAPPIER_PAGE_METRICS.sectionGapPx;
     const withPageSections = (content: React.ReactNode) => pagePresentation
         ? content : <ListPresentationProvider value="page">{content}</ListPresentationProvider>;
     if (props.viewBody) {
@@ -949,6 +957,101 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
     const visibleDetailRow = inventoryState ? null : detailRow;
     const listActive = visibleDetailRow === null;
     const effectReview = props.effectReview ? <View style={styles.effectReview}>{props.effectReview}</View> : null;
+    // Section labels stay in view while their rows scroll (`useStickySectionHeads`), so the page is flat blocks. The
+    // footer keeps its key: its forms stay mounted while the blocks above it change.
+    const list = stickyHeads.layout([
+        { key: 'lead', content: <>
+            {pageHeader}
+            {inventoryState ? <>
+                {offered ? scopeBar : null}
+                {inventoryState}
+            </> : <>
+                {offline && !reachability.announced ? (
+                    <View style={styles.offlineLine}>
+                        <SurfaceFreshnessLine
+                            testID={`${testID}-offline-line`}
+                            tone="warning"
+                            reason={reachability.runtime.label}
+                            action={reachability.runtime.nextAction === 'retry'
+                                ? { label: t('common.retry'), onPress: retryMachineReachability } : undefined}
+                        />
+                    </View>
+                ) : null}
+                {/* The scope control stays put when switching: a scan diagnostic belongs to the selected scope, so it sits under it. */}
+                {scopeBar}
+                {scope === 'workspace' ? props.scopeNote : null}
+                <DiagnosticsBanner diagnostics={viewModel.diagnostics} homeDir={props.machine?.homeDir} testID={`${testID}-error`} checkAgain={checkAgain} />
+                {detailRow ? null : effectReview}
+                {hasRows ? null : emptyCard}
+            </>}
+        </> },
+        ...(inventoryState ? [] : sections.flatMap((entry, index) => {
+            if (entry.section === 'happier') return [{ key: 'section:happier', content: withPageSections(
+                <View testID={`${testID}-section-happier`}>
+                    <ItemGroup selectableItemCountOverride={1}>
+                        <ExpandableItem
+                            expanded={happierOpen}
+                            onExpandedChange={setHappierOpen}
+                            header={({ headerProps }) => (
+                                <Item
+                                    {...headerProps}
+                                    testID={`${testID}-happier-item`}
+                                    title={t('localServices.pane.happierServices', { count: entry.rows.length })}
+                                />
+                            )}
+                        >
+                            {renderedRowsBySection[index]}
+                        </ExpandableItem>
+                    </ItemGroup>
+                </View>,
+            ) }];
+            // The page's own sections head themselves as a contributed section beside them does (the Databases section,
+            // lab dbFind-devservers): one shared section head, one surface.
+            const title = sectionTitle(entry.section, machineName);
+            return [
+                { key: `section:${entry.section}:head`, head: true, gapAbovePx: sectionGapPx - PINNED_HEAD_PADDING_TOP_PX,
+                    content: withPageSections(<ItemGroup title={title} headerStyle={styles.pinnedHead} />) },
+                { key: `section:${entry.section}`, content: withPageSections(
+                    <View testID={`${testID}-section-${entry.section}`}>
+                        <ItemGroup header="none" accessibilityLabel={title} selectableItemCountOverride={entry.rows.length}>
+                            {renderedRowsBySection[index]}
+                        </ItemGroup>
+                    </View>,
+                ) },
+            ];
+        })),
+        ...(inventoryState || !hasPrograms ? [] : [
+            { key: 'programs:head', head: true, content: (
+                <CollectionListGroupLabel
+                    title={t('localServices.runningPrograms.title')}
+                    count={unlistedPrograms.length}
+                    first={sections.length === 0}
+                />
+            ) },
+            { key: 'programs', content: (
+                <View testID={`${testID}-programs`}>
+                    <ItemGroup header="none" surface="none" selectableItemCountOverride={0}>
+                        {unlistedPrograms.map((program, index) => {
+                            const restartTarget = readBackgroundProgramRestartTarget(program);
+                            return (
+                                <SessionRunningProgramRow key={program.id} disconnected={offline} index={index}
+                                    program={toBackgroundProgramItem(program)}
+                                    sessionTitle={sessionTitles[index]}
+                                    onRestart={restartTarget && props.onRestartBackgroundProgram
+                                        ? () => props.onRestartBackgroundProgram?.(restartTarget) : undefined}
+                                    onStop={onTerminateDetectedService ? () => onTerminateDetectedService(backgroundProgramStopTarget(program)) : undefined} />
+                            );
+                        })}
+                    </ItemGroup>
+                </View>
+            ) },
+        ]),
+        props.footer ? { key: 'footer', content: (
+            <RetainedPanelSurface isActive={!offlineState} mode="content">
+                {props.footer}
+            </RetainedPanelSurface>
+        ) } : null,
+    ]);
     return (
         <View style={styles.root}>
             <PluginSurfaceFocusEligibilityProvider active={listActive} currentUiContextActive={listActive}>
@@ -960,92 +1063,11 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
             >
                 <ScrollView
                     testID={inventoryState ? undefined : testID}
-                    style={styles.root}
+                    style={[styles.root, stickyHeads.scrollStyle]}
+                    stickyHeaderIndices={list.stickyHeaderIndices}
                     contentContainerStyle={inventoryState ? styles.stateScrollContent : styles.scrollContent}
                 >
-                    <ConstrainedScreenContent>
-                        {pageHeader}
-                        {inventoryState ? <>
-                            {offered ? scopeBar : null}
-                            {inventoryState}
-                        </> : <>
-                            {offline && !reachability.announced ? (
-                                <View style={styles.offlineLine}>
-                                    <SurfaceFreshnessLine
-                                        testID={`${testID}-offline-line`}
-                                        tone="warning"
-                                        reason={reachability.runtime.label}
-                                        action={reachability.runtime.nextAction === 'retry'
-                                            ? { label: t('common.retry'), onPress: retryMachineReachability } : undefined}
-                                    />
-                                </View>
-                            ) : null}
-                            {/* The scope control stays put when switching: a scan diagnostic belongs to the selected scope, so it sits under it. */}
-                            {scopeBar}
-                            {scope === 'workspace' ? props.scopeNote : null}
-                            <DiagnosticsBanner diagnostics={viewModel.diagnostics} homeDir={props.machine?.homeDir} testID={`${testID}-error`} checkAgain={checkAgain} />
-                            {detailRow ? null : effectReview}
-                            {hasRows
-                                ? withPageSections(sections.map((entry, index) => (
-                                    <View key={entry.section} testID={`${testID}-section-${entry.section}`}>
-                                        {entry.section === 'happier' ? (
-                                            <ItemGroup selectableItemCountOverride={1}>
-                                                <ExpandableItem
-                                                    expanded={happierOpen}
-                                                    onExpandedChange={setHappierOpen}
-                                                    header={({ headerProps }) => (
-                                                        <Item
-                                                            {...headerProps}
-                                                            testID={`${testID}-happier-item`}
-                                                            title={t('localServices.pane.happierServices', { count: entry.rows.length })}
-                                                        />
-                                                    )}
-                                                >
-                                                    {renderedRowsBySection[index]}
-                                                </ExpandableItem>
-                                            </ItemGroup>
-                                        ) : (
-                                            // The page's own sections head themselves as a contributed section beside them does
-                                            // (the Databases section, lab dbFind-devservers): one shared section head, one surface.
-                                            <ItemGroup
-                                                title={sectionTitle(entry.section, machineName)}
-                                                selectableItemCountOverride={entry.rows.length}
-                                            >
-                                                {renderedRowsBySection[index]}
-                                            </ItemGroup>
-                                        )}
-                                    </View>
-                                )))
-                                : emptyCard}
-                            {hasPrograms ? (
-                                <View testID={`${testID}-programs`}>
-                                    <CollectionListGroupLabel
-                                        title={t('localServices.runningPrograms.title')}
-                                        count={unlistedPrograms.length}
-                                        first={sections.length === 0}
-                                    />
-                                    <ItemGroup header="none" surface="none" selectableItemCountOverride={0}>
-                                        {unlistedPrograms.map((program, index) => {
-                                            const restartTarget = readBackgroundProgramRestartTarget(program);
-                                            return (
-                                                <SessionRunningProgramRow key={program.id} disconnected={offline} index={index}
-                                                    program={toBackgroundProgramItem(program)}
-                                                    sessionTitle={sessionTitles[index]}
-                                                    onRestart={restartTarget && props.onRestartBackgroundProgram
-                                                        ? () => props.onRestartBackgroundProgram?.(restartTarget) : undefined}
-                                                    onStop={onTerminateDetectedService ? () => onTerminateDetectedService(backgroundProgramStopTarget(program)) : undefined} />
-                                            );
-                                        })}
-                                    </ItemGroup>
-                                </View>
-                            ) : null}
-                        </>}
-                        {props.footer && (
-                            <RetainedPanelSurface isActive={!offlineState} mode="content">
-                                {props.footer}
-                            </RetainedPanelSurface>
-                        )}
-                    </ConstrainedScreenContent>
+                    {list.children}
                 </ScrollView>
             </View>
             </PluginSurfaceFocusEligibilityProvider>

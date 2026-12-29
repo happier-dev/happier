@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { act } from 'react-test-renderer';
+import { act, type ReactTestInstance } from 'react-test-renderer';
 import type { BrowserViewTargetV1} from '@happier-dev/protocol/browser/target/v1';
 import type { DaemonLocalServicePreviewOpenOrCreateResponseV1, LocalServicePreviewResourceV1 } from '@happier-dev/protocol/local/services/preview/v1';
 import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -347,6 +347,16 @@ describe('BrowserLaunchpad', () => {
             refreshStatus={refreshing ? 'refreshing' : 'idle'}
         />);
         expect(screen.getTextContent().includes('browserLaunchpad.guidance.restartDevServer')).toBe(hint);
+    });
+
+    it('keeps each section label in view while its rows scroll', async () => {
+        const screen = await renderScreen(<BrowserLaunchpad rows={rows} platform="web" refreshStatus="idle" />);
+        const scroller = screen.findByType('ScrollView');
+        const pinned = ((scroller.props.stickyHeaderIndices ?? []) as number[]).map((index) => scroller.children[index] as ReactTestInstance);
+        expect(pinned.map((block) => block.findAll((node) => typeof node.type === 'string' && /-section-.*-label$/.test(node.props.testID ?? ''))
+            .map((node) => node.props.testID))).toEqual([
+            ['browser-launchpad-section-running-label'], ['browser-launchpad-section-recent-label'],
+        ]);
     });
 
     it('keeps rows visible while refreshing', async () => {

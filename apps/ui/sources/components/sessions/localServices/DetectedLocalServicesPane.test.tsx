@@ -1225,6 +1225,10 @@ describe('DetectedLocalServicesPane', () => {
         const sectionText = screen.getTextContent();
         expect(sectionText).toContain('Ready to start');
         expect(sectionText).toContain('Elsewhere on MacBook Pro');
+        // Each label stays in view while its rows scroll, and nothing else is pinned.
+        const scroller = screen.findByType('ScrollView');
+        const pinned = ((scroller.props.stickyHeaderIndices ?? []) as number[]).map((index) => collectText(scroller.children[index] as ReactTestInstance).trim());
+        expect(pinned).toEqual([t('localServices.pane.sectionRunning'), t('localServices.pane.sectionReady'), 'Elsewhere on MacBook Pro']);
         // No raw reason token rendered (D6, master §3.4).
         expect(screen.getTextContent()).not.toContain('launch_unavailable');
 
