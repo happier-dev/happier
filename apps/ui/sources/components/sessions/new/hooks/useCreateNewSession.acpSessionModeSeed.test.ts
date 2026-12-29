@@ -1597,6 +1597,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
   });
 
   it.each([
+    { name: 'a colliding projection from a different Account', collision: true, reply: () => Response.json({ ok: true, outcome: 'removed' }) },
     { name: 'truncated JSON', reply: () => new Response('{"ok":true,"outcome":') },
     { name: 'broken stream', reply: () => new Response(new ReadableStream({
       start(controller) { controller.error(new TypeError('connection closed during response')); },
@@ -1609,8 +1610,8 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     { name: 'an older Home without the withdraw route', queued: true, reply: () => new Response(null, { status: 404 }) },
     { name: 'a 404 from a Home that cannot read the source Session', missing: true, reply: () => new Response(null, { status: 404 }) },
   ] satisfies readonly {
-    name: string; moved?: boolean; delivered?: boolean; retry?: boolean; queued?: boolean; missing?: boolean; reply: () => Response;
-  }[])('keeps waiting message custody through $name', async ({ name, reply, moved, delivered, retry, queued, missing }) => {
+    name: string; moved?: boolean; delivered?: boolean; retry?: boolean; queued?: boolean; missing?: boolean; collision?: boolean; reply: () => Response;
+  }[])('keeps waiting message custody through $name', async ({ name, reply, moved, delivered, retry, queued, missing, collision }) => {
     const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness();
     const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
     const { t } = await import('@/text');
@@ -1622,6 +1623,14 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     const localId = 'waiting';
     const text = 'Take these words along';
     sourceQueue.splice(0, Infinity, localId);
+    const { storage } = await import('@/sync/domains/state/storage');
+    if (collision) {
+      const { createPendingMessageFixture } = await import('@/dev/testkit/fixtures/transcriptFixtures');
+      storage.getState().upsertPendingMessage('old', createPendingMessageFixture({
+        id: localId, localId, source: 'local_outbound', deliveryStatus: 'queued', sendState: 'unconfirmed',
+        pendingOutboxScope: { ...scope, accountId: 'other-account' },
+      }));
+    }
     writeNewSessionDraftToRepository({ ...draft, materializationIntent: 'seeded', draft: {
       input: text, selectedMachineId: 'm1', selectedPath: '/tmp', entryIntent: 'session', selectedProfileId: null,
       selectedSecretId: null, agentType: 'codex', permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
@@ -1661,8 +1670,18 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     const send = async () => { await act(async () => { await hook.getCurrent().handleCreateSession(); }); };
     expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
     await send();
-    expect(withdraw).toHaveBeenCalledExactlyOnceWith(`old/pending/${localId}`);
     const kept = () => readNewSessionDraftFromRepository(draft);
+    if (collision) {
+      expect(kept()?.input).toBe(text);
+      expect(kept()?.continuedSession?.waiting?.messages).toEqual([{ localId, text }]);
+      expect(sourceQueue).toEqual([localId]);
+      expect(withdraw).not.toHaveBeenCalled();
+      expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+      expect(modalAlertSpy).toHaveBeenCalledExactlyOnceWith(t('common.error'), expect.any(String));
+      storage.getState().removePendingMessage('old', localId);
+      await send();
+    }
+    expect(withdraw).toHaveBeenCalledExactlyOnceWith(`old/pending/${localId}`);
     if (delivered || queued) {
       expect(kept()?.input).toBe('');
       expect(modalAlertSpy).toHaveBeenCalledExactlyOnceWith(t('session.sourceContext.mayHaveArrivedTitle'),

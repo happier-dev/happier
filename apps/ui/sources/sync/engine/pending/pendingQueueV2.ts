@@ -3791,15 +3791,23 @@ export async function deletePendingMessageV2(params: PendingMessageDeletionParam
     const collidingMessages = pendingMessages.filter((message) => message.id === pendingId || message.localId === pendingId);
     const existing = resolvedTarget;
     if (params.withdraw) {
+        const continuingInNewSession = params.withdrawReason === SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1;
         if (params.targetExecutionRunId !== undefined && existing?.recipient?.runId !== params.targetExecutionRunId && existing) {
             return 'delivery_unknown';
         }
         const withdrawalRecipient = params.targetExecutionRunId === undefined
             ? recipient
             : { kind: 'execution_run' as const, runId: params.targetExecutionRunId };
-        if (!existing && collidingMessages.some((message) => message.pendingOutboxScope != null)) return 'delivery_unknown';
+        // Continue can settle uncertain custody only after attempting the Home withdrawal.
+        if (!existing && collidingMessages.some((message) => message.pendingOutboxScope != null)) {
+            if (continuingInNewSession) throw new Error(t('common.requestFailed'));
+            return 'delivery_unknown';
+        }
         return await runPendingEnqueueCommitInOrder(params.outboxScope, sessionId, async () => {
-            if (!await isProjectionOwnerCurrent()) return 'delivery_unknown';
+            if (!await isProjectionOwnerCurrent()) {
+                if (continuingInNewSession) throw new Error(t('common.requestFailed'));
+                return 'delivery_unknown';
+            }
             // Older servers may ignore an unknown DELETE query and still remove
             // the input. The distinct semantic endpoint refuses before mutation.
             const withdraw = (body: Readonly<{ reason?: SessionPendingWithdrawReasonV1 }>) => request(
@@ -3819,7 +3827,7 @@ export async function deletePendingMessageV2(params: PendingMessageDeletionParam
             let removedProjection = existing;
             if (
                 outcome === 'delivery_unknown' && !withdrawalRecipient
-                && params.withdrawReason === SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1
+                && continuingInNewSession
             ) {
                 // Use the Home's full list, including any fenced row hidden by the projection.
                 const fresh = await request(`${pendingQueuePath(sessionId)}?includeDiscarded=1&includeNativeAnswers=1`, {
