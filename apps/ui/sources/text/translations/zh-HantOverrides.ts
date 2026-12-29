@@ -17432,6 +17432,7 @@ settingsSession: {
             inheritedFrom: ({ source }: { source: string }) => `來自 ${source}。選擇其他項目即可覆寫。`,
             notSharedRefuses: "未與你分享，因此此處無法啟動新工作階段",
             notFromTeam: ({ team }: { team: string }) => `不屬於 ${team}：無法開啟它的人將無法啟動工作階段。`,
+            sharedAudienceWarning: '無法開啟此選項的人將無法在這裡啟動工作階段。',
             copyToTeam: ({ team }: { team: string }) => `複製到 ${team}`,
             subagentsSet: ({ project }: { project: string }) => `在 ${project} 中取代每個人自己的清單`,
             subagentsSetMe: "在此處取代你自己的清單",

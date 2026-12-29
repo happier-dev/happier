@@ -21527,6 +21527,7 @@ settingsSession: {
         inheritedFrom: ({ source }: { source: string }) => `来自 ${source}。选择其他项即可覆盖。`,
         notSharedRefuses: "未与你共享，因此此处无法启动新会话",
         notFromTeam: ({ team }: { team: string }) => `不属于 ${team}：无法打开它的人将无法启动会话。`,
+        sharedAudienceWarning: '无法打开此选项的人无法在这里启动会话。',
         copyToTeam: ({ team }: { team: string }) => `复制到 ${team}`,
         subagentsSet: ({ project }: { project: string }) => `在 ${project} 中代替每个人自己的列表`,
         subagentsSetMe: "在此处代替你自己的列表",

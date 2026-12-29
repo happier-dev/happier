@@ -198,6 +198,8 @@ describe('Project session defaults', () => {
     const teamData = ProjectSessionDefaultsGetOutputV1Schema.parse({ ...data, source: { ...data.source, owner: team },
         canManageSource: true, teamName: 'Slipway crew' });
     const notice = t('projects.sessionDefaults.notFromTeam', { team: 'Slipway crew' });
+    const sharedPersonalData = ProjectSessionDefaultsGetOutputV1Schema.parse({ ...data, canManageSource: true,
+        sourceAudience: [{ principal: team, level: 'view' }] });
 
     it('says when a Team’s default preset is not the Team’s, and uses the copy the person makes for it', async () => {
         const account = await createSecretSettingsTestHarness();
@@ -229,6 +231,16 @@ describe('Project session defaults', () => {
         expect(created.owner).toEqual(team);
         expect(created.profile.id).not.toBe(profile.id);
         expect(save).toHaveBeenCalledWith({ startAsPresetId: created.profile.id });
+        await screen.unmount();
+        save.mockClear();
+        execute.mockClear();
+
+        const personal = await renderScreen(<ProjectSessionDefaultsView {...view} data={sharedPersonalData} scope="project" editable
+            accountScope={account.scope} defaults={{ startAsPresetId: profile.id }} save={save} />);
+        await vi.waitFor(() => expect(personal.findByTestId('project-session-defaults.startAs.sharedAudience')).not.toBeNull());
+        expect(personal.findByTestId('project-session-defaults.startAs.notFromTeam-action')).toBeNull();
+        expect(execute.mock.calls.filter(([id]) => id === 'launch_profiles.create')).toEqual([]);
+        expect(save).not.toHaveBeenCalled();
     });
 
     it('says the same of a Crew that is not the Team’s, and nothing of the Team’s own', async () => {
@@ -254,14 +266,26 @@ describe('Project session defaults', () => {
             accountScope={accountScope} defaults={{ subagentsCrewId: 'crew-web' }} save={save} />);
         await vi.waitFor(() => expect(personal.getTextContent()).toContain('Web crew'));
         expect(personal.findByTestId('project-session-defaults.subagents.notFromTeam')).toBeNull();
+        expect(personal.findByTestId('project-session-defaults.subagents.sharedAudience')).toBeNull();
+        await personal.unmount();
+        save.mockClear();
+        execute.mockClear();
+
+        const sharedPersonal = await renderScreen(<ProjectSessionDefaultsView {...view} data={sharedPersonalData} scope="project" editable
+            accountScope={accountScope} defaults={{ subagentsCrewId: 'crew-web' }} save={save} />);
+        await vi.waitFor(() => expect(sharedPersonal.findByTestId('project-session-defaults.subagents.sharedAudience')).not.toBeNull());
+        expect(sharedPersonal.findByTestId('project-session-defaults.subagents.notFromTeam-action')).toBeNull();
+        expect(execute.mock.calls.filter(([id]) => id === 'crews.create')).toEqual([]);
+        expect(save).not.toHaveBeenCalled();
     });
 
-    it('says nothing of a person’s own Crew that is shared with the whole Team, which every member can open', async () => {
+    it.each([teamData, sharedPersonalData])('says nothing of a Crew shared with the project’s Team audience (%o)', async projectData => {
         const accountScope = await signedInHomeWithWebCrew([team.teamId]);
-        const screen = await renderScreen(<ProjectSessionDefaultsView {...view} data={teamData} scope="project" editable
+        const screen = await renderScreen(<ProjectSessionDefaultsView {...view} data={projectData} scope="project" editable
             accountScope={accountScope} defaults={{ subagentsCrewId: 'crew-web' }} save={async () => {}} />);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Web crew'));
         expect(screen.findByTestId('project-session-defaults.subagents.notFromTeam')).toBeNull();
+        expect(screen.findByTestId('project-session-defaults.subagents.sharedAudience')).toBeNull();
     });
 
     it('offers an editor the way in when no Crew is attached', async () => {

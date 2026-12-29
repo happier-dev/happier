@@ -24321,6 +24321,7 @@ const enProjects = {
       inheritedFrom: ({ source }: { source: string }) => `From ${source}. Choose another to override it.`,
       notSharedRefuses: "Not shared with you, so new sessions here refuse to start",
       notFromTeam: ({ team }: { team: string }) => `Not from ${team}: sessions won't start for people who can't open it.`,
+      sharedAudienceWarning: 'People who can’t open this choice won’t be able to start sessions here.',
       copyToTeam: ({ team }: { team: string }) => `Copy to ${team}`,
       subagentsSet: ({ project }: { project: string }) => `Instead of each person’s own in ${project}`,
       subagentsSetMe: "Instead of your own here",

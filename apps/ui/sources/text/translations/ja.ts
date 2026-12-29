@@ -21816,6 +21816,7 @@ settingsSession: {
         inheritedFrom: ({ source }: { source: string }) => `${source} の設定です。別のものを選ぶと上書きできます。`,
         notSharedRefuses: "あなたには共有されていないため、ここでは新しいセッションを開始できません",
         notFromTeam: ({ team }: { team: string }) => `${team}のものではありません。開けない人のセッションは開始されません。`,
+        sharedAudienceWarning: 'この選択項目を開けない人は、ここでセッションを開始できません。',
         copyToTeam: ({ team }: { team: string }) => `${team}にコピー`,
         subagentsSet: ({ project }: { project: string }) => `${project} では各自のリストの代わりに使います`,
         subagentsSetMe: "ここでは自分のリストの代わりに使います",

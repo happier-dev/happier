@@ -108,18 +108,23 @@ export const ProjectSessionStartDefaultsSection = React.memo(function ProjectSes
     const crewReference = crewId ? references.get(crewId) : undefined;
     const presets = useHomeAiLaunchProfileCatalog(props.accountScope, undefined, open === 'preset' || !readBuiltInSessionPreset(presetId)
         || !readBuiltInSessionPreset(inheritedPreset));
-    // A Team's own default its members can't all open: said to whoever sets it, who may still keep it.
-    const team = shared && editable && data?.source?.owner?.kind === 'team' && data.teamName ? data.source.owner : null;
+    // A Team can take a copy of a default it owns. A personal Source only borrows its audience from the grants.
+    const owner = shared && editable ? data?.source?.owner : undefined;
+    const team = owner?.kind === 'team' && data?.teamName ? owner : null;
+    const audienceTeamIds = team ? [team.teamId] : owner?.kind === 'account'
+        ? data?.sourceAudience?.flatMap(({ principal }) => principal.kind === 'team' ? [principal.teamId] : []) ?? []
+        : [];
+    const missingAudienceTeam = (teamIds: readonly string[]) => audienceTeamIds.some(id => !teamIds.includes(id));
     const chosenPreset = presets.profiles.find(row => row.id === defaults.startAsPresetId && !readBuiltInSessionPreset(row.id));
     const describePresetTeam = useDescribePresetTeam(open === 'preset' ? props.accountScope : null);
     const presetArtifact = useProfileCatalogSelection(chosenPreset?.artifactId ? props.accountScope : null,
         snapshot => chosenPreset?.artifactId ? snapshot?.artifactsById.get(chosenPreset.artifactId) : undefined);
-    const foreignPreset = team && chosenPreset && isLaunchProfileV2(chosenPreset)
-        && !(presetArtifact && readArtifactTeamIds(presetArtifact).includes(team.teamId)) ? chosenPreset : null;
-    const foreignCrewId = team && defaults.subagentsCrewId && crewReference?.kind === 'ready'
-        && !crewReference.teamIds.includes(team.teamId) ? defaults.subagentsCrewId : null;
+    const foreignPreset = chosenPreset && isLaunchProfileV2(chosenPreset)
+        && missingAudienceTeam(presetArtifact ? readArtifactTeamIds(presetArtifact) : []) ? chosenPreset : null;
+    const foreignCrewId = defaults.subagentsCrewId && crewReference?.kind === 'ready'
+        && missingAudienceTeam(crewReference.teamIds) ? defaults.subagentsCrewId : null;
     const crewCatalogDemanded = editable && (open === 'crew' || open === 'attach');
-    const execution = useMountedActionExecution(crewCatalogDemanded || foreignPreset || foreignCrewId ? props.accountScope : null);
+    const execution = useMountedActionExecution(crewCatalogDemanded || (team && (foreignPreset || foreignCrewId)) ? props.accountScope : null);
     const { execute } = execution;
     const crewsApi = React.useMemo(() => createCrewEditorActions(execute), [execute]);
     const crews = useCrewCollection(crewsApi, crewCatalogDemanded && execution.ready);
@@ -186,6 +191,8 @@ export const ProjectSessionStartDefaultsSection = React.memo(function ProjectSes
         });
     };
     const foreignNotice = (row: 'startAs' | 'subagents', copy: () => void) => {
+        if (!team) return <SurfaceStateCard testID={`${testID}.${row}.sharedAudience`} kind="warning" size="line"
+            title={t('projects.sessionDefaults.sharedAudienceWarning')} />;
         const names = { team: data?.teamName ?? '' };
         return <SurfaceStateCard testID={`${testID}.${row}.notFromTeam`} kind="warning" size="line"
             title={t('projects.sessionDefaults.notFromTeam', names)}

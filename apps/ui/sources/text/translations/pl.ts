@@ -21715,6 +21715,7 @@ settingsSession: {
         inheritedFrom: ({ source }: { source: string }) => `Z: ${source}. Wybierz inne, aby je zastąpić.`,
         notSharedRefuses: "Nie udostępniono Ci, więc nowe sesje tutaj się nie uruchomią",
         notFromTeam: ({ team }: { team: string }) => `Nie należy do ${team}: sesje nie uruchomią się osobom, które nie mogą tego otworzyć.`,
+        sharedAudienceWarning: 'Osoby, które nie mogą otworzyć tej opcji, nie będą mogły rozpoczynać tutaj sesji.',
         copyToTeam: ({ team }: { team: string }) => `Skopiuj do ${team}`,
         subagentsSet: ({ project }: { project: string }) => `Zamiast własnych każdej osoby w ${project}`,
         subagentsSetMe: "Zamiast Twoich tutaj",

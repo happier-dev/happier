@@ -21845,6 +21845,7 @@ settingsSession: {
         inheritedFrom: ({ source }: { source: string }) => `Источник: ${source}. Выберите другое, чтобы заменить.`,
         notSharedRefuses: "У вас нет доступа, поэтому новые сеансы здесь не запустятся",
         notFromTeam: ({ team }: { team: string }) => `Не принадлежит ${team}: сеансы не запустятся у тех, кто не может это открыть.`,
+        sharedAudienceWarning: 'Те, кто не может открыть выбранный вариант, не смогут начать сеанс здесь.',
         copyToTeam: ({ team }: { team: string }) => `Скопировать в ${team}`,
         subagentsSet: ({ project }: { project: string }) => `Вместо собственных у каждого в ${project}`,
         subagentsSetMe: "Здесь вместо ваших",

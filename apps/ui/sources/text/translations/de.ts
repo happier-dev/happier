@@ -22012,6 +22012,7 @@ settingsSession: {
             inheritedFrom: ({ source }: { source: string }) => `Von ${source}. Wähle etwas anderes, um es zu ersetzen.`,
             notSharedRefuses: "Nicht mit dir geteilt, daher starten neue Sessions hier nicht",
             notFromTeam: ({ team }: { team: string }) => `Gehört nicht ${team}: Sessions starten nicht für Personen, die es nicht öffnen können.`,
+            sharedAudienceWarning: 'Wer diese Auswahl nicht öffnen kann, kann hier keine Sessions starten.',
             copyToTeam: ({ team }: { team: string }) => `In ${team} kopieren`,
             subagentsSet: ({ project }: { project: string }) => `Statt der eigenen Subagenten jeder Person in ${project}`,
             subagentsSetMe: "Hier statt deiner eigenen",
