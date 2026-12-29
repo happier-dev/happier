@@ -58,6 +58,7 @@ import { isSessionPoolTeamAccountCurrent, writeSessionPoolTeamAccount } from '..
 import { validateEnvVarRecordStrict } from '@/terminal/runtime/envVarSanitization';
 import { resolveTerminalRequestFromSpawnOptions } from '@/terminal/runtime/terminalConfig';
 import { createDefaultTerminalHostAdapterInventory } from '@/integrations/terminal/host/defaultAdapters';
+import type { TerminalHostAdapter } from '@/integrations/terminal/host/_types';
 import { resolveTerminalHost, resolveTerminalHostPlacementRefusal } from '@/integrations/terminal/host/resolveTerminalHost';
 import { prepareHerdrTerminalContext } from '@/terminal/runtime/prepareHerdrTerminalContext';
 import { openRequesterAccountSettings, readSessionRequesterPluginSettingsSource } from '../sessionEncryption/requesterPluginSettings';
@@ -1451,6 +1452,7 @@ export async function executeSpawnSessionRequest(
                         errorMessage: placementRefusal.message });
                 }
             }
+            let admittedAgentManagerAdapter: TerminalHostAdapter | undefined;
             if (selectedTerminalRequest.requested === 'agent_manager' && terminalPresentation.kind !== 'none') {
                 const inventory = await createDefaultTerminalHostAdapterInventory({
                     happyHomeDir: configuration.happyHomeDir,
@@ -1465,6 +1467,7 @@ export async function executeSpawnSessionRequest(
                         errorDetail: { kind: 'terminal_host_unavailable', host: 'agent_manager', reason: 'installation_unavailable' },
                     });
                 }
+                admittedAgentManagerAdapter = admission.adapter;
             }
             if (selectedTerminalRequest.requested === 'herdr_core'
                 && terminalPresentation.kind !== 'none' && terminalPresentation.kind !== 'managed_terminal') {
@@ -2757,6 +2760,7 @@ export async function executeSpawnSessionRequest(
                     : prepared.memoryHighBytes,
                 readSpawnFailureLimits: params.readSpawnFailureLimits,
                 terminalRequest,
+                admittedAgentManagerAdapter,
                 terminalPresentation,
                 directory,
                 options: launchExistingSessionId

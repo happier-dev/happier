@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { takeSessionLaunchSecretValues } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
 import axios, { AxiosHeaders, type AxiosResponse } from 'axios';
 import { z } from 'zod/mini';
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ManagedSessionTarget, ManagedSessionTargetRequest } from '@/machines/managed/acquire';
@@ -929,6 +929,63 @@ describe('executeSpawnSessionRequest', () => {
       codex: 'happier.agent.codex',
       claude: 'happier.agent.claude',
     }));
+  });
+
+  it.skipIf(process.platform === 'win32').each([
+    { version: '0.50.0', available: true },
+    { version: '0.49.0', available: false },
+  ])('probes Agent Manager once for a Session start with version $version', async ({ version, available }) => {
+    const { input, getOrCreateSession, routeSpawnModeAndWaitForWebhook } = await prepareAdmittedAgentStart('claude', 'agent-manager-session');
+    const router = await vi.importActual<typeof import('../spawn/routeSpawnModeAndWaitForWebhook')>('../spawn/routeSpawnModeAndWaitForWebhook');
+    vi.mocked(routeSpawnModeAndWaitForWebhook).mockImplementationOnce(router.routeSpawnModeAndWaitForWebhook);
+    const bin = input.options.directory;
+    const calls = join(bin, 'agent-manager-calls');
+    const executable = join(bin, 'agent-manager');
+    const claudePath = await writeExecutableShim({ dir: bin, fileName: 'claude',
+      contents: '#!/bin/sh\necho 2.0.0\n' });
+    await writeFile(calls, '');
+    await writeFile(join(bin, 'tmux'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    await writeFile(executable, [
+      '#!/bin/sh',
+      'if [ "$1" = "--version" ]; then',
+      '  printf "%s\\n" "$1" >> "$TEST_AGENT_MANAGER_CALLS"',
+      `  printf "agent-manager %s\\n" "${version}"`,
+      '  exit 0',
+      'fi',
+      'exit 1',
+    ].join('\n'), { mode: 0o755 });
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`);
+    vi.stubEnv('AGENT_MANAGER_BIN_PATH', executable);
+    vi.stubEnv('TEST_AGENT_MANAGER_CALLS', calls);
+    try {
+      const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
+      const backendTargets = await import('@/session/backendTargets/resolveConcreteBackendTargetRefs');
+      const actualBackendTargets = await vi.importActual<typeof backendTargets>('@/session/backendTargets/resolveConcreteBackendTargetRefs');
+      let result: Awaited<ReturnType<typeof executeSpawnSessionRequest>> | undefined;
+      await vi.mocked(backendTargets.resolveConcreteBackendTargetRefV2).withImplementation(
+        actualBackendTargets.resolveConcreteBackendTargetRefV2,
+        async () => {
+          result = await executeSpawnSessionRequest({
+            ...input,
+            processEnv: { ...input.processEnv, HAPPIER_CLAUDE_PATH: claudePath, HAPPIER_JS_RUNTIME_PATH: process.execPath },
+            options: { ...input.options, terminal: { mode: 'agent_manager' } },
+          });
+        },
+      );
+      if (available) {
+        expect(getOrCreateSession, JSON.stringify(result)).toHaveBeenCalledOnce();
+        expect(routeSpawnModeAndWaitForWebhook, JSON.stringify(result)).toHaveBeenCalledOnce();
+      } else {
+        expect(result).toMatchObject({
+          type: 'error',
+          errorDetail: { kind: 'terminal_host_unavailable', host: 'agent_manager', reason: 'installation_unavailable' },
+        });
+        expect(getOrCreateSession).not.toHaveBeenCalled();
+      }
+      expect((await readFile(calls, 'utf8')).trim(), JSON.stringify(result)).toBe('--version');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('adopts the executable from the prepared managed directory on a Provider start', async () => {
