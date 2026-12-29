@@ -277,6 +277,7 @@ async function withShortGrantScheduleWorker(
     let worker = start();
     const restart = async () => {
         await worker.stop();
+        deadlines.length = 0;
         worker = start();
     };
     const armed = async (deadline: number, times = 1) => {
@@ -772,7 +773,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
     });
 
     it("deadline worker still renews a due grant when announcing another ended one fails", async () => {
-        await withShortGrantScheduleWorker(async ({ fixture, advance, now, armed }) => {
+        await withShortGrantScheduleWorker(async ({ fixture, advance, now, armed, restart }) => {
             const ending = await seedOfflineAutomationTriggerFixture();
             const failed = Promise.withResolvers<void>();
             const calls: number[] = [];
@@ -788,13 +789,18 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             try {
                 await setupShortGrant(ending, new Date(now + 30_000), { machine: true });
                 const grant = await setupShortGrant(fixture, new Date(now + 90_000), { endpointUrl: "https://events.example/mcp" });
+                // Let a fresh worker arm the shared deadline with both grants already stored.
+                await restart();
                 await armed(now + 30_000);
-                // The database refuses the first write after the deadline, which announces the ended grant.
-                Reflect.set(db, "$transaction", async () => {
+                Reflect.set(db, "$transaction", new Proxy(transaction, { async apply(target, receiver, args) {
+                    // Renewal can open a PostgreSQL credential snapshot before the notice writes.
+                    if (args[1]?.isolationLevel === "RepeatableRead") {
+                        return Reflect.apply(target, receiver, args);
+                    }
                     Reflect.set(db, "$transaction", transaction);
                     failed.resolve();
                     throw new Error("database busy");
-                });
+                } }));
                 await advance(now + 30_000);
                 await vi.waitFor(async () => {
                     expect(calls).toHaveLength(1);
