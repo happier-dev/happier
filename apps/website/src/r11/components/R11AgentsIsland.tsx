@@ -35,31 +35,10 @@ export function R11AgentsIsland() {
             });
         }
 
-        // The compute map (engines/compute-topology.js) where a page embeds it, e.g. /enterprise#compute
-        if (root.querySelector('[data-ctp]')) {
-            void import('../engines/compute-topology.js').then((m) => {
-                root.querySelectorAll<HTMLElement>('[data-ctp]').forEach((el) => m.mountComputeTopology(el));
-            });
-        }
-
         // The work loop (engines/work-loop.js) in a use case's figure, e.g. /use-cases/software-factory
         if (root.querySelector('[data-wl]')) {
             void import('../engines/work-loop.js').then((m) => {
                 root.querySelectorAll<HTMLElement>('[data-wl]').forEach((el) => m.mountWorkLoop(el));
-            });
-        }
-
-        // Tab rails (editorialRenderer tabsBlockHTML), e.g. /enterprise#workspace: the feature pages' own owner arms them.
-        if (root.querySelector('[data-tabs]')) {
-            void import('../editorialHydrate').then((m) => {
-                root.querySelectorAll<HTMLElement>('[data-tabs]').forEach(m.armTabs);
-            });
-        }
-
-        // The Teams page's shared-session demo (scenes/teams/session-demo.js) where /enterprise#together embeds it
-        if (root.querySelector('[data-ttg]')) {
-            void import('../data/enterprise.js').then((m) => {
-                root.querySelectorAll<HTMLElement>('[data-ttg]').forEach((el) => m.default.mountTogether(el.parentElement ?? el));
             });
         }
 

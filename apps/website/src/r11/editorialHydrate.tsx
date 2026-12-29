@@ -34,6 +34,7 @@ const DATA_LOADERS: Record<string, () => Promise<{ default: AnyRec }>> = {
     design: () => import('./data/design.js'),
     desktop: () => import('./data/desktop.js'),
     discussions: () => import('./data/discussions.js'),
+    enterprise: () => import('./data/enterprise.js'),
     extensibility: () => import('./data/extensibility.js'),
     files: () => import('./data/files.js'),
     issues: () => import('./data/issues.js'),
