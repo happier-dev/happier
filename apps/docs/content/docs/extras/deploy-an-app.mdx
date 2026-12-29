@@ -1010,10 +1010,12 @@ returned snapshot, then applies the selected retention policy.
 
 In 0.3 development builds, a service that isn't running, or that keeps
 restarting, doesn't stop the backup of the others. This also happens to a database you added later, when you roll back to
-a version from before it. The backup keeps everything it can read, and the
-backup settings and your Inbox name the service that is missing. Get that
-service running again, or leave it out in the backup settings. A restore still
-stops when it can't first save the data it is about to replace.
+a version from before it, or to a volume that the serving version no longer
+mounts on the configured service. The backup settings and your Inbox name the
+service whose data was omitted. If you renamed or moved the volume, update the
+backup settings to select its new location. For a stopped service, start it
+again or leave it out in the backup settings. A restore still stops when it
+can't first save the data it is about to replace.
 
 To rehearse a restore, open **Restore drill** in the Environment's backup
 settings or in the menu beside **Backups** on the database's page. It opens a

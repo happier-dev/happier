@@ -472,14 +472,17 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                 if (!attachment || !input.runtimeImage || !access) return unsupported();
                 const runtimeImage = input.runtimeImage;
                 if (!source) return executeAdmittedServiceCommand(await admitRestic(request));
-                const notRunning = (): never => { throw new PluginError({ code: 'backup_source_not_running',
-                    message: 'The service that holds this data is not running' }); };
+                const notRunning = (message = 'The service that holds this data is not running'): never => {
+                    throw new PluginError({ code: 'backup_source_not_running', message });
+                };
                 // A rollback takes a service added later out of what runs, while its data and its backup source stay.
                 if (!input.render.review.services.some(service => service.name === source.service)) return notRunning();
                 if (source.kind === 'volume') {
                     const mounted = input.render.review.services.filter(service => service.mounts.some(mount =>
                         mount.type === 'volume' && mount.source === source.volume));
-                    if (!mounted.some(service => service.name === source.service)) return unsupported();
+                    if (!mounted.some(service => service.name === source.service)) {
+                        return notRunning('The running deployment does not mount the configured backup volume on this service');
+                    }
                     const writable = mounted.filter(service => service.mounts.some(mount =>
                         mount.type === 'volume' && mount.source === source.volume && !mount.readOnly));
                     const writerNames = writable.map(service => service.name);

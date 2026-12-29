@@ -148,6 +148,7 @@ import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/ac
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { OwnServerRestorePreparationForHostSchema } from './restorePreparation';
+import { openDeploymentBackupDestinationForHost } from './backupDestination';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { prepareWorkflowDeploymentResultCapture } from '@/deployments/targets/workflowDeploymentResult';
@@ -2126,6 +2127,19 @@ describe('own-server target at the Action host boundary', () => {
                         const repository = JSON.parse(await readFile(boundary.stateFile, 'utf8')) as { capturedDump: string };
                         expect(JSON.stringify(repository)).not.toContain('__HAPPIER_BINDING__');
                         expect(Buffer.from(repository.capturedDump, 'base64')).toEqual(archive);
+
+                        // The live Compose project still mounts shared, but backup settings name an older mount.
+                        environment.content.backup = { ...backupConfiguration, configRevision: 3,
+                            sources: [{ kind: 'volume', sourceId: 'old-files', service: 'app', volume: 'old-shared',
+                                consistency: 'stopDuringCopy' }, ...backupConfiguration.sources] };
+                        const renamedVolumeTarget = { ...volumeTarget, configRevision: 3 };
+                        await boundary.setNextBackupSnapshotId('f'.repeat(64));
+                        const partialRun = await executor.execute('deployments.backups.run',
+                            buildDeploymentBackupActionInputV1('deployments.backups.run', renamedVolumeTarget),
+                            { ...actionContext, actionRequestId: 'public-backup-after-volume-rename' });
+                        expect(partialRun, JSON.stringify(partialRun)).toMatchObject({ ok: true, result: { kind: 'verified',
+                            missingServices: ['app'], manifests: [{ kind: 'dump', sourceId: 'database',
+                                snapshot: { snapshotId: 'f'.repeat(64) } }] } });
                         return;
                     }
                     if (scenario === 'public_backup_verify_after_edit') {
@@ -2875,17 +2889,21 @@ describe('own-server target at the Action host boundary', () => {
                     const nativeSnapshot = { ...snapshot, hostname: `happier-env-${promotionSource.environment.id}`,
                         tags: ['happier', `env:${promotionSource.environment.id}`, 'kind:dump', 'src:database'] };
                     const checksumSha256 = createHash('sha256').update(restoreArchive).digest('hex');
+                    const sourceBackupConfiguration = { ...capture.configuration, sources: [{ kind: 'dump' as const,
+                        sourceId: 'database', service: 'database', consistency: 'logical' as const }] };
                     const producedOperation = await runCopyOperation({ actionId: 'deployments.backups.run',
                         input: buildDeploymentBackupActionInputV1('deployments.backups.run', backupTarget),
                         context: { ...sourceContext, surface: 'ui', actionCaller: { kind: 'host' }, serverId: 'home',
                             runtimeAccountId: accountId, actionRequestId: 'public-copy-source-backup' },
                         async execute(context) {
+                            const opened = await openDeploymentBackupDestinationForHost({ registry: mounted.registry,
+                                configuration: sourceBackupConfiguration, context, signal: caller.signal });
                             const produced = await runDeploymentBackupV1({ environmentId: promotionSource.environment.id,
-                                configuration: { ...capture.configuration, sources: [{ kind: 'dump', sourceId: 'database',
-                                    service: 'database', consistency: 'logical' }] },
+                                configuration: sourceBackupConfiguration,
                                 data: [{ engine: 'postgres', service: 'database', logicalBackup: { adapter: 'postgres-v1', database: 'DB_NAME' } }],
                                 restoreTargets: [{ service: 'database', adapter: 'postgres-v1', database }],
-                                access: { ...capture.repository, passwordFilePath: '/run/secrets/repository-password',
+                                access: { repository: opened.repository, ...(opened.s3 ? { s3: opened.s3 } : {}),
+                                    passwordFilePath: '/run/secrets/repository-password',
                                     credentialFiles: [{ hostPath: '/private/source-password',
                                         containerPath: '/run/secrets/repository-password', readOnly: true }], environmentVariableNames: [] },
                                 signal: caller.signal,
@@ -3996,7 +4014,7 @@ describe('own-server target at the Action host boundary', () => {
                             return;
                         } finally { await secretFixture.close(); }
                     }
-                    const deploymentRestore = createDeploymentRestoreActionForHost({ serverId: 'home', machineId: 'machine-a',
+                    const restoreHost = { serverId: 'home', machineId: 'machine-a',
                         async assertCurrent() { caller.signal.throwIfAborted(); }, restore: target.restore,
                         async checkData(request, input, context) {
                             const current = await host.readEnvironment({ environmentId: input.environmentId,
@@ -4034,13 +4052,16 @@ describe('own-server target at the Action host boundary', () => {
                                 installationId: 'installation-a', deploymentId: 'source-capture' });
                             return operations.readDeploymentBackupOperations({ target, context });
                         },
-                        readPreparation: (operationId, context) => operations.readRestorePreparation({ operationId, context }) });
+                        readPreparation: (operationId, context) => operations.readRestorePreparation({ operationId, context }),
+                    } satisfies Parameters<typeof createDeploymentRestoreActionForHost>[0];
                     const storage = createCliDeploymentActionDeps({ serverHttpBaseUrl, admitAccount: async () => null,
                         resolveRequestHeaders: async () => ({ Authorization: `Bearer ${token}` }),
                         async dispatchReceipt() { throw new Error('Copy must not allocate a deployment receipt'); } });
-                    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+                    const executorDeps = { ...createUnavailableActionTransportDeps(),
                         resolveEnvironmentApprovalScope: storage.resolveEnvironmentApprovalScope,
-                        deploymentRestore, runActionOperation: value => operations.runActionOperation(value) });
+                        runActionOperation: operations.runActionOperation };
+                    const executor = createActionExecutor({ ...executorDeps,
+                        deploymentRestore: createDeploymentRestoreActionForHost(restoreHost) });
                     const actionContext = { ...sourceContext, surface: 'ui' as const, actionCaller: { kind: 'host' as const },
                         serverId: 'home', runtimeAccountId: accountId,
                         actionsSettings: setScopedActionApprovalPreference({ settings: ActionsSettingsV1Schema.parse({ v: 1 }),
@@ -4084,9 +4105,18 @@ describe('own-server target at the Action host boundary', () => {
                         // A copy whose backup ran on another Machine carries the Run's result. It is a pointer: a capture
                         // naming another configuration or repository than the source's own is refused before any effect.
                         const beforeCarried = await readFile(boundary.eventsFile, 'utf8');
-                        const carried = (edit: (capture: NonNullable<typeof produced.restoreCaptures>[number]) => unknown) => ({ ...restoreInput,
-                            source: { ...restoreInput.source, backupOperationId: 'run-carried-backup', backup: { ...produced,
-                                operationId: 'run-carried-backup', restoreCaptures: produced.restoreCaptures?.map(edit) } } });
+                        const destinationOperations = createHostActionOperationRuntime({ machineId: 'machine-a', serverId: 'home',
+                            custodyBinding: { serverId: 'home', installationId: 'installation-a' }, resolveAccountId: async () => accountId });
+                        const carriedExecutor = createActionExecutor({ ...executorDeps,
+                            runActionOperation: destinationOperations.runActionOperation,
+                            deploymentRestore: createDeploymentRestoreActionForHost({ ...restoreHost,
+                                readBackupOperations: (target, context) => destinationOperations.readDeploymentBackupOperations({ target, context }),
+                                readPreparation: (operationId, context) => destinationOperations.readRestorePreparation({ operationId, context }),
+                            }) });
+                        const carried = (edit?: (capture: NonNullable<typeof produced.restoreCaptures>[number]) => unknown) => ({
+                            ...restoreInput, source: { ...restoreInput.source, backup: edit
+                                ? { ...produced, restoreCaptures: produced.restoreCaptures?.map(edit) } : produced },
+                        });
                         for (const [requestId, edit] of [
                             ['public-copy-carried-configuration', (capture: NonNullable<typeof produced.restoreCaptures>[number]) => ({ ...capture,
                                 configuration: { ...capture.configuration, config: { ...capture.configuration.config, prefix: 'elsewhere' } } })],
@@ -4095,7 +4125,7 @@ describe('own-server target at the Action host boundary', () => {
                             ['public-copy-carried-s3', (capture: NonNullable<typeof produced.restoreCaptures>[number]) => ({ ...capture,
                                 repository: { ...capture.repository, s3: { ...capture.repository.s3, addressing: 'dns' as const } } })],
                         ] as const) {
-                            expect(await executor.execute('deployments.backups.restore', carried(edit), { ...actionContext, actionRequestId: requestId }))
+                            expect(await carriedExecutor.execute('deployments.backups.restore', carried(edit), { ...actionContext, actionRequestId: requestId }))
                                 .toMatchObject({ ok: false, errorCode: 'stale_input' });
                         }
                         const carriedEvents = (await readFile(boundary.eventsFile, 'utf8')).slice(beforeCarried.length)
@@ -4108,13 +4138,7 @@ describe('own-server target at the Action host boundary', () => {
                         const advancedSourceBackup = promotionSource.content.backup;
                         promotionSource.content.backup = recordedCapture.configuration;
                         try {
-                            const carriedPrepared = await executor.execute('deployments.backups.restore', carried(capture => ({
-                                ...capture,
-                                repository: {
-                                    ...capture.repository,
-                                    repository: `${capture.repository.repository}/${promotionSource.environment.id}`,
-                                },
-                            })),
+                            const carriedPrepared = await carriedExecutor.execute('deployments.backups.restore', carried(),
                                 { ...actionContext, actionRequestId: 'public-copy-carried-valid-prepare' });
                             expect(carriedPrepared, JSON.stringify(carriedPrepared)).toMatchObject({ ok: true, result: { kind: 'prepared' } });
                         } finally {

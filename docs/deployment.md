@@ -5300,8 +5300,10 @@ backup. `runDeploymentBackupV1` leaves out a source whose native producer report
 result, in the history and in the last backup. That covers a service a rollback
 took out of what runs, whose volume and backup source stay, a stopped database
 that is read through its own server, and a service that keeps restarting, read
-from the engine's `restarting` state. A volume of a stopped service is still
-backed up; one that a restarting service writes to is left out. Such a run succeeds but isn't a full backup: its notice stays
+from the engine's `restarting` state. This also covers a volume that the serving
+deployment no longer mounts on the configured service. A volume of a stopped
+service is still backed up. A volume with a restarting writer is omitted.
+A run that omits a source and saves others succeeds as an incomplete backup. Its notice stays
 open and backup health reports `backup_incomplete`. Pruning stays safe, because
 retention counts each source's snapshots separately. The run fails with
 `backup_source_not_running` when nothing could be saved, or when the missing
