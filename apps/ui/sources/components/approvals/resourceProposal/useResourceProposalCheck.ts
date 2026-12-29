@@ -53,6 +53,7 @@ export type ResourceProposalDecisionOptions = Readonly<{
 
 export type ResourceProposalController = Readonly<{
   model: ResourceProposalModel;
+  serverId: string | null;
   rows: readonly ResourceProposalRow[];
   check: ResourceProposalCheck;
   display: ResourceProposalDisplay;
@@ -608,6 +609,7 @@ export function useResourceProposalCheck(
     ? display.result.outcomes.filter((outcome) => outcome.outcome === 'ended').map((outcome) => outcome.ref) : [];
   return {
     model,
+    serverId,
     approvedKeys,
     rows,
     check,

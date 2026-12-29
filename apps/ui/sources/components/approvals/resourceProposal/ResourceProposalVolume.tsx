@@ -14,7 +14,7 @@ import type { ResourceProposalCheck, ResourceProposalRow } from './resourcePropo
 
 export const ResourceProposalVolume = React.memo(function ResourceProposalVolume(props: Readonly<{
   machineId: string;
-  serverId: string | null;
+  serverId: string;
   check: ResourceProposalCheck;
   rows: readonly ResourceProposalRow[];
   compact: boolean;

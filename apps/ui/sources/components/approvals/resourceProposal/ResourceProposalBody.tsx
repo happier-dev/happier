@@ -551,7 +551,7 @@ export const ResourceProposalBody = React.memo(function ResourceProposalBody(
   const { controller } = props;
   const layout = useMachineTabCompactLayout();
   const compact = layout.compact;
-  const { model, display, rows } = controller;
+  const { model, display, rows, serverId } = controller;
   // Kept here, above the early returns: the receipt changes shape when everything is back, and a refused item's success must outlive that.
   const refusals = useTrackedRestoreRefusals(controller.restoreOutcomes, {
     entries: [controller, ...controller.retryReceipts].flatMap((holder) => holder.restoreEntries),
@@ -703,14 +703,14 @@ export const ResourceProposalBody = React.memo(function ResourceProposalBody(
         showNotIncluded={display.kind === 'ask'} outcomes={outcomes} retried={controller.retried}
         controls={{ interactive, arrive: props.arrive, onToggle: controller.toggle, onConfirmKeep: controller.confirmKeep,
           onRetry: controller.retryItem, onStartAgain: controller.startAgain, startedAgain: controller.startedAgain }} />
-      {model.kind === 'processes' && display.kind === 'ask' ? (
-        <ResourceProposalProcessesContext machineId={model.machineId} serverId={model.serverId}
+      {serverId && model.kind === 'processes' && display.kind === 'ask' ? (
+        <ResourceProposalProcessesContext machineId={model.machineId} serverId={serverId}
           proposedRefs={new Set(model.items.map((item) => item.key))} selectedBytes={controller.selectedBytes} />
       ) : null}
-      {model.kind === 'storage' && display.kind === 'ask' ? (
+      {serverId && model.kind === 'storage' && display.kind === 'ask' ? (
         <ResourceProposalVolume
           machineId={model.machineId}
-          serverId={model.serverId}
+          serverId={serverId}
           check={controller.check}
           rows={controller.rows}
           compact={compact}

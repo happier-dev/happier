@@ -123,6 +123,8 @@ const initialState = storage.getState();
 
 const GB = 1_000_000_000;
 const MACHINE = 'machine-exact';
+const PROPOSAL_HOME_SCOPE = 'srv_stable-home-a';
+const FOREGROUND_HOME_SCOPE = 'srv_other-proposal-home';
 const ids = [
   'wt-merged',
   'node-modules',
@@ -232,7 +234,7 @@ function proposal(
       surface: 'api',
       caller: { kind: 'host' },
       serverId: 'local-A',
-      serverIdentityId: 'srv_stable-home-a',
+      serverIdentityId: PROPOSAL_HOME_SCOPE,
       accountId: 'account-1',
       principalId: 'principal-1',
       credentialId: 'credential-1',
@@ -303,6 +305,28 @@ async function render(request: ApprovalRequestV2, seedFirst = true, artifactId =
   );
 }
 
+async function focusAnotherHome() {
+  const accountId = 'account-elsewhere';
+  const foregroundHome = await home.addHome({
+    name: 'Other Home',
+    serverUrl: 'https://other-proposal-home.example',
+    serverIdentityId: FOREGROUND_HOME_SCOPE,
+    accountId,
+    currentAccount: true,
+  });
+  const machine = createMachineFixture({
+    id: MACHINE, activeAt: Date.now(), storageMode: 'plain', isShared: false,
+  });
+  await publishMachineInventoryForTest({ serverId: foregroundHome, accountId }, [machine]);
+  await publishMachineInventoryForTest({ serverId: homeId, accountId: 'account-1' }, [machine]);
+}
+
+function readHomeForContext(serverId: string | null | undefined): 'proposal' | 'foreground' {
+  if (serverId === PROPOSAL_HOME_SCOPE) return 'proposal';
+  if (serverId === FOREGROUND_HOME_SCOPE) return 'foreground';
+  throw new Error(`Unexpected Home scope for proposal context: ${serverId}`);
+}
+
 describe('resource proposal card', () => {
   beforeEach(async () => {
     vi.mocked(Modal.confirm).mockReset().mockResolvedValue(true);
@@ -313,7 +337,7 @@ describe('resource proposal card', () => {
     homeId = await home.addHome({
       name: 'Home A',
       serverUrl: 'https://proposal-home.example',
-      serverIdentityId: 'srv_stable-home-a',
+      serverIdentityId: PROPOSAL_HOME_SCOPE,
       accountId: 'account-1',
       currentAccount: true,
       localServicesEnabled: true,
@@ -515,7 +539,8 @@ describe('resource proposal card', () => {
     await receipt.unmount();
   });
 
-  it('shows the remaining disk’s allocated and reclaimable bytes after unticking a deeper mount', async () => {
+  it('keeps the proposal Home’s disk forecast after unticking a deeper mount from another Home', async () => {
+    await focusAnotherHome();
     const [rootItem, deeperItem] = proposalArgs.items;
     const items = [rootItem, { ...deeperItem, ref: { ...deeperItem.ref, path: '/Volumes/Work/node-modules' } }];
     const volume = (volumeId: string, mountPath: string, label: string, freeBytes: number) => ({
@@ -526,7 +551,10 @@ describe('resource proposal card', () => {
     daemonRpc.mockImplementation(async call => {
       if (call.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) {
         return HappierStorageSummaryV1Schema.parse({
-          revision: 1, sizedAt: 1, volumes: [volume('root', '/', 'Main', 200 * GB), volume('work', '/Volumes/Work', 'Work', 100 * GB)],
+          revision: 1, sizedAt: 1, volumes: [
+            volume('root', '/', 'Main', (readHomeForContext(call.serverId) === 'proposal' ? 200 : 300) * GB),
+            volume('work', '/Volumes/Work', 'Work', 100 * GB),
+          ],
           categories: [], suggestionsTop: [], pile: { count: 0, freesBytes: 0, droppedSinceLastView: [] },
           trash: { count: 0, allocatedBytes: 0 }, wholeDisk: { enabled: false, scans: [] },
         });
@@ -540,9 +568,6 @@ describe('resource proposal card', () => {
           size: { ...size((index === 0 ? 12 : 19) * GB), freesBytes: (index === 0 ? 4 : 7) * GB },
         })) };
     });
-    await publishMachineInventoryForTest({ serverId: homeId, accountId: 'account-1' }, [
-      createMachineFixture({ id: MACHINE, activeAt: Date.now(), storageMode: 'plain', isShared: false }),
-    ]);
     const screen = await render(signed({ ...proposal(), actionArgs: { machineId: MACHINE, items } }));
     await waitForHomeGovernance(() => {
       expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBe(false);
@@ -553,7 +578,10 @@ describe('resource proposal card', () => {
       const forecast = screen.findByTestId('machine-storage-volume-root-after');
       assert(forecast !== null, 'Expected cleanup forecast for the selected volume');
       expect(screen.getTextContent(forecast)).toContain(t('machineStorage.volumes.afterCleanupGain', { amount: '4 GB' }));
-      expect(screen.getTextContent(forecast)).toContain(t('machineStorage.volumes.afterCleanupFree', { free: '204 GB' }));
+      const readScopes = calls(RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET).map(call => call.serverId);
+      expect(screen.getTextContent(forecast), `Disk summary Home scopes: ${readScopes.join(', ')}`)
+        .toContain(t('machineStorage.volumes.afterCleanupFree', { free: '204 GB' }));
+      expect(readScopes).toEqual([PROPOSAL_HOME_SCOPE]);
     });
     const rootVolume = screen.findByTestId('machine-storage-volume-root');
     assert(rootVolume !== null, 'Expected the root volume');
@@ -1525,6 +1553,54 @@ describe('resource proposal card', () => {
     await screen.pressByTestIdAsync('machine-storage-pile-undo');
     await vi.waitFor(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_TRASH_RESTORE)[0]?.payload).toMatchObject({ entryIds: ['entry-ui-old-wt'] }));
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('resourceProposal.restored'));
+  });
+
+  it.each([true, false])('uses only the proposal Home for process context (known Home: %s)', async (knownHome) => {
+    await focusAnotherHome();
+    const base = proposal();
+    const actionId = 'machines.processes.stop';
+    const target = { ref: 'cHJvYzox', expect: { level: 'proven' as const } };
+    const request = signed({
+      ...base, actionId, actionArgs: { machineId: MACHINE, targets: [target] },
+      executionOriginV1: {
+        ...base.executionOriginV1, actionId,
+        serverIdentityId: knownHome ? base.executionOriginV1.serverIdentityId : 'srv_unknown-home',
+      },
+    });
+    const guard = createMachineGuardViewFixture();
+    const boundary = daemonRpc.getMockImplementation()!;
+    daemonRpc.mockImplementation(async call => {
+      if (call.method === RPC_METHODS.MACHINES_PROCESSES_CHECK) {
+        return { checks: [{ ref: target.ref, ...target.expect, present: true, identityEqual: true, memoryBytes: GB }] };
+      }
+      if (call.method === RPC_METHODS.DAEMON_GUARD_WATCH) {
+        if ((call.payload as { since?: number }).since !== undefined) {
+          return new Promise(resolve => {
+            if (call.signal?.aborted) resolve({ changed: false });
+            else call.signal?.addEventListener('abort', () => resolve({ changed: false }), { once: true });
+          });
+        }
+        const label = readHomeForContext(call.serverId) === 'proposal' ? 'Proposal Home job' : 'Foreground Home job';
+        const view = { ...guard, ladder: { ...guard.ladder, excluded: [
+          { ref: 'kept-job', kind: 'session', label, reason: 'working', footprintBytes: GB },
+        ] } };
+        return { changed: true, since: 1, view };
+      }
+      return boundary(call);
+    });
+    const screen = await render(request);
+    if (knownHome) {
+      await waitForHomeGovernance(() => {
+        const readScopes = [...new Set(calls(RPC_METHODS.DAEMON_GUARD_WATCH).map(call => call.serverId))];
+        expect(screen.getTextContent(), `Guard watch Home scopes: ${readScopes.join(', ')}`)
+          .toContain('Proposal Home job');
+        expect(readScopes).toEqual([PROPOSAL_HOME_SCOPE]);
+      });
+    } else {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('resource-proposal-check-unavailable')).toBeTruthy());
+      expect(screen.findByTestId('resource-proposal-processes-context')).toBeNull();
+    }
+    expect(screen.getTextContent()).not.toContain('Foreground Home job');
   });
 
   it('starts a stopped process again through the process owner’s Start again', async () => {
