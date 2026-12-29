@@ -28384,6 +28384,7 @@ type EnglishNamespaces0 = {
     readonly unpin: 'Unpin from rail';
     readonly new: string;
     readonly empty: { readonly title: string; readonly body: string };
+    readonly off: { readonly title: string; readonly body: string };
     readonly loading: string;
     readonly partial: string;
     readonly unreadable: string;

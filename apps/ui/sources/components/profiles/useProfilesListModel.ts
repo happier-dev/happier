@@ -83,7 +83,7 @@ export function useProfilesListModel(params: Readonly<{
         secretBindingsByProfileId: secretBindingsByProfileId ?? {},
         migration: providerMigration,
     }), [lastUsedProfile, params.favoriteProfileIds, profileEnabledById, providerMigration, secretBindingsByProfileId]);
-    const needsRoles = [...params.customProfiles, ...builtInProfiles].some(profile => !profile.preferredAgentTargetKey && profile.startsAs?.kind === 'role');
+    const needsRoles = [...params.customProfiles, ...builtInProfiles].some((profile: PresentedProfile) => !profile.preferredAgentTargetKey && profile.startsAs?.kind === 'role');
     const { entries: roles } = useRoleCatalog(params.serverId, params.addressed, needsRoles);
     const rolesById = React.useMemo(() => new Map(roles.map(entry => [entry.roleId, entry.role])), [roles]);
     const strings = React.useMemo(() => getDefaultProfileListStrings(enabledAgentIds), [enabledAgentIds]);
