@@ -86,7 +86,17 @@ export type AppShellActionInputById = {
         clientId?: string | undefined;
     };
     readonly "inbox.mark_all_read": {
-        targets: ActionDtoShape_b380b9a7967adb10[];
+        targets: {
+            serverId: string;
+            sessionId: string;
+            shownPosition?: undefined | {
+                sessionSeq: number;
+                externalProgress?: undefined | {
+                    token?: string | undefined;
+                    atMs?: number | undefined;
+                };
+            };
+        }[];
     } & {
         clientId?: string | undefined;
     };
@@ -414,6 +424,7 @@ export type AppShellActionResultById = {
             serverId: string;
             sessionId: string;
             status: 'cancelled' | 'failed' | 'skipped' | 'succeeded';
+            reasonCode?: string | undefined;
         }[];
     };
     readonly "session.draft.delete": {

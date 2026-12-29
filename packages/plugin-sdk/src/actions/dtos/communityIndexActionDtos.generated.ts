@@ -7,6 +7,7 @@ export type CommunityIndexActionInputById = {
     readonly "store.adopt": {
         kind: 'approvalProfile' | 'asset' | 'board' | 'botTemplate' | 'launchProfile' | 'projectSetup' | 'prompt' | 'promptBundle' | 'role' | 'widget';
         source: ActionDtoShape_050858da6954ce47;
+        copyTitle?: string | undefined;
         replaceArtifactId?: string | undefined;
         discardChanges?: true | undefined;
         expectedRevision?: ActionDtoShape_fd53b42ff78cf321;

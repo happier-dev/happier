@@ -35828,6 +35828,12 @@ export type ActionDtoShape_8c267915399d8d4a = [
         enabled: boolean;
     }
 ][0];
+export type ActionDtoShape_8c3273f265517d4d = [
+    {
+        type: 'directory' | 'file' | 'other';
+        name: string;
+    }
+][0];
 export type ActionDtoShape_8c4094586e270e50 = [
     undefined | ActionDtoShape_65ab5c80aaaae774 | ActionDtoShape_3bc74208e6a48acb | ActionDtoShape_03edc60b281abf5d | ActionDtoShape_eb907726f56875aa | ActionDtoShape_25cf4cfbd7d048a4
 ][0];

@@ -167,6 +167,7 @@ export type PlansActionInputById = {
         interval?: 'month' | 'year' | undefined;
         intervalChange?: 'keep' | 'reviewed' | undefined;
         reviewedSource?: ActionDtoShape_f40cdd8d765cf957;
+        vaultSubscriptionId?: string | undefined;
         renewalShown?: boolean | undefined;
     } & {
         clientId?: string | undefined;
@@ -342,6 +343,7 @@ export type PlansActionResultById = {
         };
         backupVaultSubscription?: undefined | {
             storageBytes: number;
+            subscriptionId?: string | undefined;
             renews?: boolean | undefined;
             endsAt?: null | number | undefined;
         };

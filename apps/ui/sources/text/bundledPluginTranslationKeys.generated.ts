@@ -2470,6 +2470,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.connect.section'
     | 'plugins.database.connect.sectionDescription'
     | 'plugins.database.connect.shareAgain'
+    | 'plugins.database.connect.shareComputer'
     | 'plugins.database.connect.shareReadOnlyBody'
     | 'plugins.database.connect.shareReadOnlyTitle'
     | 'plugins.database.connect.shareWithTeam'
@@ -14465,6 +14466,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.connect.section",
   "plugins.database.connect.sectionDescription",
   "plugins.database.connect.shareAgain",
+  "plugins.database.connect.shareComputer",
   "plugins.database.connect.shareReadOnlyBody",
   "plugins.database.connect.shareReadOnlyTitle",
   "plugins.database.connect.shareWithTeam",
