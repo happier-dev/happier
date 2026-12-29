@@ -466,7 +466,12 @@ export function readMachineTerminalHostOverride(settings: MachineTerminalSetting
     const machineOptions = settings.sessionTmuxOptionsByMachineId;
     const savedOptions = machineOptions && Object.hasOwn(machineOptions, machineId) ? machineOptions[machineId] : undefined;
     // Choosing a host copies the Account's folder into this record, so an empty one here is no choice.
-    const legacyOptions = tmux && { sessionName: tmux.sessionName, isolated: tmux.isolated, tmpDir: tmux.tmpDir ?? undefined };
+    // A value that was never saved stays out: the answer's schema takes no empty one.
+    const legacyOptions = tmux && {
+        ...(tmux.sessionName === undefined ? {} : { sessionName: tmux.sessionName }),
+        ...(tmux.isolated === undefined ? {} : { isolated: tmux.isolated }),
+        ...(tmux.tmpDir ? { tmpDir: tmux.tmpDir } : {}),
+    };
     return {
         host: tmux?.useTmux ? 'tmux' as const : host ?? (tmux ? 'none' as const : null),
         tmux: savedOptions ? { ...legacyOptions, ...savedOptions } : legacyOptions,

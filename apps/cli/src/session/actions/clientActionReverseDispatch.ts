@@ -22,7 +22,7 @@ import { ActionExecuteFailureSchema, ClientActionRpcFailureCodeV1Schema, readUne
 import { isWorkflowAuthoringActionId, workflowDraftClientRpcMethod, WorkflowDraftGetInputV1Schema } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import { PluginExecutionOriginActionIdSchema, PluginExecutionOriginActionInputSchemas } from '@happier-dev/protocol/actions/pluginExecutionOriginActionFamily';
 import type { SocketRpcAnsweringClientV1, SocketRpcAnsweringClientCandidateV1 } from '@happier-dev/protocol/socketRpc';
-import { readCliActionBoundSessionId } from './resolveCliActionCallerSession';
+import { readCliActionBoundSessionId } from './cliActionBoundSession';
 import { readActionPrincipalAccountId, readClientActionRequesterRefusal, readContributorClientActionRefusal } from './actionPrincipalAccount';
 import { retainAdmittedClientActionParent } from './admittedClientActionChildren';
 import { MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS } from '@happier-dev/protocol/browser/automation/reverseDispatchV1';

@@ -55,7 +55,7 @@ import {
   TakeoverPreflightRefusalCodeSchema,
 } from '@/session/actions/externalSessions/persistedTakeoverPreflightError';
 import { ExternalSessionTakeoverAdmissionInvariantError } from '@/session/actions/externalSessions/responseErrors';
-import { readCliActionBoundSessionId } from '@/session/actions/resolveCliActionCallerSession';
+import { readCliActionBoundSessionId } from '@/session/actions/cliActionBoundSession';
 import type { SkillStore } from '@/prompts/skills/store/skillStore';
 import type { SkillUsageRecorder } from '@/prompts/skills/store/skillUsage';
 import { createDaemonControlRequestLifetime } from './controlRequestLifetime';

@@ -28,7 +28,8 @@ import { dispatchOriginalAccountAction, prepareOriginalAccountPresetAcquire, rea
 import { resolveSessionMetadataCryptoFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { readCliActionBoundSessionId, resolveCliActionCallerSession, resolveCliActionCallerWorkflowTarget } from '@/session/actions/resolveCliActionCallerSession';
+import { readCliActionBoundSessionId } from '@/session/actions/cliActionBoundSession';
+import { resolveCliActionCallerSession, resolveCliActionCallerWorkflowTarget } from '@/session/actions/resolveCliActionCallerSession';
 import { resolveReviewCommentAgentActor, type ReviewCommentAgentActor } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { createDaemonPluginActionExecutor, readsDaemonNotificationCatalog, type PluginActionExecutionRequestOwner } from '@/session/actions/createDaemonPluginActionExecutor';
 import { executeAccountPluginAction } from '@/session/actions/executeAccountPluginAction';

@@ -9,7 +9,7 @@ import { BrowserDaemonViewV1Schema } from '@happier-dev/protocol/browser/control
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
-import { readCliActionBoundSessionId } from '@/session/actions/resolveCliActionCallerSession';
+import { readCliActionBoundSessionId } from '@/session/actions/cliActionBoundSession';
 import type { SocketRpcSessionBrowserAuthorizationContext } from '@happier-dev/protocol/socketRpc';
 import type { AdmittedSessionBrowserPolicyV1 } from '@happier-dev/protocol/sessions/access/sessionBrowserAccessV1';
 

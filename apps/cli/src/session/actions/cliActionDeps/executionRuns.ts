@@ -25,7 +25,7 @@ import { refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTE
 import { isOriginalAccountActionCustody, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import { readCliActionBoundSessionId } from '../resolveCliActionCallerSession';
+import { readCliActionBoundSessionId } from '../cliActionBoundSession';
 import type { SessionResumeRequestV1 } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import type { cancelExecutionRunStream, ensureExecutionRun, ensureOrStartExecutionRun, executeExecutionRunAction, getExecutionRun, listExecutionRuns, readExecutionRunStream, startExecutionRun, startExecutionRunStream, stopExecutionRun, waitForExecutionRun } from '@/session/services/executionRuns';
 import type { normalizeExecutionRunWaitTimeoutMs } from '@/session/services/executionRunWaitTiming';

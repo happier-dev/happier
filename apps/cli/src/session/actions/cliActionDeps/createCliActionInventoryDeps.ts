@@ -39,7 +39,8 @@ import type { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCata
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import type { SessionCreationAgentConnectedAccounts } from '@/session/creation/resolveSessionCreationAgentTarget';
-import { readCliActionBoundSessionId, type createCliBoundSessionMetadataReader } from '../resolveCliActionCallerSession';
+import { readCliActionBoundSessionId } from '../cliActionBoundSession';
+import type { createCliBoundSessionMetadataReader } from '../resolveCliActionCallerSession';
 import type { listCurrentAccountMachines } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import type { listServerProfiles } from '@/server/serverProfiles';
 import type { projectProfilesListForActions } from '@/settings/profiles/profileListProjection';
