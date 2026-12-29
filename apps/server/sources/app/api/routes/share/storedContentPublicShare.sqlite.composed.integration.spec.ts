@@ -1,3 +1,5 @@
+import { get as httpGet } from 'node:http';
+import { runInNewContext } from 'node:vm';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
@@ -19,6 +21,7 @@ import { resolveStoredContentPublicShareOrigin } from "@/app/share/storedContent
 import { artifactsRoutes } from '../artifacts/artifactsRoutes';
 import { frameSessionDataKeyBundleV0, sealAesGcmPayloadWebCrypto } from '@happier-dev/protocol';
 import { loadPublicShareViewerContent } from './publicShareViewerClient';
+import { bundlePublicShareViewerForVm } from './publicShareViewerVmFixture';
 import { createPublicShareReviewClient } from './publicShareReviewClient';
 import { compilePublishedDesignPreviewHtmlV1, freezePublishedDesignArtifactV1 } from '@happier-dev/plugins-design/published-content';
 import { writeSessionPublicShare } from '@/app/share/storedContentPublicShare';
@@ -1236,6 +1239,148 @@ describe("stored-content public share owner (real SQLite)", () => {
             else process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN = previousDomain;
             if (previousOptIn === undefined) delete process.env.HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH;
             else process.env.HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH = previousOptIn;
+        });
+
+        it('recovers a committed one-use visit on Retry with blocked storage and discards it on a link switch', async () => {
+            await db.homeSettings.update({ where: { id: 'home' }, data: { values: { HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH: true } } });
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            let dropNextContentResponse = true;
+            await withAuthenticatedTestApp(app => {
+                app.addHook('onSend', async (request, reply, payload) => {
+                    if (dropNextContentResponse && request.routeOptions.url === '/v1/public-shares/:lookupId/content' && reply.statusCode === 200) {
+                        // The content handler has committed. Close the socket before the guest gets the answer.
+                        dropNextContentResponse = false;
+                        reply.hijack();
+                        reply.raw.destroy();
+                    }
+                    return payload;
+                });
+                publicShareRoutes(app);
+            }, async app => {
+                const listenUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+                const publish = async (title: string) => {
+                    const artifactId = crypto.randomUUID();
+                    const lookupId = crypto.randomUUID();
+                    expect(await createArtifact({
+                        artifactId, actorUserId: owner.id,
+                        header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title })),
+                        body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: title })),
+                        dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+                    })).toMatchObject({ ok: true });
+                    const created = await app.inject({ method: 'POST', url: '/v1/public-shares',
+                        headers: { 'x-test-user-id': owner.id },
+                        payload: { subject: { kind: 'artifact', id: artifactId }, lookupId, keyDerivation: 'fragment_v1', maxUses: 1, commentMode: 'off' } });
+                    expect(created.statusCode, created.body).toBe(200);
+                    const { publicShare, viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(created.json());
+                    return { id: publicShare.id, origin: viewerOrigin, pathname: `/s/${lookupId}`, hash: `#k=${'A'.repeat(43)}` };
+                };
+                const first = await publish('First note');
+                const second = await publish('Second note');
+                expect(second.origin).toBe(first.origin);
+
+                const script = await bundlePublicShareViewerForVm();
+                const expectOneUse = async (id: string) => {
+                    await expect(db.publicSessionShare.findUnique({ where: { id }, select: { useCount: true } }))
+                        .resolves.toEqual({ useCount: 1 });
+                };
+                const openPage = (link: typeof first, stored: Map<string, string> | null) => {
+                    type Node = { tag: string; textContent?: string; innerHTML?: string; click?: () => void };
+                    let rendered: Node[] = [];
+                    const document = {
+                        getElementById: () => root,
+                        createElement: (tag: string) => ({ tag, setAttribute() {}, addEventListener(_type: string, click: () => void) {
+                            this.click = click;
+                        }, click: undefined as Node['click'] }),
+                    };
+                    const root = { ownerDocument: document, getAttribute: () => null,
+                        append: (node: Node) => { rendered.push(node); },
+                        replaceChildren: (...nodes: Node[]) => { rendered = nodes; },
+                        set textContent(value: string) { rendered = [{ tag: '#text', textContent: value }]; } };
+                    const location = new URL(link.pathname + link.hash, link.origin);
+                    const statuses: number[] = [];
+                    let hashChanged: (() => void) | undefined;
+                    runInNewContext(script, {
+                        document, location, URL, URLSearchParams, TextEncoder, TextDecoder, Uint8Array, crypto: globalThis.crypto, atob, btoa,
+                        get localStorage() {
+                            if (!stored) throw new DOMException('Storage blocked', 'SecurityError');
+                            return { getItem: (key: string) => stored.get(key), setItem: (key: string, value: string) => stored.set(key, value) };
+                        },
+                        addEventListener(type: string, handler: () => void) { if (type === 'hashchange') hashChanged = handler; },
+                        fetch(input: string, init: RequestInit) {
+                            const url = new URL(input);
+                            const headers = new Headers(init.headers);
+                            headers.set('host', url.host);
+                            // Make one wire request for each viewer fetch so Retry remains the viewer's decision.
+                            return new Promise<Response>((resolve, reject) => {
+                                httpGet(new URL(url.pathname + url.search, listenUrl), { headers: Object.fromEntries(headers) }, response => {
+                                    const status = response.statusCode!;
+                                    statuses.push(status);
+                                    response.setEncoding('utf8');
+                                    let body = '';
+                                    response.on('data', chunk => { body += chunk; });
+                                    response.once('end', () => resolve(new Response(body, { status })));
+                                    response.once('error', reject);
+                                }).once('error', reject);
+                            });
+                        },
+                    }, { contextCodeGeneration: { strings: false, wasm: false } });
+                    return {
+                        statuses,
+                        retryButton: () => rendered.find(node => node.tag === 'button' && node.textContent === 'Try again'),
+                        showsNote: (title: string) => rendered.some(node => node.innerHTML === `<p>${title}</p>`),
+                        showsUnavailable: () => rendered.some(node => node.textContent?.includes('Ask the owner for a new one.')),
+                        navigate(next: typeof first, hash = next.hash) {
+                            location.pathname = next.pathname;
+                            location.hash = hash;
+                            hashChanged!();
+                        },
+                    };
+                };
+
+                const page = openPage(first, null);
+                await vi.waitFor(() => expect(dropNextContentResponse, `HTTP statuses: ${page.statuses}`).toBe(false));
+                await expectOneUse(first.id);
+                await vi.waitFor(() => expect(page.retryButton()).toBeDefined());
+                expect(page.statuses).toEqual([]);
+
+                page.retryButton()!.click!();
+                await vi.waitFor(() => expect(page.statuses).toEqual([200]));
+                await vi.waitFor(() => expect(page.showsNote('First note')).toBe(true));
+                await expectOneUse(first.id);
+
+                const otherBrowser = openPage(first, new Map());
+                const reloadedPage = openPage(first, null);
+                for (const freshPage of [otherBrowser, reloadedPage]) {
+                    await vi.waitFor(() => expect(freshPage.showsUnavailable()).toBe(true));
+                    expect(freshPage.statuses).toEqual([404]);
+                }
+
+                // Re-reading the current lookup during a fragment update is still the same visit.
+                page.navigate(first, `#k=${'B'.repeat(43)}`);
+                await vi.waitFor(() => expect(page.showsNote('First note')).toBe(true));
+                page.navigate(second);
+                await vi.waitFor(() => expect(page.showsNote('Second note')).toBe(true));
+                await expectOneUse(second.id);
+
+                page.navigate(first);
+                await vi.waitFor(() => expect(page.showsUnavailable()).toBe(true));
+                expect(page.statuses).toEqual([200, 200, 200, 404]);
+                await expectOneUse(first.id);
+
+                const third = await publish('Stored visit');
+                const stored = new Map<string, string>();
+                const storedPage = openPage(third, stored);
+                await vi.waitFor(() => expect(storedPage.showsNote('Stored visit')).toBe(true));
+                const reopenedPage = openPage(third, stored);
+                await vi.waitFor(() => expect(reopenedPage.showsNote('Stored visit')).toBe(true));
+                expect(reopenedPage.statuses).toEqual([200]);
+
+                stored.clear();
+                reopenedPage.navigate(third, `#k=${'B'.repeat(43)}`);
+                await vi.waitFor(() => expect(reopenedPage.statuses).toEqual([200, 404]));
+                await vi.waitFor(() => expect(reopenedPage.showsUnavailable()).toBe(true));
+                await expectOneUse(third.id);
+            });
         });
 
         it('refuses same-site Artifact publication and prefers a separate origin when opted in', async () => {

@@ -21,14 +21,20 @@ type GuestStorage = Pick<Storage, 'getItem' | 'setItem'>;
  * guest's own across visits. It is independent of the link's fragment key and never leaves in a URL.
  */
 export function readPublicShareGuestSecret(storage: GuestStorage | null, lookupId: string,
-    randomBytes: (length: number) => Uint8Array): string {
+    randomBytes: (length: number) => Uint8Array, onFallback?: (secret: string) => void): string {
     const key = `happier.publicShare.guest.${lookupId}`;
     try {
         const saved = storage?.getItem(key);
         if (saved && GUEST_SECRET_PATTERN.test(saved)) return saved;
     } catch { /* Storage can be blocked; this visit keeps a secret of its own. */ }
     const secret = encodeBase64(randomBytes(32), 'base64url');
-    try { storage?.setItem(key, secret); } catch { /* As above. */ }
+    try {
+        if (storage) {
+            storage.setItem(key, secret);
+            return secret;
+        }
+    } catch { /* As above. */ }
+    onFallback?.(secret);
     return secret;
 }
 
