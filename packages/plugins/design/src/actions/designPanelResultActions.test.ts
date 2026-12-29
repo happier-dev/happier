@@ -60,3 +60,54 @@ it.each([
             value: { decision: 'done', better: false, reason: 'Keep the earlier copy.', notes: [] } },
     })).resolves.toMatchObject({ basis });
 });
+
+it.each([false, true])('carries the judged picture only with its saved environment (new head changed: %s)', async changed => {
+    const home = await createDesignMixFixture();
+    onTestFinished(home.dispose);
+    const { ref } = pinned('destination');
+    const seed = work('Original', pinned('destination'));
+    seed.frames[frameId]!.viewportId = 'mobile';
+    seed.frames[frameId]!.modeId = 'dark';
+    seed.viewports = [{ id: 'mobile', name: 'Mobile', width: 390, height: 844 }];
+    seed.themeModes = [{ id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-background': '#141a17' } }];
+    home.advance(ref.artifactId, seed);
+    const revision = home.revisions.get(ref.artifactId)!;
+    const source = { ref, revision, frameId, rounds: 2 };
+    const head = structuredClone(seed);
+    head.frames[frameId]!.frameRevision++;
+    head.roots.push('other');
+    head.nodes.other = { kind: 'frame', title: 'Unrelated', children: [] };
+    head.frames.other = { ...structuredClone(head.frames[frameId]!), frameId: 'other' };
+    if (changed) {
+        head.viewports[0]!.width = 412;
+        head.themeModes[0]!.tokens['--sc-background'] = '#ffaa00';
+    }
+    home.advance(ref.artifactId, head);
+    const saveRevision = home.revisions.get(ref.artifactId)!;
+    const best = { ref, revision, scene: seed };
+    const { draft } = await home.invoke(DESIGN_ACTION_IDS.panelJudgeCandidates, {
+        source, best, draft: { title: 'Reviewed', html: '<section style="background:var(--sc-background)">New copy</section>', hypothesis: 'Clearer.' },
+    }) as { draft: typeof seed };
+    const draftImage = { ...ref, artifactId: 'image-of-draft', revision };
+    const pending = home.invoke(DESIGN_ACTION_IDS.panelSaveVariant, {
+        source, bestRef: ref, bestRevision: revision, saveRevision,
+        bestImage: { ...draftImage, artifactId: 'image-of-best' },
+        draft, title: 'Reviewed', draftImage,
+        decision: { consumedImageCount: 2, value: { decision: 'continue', better: true, reason: 'Easier to scan.', notes: [] } },
+    });
+    if (changed) {
+        await expect(pending).rejects.toMatchObject({ code: 'version_mismatch' });
+        expect(home.rows.get(ref.artifactId)).toEqual(head);
+        return;
+    }
+    const saved = await pending as { best: { ref: typeof ref; revision: typeof revision; image: typeof draftImage } };
+    const body = home.rows.get(ref.artifactId)!;
+    expect(body.frames.other).toEqual(head.frames.other);
+    expect(body.viewports).toEqual(draft.viewports);
+    expect(body.themeModes).toEqual(draft.themeModes);
+    expect(body.frames[frameId]!.layerTree).toEqual(draft.frames[frameId]!.layerTree);
+    const reopened = await home.invoke(DESIGN_ACTION_IDS.panelJudgeCandidates, { source, seed, best: saved.best });
+    expect(reopened).toMatchObject({ best: { image: draftImage, scene: {
+        viewports: draft.viewports, themeModes: draft.themeModes, frames: { [frameId]: { layerTree: draft.frames[frameId]!.layerTree } },
+    } } });
+});

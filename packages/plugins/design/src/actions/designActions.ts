@@ -635,7 +635,8 @@ async function inheritedViewportsBeforeFixedFrame(context: PluginAccountActionCo
     return [...designViewports(work, { breakpoints, personalBreakpoints: [] })];
 }
 
-export async function writeDesignFrame(input: z.output<typeof putDesignFrameInput>, context: PluginAccountActionContext) {
+export async function writeDesignFrame(input: z.output<typeof putDesignFrameInput>, context: PluginAccountActionContext,
+    checkScene?: (work: DesignWorkV1) => void) {
     const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
     const work = structuredClone(basis.work);
     if (input.viewport) {
@@ -660,6 +661,7 @@ export async function writeDesignFrame(input: z.output<typeof putDesignFrameInpu
     work.nodes[id] = { kind: 'frame', title: input.title, children: previous?.children ?? [] };
     const frameRevision = Math.max(nextWorkRevision(basis), (work.frames[id]?.frameRevision ?? 0) + 1);
     work.frames[id] = { ...input.frame, frameRevision };
+    checkScene?.(work);
     if ('artifact' in basis) return { ...await save(context, basis, work), frameRevision };
     return save(context, basis, work);
 }

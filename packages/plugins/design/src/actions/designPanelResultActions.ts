@@ -1,7 +1,7 @@
 import { z } from 'zod/v4';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { prepareCanvasDiscussionMutationV1 } from '@happier-dev/plugin-sdk/actions';
-import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import { retainDesignLockedStylesheet } from '../artifacts/designCode.js';
@@ -33,7 +33,7 @@ import {
     type DesignPanelVariantRef,
 } from '../workflows/designPanelResults.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
-import { createDesignWork, defineDesignAccountAction, designArtifactRef, designArtifactRevision, emptyWork, openDesignArtifactRef, openDesignWorkRevision, readWorkBaseWidths, readWorkBreakpoints, writeDesignFrame } from './designActions.js';
+import { conflict, createDesignWork, defineDesignAccountAction, designArtifactRef, designArtifactRevision, emptyWork, openDesignArtifactRef, openDesignWorkRevision, readWorkBaseWidths, readWorkBreakpoints, writeDesignFrame } from './designActions.js';
 
 export const DesignPanelVariantDraftSchema = z.strictObject({
     title: z.string().trim().min(1),
@@ -63,6 +63,14 @@ function projectPanelImproveScene(work: DesignWorkV1, frameId: string): DesignWo
         viewports: [...designFrameViewports(work, frameId, work.viewports)],
     };
     return { ...scene, assets: [...collectDesignSceneAssetIds(scene)] };
+}
+
+function panelImproveFrameEnvironment(work: DesignWorkV1, frameId: string) {
+    const modeId = work.frames[frameId]?.modeId;
+    return {
+        viewports: designFrameViewports(work, frameId).map(({ id, width, height }) => ({ id, width, height })),
+        themeModes: modeId === undefined ? work.themeModes : work.themeModes.filter(mode => mode.id === modeId),
+    };
 }
 
 const [completedVariant, failedVariant] = DesignPanelVariantOutcomesSchema.element.options;
@@ -146,7 +154,12 @@ export const designPanelResultActions = {
                     const best = { ref: bestRef, revision: bestRevision, ...(bestImage ? { image: bestImage } : {}) };
                     if (!decision.better) return { ...decision, basis, best: { ...best, ...(saveRevision ? { saveRevision } : {}) } };
                     const { frameRevision: _frameRevision, ...frame } = draft.frames[source.frameId]!;
-                    const saved = await writeDesignFrame({ ref: source.ref, expectedRevision: saveRevision ?? bestRevision, frame, title }, context);
+                    const expectedRevision = saveRevision ?? bestRevision;
+                    const saved = await writeDesignFrame({ ref: source.ref, expectedRevision, frame, title }, context, work => {
+                        if (!pluginJsonValuesEqual(panelImproveFrameEnvironment(draft, source.frameId), panelImproveFrameEnvironment(work, source.frameId))) {
+                            conflict(bestRevision, expectedRevision);
+                        }
+                    });
                     const { artifactId, revision, frameRevision } = z.object({ artifactId: designArtifactRef.shape.artifactId, revision: designArtifactRevision,
                         frameRevision: z.number().int().positive() }).parse(saved);
                     const ref = { serverId: source.ref.serverId, artifactId };
