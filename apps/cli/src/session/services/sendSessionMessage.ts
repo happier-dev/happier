@@ -231,7 +231,9 @@ export type WaitForSessionInputResult =
 
 export type WaitForSessionInputReplyResult = Exclude<WaitForSessionInputResult, { ok: true }> | Readonly<{
   ok: true; sessionId: string; localId: string; inputMessageRef?: SessionMessageRefV1;
-  result: SessionInputResultV1 | Readonly<{ kind: 'fulfilled'; outcome: SessionMessageReplyOutcomeV1 }>;
+  result: Exclude<SessionInputResultV1, { kind: 'failed' }>
+    | (Extract<SessionInputResultV1, { kind: 'failed' }> & Readonly<{ partialText?: string }>)
+    | Readonly<{ kind: 'fulfilled'; outcome: SessionMessageReplyOutcomeV1 }>;
   blockedSend?: Extract<SendSessionMessageResult, { ok: false }>;
   blockedReason?: PendingQueueDeliveryBlockedReason;
   startupFailureMessage?: string;
@@ -1735,7 +1737,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       ...(originalReply?.status === 'none' ? { replyObservation: 'no_obligation' as const } : {}),
       ...(replyOutcome ? { replyOutcome } : {}),
       ...(outcome.kind === 'pending_send_tool' ? { pendingSendToolOutcome: outcome.outcome } : {}),
-      result: outcome.kind === 'fulfilled' ? outcome
+      result: outcome.kind === 'fulfilled' || outcome.kind === 'failed' ? outcome
         : resultFromAssistantTurnOutcome(outcome.kind === 'pending_send_tool' ? { kind: 'missing' } : outcome,
           { serverId, sessionId: sessionTarget.sessionId }),
     };

@@ -1,7 +1,7 @@
 import { ExecutionRunInputTurnV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
-import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { AGENT_TURN_OUTPUT_LIMIT, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { deriveWorkflowSessionInputLocalIdV2, readSessionInputAuthority,
     type SessionInputResultV1, type SessionInputUsageV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isTranscriptAssistantReply, projectTranscriptBodySemanticContent as decodeTranscriptBody } from '@happier-dev/protocol/sessions/messages/transcriptBodySemanticProjection';
@@ -137,7 +137,7 @@ export function readAssistantTurnFailure(value: unknown): AssistantTurnFailure |
 }
 
 export type AssistantTurnFailure =
-  | Readonly<{ kind: 'failed'; message: string; runtimeIssueV1?: SessionRuntimeIssueV1; usage?: SessionInputUsageV1 }>
+  | Readonly<{ kind: 'failed'; message: string; partialText?: string; runtimeIssueV1?: SessionRuntimeIssueV1; usage?: SessionInputUsageV1 }>
   | Readonly<{ kind: 'cancelled'; message: string; partialText?: string; finalAssistantMessageId?: string; usage?: SessionInputUsageV1 }>;
 
 export type AssistantTurnOutcome =
@@ -434,11 +434,15 @@ export async function readAssistantTurnOutcomeAfterCurrentUserTurn(params: Reado
   }, 0) : undefined;
   const scanTurn = () => scanAssistantTurnAfterCurrentUserTurn({ ...params, ...(turn ? { turn, precedingTurnEndSeq } : {}) });
   if (turn?.status === 'failed' || turn?.status === 'cancelled') {
-    // The exact terminal Turn already owns the result. Its transcript only enriches usage.
+    // The exact terminal Turn owns the result. A committed output at its anchor
+    // can still contain useful work when the provider stops at its output limit.
     const scan = await scanTurn().catch(() => undefined);
+    const partialText = turn.status === 'failed' && turn.lastRuntimeIssue?.code === AGENT_TURN_OUTPUT_LIMIT
+      ? scan?.finalAssistantText : null;
     return { kind: turn.status, message: formatStructuredTurnFailureMessage(turn.status,
       readStructuredIssuePreview(turn.lastRuntimeIssue)),
       ...(turn.status === 'failed' && turn.lastRuntimeIssue ? { runtimeIssueV1: turn.lastRuntimeIssue } : {}),
+      ...(partialText ? { partialText } : {}),
       ...(scan?.usage ? { usage: scan.usage } : {}) };
   }
   const scan = await scanTurn();
@@ -469,7 +473,8 @@ export function resultFromAssistantTurnOutcome(
     }) } : {}) };
   }
   if (outcome.kind === 'failed') {
-    return outcome;
+    const { partialText: _partialText, ...failed } = outcome;
+    return failed;
   }
   if (!outcome.finalAssistantText) {
     return {

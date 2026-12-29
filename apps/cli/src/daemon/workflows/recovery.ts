@@ -77,7 +77,7 @@ export type WorkflowInvocationRecoveryObservation = (
     & Pick<Extract<WorkflowDetachedExecutionRunObservation, { kind: 'completed' }>, 'refusalNotice'>)
   | Readonly<{ kind: 'skipped'; code?: string; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'needs_attention'; code: string; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
-  | Readonly<{ kind: 'failed'; code: string; result?: JsonValue; message?: string; reasonDetails?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['details']; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
+  | Readonly<{ kind: 'failed'; code: string; result?: JsonValue; message?: string; partialText?: string; observedSessionInputLocalId?: string; reasonDetails?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['details']; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'cancelled'; code?: string; usage?: WorkflowUsageV1 }>
   /** `unrequested`: nobody stopped it, but its own computer proves that nothing of it can still work. */
   | Readonly<{ kind: 'stopped'; code: string; unrequested?: true }>
@@ -363,7 +363,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
   };
   const adaptCompletion = async (
     invocation: OpenedInvocationRow,
-    observation: Extract<WorkflowInvocationRecoveryObservation, { kind: 'completed' }>,
+    observation: Extract<WorkflowInvocationRecoveryObservation, { kind: 'completed' | 'failed' }>,
     preResolved?: PreResolvedLeaf,
   ): Promise<Exclude<WorkflowInvocationRecoveryObservation, { kind: 'stopped' }>> => {
     let resolved: ResolvedFrozenLeaf;
@@ -381,6 +381,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     if (!resolved || !step || (step.kind !== 'step' && step.kind !== 'action')) return { kind: 'unresolved', code: 'workflow_invocation_binding_unavailable' };
     const execution = observation.execution ?? invocation.progress.execution;
     if (step.kind === 'action') {
+      if (observation.kind === 'failed') return observation;
       const consent = readWorkflowProjectSetupConsentHold(step.actionId, observation.result);
       if (consent) return { kind: 'unresolved', code: consent.code };
       const contract = await actionContractFromResolved(invocation, resolved);
@@ -398,12 +399,15 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       ? invocation.progress.result : undefined;
     let value = published !== undefined
       ? { encoding: 'typed' as const, value: readWorkflowStepResult(step, published).value }
+      : observation.kind === 'failed' ? null
       : execution?.kind === 'session' || execution?.kind === 'session_ready'
       ? typeof observation.result === 'string' ? { encoding: 'raw_text' as const, value: observation.result } : null
       : execution?.kind === 'detached_run' ? { encoding: 'typed' as const, value: observation.result } : null;
     const authored = invocation.progress.input;
     const input = { values: isWorkflowJsonObject(authored) && Array.isArray(authored.input) ? authored.input : [] };
-    if (published === undefined && execution?.kind === 'session' && readWorkflowSessionReviewStep(input)) {
+    const isSessionReview = published === undefined && execution?.kind === 'session' && readWorkflowSessionReviewStep(input);
+    if (observation.kind === 'failed' && !isSessionReview) return observation;
+    if (isSessionReview) {
       const accepted = await readAcceptedSnapshot();
       const workspace = invocation.progress.workspace?.descriptor;
       if (!params.sessionReview || !accepted || !workspace) {
@@ -422,7 +426,10 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
         params: { input, workspace, step, runId, invocationRecordId, invocation: invocation.progress,
           ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId } : {}) },
         sessionId: execution.sessionId, localInputId: observation.observedSessionInputLocalId ?? execution.localInputId,
-        rawText: typeof observation.result === 'string' ? observation.result : '',
+        rawText: observation.kind === 'failed' ? observation.partialText ?? ''
+          : typeof observation.result === 'string' ? observation.result : '',
+        ...(observation.kind === 'failed' ? { interruption: { code: observation.code,
+          ...(observation.runtimeIssueV1 ? { runtimeIssueV1: observation.runtimeIssueV1 } : {}) } } : {}),
       }, context, { ...params.sessionReview, resolveReviewServices: params.resolveReviewServices }).catch((error: unknown) => {
         params.signal?.throwIfAborted();
         logger.warn('[workflowRecovery] Review unavailable; the reviewer step remains open', { runId, error });
@@ -436,7 +443,13 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       value = receipt.result === undefined ? null : { encoding: 'typed', value: receipt.result };
     }
     const decoded = value ? decodeWorkflowStepResultObservation(step, value) : null;
-    return decoded?.ok ? { ...observation, result: storeWorkflowStepResult(step, decoded.value, observation.consumedWorkflowImageCount) }
+    return decoded?.ok ? {
+      ...(observation.kind === 'completed' ? observation : {
+        ...(observation.usage ? { usage: observation.usage } : {}),
+        ...(observation.replyOutcome ? { replyOutcome: observation.replyOutcome } : {}),
+        ...(observation.execution ? { execution: observation.execution } : {}),
+      }),
+      kind: 'completed', result: storeWorkflowStepResult(step, decoded.value, observation.kind === 'completed' ? observation.consumedWorkflowImageCount : undefined) }
       : { kind: 'failed', code: value?.encoding === 'raw_text'
           ? readWorkflowSessionReplyFailureCode(value.value, 'invalid_result_contract') : 'invalid_result_contract', ...(decoded && !decoded.ok ? { message: decoded.reason } : {}),
         ...(observation.usage ? { usage: observation.usage } : {}) };
@@ -525,7 +538,8 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     const prior = progress.previousAttemptRecordId ? await readInvocation(progress.previousAttemptRecordId) : undefined;
     const generation = prior?.progress.review?.decision?.kind === 'generate';
     let resolvedLeafEntry = options?.preResolvedLeaf;
-    if (resolvedLeafEntry === undefined && (observed.kind === 'completed' || generation)) {
+    const canAdaptCompletion = observed.kind === 'completed' || (observed.kind === 'failed' && observed.partialText !== undefined);
+    if (resolvedLeafEntry === undefined && (canAdaptCompletion || generation)) {
       try {
         resolvedLeafEntry = { ok: true, value: await resolveFrozenLeaf(invocation) };
       } catch {
@@ -535,14 +549,14 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     const step = resolvedLeafEntry?.ok ? resolvedLeafEntry.value?.leaf : undefined;
     const observation = stopped
       ? { ...observed, kind: 'cancelled' as const }
-      : observed.kind === 'completed' ? await adaptCompletion(invocation, observed, resolvedLeafEntry) : observed;
+      : canAdaptCompletion ? await adaptCompletion(invocation, observed, resolvedLeafEntry) : observed;
     const lostActionOperation = observation.kind === 'outcome_uncertain'
       && observation.code === LOST_ACTION_OPERATION_CODE && hasRetainedWorkflowActionOperation(progress);
     const setupConsent = observation.kind === 'unresolved' && observation.setupConsentOutput
       && progress.execution?.kind === 'action' && !isTerminalAutomationRunStateV3(params.run.state)
       && currentLifecycle !== 'cancel_requested' && currentLifecycle !== 'outcome_uncertain'
       ? readWorkflowProjectSetupConsentHold(progress.execution.actionId, observation.setupConsentOutput) : null;
-    if (params.expectedRevision !== undefined && observed.kind === 'completed' && observation.kind === 'unresolved') {
+    if (params.expectedRevision !== undefined && canAdaptCompletion && observation.kind === 'unresolved') {
       throw Object.assign(new Error('workflow_outcome_unresolved'), { code: 'workflow_outcome_unresolved' });
     }
     const quotaWait = observation.kind === 'unresolved' && observation.sessionQuotaWait

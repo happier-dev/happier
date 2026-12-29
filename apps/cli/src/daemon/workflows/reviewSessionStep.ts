@@ -7,6 +7,7 @@ import { ReviewPreparedRoundV1Schema, ReviewSessionInputV1Schema } from '@happie
 import { ScmComparisonCaptureOutputSchema, ScmDiffFileResponseSchema, type ScmComparisonCaptureActionInput, type ScmDiffFileActionRequest } from '@happier-dev/protocol/scm';
 import { projectReviewQuestionSummaryV1 } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
 import type { ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { AGENT_TURN_OUTPUT_LIMIT_PREVIEW } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ReviewCommentWorkspaceV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
@@ -14,7 +15,7 @@ import { REVIEW_WORKFLOW_TRANSCRIPT_INPUT } from '@happier-dev/protocol/workflow
 import { isWorkflowJsonObject } from './workflowValues';
 
 import { createSessionReviewAnswerRunRef } from '@/agent/reviews/normalize/sessionReviewAnswer';
-import { normalizeParsedReviewContent } from '@/agent/reviews/normalize/normalizeStrictJsonReviewOutput';
+import { completeInterruptedReviewOutput, normalizeParsedReviewContent } from '@/agent/reviews/normalize/normalizeStrictJsonReviewOutput';
 import { parseTrailingJsonObject } from '@/agent/executionRuns/profiles/shared/parseTrailingJsonObject';
 import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
 import type { StoredCredentials } from '@/persistence';
@@ -22,7 +23,7 @@ import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { CliReviewServices } from '@/session/actions/createCliActionExecutor';
 import type { WorkflowStepExecutionResult, WorkflowStepExecutor } from './coordinator';
 import { resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
-import { readWorkflowSessionReplyFailureCode } from './stepExecution';
+import { readWorkflowSessionReplyFailureCode, type WorkflowSessionInputObservation } from './stepExecution';
 
 type StepParams = Parameters<WorkflowStepExecutor>[0];
 type ReviewStepInput = Pick<StepParams['input'], 'values'>;
@@ -33,6 +34,7 @@ export type WorkflowSessionReviewInput = Readonly<{
   sessionId: string;
   localInputId: string;
   rawText: string;
+  interruption?: Pick<Extract<WorkflowSessionInputObservation, { kind: 'failed' }>, 'code' | 'runtimeIssueV1'>;
 }>;
 
 type RetainedWorkflowSessionReviewInput = Omit<WorkflowSessionReviewInput, 'params'> & Readonly<{
@@ -131,7 +133,13 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
         ? result.data.capturedFile : null;
     } : undefined;
   const intentInput = { reviewRound, inlineThreshold, ...(comparisonId ? { comparisonId } : {}), ...(comparison ? { comparison } : {}) };
-  const content = normalizeParsedReviewContent({ value: parseTrailingJsonObject(input.rawText), intentInput, generatedAtMs: Date.now() });
+  const { interruption } = input;
+  const rawText = interruption
+    ? completeInterruptedReviewOutput(input.rawText, AGENT_TURN_OUTPUT_LIMIT_PREVIEW) : input.rawText;
+  const content = normalizeParsedReviewContent({ value: parseTrailingJsonObject(rawText), intentInput, generatedAtMs: Date.now() });
+  if (interruption && (!content?.findings.length || content.reviewOutcome === 'failed')) {
+    return { kind: 'failed', ...interruption };
+  }
   if (!content) return { kind: 'failed', code: readWorkflowSessionReplyFailureCode(input.rawText, 'invalid_output') };
   const service = createReviewRunCommentService({ cwd: input.workspace.path, scope: { workspace: input.workspace },
     ...(input.reviewRecords ? { reviewRecords: input.reviewRecords } : {}),
@@ -159,6 +167,10 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
       sessions: [{ serverId: input.serverId, sessionId: input.sessionId }],
     },
   });
+  const outputLimit = interruption ? {
+    reviewOutcome: 'partial' as const, errorCode: interruption.runtimeIssueV1?.code ?? interruption.code,
+    ...(interruption.runtimeIssueV1 ? { runtimeIssueV1: interruption.runtimeIssueV1 } : {}),
+  } : undefined;
   const questionSummary = projectReviewQuestionSummaryV1({
     ...content,
     runRef: createSessionReviewAnswerRunRef({
@@ -178,6 +190,6 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
     reviewRound, reviewedFingerprint: null, commentIds: [...materialized.commentIds],
     perEngineOutcome: [{ key: step.reviewerId, outcome: reviewOutcome === 'failed' ? 'failed' : 'completed',
       reviewOutcome, quality: content.quality, materialization,
-      ...(questionSummary ? { questionSummary } : {}), finishedAt: Date.now() }],
+      ...outputLimit, ...(questionSummary ? { questionSummary } : {}), finishedAt: Date.now() }],
   } satisfies z.infer<typeof ReviewStartTerminalValueV1Schema>) };
 }

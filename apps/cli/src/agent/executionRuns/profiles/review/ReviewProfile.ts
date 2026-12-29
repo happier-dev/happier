@@ -14,7 +14,7 @@ import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/action
 
 import type { ExecutionRunIntentProfile } from '../ExecutionRunIntentProfile';
 import { buildReviewRepairGuidanceBlock, buildStandardReviewPrompt } from '../../../reviews/prompt/buildStandardReviewPrompt';
-import { normalizeStrictJsonReviewOutput } from '../../../reviews/normalize/normalizeStrictJsonReviewOutput';
+import { completeInterruptedReviewOutput, normalizeStrictJsonReviewOutput } from '../../../reviews/normalize/normalizeStrictJsonReviewOutput';
 import { buildMissingResultPrompt } from '../shared/invalidResultOutput';
 import { createStructuredSidechainTextProjection, stripTrailingJsonObjectFromText } from '../shared/stripTrailingJsonObjectFromText';
 import { resolveReviewScmScope } from '../../../reviews/scope/resolve';
@@ -187,19 +187,9 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
     const rawText = params.rawText?.trim();
     if (!rawText) return null;
 
-    let candidate = rawText;
-    if (rawText.startsWith('{"findings":[')) {
-      // The reviewer can leave its findings array open, with each entry already complete.
-      const summary = params.status === 'cancelled' ? 'Cancelled' : params.diagnostic?.message ?? 'Review ended early';
-      const closed = rawText + '],"reviewOutcome":"partial","summary":' + JSON.stringify(summary) + '}';
-      try {
-        JSON.parse(closed);
-        candidate = closed;
-      } catch {
-        // A whole document can still be read by the normalizer.
-      }
-    }
-    const normalized = normalizeStrictJsonReviewOutput({ ...params.start, rawText: candidate, finishedAtMs: params.finishedAtMs });
+    const summary = params.status === 'cancelled' ? 'Cancelled' : params.diagnostic?.message ?? 'Review ended early';
+    const normalized = normalizeStrictJsonReviewOutput({ ...params.start,
+      rawText: completeInterruptedReviewOutput(rawText, summary), finishedAtMs: params.finishedAtMs });
     const meta = normalized.structuredMeta;
     if (meta?.kind !== 'review_findings.v2' || !isRecord(meta.payload) || !Array.isArray(meta.payload.findings)
       || meta.payload.findings.length === 0 || !isRecord(normalized.toolResultOutput)) return null;

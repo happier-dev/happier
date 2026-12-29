@@ -45,7 +45,7 @@ import type { MentionRefV1, PortableComposerAttachmentV1, ExecutionRunResultCont
 export type WorkflowSessionInputObservation = (
   | Readonly<{ kind: 'pending'; usage?: undefined }>
   | Readonly<{ kind: 'completed'; result: string; usage?: SessionInputUsageV1 }>
-  | Readonly<{ kind: 'failed'; code: string; message: string; runtimeIssueV1?: SessionRuntimeIssueV1; usage?: SessionInputUsageV1 }>
+  | Readonly<{ kind: 'failed'; code: string; message: string; partialText?: string; runtimeIssueV1?: SessionRuntimeIssueV1; usage?: SessionInputUsageV1 }>
   | Readonly<{ kind: 'cancelled'; usage?: SessionInputUsageV1 }>
   | Readonly<{ kind: 'needs_attention'; code: string; message?: string; runtimeIssueV1?: SessionRuntimeIssueV1; usage?: SessionInputUsageV1 }>
 ) & Readonly<{ replyOutcome?: SessionMessageReplyOutcomeV1 }>;
@@ -121,6 +121,7 @@ export function classifyWorkflowSessionInputResult(
     };
     case 'failed': return {
       ...classifyWorkflowSessionInputFailure(result.runtimeIssueV1, result.message),
+      ...(result.partialText ? { partialText: result.partialText } : {}),
       ...reply,
       ...(result.usage ? { usage: result.usage } : {}),
     };

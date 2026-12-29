@@ -1116,8 +1116,8 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
           }
         }
         switch (result.kind) {
-          case 'completed': return localId === execution.localInputId ? result : { ...result, observedSessionInputLocalId: localId };
-          case 'failed': return result;
+          case 'completed':
+          case 'failed': return localId === execution.localInputId ? result : { ...result, observedSessionInputLocalId: localId };
           case 'needs_attention':
             // The exact input is terminal even when no result can be recovered.
             // Cancel ends that result obligation; preserve its missing-result

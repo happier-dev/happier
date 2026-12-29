@@ -966,16 +966,20 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       localInputId: string,
       observed: WorkflowSessionInputObservation,
     ): Promise<WorkflowStepExecutionResult> => {
+      const rawText = observed.kind === 'completed' ? observed.result
+        : observed.kind === 'failed' ? observed.partialText : undefined;
+      if (rawText !== undefined && readWorkflowSessionReviewStep(params.input)) {
+        const interruption = observed.kind === 'failed'
+          ? { code: observed.code, ...(observed.runtimeIssueV1 ? { runtimeIssueV1: observed.runtimeIssueV1 } : {}) }
+          : undefined;
+        const materialized = deps.materializeReview
+          ? await deps.materializeReview({ params, sessionId, localInputId, rawText, ...(interruption ? { interruption } : {}) })
+          : { kind: 'failed' as const, code: 'review_comment_persistence_unavailable' };
+        return projectWorkflowSessionReviewResult(params, { ...materialized, ...(observed.usage ? { usage: observed.usage } : {}),
+          ...(observed.replyOutcome ? { replyOutcome: observed.replyOutcome } : {}) });
+      }
       switch (observed.kind) {
-        case 'completed': {
-          if (!params.input.values.some(value => ReviewSessionInputV1Schema.safeParse(value).success)) return observed;
-          if (!deps.materializeReview) return projectWorkflowSessionReviewResult(params, { kind: 'failed', code: 'review_comment_persistence_unavailable',
-            ...(observed.usage ? { usage: observed.usage } : {}), ...(observed.replyOutcome ? { replyOutcome: observed.replyOutcome } : {}) });
-          const materialized = await deps.materializeReview({ params, sessionId, localInputId,
-            rawText: typeof observed.result === 'string' ? observed.result : '' });
-          return projectWorkflowSessionReviewResult(params, { ...materialized, ...(observed.usage ? { usage: observed.usage } : {}),
-            ...(observed.replyOutcome ? { replyOutcome: observed.replyOutcome } : {}) });
-        }
+        case 'completed': return observed;
         case 'needs_attention': return observed;
         case 'failed': return projectWorkflowSessionReviewResult(params, observed);
         case 'pending': return { kind: 'needs_attention', code: 'workflow_step_timeout' };

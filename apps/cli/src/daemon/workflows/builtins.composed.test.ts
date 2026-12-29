@@ -12,6 +12,9 @@ import { join } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { AGENT_TURN_OUTPUT_LIMIT } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { WaitForSessionInputReplyResult } from '@/session/services/sendSessionMessage';
+import { readAssistantTurnOutcomeAfterCurrentUserTurn, resultFromAssistantTurnOutcome } from '@happier-dev/session-core/transcript';
 import type { CapabilitiesDescribeResponse } from '@happier-dev/protocol/capabilities';
 import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
@@ -241,6 +244,7 @@ type Fixtures = {
   usage?: number; budget?: number;
   session?: (id: string, input: Parameters<WorkflowStepExecutor>[0]['input']) => JsonValue | Promise<JsonValue>;
   reply?: (sessionId: string, stepId: string) => SessionMessageReplyOutcomeV1;
+  sessionInputResult?: (sessionId: string, localId: string) => Promise<Extract<WaitForSessionInputReplyResult, { ok: true }>['result']>;
   discussionRead?: NonNullable<ActionExecutorDeps['discussionAction']>;
   reviewerFailureCode?: string;
   reviewerUsage?: WorkflowUsageV1;
@@ -750,6 +754,8 @@ function harness(fixtures: Fixtures = {}) {
         const step = currentStep;
         sessionInputs.push({ sessionId: request.sessionId, stepId: step.step.id, text: step.input.text });
         events.push(step.step.id);
+        if (fixtures.sessionInputResult) return { ok: true, sessionId: request.sessionId, localId: request.localId,
+          result: await fixtures.sessionInputResult(request.sessionId, request.localId) };
         const value = await fixtures.session?.(step.step.id, step.input) ?? 'session finished';
         const replyOutcome = fixtures.reply?.(request.sessionId, step.step.id);
         return { ok: true, sessionId: request.sessionId, localId: request.localId,
@@ -3102,17 +3108,39 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         needsYou: { needsYou: true, requestedVerdict: true } } },
     });
   });
-  it('materializes a selected model reviewer finding before reporting completed coverage', async () => {
+  it.each([{ hitLimit: false, expected: 'completed' }, { hitLimit: true, expected: 'partial' }] as const)(
+    'materializes a Session reviewer finding and reopens its $expected coverage', async ({ hitLimit, expected }) => {
     const writes: unknown[] = [];
     const comment = ReviewCommentV1Schema.parse({ v: 1, id: 'model-finding', accountId: 'account', reviewId: 'review',
       findingIdentity: 'b'.repeat(64), workspace: { machineId: 'machine', path: '/repo' }, sessionId: 'model-session',
       body: 'Unchecked input', bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: 'model-finding', transitions: [],
       anchor: { kind: 'line', filePath: 'a.ts', line: 1 }, snapshot: { kind: 'none', capturedAt: 1 },
       author: { kind: 'workflow', runId: 'builtin-run' }, state: 'proposed', serverRevision: 1, createdAt: 1, updatedAt: 1 });
+    const finding = { id: 'input', title: 'Unchecked input', summary: 'Validate before reading.', severity: 'high',
+      category: 'correctness', filePath: 'a.ts', startLine: 1 };
     const h = harness({ freshSessionId: 'model-session', reviewCounts: () => ({ total: writes.length, needsDecision: writes.length }),
+      comments: () => writes.length ? [comment] : [],
       session: () => ({ reviewOutcome: 'complete', summary: 'One defect', overviewMarkdown: 'One defect.',
-        findings: [{ id: 'input', title: 'Unchecked input', summary: 'Validate before reading.', severity: 'high',
-          category: 'correctness', filePath: 'a.ts', startLine: 1 }], questions: [], assumptions: [] }),
+        findings: [finding], questions: [], assumptions: [] }),
+      ...(hitLimit ? { sessionInputResult: async (sessionId, localId) => {
+        const answer = { seq: 2, id: 'review-answer', content: { t: 'plain' as const, v: {
+          role: 'agent', content: { type: 'acp', agentId: 'codex',
+            data: { type: 'text', text: `{"findings":[${JSON.stringify(finding)}` } },
+        } } };
+        const laterAnswer = { ...answer, seq: 4, id: 'other-turn-answer', content: { ...answer.content, v: {
+          ...answer.content.v, content: { ...answer.content.v.content, data: { type: 'text', text: 'A later unowned answer' } },
+        } } };
+        const outcome = await readAssistantTurnOutcomeAfterCurrentUserTurn({
+          localId, materializedSeq: 1, hostTurn: { turnId: 'review-turn', status: 'failed', startedAt: 1, updatedAt: 3,
+            transcriptAnchors: { startUserMessageSeq: 1, endSeqInclusive: 3, finalAssistantMessageSeq: 2 },
+            lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+              code: AGENT_TURN_OUTPUT_LIMIT, occurredAt: 3 },
+          },
+          transcript: { openContent: content => content.t === 'plain' ? content.v : null,
+            readPage: async ({ afterSeq }) => [answer, laterAnswer].filter(row => row.seq > afterSeq) },
+        });
+        return outcome.kind === 'failed' ? outcome : resultFromAssistantTurnOutcome(outcome, { serverId: 'home', sessionId });
+      } } : {}),
       commentWrite: async (actionId, input) => {
         expect(actionId).toBe('reviews.comments.create');
         writes.push(input);
@@ -3125,7 +3153,11 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const composed = reviewComposition.buildReviewStepsWorkflowV1(reviewInput, binding);
     const run = await h.run(composed.definition, composed.inputs);
     expect(run, JSON.stringify(h.store.list())).toMatchObject({ state: 'succeeded', finalOutput: binding });
-    expect((await h.readReview(binding.reviewId))?.rounds[0]?.state).toBe('completed');
+    expect((await h.readReview(binding.reviewId))?.rounds[0]).toMatchObject({ state: expected,
+      reviewerOutcomes: [{ outcome: expected,
+        ...(hitLimit ? { reason: { errorCode: AGENT_TURN_OUTPUT_LIMIT, reviewOutcome: 'partial' } } : {}) }] });
+    await expect(h.executeAction('reviews.comments.list', { reviewId: binding.reviewId }, { surface: 'ui' }))
+      .resolves.toMatchObject({ ok: true, result: { items: [{ id: 'model-finding' }] } });
     expect(writes).toEqual([expect.objectContaining({ reviewId: 'review', sessionId: 'model-session',
       appearance: expect.objectContaining({ roundOrdinal: 1, reviewerId: 'step-1-reviewer-1', machineId: 'machine' }) })]);
     expect(h.launches).toEqual([]);
