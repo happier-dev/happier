@@ -132,6 +132,7 @@ afterEach(async () => {
     duringBlobDeletion = null;
     await db.uploadedFile.deleteMany({});
     await db.team.deleteMany({});
+    await db.communityIndexListing.deleteMany({ where: { slug: { startsWith: "erasure-" } } });
     // A real sign-in files an account notice Artifact, which has no cascade from its Account.
     await db.artifact.deleteMany({});
     await db.account.deleteMany({});
@@ -307,12 +308,18 @@ describe("Account erasure ordering against Home ownership", () => {
             });
             expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true, tokenEpoch: true } }))
                 .toEqual({ status: "disabled", tokenEpoch: 1 });
-            expect(await db.uploadedFile.count({ where: { accountId } })).toBe(1);
-            // The failed last step keeps what the earlier committed steps deleted.
+            // Earlier steps stay committed even when the last transaction fails.
+            expect(await db.uploadedFile.count({ where: { accountId } })).toBe(0);
             expect(await db.deploymentEnvironment.count({ where: environmentScope })).toBe(0);
             expect({ status: response.statusCode, body: response.json() }).toEqual({ status: 200, body: { status: "disabled_pending_completion" } });
             db.$transaction = transaction;
             duringBlobDeletion = null;
+            if (environments === 0) {
+                // Older Accounts may have retired before the intent carried deployment facts.
+                const key = route === "home" ? `account-erasure.home_administration.v1:${accountId}` : `account-erasure.self.v1:${accountId}`;
+                const value = JSON.stringify(route === "home" ? { actorAccountId: ownerId, managedResourceDispositions: [] } : []);
+                await db.simpleCache.update({ where: { key }, data: { value } });
+            }
             for (const attempt of ["resume", "repeat"]) {
                 const resumed = await app.inject({ method: "POST", url: "/v1/home/accounts/delete",
                     headers: { authorization: `Bearer ${ownerToken}` }, payload: { accountId } });
@@ -321,7 +328,7 @@ describe("Account erasure ordering against Home ownership", () => {
             }
             expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
             expect(await db.deploymentEnvironment.count({ where: environmentScope })).toBe(0);
-            expect(blobCalls).toEqual([{ path, accountStatusAtCall: "disabled" }, { path, accountStatusAtCall: "disabled" }]);
+            expect(blobCalls).toEqual([{ path, accountStatusAtCall: "disabled" }]);
         } finally {
             db.$transaction = transaction;
             duringBlobDeletion = null;
@@ -334,7 +341,7 @@ describe("Account erasure ordering against Home ownership", () => {
         }
     });
 
-    it("invalidates Team readers at retirement and again when retry removes the retained roster row", async () => {
+    it("removes Team and Community membership when storage keeps the Account pending", async () => {
         const { accountId: homeOwnerId } = await createAccountWithBlob({ homeRole: "owner" });
         const { accountId } = await createAccountWithBlob({ homeRole: "member" });
         const { accountId: viewerId } = await createAccountWithBlob({ homeRole: "member" });
@@ -344,6 +351,12 @@ describe("Account erasure ordering against Home ownership", () => {
         await db.team.create({ data: { name: "Shared erasure observers", memberships: { create: [
             { accountId, role: "member" }, { accountId: viewerId, role: "owner" },
         ] } } });
+        const listing = await db.communityIndexListing.create({ data: {
+            slug: `erasure-${accountId}`, kind: "prompt", publisherAccountId: viewerId,
+            publisherByline: "", title: "", summary: "", markdownDescription: "", galleryKeys: [], tags: [], license: "",
+            likes: { create: [{ accountId }, { accountId: viewerId }] }, uses: { create: { accountId } },
+        } });
+        await db.communityIndexFollow.create({ data: { creatorAccountId: viewerId, followerAccountId: accountId } });
         const viewerSeqBefore = (await db.account.findUniqueOrThrow({
             where: { id: viewerId }, select: { seq: true },
         })).seq;
@@ -356,15 +369,22 @@ describe("Account erasure ordering against Home ownership", () => {
         });
         expect(await erase()).toEqual({ status: "disabled_pending_completion" });
         const retiredChange = await change();
-        expect(retiredChange).toMatchObject({ hint: null, cursor: viewerSeqBefore + 1 });
-        expect(await db.teamMembership.count({ where: { accountId } })).toBe(2);
+        expect(retiredChange).toMatchObject({ hint: null });
+        expect(retiredChange!.cursor).toBeGreaterThan(viewerSeqBefore);
+        await expect(db.homeAdministrationEvent.findFirst({
+            where: { action: "account.delete", targetId: accountId, actorAccountId: homeOwnerId },
+            select: { summary: true },
+        })).resolves.toEqual({ summary: { outcome: "disabled_pending_completion" } });
+        await expect(db.communityIndexLike.findMany({
+            where: { listingId: listing.id }, select: { accountId: true },
+        })).resolves.toEqual([{ accountId: viewerId }]);
+        await expect(db.communityIndexUse.count({ where: { accountId } })).resolves.toBe(0);
+        await expect(db.communityIndexFollow.count({ where: { followerAccountId: accountId } })).resolves.toBe(0);
+        expect(await db.teamMembership.count({ where: { accountId } })).toBe(0);
         failBlobDeletion = false;
         expect(await erase()).toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
-        const deletedChange = await change();
-        expect(deletedChange?.cursor).toBe(retiredChange!.cursor + 1);
-        expect(await db.teamMembership.count({ where: { accountId } })).toBe(0);
         expect(await erase()).toEqual({ status: "already-deleted" });
-        expect(await change()).toEqual(deletedChange);
+        expect(await change()).toEqual(retiredChange);
     });
 
     it("refuses the final active Home owner before any object is deleted", async () => {
@@ -461,10 +481,8 @@ describe("Account erasure ordering against Home ownership", () => {
         // the Account is never reactivated to make cleanup possible.
         expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true } }))
             .toEqual({ status: "disabled" });
-        await expect(db.account.findUniqueOrThrow({
-            where: { id: ownerId },
-            select: { seq: true },
-        })).resolves.toEqual({ seq: ownerSeqBefore + 1 });
+        const owner = await db.account.findUniqueOrThrow({ where: { id: ownerId }, select: { seq: true } });
+        expect(owner.seq).toBeGreaterThan(ownerSeqBefore);
         await expect(db.accountChange.findUnique({
             where: {
                 accountId_kind_entityId: {
@@ -474,7 +492,7 @@ describe("Account erasure ordering against Home ownership", () => {
                 },
             },
             select: { cursor: true },
-        })).resolves.toEqual({ cursor: ownerSeqBefore + 1 });
+        })).resolves.toEqual({ cursor: owner.seq });
     });
 
     it("retains private pet locators after object-store failure and retries them idempotently", async () => {

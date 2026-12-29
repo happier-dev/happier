@@ -30,9 +30,11 @@ import { clearAccountPlanAddOnsInTx } from '@/app/plans/accountPlanAddOns';
 import { clearProviderPlanCandidatesInTx } from '@/app/billing/providerPlanCandidates';
 import { forgetSubscriberInTx } from '@/app/billing/subscriberPeriods';
 import { finishHostedAccountErasure, makeInitialOutsideAccountErasure, readOutsideAccountErasure } from '@/app/account/erasure/hostedAccountErasureRegistry';
+import { eraseBackupVaultForAccount } from '@/app/backupVault/lifecycle';
 import { pendingAccountErasureKeys, pendingAdminErasurePrefix, pendingSelfErasurePrefix } from '@/app/account/erasure/accountErasureIntent';
 import { enqueueEndingTeamBillingInTx } from '@/app/billing/teamBillingCancellation';
 import { deleteErasedAccountMachinesInTx, deleteErasedAccountRows, type StoppedErasure } from '@/app/account/erasure/deleteErasedAccountRows';
+import { eraseRetainedAccountContentInTx } from '@/app/account/erasure/eraseRetainedAccountContent';
 import { withdrawErasedAccountAccessInTx } from '@/app/account/erasure/withdrawErasedAccountAccess';
 import { eraseSessionRetentionNoticeInTx } from '@/app/retention/sessionRetentionNoticeDelivery';
 import { anonymizeAccountDailyCostsInTx } from '@/app/economics/operatorCosts';
@@ -596,18 +598,21 @@ type AccountErasurePrivateBlobLocator = Readonly<{
 type AccountErasureBlobLocators = Readonly<{
     publicFiles: readonly AccountErasurePublicBlobLocator[];
     privatePetAssets: readonly AccountErasurePrivateBlobLocator[];
-    privateFiles: readonly AccountErasurePrivateBlobLocator[];
+    privateUploads: readonly AccountErasurePrivateBlobLocator[];
+    artifactBlobs: readonly AccountErasurePrivateBlobLocator[];
+    discussionAttachments: readonly AccountErasurePrivateBlobLocator[];
 }>;
 
-/** Every object that still has a row was among those whose stored bytes were deleted. */
-function areAccountErasureBlobsDeleted(current: AccountErasureBlobLocators, deleted: AccountErasureBlobLocators): boolean {
+function coversAccountErasureBlobLocators(current: AccountErasureBlobLocators, captured: AccountErasureBlobLocators): boolean {
     const covers = <T extends { id: string }>(rows: readonly T[], gone: readonly T[], location: (row: T) => string) => {
         const byId = new Map(gone.map(row => [row.id, location(row)]));
         return rows.every(row => byId.get(row.id) === location(row));
     };
-    return covers(current.publicFiles, deleted.publicFiles, row => row.path)
-        && covers(current.privatePetAssets, deleted.privatePetAssets, row => row.objectKey)
-        && covers(current.privateFiles, deleted.privateFiles, row => row.objectKey);
+    return covers(current.publicFiles, captured.publicFiles, row => row.path)
+        && covers(current.privatePetAssets, captured.privatePetAssets, row => row.objectKey)
+        && covers(current.privateUploads, captured.privateUploads, row => row.objectKey)
+        && covers(current.artifactBlobs, captured.artifactBlobs, row => row.objectKey)
+        && covers(current.discussionAttachments, captured.discussionAttachments, row => row.objectKey);
 }
 
 async function captureAccountErasureBlobLocatorsInTx(
@@ -636,25 +641,47 @@ async function captureAccountErasureBlobLocatorsInTx(
         publicFiles: Object.freeze(uploadedFiles.filter(row => !isAccountPrivateFileUpload(row))
             .map(({ id, path }) => Object.freeze({ id, path }))),
         privatePetAssets: Object.freeze(privatePetAssets.map(({ id, objectKey }) => Object.freeze({ id, objectKey }))),
-        privateFiles: Object.freeze([
-            ...privateArtifactBlobs.map(({ id, storageKey }) => Object.freeze({ id, objectKey: storageKey })),
-            ...privateDiscussionAttachments.map(({ blobId, storageKey }) => Object.freeze({ id: blobId, objectKey: storageKey })),
-            ...uploadedFiles.filter(isAccountPrivateFileUpload).map(({ id, path }) => Object.freeze({ id, objectKey: path })),
-        ]),
+        privateUploads: uploadedFiles.filter(isAccountPrivateFileUpload).map(({ id, path }) => ({ id, objectKey: path })),
+        artifactBlobs: privateArtifactBlobs.map(({ id, storageKey }) => ({ id, objectKey: storageKey })),
+        discussionAttachments: privateDiscussionAttachments.map(({ blobId, storageKey }) => ({ id: blobId, objectKey: storageKey })),
     });
 }
 
 async function deleteAccountErasureBlobLocators(
     locators: AccountErasureBlobLocators,
-): Promise<boolean> {
-    const [publicResults, privateResults, fileResults] = await Promise.all([
-        Promise.allSettled(locators.publicFiles.map(async ({ path }) => await deletePublicFile(path))),
-        Promise.allSettled(locators.privatePetAssets.map(async ({ objectKey }) => await deleteDefaultAccountPetPrivateObject(objectKey))),
-        Promise.allSettled(locators.privateFiles.map(async ({ objectKey }) => await deletePrivateFile(objectKey))),
+): Promise<AccountErasureBlobLocators> {
+    const deleted = async <T>(rows: readonly T[], remove: (row: T) => Promise<void>) => {
+        const results = await Promise.allSettled(rows.map(async row => await remove(row)));
+        return rows.filter((_, index) => results[index]?.status === "fulfilled");
+    };
+    const [publicFiles, privatePetAssets, privateUploads, artifactBlobs, discussionAttachments] = await Promise.all([
+        deleted(locators.publicFiles, ({ path }) => deletePublicFile(path)),
+        deleted(locators.privatePetAssets, ({ objectKey }) => deleteDefaultAccountPetPrivateObject(objectKey)),
+        deleted(locators.privateUploads, ({ objectKey }) => deletePrivateFile(objectKey)),
+        deleted(locators.artifactBlobs, ({ objectKey }) => deletePrivateFile(objectKey)),
+        deleted(locators.discussionAttachments, ({ objectKey }) => deletePrivateFile(objectKey)),
     ]);
-    return publicResults.every((result) => result.status === "fulfilled")
-        && privateResults.every((result) => result.status === "fulfilled")
-        && fileResults.every((result) => result.status === 'fulfilled');
+    return { publicFiles, privatePetAssets, privateUploads, artifactBlobs, discussionAttachments };
+}
+
+/** Run under the erasure fence after checking that the captured locators still cover the Account. */
+async function deleteErasedBlobRowsInTx(tx: Tx, accountId: string, deleted: AccountErasureBlobLocators): Promise<void> {
+    const chunks = (rows: readonly { id: string }[]) =>
+        portableQueryChunks({ values: rows.map(row => row.id), bindingsPerValue: 1, fixedBindings: 1 });
+    for (const ids of chunks([...deleted.publicFiles, ...deleted.privateUploads])) {
+        await tx.uploadedFile.deleteMany({ where: { accountId, id: { in: [...ids] } } });
+    }
+    for (const ids of chunks(deleted.privatePetAssets)) {
+        await tx.accountPetAsset.deleteMany({ where: { accountId, id: { in: [...ids] } } });
+    }
+    for (const ids of chunks(deleted.artifactBlobs)) {
+        await tx.artifactBlob.deleteMany({ where: { artifact: { accountId }, id: { in: [...ids] } } });
+    }
+    for (const ids of chunks(deleted.discussionAttachments)) {
+        await tx.discussionAttachment.deleteMany({ where: {
+            message: { discussion: { ownerAccountId: accountId } }, blobId: { in: [...ids] },
+        } });
+    }
 }
 
 /** Cleanup discovery belongs to its domain owners, not the ordinary status census. */
@@ -725,29 +752,48 @@ async function publishAccountNativeCredentialPolicyChangesInTx(tx: Tx, accountId
     await publishNativeCredentialPolicyChangesInTx(tx, { accountId });
 }
 
-const pendingAdminErasureSchema = z.object({
-    actorAccountId: z.string().min(1),
+const pendingErasureSchema = z.object({
     managedResourceDispositions: AccountErasureRequestV1Schema.shape.managedResourceDispositions,
+    deploymentsMayRemain: z.literal(true).optional(),
+    retiringEnvironmentIds: z.array(z.string().min(1)).optional(),
 });
+const pendingAdminErasureSchema = pendingErasureSchema.extend({ actorAccountId: z.string().min(1) });
+type PendingErasureFacts = Readonly<{
+    deploymentsMayRemain?: true;
+    retiringEnvironmentIds?: readonly string[];
+}>;
 
 function pendingErasureKey(accountId: string, actor: AccountErasureActor): string {
     return (actor.kind === "self" ? pendingSelfErasurePrefix : pendingAdminErasurePrefix) + accountId;
 }
 
-function readPendingErasure(row: Readonly<{ key: string; value: string }>): AccountErasureRequest {
+function readPendingErasure(row: Readonly<{ key: string; value: string }>): AccountErasureRequest & PendingErasureFacts {
+    const value: unknown = JSON.parse(row.value);
     if (row.key.startsWith(pendingSelfErasurePrefix)) {
-        return {
-            accountId: row.key.slice(pendingSelfErasurePrefix.length),
-            actor: { kind: "self" },
-            managedResourceDispositions: AccountErasureRequestV1Schema.shape.managedResourceDispositions.parse(JSON.parse(row.value)),
-        };
+        const stored = Array.isArray(value)
+            ? { managedResourceDispositions: pendingErasureSchema.shape.managedResourceDispositions.parse(value) }
+            : pendingErasureSchema.parse(value);
+        return { ...stored, accountId: row.key.slice(pendingSelfErasurePrefix.length), actor: { kind: "self" } };
     }
-    const stored = pendingAdminErasureSchema.parse(JSON.parse(row.value));
+    const { actorAccountId, ...stored } = pendingAdminErasureSchema.parse(value);
     return {
+        ...stored,
         accountId: row.key.slice(pendingAdminErasurePrefix.length),
-        actor: { kind: "home_administration", actorAccountId: stored.actorAccountId },
-        managedResourceDispositions: stored.managedResourceDispositions,
+        actor: { kind: "home_administration", actorAccountId },
     };
+}
+
+function pendingErasureValue({ actor, managedResourceDispositions, deploymentsMayRemain, retiringEnvironmentIds }:
+    Pick<AccountErasureRequest, "actor" | "managedResourceDispositions"> & PendingErasureFacts): string {
+    if (actor?.kind !== "home_administration" && !deploymentsMayRemain && !retiringEnvironmentIds?.length) {
+        return JSON.stringify(managedResourceDispositions ?? []);
+    }
+    return JSON.stringify({
+        managedResourceDispositions: managedResourceDispositions ?? [],
+        ...(actor?.kind === "home_administration" ? { actorAccountId: actor.actorAccountId } : {}),
+        deploymentsMayRemain,
+        retiringEnvironmentIds,
+    });
 }
 
 type AccountErasureRequest = Readonly<{
@@ -920,16 +966,20 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         if (fence.status === "account_inconsistent") {
             throw new Error("Plugin Account deletion requires a consistent Account encryption mode.");
         }
+        const pendingRows = await tx.simpleCache.findMany({
+            where: { key: { in: pendingKeys } }, select: { key: true, value: true },
+        });
+        const pendingIntents = pendingRows.map(row => ({ key: row.key, ...readPendingErasure(row) }));
         let dispositions = input.managedResourceDispositions;
         if (invocation === "resume") {
-            const intent = await tx.simpleCache.findUnique({ where: { key: pendingKey }, select: { value: true } });
+            const intent = pendingIntents.find(row => row.key === pendingKey);
             if (!intent) return { status: "already-deleted" as const };
             const lifecycle = await tx.account.findUniqueOrThrow({ where: { id: input.accountId }, select: { status: true } });
             if (lifecycle.status !== "disabled") {
                 await tx.simpleCache.delete({ where: { key: pendingKey } });
                 return { status: "rejected" as const, code: "account_erasure_incomplete" as const };
             }
-            dispositions = readPendingErasure({ key: pendingKey, value: intent.value }).managedResourceDispositions;
+            dispositions = intent.managedResourceDispositions;
         }
         // Decide authority for each new request before retirement. The durable
         // marker carries the admitted actor through a later cleanup sweep.
@@ -941,6 +991,11 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         if (precondition.status === "rejected") return precondition;
 
         const resources = await readManualAccountManagedResourceDependenciesInTx(tx, input.accountId);
+        if (pendingIntents.length > 0 && dispositions) {
+            // A previous pass may already have released a reviewed resource.
+            const currentIds = new Set(resources.map(resource => resource.managedId));
+            dispositions = dispositions.filter(disposition => currentIds.has(disposition.managedId));
+        }
         if (!acceptsManagedResourceDispositions(resources, dispositions)) {
             return { status: "rejected" as const, code: "account_erasure_managed_resources_review_required" as const, resources };
         }
@@ -969,12 +1024,17 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         for (const team of precondition.soleOwnerTeams) {
             await enqueueEndingTeamBillingInTx(tx, team, process.env);
         }
-        const alreadyRetiring = invocation === "request" && retired.status === "unchanged"
-            && await tx.simpleCache.count({ where: { key: { in: pendingKeys } } }) !== 0;
+        const firstRequest = pendingIntents.length === 0;
+        const alreadyRetiring = invocation === "request" && retired.status === "unchanged" && !firstRequest;
+        const deploymentsMayRemain = pendingIntents.some(intent => intent.deploymentsMayRemain)
+            || precondition.remainingDeployments.length > 0;
         if (invocation === "request") {
-            const value = actor.kind === "self"
-                ? JSON.stringify(dispositions ?? [])
-                : JSON.stringify({ actorAccountId: actor.actorAccountId, managedResourceDispositions: dispositions ?? [] });
+            const retiringEnvironmentIds = new Set(pendingIntents.flatMap(intent => intent.retiringEnvironmentIds ?? []));
+            const value = pendingErasureValue({
+                actor, managedResourceDispositions: dispositions,
+                ...(deploymentsMayRemain ? { deploymentsMayRemain: true } : {}),
+                ...(retiringEnvironmentIds.size > 0 ? { retiringEnvironmentIds: [...retiringEnvironmentIds] } : {}),
+            });
             await tx.simpleCache.upsert({
                 where: { key: pendingKey },
                 create: { key: pendingKey, value },
@@ -1002,10 +1062,11 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         return {
             status: "captured" as const,
             alreadyRetiring,
+            firstRequest,
             dispositions,
             retiringEnvironmentControllerIds: precondition.retiringEnvironmentControllerIds,
             deploymentContentSourceIds: precondition.deploymentContentSourceIds,
-            deploymentsMayRemain: precondition.remainingDeployments.length > 0,
+            deploymentsMayRemain,
             soleOwnerTeamIds: new Set(precondition.soleOwnerTeams.map(team => team.id)),
             locators: await captureAccountErasureBlobLocatorsInTx(tx, input.accountId),
         };
@@ -1033,7 +1094,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
     // The actor was admitted above; Phase C finishes this admitted invocation.
     const capturedLocators = preflight.locators;
 
-    const blobsDeleted = await deleteAccountErasureBlobLocators(capturedLocators);
+    const deletedLocators = await deleteAccountErasureBlobLocators(capturedLocators);
     const unconfirmed = await attemptOrdinaryHostedMachineErasure(input.accountId, {
         attempt: !preflight.alreadyRetiring, invocation,
     });
@@ -1041,17 +1102,18 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
     const unconfirmedMachines = unconfirmed.map(({ machine }) => readingOwnAccount ? machine : { managedId: machine.managedId });
     const outsideNotice = { ...(unconfirmedMachines.length ? { unconfirmedMachines } : {}),
         ...(preflight.deploymentsMayRemain ? { deploymentsMayRemain: true as const } : {}) };
-    if (!blobsDeleted || unconfirmed.some(({ blocksPurge }) => blocksPurge)) {
-        return { status: "disabled_pending_completion", ...outsideNotice };
-    }
+    const pendingManagedIds = unconfirmed.filter(({ blocksPurge }) => blocksPurge).map(({ machine }) => machine.managedId);
 
     // From here on the erasure commits in steps: what Deployments and releases still refer to goes,
     // then the growing collections in bounded rounds, then the Account itself.
     // ReadCommitted lets late publication allocate current cursors for the wider
     // Home/Team/Session audience, including Accounts updated during this cleanup.
     const stopped = (result: StoppedErasure["result"]): StoppedErasure => ({ status: "stopped", result });
-    const pendingWithNotice = (result: StoppedErasure["result"]): StoppedErasure["result"] =>
-        result.status === "disabled_pending_completion" ? { ...result, ...outsideNotice } : result;
+    const pendingWithNotice = async (result: StoppedErasure["result"]): Promise<StoppedErasure["result"]> => {
+        if (result.status !== "disabled_pending_completion") return result;
+        if (preflight.firstRequest) await eraseBackupVaultForAccount(input.accountId, process.env);
+        return { ...result, ...outsideNotice };
+    };
     /** The Account must still be the one Phase A retired. A reactivated Account is a
      * partially erased Account that something restored, and deleting on would silently
      * finish an erasure its owner may have since revoked. */
@@ -1096,11 +1158,12 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         // deletion; the next Home owner request reviews the current resource
         // before erasure can continue.
         const resources = await readManualAccountManagedResourceDependenciesInTx(tx, input.accountId);
+        const currentLocators = await captureAccountErasureBlobLocatorsInTx(tx, input.accountId);
         if (!acceptsManagedResourceDispositions(resources, preflight.dispositions)
-            || !areAccountErasureBlobsDeleted(await captureAccountErasureBlobLocatorsInTx(tx, input.accountId), capturedLocators)) {
+            || !coversAccountErasureBlobLocators(currentLocators, capturedLocators)) {
             return stopped({ status: "disabled_pending_completion" });
         }
-        return { status: "admitted" as const, erasureScope, endingTeamIds: new Set(teamOwnership.soleOwnerTeams?.map(team => team.id)) };
+        return { status: "admitted" as const, erasureScope, currentLocators, endingTeamIds: new Set(teamOwnership.soleOwnerTeams?.map(team => team.id)) };
     };
     const stepFailed = (step: string) => (error: unknown) => {
         // Phase A already committed credential revocation, and each step is one
@@ -1130,14 +1193,29 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         // A release keeps its package Artifacts from being deleted.
         await tx.accountPluginUiArtifact.deleteMany({ where: { release: { accountId: input.accountId } } });
         await tx.accountPluginRelease.deleteMany({ where: { accountId: input.accountId } });
-        return { status: "released" as const,
-            retiringEnvironmentIds: deploymentCleanup.retiringEnvironments.map(environment => environment.id) };
+        await deleteErasedBlobRowsInTx(tx, input.accountId, deletedLocators);
+        const pendingRows = await tx.simpleCache.findMany({
+            where: { key: { in: pendingKeys } }, select: { key: true, value: true },
+        });
+        const pendingIntents = pendingRows.map(row => ({ key: row.key, ...readPendingErasure(row) }));
+        const newEnvironmentIds = deploymentCleanup.retiringEnvironments.map(environment => environment.id);
+        const retiringEnvironmentIds = [...new Set([
+            ...pendingIntents.flatMap(intent => intent.retiringEnvironmentIds ?? []), ...newEnvironmentIds,
+        ])];
+        // Preserve the analytics targets in the same commit that removes their Deployment rows.
+        if (newEnvironmentIds.length > 0) {
+            for (const { key, ...intent } of pendingIntents) {
+                await tx.simpleCache.update({
+                    where: { key }, data: { value: pendingErasureValue({ ...intent, retiringEnvironmentIds }) },
+                });
+            }
+        }
+        return { status: "released" as const, retiringEnvironmentIds };
     }, { isolationLevel: "ReadCommitted", transactionClass: "account-erasure.release-references" }).catch(stepFailed("release-references"));
     if (released.status === "stopped") return pendingWithNotice(released.result);
 
     const rows = await deleteErasedAccountRows({
         accountId: input.accountId,
-        deletedBlobIds: new Set(capturedLocators.privateFiles.map(file => file.id)),
         admit: async (tx, audience) => {
             const scope = audience ? await fenceAccounts(tx, null, []) : null;
             const admission = await admitRetiredAccount(tx);
@@ -1153,8 +1231,8 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
     const purged = await inTx(async (tx) => {
         const admission = await admitDeletion(tx, []);
         if (admission.status === "stopped") return admission;
-        const { erasureScope } = admission;
-        const machines = await tx.machine.findMany({ where: { accountId: input.accountId }, select: { id: true } });
+        const { erasureScope, currentLocators } = admission;
+        const pending = pendingManagedIds.length > 0 || !coversAccountErasureBlobLocators(currentLocators, deletedLocators);
         await tx.publicShareAccessLog.deleteMany({ where: { userId: input.accountId } });
         await deleteRetiredAccountSessionsInTx(tx, {
             accountId: input.accountId,
@@ -1171,15 +1249,26 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         await tx.accessKey.deleteMany({ where: { accountId: input.accountId } });
         await tx.usageReport.deleteMany({ where: { accountId: input.accountId } });
         await tx.accountPushToken.deleteMany({ where: { accountId: input.accountId } });
-        await tx.artifact.deleteMany({ where: { accountId: input.accountId } });
-        await tx.uploadedFile.deleteMany({ where: { accountId: input.accountId } });
-        // Manual responsibility destroys Account custody, not the native resource.
-        // The exact recovery facts were reviewed before retirement; no secret escrow survives erasure.
-        const managedMachineWhere = { custodianAccountId: input.accountId };
+        const brokerOperations = await readAccountErasureBrokerOperationsInTx(tx, input.accountId);
+        // The Broker's existing outside marker can take its request only when the Account is deleted.
+        const retainedManagedIds = pending ? [...pendingManagedIds, ...brokerOperations.map(({ managedId }) => managedId)] : [];
+        const managedMachineWhere = { custodianAccountId: input.accountId, id: { notIn: retainedManagedIds } };
+        // Any machine still needed by provider cleanup keeps its enrollment and operation.
         const managedMachines = await tx.managedMachine.findMany({ where: managedMachineWhere, select: { id: true } });
-        const outside = makeInitialOutsideAccountErasure(await readAccountErasureBrokerOperationsInTx(tx, input.accountId), process.env);
-        const marker = { key: pendingKey, value: JSON.stringify(outside) };
         await tx.managedMachine.deleteMany({ where: managedMachineWhere });
+        const machines = await tx.machine.findMany({ where: {
+            accountId: input.accountId,
+            ...(retainedManagedIds.length ? { OR: [
+                { managedResource: null },
+                { managedResource: { id: { notIn: retainedManagedIds } } },
+            ] } : {}),
+        }, select: { id: true } });
+        const retainedMachines = retainedManagedIds.length ? await tx.managedMachine.findMany({
+            where: { custodianAccountId: input.accountId, id: { in: retainedManagedIds } },
+            select: { id: true, bootstrapCredentialRef: true, launch: true, admittedInput: true },
+        }) : [];
+        const outside = makeInitialOutsideAccountErasure(brokerOperations.map(({ request }) => request), process.env);
+        const marker = { key: pendingKey, value: JSON.stringify(outside) };
         await eraseMachineMaintenancePoliciesForAccountInTx(tx, input.accountId);
         await deleteErasedAccountMachinesInTx(tx, { accountId: input.accountId,
             machineIds: machines.map(machine => machine.id), machineAccountIds: erasureScope.machineAccountIds });
@@ -1194,9 +1283,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             facet: "roster",
             excludeAccountIds: [input.accountId],
         });
-        // Membership rows disappear with the Account. Publish while they still
-        // identify the exact affected Teams, through the ordinary Team-change
-        // audience owner, so every retained Team view observes the removal.
+        // Publish while memberships still identify the exact affected Teams.
         await publishAccountTeamMembershipsChangedInTx(tx, {
             accountId: input.accountId,
             excludeAccountIds: [input.accountId],
@@ -1221,19 +1308,18 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             await releaseErasedAccountCloudGrowthUsageInTx(publicationTx, deletedAccountId);
             await publicationTx.hostedUsageBucket.deleteMany({ where: { ownerKind: 'account', ownerId: deletedAccountId } });
             await anonymizeAccountDailyCostsInTx(publicationTx, deletedAccountId);
-            await anonymizeAccountProviderSpendInTx(publicationTx, deletedAccountId, input.now ?? new Date());
+            await anonymizeAccountProviderSpendInTx(publicationTx, deletedAccountId, input.now ?? new Date(), retainedManagedIds);
             await eraseSessionRetentionNoticeInTx(publicationTx, deletedAccountId);
-            // Commit the minimum outside custody atomically with the physical purge.
-            await publicationTx.simpleCache.deleteMany({ where: { key: { in: pendingKeys, not: marker.key } } });
-            await publicationTx.simpleCache.upsert({
-                where: { key: marker.key }, create: marker, update: { value: marker.value },
-            });
             const catalogChanged = await eraseCommunityIndexAccountInTx(publicationTx, deletedAccountId);
             await deleteDiscussionMessageReactionsInTx(publicationTx, { ownerAccountId: deletedAccountId });
             const machineAuditTargetIds = managedMachines.map(machine => machine.id);
             await publicationTx.homeAdministrationEvent.deleteMany({ where: { OR: [
                 { actorAccountId: deletedAccountId },
-                { targetKind: "account", targetId: deletedAccountId },
+                {
+                    targetKind: "account", targetId: deletedAccountId,
+                    // The existing retirement audit remains visible until final deletion.
+                    ...(pending ? { action: { not: "account.delete" } } : {}),
+                },
                 ...(machineAuditTargetIds.length ? [{ targetKind: "machine", targetId: { in: machineAuditTargetIds } }] : []),
             ] } });
             // Team grants retain their authority and anonymize their author through the FK.
@@ -1244,7 +1330,17 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             await deleteErasedAccountRunsInTx(publicationTx, deletedAccountId);
             const teamIds = (await publicationTx.teamMembership.findMany({ where: { accountId: deletedAccountId }, select: { teamId: true } }))
                 .map(({ teamId }) => teamId);
-            await publicationTx.account.delete({ where: { id: deletedAccountId } });
+            if (pending) {
+                await eraseRetainedAccountContentInTx(publicationTx, deletedAccountId, retainedMachines);
+                await publicationTx.teamMembership.deleteMany({ where: { accountId: deletedAccountId } });
+            } else {
+                // Commit the minimum outside custody atomically with the physical purge.
+                await publicationTx.simpleCache.deleteMany({ where: { key: { in: pendingKeys, not: marker.key } } });
+                await publicationTx.simpleCache.upsert({
+                    where: { key: marker.key }, create: marker, update: { value: marker.value },
+                });
+                await publicationTx.account.delete({ where: { id: deletedAccountId } });
+            }
             for (const id of teamIds) await endEmptyTeamInTx(publicationTx, id);
             await refreshTeamCredentialUsageCountersInTx(publicationTx, {
                 resourceIds: usageResources.flatMap(row => row.teamCredentialResourceId ? [row.teamCredentialResourceId] : []),
@@ -1253,10 +1349,10 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
                     ...(row._max.observedAt ? [row._max.observedAt] : []),
                 ]),
             });
-            // Publish after the Account FK cascades so Like and Follow removal use the same lock order.
+            // Publish after deleting engagement to preserve the catalog's lock order.
             if (catalogChanged) await writeCommunityIndexCatalogRevisionInTx(publicationTx, 'advance');
         });
-        return { status: "purged" as const, outside, marker };
+        return pending ? stopped({ status: "disabled_pending_completion" }) : { status: "purged" as const, outside, marker };
     }, { isolationLevel: "ReadCommitted", transactionClass: "account-erasure.delete-retired" }).catch(stepFailed("delete-retired"));
     if (purged.status === "stopped") return pendingWithNotice(purged.result);
     const unconfirmedExternalSteps: AccountErasureExternalStepV1[] = await finishHostedAccountErasure(

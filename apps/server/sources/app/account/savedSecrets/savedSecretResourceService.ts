@@ -1294,6 +1294,26 @@ export async function withdrawHomeCloudCredentialCopiesInTx(tx: Tx, input: Reado
     }
 }
 
+function readSavedSecretConnectedAccountRef({ id, storedContent }: Pick<StoredResourceRow, 'id' | 'storedContent'>) {
+    const content = readStoredContent(id, storedContent);
+    return content?.t === 'plain' && content.v.v === 3 ? content.v.source.ref : undefined;
+}
+
+/** The Connected Accounts linked by a retiring Account's Saved Secrets that still serve computer cleanup. */
+export async function listOwnedSavedSecretConnectedAccountRefsInTx(tx: Tx, input: Readonly<{
+    ownerAccountId: string; resourceIds: readonly string[];
+}>): Promise<QualifiedConnectedAccountRef[]> {
+    if (!input.resourceIds.length) return [];
+    const rows = await tx.savedSecretResource.findMany({
+        where: { ownerAccountId: input.ownerAccountId, encryptionMode: 'plain', id: { in: [...input.resourceIds] } },
+        select: { id: true, storedContent: true },
+    });
+    return rows.flatMap(row => {
+        const ref = readSavedSecretConnectedAccountRef(row);
+        return ref ? [ref] : [];
+    });
+}
+
 /** The person's own Saved Secrets that only link this Connected Account. An encrypted person's links are plain, because a Home uses them. */
 export async function listSavedSecretIdsLinkingConnectedAccountInTx(tx: Tx, input: Readonly<{
     ownerAccountId: string; ref: QualifiedConnectedAccountRef;
@@ -1301,9 +1321,9 @@ export async function listSavedSecretIdsLinkingConnectedAccountInTx(tx: Tx, inpu
     const rows = await tx.savedSecretResource.findMany({
         where: { ownerAccountId: input.ownerAccountId, encryptionMode: 'plain' }, select: { id: true, storedContent: true },
     });
-    return rows.flatMap(({ id, storedContent }) => {
-        const content = readStoredContent(id, storedContent);
-        return content?.t === 'plain' && content.v.v === 3 && sameQualifiedConnectedAccountRef(content.v.source.ref, input.ref) ? [id] : [];
+    return rows.flatMap(row => {
+        const ref = readSavedSecretConnectedAccountRef(row);
+        return ref && sameQualifiedConnectedAccountRef(ref, input.ref) ? [row.id] : [];
     });
 }
 

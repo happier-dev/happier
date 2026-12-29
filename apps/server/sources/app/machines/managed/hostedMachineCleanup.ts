@@ -605,7 +605,7 @@ export async function readAccountErasureBrokerOperationsInTx(tx: Tx, accountId: 
         },
         select: { id: true, homeId: true, custodianAccountId: true, admittedActionRequestId: true, admittedInput: true },
     });
-    return rows.map(row => readPrivateProvisionLifecycleRequest(row, 'cleanup'));
+    return rows.map(row => ({ managedId: row.id, request: readPrivateProvisionLifecycleRequest(row, 'cleanup') }));
 }
 
 async function providerErasureBlocksResume(managedMachineId: string, erasingAccountId: string): Promise<boolean> {

@@ -25,6 +25,7 @@ import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
 import { removeTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdministration';
 import { registerTeamRoutes } from '@/app/teams/registerTeamRoutes';
 import { db } from '@/storage/db';
+import * as blobFiles from '@/storage/blob/files';
 import { inTx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -756,10 +757,33 @@ it('keeps custody of a Team provider computer across Account erasure sweeps duri
     home.web.state.failure = 500;
     const sawProviderSince = (index: number) => home.web.calls.slice(index).some(call => call.endsWith(`/sandboxes/${providerResourceId}`));
 
+    const session = await db.session.create({ data: { accountId: member.id, tag: 'owned', metadata: '{}' } });
+    const message = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, content: {} } });
+    const foreign = await db.session.create({ data: { accountId: admin.id, tag: 'foreign', metadata: '{}' } });
+    const artifact = await db.artifact.create({ data: {
+        id: randomUUID(), accountId: member.id, header: Buffer.from('header'), headerVersion: 1,
+        body: Buffer.from('body'), bodyVersion: 1, dataEncryptionKey: Buffer.from('key'),
+    } });
+    await db.usageReport.create({ data: { accountId: member.id, key: 'test', data: {} } });
+    await db.uploadedFile.create({ data: { accountId: member.id, path: 'erasure-upload' } });
+    const removeFile = vi.spyOn(blobFiles, 'deletePublicFile').mockResolvedValue(undefined);
+    onTestFinished(() => { removeFile.mockRestore(); });
+
     const beforeErasure = home.web.calls.length;
     expect(await deleteAccountForErasure({ accountId: member.id }))
         .toMatchObject({ status: 'disabled_pending_completion', unconfirmedMachines: [{ managedId }] });
     expect(sawProviderSince(beforeErasure)).toBe(true);
+    expect(await db.session.findUnique({ where: { id: session.id } })).toBeNull();
+    expect(await db.sessionMessage.findUnique({ where: { id: message.id } })).toBeNull();
+    expect(await db.artifact.findUnique({ where: { id: artifact.id } })).toBeNull();
+    expect(await db.usageReport.count({ where: { accountId: member.id } })).toBe(0);
+    expect(await db.uploadedFile.count({ where: { accountId: member.id } })).toBe(0);
+    expect(removeFile).toHaveBeenCalledWith('erasure-upload');
+    expect(await db.session.findUnique({ where: { id: foreign.id } })).toMatchObject({ accountId: admin.id });
+
+    expect(await deleteAccountForErasure({ accountId: member.id,
+        actor: { kind: 'home_administration', actorAccountId: home.owner.id },
+    })).toMatchObject({ status: 'disabled_pending_completion', unconfirmedMachines: [{ managedId }] });
     const beforeSweep = home.web.calls.length;
     await finishPendingAccountErasures();
     expect(sawProviderSince(beforeSweep)).toBe(true);
@@ -773,8 +797,11 @@ it('keeps custody of a Team provider computer across Account erasure sweeps duri
 
     home.web.state.failure = undefined;
     await finishPendingAccountErasures();
+    await finishPendingAccountErasures();
     expect(home.web.sandboxes.has(providerResourceId!)).toBe(false);
     expect(await db.account.findUnique({ where: { id: member.id } })).toBeNull();
+    expect(await db.managedMachine.findUnique({ where: { id: managedId } })).toBeNull();
+    expect(await db.session.findUnique({ where: { id: foreign.id } })).toMatchObject({ accountId: admin.id });
     expect(await remove()).toMatchObject({ status: 200, body: { providers: [] } });
 }, 90_000);
 

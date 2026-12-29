@@ -56,6 +56,11 @@ export async function eraseCommunityIndexAccountInTx(tx: Tx, accountId: string):
         ] },
         select: { id: true },
     }) !== null;
+    await tx.communityIndexUse.deleteMany({ where: { accountId } });
+    await tx.communityIndexLike.deleteMany({ where: { accountId } });
+    await tx.communityIndexFollow.deleteMany({ where: { OR: [
+        { creatorAccountId: accountId }, { followerAccountId: accountId },
+    ] } });
     await tx.communityIndexListing.updateMany({ where: { restrictedBy: accountId }, data: { restrictedBy: null } });
     await tx.communityIndexReport.updateMany({
         where: { reporterAccountId: accountId },

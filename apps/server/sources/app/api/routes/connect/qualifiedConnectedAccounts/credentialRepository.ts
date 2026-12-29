@@ -995,6 +995,17 @@ export async function isQualifiedConnectedAccountKeyUnchangedSinceInTx(tx: Tx, p
     return await tx.savedSecretResource.count({ where: { id: { in: [...savedSecretResourceIds] }, updatedAt: { gte: params.since } } }) === 0;
 }
 
+/** Rows whose lifetime follows this credential when it is still needed for computer cleanup. */
+export async function readQualifiedConnectedAccountCredentialCustodyInTx(
+    tx: Tx,
+    input: Readonly<{ accountId: string; ref: QualifiedConnectedAccountRef }>,
+) {
+    const current = await readCurrentByQualifiedRef(tx, input.accountId, input.ref);
+    if (!current) return null;
+    const { savedSecretResourceIds } = resolveQualifiedConnectedAccountStoredMetadata({ rowId: current.id, metadata: current.metadata });
+    return { id: current.id, savedSecretResourceIds };
+}
+
 export async function readQualifiedConnectedServiceCredentialMutationBasisInTx(
     tx: Tx,
     params: Readonly<{

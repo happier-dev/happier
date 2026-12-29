@@ -578,7 +578,8 @@ type TeamProviderMemberUsage = Readonly<{
 }>;
 
 async function readMeasuredProviderUsageInTx(tx: Tx, now: Date,
-    scope: ({ accountId: string } | { providers: readonly string[] }) & UsageOptions, member?: TeamProviderMemberUsage) {
+    scope: ({ accountId: string; retainedManagedIds?: readonly string[] } | { providers: readonly string[] }) & UsageOptions,
+    member?: TeamProviderMemberUsage) {
     const dayStart = scope.includeDailySpend ? utcDayStart(now) : undefined;
     const dayEnd = dayStart && nextUtcDay(dayStart);
     const account = 'accountId' in scope ? { accountId: scope.accountId } : {};
@@ -588,7 +589,9 @@ async function readMeasuredProviderUsageInTx(tx: Tx, now: Date,
         where: { ...account, ...measuredThisMonth(now), bucket: providerIds },
         _sum: { credits: true } });
     const includeUnusedHolds = scope.includeUnusedHolds === true;
-    const active = await tx.hostedSandboxLease.findMany({ where: { ...account, provider: providerIds, status: { in: [...activeStatuses] } },
+    const retainedManagedIds = 'retainedManagedIds' in scope ? scope.retainedManagedIds : undefined;
+    const active = await tx.hostedSandboxLease.findMany({ where: { ...account, provider: providerIds,
+        status: { in: [...activeStatuses] }, ...(retainedManagedIds?.length ? { managedMachineId: { notIn: [...retainedManagedIds] } } : {}) },
         select: { provider: true, resourceTier: true, startedAt: true, reservedCredits: includeUnusedHolds,
             expiresAt: includeUnusedHolds && scope.suppliedByTeam === true,
             accountId: member !== undefined, teamId: member !== undefined } });
@@ -696,9 +699,11 @@ export async function readHomeComputeSpendInTx(tx: Tx, providers: readonly strin
     return { usage, withinDailySpend: spend.lt(new prismaRuntime.Decimal(options.dailySpendUsd).times(SANDBOX_MILLICREDITS_PER_STANDARD_HOUR)) };
 }
 
-/** Preserve spend before erasure cascades the Account's entries and still-active leases. */
-export async function anonymizeAccountProviderSpendInTx(tx: Tx, accountId: string, now: Date): Promise<void> {
-    const usage = await readMeasuredProviderUsageInTx(tx, now, { accountId, includeDailySpend: true });
+/** Preserve spend from the entries and leases this erasure pass removes. */
+export async function anonymizeAccountProviderSpendInTx(
+    tx: Tx, accountId: string, now: Date, retainedManagedIds: readonly string[] = [],
+): Promise<void> {
+    const usage = await readMeasuredProviderUsageInTx(tx, now, { accountId, retainedManagedIds, includeDailySpend: true });
     const month = monthOfProviderSpend(now);
     const day = dayOfProviderSpend(now);
     for (const provider of [...usage.keys()].sort()) {

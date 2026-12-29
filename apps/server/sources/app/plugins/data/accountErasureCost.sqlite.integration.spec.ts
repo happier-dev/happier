@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as blobFiles from "@/storage/blob/files";
 import { db, initDbPostgres, shutdownDbClient } from "@/storage/db";
 import { createLightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { deleteAccountForErasure } from "./accountDataErase";
@@ -19,6 +20,67 @@ interface QueryPlan {
 }
 
 describe("Account erasure resource census cost", () => {
+    it.skipIf(postgres)("clears every direct Account reference while a file keeps erasure pending", async () => {
+        const harness = await createLightSqliteHarness({ tempDirPrefix: "account-erase-pending-coverage-", initAuth: false,
+            env: { HAPPIER_FEATURE_TEAMS__ENABLED: "1" } });
+        const client = await createDbMaintenanceClient("sqlite", undefined, { log: [{ emit: "event", level: "query" }] });
+        const statements: string[] = [];
+        onDbClientQuery(client, event => statements.push(event.query));
+        const originalTransaction = db.$transaction;
+        const removeFile = vi.spyOn(blobFiles, "deletePublicFile").mockRejectedValue(new Error("Storage unavailable"));
+        const removePetAsset = vi.spyOn(blobFiles.accountPetPrivateFiles, "deletePrivateFile").mockResolvedValue();
+        try {
+            const accountId = "pending-erasure-coverage";
+            await db.account.create({ data: { id: accountId, encryptionMode: "plain" } });
+            await db.uploadedFile.create({ data: { accountId, path: "erasure-coverage-file" } });
+            const recipient = await db.account.create({ data: { encryptionMode: "plain" } });
+            const session = await db.session.create({
+                data: { accountId, tag: "coverage-session", encryptionMode: "plain", metadata: "{}" },
+            });
+            await db.sessionGrant.create({
+                data: { sessionId: session.id, principalKind: "account", accountId: recipient.id, createdByAccountId: accountId },
+            });
+            await db.projectSource.create({
+                data: { createdByAccountId: accountId, owner: { kind: "account", accountId }, name: "Source", audience: [], attachments: [] },
+            });
+            const pet = await db.accountPetPackage.create({
+                data: { id: "coverage-pet", accountId, packageFormat: "codexAtlasV1", manifest: {}, digest: "sha256:pet",
+                    sizeBytes: 1, origin: { kind: "manualImport" } },
+            });
+            await db.accountPetAsset.create({
+                data: { id: "coverage-pet-asset", accountId, petPackageId: pet.id, storageKind: "privateFile",
+                    objectKey: "coverage/pet.png", byteLength: 1, mediaType: "image/png", digest: "sha256:asset" },
+            });
+            const tables = await client.$queryRaw<Array<{ name: string }>>`
+                SELECT DISTINCT tbl.name FROM sqlite_schema tbl, pragma_foreign_key_list(tbl.name) fk
+                WHERE tbl.type = 'table' AND fk."table" = 'Account' ORDER BY tbl.name
+            `;
+            db.$transaction = new Proxy(originalTransaction, { apply(_target, _receiver, args) {
+                return Reflect.apply(client.$transaction, client, args);
+            } });
+            expect(await deleteAccountForErasure({ accountId })).toEqual({ status: "disabled_pending_completion" });
+            const written = new Set(statements.flatMap(query => {
+                const table = /^(?:DELETE FROM|UPDATE) ["`]?(?:main["`]?\.)?["`]?([^"` ]+)["`]? /i.exec(query)?.[1];
+                return table ? [table] : [];
+            }));
+            expect(tables).toContainEqual({ name: "AccountSignIn" });
+            const exceptions = new Set([
+                "UploadedFile", // The failed object still needs its locator.
+                // Writes require an admitted deployment graph, covered by deploymentDisposition.
+                "Deployment", "DeploymentDomain", "DeploymentEnvironment", "DeploymentEnvironmentDeployer", "DeploymentTargetLink",
+                // Writes require a webhook endpoint, covered by the Webhooks Account deletion integration file.
+                "PluginWebhookEndpoint",
+            ]);
+            expect(tables.map(({ name }) => name).filter(table => !written.has(table) && !exceptions.has(table))).toEqual([]);
+        } finally {
+            db.$transaction = originalTransaction;
+            removePetAsset.mockRestore();
+            removeFile.mockRestore();
+            await client.$disconnect();
+            await harness.close();
+        }
+    });
+
     it.each([0, 1000])("erases an empty Account with %i unrelated resources without resource scans", async (size) => {
         if (postgres) {
             initDbPostgres();

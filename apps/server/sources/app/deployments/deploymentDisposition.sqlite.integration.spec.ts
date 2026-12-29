@@ -1,5 +1,6 @@
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import * as blobFiles from '@/storage/blob/files';
 import * as privacyKit from 'privacy-kit';
 import nacl from 'tweetnacl';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
@@ -759,10 +760,26 @@ it.each([false, true])('erases after the joined target is removed and reports a 
         pluginId: 'example.deploy', contributionLocalId: 'db', targetKind: 'database', state: 'provisioned',
         machineId: f.machine.id, installationId: f.machine.installationId!, ...await f.content('deployment-target-link.v1'),
     } }) : null;
-    const result = await deleteAccountForErasure({ accountId: f.owner.id });
-    expect(result, JSON.stringify(result)).toEqual({ status: 'deleted', unconfirmedExternalSteps: [],
-        ...(retainedPlatform ? { deploymentsMayRemain: true } : {}) });
-    expect(await db.account.findUnique({ where: { id: f.owner.id }, select: { id: true } })).toBeNull();
+    if (!platformEnvironment || !retainedPlatform) {
+        expect(await deleteAccountForErasure({ accountId: f.owner.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
+        return;
+    }
+    await db.deploymentEnvironment.update({ where: { id: platformEnvironment.id }, data: { telemetryEventsEnabled: true } });
+    await db.uploadedFile.create({ data: { accountId: f.owner.id, path: 'deployment-erasure-file' } });
+    const removeFile = vi.spyOn(blobFiles, 'deletePublicFile').mockRejectedValue(new Error('Storage unavailable'));
+    try {
+        expect(await deleteAccountForErasure({ accountId: f.owner.id }))
+            .toEqual({ status: 'disabled_pending_completion', deploymentsMayRemain: true });
+        expect(await db.deploymentEnvironment.findUnique({ where: { id: platformEnvironment.id } })).toBeNull();
+        expect(await deleteAccountForErasure({ accountId: f.owner.id }))
+            .toEqual({ status: 'disabled_pending_completion', deploymentsMayRemain: true });
+        removeFile.mockResolvedValue(undefined);
+        expect(await deleteAccountForErasure({ accountId: f.owner.id }))
+            .toEqual({ status: 'deleted', deploymentsMayRemain: true, unconfirmedExternalSteps: ['hosted_analytics'] });
+        expect(await db.account.findUnique({ where: { id: f.owner.id }, select: { id: true } })).toBeNull();
+    } finally {
+        removeFile.mockRestore();
+    }
 });
 
 it.each(['unaccepted', 'accepted-before-start', 'started', 'serving', 'earlier-attempt'] as const)(

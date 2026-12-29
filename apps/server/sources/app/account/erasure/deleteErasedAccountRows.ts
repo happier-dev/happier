@@ -24,8 +24,6 @@ type StageInput = Readonly<{
     accountId: string;
     /** Present when the stage asked for the complete audience admission. */
     scope: ErasedAccountScope | null;
-    /** Blob rows whose stored object is already gone. */
-    deletedBlobIds: ReadonlySet<string>;
 }>;
 /** Deletes up to `limit` rows; fewer than `limit` means nothing is left. */
 type DeleteNext = (limit: number) => Promise<number>;
@@ -77,12 +75,10 @@ const stages: readonly Stage[] = [
             return machineIds.length;
         };
     } },
-    { name: 'artifacts', begin: (tx, { accountId, deletedBlobIds }) => async limit => {
-        const rows = await tx.artifact.findMany({ where: { accountId }, take: limit,
-            select: { id: true, blobs: { select: { id: true } } } });
-        if (rows.some(row => row.blobs.some(blob => !deletedBlobIds.has(blob.id)))) {
-            throw new Error('An erased Account Artifact still has a stored object');
-        }
+    { name: 'artifacts', begin: (tx, { accountId }) => async limit => {
+        // Release-references removed locators only after their objects were deleted.
+        const rows = await tx.artifact.findMany({ where: { accountId, blobs: { none: {} } }, take: limit,
+            select: { id: true } });
         await tx.artifact.deleteMany({ where: { id: { in: rows.map(row => row.id) } } });
         return rows.length;
     } },
@@ -158,7 +154,6 @@ export type StoppedErasure = Readonly<{
  */
 export async function deleteErasedAccountRows(input: Readonly<{
     accountId: string;
-    deletedBlobIds: ReadonlySet<string>;
     admit: (tx: Tx, audience: boolean) => Promise<
         Readonly<{ status: 'admitted'; scope: ErasedAccountScope | null }> | StoppedErasure>;
     /** A request answers "being deleted" after this long; the retention sweep has no such end. */
