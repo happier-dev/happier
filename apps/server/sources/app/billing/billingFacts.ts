@@ -168,7 +168,7 @@ export function deriveRevenueCatFacts(
     options: Readonly<{ sandboxEarnsSupporter?: boolean; supporterRefunds?: readonly RevenueCatSupporterRefund[] }> = {},
 ): DerivedBillingFacts & {
     planCandidates: readonly DerivedPlanFacts[]; subscriberTerms: readonly SubscriberTerm[];
-    paid: DerivedPaidPlans; refundedPaidPlans: readonly PaidPlan[];
+    paid: DerivedPaidPlans; refundedPaidPlans: readonly PaidPlan[]; standaloneSupporterPurchasedAt: number | null;
 } {
     const sandboxEarns = options.sandboxEarnsSupporter === true;
     const planOrder = plans.map(({ id }) => id);
@@ -178,6 +178,7 @@ export function deriveRevenueCatFacts(
     const subscriberTerms: SubscriberTerm[] = [];
     const paidPlans: PaidPlan[] = [];
     const refundedPaidPlans: PaidPlan[] = [];
+    let standaloneSupporterPurchasedAt: number | null = null;
     const paidEnds: (Date | null)[] = [];
     const refunds = options.supporterRefunds?.filter(notice => !notice.reversed
         && (sandboxEarns || !notice.sandbox) && !subscriber?.subscriptions[notice.productId]) ?? [];
@@ -199,6 +200,11 @@ export function deriveRevenueCatFacts(
         const listedPurchases = kind === "supporter" ? subscriber?.non_subscriptions[entitlement.product_identifier] ?? [] : [];
         const refundedIndexes = new Set(supporterRefunds.map(refund => findRevenueCatSupporterRefundPurchase(listedPurchases, refund)));
         const purchases = listedPurchases.filter((item, index) => !refundedIndexes.has(index) && (sandboxEarns || !item.is_sandbox));
+        const activePurchases = purchases.filter(item => !item.refunded_at);
+        if (kind === "supporter" && activePurchases.length === 1) {
+            const purchasedAt = Date.parse(activePurchases[0]!.purchase_date);
+            if (Number.isFinite(purchasedAt)) standaloneSupporterPurchasedAt = purchasedAt;
+        }
         const expiry = subscription?.expires_date ? new Date(subscription.expires_date) : null;
         const grace = subscription?.grace_period_expires_date ? new Date(subscription.grace_period_expires_date) : null;
         const sandbox = subscription?.is_sandbox === true;
@@ -235,7 +241,7 @@ export function deriveRevenueCatFacts(
         facts.push({
             plan: live ? candidate : null,
             supporter: {
-                earned: Boolean(productionSubscription && !productionSubscription.refunded_at) || purchases.some((item) => !item.refunded_at),
+                earned: Boolean(productionSubscription && !productionSubscription.refunded_at) || activePurchases.length > 0,
                 revoked: snapshotRevoked || supporterRefunds.length > 0,
                 ...(supporterRefunds.length > 0 && !snapshotRevoked ? { revokesExistingOnly: true as const } : {}),
                 recurringActive: live && productionSubscription !== null,
@@ -248,5 +254,8 @@ export function deriveRevenueCatFacts(
     // A plan the person left for another one in the same Store can end without a cancellation. Only the Store's last period can still renew.
     const currentCandidates = planCandidates.filter(candidate => !isStoreRenewalUnresolved(candidate, now)
         || candidate.endsAt?.getTime() === lastPeriodByStore.get(candidate.source));
-    return { ...combineBillingFacts(facts, planOrder), planCandidates: currentCandidates, subscriberTerms, paid: { plans: paidPlans, endedAt: latestDate(paidEnds) }, refundedPaidPlans };
+    return {
+        ...combineBillingFacts(facts, planOrder), planCandidates: currentCandidates, subscriberTerms,
+        paid: { plans: paidPlans, endedAt: latestDate(paidEnds) }, refundedPaidPlans, standaloneSupporterPurchasedAt,
+    };
 }

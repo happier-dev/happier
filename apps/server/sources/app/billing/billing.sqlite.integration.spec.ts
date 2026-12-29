@@ -2846,7 +2846,12 @@ describe("RevenueCat billing on SQLite", () => {
         },
     );
 
-    it.each(["code", "Account"] as const)("preserves the number after transfer to another %s and ignores refunds for the former ref", async (destination) => {
+    it.each([
+        { destination: "code", scenario: "reuses the former number after an early purchase notice and on return" },
+        { destination: "Account", scenario: "reuses the former number after an early refresh and on return" },
+        { destination: "Account", scenario: "preserves the former number when another purchase remains", sourceRetains: true },
+        { destination: "Account", scenario: "preserves a different purchase at the destination", independentTarget: true },
+    ])("$scenario", async ({ destination, sourceRetains, independentTarget }) => {
         const from = destination === "code"
             ? randomUUID().replaceAll("-", "")
             : (await db.account.create({ data: { publicKey: randomUUID() } })).id;
@@ -2863,15 +2868,23 @@ describe("RevenueCat billing on SQLite", () => {
             subscriptions: {},
             non_subscriptions: { [product]: [{ id: "store-purchase", purchase_date: purchaseDate, store: "play_store", is_sandbox: false }] },
         };
+        const otherPurchaseDate = new Date(Date.parse(purchaseDate) - DAY_MS).toISOString();
+        const independent = {
+            ...subscriber,
+            non_subscriptions: { [product]: [{ id: "another-purchase", purchase_date: otherPurchaseDate, store: "play_store", is_sandbox: false }] },
+        };
         let currentStoreIdentity = from;
+        let independentIdentity = independentTarget ? to : "";
         const polar = createFakePolar();
         const env = { ...CLOUD_ENV, REVENUECAT_SECRET_KEY: "rc-test-secret", REVENUECAT_WEBHOOK_AUTH: "Bearer webhook-test" };
         const app = createAuthenticatedTestApp();
         billingRoutes(app, { env, fetchImpl: async (input, init) => {
             const url = new URL(String(input));
             if (url.hostname !== "api.revenuecat.com") return polar.fetchImpl(input, init);
-            return decodeURIComponent(url.pathname.split("/").at(-1) ?? "") === currentStoreIdentity
-                ? Response.json({ subscriber }) : new Response(null, { status: 404 });
+            const identity = decodeURIComponent(url.pathname.split("/").at(-1) ?? "");
+            if (identity === independentIdentity) return Response.json({ subscriber: independent });
+            if (identity === currentStoreIdentity) return Response.json({ subscriber });
+            return new Response(null, { status: 404 });
         } });
         try {
             const webhook = (event: Record<string, unknown>) => app.inject({
@@ -2884,22 +2897,53 @@ describe("RevenueCat billing on SQLite", () => {
             expect(original).toEqual({ number: expect.any(Number), revokedAt: null });
             expect(await record(currentRef)).toBeNull();
 
+            const observePurchase = (ref: string) => destination === "Account"
+                ? app.inject({
+                    method: "POST", url: "/v1/billing/refresh", headers: { "x-test-user-id": ref }, payload: {},
+                })
+                : webhook({ type: "NON_RENEWING_PURCHASE", app_user_id: ref, environment: "PRODUCTION" });
+            if (independentTarget) {
+                const separateRead = await observePurchase(to);
+                expect(separateRead.statusCode, separateRead.body).toBe(200);
+                independentIdentity = "";
+            }
+            if (sourceRetains) independentIdentity = from;
             currentStoreIdentity = to;
+            const earlyRead = await observePurchase(to);
+            expect(earlyRead.statusCode, earlyRead.body).toBe(200);
+            const early = await record(currentRef);
+            expect(early).toEqual({ number: expect.any(Number), revokedAt: null });
+            expect(early?.number).not.toBe(original?.number);
             const transfer = { type: "TRANSFER", transferred_from: [from], transferred_to: [to], environment: "PRODUCTION" };
             expect((await webhook(transfer)).statusCode).toBe(200);
             expect((await webhook(transfer)).statusCode).toBe(200);
-            expect(await record(formerRef)).toBeNull();
-            expect(await record(currentRef)).toEqual(original);
-            const refund = { type: "CANCELLATION", cancel_reason: "CUSTOMER_SUPPORT", entitlement_ids: ["supporter"],
-                expiration_at_ms: null, environment: "PRODUCTION", store: "PLAY_STORE", product_id: product,
-                transaction_id: randomUUID(), purchased_at_ms: Date.parse(purchaseDate) };
-            expect((await webhook({ ...refund, app_user_id: from })).statusCode).toBe(200);
+            if (sourceRetains || independentTarget) {
+                expect(await record(formerRef)).toEqual(original);
+                expect(await record(currentRef)).toEqual(early);
+                return;
+            }
             expect(await record(formerRef)).toBeNull();
             expect(await record(currentRef)).toEqual(original);
 
-            currentStoreIdentity = "";
+            currentStoreIdentity = from;
+            const returningRead = await observePurchase(from);
+            expect(returningRead.statusCode, returningRead.body).toBe(200);
+            const returnTransfer = { ...transfer, transferred_from: [to], transferred_to: [from] };
+            expect((await webhook(returnTransfer)).statusCode).toBe(200);
+            expect((await webhook(returnTransfer)).statusCode).toBe(200);
+            expect(await record(currentRef)).toBeNull();
+            expect(await record(formerRef)).toEqual(original);
+
+            const refund = { type: "CANCELLATION", cancel_reason: "CUSTOMER_SUPPORT", entitlement_ids: ["supporter"],
+                expiration_at_ms: null, environment: "PRODUCTION", store: "PLAY_STORE", product_id: product,
+                transaction_id: randomUUID(), purchased_at_ms: Date.parse(purchaseDate) };
             expect((await webhook({ ...refund, app_user_id: to })).statusCode).toBe(200);
-            expect(await record(currentRef)).toEqual({ number: original?.number, revokedAt: expect.any(Date) });
+            expect(await record(currentRef)).toBeNull();
+            expect(await record(formerRef)).toEqual(original);
+
+            currentStoreIdentity = "";
+            expect((await webhook({ ...refund, app_user_id: from })).statusCode).toBe(200);
+            expect(await record(formerRef)).toEqual({ number: original?.number, revokedAt: expect.any(Date) });
         } finally {
             await app.close();
         }
