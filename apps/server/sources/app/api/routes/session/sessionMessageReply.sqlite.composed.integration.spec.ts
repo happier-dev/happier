@@ -31,6 +31,10 @@ import { buildTrustedHostSessionInputAdmissionV1, withSessionInputRequestV1, wit
     settleSessionMessageProvenanceV1, SESSION_MESSAGE_PROVENANCE_META_KEY,
     type SessionInputRequestV1, type SessionInputEnqueueResultV1, SessionInputEnqueueResultV1Schema,
     SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { SESSION_METADATA_LAYOUT_VERSION_V1, SESSION_SHARED_METADATA_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { decodeBase64 } from 'privacy-kit';
@@ -646,7 +650,14 @@ describe('original Session input reply custody', () => {
             meta: withSessionInputRequestV1({}, request) } };
         const content = encryptionMode === 'plain' ? plainContent : { t: 'encrypted' as const, c: 'shared-human-ask' };
         const reply = { mode: 'return' as const, humanOrigin };
-        await withAuthenticatedTestApp(app => { sessionPendingRoutes(app); registerSessionMessageRoutes(app); machinesRoutes(app); }, async app => {
+        await withAuthenticatedTestApp(app => {
+            sessionPendingRoutes(app);
+            registerSessionMessageRoutes(app);
+            registerSessionListingRoutes(app);
+            registerSessionFollowRoutes(app);
+            registerAccountEncryptionRoutes(app);
+            machinesRoutes(app);
+        }, async app => {
             const url = `/v2/sessions/${target.id}/pending`;
             const headers = { 'x-test-user-id': bob.id };
             const localId = randomUUID();
@@ -787,6 +798,107 @@ describe('original Session input reply custody', () => {
                 select: { localId: true, acceptedTurnId: true } }))
                 .toEqual([{ localId: returnedInputLocalId, acceptedTurnId: returnedTurnId }]);
             expect(await acknowledge()).toMatchObject({ ok: true, progress: { disposition: 'returned', returnedInputLocalId } });
+
+            if (encryptionMode === 'e2ee') {
+                const { sealSessionStoredContent, openSessionStoredContent, encryptSessionPayload } =
+                    await vi.importActual<typeof import('../../../../../../cli/src/session/transport/encryption/sessionStoredContentCodec')>(
+                        '../../../../../../cli/src/session/transport/encryption/sessionStoredContentCodec');
+                const { recoverSessionMessageRepliesForMachine: recoverWithdrawn } =
+                    await vi.importActual<typeof import('../../../../../../cli/src/session/services/sessionMessageReply')>(
+                        '../../../../../../cli/src/session/services/sessionMessageReply');
+                const bobKeys = keys[1]!;
+                const targetCtx = { encryptionKey: tweetnacl.randomBytes(32), encryptionVariant: 'dataKey' as const };
+                const sourceCtx = { encryptionKey: tweetnacl.randomBytes(32), encryptionVariant: 'dataKey' as const };
+                for (const [session, ctx] of [[target, targetCtx], [source, sourceCtx]] as const) {
+                    const encryptedDataKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+                        purpose: 'session', suite: 'legacy', dataKey: ctx.encryptionKey,
+                        recipientPublicKey: bobKeys.publicKey, randomBytes: tweetnacl.randomBytes,
+                    }));
+                    const shared = session.id === target.id;
+                    await db.session.update({ where: { id: session.id }, data: {
+                        ...(shared ? {
+                            metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+                            ownerMetadata: JSON.stringify(sealSessionOwnerMetadataEnvelopeV1({
+                                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                                material: { type: 'dataKey', machineKey: keys[0]!.secretKey },
+                                ownerMetadata: { v: 1 }, randomBytes: tweetnacl.randomBytes,
+                            })),
+                        } : {}),
+                        metadata: encryptSessionPayload({ ctx, payload: shared
+                            ? { v: SESSION_SHARED_METADATA_VERSION_V1 }
+                            : { machineId: sourceHost.id, path: '/test' } }),
+                    } });
+                    await db.sessionDataKeyEnvelope.create({ data: {
+                        sessionId: session.id, recipientAccountId: bob.id, encryptedDataKey,
+                    } });
+                }
+                const withdrawnId = randomUUID();
+                const originalContent = sealSessionStoredContent({ mode: 'e2ee', ctx: targetCtx, payload: plainContent.v });
+                const asked = await app.inject({ method: 'POST', url, headers, payload: {
+                    localId: withdrawnId, content: originalContent, targetMachineId: machine.id, reply,
+                } });
+                expect(asked.statusCode, asked.body).toBe(200);
+                const withdrawn = await app.inject({ method: 'POST', url: `${url}/${withdrawnId}/withdraw`, headers, payload: {} });
+                expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+                expect((await inventory()).json()).toMatchObject({ entries: [{ requestLocalId: withdrawnId,
+                    progress: { disposition: 'return_pending', humanOrigin, outcome: { kind: 'cancelled' } } }] });
+
+                const exactUrl = `/v2/sessions/${target.id}/messages/by-local-id/${withdrawnId}`;
+                expect((await app.inject({ method: 'GET', url: exactUrl, headers })).statusCode).toBe(404);
+                await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: target.id, createdByAccountId: alice.id,
+                    accountId: outsider.id, accessLevel: 'view' } });
+                const unrelatedRead = await app.inject({ method: 'GET', url: `${exactUrl}?include=retainedInput`,
+                    headers: { 'x-test-user-id': outsider.id } });
+                expect(unrelatedRead.statusCode).toBe(404);
+
+                const reads: Array<{ path: string; status: number }> = [];
+                const transport = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+                    const requestUrl = new URL(url);
+                    for (const [key, value] of Object.entries(config?.params ?? {})) requestUrl.searchParams.set(key, String(value));
+                    const version = axios.AxiosHeaders.from(config?.headers).get(ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER);
+                    const response = await app.inject({ method: 'GET', url: requestUrl.pathname + requestUrl.search,
+                        headers: { ...headers, ...(typeof version === 'string'
+                            ? { [ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER]: version } : {}) } });
+                    reads.push({ path: requestUrl.pathname, status: response.statusCode });
+                    const result = { status: response.statusCode, data: response.json() };
+                    if (response.statusCode >= 400) {
+                        throw new axios.AxiosError('Home refused the read', undefined, undefined, undefined,
+                            result as ConstructorParameters<typeof axios.AxiosError>[4]);
+                    }
+                    return result;
+                });
+                const cancelledReturnId = deriveSessionMessageReplyReturnLocalIdV1({ sessionId: target.id, localId: withdrawnId });
+                try {
+                    await runWithServerHttpBaseUrl('http://return-recovery.test', () => recoverWithdrawn({
+                        machineId: returnMachine.id, serverId: 'return-recovery',
+                        credentials: { token: 'fixture', encryption: { type: 'dataKey', publicKey: bobKeys.publicKey, machineKey: bobKeys.secretKey } },
+                        signal: new AbortController().signal, isCurrent: async () => true,
+                        machineAdmissionTransport: async delivery => SessionInputEnqueueResultV1Schema.parse(await enqueuePendingMessageByAuthenticatedMachine({
+                            ...SessionPendingEnqueueByMachineRequestV1Schema.parse(delivery), accountId: bob.id, sourceMachineId: returnMachine.id,
+                        })),
+                        markReturned: receipt => inTx(tx => mutateSessionMessageReplyForMachineInTx(tx, {
+                            accountId: bob.id, installationId: returnMachine.installationId!, authentication, mutation: {
+                                v: 1, machineId: returnMachine.id, requestSessionId: receipt.requestSessionId,
+                                requestLocalId: receipt.requestLocalId, operation: { kind: 'returned', returnedInputLocalId: receipt.returnedInputLocalId },
+                            },
+                        })),
+                    }));
+                } finally {
+                    transport.mockRestore();
+                }
+                const returnedInput = await db.sessionPendingMessage.findUnique({
+                    where: { sessionId_localId: { sessionId: source.id, localId: cancelledReturnId } },
+                });
+                expect(returnedInput, JSON.stringify(reads)).not.toBeNull();
+                expect(openSessionStoredContent({ mode: 'e2ee', ctx: sourceCtx, content: returnedInput?.content })).toMatchObject({
+                    meta: { happierInputRequestV1: { returnedAnswer: {
+                        requestSessionId: target.id, requestLocalId: withdrawnId, outcome: 'cancelled',
+                    } } },
+                });
+                const authoredRead = await app.inject({ method: 'GET', url: `${exactUrl}?include=retainedInput`, headers });
+                expect(authoredRead.statusCode, authoredRead.body).toBe(200);
+                expect(authoredRead.json()).toMatchObject({ message: { localId: withdrawnId, content: originalContent } });
+            }
 
             // The other members of the same requester fanout settle independently.
             // Use the native lifecycle and explicit Pass publisher for each member.

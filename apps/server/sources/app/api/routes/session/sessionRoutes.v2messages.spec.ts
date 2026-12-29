@@ -116,6 +116,65 @@ describe("sessionRoutes v2 messages", () => {
         } });
     });
 
+    it.each([
+        { reason: "withdrawn", targetExecutionRunId: null },
+        { reason: "resume_failed", targetExecutionRunId: "run-1" },
+        { reason: "provider_accepted", targetExecutionRunId: null },
+    ])("returns an owner's retained encrypted input only on exact opt-in ($reason)", async ({ reason, targetExecutionRunId }) => {
+        const { txSessionMessageFindFirst, txSessionPendingMessageFindUnique } = await import("./sessionRoutes.testkit");
+        const timestamp = new Date("2020-01-01T00:00:00.000Z");
+        txSessionMessageFindFirst.mockResolvedValue(null);
+        txSessionPendingMessageFindUnique.mockResolvedValue({
+            id: "retained-row", localId: "original", status: "discarded", discardedReason: reason,
+            targetExecutionRunId, requestedAction: null, deliveryState: null, deliveryBlockedReason: null,
+            providerAction: null, replyProgress: null, messageRole: "user", authorAccountId: null,
+            content: { t: "encrypted", c: "original-ciphertext" }, createdAt: timestamp, updatedAt: timestamp,
+        });
+        const route = await createSessionRouteTestBuilder("GET", "/v2/sessions/:sessionId/messages/by-local-id/:localId");
+        const request = { params: { sessionId: "s1", localId: "original" }, headers: {} };
+        const ordinary = await route.invoke({ ...request, query: {} });
+        expect(ordinary.reply.code).toHaveBeenCalledWith(404);
+        const exactOriginal = await route.invoke({ ...request, query: { include: "retainedInput" } });
+        expect(exactOriginal.response).toMatchObject({ message: {
+            id: "retained-row", seq: 0, localId: "original", content: { t: "encrypted", c: "original-ciphertext" },
+        } });
+    });
+
+    it.each([true, false])("includes retained input in a shared transcript read only for its author (author=%s)", async isAuthor => {
+        const { txSessionFindUnique, txSessionMessageFindFirst, txSessionPendingMessageFindUnique } = await import("./sessionRoutes.testkit");
+        const timestamp = new Date("2020-01-01T00:00:00.000Z");
+        txSessionFindUnique.mockResolvedValue({
+            ...createSessionAccessProjectionRelations(), id: "s1", accountId: "owner", currentStorageState: "hosted",
+            grants: [{ id: "share-u1", principalKind: "account", accountId: "u1", account: { status: "active" },
+                teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, team: null, teamGroup: null,
+                accessLevel: "view", canApprovePermissions: false }],
+        });
+        txSessionMessageFindFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({
+            id: "transcript-row", seq: 1, localId: "original", messageRole: "user", sidechainId: null,
+            content: { t: "encrypted", c: "transcript-ciphertext" }, createdAt: timestamp, updatedAt: timestamp,
+        });
+        txSessionPendingMessageFindUnique.mockResolvedValue({
+            id: "retained-row", localId: "original", status: "discarded", targetExecutionRunId: null, requestedAction: null,
+            providerAction: null, messageRole: "user", authorAccountId: isAuthor ? "u1" : "another-account",
+            content: { t: "encrypted", c: "pending-ciphertext" },
+            createdAt: timestamp, updatedAt: timestamp,
+        });
+        const route = await createSessionRouteTestBuilder("GET", "/v2/sessions/:sessionId/messages/by-local-id/:localId");
+        const request = { params: { sessionId: "s1", localId: "original" }, headers: {}, query: { include: "retainedInput" } };
+        const retained = await route.invoke(request);
+        if (isAuthor) {
+            expect(retained.response).toMatchObject({ message: {
+                id: "retained-row", localId: "original", content: { t: "encrypted", c: "pending-ciphertext" },
+            } });
+        } else {
+            expect(retained.reply.code).toHaveBeenCalledWith(404);
+            expect(retained.response).toEqual({ error: "Message not found" });
+        }
+        expect((await route.invoke(request)).response).toMatchObject({ message: {
+            id: "transcript-row", seq: 1, content: { t: "encrypted", c: "transcript-ciphertext" },
+        } });
+    });
+
     it("returns 404 when message localId is not found", async () => {
         const { txSessionMessageFindFirst } = await import("./sessionRoutes.testkit");
         txSessionMessageFindFirst.mockResolvedValueOnce(null);

@@ -164,9 +164,10 @@ type SessionTransportContextRequest = Readonly<{
      * push-updated Account observation (fresh only when none is held). Callers that seal or
      * write with the result omit it and keep a fresh witness. Signed Action requests always
      * keep their own fresh authenticated read.
+     * `fresh-read` opens content without key maintenance and uses a fresh Account witness.
      * `owner-read` also returns presentation and the owner view allowed by the served row.
      */
-    usage?: 'read' | 'transcript-read' | 'owner-read';
+    usage?: 'read' | 'transcript-read' | 'owner-read' | 'fresh-read';
     /**
      * This exact Session's record, read fresh by the same caller operation moments ago (for example a
      * watch wake's summary read). It replaces the selector's own record read; signed requests ignore it.
@@ -186,7 +187,7 @@ export function resolveSessionTransportContext(
     params: SessionTransportContextRequest & Readonly<{ usage: 'transcript-read' }>,
 ): Promise<TranscriptTransportResult>;
 export function resolveSessionTransportContext(
-    params: SessionTransportContextRequest & Readonly<{ usage?: 'read' | 'owner-read' }>,
+    params: SessionTransportContextRequest & Readonly<{ usage?: 'read' | 'owner-read' | 'fresh-read' }>,
 ): Promise<ResolveSessionTransportContextResult>;
 export async function resolveSessionTransportContext<T>(
     params: SessionTransportContextRequest,
@@ -278,7 +279,7 @@ async function resolveSessionTransport(
             phase('account_currentness', resolutionStartedAt);
             return currentness;
         })
-        : (readOnly && !currentnessAuthorizationHeaders
+        : (readOnly && params.usage !== 'fresh-read' && !currentnessAuthorizationHeaders
         ? readAccountEncryptionCurrentnessForRead({
             credentials: params.credentials, token: params.credentials.token,
             ...(params.signal ? { signal: params.signal } : {}),

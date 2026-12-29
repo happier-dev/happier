@@ -21,6 +21,9 @@ import {
  */
 export const SESSION_MESSAGE_CLAIMED_INPUT_QUERY_V1 = 'claimedInput' as const;
 
+/** Reply recovery's owner-only exact read can also find the retained Pending original without a transcript position. */
+export const SESSION_MESSAGE_RETAINED_INPUT_QUERY_V1 = 'retainedInput' as const;
+
 /** Additive reader projection; unknown presentation fields are dropped, never trusted. */
 export const SessionMessageV1Schema = lazyZodSchema(() => z.object({
   id: z.string().check(z.minLength(1)), seq: z.number().check(z.int(), z.minimum(0), z.maximum(Number.MAX_SAFE_INTEGER)), localId: z.nullish(z.string()),

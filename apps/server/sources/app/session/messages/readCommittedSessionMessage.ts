@@ -22,6 +22,8 @@ export async function readCommittedSessionMessageInTx(tx: Tx, input: Readonly<{
     targetMachineId?: string | null;
     /** Also find an input a runner has claimed where the Home keeps no message row. It has no transcript position. */
     includeClaimedInput?: boolean;
+    /** Reply recovery may read a retained original that the Account owns or authored. */
+    includeRetainedInput?: boolean;
 }> & (Readonly<{ messageId: string }> | Readonly<{ localId: string }>)) {
     // Load the canonical access + publication projection row once so admission
     // and message-publication clamping never read the Session row twice.
@@ -64,11 +66,13 @@ export async function readCommittedSessionMessageInTx(tx: Tx, input: Readonly<{
             id: true, content: true, messageRole: true,
             inputAdmissionReceipt: true, authorAccountId: true, turnStartWitnessId: true, createdAt: true },
     }) : null;
-    const claimedEntry = input.includeClaimedInput && !row && pending && accessDecision.access.level === 'owner'
-        && isSessionTranscriptKeptOutsideHome(sessionRow.currentStorageState,
-            (await readExternalLinkedInputAuthority([{ id: input.sessionId, currentStorageState: sessionRow.currentStorageState }],
-                undefined, tx)).has(input.sessionId))
-        && pending.status === 'queued' && pending.providerAction !== null ? {
+    const isOwner = accessDecision.access.level === 'owner';
+    const pendingEntry = !row && pending
+        && ((input.includeRetainedInput && (isOwner || pending.authorAccountId === input.accountId))
+            || (isOwner && input.includeClaimedInput && pending.status === 'queued' && pending.providerAction !== null
+            && isSessionTranscriptKeptOutsideHome(sessionRow.currentStorageState,
+                (await readExternalLinkedInputAuthority([{ id: input.sessionId, currentStorageState: sessionRow.currentStorageState }],
+                    undefined, tx)).has(input.sessionId)))) ? {
             id: pending.id, seq: 0, localId: pending.localId, sidechainId: null, messageRole: pending.messageRole,
             content: pending.content, deliveryResolution: null, acceptedTurnKind: null, acceptedTurnId: null,
             turnStartWitnessId: pending.turnStartWitnessId, targetExecutionRunId: pending.targetExecutionRunId,
@@ -76,7 +80,7 @@ export async function readCommittedSessionMessageInTx(tx: Tx, input: Readonly<{
             transcriptObservationProvenance: null, inputAdmissionReceipt: pending.inputAdmissionReceipt,
             authorAccountId: pending.authorAccountId,
         } : null;
-    const message = row ?? claimedEntry;
+    const message = row ?? pendingEntry;
     const inputDisposition = !message && pending?.status === 'queued'
         && normalizePendingRequestedActionV1(pending.requestedAction, 'stored').kind === 'recover_execution_run'
         && isUnclaimedUnavailableExecutionRunInput(pending.targetExecutionRunId, pending)
@@ -93,7 +97,7 @@ export async function readCommittedSessionMessageInTx(tx: Tx, input: Readonly<{
                 failureCause: { phase: 'turn_start', failureReason: 'permission_denied', providerErrorCode: delivery.reason } }
             : null)
         : null;
-    const turnId = witnessedTurnId ?? claimedEntry?.turnStartWitnessId;
+    const turnId = witnessedTurnId ?? pendingEntry?.turnStartWitnessId;
     const turnRow = 'localId' in input && turnId ? await tx.sessionTurn.findUnique({
         where: { sessionId_turnId: { sessionId: input.sessionId, turnId } },
         select: {
