@@ -35,7 +35,7 @@ import { createFiniteTransferRecipient, openFiniteTransfer } from '@happier-dev/
 import { PreparedTransferRpcResponseV1Schema } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 // The daemon owner verifies the running closure; these fixtures run from source.
-const UNVERIFIED_RUNTIME = { entrypoint: null, tree: null, builtAt: null, manifestVerified: false } as const;
+const UNVERIFIED_RUNTIME = { entrypoint: null, tree: null, builtAt: null } as const;
 
 const healthSwitchContext = { credentialHealthSwitchLeases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry<import("@happier-dev/protocol").QualifiedConnectedAccountServiceRef>(), };
 
@@ -602,7 +602,7 @@ describe('startDaemonRuntimeBootstrap', () => {
     // startDaemon verifies the running closure once (a full read + hash of every bundled file);
     // the daemon state must carry that identity, not a second verification of its own.
     const runningRuntime = { entrypoint: '/opt/happier/cli/versions/v1/package-dist/index.mjs', tree: 'package-dist' as const,
-      builtAt: '2026-11-14T02:13:36.653Z', manifestVerified: true };
+      builtAt: '2026-11-14T02:13:36.653Z' };
     let published: Record<string, unknown> | undefined;
     const result = await startDaemonRuntimeBootstrap({
       api: {} as never,

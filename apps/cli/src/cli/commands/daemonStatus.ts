@@ -236,7 +236,7 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
       console.log(`  CLI Version: ${runningState.startedWithCliVersion}`);
       if (runningState.startedWithRuntimeEntrypoint) {
         console.log(`  Runtime: ${runningState.startedWithRuntimeEntrypoint}`);
-        console.log(`  Runtime Built: ${runningState.startedWithRuntimeBuiltAt ?? '(unverified)'}`);
+        console.log(`  Runtime Built: ${runningState.startedWithRuntimeBuiltAt ?? '(unknown)'}`);
       }
       if (runningState.httpPort) {
         console.log(`  HTTP Port: ${runningState.httpPort}`);

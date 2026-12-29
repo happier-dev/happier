@@ -40,11 +40,10 @@ describe('resolveRunningCliRuntimeIdentity', () => {
       entrypoint,
       tree: 'package-dist',
       builtAt: '2026-07-30T03:46:27.372Z',
-      manifestVerified: true,
     });
   });
 
-  it('reports an unverifiable bundle rather than implying it is current', () => {
+  it('reports no build date for a bundle that has none recorded', () => {
     const root = createRoot();
     const outputDir = join(root, 'dist');
     mkdirSync(outputDir, { recursive: true });
@@ -56,7 +55,6 @@ describe('resolveRunningCliRuntimeIdentity', () => {
       entrypoint: join(outputDir, 'index.mjs'),
       tree: 'dist',
       builtAt: null,
-      manifestVerified: false,
     });
   });
 
@@ -72,7 +70,6 @@ describe('resolveRunningCliRuntimeIdentity', () => {
       entrypoint: join(root, 'src', 'index.ts'),
       tree: 'source',
       builtAt: null,
-      manifestVerified: false,
     });
   });
 

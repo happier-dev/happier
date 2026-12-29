@@ -521,7 +521,7 @@ export async function startDaemon(
   const runningRuntime = resolveRunningCliRuntimeIdentity();
   logger.infoFile(
     `[DAEMON RUN] Runtime ${runningRuntime.tree ?? 'unknown'} ${runningRuntime.entrypoint ?? '(unresolved)'}`
-    + ` built ${runningRuntime.builtAt ?? '(unverified)'}`,
+    + ` built ${runningRuntime.builtAt ?? '(unknown)'}`,
   );
   logger.debugLargeJson('[DAEMON RUN] Environment', getEnvironmentInfo());
 

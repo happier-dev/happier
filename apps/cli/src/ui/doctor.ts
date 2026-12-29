@@ -235,7 +235,7 @@ export async function runDoctorCommand(filter?: 'all' | 'daemon'): Promise<void>
             console.log(`  CLI Version: ${state.startedWithCliVersion}`);
             if (state.startedWithRuntimeEntrypoint) {
                 console.log(`  Runtime: ${state.startedWithRuntimeEntrypoint}`);
-                console.log(`  Runtime Built: ${state.startedWithRuntimeBuiltAt ?? '(unverified)'}`);
+                console.log(`  Runtime Built: ${state.startedWithRuntimeBuiltAt ?? '(unknown)'}`);
             }
             if (state.httpPort) {
                 console.log(`  HTTP Port: ${state.httpPort}`);
