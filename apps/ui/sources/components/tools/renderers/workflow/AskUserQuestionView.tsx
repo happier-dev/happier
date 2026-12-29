@@ -1097,7 +1097,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     );
                 }
             }
-            return 'sent';
+            return outcome === 'waiting' ? 'waiting' : 'sent';
         } catch (error) {
             if (readPermissionActionDisposition(error) === 'outcomeUnknown') {
                 markPermissionAnswerUnconfirmed(answerRequestKey, error);

@@ -194,6 +194,7 @@ import { AgentInputExpansionToggle } from './components/AgentInputExpansionToggl
 import { AgentInputPermissionRequests } from './components/AgentInputPermissionRequests';
 import { useRetainedToolCallLocations } from '@/utils/sessions/permissions/useRetainedToolCallLocations';
 import { useOptionalSessionTranscriptSource, useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { withoutAnswered } from '@/components/sessions/transcript/source/waitingAnswers';
 import { useComposerFieldTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import { resolveArmedComposerContinuation, type ArmedRouteContinuation } from './components/agentContinuationSubmitPresentation';
 import { AgentInputSubmitButton } from './components/AgentInputSubmitButton';
@@ -901,8 +902,10 @@ function createPastedTextSource(name: string, text: string, bytes: Uint8Array): 
 }
 
 const AgentInputAttentionRequestsWithLocations = React.memo(function AgentInputAttentionRequestsWithLocations(
-    props: Omit<AgentInputPermissionRequestsProps, 'permissionLocationsById' | 'approvalLocationsByArtifactId'>,
+    allProps: Omit<AgentInputPermissionRequestsProps, 'permissionLocationsById' | 'approvalLocationsByArtifactId'>
+        & Readonly<{ capStyle: StyleProp<ViewStyle>; onCapHeight: (height: number) => void }>,
 ) {
+    const { capStyle, onCapHeight, ...props } = allProps;
     const source = useSessionTranscriptSource();
     const committedMessageIdsOldestFirst = source.useMessageIdsOldestFirst();
     const committedMessagesById = source.useMessagesById();
@@ -932,6 +935,18 @@ const AgentInputAttentionRequestsWithLocations = React.memo(function AgentInputA
         props.questionRequests,
     ]));
 
+    // Answered already, and the Home keeps it for the computer: the call's row says so, and the tray asks nothing more.
+    // Without a row here the tray stays the one place that shows the answer.
+    const answeredPermissionIds = source.useWaitingAnswerIds?.(props.permissionRequests);
+    const answeredQuestionIds = source.useWaitingAnswerIds?.(props.questionRequests ?? NO_COMPOSER_PERMISSION_REQUESTS);
+    const { permissionRequests, questionRequests } = React.useMemo(() => {
+        const shownInRow = (ids: readonly string[] | undefined) => ids?.filter((id) => permissionLocationsById.get(id)) ?? [];
+        return {
+            permissionRequests: withoutAnswered(props.permissionRequests, shownInRow(answeredPermissionIds)),
+            questionRequests: props.questionRequests && withoutAnswered(props.questionRequests, shownInRow(answeredQuestionIds)),
+        };
+    }, [answeredPermissionIds, answeredQuestionIds, permissionLocationsById, props.permissionRequests, props.questionRequests]);
+
     const approvalLocationsByArtifactId = useRetainedToolCallLocations(React.useMemo(() => {
         const approvals = (props.approvalRequests ?? []).filter(isBuiltInOpenApprovalArtifactForSession).map((request) => ({
             artifactId: request.artifact.id,
@@ -958,13 +973,24 @@ const AgentInputAttentionRequestsWithLocations = React.memo(function AgentInputA
         props.sessionId,
     ]));
 
+    // Nothing left to ask: no cap either, whose negative margin would pull the text line up.
+    const empty = permissionRequests.length + (questionRequests?.length ?? 0) + (props.approvalRequests?.length ?? 0) === 0;
+    React.useEffect(() => {
+        if (empty) onCapHeight(0);
+    }, [empty, onCapHeight]);
+    if (empty) return null;
     return (
-        <AgentInputPermissionRequests
-            {...props}
-            serverId={source.serverId ?? undefined}
-            permissionLocationsById={permissionLocationsById}
-            approvalLocationsByArtifactId={approvalLocationsByArtifactId}
-        />
+        <View testID="agentInput.permissionRequests.fixed" style={capStyle}
+            onLayout={(event) => onCapHeight(event.nativeEvent.layout.height)}>
+            <AgentInputPermissionRequests
+                {...props}
+                permissionRequests={permissionRequests}
+                questionRequests={questionRequests}
+                serverId={source.serverId ?? undefined}
+                permissionLocationsById={permissionLocationsById}
+                approvalLocationsByArtifactId={approvalLocationsByArtifactId}
+            />
+        </View>
     );
 });
 
@@ -3009,7 +3035,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         const available = Math.max(1, (props.maxPanelHeight ?? screenHeight) - viewerComposerReserve);
         return Math.max(0, available - (composerBlockHeightPx - composerAttentionHeightPx));
     }, [composerAttentionHeightPx, composerBlockHeightPx, props.maxPanelHeight, screenHeight, viewerComposerReserve]);
-    const composerAttentionRequestsNode = React.useMemo(() => {
+    const updateComposerAttentionHeight = React.useCallback((height: number) => updateLayoutHeight(setComposerAttentionHeightPx, height), []);
+    const attentionCapStyle = embeddedPanel ? null : isMobileLayoutWidth(screenWidth) ? styles.attentionCapPhone : styles.attentionCap;
+    const fixedComposerAttentionRequestsNode = React.useMemo(() => {
         if (!attentionRequestSessionId || !hasComposerAttentionRequests) return null;
         const sharedProps: Omit<AgentInputPermissionRequestsProps, 'permissionLocationsById'> = {
             sessionId: attentionRequestSessionId,
@@ -3034,8 +3062,10 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             },
             fadeVisibility: permissionRequestsFades.visibility,
         };
-        return <AgentInputAttentionRequestsWithLocations {...sharedProps} />;
+        return <AgentInputAttentionRequestsWithLocations {...sharedProps} capStyle={attentionCapStyle} onCapHeight={updateComposerAttentionHeight} />;
     }, [
+        attentionCapStyle,
+        updateComposerAttentionHeight,
         canApprovePermissions,
         composerApprovalRequests,
         composerPermissionRequests,
@@ -3051,18 +3081,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         props.questionRequests,
         attentionRequestSessionId,
     ]);
-    const fixedComposerAttentionRequestsNode = composerAttentionRequestsNode ? (
-        <View
-            testID="agentInput.permissionRequests.fixed"
-            style={embeddedPanel ? null : isMobileLayoutWidth(screenWidth) ? styles.attentionCapPhone : styles.attentionCap}
-            onLayout={(event) => {
-                updateLayoutHeight(setComposerAttentionHeightPx, event.nativeEvent.layout.height);
-            }}
-        >
-            {composerAttentionRequestsNode}
-        </View>
-    ) : null;
-
     const submitCustomModel = React.useCallback((value: string) => {
         const normalized = value.trim();
         if (!normalized) return;

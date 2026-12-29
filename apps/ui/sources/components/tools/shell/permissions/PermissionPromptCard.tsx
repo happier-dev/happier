@@ -163,7 +163,7 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
     const answerWaits = Boolean(transcriptSource.useWaitingAnswer?.(props.executionRun === undefined && footerPermission
         ? { id: footerPermission.id, turnId: footerPermission.turnId } : null));
 
-    if (props.disabledReason === 'inactive') {
+    if (props.disabledReason === 'inactive' && !answerWaits) {
         return null;
     }
 

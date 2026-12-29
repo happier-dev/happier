@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import { SessionPendingPromptCards } from '@/components/tools/shell/permissions/SessionPendingPromptCards';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
+import { useSessionWaitingAnswerIds, withoutAnswered } from '@/components/sessions/transcript/source/waitingAnswers';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { groupPendingSessionRequestsByRun } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { useSession, useSessionMessages } from '@/sync/domains/state/storage';
@@ -9,7 +10,8 @@ import { listPendingPermissionRequests, listPendingUserActionRequests } from '@/
 
 /**
  * One exact session's waiting requests (permission and user-action prompts), through the canonical
- * request readers. `prompts` is null while there is nothing to decide.
+ * request readers. `prompts` is null while there is nothing to decide. `unanswered` leaves out what the Home already
+ * keeps an answer for: such a request still shows its card with that answer, and asks nothing.
  */
 export function useSessionPendingPrompts(address: SessionAddress, runId?: string) {
     const session = useSession(address.sessionId, address.serverId);
@@ -22,7 +24,15 @@ export function useSessionPendingPrompts(address: SessionAddress, runId?: string
         const userActions = runRequests?.filter(request => request.kind === 'user_action') ?? listPendingUserActionRequests(session, messages);
         return permissions.length + userActions.length > 0 ? { permissions, userActions } : null;
     }, [messages, runId, session]);
-    return { session, prompts };
+    const requests = React.useMemo(() => prompts ? [...prompts.permissions, ...prompts.userActions] : [], [prompts]);
+    const answeredIds = useSessionWaitingAnswerIds(address.sessionId, requests);
+    const unanswered = React.useMemo(() => {
+        if (!prompts || answeredIds.length === 0) return prompts;
+        const permissions = withoutAnswered(prompts.permissions, answeredIds);
+        const userActions = withoutAnswered(prompts.userActions, answeredIds);
+        return permissions.length + userActions.length > 0 ? { permissions, userActions } : null;
+    }, [answeredIds, prompts]);
+    return { session, prompts, unanswered };
 }
 
 /**

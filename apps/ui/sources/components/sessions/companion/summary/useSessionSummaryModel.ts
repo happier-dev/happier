@@ -28,6 +28,7 @@ import {
 import { useSessionRecap } from './useSessionRecap';
 import { listPendingRequestListsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { useOptionalSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { useSessionWaitingAnswerIds } from '@/components/sessions/transcript/source/waitingAnswers';
 import type { SessionPendingRequestLists } from '@happier-dev/session-core/pending';
 import { isTranscriptPendingRequestAnswerable } from '@/utils/sessions/deriveTranscriptInteraction';
 import { useSessionSummaryAwareness } from './useSessionSummaryAwareness';
@@ -141,16 +142,19 @@ export function useSessionSummaryModel(input: Readonly<{
     // Only what this viewer can answer now waits for them: the request owner's one verdict,
     // the same the chat tray and the Inbox consume. A Session whose runtime is away holds
     // its asks until it is back, and its freshness line says why.
+    const waitingRequests = React.useMemo(() => [...pendingRequests.permissionRequests, ...pendingRequests.userActionRequests], [pendingRequests]);
+    const answeredIds = useSessionWaitingAnswerIds(address?.sessionId ?? '', waitingRequests);
     const answerableRequests = React.useMemo((): SessionPendingRequestLists => {
+        // An answer the Home keeps for that runtime waits for the computer, no longer for the person.
         const answerable = (request: SessionPendingRequestLists['permissionRequests'][number]) =>
-            isTranscriptPendingRequestAnswerable(awarenessSource, request);
+            !answeredIds.includes(request.id) && isTranscriptPendingRequestAnswerable(awarenessSource, request);
         const permissionRequests = pendingRequests.permissionRequests.filter(answerable);
         const userActionRequests = pendingRequests.userActionRequests.filter(answerable);
         return permissionRequests.length === pendingRequests.permissionRequests.length
             && userActionRequests.length === pendingRequests.userActionRequests.length
             ? pendingRequests
             : Object.freeze({ permissionRequests, userActionRequests });
-    }, [awarenessSource, pendingRequests]);
+    }, [answeredIds, awarenessSource, pendingRequests]);
     const recap = useSessionRecap(address);
     const scm = React.useMemo(() => buildSessionScmSummary(scmSnapshot), [scmSnapshot]);
     const agentLabel = React.useMemo(() => readSessionAgentLabel(session), [session]);

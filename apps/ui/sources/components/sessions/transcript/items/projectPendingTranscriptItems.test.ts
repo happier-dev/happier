@@ -59,6 +59,19 @@ describe('Pending presentation: one section docked at the tail', () => {
         expect(items.at(-1)).toMatchObject({ kind: 'pending-queue', pendingMessages: [blocked, second, queued] });
     });
 
+    it('leaves no row and no gap for an answer that waits for the computer, and keeps one it cannot open or that was refused', () => {
+        const kept: PendingMessage = { id: 'kept', localId: 'kept', createdAt: 5, updatedAt: 5, text: '', rawRecord: null, source: 'server_pending',
+            pendingRequestedAction: { v: 3, kind: 'respond_to_agent' }, pendingNativeAnswer: { id: 'question', decision: 'reject' } };
+        const { pendingNativeAnswer: _answer, ...unopened } = kept;
+        const project = (pendingMessages: PendingMessage[], discardedMessages: Parameters<typeof projectPendingTranscriptItems>[0]['discardedMessages'] = []) =>
+            projectPendingTranscriptItems({ items: [], messageIdsOldestFirst: [], messagesById: {}, pendingMessages, discardedMessages });
+        expect(project([kept])).toEqual([]);
+        expect(project([kept, blocked])).toMatchObject([{ kind: 'pending-queue', pendingMessages: [blocked] }]);
+        expect(project([unopened])).toMatchObject([{ kind: 'pending-queue', pendingMessages: [unopened] }]);
+        const refused = { ...kept, discardedAt: 6, discardedReason: 'question_answer_mismatch' as const };
+        expect(project([], [refused])).toMatchObject([{ kind: 'pending-queue', discardedMessages: [refused] }]);
+    });
+
     it('docks discarded recovery controls in the tail section without an empty turn or duplicate tail', () => {
         const message: Message = { kind: 'user-text', id: 'user', localId: 'retry-local', createdAt: 3, seq: 1, text: 'Please continue' };
         const discarded = { ...blocked, discardedAt: 5, discardedReason: 'manual' as const };

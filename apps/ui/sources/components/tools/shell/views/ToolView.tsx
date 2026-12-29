@@ -14,6 +14,7 @@ import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
 import { Metadata } from '@happier-dev/session-core/state';
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import { PendingPromptPointer } from '../permissions/PendingPromptPointer';
+import { useToolAnswerWaits } from '../permissions/useToolAnswerWaits';
 import { renderToolPermissionFooter } from '../permissions/renderToolPermissionFooter';
 import { usePendingPromptLanding } from '../permissions/usePendingPromptPrimaryFocus';
 import { resolvePermissionRequestId } from '@/components/tools/renderers/core/resolvePermissionRequestId';
@@ -203,6 +204,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
 
     const toolForRendering = headerModel.toolForRendering;
     const isWaitingForPermission = headerModel.isWaitingForPermission && !isMachineOffline;
+    const answerWaits = useToolAnswerWaits(transcriptSource, toolForRendering);
     const pendingLanding = usePendingPromptLanding(resolvePermissionRequestId(toolForRendering), messageId);
     const pendingLandingToken = messageId ? pendingLanding?.token : undefined;
     React.useEffect(() => {
@@ -571,7 +573,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             {renderToolPermissionFooter({
                 tool: toolForRendering, toolName: normalizedToolName, sessionId, serverId: props.serverId, messageId,
                 metadata: props.metadata, canApprovePermissions: viewerCanAnswer, disabledReason: interaction.permissionDisabledReason,
-                showPrompt: showPermissionPromptsInTranscript && isWaitingForPermission,
+                showPrompt: (showPermissionPromptsInTranscript && isWaitingForPermission) || answerWaits,
                 composerPointer: !showPermissionPromptsInTranscript && isWaitingForPermission ? 'card' : undefined,
             })}
             {normalizedToolName === 'Script' && sessionId ? (

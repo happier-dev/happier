@@ -45,6 +45,7 @@ import { isGenericSubAgentToolName, isSubAgentTranscriptToolName } from '@happie
 import { buildToolCallMessageRouteId } from "@happier-dev/session-core/messages";
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { PendingPromptPointer } from '../permissions/PendingPromptPointer';
+import { useToolAnswerWaits } from '../permissions/useToolAnswerWaits';
 import { renderToolPermissionFooter } from '../permissions/renderToolPermissionFooter';
 import { McpAlwaysAllowSettledLineReporter } from '../permissions/McpAlwaysAllowDecision';
 import { usePendingPromptLanding } from '../permissions/usePendingPromptPrimaryFocus';
@@ -427,7 +428,9 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
                     : null
             : null;
 
-    const pendingUserActionStatusText = !isPendingUserAction
+    // An answer the Home keeps for the computer asks nothing more; the row shows it, wherever the question was answered.
+    const answerWaits = useToolAnswerWaits(transcriptSource, toolForRendering);
+    const pendingUserActionStatusText = !isPendingUserAction || answerWaits
         ? null
         : isAskUserQuestionToolName(toolForRendering.name)
             ? t('status.waitingForYourResponse')
@@ -445,7 +448,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         serverId: props.serverId, messageId: props.messageId, metadata: props.metadata,
         canApprovePermissions: interaction.canApprovePermissions && sourceInteraction.canApprovePermissions && transcriptSource.actions !== null,
         disabledReason: interaction.permissionDisabledReason,
-        showPrompt: asksPermissionHere,
+        showPrompt: asksPermissionHere || answerWaits,
         composerPointer: !showPermissionPromptsInTranscript && isWaitingForPermission ? 'timeline' : undefined,
     });
 

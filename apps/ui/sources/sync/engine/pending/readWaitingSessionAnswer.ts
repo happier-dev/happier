@@ -16,3 +16,11 @@ export function readWaitingSessionAnswer(
             && (scope === undefined || isPendingOutboxProjectionInScope(message, scope));
     })?.pendingNativeAnswer ?? null;
 }
+
+/** Of these waiting requests, the ids whose answer the Home already keeps: nobody is asked for them again. */
+export function listWaitingSessionAnswerIds(
+    messages: readonly PendingMessage[] | undefined,
+    requests: readonly Readonly<{ id: string; turnId?: string }>[],
+): readonly string[] {
+    return requests.flatMap(request => readWaitingSessionAnswer(messages, request) ? [request.id] : []);
+}

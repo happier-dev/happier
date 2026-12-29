@@ -87,8 +87,9 @@ export const WorkNeedsYouCard = React.memo(function WorkNeedsYouCard(
     () => ({ serverId: props.serverId, sessionId: props.sessionId }),
     [props.serverId, props.sessionId],
   );
-  const { session, prompts } = useSessionPendingPrompts(address, props.runId);
-  const asks = prompts ? describeWorkerAsks(prompts) : '';
+  const { session, prompts, unanswered } = useSessionPendingPrompts(address, props.runId);
+  // Everything answered already: the cards below show the answers, and the heading asks for nothing.
+  const asks = unanswered ? describeWorkerAsks(unanswered) : prompts ? null : item.status.word;
   const open = React.useCallback(() => onOpen(item), [item, onOpen]);
   const mark =
     item.agentId && hasAgentIconMark(item.agentId, theme) ? (
@@ -118,9 +119,11 @@ export const WorkNeedsYouCard = React.memo(function WorkNeedsYouCard(
             <Text numberOfLines={1} style={styles.title}>
               {item.title}
             </Text>
-            <Text numberOfLines={1} style={styles.asks}>
-              {asks || item.status.word}
-            </Text>
+            {asks === null ? null : (
+              <Text numberOfLines={1} style={styles.asks}>
+                {asks || item.status.word}
+              </Text>
+            )}
           </View>
         }
         meta={

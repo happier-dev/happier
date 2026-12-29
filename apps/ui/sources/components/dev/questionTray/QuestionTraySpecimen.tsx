@@ -4,9 +4,11 @@ import { StyleSheet } from 'react-native-unistyles';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 
 import { AgentInput } from '@/components/sessions/agentInput/AgentInput';
+import { KeptAnswerPage, specimenCall } from '@/components/dev/keptAnswer/KeptAnswerPage';
 import { AgentInputPermissionRequests } from '@/components/sessions/agentInput/components/AgentInputPermissionRequests';
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { createReadOnlySessionTranscriptSource } from '@/components/sessions/transcript/source/readOnlySessionTranscriptSource';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 
@@ -18,7 +20,7 @@ const noSuggestions = async () => [];
 const answerNowhere = async () => {};
 const NO_KINDS = Object.freeze([]);
 
-export const QUESTION_TRAY_SCENES = ['recommended', 'note', 'set', 'waiting', 'asleep', 'asleepStays'] as const;
+export const QUESTION_TRAY_SCENES = ['recommended', 'note', 'set', 'waiting', 'waitingSet', 'taken', 'refused', 'asleep', 'asleepStays'] as const;
 export type QuestionTrayScene = (typeof QUESTION_TRAY_SCENES)[number];
 
 const question = (
@@ -93,6 +95,14 @@ const SCENES: Record<
   waiting: {
     'dev-question-install': question('dev-turn-1', {}, INSTALL),
   },
+  waitingSet: {
+    'dev-question-install': question('dev-turn-1', {}, INSTALL),
+    'dev-question-device': question('dev-turn-2', {}, DEVICE),
+  },
+  taken: {},
+  refused: {
+    'dev-question-install': question('dev-turn-1', {}, INSTALL),
+  },
   asleep: {
     'dev-question-install': question('dev-turn-1', {}, INSTALL),
   },
@@ -119,10 +129,17 @@ const WAITING_ANSWER = {
   answers: { [INSTALL[0]!.question]: ['Internal track'] },
 };
 
+const WAITING_IDS = Object.freeze([WAITING_ANSWER.id]);
+const NO_IDS: readonly string[] = Object.freeze([]);
+const keepsAnswer = (scene: QuestionTrayScene) => scene === 'waiting' || scene === 'waitingSet';
+/** The scenes that need the question's own row beside the composer. */
+const isKeptScene = (scene: QuestionTrayScene) => keepsAnswer(scene) || scene === 'taken' || scene === 'refused';
+
 /**
  * Dev-only: the composer's question tray drawn by the real tray, prompt card and question form. `recommended` marks the
  * choice the agent recommends, `note` shows a recommendation that names no choice, `set` is two waiting questions sent
- * with one Send, `waiting` an answer the Home keeps until the computer is on, `asleep` and `asleepStays` an open question whose
+ * with one Send, `waiting` an answer the Home keeps until the computer is on (`waitingSet`: one of two questions),
+ * `taken` that answer once the agent has it and `refused` once the agent did not accept it, `asleep` and `asleepStays` an open question whose
  * computer sleeps and is or isn't woken by the answer. It docks on the real composer, or stands alone in a fixed room. Narrow windows page the tray as a phone
  * does. Answers go nowhere.
  */
@@ -136,12 +153,23 @@ export function QuestionTraySpecimen(
 ) {
   const [draft, setDraft] = React.useState('');
   const requests = SCENES[props.scene];
+  const serverId = useActiveServerAccountScope()?.serverId ?? null;
   const { answerUserAction } = props;
+  const calls = React.useMemo(() => {
+    if (!isKeptScene(props.scene)) return [];
+    if (props.scene === 'taken') return [specimenCall({ id: WAITING_ANSWER.id, tool: 'AskUserQuestion', input: { questions: INSTALL },
+      permission: { id: WAITING_ANSWER.id, status: 'approved', kind: 'user_action', turnId: WAITING_ANSWER.turnId,
+        questionAnswer: { id: WAITING_ANSWER.id, answers: WAITING_ANSWER.answers } } as Parameters<typeof specimenCall>[0]['permission'] })];
+    return Object.entries(requests).map(([id, request]) => specimenCall({ id, tool: request.tool, input: request.arguments,
+      permission: { id, status: 'pending', kind: 'user_action', turnId: request.turnId } }));
+  }, [props.scene, requests]);
   const source = React.useMemo(
     () => ({
       ...createReadOnlySessionTranscriptSource({
         sessionId: SESSION_ID,
-        messages: [],
+        // The active Home, so the row and the tray share one form as they do in a Session.
+        serverId,
+        messages: calls,
         agentState: AgentStateSchema.parse({ requests }),
         metadata: null,
         reducerState: null,
@@ -153,11 +181,12 @@ export function QuestionTraySpecimen(
           submitMessage: async () => {},
         },
       }),
-      useWaitingAnswer: () => props.scene === 'waiting' ? WAITING_ANSWER : null,
+      useWaitingAnswer: (request: Readonly<{ id: string }> | null) => keepsAnswer(props.scene) && request?.id === WAITING_ANSWER.id ? WAITING_ANSWER : null,
+      useWaitingAnswerIds: () => keepsAnswer(props.scene) ? WAITING_IDS : NO_IDS,
       useSleepingComputer: (enabled: boolean) => !enabled ? null : props.scene === 'asleep' ? ASLEEP
         : props.scene === 'asleepStays' ? ASLEEP_STAYS : null,
     }),
-    [requests, answerUserAction, props.scene],
+    [calls, requests, answerUserAction, props.scene, serverId],
   );
   const questionRequests = React.useMemo<readonly PendingPermissionRequest[]>(
     () =>
@@ -171,6 +200,8 @@ export function QuestionTraySpecimen(
       <View style={styles.tray}>
         <SessionTranscriptSourceProvider source={source}>
           {props.roomPx === null ? (
+            <KeptAnswerPage calls={calls} refusedId={props.scene === 'refused' ? WAITING_ANSWER.id : null}
+              refusal="question_answer_mismatch">
             <AgentInput
               sessionId={SESSION_ID}
               value={draft}
@@ -186,6 +217,7 @@ export function QuestionTraySpecimen(
               questionRequests={questionRequests}
               canApprovePermissions
             />
+            </KeptAnswerPage>
           ) : (
             <AgentInputPermissionRequests
               sessionId={SESSION_ID}

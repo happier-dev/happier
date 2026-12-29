@@ -478,6 +478,16 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
     ) : null;
     const canApproveExecPolicy = hasChoice('allow_execpolicy');
 
+    // The Home keeps the answer until the computer is back: it stands where its buttons were, and none is offered again.
+    // It outlives the Session's activity: the computer it waits for is what made the Session inactive.
+    if (waitingAnswer) {
+        return (
+            <View style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
+                <PermissionAnswerWaitingNotice testIDPrefix="permission-footer" answer={presentGivenPermissionAnswer(choices, waitingAnswer)} />
+            </View>
+        );
+    }
+
     if (disabledReason === 'inactive') {
         return null;
     }
@@ -507,15 +517,6 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
                         {disabledMessage}
                     </Text>
                 </View>
-            </View>
-        );
-    }
-
-    // The Home keeps the answer until the computer is back: it stands where its buttons were, and none is offered again.
-    if (waitingAnswer) {
-        return (
-            <View style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
-                <PermissionAnswerWaitingNotice testIDPrefix="permission-footer" answer={presentGivenPermissionAnswer(choices, waitingAnswer)} />
             </View>
         );
     }

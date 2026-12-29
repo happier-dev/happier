@@ -80,6 +80,27 @@ describe('QuestionSendGroup', () => {
     expect(text).not.toContain('Release notes · Mention it?');
   });
 
+  it('claims nothing about an answer that waits for the computer, and still moves on', async () => {
+    const moveOn = vi.fn();
+    const waits = (id: string) => ({ id, label: `Waits ${id}`, moveOn, send: vi.fn(async () => 'waiting' as const) });
+    const set = (questions: ReadonlyArray<React.ComponentProps<typeof ReadyQuestionEntry>['question']>) => (
+      <QuestionSendGroup>{questions.map(entry => <ReadyQuestionEntry key={entry.id} question={entry} ready />)}</QuestionSendGroup>
+    );
+    const mixed = await renderScreen(set([waits('q1'), { ...question('q2'), label: 'Went out' },
+      { id: 'q3', label: 'Broke', send: async () => ({ failure: 'Home unavailable' }) }]));
+    await mixed.pressByTestIdAsync('question-group-send');
+    // One question speaks for its own waiting answer; the outcomes are the other two.
+    expect(mixed.findByTestId('question-group-summary')?.props.children).toBe('sessionWork.questions.sentSome:{"sent":1,"total":2}');
+    expect(mixed.findByTestId('question-group-result:q1')).toBeNull();
+    expect(mixed.getTextContent()).toContain('Home unavailable');
+    await mixed.unmount();
+
+    const all = await renderScreen(set([waits('q4'), waits('q5')]));
+    await all.pressByTestIdAsync('question-group-send');
+    expect(all.findByTestId('question-group-results')).toBeNull();
+    expect(moveOn).toHaveBeenCalledOnce();
+  });
+
   it('moves on after each settled set while the group remains mounted', async () => {
     const firstMoveOn = vi.fn();
     const laterMoveOn = vi.fn();

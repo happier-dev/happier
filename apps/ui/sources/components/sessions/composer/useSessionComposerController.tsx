@@ -225,6 +225,7 @@ import { trackMessageSent } from "@/track";
 import { randomUUID } from "@/platform/randomUUID";
 import { shouldShowAbortButtonForSessionState, useSessionStatus } from "@/utils/sessions/sessionUtils";
 import { useSessionTranscriptSource } from "@/components/sessions/transcript/source/SessionTranscriptSourceContext";
+import { useUnansweredRequests } from "@/components/sessions/transcript/source/waitingAnswers";
 import { isContextCompactionRunning } from "@/components/sessions/transcript/events/contextCompactionLifecycleProjection";
 import { isComposerTrayQuestion } from '@/components/tools/renderers/workflow/askUserQuestionCardState';
 import { fireAndForget } from "@/utils/system/fireAndForget";
@@ -912,6 +913,9 @@ export function useSessionComposerController({
     const pendingPermissionRequests = pendingRequestLists.permissionRequests;
     const pendingQuestionRequests = React.useMemo(() => pendingRequestLists.userActionRequests.filter(isComposerTrayQuestion),
         [pendingRequestLists.userActionRequests]);
+    // What the composer's own text can still answer or decline: not what the Home already keeps an answer for.
+    const unansweredPermissionRequests = useUnansweredRequests(transcriptSource, pendingPermissionRequests);
+    const unansweredQuestionRequests = useUnansweredRequests(transcriptSource, pendingQuestionRequests);
     const intentionalRestartSourceEvents = useSessionIntentionalRestartSourceEvents();
     // One derivation of this Session's Home, used for routing and for every
     // capability/feature scope below. `routeServerId` is already the outer view's
@@ -7545,8 +7549,8 @@ export function useSessionComposerController({
         && !externalSessionOperationShell.blocksNewOperation && composerInputEffects.composerInputLock === null
         && transcriptInteraction.canApprovePermissions;
     const permissionRedirectTargets = React.useMemo<readonly PermissionRedirectTarget[]>(() => {
-        if (!canRedirectPermission || pendingPermissionRequests.length === 0) return NO_PERMISSION_REDIRECT_TARGETS;
-        const targets = pendingPermissionRequests.flatMap(request => {
+        if (!canRedirectPermission || unansweredPermissionRequests.length === 0) return NO_PERMISSION_REDIRECT_TARGETS;
+        const targets = unansweredPermissionRequests.flatMap(request => {
             const turnId = request.turnId?.trim();
             if (!turnId) return [];
             const choices = resolveSessionPermissionChoices({ toolName: request.tool, toolInput: request.arguments,
@@ -7562,7 +7566,7 @@ export function useSessionComposerController({
             return [{ requestId: request.id, turnId, label, choice }];
         });
         return targets.length > 0 ? targets : NO_PERMISSION_REDIRECT_TARGETS;
-    }, [canRedirectPermission, ownerMetadata, pendingPermissionRequests, sessionAccountScope, sessionAgentId]);
+    }, [canRedirectPermission, ownerMetadata, unansweredPermissionRequests, sessionAccountScope, sessionAgentId]);
     const redirectPermissions = React.useCallback((targets: readonly PermissionRedirectTarget[]) => {
         handleAgentInputSend({ permissionRedirect: targets });
     }, [handleAgentInputSend]);
@@ -8023,7 +8027,7 @@ export function useSessionComposerController({
                         : externalSendUnavailableReason ?? (walkthroughRecipient
                             ? t('agentStart.pane.replyTo', { agent: t('walkthrough.eyebrow') })
                         // A question waits in the tray above: typing here answers it too (lab R6 A1).
-                        : pendingQuestionRequests.length > 0
+                        : unansweredQuestionRequests.length > 0
                             ? t('tools.askUserQuestion.replyInOwnWords')
                             // An open Session invites a reply to its agent (calm-shell C2); without a known agent it keeps the open question.
                             : embedded?.composerPlaceholder ?? (agentInputAgentType

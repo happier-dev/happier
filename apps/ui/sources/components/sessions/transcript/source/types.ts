@@ -97,6 +97,8 @@ export type SessionTranscriptSource = Readonly<{
     usePendingUserActionRequest?(requestId: string | null): SessionPendingRequestLists['userActionRequests'][number] | null;
     /** The answer the Home keeps for one waiting request until the Session's computer is back; null when there is none. */
     useWaitingAnswer?(request: Readonly<{ id: string; turnId?: string }> | null): PendingNativeAnswerContent | null;
+    /** The same fact for a list of waiting requests: the ids the Home keeps an answer for, by a stable reference. */
+    useWaitingAnswerIds?(requests: readonly Readonly<{ id: string; turnId?: string }>[]): readonly string[];
     /** The Session's computer while it sleeps, for a request that waits for an answer; null when it doesn't or `enabled` is false. */
     useSleepingComputer?(enabled: boolean): SleepingComputer | null;
     useConnectionState(): 'live' | 'connecting' | 'offline' | 'static';

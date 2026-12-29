@@ -67,7 +67,7 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
     // Hooks are declared unconditionally above this point: a card that renders
     // inactive and later activates is the same instance, so its hook count must
     // not depend on this branch.
-    if (props.canApprovePermissions === false && props.disabledReason === 'inactive') {
+    if (props.canApprovePermissions === false && props.disabledReason === 'inactive' && !answerWaits) {
         return null;
     }
 

@@ -11,7 +11,8 @@ import { Text } from '@/components/ui/text/Text';
 import { workTextStyle } from '@/components/work/workTextStyle';
 import { t } from '@/text';
 
-export type GroupedQuestionResult = 'sent' | 'replaced' | 'unconfirmed' | Readonly<{ failure: string }>;
+/** `waiting`: the Home keeps the answer for the computer. The question itself says so, so no outcome repeats it. */
+export type GroupedQuestionResult = 'sent' | 'waiting' | 'replaced' | 'unconfirmed' | Readonly<{ failure: string }>;
 
 type ReadyQuestion = Readonly<{
     id: string;
@@ -25,7 +26,7 @@ type ReadyQuestion = Readonly<{
 /** A question as the group holds it: who asked it travels beside the question, never inside its words. */
 type GroupedQuestion = ReadyQuestion & Readonly<{ asker: string | null }>;
 
-type QuestionOutcome = Readonly<{ id: string; label: string; asker: string | null; result: GroupedQuestionResult }>;
+type QuestionOutcome = Readonly<{ id: string; label: string; asker: string | null; result: Exclude<GroupedQuestionResult, 'waiting'> }>;
 
 type QuestionGroupState = Readonly<{
     ready: readonly GroupedQuestion[];
@@ -72,11 +73,11 @@ function createReadyQuestionGroup() {
             publish({ sendingCount: sendingNow.length });
             try {
                 const results = await Promise.all(sendingNow.map(async ({ id, label, asker, send }) => ({ id, label, asker, result: await send() })));
-                publish({ results });
+                publish({ results: results.flatMap(({ result, ...outcome }) => result === 'waiting' ? [] : [{ ...outcome, result }]) });
                 // Its answers held their move while the rest were in flight. A question left to answer or an answer
                 // to fix keeps the person here.
-                const sent = sendingNow.filter((_, index) => results[index]?.result === 'sent');
-                settle(sent.map(({ id }) => id), sent[0]?.moveOn);
+                const answered = sendingNow.filter((_, index) => results[index]?.result === 'sent' || results[index]?.result === 'waiting');
+                settle(answered.map(({ id }) => id), answered[0]?.moveOn);
             } finally {
                 publish({ sendingCount: 0 });
             }

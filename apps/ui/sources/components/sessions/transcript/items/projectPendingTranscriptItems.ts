@@ -78,7 +78,8 @@ export function projectPendingTranscriptItems<T extends ChatListItem | WorkflowT
         discardedMessages: params.discardedMessages,
         waitingLocalId: readLocalIdWaitingForComputer(params.computerUnreachable, params.messageIdsOldestFirst, params.messagesById),
     });
-    const pending = params.pendingMessages.filter((message) => !isPendingToolAnswerDelivery(message)
+    // An answer the Home keeps for the computer stands on its question's own row; one this App can't open has only this row.
+    const pending = params.pendingMessages.filter((message) => !message.pendingNativeAnswer && !isPendingToolAnswerDelivery(message)
         && !isPendingTranscriptMessageHiddenByCrossover(message, crossover));
     const discarded = (params.discardedMessages ?? []).filter((message) => !isPendingTranscriptMessageHiddenByCrossover(message, crossover));
 

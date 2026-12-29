@@ -102,7 +102,7 @@ export const SessionActionConfirmationPromptCard = React.memo(function SessionAc
         }
     }, [actions, disabled, presentation, props.request.id, props.request.turnId, source]);
 
-    if (props.disabledReason === 'inactive') return null;
+    if (props.disabledReason === 'inactive' && !waitingAnswer) return null;
 
     return (
         <ApprovalPromptChrome

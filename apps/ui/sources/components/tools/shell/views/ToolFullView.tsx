@@ -19,6 +19,7 @@ import { useLocalSetting } from '@/sync/domains/state/storage';
 import { StyleSheet } from 'react-native-unistyles';
 import { t } from '@/text';
 import { normalizeToolCallForRendering } from "@happier-dev/session-core/tools";
+import { useToolAnswerWaits } from '../permissions/useToolAnswerWaits';
 import { renderToolPermissionFooter } from '../permissions/renderToolPermissionFooter';
 import { useSetting } from '@/sync/domains/state/storage';
 import { TextSelectabilityScope } from '@/components/ui/text/Text';
@@ -178,6 +179,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
     const [showDebug, setShowDebug] = React.useState<boolean>(toolViewShowDebugByDefault);
     const isWaitingForPermission =
         toolForRendering.permission?.status === 'pending' && toolForRendering.state !== 'completed';
+    const answerWaits = useToolAnswerWaits(source, toolForRendering);
 
     const normalizedSessionId = typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : null;
     const sidechainId = transcriptSidechainId;
@@ -215,7 +217,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
         tool: toolForRendering, toolName: normalizedToolName, sessionId: normalizedSessionId,
         serverId: serverId ?? undefined, metadata: metadata || null,
         canApprovePermissions: interaction.canApprovePermissions, disabledReason: interaction.permissionDisabledReason,
-        showPrompt: showPermissionPromptsInTranscript && isWaitingForPermission,
+        showPrompt: (showPermissionPromptsInTranscript && isWaitingForPermission) || answerWaits,
     });
 
     const handleToggleDebug = React.useCallback(() => {
