@@ -54,6 +54,7 @@ import {
     personalizeStepScope,
     personalizeStyleFieldLabel,
     personalizeStyleFieldValue,
+    showsPersonalizeToolDetail,
 } from './personalizeLabels';
 import type { PersonalizeFlow } from './usePersonalizeFlow';
 
@@ -299,7 +300,7 @@ function ConversationStep(props: Readonly<{ flow: PersonalizeFlow; testID: strin
 
 function ToolsStep(props: Readonly<{ flow: PersonalizeFlow; testID: string }>) {
     const { flow } = props;
-    const detailShown = flow.draft.toolDetail === 'default' || flow.draft.toolDetail === 'full';
+    const detailShown = showsPersonalizeToolDetail(flow.draft.toolDetail);
     return (
         <>
             <ChoiceSection title={t('personalize.toolsLabel')} scope="account" tiles>

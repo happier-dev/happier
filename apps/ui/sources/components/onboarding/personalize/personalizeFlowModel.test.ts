@@ -18,6 +18,8 @@ import {
     EMPTY_PERSONALIZE_PROGRESS,
 } from './personalizeFlowModel';
 
+import { describePersonalizeStep } from './personalizeLabels';
+
 const account: Settings = settingsDefaults;
 const local = localSettingsDefaults;
 
@@ -44,6 +46,12 @@ describe('Personalize choices', () => {
             notifyFinished: true,
             notifyPreview: true,
         });
+    });
+
+    it('distinguishes a tool detail-only change in Review', () => {
+        const choices = readPersonalizeChoices(account, local);
+        const detailed = { ...choices, toolDetail: 'full' as const };
+        expect(describePersonalizeStep('tools', detailed)).not.toBe(describePersonalizeStep('tools', choices));
     });
 
     it('writes only what a step changed, through each owner', () => {

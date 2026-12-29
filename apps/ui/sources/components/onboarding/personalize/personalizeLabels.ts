@@ -80,12 +80,20 @@ export function personalizeStyleFieldValue(field: StartingStyleField, value: str
     }
 }
 
+export function showsPersonalizeToolDetail(detail: PersonalizeChoices['toolDetail']): boolean {
+    return detail === 'default' || detail === 'full';
+}
+
 /** One line describing a step's choices, for the summary ("Turns · Summary"). */
 export function describePersonalizeStep(step: PersonalizeStepId, choices: PersonalizeChoices): string {
     switch (step) {
         case 'look': return `${personalizeLabels.theme(choices.theme)} · ${t('personalize.glassLabel')} ${personalizeLabels.glass(choices.glass)}`;
         case 'conversation': return `${personalizeLabels.transcriptLayout(choices.transcriptLayout)} · ${personalizeLabels.thinking(choices.thinking)}`;
-        case 'tools': return `${personalizeLabels.toolChrome(choices.toolChrome)} · ${personalizeLabels.toolTap(choices.toolTap)}`;
+        case 'tools': {
+            const values = [personalizeLabels.toolChrome(choices.toolChrome), personalizeLabels.toolTap(choices.toolTap)];
+            if (showsPersonalizeToolDetail(choices.toolDetail)) values.push(personalizeLabels.toolDetail(choices.toolDetail));
+            return values.join(' · ');
+        }
         case 'work': return `${personalizeLabels.listLayout(choices.listLayout)} · ${personalizeLabels.listDensity(choices.listDensity)}`;
         case 'attention': return personalizeLabels.attention(choices.attention);
         case 'notifications': {
