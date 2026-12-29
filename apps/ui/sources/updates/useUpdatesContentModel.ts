@@ -18,7 +18,7 @@ import { useActiveSessionMachineIds } from '@/sync/store/sessionActiveMachineHoo
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { registerUpdatesActionOwner, type UpdatesActionOwner } from './updatesActionRuntime';
 import { isUpdateItemBatchEligible } from './items/updateItem';
-import { getInstallablesRegistryEntries } from '@/capabilities/installablesRegistry';
+import { runNativeMachineUpdate } from './runNativeMachineUpdate';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 
@@ -175,17 +175,7 @@ export function useUpdatesContentModel(options: Readonly<{
                 ? { kind: 'local' } : { kind: 'machine', machineId: item.machineId } });
             return;
         }
-        if (item.subject.kind === 'agent-cli') {
-            await executeAction('machines.agents.install', { machineId: item.machineId, agentId: item.subject.agentId,
-                intent: 'update', consent: { vendorRecipe: true } });
-            return;
-        }
-        if (item.subject.kind === 'installable') {
-            const key = item.subject.key;
-            const entry = getInstallablesRegistryEntries().find(candidate => candidate.key === key);
-            if (entry) await executeAction('machines.capabilities.install', { machineId: item.machineId,
-                capabilityId: entry.capabilityId, method: 'upgrade' });
-        }
+        await runNativeMachineUpdate(item, executeAction);
     }, [executeAction, isThisComputerItem]);
 
     const { batch } = useUpdateBatch(updateScope, allItems, executeItem);

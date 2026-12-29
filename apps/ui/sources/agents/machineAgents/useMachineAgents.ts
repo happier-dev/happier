@@ -436,6 +436,7 @@ type MachineAgentsByMachineTarget = Readonly<{
     serverId: string;
     machineIds: readonly string[];
     load?: boolean;
+    accountLifetime?: ServerAccountScopeLifetime | null;
     /** The host's own Updates authority, for selection only; never changes inventory presence or refresh eligibility. */
     alwaysOnlineMachineId?: string | null;
 }>;
@@ -495,8 +496,9 @@ export function useMachineAgentsByMachine<T>(
     select?: (snapshot: MachineAgentsSnapshot, previous: T | undefined, online: boolean) => T,
 ): ReadonlyMap<string, T | MachineAgentsSnapshot> {
     const presented = useLayoutPresentationActive();
-    const { binding } = useServerCredentialAccountScopeBinding(target.serverId);
-    const lifetime = binding?.isCurrent() ? binding : null;
+    const { binding } = useServerCredentialAccountScopeBinding(target.accountLifetime === undefined ? target.serverId : null);
+    const accountLifetime = target.accountLifetime === undefined ? binding : target.accountLifetime;
+    const lifetime = accountLifetime?.isCurrent() ? accountLifetime : null;
     const idsKey = JSON.stringify([...new Set(target.machineIds)].sort());
     const machineIds = React.useMemo(() => JSON.parse(idsKey) as string[], [idsKey]);
     React.useEffect(() => {

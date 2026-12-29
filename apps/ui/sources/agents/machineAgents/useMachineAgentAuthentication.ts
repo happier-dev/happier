@@ -56,7 +56,7 @@ export function useMachineAgentAuthentication(input: Readonly<{
     // still loading (disabled, or one render behind enabling) must not publish an undetermined Connected
     // Account shape over it, which the next publication reverses and re-renders every consumer.
     const features = liveFeatures.status === 'loading' ? getCachedServerFeaturesSnapshot({ serverId }) ?? liveFeatures : liveFeatures;
-    const accountGroupsEnabled = useFeatureEnabled('connectedServices.accountGroups', { scopeKind: 'spawn', serverId });
+    const accountGroupsEnabled = useFeatureEnabled(enabled ? 'connectedServices.accountGroups' : null, { scopeKind: 'spawn', serverId });
     const localize = useProjectedPluginLocalizedTextResolver();
     const { present } = useConnectedAccountIdentityPrivacy();
     const teamIds = React.useMemo(() => readMachineAgentAuthenticationTeamIds({

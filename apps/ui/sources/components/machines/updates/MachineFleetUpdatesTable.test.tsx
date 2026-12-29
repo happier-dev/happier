@@ -158,3 +158,29 @@ it('draws no fact columns while no Machine of the fleet has answered: the count 
   expect(text).toContain(`Linux · ${t('machineDetailPage.offline')}`);
   await screen.unmount();
 });
+
+it('shows placed apps and tools without an operating-system answer and marks offline results in the stack and VoiceOver label', async () => {
+  const screen = await renderScreen(
+    <CoreCollectionScope>
+      <MachineFleetUpdatesTable testID="fleet" onOpen={vi.fn()} rows={[
+        row('build', { online: false, appsAndTools: { count: 2, partial: true } }),
+        row('fresh', { appsAndTools: { count: 0, partial: true } }),
+        row('ready', { appsAndTools: { count: 0, partial: false } }),
+      ]} />
+    </CoreCollectionScope>,
+  );
+  for (const width of [1100, 340]) {
+    await act(async () => {
+      invokeTestInstanceHandler(screen.findByTestId('fleet:stage'), 'onLayout', {
+        nativeEvent: { layout: { x: 0, y: 0, width, height: 600 } },
+      });
+    });
+    if (width === 1100) expect(screen.getTextContent()).toContain('Apps & tools');
+    expect(screen.getTextContent()).toContain('2 updates, some not checked');
+    expect(screen.getTextContent()).toContain('Last known');
+    expect(screen.getTextContent()).toContain('Up to date');
+    const rowNode = screen.tree.findAll(node => node.props.testID === 'machines.updates.row.build');
+    expect(rowNode.some(node => node.props.accessibilityLabel?.includes('Last known: 2 updates, some not checked'))).toBe(true);
+  }
+  await screen.unmount();
+});

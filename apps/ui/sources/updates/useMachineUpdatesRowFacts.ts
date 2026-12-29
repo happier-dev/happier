@@ -8,18 +8,13 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useServerScopedMachinePresentation } from '@/sync/store/hooks';
 import { useSessionActiveOnMachine } from '@/sync/store/sessionActiveMachineHooks';
 import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
-import type { MachineAgentUpdateFact } from '@/agents/machineAgents/useMachineAgents';
 
-import { buildMachineUpdateGroups } from './buildMachineUpdateGroups';
+import type { MachineAppsAndTools } from './buildMachineUpdateGroups';
 import type { UpdateItem } from './items/updateItem';
-import { useMachinesCapabilitySnapshots } from './machineCapabilitySnapshots';
-import { useMachineUpdateRuns } from './machineUpdateRuns';
+import { runNativeMachineUpdate } from './runNativeMachineUpdate';
 import { registerUpdatesActionOwner, type UpdatesActionOwner } from './updatesActionRuntime';
-import { useInstalledUpdates } from './useInstalledUpdates';
-import { useHomeGuestCliFacts } from './useHomeGuestCliFacts';
-
-const EMPTY_AGENTS_MAP: ReadonlyMap<string, readonly MachineAgentUpdateFact[]> = new Map();
-const EMPTY_INSTALLABLES: readonly [] = Object.freeze([]);
+import { useInstalledUpdates, useScopedMachineStoreUpdates } from './useInstalledUpdates';
+import { useMachineAppsAndToolsGroups } from './useMachineAppsAndToolsGroups';
 
 export type MachineUpdatesRowFacts = Readonly<{
     happier: Readonly<{
@@ -31,11 +26,15 @@ export type MachineUpdatesRowFacts = Readonly<{
         items: readonly StoreUpdateEntry[];
         host: StoreUpdateRowHost;
     }> | null;
+    appsAndTools: Readonly<{
+        group: MachineAppsAndTools;
+        onRun: (item: UpdateItem) => void;
+    }> | null;
 }>;
 
 /**
  * Narrow single-machine updates rows for Machine → Security (`MachineSecuritySection`):
- * Happier CLI row (`machines.cli.update`) and Store-installed rows for this Machine only.
+ * Happier CLI row (`machines.cli.update`) and the fleet’s Apps & tools rows for this Machine.
  * Never mounts fleet-wide `useUpdatesContentModel` (`useAppUpdateStatus`, `useThisComputerCliUpdate`,
  * `useActiveMachineFacts`, `useReleaseNotes*`, `useMachineUpdateFactsBackground`, or global session scans).
  */
@@ -67,27 +66,18 @@ export function useMachineUpdatesRowFacts(input: Readonly<{
     const layoutPresented = useLayoutPresentationActive();
     const screenFocused = useOptionalScreenIsFocused() !== false;
     const installed = useInstalledUpdates(installedQuery, layoutPresented && screenFocused, installedTarget);
-
-    const runs = useMachineUpdateRuns(updateScope);
-    const snapshots = useMachinesCapabilitySnapshots(serverId, machineIds, activeHomeScope?.accountId);
-
-    const home = useHomeGuestCliFacts(serverId);
-    const { groups } = React.useMemo(() => buildMachineUpdateGroups({
-        accountScope: updateScope,
-        storeUpdates: installed.view,
-        machines,
-        thisMachineId: null,
-        thisComputerItem: null,
-        runs,
-        machineAgents: EMPTY_AGENTS_MAP,
-        snapshots,
-        home,
-        installables: EMPTY_INSTALLABLES,
-    }), [home, installed.view, machines, runs, snapshots, updateScope]);
-
-    const runItem = React.useCallback(async (item: UpdateItem) => {
-        if (item.action.kind !== 'run' || item.subject.kind !== 'happier-cli') return;
-        await executeAction('machines.cli.update', { target: { kind: 'machine', machineId: item.machineId } });
+    const storeUpdates = useScopedMachineStoreUpdates(installed);
+    const groups = useMachineAppsAndToolsGroups({
+        serverId, machines, machineIds, accountScope: updateScope, binding: execution.binding,
+        observationAccountId: activeHomeScope?.accountId, storeUpdates,
+    });
+    const runItem = React.useCallback((item: UpdateItem) => {
+        if (item.action.kind !== 'run') return;
+        if (item.subject.kind === 'happier-cli') {
+            void executeAction('machines.cli.update', { target: { kind: 'machine', machineId: item.machineId } });
+        } else {
+            void runNativeMachineUpdate(item, executeAction);
+        }
     }, [executeAction]);
 
     const actionOwner = React.useRef<UpdatesActionOwner>({ scope: updateScope, machineOnly: true, groups });
@@ -107,17 +97,17 @@ export function useMachineUpdatesRowFacts(input: Readonly<{
     }), [installedQuery, storeApplied, storeExecute, storeGetSignal, storeReady]);
     const host = useStoreUpdateRowHost(storeRows);
 
-    const group = groups.find((candidate) => candidate.machineId === machineId);
-    const item = group?.items.find((candidate) => candidate.subject.kind === 'happier-cli') ?? null;
+    const group = groups.find(candidate => candidate.machineId === machineId);
+    const item = group?.items.find(candidate => candidate.subject.kind === 'happier-cli') ?? null;
     const storeItems = group?.storeItems ?? null;
-
+    const appsAndTools = group?.appsAndTools;
     const happier = React.useMemo(
-        () => (item ? { item, onRun: (next: UpdateItem) => { void runItem(next); }, sessionsRunning } : null),
+        () => (item ? { item, onRun: runItem, sessionsRunning } : null),
         [item, runItem, sessionsRunning],
     );
     const store = React.useMemo(
         () => (storeItems && storeItems.length > 0 ? { items: storeItems, host } : null),
         [host, storeItems],
     );
-    return { happier, store };
+    return { happier, store, appsAndTools: appsAndTools ? { group: appsAndTools, onRun: runItem } : null };
 }

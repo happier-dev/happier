@@ -2651,7 +2651,7 @@ export const english = {
     },
     machineFleetUpdates: {
         title: "Updates",
-        description: "Operating-system packages waiting on each machine of this Home. Happier’s own app, CLI and daemon updates stay in Settings → Updates.",
+        description: "System packages, apps and tools on this Home’s machines. Review rollout covers operating-system packages.",
         reviewRollout: "Review rollout…",
         statusWith: ({ count, total }: { count: number; total: number }) => count === total
             ? total === 1 ? 'This machine has updates' : `All ${total} machines have updates`
@@ -2667,6 +2667,11 @@ export const english = {
         columnAll: "All",
         columnRestart: "Restart",
         columnChecked: "Checked",
+        columnAppsAndTools: "Apps & tools",
+        appsNotChecked: "Not checked",
+        appsCount: ({ count }: { count: number }) => count === 1 ? `1 update` : `${count} updates`,
+        appsPartial: ({ updates }: { updates: string }) => `${updates}, some not checked`,
+        appsLastKnown: ({ updates }: { updates: string }) => `Last known: ${updates}`,
         checkedAsOf: ({ time }: { time: string }) => `As of ${time}`,
         offline: "Offline · not checked now",
         offlineCount: ({ count }: { count: number }) => `${count} offline`,

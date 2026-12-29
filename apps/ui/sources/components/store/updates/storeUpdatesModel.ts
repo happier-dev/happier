@@ -62,6 +62,7 @@ export type StoreUpdatesView = Readonly<{
   awaiting: number;
   /** Items the latest check could not reach, by their source's failure. */
   unchecked: number;
+  unreadMachineIds?: ReadonlySet<string>;
   /** Coverage of the latest finite reply, restricted to still-current held subjects. */
   freshness: Readonly<{ checked: number; tracked: number; checkedAt: number | null }>;
 }>;
@@ -173,7 +174,8 @@ export function captureStoreUpdateBasis(rows: readonly InstalledRow[]): Readonly
 export function buildStoreUpdates(
   rows: readonly InstalledRow[],
   results: RegistryUpdateCheckResultV1['results'],
-  check?: Pick<RegistryUpdateCheckState, 'checkedAt' | 'failed' | 'basis' | 'attemptedAt'>,
+  check?: Pick<RegistryUpdateCheckState, 'checkedAt' | 'failed' | 'basis' | 'attemptedAt'>
+    & Readonly<{ checkedAppEnvironmentIds?: ReadonlySet<string> }>,
   plugins: readonly StorePluginUpdateEntry[] = [],
 ): StoreUpdatesView {
   const pluginUpdates = new Map<string, StorePluginUpdateEntry[]>();
@@ -187,6 +189,10 @@ export function buildStoreUpdates(
       : `${result.kind}:${result.key}`, result.upstream]),
   );
   const byKind = new Map<StoreUpdateKind, StoreUpdateEntry[]>();
+  const unreadMachineIds = new Set<string>();
+  const markUnread = (machineIds: readonly string[]) => {
+    for (const id of machineIds) unreadMachineIds.add(id);
+  };
   let tracked = 0;
   let awaiting = 0;
   let unchecked = 0;
@@ -227,19 +233,25 @@ export function buildStoreUpdates(
       tracked += 1;
       const updates = pluginUpdates.get(row.key);
       if (!updates?.some(update => update.observation)) {
+        markUnread(installations.map(({ materialization }) => materialization.machineId));
         if (attemptedAt !== null) unchecked += installations.length || 1;
         complete = false;
         continue;
       }
       const reportedMachines = new Set(updates.flatMap(update => update.observation && update.machineId ? [update.machineId] : []));
-      const missing = reportedMachines.size > 0
-        ? installations.filter(({ materialization }) => !reportedMachines.has(materialization.machineId)).length
-        : 0;
+      const unreadPlacements = reportedMachines.size > 0
+        ? installations.filter(({ materialization }) => !reportedMachines.has(materialization.machineId))
+        : [];
+      const missing = unreadPlacements.length;
+      markUnread(unreadPlacements.map(({ materialization }) => materialization.machineId));
       const failedPlacements = updates.filter(update => update.state === 'unchecked').length;
       unchecked += missing + failedPlacements;
       if (missing > 0 || failedPlacements > 0) complete = false;
       else if (updates.every(update => update.observation)) successful += 1;
       for (const update of updates) {
+        if (!update.observation || update.state === 'unchecked') {
+          markUnread(update.machineId ? [update.machineId] : installations.map(({ materialization }) => materialization.machineId));
+        }
         if (!update.observation) { complete = false; continue; }
         const pluginEntry: StoreUpdateEntry | null = update.state === 'unchecked'
           ? { key: row.key, row, state: 'unchecked', reason: update.reason, from: update.from, to: null }
@@ -260,7 +272,10 @@ export function buildStoreUpdates(
     // App provenance stays private to the Environment. Only its tracker's supplied observations establish tracking.
     // Before a check answers, an App without an observation is awaiting it; after, it has no source that publishes versions.
     if (row.kind === 'app' && !checked.has(`app:${row.native.environment.id}`)) {
-      if (check?.checkedAt == null) awaiting += 1;
+      if (check?.checkedAt == null && !check?.checkedAppEnvironmentIds?.has(row.native.environment.id)) {
+        awaiting += 1;
+        markUnread(readStoreInstalledMachineIds(row));
+      }
       continue;
     }
     const item = readTracked(row);
@@ -295,6 +310,10 @@ export function buildStoreUpdates(
             };
     }
     const upstream = latest && latest.state !== 'unchecked' ? latest : recorded;
+    if (row.kind === 'app'
+      && (!upstream || upstream.state === 'unchecked' || latest?.state === 'unchecked')) {
+      markUnread(readStoreInstalledMachineIds(row));
+    }
     if (!entry && upstream?.state === 'update_available') {
       entry = {
         key: row.key,
@@ -327,6 +346,7 @@ export function buildStoreUpdates(
     tracked,
     awaiting,
     unchecked,
+    ...(unreadMachineIds.size ? { unreadMachineIds } : {}),
     freshness: { checked: successful, tracked, checkedAt: attemptedAt },
   };
 }
@@ -358,8 +378,10 @@ export function isStoreUpdateActionable(entry: StoreUpdateEntry): boolean {
 
 /** Placement comes from native inventory, never from the Machine being viewed or its availability. */
 export function readStoreUpdateMachineIds(entry: StoreUpdateEntry): readonly string[] {
-  const row = entry.row;
-  if (entry.machineId) return [entry.machineId];
+  return entry.machineId ? [entry.machineId] : readStoreInstalledMachineIds(entry.row);
+}
+
+function readStoreInstalledMachineIds(row: InstalledRow): readonly string[] {
   switch (row.kind) {
     case 'app': {
       const link = row.native.runtimeTargetLink;

@@ -15,7 +15,7 @@ import { checkRegistryAppUpdatesV1, createAppCatalogIndexReadsV1, createRegistry
     RegistryFetchResponseV1Schema, REGISTRY_ACTION_INPUT_SCHEMAS_V1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_FORMAT_ADAPTERS_V1,
     isUserGitHubRegistrySourceV1, registrySourceSupportsKindV1, resolveRegistryFetchPlanV1,
     type RegistrySourceDescriptorV1, type RegistryFetchRequestV1, type RegistryActionIdV1,
-    type RegistryFormatAdapterV1, type RegistryHostDepsV1, type RegistryListPageV1,
+    type RegistryFormatAdapterV1, type RegistryHostDepsV1, type RegistryListPageV1, type RegistryUpdateCheckResultV1,
 } from '@happier-dev/protocol/registries';
 import { readPromptLibraryCatalogRecordV1, updatePromptLibraryRegistrySourcesV1,
     type PromptLibraryStackActionPortV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -41,6 +41,8 @@ import { useOrderedMachinePresence } from '@/sync/domains/machines/reachability/
 import { resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains/machines/administration/executionTarget';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { areCredentialsEqual } from '@/auth/storage/tokenStorage';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { BotTemplatePreviewResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getPromptLibraryCatalogValue, subscribePromptLibraryCatalogSnapshots } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
@@ -159,7 +161,8 @@ export function useRegistryCarrierRecovery(needsMachine: boolean, refresh: (sour
 type RegistryActionInput = ReturnType<(typeof REGISTRY_ACTION_INPUT_SCHEMAS_V1)[RegistryActionIdV1]['parse']>;
 type RegistryActionOutput = ReturnType<(typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1)[RegistryActionIdV1]['parse']>;
 type SourceCatalogProjection = Awaited<ReturnType<PromptLibraryStackActionPortV1['readCatalog']>>;
-type RegistrySessionMemo = { values: Map<string, { revision: string; value: RegistryActionOutput }>;
+type AppUpdateDemand = Extract<ReturnType<(typeof REGISTRY_ACTION_INPUT_SCHEMAS_V1)['registries.updates.check']['parse']>, { kind: 'app' }>;
+type RegistrySessionMemo = { values: Map<string, { revision: string; value: RegistryActionOutput; appDemand?: AppUpdateDemand }>;
     pendingSourceCatalog: ScopedResolutionSingleFlight<SourceCatalogProjection>;
     pendingReads: ScopedResolutionSingleFlight<RegistryActionOutput>;
     refreshReads: Set<string>; rateLimitedUntil: Map<string, number>;
@@ -186,6 +189,35 @@ function registryReadKey(actionId: RegistryActionIdV1, input: RegistryActionInpu
     const key = JSON.stringify([actionId, Object.fromEntries(Object.entries(input)
         .filter(([key, value]) => key !== 'refresh' && !(key === 'query' && value === '')))]);
     return machineId === undefined ? key : `${key}:${JSON.stringify(machineId)}`;
+}
+
+/** Sample existing, revision-qualified App checks. Opening a fleet view never runs the registry host. */
+export function readMemoizedRegistryAppUpdates(binding: ServerCredentialAccountScopeBinding | null,
+    environments: AppUpdateDemand['environments']) {
+    const checkedAppEnvironmentIds = new Set<string>();
+    const resultsByEnvironment = new Map<string, Readonly<{
+        checkedAt: number;
+        result?: RegistryUpdateCheckResultV1['results'][number];
+    }>>();
+    const memo = binding?.isCurrent() && binding.credentialKey
+        ? sessionMemos.get(JSON.stringify([binding.scope.serverId, binding.scope.accountId])) : undefined;
+    if (memo && binding?.credentialKey === resolveAuthCredentialsScopeKey(memo.credentials)) {
+        const revisions = new Map(environments.map(item => [item.environmentId, item.expectedRevision]));
+        for (const { value, appDemand } of memo.values.values()) {
+            if (!appDemand || !('results' in value) || !('checkedAt' in value)) continue;
+            const results = new Map(value.results.filter(item => item.kind === 'app').map(item => [item.key, item]));
+            for (const { environmentId, expectedRevision } of appDemand.environments) {
+                if (revisions.get(environmentId) !== expectedRevision) continue;
+                if ((resultsByEnvironment.get(environmentId)?.checkedAt ?? -1) > value.checkedAt) continue;
+                resultsByEnvironment.set(environmentId, { checkedAt: value.checkedAt, result: results.get(environmentId) });
+            }
+        }
+    }
+    const results = [...resultsByEnvironment].flatMap(([id, entry]) => {
+        checkedAppEnvironmentIds.add(id);
+        return entry.result ? [entry.result] : [];
+    });
+    return { checkedAppEnvironmentIds, results };
 }
 
 /** Explicit read refresh is an owner-local memo operation, not an unapproved wire field. */
@@ -551,7 +583,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
         const runAction = async (readSignal: AbortSignal | undefined): Promise<RegistryActionOutput> => {
             let result: RegistryActionOutput;
             if (appCheck && !machineId) {
-                const appDemand = admitted as Extract<ReturnType<(typeof REGISTRY_ACTION_INPUT_SCHEMAS_V1)['registries.updates.check']['parse']>, { kind: 'app' }>;
+                const appDemand = admitted as AppUpdateDemand;
                 const [{ requestHomeDomain }, { DeploymentEnvironmentGetResultV1Schema }, { readDeploymentEnvironmentArtifactV1 }] = await Promise.all([
                     import('@/sync/api/home/homeServerActionTransport'),
                     import('@happier-dev/protocol/deployments/deploymentActionsV1'),
@@ -600,7 +632,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
             }
             if (cacheable
                 && (!appCheck || 'results' in result && result.results.every(item => item.upstream.state !== 'unchecked'))) {
-                memo.values.set(key, { revision, value: result });
+                memo.values.set(key, { revision, value: result, ...(appCheck ? { appDemand: admitted as AppUpdateDemand } : {}) });
             }
             return result;
         };

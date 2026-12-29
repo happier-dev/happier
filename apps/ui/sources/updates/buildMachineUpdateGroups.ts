@@ -1,4 +1,5 @@
-import { readStoreUpdateMachineIds, type StoreUpdateEntry, type StoreUpdatesView } from '@/components/store/updates/storeUpdatesModel';
+import type { MachinePresetUpdateFacts } from '@/components/machines/setup/useMachinePresetUpdates';
+import { isStoreUpdateActionable, readStoreUpdateMachineIds, type StoreUpdateEntry, type StoreUpdatesView } from '@/components/store/updates/storeUpdatesModel';
 import type { MachineAgentUpdateFact } from '@/agents/machineAgents/useMachineAgents';
 import { buildMachineUpdateFactsRequest } from '@/capabilities/requests';
 import { getInstallablesRegistryEntries, type InstallableDepDataLike } from '@/capabilities/installablesRegistry';
@@ -33,6 +34,13 @@ export type UpdatesGroup = Readonly<{
     items: readonly UpdateItem[];
     /** Shared Store items; placement is reported by the installed-item owner. */
     storeItems?: readonly StoreUpdateEntry[];
+    appsAndTools?: MachineAppsAndTools;
+}>;
+
+export type MachineAppsAndTools = Readonly<{
+    summary: Readonly<{ count: number; partial: boolean }>;
+    items: readonly UpdateItem[];
+    presets: MachinePresetUpdateFacts['updates'];
 }>;
 
 type InstallableEntry = ReturnType<typeof getInstallablesRegistryEntries>[number];
@@ -104,6 +112,11 @@ function appendMachineTools(
 
 type MachineUpdateGroupInputs = MachineUpdateItemInputs & Readonly<{
     storeUpdates?: StoreUpdatesView;
+    storeInventoryPartial?: boolean;
+    agentInventoryChecked?: ReadonlySet<string>;
+    presetUpdates?: ReadonlyMap<string, MachinePresetUpdateFacts>;
+    /** These Machines already belong to the calling surface's enrolled collection. */
+    enrolledOnly?: boolean;
     accountScope: ServerAccountScope | null;
     machines: readonly Machine[];
 }>;
@@ -175,7 +188,7 @@ export function buildMachineUpdateGroups(params: MachineUpdateGroupInputs): Read
             items,
         });
     }
-    const remotes = buildRemoteMachineUpdateFacts(params.machines, machineId, params.runs, params.snapshots, params.accountScope, params.home);
+    const remotes = buildRemoteMachineUpdateFacts(params.machines, machineId, params.runs, params.snapshots, params.accountScope, params.home, params.enrolledOnly);
     for (const remote of remotes) {
         const id = remote.machine.id;
         const activeAt = readMachineActivity(remote.machine).activeAt;
@@ -195,20 +208,49 @@ export function buildMachineUpdateGroups(params: MachineUpdateGroupInputs): Read
             items,
         });
     }
-    if (params.storeUpdates) {
-        const byMachine = new Map<string, StoreUpdateEntry[]>();
-        for (const section of params.storeUpdates.sections) {
-            for (const item of section.entries) {
-                for (const id of readStoreUpdateMachineIds(item)) {
-                    const entries = byMachine.get(id);
-                    if (entries) entries.push(item); else byMachine.set(id, [item]);
-                }
+    const byMachine = new Map<string, StoreUpdateEntry[]>();
+    for (const section of params.storeUpdates?.sections ?? []) {
+        for (const item of section.entries) {
+            for (const id of readStoreUpdateMachineIds(item)) {
+                const entries = byMachine.get(id);
+                if (entries) entries.push(item); else byMachine.set(id, [item]);
             }
         }
-        for (let index = 0; index < groups.length; index++) {
-            const group = groups[index]!;
-            groups[index] = { ...group, storeItems: group.machineId ? byMachine.get(group.machineId) ?? [] : [] };
+    }
+    for (let index = 0; index < groups.length; index++) {
+        const group = groups[index]!;
+        if (!group.machineId) continue;
+        const id = group.machineId;
+        const storeItems = byMachine.get(id) ?? [];
+        if (!params.enrolledOnly) {
+            if (params.storeUpdates) groups[index] = { ...group, storeItems };
+            continue;
         }
+        const pendingStoreCount = storeItems.filter(item =>
+            (item.row.kind === 'app' || item.row.kind === 'plugin') && isStoreUpdateActionable(item)).length;
+        const nativeItems = group.items.filter(item => item.subject.kind === 'agent-cli' || item.subject.kind === 'installable');
+        const items = nativeItems.filter(item => {
+            const state = item.lastKnownState ?? item.state;
+            return state === 'available' || state === 'required' || state === 'failed' || state === 'running' || state === 'ready';
+        });
+        const preset = params.presetUpdates?.get(id);
+        const presets = preset?.updates ?? [];
+        const partial = params.storeInventoryPartial === true || params.storeUpdates?.unreadMachineIds?.has(id) === true
+            || !params.agentInventoryChecked?.has(id) || preset?.partial !== false
+            || !nativeItems.every(item => {
+                const state = item.lastKnownState ?? item.state;
+                return state !== 'unknown' && state !== 'checking' && state !== 'offline';
+            })
+            || !tools.installables.every(entry => readProbe(params.snapshots.get(id) ?? null, entry.capabilityId)?.ok === true);
+        groups[index] = {
+            ...group,
+            ...(params.storeUpdates ? { storeItems } : {}),
+            appsAndTools: {
+                summary: { count: items.length + pendingStoreCount + presets.length, partial },
+                items,
+                presets,
+            },
+        };
     }
     return { groups, uncheckedMachineCount, checkedAt };
 }

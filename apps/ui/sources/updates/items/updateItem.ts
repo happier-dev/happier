@@ -57,6 +57,8 @@ export type UpdateItem = Readonly<{
      * `offline`: the machine is not connected; last-known versions only.
      */
     state: UpdateItemState;
+    /** Version comparison retained when reachability hides the current action. */
+    lastKnownState?: UpdateItemState;
     /** Whole percent, only when the producer reports a real fraction. */
     progressPercent: number | null;
     step: UpdateItemStep;

@@ -82,9 +82,8 @@ function resolveRow(item: UpdateItem, params: Readonly<{
 }>): UpdateItem {
     const state = params.state
         ?? (item.cachedRelease ? cachedVersionState : versionState)(item.currentVersion, item.latestVersion);
-    if (params.online === null) return { ...item, state: 'unknown', action: { kind: 'none' } };
-    if (!params.online) {
-        return { ...item, state: 'offline', action: { kind: 'none' } };
+    if (params.online !== true) {
+        return { ...item, state: params.online === null ? 'unknown' : 'offline', lastKnownState: state, action: { kind: 'none' } };
     }
     if (params.task.running) {
         return { ...item, state: 'running', step: params.task.step, action: { kind: 'none' } };

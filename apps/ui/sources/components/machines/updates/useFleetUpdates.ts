@@ -3,9 +3,13 @@ import * as React from 'react';
 import { selectMachineCollectionMembership } from '@/components/settings/machines/collection/machineCollectionModel';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { useMachinePresenceSummaries, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { retainKeyedRows, retainShallow } from '@/sync/domains/state/structuralSharing';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useMachineListForServerSelection } from '@/sync/store/hooks';
+import { useInstalledMachineUpdateView } from '@/updates/useInstalledUpdates';
+import { useMachineAppsAndToolsGroups } from '@/updates/useMachineAppsAndToolsGroups';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 
 import { useMachineUpdatesPage } from '../security/useMachineUpdatesPage';
@@ -42,7 +46,7 @@ function useFleetUpdateFacts(serverId: string) {
   const presence = useMachinePresenceSummaries(serverId, machineIds, undefined, sameOnlineFlags);
   const online = React.useMemo(() => presence.map(summary => summary.presenceOnline ?? null), [presence]);
   const entries = useMachineUpdatesPage({ serverId, machineIds, enabled: machineIds.length > 0 });
-  return { members, online, entries };
+  return { members, machineIds, online, entries };
 }
 
 /** The Machines column's badge reads only the update-available count. */
@@ -57,7 +61,13 @@ export function useFleetUpdates(serverId: string): Readonly<{
   rows: readonly FleetUpdatesRow[];
   summary: FleetUpdatesSummary;
 }> {
-  const { members, online, entries } = useFleetUpdateFacts(serverId);
+  const { members, machineIds, online, entries } = useFleetUpdateFacts(serverId);
+  const scope = selectActiveServerAccountScopeForServer(useActiveServerAccountScope(), serverId);
+  const store = useInstalledMachineUpdateView(scope);
+  const groups = useMachineAppsAndToolsGroups({
+    serverId, machines: members, machineIds, accountScope: scope, binding: store.binding, observationAccountId: scope?.accountId,
+    storeUpdates: store.view, storeInventoryPartial: store.inventoryPartial,
+  });
   const previous = React.useRef<readonly FleetMachine[] | null>(null);
   const machines = React.useMemo(() => {
     const names = resolveMachineDisplayNames(members);
@@ -74,10 +84,11 @@ export function useFleetUpdates(serverId: string): Readonly<{
     );
     return previous.current;
   }, [members, online]);
-  const rows = React.useMemo(
-    () => orderFleetUpdatesRows(machines.map((machine, index) => readFleetUpdatesRow(machine, entries[index]))),
-    [entries, machines],
-  );
+  const rows = React.useMemo(() => {
+    const byMachineId = new Map(groups.map(group => [group.machineId, group.appsAndTools?.summary]));
+    return orderFleetUpdatesRows(machines.map((machine, index) => readFleetUpdatesRow(machine, entries[index],
+      byMachineId.get(machine.machineId))));
+  }, [entries, groups, machines]);
   const summary = React.useMemo(() => summarizeFleetUpdates(rows), [rows]);
   return { machines, rows, summary };
 }
