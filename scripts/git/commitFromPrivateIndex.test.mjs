@@ -90,6 +90,25 @@ test('merges with changes landed elsewhere and keeps open edits in both checkout
   assert.equal(b.git('status', '--short'), '');
 });
 
+test('a name that a landing and a draft both added is not in the open file twice', t => {
+  const start = "import { one } from './one.js';\n\nimport { two } from './two.js';\n\n" + numbered.replaceAll('line', '// line');
+  const { a, b } = setup(t, { 'import.ts': start, 'declared.ts': start });
+  const said = [];
+  t.mock.method(console, 'error', line => said.push(line));
+  const open = "import { hex, bytes } from './hex.js';\n" + start;
+  a.write('import.ts', open);
+  const draft = start.replace('// line 5\n', '// line 5\nexport const mine = 1;\nfunction same() {}\n');
+  a.write('declared.ts', draft);
+  b.write('import.ts', start.replace("'./two.js';\n", "'./two.js';\nimport { hex, text } from './hex.js';\n").replace('// line 20\n', '// line 20\nhex(text);\n'));
+  b.write('declared.ts', start.replace('// line 25\n', '// line 25\nfunction same() {}\n'));
+  b.land(['import.ts', 'declared.ts']);
+  catchUp(a.root);
+  assert.equal(a.read('import.ts'), open.replace("'./two.js';\n", "'./two.js';\nimport { text } from './hex.js';\n").replace('// line 20\n', '// line 20\nhex(text);\n'));
+  // Two whole declarations may differ, so their author decides; the open file stays as it was and is named.
+  assert.equal(a.read('declared.ts'), draft);
+  assert.match(said.join('\n'), /declared\.ts/u);
+});
+
 test('never undoes a landed line: a conflicting file is kept, refused, and lands after the author merged it', t => {
   const { a, b, landed } = setup(t, { 'file.txt': numbered, 'other.txt': 'other\n' });
   b.write('file.txt', numbered.replace('line 5\n', 'line 5 from b\n'));

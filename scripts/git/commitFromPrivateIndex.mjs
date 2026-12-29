@@ -123,8 +123,29 @@ function contains(repo, draft, base, landed) {
   }));
 }
 
+/** Leaves out a name that the text already imports from the same module. */
+function importOnce(text) {
+  const seen = new Set();
+  return text.replace(/^import (type )?(?:\{([^{}]*)\}|([\w$]+)) from (['"][^'"\n]+['"]);?\r?\n/gmu, (line, type = '', names, whole, from) => {
+    const all = whole ? [whole] : names.split(',').map(name => name.trim()).filter(Boolean);
+    const fresh = all.filter(name => !seen.has(`${type}${from} ${Boolean(whole)} ${name}`));
+    for (const name of fresh) seen.add(`${type}${from} ${Boolean(whole)} ${name}`);
+    if (fresh.length === all.length) return line;
+    return fresh.length ? line.replace(names, ` ${fresh.join(', ')} `) : '';
+  });
+}
+
+/** How often the text declares each name at its top level. */
+function declared(text) {
+  const count = new Map();
+  for (const [, kind, name] of text.matchAll(/^(?:export )?(?:default )?(?:declare )?(?:abstract )?(?:async )?(function|class|const|let|var|type|interface|enum)\*? ([\w$]+)/gmu)) {
+    count.set(`${kind} ${name}`, (count.get(`${kind} ${name}`) ?? 0) + 1);
+  }
+  return count;
+}
+
 /** The draft plus everything that landed since base. `false` when both changed the same lines. */
-function combine(repo, draft, base, landed) {
+function combine(repo, name, draft, base, landed) {
   if (draft === landed || base === landed) return draft;
   if (draft === base) return landed;
   if (!draft || !base || !landed) return false;
@@ -141,7 +162,14 @@ function combine(repo, draft, base, landed) {
     // 1 to 127 is the number of conflicts, 255 a file Git cannot merge.
     const merged = repo.raw(['merge-file', '-p', ...files], { encoding: 'buffer', exits: Array.from({ length: 256 }, (_, i) => i) });
     if (merged.status !== 0) return false;
-    return `${mode} ${repo.git(['hash-object', '-w', '--stdin'], { input: merged.stdout }).trim()}`;
+    let next = merged.stdout;
+    if (/\.[cm]?[jt]sx?$/u.test(name)) {
+      next = Buffer.from(importOnce(next.toString('latin1')), 'latin1');
+      const [draftNames, landedNames, names] = [files[0], files[2]].map(file => readFileSync(file, 'latin1')).concat(next.toString('latin1')).map(declared);
+      // Both added the same declaration at different places. Git sees no conflict there, but the file would not load.
+      if ([...names].some(([one, count]) => count > Math.max(draftNames.get(one) ?? 0, landedNames.get(one) ?? 0, 1))) return false;
+    }
+    return `${mode} ${repo.git(['hash-object', '-w', '--stdin'], { input: next }).trim()}`;
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -375,7 +403,7 @@ function advance(repo, to, scratch, merged = new Map(), from = repo.rev('HEAD'))
       const draft = here.get(name);
       const start = merged.get(name) ?? holdOf(repo, name);
       const base = start ? versions(repo, start, [name]).get(name) : old;
-      let next = combine(repo, draft, base, landed);
+      let next = combine(repo, name, draft, base, landed);
       // An old copy of a file that only a script writes holds nobody's work.
       if (next === false && madeByScript(name)) next = landed;
       // A file that never comes to rest waits for its author.
@@ -620,7 +648,7 @@ export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, 
         const next = paths.map(name => {
           const hold = merged.get(name) ?? holdOf(repo, name);
           const old = hold ? versions(repo, hold, [name]).get(name) : start.get(name);
-          const version = combine(repo, here.get(name), old, landed.get(name));
+          const version = combine(repo, name, here.get(name), old, landed.get(name));
           if (version === false) conflicts.push(name);
           else if (!version && !old && !landed.get(name)) throw new Error(`${name}: no such file`);
           return [name, version];
