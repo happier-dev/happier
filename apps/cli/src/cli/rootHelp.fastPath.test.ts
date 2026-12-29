@@ -95,7 +95,7 @@ describe('root help empty-registry fast path', () => {
     expect(help).toMatch(/^  comments list  \S.+$/m);
     expect(help).toMatch(/^  proposals create  \S.+$/m);
     expect(help).not.toContain('[object Object]');
-    expect(help).not.toMatch(/^  proposals decide  /m);
+    expect(help).toMatch(/^  proposals decide  \S.+$/m);
     expect(hoisted.admittedModuleLoadedSpy).not.toHaveBeenCalled();
     expect(hoisted.admittedLoadCallSpy).not.toHaveBeenCalled();
   });
