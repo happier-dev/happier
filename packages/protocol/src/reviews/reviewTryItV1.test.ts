@@ -36,4 +36,11 @@ describe('Try it evidence', () => {
     expect(findReviewTryItStepV1(tried, { ...address, row: 'eur' })).toBe(tried.steps[3]);
     expect(findReviewTryItStepV1(tried, { ...address, occurrence: 2 })).toBeNull();
   });
+
+  it('leaves a duplicate retained address unresolved without losing the next attempt', () => {
+    const tried = report('failed');
+    const duplicate = { ...tried, steps: [...tried.steps, tried.steps[0]!] };
+    expect(findReviewTryItStepV1(duplicate, address)).toBeNull();
+    expect(findReviewTryItStepV1(duplicate, { ...address, attempt: 2 })).toBe(tried.steps[1]);
+  });
 });

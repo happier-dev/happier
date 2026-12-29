@@ -150,6 +150,7 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
     round: reviewRound, reviewerId: step.reviewerId, machineId: input.workspace.machineId,
     tryIt: step.tryIt, answer: readReviewOutputRecord(answer),
     views: await collectReviewTryItViews({ round: reviewRound, reviewerId: step.reviewerId,
+      invocationRecordId: input.params.invocationRecordId ?? input.params.invocation.logicalInvocationRecordId,
       sessionId: input.sessionId, tryIt: step.tryIt, read: input.readTryItView }),
   });
   const service = createReviewRunCommentService({ cwd: input.workspace.path, scope: { workspace: input.workspace },

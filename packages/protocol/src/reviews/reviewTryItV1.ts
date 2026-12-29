@@ -43,6 +43,17 @@ const modelStepAddress = {
 };
 export const ReviewTryItModelStepRefV1Schema = lazyZodSchema(() => z.strictObject(modelStepAddress));
 
+export function normalizeReviewTryItStepAddressV1(
+  address: z.infer<typeof ReviewTryItModelStepRefV1Schema>,
+): ReviewTryItStepAddressV1 {
+  const { scenarioId, stepId, targetId, row, occurrence = 1, attempt = 1 } = address;
+  return { scenarioId, stepId, targetId, ...(row === undefined ? {} : { row }), occurrence, attempt };
+}
+
+export function reviewTryItStepAddressKeyV1(address: ReviewTryItStepAddressV1): string {
+  return JSON.stringify([address.scenarioId, address.stepId, address.targetId, address.row, address.occurrence, address.attempt]);
+}
+
 export const ReviewTryItModelReportV1Schema = lazyZodSchema(() => z.strictObject({
   scenarios: z.array(z.strictObject({
     scenarioId: Id, title: Id,
@@ -115,6 +126,8 @@ export const ReviewTryItStepResultV1Schema = lazyZodSchema(() => z.strictObject(
   ...stepAddressFields,
   title: Id,
   verdict: ReviewTryItVerdictV1Schema,
+  /** Source of the verdict. Older reports did not record its source. */
+  verification: z.optional(z.enum(['checked', 'self_reported', 'unavailable'])),
   expected: z.optional(z.string()),
   observed: z.optional(z.string()),
   /** Why the step was not carried out or not reached. */
@@ -138,7 +151,12 @@ export type ReviewTryItReportV1 = z.infer<typeof ReviewTryItReportV1Schema>;
 
 /** The step a finding or a saved test points to. Another attempt, row or target never stands in for it. */
 export function findReviewTryItStepV1(report: ReviewTryItReportV1, address: ReviewTryItStepAddressV1): ReviewTryItStepResultV1 | null {
-  return report.steps.find(step => step.scenarioId === address.scenarioId && step.stepId === address.stepId
-    && step.targetId === address.targetId && step.row === address.row
-    && step.occurrence === address.occurrence && step.attempt === address.attempt) ?? null;
+  const key = reviewTryItStepAddressKeyV1(address);
+  let match: ReviewTryItStepResultV1 | null = null;
+  for (const step of report.steps) {
+    if (reviewTryItStepAddressKeyV1(step) !== key) continue;
+    if (match) return null;
+    match = step;
+  }
+  return match;
 }

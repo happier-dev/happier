@@ -91,7 +91,7 @@ export type BrowserAutomationDaemonService = Readonly<{
   handBack(input: BrowserAutomationViewRef & BrowserControllerAuthority): Promise<Readonly<{ ok: boolean }>>;
   getStatus(view: BrowserAutomationViewRef): BrowserAutomationControllerStateV1;
   getTimeline(view: BrowserAutomationViewRef): BrowserAutomationTimelineV1;
-  readReviewActions(view: BrowserAutomationViewRef): readonly BrowserAutomationReviewAction[];
+  readReviewActions(view: BrowserAutomationViewRef): readonly BrowserAutomationReviewEvidence[];
   subscribeActionChapters: SubscribeRecordingActionChapters<BrowserAutomationViewRef>;
   closeView(view: BrowserAutomationViewRef): void;
   dispose(): void;
@@ -114,9 +114,15 @@ type BrowserAutomationReviewAction = Readonly<{
   check?: BrowserAutomationActionResultV1['check'];
 }>;
 
+type BrowserAutomationReviewEvidence = BrowserAutomationReviewAction & Readonly<{
+  timelineEntryId?: string;
+  ambiguousRequestId?: true;
+}>;
+
 type ViewRuntime = {
   view: BrowserAutomationViewRef;
   navigationGeneration: number;
+  timelineTruncated: boolean;
   timeline: Readonly<{ entry: BrowserAutomationTimelineEntryV1; review?: BrowserAutomationReviewAction }>[];
   inputControl: SurfaceInputControl;
   /** Browser-only provenance/projection; inputControl owns admission and effect settlement. */
@@ -168,6 +174,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     const created: ViewRuntime = {
       view: { browserSessionId: view.browserSessionId, viewId: view.viewId },
       navigationGeneration: 0,
+      timelineTruncated: false,
       timeline: [],
       inputControl: owners.getInputControl(view),
       activeAutomationRequestId: null,
@@ -190,6 +197,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
   ): void {
     runtime.timeline.push({ entry, ...(review ? { review } : {}) });
     if (runtime.timeline.length > TIMELINE_MAX_ENTRIES) {
+      runtime.timelineTruncated = true;
       runtime.timeline.splice(0, runtime.timeline.length - TIMELINE_MAX_ENTRIES);
     }
     if (chapterListenersByView.size === 0 || entry.startedAtMs === undefined || entry.finishedAtMs === undefined) return;
@@ -200,7 +208,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       finishedAtMs: entry.finishedAtMs,
       chapter: {
         v: 1,
-        chapterId: entry.automationRequestId,
+        chapterId: entry.timelineEntryId,
         ...(actionId ? { actionId } : {}),
         actionKind: entry.actionKind,
         // A chapter knows how an action ended, not every refusal; the reason carries that.
@@ -679,7 +687,27 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       });
     },
     readReviewActions(view) {
-      return runtimes.get(browserViewKey(view))?.timeline.flatMap(({ review }) => review ? [review] : []) ?? [];
+      const runtime = runtimes.get(browserViewKey(view));
+      if (!runtime) return [];
+      const { timeline, timelineTruncated } = runtime;
+      const seen = new Set<string>();
+      const duplicates = new Set<string>();
+      for (const { entry } of timeline) {
+        if (seen.has(entry.automationRequestId)) duplicates.add(entry.automationRequestId);
+        seen.add(entry.automationRequestId);
+      }
+      const evidence = new Map<string, BrowserAutomationReviewEvidence>();
+      for (const { review, entry } of timeline) {
+        if (!review) continue;
+        const { requestId, actionId, status } = review;
+        // Once the timeline has evicted an entry, the retained IDs alone cannot prove uniqueness.
+        if (timelineTruncated || duplicates.has(requestId)) {
+          if (!evidence.has(requestId)) evidence.set(requestId, { requestId, actionId, status, ambiguousRequestId: true });
+          continue;
+        }
+        evidence.set(requestId, { ...review, timelineEntryId: entry.timelineEntryId });
+      }
+      return [...evidence.values()];
     },
     getSupportedOperations: () => input.adapter.supportedOperations ?? null,
     subscribeActionChapters(view, listener) {

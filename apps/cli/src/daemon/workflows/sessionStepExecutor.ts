@@ -749,10 +749,21 @@ export function renderWorkflowSessionStepInput(params: Readonly<{
   result: Parameters<WorkflowStepExecutor>[0]['step']['result'];
   decisionMode?: Parameters<WorkflowStepExecutor>[0]['step']['decisionMode'];
   roleInstructions?: string;
+  invocationRecordId?: string;
 }>): string {
-  if (params.input.renderedText !== undefined) return params.input.renderedText;
   const review = params.input.values?.map(value => ReviewSessionInputV1Schema.safeParse(value)).find(value => value.success)?.data;
   const tryIt = review?.tryIt;
+  const round = tryIt && params.input.values?.map(value => ReviewPreparedRoundV1Schema.safeParse(value)).find(value => value.success)?.data.reviewRound;
+  const invocationRecordId = params.invocationRecordId;
+  const targets = review && tryIt && round && invocationRecordId && tryIt.targets.map(target => ({
+    ...target, viewId: reviewTryItViewIdV1(round, review.reviewerId, target.targetId, invocationRecordId),
+    ...(target.viewport ? { presetId: Object.entries(BROWSER_VIEWPORT_PRESETS)
+      .find(([, size]) => size.width === target.viewport?.width && size.height === target.viewport?.height)?.[0] } : {}),
+  }));
+  const viewInstruction = targets ? `Try only these targets in this Session's Browser: ${JSON.stringify(targets)}.` : undefined;
+  // Retry inherits the prior input. Only the prompt naming this invocation's views is reusable.
+  const frozen = params.input.renderedText;
+  if (frozen !== undefined && (!viewInstruction || frozen.split('\n').includes(viewInstruction))) return frozen;
   const effectiveResult = resolveWorkflowStepResultContractV1({
     result: params.result,
     ...(params.decisionMode !== undefined ? { decisionMode: params.decisionMode } : {}),
@@ -764,13 +775,7 @@ export function renderWorkflowSessionStepInput(params: Readonly<{
   const reviewGuidance = review && !tryIt
     ? `\n\n${REVIEW_CURRENT_FINDINGS_GUIDANCE}\nRate the quality of the reviewed changes from 1 to 5 in quality.score, with a one-line rationale in quality.rationale.`
     : '';
-  const round = tryIt && params.input.values?.map(value => ReviewPreparedRoundV1Schema.safeParse(value)).find(value => value.success)?.data.reviewRound;
-  const targets = review && tryIt && round && tryIt.targets.map(target => ({
-    ...target, viewId: reviewTryItViewIdV1(round, review.reviewerId, target.targetId),
-    ...(target.viewport ? { presetId: Object.entries(BROWSER_VIEWPORT_PRESETS)
-      .find(([, size]) => size.width === target.viewport?.width && size.height === target.viewport?.height)?.[0] } : {}),
-  }));
-  const tryItGuidance = targets && tryIt ? `\n\nTry only these targets in this Session's Browser: ${JSON.stringify(targets)}.
+  const tryItGuidance = viewInstruction && tryIt ? `\n\n${viewInstruction}
 Open ${tryIt.app.url} on each listed viewId with this Session as browserSessionId. Use the managed browser and set the listed viewport preset before testing. If a requested size is unavailable, explain the missing coverage.
 ${tryIt.signIn ? `Use Browser profile ${JSON.stringify(tryIt.signIn.profileId)}. Follow the Browser's ordinary sign-in and approval controls.\n` : ''}Use ${BROWSER_RECORDING_ACTION_IDS_V1.start} on each tested view and ${BROWSER_RECORDING_ACTION_IDS_V1.stop} after the final step. Keep the Browser open until you return the report and keep workspace files read-only.
 Use browser.automation.check for each expectation. If the check is unavailable, use waitFor or queryElements and describe the outcome. Include the automation request IDs for your steps.
@@ -1204,7 +1209,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       },
       ...(trackedTeamModelSelection ? {} : { trackedModelSelection: runtime.modelSelection }),
     }).snapshot : null;
-    const text = renderWorkflowSessionStepInput({ input: params.input, result: params.step.result,
+    const text = renderWorkflowSessionStepInput({ input: params.input, result: params.step.result, invocationRecordId,
       ...(params.step.decisionMode !== undefined ? { decisionMode: params.step.decisionMode } : {}),
       roleInstructions: deps.resolveRoleInstructions?.(params, prepared.existing) });
     const review = readWorkflowSessionReviewStep(params.input);

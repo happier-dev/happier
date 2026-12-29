@@ -81,7 +81,7 @@ async function setup(options: { startupFrame?: boolean; missingEncoder?: boolean
         } }),
     });
     const automationRoutes = createBrowserAutomationRoutes({ service: automation });
-    const chapterDelivered = vi.fn<(requestId: string) => void>();
+    const chapterDelivered = vi.fn<(chapterId: string) => void>();
     const liveStreamCaptureRegistry = options.avccCapture ? createMachineLiveStreamCaptureRegistry() : undefined;
     let liveCapture: MachineLiveStreamCaptureStartInput | undefined;
     liveStreamCaptureRegistry?.register({
@@ -253,14 +253,16 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
             });
             runtime.setNow(1_600);
             await expect(automate(runtime, 'after-dropped-frames')).resolves.toMatchObject({ status: 'succeeded' });
+            const [beforeFrame, missingButton, afterFrames] = runtime.automation
+                .getTimeline({ browserSessionId: 'session', viewId: 'view' }).entries;
             runtime.setNow(1_800);
             const stored = recordingResult(await runtime.execute('browser.recording.stop', { recordingId, navigationGenerationEnd: 0 }));
             expect(stored.actionChapters).toMatchObject([
-                { chapterId: 'before-first-frame', actionKind: 'snapshot',
+                { chapterId: beforeFrame?.timelineEntryId, actionKind: 'snapshot',
                     startOffsetMs: 100, endOffsetMs: 120, status: 'succeeded', requesterClass: 'agent' },
-                { chapterId: 'missing-button', actionKind: 'queryElements',
+                { chapterId: missingButton?.timelineEntryId, actionKind: 'queryElements',
                     startOffsetMs: 400, endOffsetMs: 420, status: 'failed', requesterClass: 'agent' },
-                { chapterId: 'after-dropped-frames', actionKind: 'snapshot',
+                { chapterId: afterFrames?.timelineEntryId, actionKind: 'snapshot',
                     startOffsetMs: 600, endOffsetMs: 620, status: 'succeeded', requesterClass: 'agent' },
             ]);
             expect(await runtime.execute('browser.recording.listForView', { browserSessionId: 'session', viewId: 'view' }))
@@ -270,7 +272,7 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
         } finally { await runtime.dispose(); }
     });
 
-    it('saves request IDs and dispatcher Action IDs without URL paths or click labels', async () => {
+    it('saves Browser event IDs and dispatcher Action IDs without URL paths or click labels', async () => {
         const runtime = await setup({ automationChapters: true });
         try {
             const startedAtMs = Date.now();
@@ -291,7 +293,8 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
             await expect(runtime.automation.execute({ ...request, automationRequestId: 'click', actionKind: 'click',
                 payload: { locator: '#submit', targetLabel: labelSecret },
             })).resolves.toMatchObject({ status: 'succeeded' });
-            expect(runtime.automation.getTimeline(view).entries).toMatchObject([
+            const entries = runtime.automation.getTimeline(view).entries;
+            expect(entries).toMatchObject([
                 { automationRequestId: 'navigate', targetSummary: { url } },
                 { automationRequestId: 'click', targetSummary: { targetLabel: labelSecret } },
             ]);
@@ -301,8 +304,8 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
                 ?.browserRecording?.actionChapters;
             expect(saved).toEqual(stored.actionChapters);
             expect(saved).toMatchObject([
-                { chapterId: 'navigate', actionId: 'browser.automation.navigate' },
-                { chapterId: 'click' },
+                { chapterId: entries[0]?.timelineEntryId, actionId: 'browser.automation.navigate' },
+                { chapterId: entries[1]?.timelineEntryId },
             ]);
             expect.soft(JSON.stringify(saved)).not.toContain(pathSecret);
             expect.soft(JSON.stringify(saved)).not.toContain(labelSecret);
@@ -347,12 +350,14 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
             expect(runtime.avccFrame(keyframe, 'image_keyframe')).toMatchObject({ ok: true });
             runtime.setNow(2_100);
             await automate(runtime, 'after-picture');
+            const [, firstOverlap, lastOverlap] = runtime.automation
+                .getTimeline({ browserSessionId: 'session', viewId: 'view' }).entries;
             runtime.setNow(2_300);
             const stored = recordingResult(await runtime.execute('browser.recording.stop', { recordingId, navigationGenerationEnd: 0 }));
             expect(stored.frameCount).toBe(2);
             expect(stored.actionChapters).toMatchObject([
-                { chapterId: 'overlaps-first-picture', startOffsetMs: 0, endOffsetMs: 10 },
-                { chapterId: 'overlaps-last-picture', startOffsetMs: 690, endOffsetMs: 700 },
+                { chapterId: firstOverlap?.timelineEntryId, startOffsetMs: 0, endOffsetMs: 10 },
+                { chapterId: lastOverlap?.timelineEntryId, startOffsetMs: 690, endOffsetMs: 700 },
             ]);
         } finally { await runtime.dispose(); }
     });
@@ -365,7 +370,7 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
         try {
             const recordingId = await startRecording(runtime);
             await expect(automate(runtime, 'before-discard')).resolves.toMatchObject({ status: 'succeeded' });
-            expect(runtime.chapterDelivered).toHaveBeenCalledWith('before-discard');
+            expect(runtime.chapterDelivered).toHaveBeenCalledTimes(1);
             vi.mocked(rm).mockImplementationOnce(async () => {
                 entered.resolve();
                 await release.promise;
@@ -375,11 +380,11 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
                 .catch((error: unknown) => error);
             await entered.promise;
             await expect(automate(runtime, 'during-discard')).resolves.toMatchObject({ status: 'succeeded' });
-            expect.soft(runtime.chapterDelivered).not.toHaveBeenCalledWith('during-discard');
+            expect.soft(runtime.chapterDelivered).toHaveBeenCalledTimes(1);
             release.resolve();
             expect(await discarded).toBe(removalFailure);
             await expect(automate(runtime, 'after-discard-failure')).resolves.toMatchObject({ status: 'succeeded' });
-            expect.soft(runtime.chapterDelivered).not.toHaveBeenCalledWith('after-discard-failure');
+            expect.soft(runtime.chapterDelivered).toHaveBeenCalledTimes(1);
         } finally {
             release.resolve();
             await runtime.dispose().catch((error: unknown) => { if (error !== removalFailure) throw error; });
@@ -454,8 +459,11 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
             runtime.frame();
             const view = { browserSessionId: 'session', viewId: 'view' };
             const chapterCount = runtime.automation.getTimeline(view).maxEntries + 1;
-            for (let action = 0; action < chapterCount; action++) await automate(runtime, `action-${action}`);
-            expect(runtime.automation.getTimeline(view).entries[0]?.automationRequestId).toBe('action-1');
+            await automate(runtime, 'action-0');
+            const firstChapterId = runtime.automation.getTimeline(view).entries[0]?.timelineEntryId;
+            for (let action = 1; action < chapterCount; action++) await automate(runtime, `action-${action}`);
+            const remainingEntries = runtime.automation.getTimeline(view).entries;
+            expect(remainingEntries[0]?.automationRequestId).toBe('action-1');
             pageGone = true;
             await runtime.closePage();
             await vi.waitFor(async () => expect(await runtime.execute('browser.recording.status', { recordingId }))
@@ -465,8 +473,8 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
             expect(media).toMatchObject([{ mediaKind: 'video', browserRecording: { outcomeReason: 'session_closed' } }]);
             const chapters = media[0]?.browserRecording?.actionChapters;
             expect(chapters).toHaveLength(chapterCount);
-            expect(chapters?.[0]?.chapterId).toBe('action-0');
-            expect(chapters?.at(-1)?.chapterId).toBe(`action-${chapterCount - 1}`);
+            expect(chapters?.[0]?.chapterId).toBe(firstChapterId);
+            expect(chapters?.at(-1)?.chapterId).toBe(remainingEntries.at(-1)?.timelineEntryId);
             // The person's own Stop, sent a moment too late, gets that same clip.
             expect(await runtime.execute('browser.recording.stop', { recordingId, navigationGenerationEnd: 0 }))
                 .toMatchObject({ ok: true, result: { status: 'finalized' } });
@@ -503,7 +511,7 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
             const stopping = runtime.execute('browser.recording.stop', { recordingId, navigationGenerationEnd: 0 });
             await entered.promise;
             await expect(automate(runtime, 'during-stop', 'getInteractionState')).resolves.toMatchObject({ status: 'succeeded' });
-            expect(runtime.chapterDelivered).not.toHaveBeenCalledWith('during-stop');
+            expect(runtime.chapterDelivered).not.toHaveBeenCalled();
             let drained = false;
             const hold = runtime.control.beginConfidentialityHold().then(() => { drained = true; });
             runtime.frame(Buffer.alloc(256 * 1024, 9));
@@ -537,6 +545,8 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
             runtime.frame(Buffer.alloc(256 * 1024, 1));
             await new Promise<void>(resolve => setImmediate(resolve));
             await expect(automate(runtime, 'public-action')).resolves.toMatchObject({ status: 'succeeded' });
+            const publicEventId = runtime.automation.getTimeline({ browserSessionId: 'session', viewId: 'view' })
+                .entries[0]?.timelineEntryId;
             runtime.setNow(2_000);
             const hold = runtime.control.beginConfidentialityHold();
             runtime.frame(Buffer.alloc(256 * 1024, 9));
@@ -552,7 +562,7 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
                 outcomeReason: 'policy_revoked', frameCount: 1, mediaRef: { mediaKind: 'video' },
             } } });
             const stored = recordingResult(stopped);
-            expect(stored.actionChapters.map(chapter => chapter.chapterId)).toEqual(['public-action']);
+            expect(stored.actionChapters.map(chapter => chapter.chapterId)).toEqual([publicEventId]);
             expect(parseSessionMediaMessageMeta(runtime.attachments[0]?.happier)?.inlineMedia).toMatchObject([
                 { browserRecording: { outcomeReason: 'policy_revoked', actionChapters: stored.actionChapters } },
             ]);

@@ -52,6 +52,43 @@ function request(
 }
 
 describe('browser automation daemon service', () => {
+  it('uses the Browser event as the chapter identity and withholds proof for a reused request ID', async () => {
+    const service = createBrowserAutomationDaemonService({ adapter: readOnlyAdapter() });
+    const chapters: string[] = [];
+    const unsubscribe = service.subscribeActionChapters(view, ({ chapter }) => chapters.push(chapter.chapterId));
+    try {
+      const inputs = request({ automationRequestId: 'reused' });
+      await expect(service.execute(inputs, { callerSessionId: view.browserSessionId }, 'browser.automation.snapshot'))
+        .resolves.toMatchObject({ status: 'succeeded' });
+      // The second event need not qualify as Review evidence to make its request ID ambiguous.
+      await expect(service.execute(inputs)).resolves.toMatchObject({ status: 'succeeded' });
+      const entries = service.getTimeline(view).entries;
+      expect(chapters).toEqual(entries.map(entry => entry.timelineEntryId));
+      expect(new Set(chapters).size).toBe(2);
+      expect(service.readReviewActions(view)).toEqual([
+        { requestId: 'reused', actionId: 'browser.automation.snapshot', status: 'succeeded', ambiguousRequestId: true },
+      ]);
+    } finally { unsubscribe?.(); service.dispose(); }
+  });
+
+  it('withholds Review evidence when an earlier occurrence of a request ID fell out of the timeline', async () => {
+    const service = createBrowserAutomationDaemonService({ adapter: readOnlyAdapter() });
+    try {
+      const inputs = request({ automationRequestId: 'reused' });
+      await service.execute(inputs);
+      const { maxEntries } = service.getTimeline(view);
+      if (maxEntries === undefined) throw new Error('Expected the Browser timeline to report its capacity.');
+      for (let index = 0; index < maxEntries - 1; index += 1) {
+        await service.execute(request({ automationRequestId: `filler_${index}` }));
+      }
+      await service.execute(inputs, { callerSessionId: view.browserSessionId }, 'browser.automation.snapshot');
+      expect(service.getTimeline(view).entries.filter(entry => entry.automationRequestId === 'reused')).toHaveLength(1);
+      expect(service.readReviewActions(view)).toEqual([
+        { requestId: 'reused', actionId: 'browser.automation.snapshot', status: 'succeeded', ambiguousRequestId: true },
+      ]);
+    } finally { service.dispose(); }
+  });
+
   it('leaves input admission to the input owner without a service preflight', async () => {
     const service = createBrowserAutomationDaemonService({ adapter: readOnlyAdapter() });
     try {
