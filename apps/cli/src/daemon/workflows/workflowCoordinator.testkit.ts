@@ -6,6 +6,7 @@ import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/wor
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import type { ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import type { WorkflowJsonValue } from './input';
 import { shouldPublishWorkflowSharedConversation } from './workflowConversation';
 import { materializeWorkflowContainerResult } from './workflowContainerResult';
@@ -24,7 +25,8 @@ export function withoutWorkflowStepRole(definition: WorkflowDefinitionV1, blockI
 
 /** Unit fixtures enter the real coordinator with the same frozen fields as production admission. */
 export function createTestWorkflowCoordinator(deps: Parameters<typeof createWorkflowCoordinator>[0],
-  roleSelection?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['roleSelection']) {
+  roleSelection?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['roleSelection'],
+  contributedActions: readonly ActionDefinitionV1[] = []) {
   const coordinator = createWorkflowCoordinator(deps);
   return { ...coordinator, run: async (input: Omit<CoordinatorRunInput, FrozenCoordinatorFields>
     & Partial<Pick<CoordinatorRunInput, FrozenCoordinatorFields>>) => {
@@ -41,8 +43,9 @@ export function createTestWorkflowCoordinator(deps: Parameters<typeof createWork
         authorization: input.authorization },
       admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
         readActionContract: async (id) => {
-          const spec = getActionSpec(ActionIdSchema.parse(id));
-          return freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(spec));
+          const definition = contributedActions.find(action => action.id === id)
+            ?? actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)));
+          return freezeWorkflowActionContractV1(definition);
         } } });
     if (!accepted.ok) throw new Error(`workflow_fixture_not_materialized:${JSON.stringify(accepted.error)}`);
     return coordinator.run({ ...accepted.snapshot, ...input,

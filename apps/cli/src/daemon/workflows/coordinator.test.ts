@@ -11,7 +11,10 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { InternalTaskReadInputSchema, InternalTaskTransitionInputSchema, InternalTaskSnapshotSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { WORK_A_LABELLED_QUEUE_EXAMPLE_V1, LABELLED_TASK_EVENT_SEED_V1 } from '@happier-dev/protocol/workflows/builtins/taskWorkExamples';
 import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
-import { createCommittedContributedActionSchemaReader } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
+import { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
+import { PLUGIN_MANIFEST as TRIAGE_MANIFEST } from '../../../../../packages/plugins/triage/src/manifest';
+import { PLUGIN_MANIFEST as GITHUB_MANIFEST } from '../../../../../packages/plugins/scm-github/src/manifest';
 import { duplicateWorkflowBlock, updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { resolveWorkflowRunStartInputsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -1035,7 +1038,11 @@ describe('workflow coordinator', () => {
         // role resolver and accepted-snapshot materializer select the executable leaf.
         defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) },
         availableAgentTargetKeys: [buildBackendTargetKeyV2(agentTarget)],
-      });
+      }, [TRIAGE_MANIFEST, GITHUB_MANIFEST].flatMap(source => {
+        // Admission freezes the optional GitHub comment Actions along with the Task steps.
+        const manifest = PluginPortableReleaseManifestV1Schema.parse(source);
+        return manifest.contributes.actions.map(action => projectDaemonContributedActionDefinition(manifest, action));
+      }));
       const run = { runId, definition: workflow, inputs: { base: 'main', reviewEngine: 'codex' }, executionTarget, authorization,
         triggerEventValues: [
           { event: LABELLED_TASK_EVENT_SEED_V1.eventRef, path: ['task', 'taskId'], value: 'task-1' },
