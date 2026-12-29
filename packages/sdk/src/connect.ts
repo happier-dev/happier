@@ -1099,7 +1099,11 @@ function createClient(
         || (actionSpec.id === 'usage.prices.get' && actionSpec.surfaces.api === true && actionSpec.sideEffectClass === 'read')
       );
     };
-    const requestedTarget = defaultTarget === undefined && options.target !== undefined && await executedAtHomeFromClearInput()
+    const sealedReviewRead = credential.encryption?.getLimitedTokenCaller && actionId === 'review.get'
+      && requestInput !== null && typeof requestInput === 'object' && 'reviewId' in requestInput
+      && typeof requestInput.reviewId === 'string'
+      && (await import('@happier-dev/protocol/reviews/reviewStart')).isSealedLimitedTokenReviewIdV1(requestInput.reviewId);
+    const requestedTarget = !sealedReviewRead && defaultTarget === undefined && options.target !== undefined && await executedAtHomeFromClearInput()
       ? undefined
       : options.target ?? defaultTarget;
     // A limited token holds single Session keys. It addresses the Session itself, also through a Machine-bound client.
@@ -1199,8 +1203,11 @@ function createClient(
         // Loaded only here: this module carries every Action id, and most calls name a target.
         const { isActionSpecReadActionIdV1, isWorkflowRunContentReadActionIdV1, isWorkflowRunSummaryActionIdV1 } = await import('@happier-dev/protocol/actions/actionIds');
         const homeCatalog = effectiveTarget === undefined && isActionSpecReadActionIdV1(actionId);
-        if (effectiveTarget === undefined && isWorkflowRunContentReadActionIdV1(actionId)) {
+        if (effectiveTarget === undefined && (isWorkflowRunContentReadActionIdV1(actionId) || sealedReviewRead)) {
           await sealLimitedInvocation?.();
+        }
+        if (sealedReviewRead && !protectedInvocation) {
+          throw new HappierTransportError('An encrypted Action requires an explicit target.', { code: 'target_required', requestId });
         }
         if (!protectedInvocation && !homeCatalog && !isWorkflowRunSummaryActionIdV1(actionId) && !await executedAtHomeFromClearInput()) {
           throw new HappierTransportError('An encrypted Action requires an explicit target.', {

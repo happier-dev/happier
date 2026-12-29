@@ -15,7 +15,7 @@ import { AgentModelsProbeObservationSchema, AgentSessionModesProbeObservationSch
   AgentConfigOptionsProbeObservationSchema, projectProbedConfigOptionDefinitions } from '@happier-dev/protocol/capabilities';
 import type { ActionExecuteFailure, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectAgentModelInventoryLimit } from '@happier-dev/protocol/actions/actionSpecs';
-import { MACHINE_DETAIL_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { MACHINE_DETAIL_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { readAcceptedWorkflowRunId } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -68,6 +68,7 @@ import { createMachineInventoryProbe } from './probeMachineInventory';
 import type { CliOriginalAccountMachineActionDispatch } from './machineTransport';
 import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
 import { readRequesterAccountActionContext, resolvePluginInvocationSecretCustody, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { isProvenLimitedTokenReview } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 
 type ModelInventoryItem = Readonly<{
   id: string;
@@ -333,6 +334,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
   serverIdentityId?: string;
   serverHttpBaseUrl?: string;
   credentials?: StoredCredentials;
+  installedCredentials?: StoredCredentials;
   readOwnedMachine?: import('./types').CliActionDepsParams['readOwnedMachine'];
   savedSecretOperationContext?: SavedSecretOperationContextV1;
   getSessionRoleContext?: () => import('@/session/roles/sessionRoleContext').SessionRoleContext;
@@ -404,8 +406,9 @@ export function createCliActionInventoryDeps(params: Readonly<{
     } satisfies ActionExecuteFailure);
   };
 
-  const readAccountSettings = async (operation = params.savedSecretOperationContext,
-    first?: Pick<Parameters<typeof import("@/settings/accountSettings/resolveAvailableAccountSettings").resolveAvailableAccountSettings>[0], 'waitForFirstRead' | 'signal'>): Promise<import('@happier-dev/protocol').AccountSettings | null> => {
+  const readAccountSettings = async (operation: SavedSecretOperationContextV1 | null | undefined = params.savedSecretOperationContext,
+    first?: Pick<Parameters<typeof import("@/settings/accountSettings/resolveAvailableAccountSettings").resolveAvailableAccountSettings>[0], 'waitForFirstRead' | 'signal'>,
+    credentials = params.credentials ?? null): Promise<import('@happier-dev/protocol').AccountSettings | null> => {
     if (operation) {
       if (!await operation.isCurrent()) {
         throw await acpSnapshotUnavailable('scope-retired');
@@ -415,7 +418,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
     }
     const { resolveAvailableAccountSettings } = await import("@/settings/accountSettings/resolveAvailableAccountSettings");
     return await resolveAvailableAccountSettings({
-      credentials: params.credentials ?? null, ...first,
+      credentials, ...first,
     });
   };
 
@@ -427,7 +430,8 @@ export function createCliActionInventoryDeps(params: Readonly<{
     operation: params.savedSecretOperationContext,
     credentials: params.credentials ?? params.savedSecretOperationContext?.credentials ?? null,
   };
-  const readAcpCatalogSnapshot = async (signal?: AbortSignal, { operation, credentials } = installedInventoryAccount) => runWithServerHttpBaseUrl(operation?.serverHttpBaseUrl ?? acpServerHttpBaseUrl, async () => {
+  const readAcpCatalogSnapshot = async (signal?: AbortSignal,
+    { operation, credentials }: { operation?: SavedSecretOperationContextV1 | null; credentials: StoredCredentials | null } = installedInventoryAccount) => runWithServerHttpBaseUrl(operation?.serverHttpBaseUrl ?? acpServerHttpBaseUrl, async () => {
     if (!credentials) throw await acpSnapshotUnavailable('not-authenticated');
     if (operation?.settingsWithheld) {
       // This computer can't open the person's Settings or their own Agent definitions. Its built-in Agents still answer.
@@ -440,7 +444,8 @@ export function createCliActionInventoryDeps(params: Readonly<{
         catalog: { status: 'unavailable', reason: 'encryption-material-unavailable' } satisfies AcpCatalogSnapshotV1 };
     }
     // The catalog below refuses without settings, so a process that has just begun waits for its first read.
-    await readAccountSettings(operation, { waitForFirstRead: true, ...(signal ? { signal } : {}) });
+    await readAccountSettings(operation, { waitForFirstRead: true, ...(signal ? { signal } : {}) },
+      operation === null ? credentials : undefined);
     const [{ refreshActiveAcpCatalog }, { getActiveAccountSettingsSnapshotLifetimeToken, getActiveAccountSettingsSnapshot }, { resolveAccountSettingsScopeKey }] = await Promise.all([import("@/agent/acp/catalog/hydrateAcpCatalog"), import("@/settings/accountSettings/activeAccountSettingsSnapshot"), import("@/settings/accountSettings/accountSettingsScopeKey")]);
     const scopeKey = resolveAccountSettingsScopeKey(credentials);
     const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
@@ -710,7 +715,10 @@ export function createCliActionInventoryDeps(params: Readonly<{
       const binding = context.externalActionExecutionAuthorization?.binding;
       const scoped = binding && isScopedReviewStartBindingV1(binding);
       // The signed start carries requester choices. The installed catalog supplies the available engines.
-      const captured = scoped ? undefined : await readAcpCatalogSnapshot(context.signal);
+      const ownReviewCredentials = isProvenLimitedTokenReview(context.externalActionExecutionAuthorization, REVIEW_START_ACTION_ID_V1)
+        ? params.installedCredentials : undefined;
+      const captured = scoped ? undefined : await readAcpCatalogSnapshot(context.signal,
+        ownReviewCredentials ? { operation: null, credentials: ownReviewCredentials } : undefined);
       const selectedMachineId = machineId ?? params.localMachineId;
       const { resolveCliEngineRegistry } = await import('@/agent/runtime/registry/engineRegistry');
       const registry = await resolveCliEngineRegistry();

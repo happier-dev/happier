@@ -3129,6 +3129,10 @@ export function createAccountArtifactStore(params: Readonly<{
       signal?.throwIfAborted();
       return opened?.header ?? null;
     },
+    openAdmittedContent: async (row: unknown, signal?: AbortSignal): Promise<AccountArtifact | null> => {
+      const stored = parseStoredArtifact(row);
+      return stored ? projectStoredArtifact(stored, { signal, prepareRecipients: false, includeSharedAudience: false }) : null;
+    },
     readBodies: readListBodies,
     readMany: readArtifactContents,
     readArtifactContents,

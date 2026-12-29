@@ -1,5 +1,5 @@
 import { z } from '../zodRuntimePolicy.js';
-import { ReviewArtifactHeaderV1Schema, ReviewMetadataV1Schema } from './reviewArtifactV1.js';
+import { ReviewArtifactBodyV1Schema, ReviewArtifactHeaderV1Schema, ReviewMetadataV1Schema } from './reviewArtifactV1.js';
 import { ReviewFindingSeverityCountsSchema } from './reviewFindingClassification.js';
 import { ReviewListFilterV1Schema } from './reviewListFilterV1.js';
 import { ResourceSpaceMembershipV1Schema } from '../collections/spaces/resourceSpaceMembershipV1.js';
@@ -9,6 +9,7 @@ import { ArtifactHttpHeaderReadV1Schema, ArtifactHttpReadV1Schema, type Artifact
 import { computeCanonicalDomainSeparatedHexDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { ReviewCommentOperationErrorCodeV1Schema } from './comments/actions.js';
+import { ReviewFindingContentSchema } from './ReviewFinding.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
 const id = z.string().check(z.minLength(1));
@@ -81,6 +82,9 @@ export const ReviewGetResponseV1Schema = z.strictObject({
   contentArtifact: z.optional(ArtifactHttpReadV1Schema),
   contentArtifactUnchanged: z.optional(z.literal(true)),
   reviewHeader: z.optional(z.nullable(ReviewGetHeaderV1Schema)),
+  /** Opened on the computer that created the Review, carried only inside the sealed Action reply. */
+  reviewContent: z.optional(ReviewArtifactBodyV1Schema),
+  reviewFindings: z.optional(z.array(ReviewFindingContentSchema)),
 });
 export const ReviewGetHttpResponseV1Schema = z.strictObject({
   review: ReviewGetResponseV1Schema.shape.review,

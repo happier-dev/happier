@@ -13,7 +13,7 @@ import { isScopedReviewStartBindingV1, startsEncryptedForeignRunV1 } from '@happ
 import { isFullMachineAttachedReviewStartBindingV1, isPlainSharedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import { ReviewNativeNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
-import type { ReviewEngineReviewerSelectionV1, ReviewStartInput } from '@happier-dev/protocol/reviews/reviewStart';
+import { isSealedLimitedTokenReviewIdV1, type ReviewEngineReviewerSelectionV1, type ReviewStartInput } from '@happier-dev/protocol/reviews/reviewStart';
 import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isExecutionRunObservationActionIdV1, isKeptRunContinuationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -947,6 +947,10 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const hasStartEnvironmentReceipt = invocation?.heldStartEnvironment?.receipt !== undefined
         || (Array.isArray(detachedStartEnvironments) && detachedStartEnvironments.some(environment => environment.receipt !== undefined));
       const workflowStep = actionOptions?.actionCaller?.kind === 'workflowRun';
+      // Local dispatch uses the admitted Review ID as its Run start key.
+      const sealedReviewReplay = sessionId === null && parsed.data.intent === 'review'
+        && isRecord(reviewRound) && reviewRound.roundOrdinal === 1 && typeof reviewRound.reviewId === 'string'
+        && isSealedLimitedTokenReviewIdV1(reviewRound.reviewId) && actionOptions?.actionRequestId === reviewRound.reviewId;
       const started = await params.manager.start({
         ...runStartRequest,
         ...(requesterReviewPorts ? { requesterReviewPorts } : {}),
@@ -1002,7 +1006,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           instructions: runStartRequest.instructions?.trim() ? runStartRequest.instructions : normalizedReviewIntentInput.instructions,
         } : {}),
         ...readRunRequestAuthority(requestedBy, caller, actionOptions?.causalPermissionAuthority),
-        ...(actionOptions?.actionRequestId && (workflowStep || hasStartEnvironmentReceipt || invocation?.admittedGuestStart)
+        ...(actionOptions?.actionRequestId && (workflowStep || hasStartEnvironmentReceipt || invocation?.admittedGuestStart || sealedReviewReplay)
           ? { actionRequestId: actionOptions.actionRequestId,
               ...(workflowStep && typeof fanoutIndex === 'number' ? { fanoutIndex } : {}) }
           : {}),

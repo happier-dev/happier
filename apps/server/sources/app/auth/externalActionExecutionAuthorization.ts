@@ -73,7 +73,7 @@ import { isMachinePresetFiniteOperationActionIdV1, MACHINE_PRESET_ARCHIVE_ACTION
 import { MACHINE_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineIsolationActionIdsV1';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, isAccountApiTokenLabelActionIdV1, isReviewInitialRunActionIdV1, isReviewRecordWriteActionIdV1, isReviewScmPreparationEffectV1, isWorkflowProjectTrustReadActionIdV1, isWorkflowRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { isAccountApiTokenApprovalProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
-import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { deriveAdmittedDetachedReviewIdV1, isSealedLimitedTokenReviewBindingV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { APPROVAL_ARTIFACT_KINDS_V1, isApprovalArtifactSubjectIndexedKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isSessionOrganizationTagDisplayActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
@@ -5924,15 +5924,17 @@ async function isStoredReviewHttpPath(path: string): Promise<boolean> {
 }
 
 /** One Review record write; the Artifact route retains requester access, mode and revision CAS. */
-async function isReviewRecordWriteHttpPurpose(proof: ExternalActionExecutionRequestProof): Promise<boolean> {
+async function isReviewRecordWriteHttpPurpose(proof: ExternalActionExecutionRequestProof, admittedReviewId?: string): Promise<boolean> {
     const body = proof.body !== null && typeof proof.body === 'object' && !Array.isArray(proof.body)
         ? proof.body as Readonly<Record<string, unknown>> : null;
     if (body?.reviewMetadata === undefined || decodeArtifactKindV1(body.kind).kindHint !== REVIEW_ARTIFACT_KIND_V1) return false;
     if (proof.method.toUpperCase() === 'POST' && proof.path === '/v1/artifacts') {
         const create = ArtifactJsonCreateHttpInputV1Schema.safeParse(proof.body);
-        return create.success && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, create.data));
+        return create.success && (admittedReviewId === undefined || create.data.id === admittedReviewId)
+            && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, create.data));
     }
-    return isArtifactJsonUpdateHttpPurpose(proof) && await isStoredReviewHttpPath(proof.path);
+    return (admittedReviewId === undefined || proof.path === `/v1/artifacts/${encodeURIComponent(admittedReviewId)}`)
+        && isArtifactJsonUpdateHttpPurpose(proof) && await isStoredReviewHttpPath(proof.path);
 }
 
 /**
@@ -6490,7 +6492,9 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         if (isReadOnlyArtifactHttpPurpose(proof) || isArtifactRecipientKeyPreparationHttpPurpose(proof)) return true;
         // Whose Project a new Review belongs to; the route keeps the requester's own access.
         if (isSelectedProjectSourceReadHttpPurpose(verified.binding.serverIdentityId, proof)) return true;
-        if (await isReviewRecordWriteHttpPurpose(proof)) return true;
+        const sealedStartId = root === REVIEW_START_ACTION_ID_V1 && isSealedLimitedTokenReviewBindingV1(verified.binding)
+            ? deriveAdmittedDetachedReviewIdV1(verified.binding) : undefined;
+        if (await isReviewRecordWriteHttpPurpose(proof, sealedStartId)) return true;
     }
     if (root === 'review.start' && verified.effectActionId === root && !isScopedReviewStartTargetV1(verified.binding)
         && proof.sessionRouteTarget?.actionId === 'session.transcript.get') {

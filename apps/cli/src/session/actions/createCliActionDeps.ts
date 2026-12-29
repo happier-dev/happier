@@ -30,7 +30,7 @@ import { createPrepareDeployment } from '@/workspaces/prepareDeployment';
 import { resolveAdmittedRepositoryWorkspace } from '@/workspaces/admittedRepositoryWorkspace';
 import { createMachineUpdatesRolloutActionDeps } from '@/machines/setup/composeMachineUpdates';
 import { createCombinedMachineSetupActionDeps, createMachineSetupApplyDispatcher } from '@/machines/setup/composeMachineSetup';
-import { isProvenLimitedWorkflowRunRead, isProvenStartOfSavedWorkflow, readRequesterAccountEncryptionMaterialSnapshot, readRequesterDeploymentArtifactStore, requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { isProvenLimitedTokenReview, isProvenLimitedWorkflowRunRead, isProvenStartOfSavedWorkflow, readRequesterAccountEncryptionMaterialSnapshot, readRequesterDeploymentArtifactStore, requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -2493,7 +2493,13 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const heldReviewKey = homeCredentials && (!binding || (homeAccountId && binding.accountId === homeAccountId))
         ? projectRequesterReviewArtifactKey(homeCredentials.heldWorkflowRun?.birth.reviewKey) : undefined;
       const reviewKey = readRequesterReviewKey(authorization) ?? heldReviewKey;
-      const store = authorization ? (!reviewKey && readRequesterDeploymentArtifactStore(authorization)) || createAccountArtifactStore({
+      // Only the Review records port uses the custodian's keys for the proven sealed start.
+      const sealedStart = isProvenLimitedTokenReview(authorization, REVIEW_START_ACTION_ID_V1) ? authorization.binding : undefined;
+      const store = sealedStart && params.installedCredentials
+        ? createCredentialedAccountArtifactStore(params.installedCredentials, {
+          serverIdentityId: sealedStart.serverIdentityId, getAccountEncryptionMode: async () => 'e2ee',
+        })
+        : authorization ? (!reviewKey && readRequesterDeploymentArtifactStore(authorization)) || createAccountArtifactStore({
         ...(reviewKey ? { reviewKey } : {}),
         accountContent: { accountId: authorization.binding.accountId, encryption: null },
         serverIdentityId: authorization.binding.serverIdentityId,

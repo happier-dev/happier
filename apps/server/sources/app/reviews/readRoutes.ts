@@ -5,6 +5,8 @@ import {
     REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1, ReviewContentArtifactTagV1Schema, computeReviewContentArtifactTagV1,
     ReviewHistoryRequestV1Schema, ReviewHistoryResponseV1Schema,
 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { isSealedLimitedTokenReviewIdV1, matchesSealedLimitedTokenReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewHumanErrorV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewCreationAudienceErrorV1Schema,
@@ -136,6 +138,11 @@ export function registerReviewReadRoutes(app: Fastify) {
         },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ error: 'review_invalid_request' });
+        if (isSealedLimitedTokenReviewIdV1(request.body.reviewId) && request.apiTokenPrincipal
+            && isApiTokenGrantRestrictedV1(request.apiTokenPrincipal.grant)
+            && !matchesSealedLimitedTokenReviewIdV1(request.externalActionExecutionAuthorizationBinding, request.body.reviewId)) {
+            return reply.code(404).send({ error: 'review_not_found' });
+        }
         try {
             return reply.send(await inReadSnapshot(tx => readAdmittedReviewGetInTx(tx, {
                 actorAccountId: request.userId,

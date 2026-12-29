@@ -936,6 +936,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...(params.machineId ? { machineId: params.machineId } : {}),
       ...(params.onAccountServerRequestIssued ? { onRequestIssued: params.onAccountServerRequestIssued } : {}),
       credentials,
+      ...(credentials.encryptionUnavailable ? { installedReviewCredentials: params.credentials } : {}),
       savedSecretOperationContext,
       ...fixedHome,
       ...(serverIdentityId ? { serverIdentityId } : {}),

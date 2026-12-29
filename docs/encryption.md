@@ -428,6 +428,13 @@ caller to choose one. The computer uses the Account's Workflow Run readers and s
 the reply. Workflow IDs in the grant apply only to `workflow.trigger.run_now`.
 Action and target limits still apply to reads.
 
+An encrypted detached Review can start on the token holder's own computer when its
+limited grant allows `review.start` and has no target limits. The computer uses its
+Account sign-in to read reviewer availability and seal the Review record for a
+detached Review with one Agent.
+`review.get` can read only a Review created by the same token on that installation.
+The computer opens the requested rounds and findings and seals the reply for the call.
+
 Most calls run without the Account's keys. Creating a new Session, starting such a
 Workflow, reading Workflow Runs, proving a message so that it can wake a stopped
 Session, and a background Run without a Session use the computer's own sign-in. The token's
@@ -453,7 +460,7 @@ Not covered:
   limited tokens.
 - A token that makes another one, or an Embed, vouches that a Session it names runs on
   this computer. The caller must still hold that Session's key.
-- Reviews, deploys and a list of an Embed's Sessions keep their earlier refusal.
+- Deploys and a list of an Embed's Sessions keep their earlier refusal.
 - Tokens created before this version have no second part. They keep their earlier
   behaviour, and the refusal says to create a new token.
 

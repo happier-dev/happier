@@ -30,6 +30,9 @@ import { readInputPath, readInputPredicatePaths } from '../inputs/inputPredicate
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
 import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '../actions/externalActionApi.js';
+import { isApiTokenGrantActionAllowedV1, isApiTokenGrantRestrictedV1 } from '../auth/apiTokenGrant.js';
+import { REVIEW_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { computeCanonicalDomainSeparatedHexDigest } from '../crypto/canonicalDigest.js';
 import { deriveWorkflowReplacementId } from '../workflows/workflowInvocationIdentityV1.js';
 import { ReviewTryItInputV1Schema } from './reviewTryItV1.js';
 
@@ -471,9 +474,41 @@ export function requiresReviewWorkflowCompositionV1(input: Readonly<{
     || reviewers !== undefined && (reviewers.length !== 1 || reviewers[0]?.kind !== 'engine'));
 }
 
-/** An admitted signed Start (detached, or by an API token in a Session) spends one Review identity for its original invocation. */
-export function deriveAdmittedDetachedReviewIdV1(binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
-  'serverIdentityId' | 'accountId' | 'machineId' | 'installationId' | 'requestId' | 'requestEnvelopeDigest'>): string {
-  return deriveWorkflowReplacementId(['review.start.artifact', binding.serverIdentityId, binding.accountId,
+type ReviewInvocationIdentity = Pick<ExternalActionExecutionAuthorizationBindingV1,
+  'serverIdentityId' | 'accountId' | 'machineId' | 'installationId' | 'requestId' | 'requestEnvelopeDigest'>;
+
+export function isSealedLimitedTokenReviewBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1 | undefined) {
+  return binding !== undefined && 'credentialId' in binding && binding.accountEncryptionMode === 'e2ee'
+    && binding.accountId === binding.custodianAccountId && binding.installationId !== undefined
+    && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+    && binding.grant.oauth === undefined && binding.grant.targets === null && isApiTokenGrantRestrictedV1(binding.grant)
+    && isApiTokenGrantActionAllowedV1(binding.grant, REVIEW_START_ACTION_ID_V1);
+}
+
+function limitedTokenReviewNamespace(binding: ExternalActionExecutionAuthorizationBindingV1) {
+  if (!isSealedLimitedTokenReviewBindingV1(binding) || !('credentialId' in binding)) return undefined;
+  const suffix = computeCanonicalDomainSeparatedHexDigest('happier.review.token-machine-id.v1', [
+    binding.serverIdentityId, binding.accountId, binding.machineId, binding.installationId, binding.credentialId,
+  ]);
+  return `b${suffix.slice(0, 3)}-${suffix.slice(3, 15)}`;
+}
+
+/** Version 8, variant b carries the signed token and installation namespace in the existing Review ID. */
+export function isSealedLimitedTokenReviewIdV1(reviewId: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-b[0-9a-f]{3}-[0-9a-f]{12}$/.test(reviewId);
+}
+
+export function matchesSealedLimitedTokenReviewIdV1(
+  binding: ExternalActionExecutionAuthorizationBindingV1 | undefined, reviewId: string,
+): boolean {
+  return binding !== undefined && isSealedLimitedTokenReviewIdV1(reviewId)
+    && reviewId.slice(19) === limitedTokenReviewNamespace(binding);
+}
+
+/** One Review identity for the original signed invocation, including a retry of it. */
+export function deriveAdmittedDetachedReviewIdV1(binding: ExternalActionExecutionAuthorizationBindingV1 | ReviewInvocationIdentity): string {
+  const occurrence = deriveWorkflowReplacementId(['review.start.artifact', binding.serverIdentityId, binding.accountId,
     binding.machineId, binding.installationId, binding.requestId, binding.requestEnvelopeDigest]);
+  const namespace = 'target' in binding ? limitedTokenReviewNamespace(binding) : undefined;
+  return namespace ? `${occurrence.slice(0, 14)}8${occurrence.slice(15, 19)}${namespace}` : occurrence;
 }

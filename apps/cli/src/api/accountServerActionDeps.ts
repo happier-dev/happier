@@ -5,7 +5,9 @@ import { isCommunityIndexPublisherActionIdV1 } from '@happier-dev/protocol/actio
 import { splitCommunityIndexPublisherRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { CliPrivateLabelError, createCliPrivateLabelActionOpener, openCliMachinePoolPrivateView, prepareCliPrivateLabels } from '@/api/privateLabels';
-import { requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { isSealedLimitedTokenReviewIdV1, matchesSealedLimitedTokenReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { isReviewArtifactHeaderV1, openReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { isProvenLimitedTokenReview, requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { USAGE_COACH_APPLY_ACTION_ID, USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { TEAM_CREDENTIAL_GET_ACTION_ID_V1, isTeamCredentialRetainedLabelActionIdV1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
@@ -61,7 +63,7 @@ import { buildPublicProfileSnapshot } from '@happier-dev/protocol/account/public
 import { bindHomeDomainHttpRequestV1, classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { bindSessionAccessActionHttpRequestV1, projectSessionAccessGrantCredentialRefusalV1 } from '@happier-dev/protocol/actions/sessionAccessActionFamily';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
-import { openReviewGetHeaderV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { openReviewGetHeaderV1, ReviewGetRequestV1Schema, ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { MachineAccessGrantsListResultV1Schema, MachineAccessMutationResultV1Schema, MachineAccessPrepareKeysInputV1Schema, MachineAccessRefusalV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachinePoolWireInputSchemasV1, type MachinePoolWireInputV1, MachinePoolWireOutputSchemasV1, openMachinePoolActionOutputV1, machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
@@ -288,6 +290,7 @@ export function createAccountServerActionDeps(input: Readonly<{
   externalActionMachineInstallationId?: string;
   /** Exact Account credential material used only by trusted host-side encryption adapters. */
   credentials?: StoredCredentials;
+  installedReviewCredentials?: StoredCredentials;
   savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
   /** Optional local notification; approved creation also returns the full URL. */
   onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>;
@@ -2379,6 +2382,15 @@ export function createAccountServerActionDeps(input: Readonly<{
         if (prepared.kind === 'existing') return organizationDisplay.projectOutput(actionId, { tag: prepared.tag });
         organizationInput = prepared.request;
       }
+      const authorization = actionContext.externalActionExecutionAuthorization;
+      const reviewRead = actionId === 'review.get' ? ReviewGetRequestV1Schema.parse(actionInput) : undefined;
+      const sealedReview = reviewRead && isSealedLimitedTokenReviewIdV1(reviewRead.reviewId)
+        && isProvenLimitedTokenReview(authorization, actionId)
+        ? { binding: authorization.binding, reviewId: reviewRead.reviewId } : undefined;
+      // The daemon verifies the Review namespace before using its installed content keys.
+      if (sealedReview && !matchesSealedLimitedTokenReviewIdV1(sealedReview.binding, sealedReview.reviewId)) {
+        return { ok: false, errorCode: 'review_not_found', error: 'review_not_found' };
+      }
       const request = preparedRequest ? bindPublicProfilePreparedHttpRequestV1(actionId, preparedRequest)
         : bindHomeDomainActionHttpRequestV1(actionId, organizationInput);
       await organizationDisplay?.assertCurrent();
@@ -2389,16 +2401,43 @@ export function createAccountServerActionDeps(input: Readonly<{
       const settled = refusal?.errorCode === 'present_user_required' && refusal.effectAttempted !== true
         ? { ...refusal, effectAttempted: false } : answered;
       if (actionId === 'review.get') {
+        const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
+        const installed = input.installedReviewCredentials;
+        const requester = authorization?.binding.accountId ?? actionContext.runtimeAccountId;
+        const store = sealedReview && installed && requester === readAccountIdFromToken(installed.token)
+          ? createCredentialedAccountArtifactStore(installed, {
+            serverIdentityId: sealedReview.binding.serverIdentityId, getAccountEncryptionMode: async () => 'e2ee',
+          }) : undefined;
+        if (sealedReview && !store && !refusal) {
+          return { ok: false, errorCode: 'artifact_content_unavailable', error: 'artifact_content_unavailable' };
+        }
         const opened = await openReviewGetHeaderV1(settled, async header => {
-          const requester = actionContext.externalActionExecutionAuthorization?.binding.accountId ?? actionContext.runtimeAccountId;
-          if (requester && requester !== readAccountIdFromToken(credentials.token)) return null;
-          const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
-          return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createCredentialedAccountArtifactStore(credentials).openHeader(header, signal));
+          if (!store && requester && requester !== readAccountIdFromToken(credentials.token)) return null;
+          const plain = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
+            (store ?? createCredentialedAccountArtifactStore(credentials)).openHeader(header, signal));
+          return sealedReview && !isReviewArtifactHeaderV1(plain, sealedReview.reviewId) ? null : plain;
         });
+        let result = opened;
+        const detail = ReviewGetResponseV1Schema.safeParse(opened);
+        if (store && sealedReview && installed && detail.success && detail.data.contentArtifact) {
+          const { contentArtifact, ...answer } = detail.data;
+          const content = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => store.openAdmittedContent(contentArtifact, signal));
+          if (content?.artifactId !== sealedReview.reviewId) {
+            return { ok: false, errorCode: 'artifact_content_unavailable', error: 'artifact_content_unavailable' };
+          }
+          const [{ createCliReviewCommentActionExecutorFromCredentials }, { ReviewCommentListResponseV1Schema }] = await Promise.all([
+            import('@/agent/reviews/comments/executor'), import('@happier-dev/protocol/reviews/comments/actions'),
+          ]);
+          const executeComments = createCliReviewCommentActionExecutorFromCredentials({ credentials: installed });
+          const comments = ReviewCommentListResponseV1Schema.parse(await runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
+            executeComments('reviews.comments.list', { reviewId: sealedReview.reviewId, allPages: true }, signal ? { signal } : undefined)));
+          result = { ...answer, reviewContent: { v: 1, rounds: openReviewArtifactV1(content).rounds },
+            reviewFindings: comments.items.flatMap(comment => comment.finding ? [comment.finding] : []) };
+        }
         if (input.isCredentialCurrent && !await input.isCredentialCurrent()) {
           return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
         }
-        return opened;
+        return result;
       }
       await organizationDisplay?.assertCurrent();
       if (organizationDisplay && !(settled !== null && typeof settled === 'object' && 'ok' in settled && settled.ok === false)) {

@@ -162,10 +162,13 @@ computer or in one of your Sessions, and its findings are saved with the Review 
 created. If its access includes the Review comment Actions, it can also read and change
 the comments of one Review at a time on your own computer. It can't apply findings or
 settle them as a group: do that in the app, or with the CLI while signed in.
-On an encrypted Account, start a Review that targets a computer from Happier.
-On a plain Account, a limited token can start a Review when it allows `review.start`
-and has no target limits. With a limited token on an encrypted Account, start the
-Review in Happier.
+On an encrypted Account, a full-access token needs encryption access to start a Review.
+A limited token can start a Review when it allows `review.start` and has no target limits.
+On an encrypted Account, target your own computer to start a detached Review with one
+Agent. If the token also allows `review.get`, the same computer can return
+the status of a Review that token started there, even after the caller reconnects.
+Use `includeContentArtifact: true` to include the rounds in `reviewContent` and the
+published findings in `reviewFindings`.
 
 A limited token can start or continue a Run in one of your Sessions, or in the
 background on your own computer, if its Actions and computers allow it and the Run's
@@ -231,7 +234,7 @@ approvals work as before.
   what the child may do, so you aren't asked again. Pass on the whole returned token: it
   holds the child's own secret and opens the Sessions its grant names and those it starts.
   If you change the first token, its children end; make new ones.
-- Reviews aren't included yet.
+- A detached Review uses the signed computer that started it.
 
 Approvals are opt-in per token. Enabling them lets it decide tool-use prompts
 and requests in its granted targets, including requests it started itself. A

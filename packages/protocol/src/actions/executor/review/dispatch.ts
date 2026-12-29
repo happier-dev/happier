@@ -1,4 +1,5 @@
 import { isActionFamilyId } from '../actionFamilies.js';
+import { isApiTokenGrantRestrictedV1 } from '../../../auth/apiTokenGrant.js';
 import { deriveActionRequestActorV1, readAccountChangeRefusalV1 } from '../../actionRequestAttributionV1.js';
 import { ReviewCommentActionIdV1Schema, ReviewCommentListActionRequestV1Schema, ReviewCommentListResponseV1Schema, type ReviewCommentListActionRequestV1 } from '../../../reviews/comments/actions.js';
 import { createReviewCommentListPredicate, matchesReviewCommentCheckerShareV1 } from '../../../reviews/comments/queries.js';
@@ -472,6 +473,14 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           target: { kind: 'detached' }, instructions: 'Import saved review',
           reviewers: [{ kind: 'engine', engineId: importInput.engineId }], cwd: importInput.cwd, permissionMode: 'read_only',
         }) : data as ReviewStartInput;
+        const isEnrolledReviewStep = ctx.actionCaller?.kind === 'workflowRun'
+          && signedStart?.enrolledWorkflowRunStep?.runId === ctx.actionCaller.runId;
+        const limitedTokenStart = signedStart && 'credentialId' in signedStart && signedStart.grant.oauth === undefined
+          && isApiTokenGrantRestrictedV1(signedStart.grant);
+        if (limitedTokenStart && signedReviewId && reviewInput.reviewRound && !isEnrolledReviewStep
+          && (reviewInput.reviewRound.reviewId !== signedReviewId || reviewInput.reviewRound.roundOrdinal !== 1)) {
+          return { ok: false, errorCode: 'review_not_found', error: 'review_not_found' };
+        }
         let reviewEngineInventory: unknown = inv.reviewEngineAdmission?.inventory;
         if (importInput && !inv.reviewEngineAdmission) {
           return { ok: false, errorCode: 'review_import_unsupported', error: 'review_import_unsupported' };

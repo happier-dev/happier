@@ -4739,6 +4739,8 @@ export function resolveExternalActionServerRequestHeaders(input: Readonly<{
   const target = (publishesReviewComments ? binding.target : input.context?.externalActionTarget)
     // Run reads can use the computer only to relay the request. The storage proof still names it.
     ?? (isWorkflowRunStorageRead && 'credentialId' in binding && authorization.requesterHttpProjection ? binding.target : undefined)
+    ?? (input.effectActionId === 'review.get' && binding.actionId === 'review.get' && 'credentialId' in binding
+      && authorization.requesterHttpProjection ? binding.target : undefined)
     ?? (input.effectActionId === binding.actionId && input.method.toUpperCase() === 'GET' && input.body === undefined
       ? readRetainedVerifiedExternalActionRequester(authorization)?.authorization.binding.target
         // A token root's host-private HTTP projection is minted only after Home admitted the root; its

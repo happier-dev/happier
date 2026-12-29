@@ -536,7 +536,7 @@ import { ProviderConnectionIdSchema } from '../providers/ids.js';
 import { BackendTargetKeySchema } from '../backends/targets/backendTargetRef.js';
 import { BackendTargetKeyV2Schema, buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import type { SessionRollbackTarget } from '../sessions/rollback.js';
-import { requiresReviewWorkflowCompositionV1, ReviewEngineReviewerSelectionV1Schema, type ReviewReviewerSelectionInputV1, type ReviewStartInput } from '../reviews/reviewStart.js';
+import { isSealedLimitedTokenReviewBindingV1, requiresReviewWorkflowCompositionV1, ReviewEngineReviewerSelectionV1Schema, type ReviewReviewerSelectionInputV1, type ReviewStartInput } from '../reviews/reviewStart.js';
 import { ReviewWalkthroughInputSchema, ReviewWalkthroughRequestSchema, ReviewExplainFindingsInputSchema, ReviewExplainFindingsRequestSchema, ReviewExplainFindingsRefinementSchema } from '../reviews/reviewNarration.js';
 import { resolveReviewNarratorPolicy, SAVED_REVIEW_DECODER_INVENTORY_OPTIONS } from '../reviews/reviewEngines.js';
 import type { ReviewEnginesListInputSchema } from './specs/reviews.js';
@@ -1775,12 +1775,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       : parseQualifiedPluginActionId(actionId) !== null ? actionId : undefined;
     const contributedDefinition = grant.approvalProfile && !('profileRevision' in grant.approvalProfile) && contributedQualifiedId
       ? knownDefinition ?? getContributedActionDefinition(contributedQualifiedId, ctx) : undefined;
-    // A Review reads the person's whole Project list and keeps a record under their own keys. A token limited to some Sessions
-    // or computers gets neither, nor does any limited token on an encrypted Account. A remote assistant has its own refusal.
+    // A token limited to some Sessions or computers cannot read the Project list used by Review.
+    // On an encrypted Account only the admitted own computer can keep a Review record for a limited token.
     if (actionId === REVIEW_START_ACTION_ID_V1 && isApiTokenGrantActionAllowedV1(grant, actionId)
       && binding?.actionId === actionId && !('authentication' in binding)
       && grant.oauth === undefined && isApiTokenGrantRestrictedV1(grant)
-      && (grant.targets !== null || binding.accountEncryptionMode === 'e2ee')) {
+      && (grant.targets !== null || binding.accountEncryptionMode === 'e2ee' && !isSealedLimitedTokenReviewBindingV1(binding))) {
       return { ok: false, errorCode: 'credential_scope_denied', effectAttempted: false,
         error: "A limited API token can't start a Review yet. Start it in Happier, or use a full-access token.",
         details: { reason: 'run_agent_start_not_granted', actionId } };

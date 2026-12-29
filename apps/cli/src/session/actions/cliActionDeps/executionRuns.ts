@@ -7,7 +7,7 @@ import type { ExecutionRunActionTransportOptions } from './types';
 import type { CliActionDepsParams, CurrentMachineControlIdentity, ExecutionRunProtocolV2Requirement, ResolvedSessionTransport } from './types';
 import { executionRunAuthorityCeiling } from './machineTransport';
 import { resolveLocalSessionRpcRoute, type LocalSessionRpcActionContext } from '@/session/transport/rpc/localSessionRpcChannel';
-import { EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_STOP_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, isKeptRunContinuationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_STOP_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, isKeptRunContinuationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { randomUUID } from 'node:crypto';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { withExecutionRunStartFailureDetails, ExecutionRunGetResponseSchema, ExecutionRunGetRequestSchema, ExecutionRunWaitResultSchema, type ExecutionRunStartTargetUnavailableReason } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -25,7 +25,7 @@ import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, isTypedTerminalCommand } from '@happier-dev/protocol/actions/invocationAuthority';
 import { isFullMachineAttachedReviewStartBindingV1, refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { isOriginalAccountActionCustody, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { isOriginalAccountActionCustody, isProvenLimitedTokenReview, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { usesManagedControllerExternalActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -565,7 +565,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     if (!credentials && !admittedScopedRequester) return failure('not_authenticated', 'noRunCreated');
     const encryptionUnavailable = credentials?.encryptionUnavailable;
     // A limited token's proven call gets no Account keys. This computer's own sign-in carries its Run.
-    const provenSignIn = directBackgroundRun && readProvenLimitedApiToken(opts?.externalActionExecutionAuthorization)
+    const root = opts?.externalActionExecutionAuthorization;
+    const provenSignIn = directBackgroundRun && readProvenLimitedApiToken(root)
       ? params.installedCredentials : undefined;
     if (encryptionUnavailable && !provenSignIn && !admittedScopedRequester) return failure(encryptionUnavailable.errorCode, 'noRunCreated');
     // A limited token's rules bind the Run also when the call goes on without the token.
@@ -605,7 +606,11 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         if (carried.context !== opts.runtimeAccountContext) {
           const { externalActionExecutionAuthorization: _root, externalActionCredential: _token, externalActionTarget: _target,
             reviewedChildActionContext: _reviewed, ...own } = opts;
-          opts = { ...own, actionCaller: carried.context.actionCaller, runtimeAccountContext: carried.context };
+          const sealedReview = isStart && directBackgroundRun && readRecord(request).intent === 'review'
+            && isProvenLimitedTokenReview(_root, REVIEW_START_ACTION_ID_V1)
+            ? deriveAdmittedDetachedReviewIdV1(_root.binding) : undefined;
+          opts = { ...own, actionCaller: carried.context.actionCaller, runtimeAccountContext: carried.context,
+            ...(sealedReview ? { actionRequestId: sealedReview } : {}) };
           // The computer decides whose background Run this is, as it does for the person's own app.
           ownAdmission = sessionId === null ? carried.context.machineAdmission : undefined;
           // No Session's sign-in stands behind a background Run, so this computer's own Account is prepared for its work.

@@ -182,8 +182,9 @@ export const SESSION_SUBAGENTS_GET_ACTION_ID = 'sessions.subagents.get' as const
 export const SESSION_SUBAGENTS_CONTROL_ACTION_ID = 'sessions.subagents.control' as const;
 export const REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1 = 'review.creation_audience.preview' as const;
 export const REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1 = 'review.publication.preview' as const;
+export const REVIEW_GET_ACTION_ID_V1 = 'review.get' as const;
 /** Review reads that a Home route answers. Publication Preview is composed by the executor and has no route. */
-export const HOME_REVIEW_READ_ACTION_IDS_V1 = ['reviews.list', 'review.get', 'review.history.list',
+export const HOME_REVIEW_READ_ACTION_IDS_V1 = ['reviews.list', REVIEW_GET_ACTION_ID_V1, 'review.history.list',
   REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1] as const;
 export const REVIEW_ENGINES_LIST_ACTION_ID_V1 = 'review.engines.list' as const;
 export const REVIEW_START_ACTION_ID_V1 = 'review.start' as const;

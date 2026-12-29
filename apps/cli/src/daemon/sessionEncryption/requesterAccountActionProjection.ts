@@ -55,6 +55,7 @@ import { admitCliReportedAccountMode, readOwnSignInForEncryptedRequest } from '@
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
 import type { ProvenRequesterRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isSealedLimitedTokenReviewBindingV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { admitOwnMachineAccount, admitRotatedAccountContent, attachOwnMachineAccountKeys, holdsCurrentAccountKeys, installedSignInCarriesAccount, readOlderSourceCredentials, requireOwnMachineAccountKeyProof, type ProvenOwnLimitedToken } from './ownMachineAccountKeys';
 import { createAccountKeyProofRequiredFailure, createOwnMachineAccountKeysFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { bindHeldWorkflowRun, bindRequesterSessionCredentialScope, decodeStoredCredentials,
@@ -382,6 +383,15 @@ export function isProvenLimitedWorkflowRunRead(
 ): boolean {
   return authorization?.binding.actionId === actionId && authorization.binding.target.kind === 'machine'
     && isWorkflowRunContentReadActionIdV1(actionId) && readProvenLimitedApiToken(authorization) !== undefined;
+}
+
+export function isProvenLimitedTokenReview(
+  authorization: ExternalActionExecutionAuthorizationV1 | undefined, actionId: string,
+): authorization is ExternalActionExecutionAuthorizationV1 {
+  return authorization?.binding.actionId === actionId
+    && (actionId === REVIEW_START_ACTION_ID_V1 || actionId === 'review.get')
+    && isSealedLimitedTokenReviewBindingV1(authorization.binding)
+    && readProvenLimitedApiToken(authorization) !== undefined;
 }
 
 /** Approval can authorize an effect. It cannot change the requester's Account key custody. */
