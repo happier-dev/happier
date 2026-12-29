@@ -2,7 +2,9 @@ import { strict as assert } from 'node:assert';
 import { test } from 'vitest';
 import { metricAlertScenarios, metricAlertSeriesFixture } from '../../../tests/src/testkit/metricAlertSeriesFixture.js';
 import { WorkflowAnomalyBacktestInputV1Schema } from './workflowAnomalyBacktestV1.js';
-import { backtestMetricAnomaly, evaluateMetricAnomaly, evaluateWorkflowMetricSeries } from './workflowMetricAnomalyV1';
+import {
+  backtestMetricAnomaly, deriveMetricSeriesRange, evaluateMetricAnomaly, evaluateWorkflowMetricSeries, planMetricAlertSeries,
+} from './workflowMetricAnomalyV1';
 
 test.each(metricAlertScenarios)('latest preview point for $name agrees with the live decision', scenario => {
   const { points, scheduledFor, completeTo, policy, expected, otherPolicyChecks } = metricAlertSeriesFixture(scenario);
@@ -108,6 +110,30 @@ test('series request covers six seasonal comparisons for the earliest preview pe
   assert.deepEqual(deriveMetricSeriesRange(anchor, 'hour', 'hour'), {
     from: (80 - 30) * day - 6 * day, to: anchor,
   });
+});
+
+test('a 23-hour alert compares six repeated UTC hours in preview and hosted evaluation', () => {
+  const hour = 3_600_000;
+  const duration = 23 * hour;
+  const previewTo = 200 * duration;
+  const input = WorkflowAnomalyBacktestInputV1Schema.parse({
+    ...policy, viewRef: {}, previewTo, granularity: duration, seasonality: 'hour',
+  });
+  const points = Array.from({ length: 160 }, (_, index) => {
+    const from = previewTo - (160 - index) * duration;
+    return { period: { from, to: from + duration }, value: index === 159 ? 20 : 1 };
+  });
+  const previewRange = { from: previewTo - 30 * day, to: previewTo };
+  const expected = { kind: 'anomaly', score: 'infinite', comparableSamples: 6 };
+  const readRange = deriveMetricSeriesRange(input.previewTo, input.granularity, input.seasonality);
+  const previewPoints = points.filter(({ period }) => period.from >= readRange.from);
+  assert.deepEqual(backtestMetricAnomaly(previewPoints, input, previewRange).at(-1)?.evaluation, expected);
+
+  const plan = planMetricAlertSeries(input.previewTo, input.granularity, input.seasonality, true);
+  const selected = new Set(plan.periodStarts);
+  const series = { periods: points.filter(({ period }) => selected.has(period.from)),
+    provenance: { queryRef: {}, completeness: { complete: true } } };
+  assert.deepEqual(evaluateWorkflowMetricSeries(series, input), { evaluation: expected, periodTo: previewTo });
 });
 
 test('a native five-minute backtest uses the source bucket for its six comparison slots', async () => {

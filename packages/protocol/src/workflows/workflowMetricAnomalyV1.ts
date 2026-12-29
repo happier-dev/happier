@@ -69,9 +69,19 @@ export function metricPeriodAlignment(granularity: MetricGranularity) {
 }
 
 function comparableHistoryMs(periodMs: number, seasonality: MetricAnomalyPolicy['seasonality']): number {
-  const recurrenceMs = seasonality === 'weekday' || seasonality === 'weekday_hour' ? WEEK_MS
-    : seasonality === 'hour' && periodMs <= HOUR_MS ? DAY_MS : periodMs;
-  return COMPARISON_SLOTS * Math.max(periodMs, recurrenceMs);
+  if (seasonality === 'none') return COMPARISON_SLOTS * periodMs;
+  const cycleMs = seasonality === 'hour' ? DAY_MS : WEEK_MS;
+  const slotMs = seasonality === 'weekday' ? DAY_MS : HOUR_MS;
+  if (periodMs % slotMs !== 0) return COMPARISON_SLOTS * Math.max(periodMs, cycleMs);
+
+  // Aligned periods revisit the same UTC slot after the period and season both repeat.
+  const cycleSlots = cycleMs / slotMs;
+  let divisor = cycleSlots;
+  let remainder = (periodMs / slotMs) % cycleSlots;
+  while (remainder !== 0) {
+    [divisor, remainder] = [remainder, divisor % remainder];
+  }
+  return COMPARISON_SLOTS * periodMs * (cycleSlots / divisor);
 }
 
 function anomalyHistoryFrom(to: number, duration: number, seasonality: MetricAnomalyPolicy['seasonality']): number {
