@@ -30,6 +30,21 @@ afterEach(async () => {
 });
 
 describe('deployment draft demand gating', () => {
+  it('announces the current choice on a flow select trigger', async () => {
+    const { FlowSelectField } = await import('@/components/ui/forms/dropdown/FlowSelectField');
+    const choices = [{ id: 'release', title: 'Release project' }];
+    const screen = await renderScreen(
+      <FlowSelectField testID="field" label="Project" items={choices} selectedId={null} value="Choose a project" prompt onSelect={() => {}} />,
+    );
+    expect(screen.findByTestId('field.trigger')?.props.accessibilityLabel).toContain('Choose a project');
+
+    await screen.update(
+      <FlowSelectField testID="field" label="Project" items={choices} selectedId="release" value="Release project" onSelect={() => {}} />,
+    );
+    expect(screen.findByTestId('field.trigger')?.props.accessibilityLabel).toContain('Project');
+    expect(screen.findByTestId('field.trigger')?.props.accessibilityLabel).toContain('Release project');
+  });
+
   it('defers POST /v1/teams/list until the Owner dropdown opens on a new Project draft', async () => {
     const serverId = await homes.addHome({
       name: 'Teams Demand',
