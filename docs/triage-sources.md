@@ -1463,7 +1463,9 @@ once SCM confirms that PR merged and reports its published commit.
 An incident handoff retains the qualified `sentryIssueRef` from the Task's
 origin and a `deployTo` with the expected Environment and Project source.
 Settlement and retries use the issue ID, deployment and organization in that
-reference. A later `claim.kind: 'deployment'` names the deployment receipt.
+reference. If the Sentry write purpose has no selected account, settlement uses
+a discovered account for the linked issue's deployment and organization.
+A later `claim.kind: 'deployment'` names the deployment receipt.
 The Task host reads the authorized receipt's
 private investigation projection and compares its Environment, Project source,
 and verified revision with the handoff and merged commit. A previously verified

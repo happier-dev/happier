@@ -6,8 +6,7 @@ import { databaseActionLocalIdV1, databaseActionMetadata, isPluginActionApproval
 import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/plugin-sdk/database';
 import {
     buildTriageEntryRouteSegmentV1, isTriageSourceConnectedAccountInstanceV1,
-    type TriageEntryRefV1, triageSourceBindingComponentsV1, TriageListInstancesResultV1Schema,
-    TriageTaskWriteResultV1Schema, type TriageSourceConnectedAccountBindingV1,
+    type TriageEntryRefV1, TriageListInstancesResultV1Schema, TriageTaskWriteResultV1Schema,
 } from '@happier-dev/triage-protocol/v1';
 import { selectFunnel } from './analytics/funnels.js';
 import { telemetryPartition } from './telemetry/assignments.js';
@@ -46,7 +45,7 @@ function isAnalyticsComparison(input: NamedComparison): input is Extract<NamedCo
     return input.measure.kind === 'events' || input.measure.kind === 'funnelConversion' || input.measure.kind === 'product';
 }
 
-async function discoverSentrySettlementBinding(context: PluginInvocationContext, options: { signal: AbortSignal }) {
+async function discoverSentrySettlementCandidates(context: PluginInvocationContext, options: { signal: AbortSignal }) {
     const result = await context.services.actions.execute(SENTRY_LIST_INSTANCES_ACTION, { v: 1 }, options);
     if (isPluginActionApprovalRequestCreated(result)) return result;
 
@@ -60,23 +59,7 @@ async function discoverSentrySettlementBinding(context: PluginInvocationContext,
     if (firstFailure) return { kind: 'failed' as const, failure: firstFailure };
     if (!listing.candidates.length) return;
 
-    // Keep the discovery fallback's existing requirement for one account covering the listing.
-    const organizations = new Set(listing.candidates.map(candidate => candidate.localInstanceKey));
-    const accounts = new Map<string, { binding: TriageSourceConnectedAccountBindingV1; organizations: Set<string> }>();
-    for (const candidate of listing.candidates) {
-        if (!isTriageSourceConnectedAccountInstanceV1(candidate)) continue;
-        const key = JSON.stringify(triageSourceBindingComponentsV1(candidate.binding));
-        let account = accounts.get(key);
-        if (!account) {
-            account = { binding: candidate.binding, organizations: new Set() };
-            accounts.set(key, account);
-        }
-        account.organizations.add(candidate.localInstanceKey);
-    }
-    for (const account of accounts.values()) {
-        if (account.organizations.size === organizations.size) return { kind: 'selected' as const, binding: account.binding };
-    }
-    return { kind: 'uncertain' as const };
+    return { kind: 'complete' as const, candidates: listing.candidates.filter(isTriageSourceConnectedAccountInstanceV1) };
 }
 
 /** What a person reads in the alert's title. */
@@ -181,7 +164,7 @@ export const telemetryRegressionActions = {
                 retryCode ??= error.code;
                 return { kind: 'failed' as const, failure: { code: error.code } };
             }
-            const discover = () => discoverSentrySettlementBinding(context, options).catch(sentryActionFailure);
+            const discover = () => discoverSentrySettlementCandidates(context, options).catch(sentryActionFailure);
             let discovery: ReturnType<typeof discover> | undefined;
             const issueResults = new Map<string, unknown>();
             async function settleIssue(issueRef: TriageEntryRefV1) {
@@ -193,9 +176,12 @@ export const telemetryRegressionActions = {
                     if (sentry && typeof sentry === 'object' && 'kind' in sentry && sentry.kind === 'not_connected') {
                         discovery ??= discover();
                         const fallback = await discovery;
-                        if (fallback?.kind === 'selected') {
+                        if (fallback?.kind === 'complete') {
+                            // Sentry keys both discovered instances and linked issues by deployment and organization.
+                            const candidate = fallback.candidates.find(({ localInstanceKey }) => localInstanceKey === issueRef.collisionScope);
+                            if (candidate === undefined) return { kind: 'uncertain' as const };
                             return await context.services.actions.execute(SENTRY_ISSUE_STATUS_ACTION, {
-                                ...input, instance: { binding: fallback.binding },
+                                ...input, instance: { binding: candidate.binding },
                             }, options);
                         }
                         return fallback ?? sentry;

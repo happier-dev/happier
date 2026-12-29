@@ -4,6 +4,7 @@ import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { TriageListInstancesResultV1Schema, TriageTaskWriteResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { databaseActionLocalIdV1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { deriveSentryCollisionScope } from '../../sentry/src/instances/sentryCollisionScope.js';
 import { DATABASE_CAPTURE_PLUGIN } from './manifest.js';
 import { localCaptureBackground } from './background.js';
 import { captureMigrations } from './store/capture.js';
@@ -23,15 +24,19 @@ import { PUBLISH_COMPARISON_LOCAL_ID, SENTRY_ISSUE_STATUS_ACTION, SENTRY_LIST_IN
 import { resolveDeploymentRegression } from './regressionComparison.js';
 import { TELEMETRY_REGRESSION_WORKFLOW_V1 } from './regressionWorkflow.js';
 
+const sentryOrganizationScope = deriveSentryCollisionScope({
+    deploymentOrigin: 'https://us.sentry.io',
+    organizationId: '1',
+});
 const issueRef = (entryId: string) => ({
     source: { pluginId: 'happier.sentry', localId: 'sentry-issues' }, kindId: 'error-issue',
-    collisionScope: 'sentry:example.test:1', entryId,
+    collisionScope: sentryOrganizationScope, entryId,
 });
 const notConnected = { kind: 'not_connected', summary: 'No Sentry account was chosen for issue status.' };
 const sentryBinding = { purpose: 'sentry-account-use', account: { service: { pluginId: 'happier.sentry', localId: 'sentry-account' }, accountId: 'primary' } };
 const discoveredSentry = TriageListInstancesResultV1Schema.parse({
     kind: 'complete', failures: [], candidates: [{
-        v: 1, binding: sentryBinding, localInstanceKey: 'sentry-org', keyStability: 'stable',
+        v: 1, binding: sentryBinding, localInstanceKey: sentryOrganizationScope, keyStability: 'stable',
         configuration: { v: 1, token: 'opaque-config' }, locator: { v: 1, displayLabel: 'Sentry organization' },
     }],
 });
@@ -197,7 +202,7 @@ describe('retained regression Actions', () => {
         const target = comparison === 'clean' ? 'completed' : 'unstarted';
         const issueStatus = comparison === 'clean' ? 'resolved' : 'unresolved';
         const applied = TriageTaskWriteResultV1Schema.parse({ kind: 'applied', observation: {
-            kind: 'present', localRef: { kindId: 'error-issue', collisionScope: 'sentry:example.test:1', entryId: '53' },
+            kind: 'present', localRef: { kindId: 'error-issue', collisionScope: sentryOrganizationScope, entryId: '53' },
             locator: { v: 1 }, viewer: { involvement: [] },
             snapshot: { v: 1, title: 'Linked incident', scopeLabel: 'Example project', state: {
                 presentation: comparison === 'clean' ? 'resolved' : 'active', nativeLabel: issueStatus,
@@ -325,7 +330,7 @@ describe('retained regression Actions', () => {
         const task = { id: 'incident', handoff: { deploymentId: 'live', sentryIssueRef: issueRef('53'), prRef,
             deployTo: { environmentId: 'env', projectSourceId: 'source' } } };
         const applied = TriageTaskWriteResultV1Schema.parse({ kind: 'applied', observation: {
-            kind: 'present', localRef: { kindId: 'error-issue', collisionScope: 'sentry:example.test:1', entryId: '53' },
+            kind: 'present', localRef: { kindId: 'error-issue', collisionScope: sentryOrganizationScope, entryId: '53' },
             locator: { v: 1 }, viewer: { involvement: [] },
             snapshot: { v: 1, title: 'Linked incident', scopeLabel: 'Example project',
                 state: { presentation: 'resolved', nativeLabel: 'resolved' }, facts: [] },

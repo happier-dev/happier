@@ -16,10 +16,12 @@ const account = { service: { pluginId: 'happier.sentry', localId: 'sentry-accoun
 const taskOwner = 'task-owner';
 const organizationScope = (organizationId: string) => deriveSentryCollisionScope({ deploymentOrigin: origin, organizationId });
 
-function vendor(organizationCount: number, issueCount: number, refuseFirstWrite = false) {
+function vendor(organizationCount: number, issueCount: number, refuseFirstWrite = false, splitAccounts = false) {
     const organizations = Array.from({ length: organizationCount }, (_, index) => ({
         ...organizationsPage.body[0]!, id: String(7701 + index), slug: `org-${index}`,
     }));
+    const accounts = splitAccounts ? organizations.map(({ id }) => ({ ...account, accountId: id })) : [account];
+    let selectedAccount: string | undefined;
     const issues = Array.from({ length: issueCount }, (_, index) => ({
         id: String(5501001 + index), organizationId: organizations[index % organizationCount]!.id,
         status: 'unresolved',
@@ -31,8 +33,11 @@ function vendor(organizationCount: number, issueCount: number, refuseFirstWrite 
         const response = (status: number, data: unknown, headers: Readonly<Record<string, string>> = {}) => ({
             status, finalUrl: url, headers, body: new TextEncoder().encode(JSON.stringify(data)),
         });
+        const token = headers?.Authorization?.slice('Bearer '.length);
+        const reachable = token === 'selected-empty' ? [] : splitAccounts
+            ? organizations.filter(({ id }) => id === token) : organizations;
         if (method === 'GET' && pathname === '/api/0/organizations/') {
-            return response(200, headers?.Authorization === 'Bearer selected-empty' ? [] : organizations, organizationsPage.headers);
+            return response(200, reachable, organizationsPage.headers);
         }
         const list = /^\/api\/0\/organizations\/(\d+)\/issues\/$/u.exec(pathname);
         if (method === 'GET' && list) {
@@ -42,7 +47,7 @@ function vendor(organizationCount: number, issueCount: number, refuseFirstWrite 
         }
         const [, organizationId, issueId] = /^\/api\/0\/organizations\/(\d+)\/issues\/(\d+)\/$/u.exec(pathname) ?? [];
         const issue = issues.find(issue => issue.id === issueId && issue.organizationId === organizationId);
-        if (!issue) return response(404, { detail: 'The requested resource does not exist' });
+        if (!issue || !reachable.some(({ id }) => id === organizationId)) return response(404, { detail: 'The requested resource does not exist' });
         if (method === 'GET') return response(200, { ...issueDetail.body, id: issue.id, status: issue.status });
         if (method !== 'PUT') throw new Error(`Unexpected Sentry method ${method}`);
         if (refuseFirstWrite && issue === issues[0]) {
@@ -54,15 +59,25 @@ function vendor(organizationCount: number, issueCount: number, refuseFirstWrite 
     } };
     const services = {
         connectedAccounts: {
-            listAccounts: async () => ({ status: 'complete', accounts: [{
+            listAccounts: async () => ({ status: 'complete', accounts: accounts.map(account => ({
                 account, displayName: 'Test Sentry', state: 'connected', connectedAccountOrigins: [origin], connectedAccountBases: [origin],
-            }] }),
+            })) }),
             getBinding: async () => null,
-            materializeListedAccount: async () => ({ kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' } }),
+            materializeListedAccount: async ({ account: { accountId } }: { account: typeof account }) => ({
+                kind: 'httpHeaders', headers: { authorization: `Bearer ${splitAccounts ? accountId : 'fixture'}` },
+            }),
         },
         http,
     } as unknown as PluginServices;
-    return { issues, requests, services };
+    return { issues, requests, services, selectAccount: (id: string) => { selectedAccount = id; },
+        selectedAccounts: async () => {
+            if (selectedAccount === undefined) throw new PluginError({
+                code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'unselected' },
+            });
+            const listing = await services.connectedAccounts.listAccounts({ purpose: SENTRY_CONNECTED_ACCOUNT_PURPOSE });
+            return { ...listing, accounts: listing.accounts.filter(row => row.account.accountId === selectedAccount) };
+        },
+    };
 }
 
 type Vendor = ReturnType<typeof vendor>;
@@ -85,9 +100,7 @@ async function settlement(sentry: Vendor, links: readonly TaskLink[], {
         connectedAccounts: {
             ...sentry.services.connectedAccounts,
             ...(statusSelection === 'unbound' ? {
-                listAccounts: async () => { throw new PluginError({
-                    code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'unselected' },
-                }); },
+                listAccounts: sentry.selectedAccounts,
             } : {
                 materializeListedAccount: async () => ({
                     kind: 'httpHeaders', headers: { authorization: 'Bearer selected-empty' },
@@ -240,6 +253,26 @@ describe('Sentry HTTP cost through deployment incident settlement', () => {
             for (const result of [first, retry]) expect(result).toMatchObject({
                 incidents: fixture.tasks.map(task => ({ taskId: task.id, sentry: { kind: 'applied' } })),
             });
+        } finally { await fixture.dispose(); }
+    });
+
+    it('settles a linked issue when discovery accounts cover different organizations', async () => {
+        const sentry = vendor(2, 1, true, true);
+        const issue = sentry.issues[0]!;
+        const other = { ...issue, organizationId: '7702' };
+        sentry.issues.push(other);
+        const fixture = await settlement(sentry, [{ issueId: issue.id, organizationId: issue.organizationId }], { statusSelection: 'unbound' });
+        try {
+            await expect(fixture.settle()).rejects.toMatchObject({ code: 'sentry-insufficient-permission' });
+            sentry.selectAccount(issue.organizationId);
+            sentry.requests.length = 0;
+            await expect(fixture.settle()).resolves.toMatchObject({ incidents: [{ sentry: { kind: 'applied' } }] });
+            expect(sentry.requests.filter(({ method }) => method === 'PUT').map(({ path }) => path)).toEqual([
+                '/api/0/organizations/7701/issues/5501001/',
+            ]);
+            expect(issue.status).toBe('resolved');
+            expect(other.status).toBe('unresolved');
+            expect(fixture.tasks[0]!.version).toBe(2);
         } finally { await fixture.dispose(); }
     });
 
