@@ -2128,7 +2128,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (committed?.frames[placement.frameId]?.frameRevision !== result.frameRevision) return;
       const entry = inverse.success && inverse.data.length ? { frameId: placement.frameId, inverse: inverse.data } : undefined;
       if (entry) layerHistory.record(entry);
-      if (mode === 'swap') showLibraryChange(result, say('plugins.design.ui.swappedLibraryBlock', 'Swapped library block.'), entry);
+      const message = mode === 'reset'
+        ? say('plugins.design.ui.localOverridesReset', 'Local overrides reset')
+        : mode === 'detach'
+          ? say('plugins.design.ui.detachedFromLibrary', 'Detached from library')
+          : say('plugins.design.ui.swappedLibraryBlock', 'Swapped library block.');
+      showLibraryChange(result, message, entry);
     });
   }
 

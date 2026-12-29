@@ -1924,6 +1924,8 @@ it('carries real library revisions into Layers and matching tiles, focuses child
   const initial = createPricingWork();
   type Row = { header: { kind: string; title: string }; revision: { headerVersion: number; bodyVersion: number }; body: string | { mime: string; blobId: string; sha256: string; sizeBytes: number }; bytes?: Uint8Array };
   const rows = new Map<string, Row>();
+  let refuseWorkSave = false;
+  const showStatus = vi.fn<Parameters<typeof mountDesignEditor>[0]['onStatus']>();
   const listeners = new Set<(event: 'invalidated') => void>();
   const image = FILL_TEMPLATE_HERO;
   const system = { v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '', tokenModes: [], provenance: [], specimens: [], assets: [image.assetId], assetRoles: { [image.assetId]: { role: 'background', label: 'Sand texture' } }, blocks: [] };
@@ -1945,6 +1947,10 @@ it('carries real library revisions into Layers and matching tiles, focuses child
       const update = ArtifactActionInputSchemasV1['artifact.update'].parse(value);
       const row = rows.get(update.artifactId)!;
       expect(update.expectedRevision).toEqual(row.revision);
+      if (update.artifactId === 'work' && refuseWorkSave) {
+        refuseWorkSave = false;
+        throw new PluginError({ code: 'version_mismatch' });
+      }
       if ('uploadHandle' in update) {
         row.bytes = options?.artifactBinaryTransfer?.consume?.(update)?.bytes;
         if (!row.bytes) throw new Error('Artifact update lost its bytes');
@@ -1979,7 +1985,7 @@ it('carries real library revisions into Layers and matching tiles, focuses child
   });
   await publish('Library one');
   await run(DESIGN_BLOCK_ACTION_IDS.put, { ref: home('acme'), expectedRevision: rows.get('acme')!.revision, blockId: 'other', title: 'Unrelated component',
-    layerTree: importDesignHtml('<aside>Another block</aside>') });
+    layerTree: importDesignHtml('<aside data-name="Other card">Another block</aside>') });
   await run(DESIGN_BLOCK_ACTION_IDS.insert, { ref: home('work'), expectedRevision: rows.get('work')!.revision, frameId, systemRef: home('acme'), blockId: 'cta' });
   const read = async () => {
     const result = await run(DESIGN_ACTION_IDS.read, { ref: home('work'), includeAssets: 'scene' });
@@ -1998,6 +2004,7 @@ it('carries real library revisions into Layers and matching tiles, focuses child
     binary: { async read({ artifactId }) { return rows.get(artifactId)!.bytes!; }, async releaseRead() {},
       async withStagedUpload() { throw new Error('All library package writes go through the Action binary-transfer boundary'); } },
     reopen: async () => ({ artifactId: 'work', title: 'Pricing', ...await read() }),
+    onStatus: showStatus,
     editorOptions: { initialSelection: { frameId, layerId: childId } },
     async watchLibrary(systemId, changed, options) {
       expect(systemId).toBe('acme');
@@ -2009,7 +2016,7 @@ it('carries real library revisions into Layers and matching tiles, focuses child
   await vi.waitFor(() => expect(host.querySelector<HTMLInputElement>('.dce-libparams input[aria-label="Headline"]')).not.toBeNull());
   // Opening on a sub-element shows its placement's Parameters without taking focus from the canvas.
   expect(document.activeElement).not.toBe(host.querySelector('.dce-libparams input[aria-label="Headline"]'));
-  const cardRow = () => [...host.querySelectorAll<HTMLElement>('[role="treeitem"]')].find(row => row.querySelector('.t')?.textContent === 'Library card')!;
+  const cardRow = (name = 'Library card') => [...host.querySelectorAll<HTMLElement>('[role="treeitem"]')].find(row => row.querySelector('.t')?.textContent === name)!;
   await act(async () => { if (cardRow().getAttribute('aria-expanded') !== 'true') cardRow().querySelector<HTMLElement>('.car')!.click(); });
   const selectChild = async (label: string) => act(async () => {
     [...host.querySelectorAll<HTMLElement>('[role="treeitem"]')].find(row => row.querySelector('.t')?.textContent === label)!.click();
@@ -2031,7 +2038,23 @@ it('carries real library revisions into Layers and matching tiles, focuses child
   await vi.waitFor(() => expect(insertChoice(panel, 'Call to action')).toBeDefined());
   expect(insertChoice(panel, 'Call to action').textContent).toContain('Update available');
   expect(insertChoice(panel, 'Unrelated component').textContent).not.toContain('Update available');
-  await act(async () => button(host, 'Update')!.click());
+  const refuseThenRetry = async (press: () => void) => {
+    const before = await read();
+    showStatus.mockClear();
+    refuseWorkSave = true;
+    await act(async () => press());
+    expect(await read()).toEqual(before);
+    const inspector = host.querySelector('[role="region"][aria-label="Library block"]');
+    expect(inspector).not.toBeNull();
+    expect.soft(inspector?.querySelector('[role="status"]')).toBeNull();
+    expect(showStatus.mock.calls.filter(([, action]) => action?.label === 'Undo')).toHaveLength(0);
+    const retry = showStatus.mock.lastCall?.[1];
+    expect(retry?.label).toBe('Retry');
+    await act(async () => retry!.run());
+    expect((await read()).revision.bodyVersion).toBe(before.revision.bodyVersion + 1);
+    expect.soft(showStatus.mock.lastCall?.[1]?.label).toBe('Undo');
+  };
+  await refuseThenRetry(() => button(host, 'Update')!.click());
   await vi.waitFor(async () => expect(text((await read()).work)).toContain('Subtitle Library two'));
   const afterUpdate = await read();
   expect(text(afterUpdate.work)).toContain('Subtitle Library two');
@@ -2047,7 +2070,7 @@ it('carries real library revisions into Layers and matching tiles, focuses child
     if (!cardRow()) [...host.querySelectorAll<HTMLElement>('[role="treeitem"][aria-expanded="false"]')][0]?.querySelector<HTMLElement>('.car')?.click();
   });
   await act(async () => cardRow().click());
-  await act(async () => button(host, 'Reset overrides')!.click());
+  await refuseThenRetry(() => button(host, 'Reset overrides')!.click());
   await vi.waitFor(async () => expect(text((await read()).work)).toContain('Library two'));
   expect(text((await read()).work)).not.toContain('My local headline');
   await act(async () => host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!.click());
@@ -2067,4 +2090,18 @@ it('carries real library revisions into Layers and matching tiles, focuses child
   expect(rows.get('work')!.bytes && decodeDesignPackageV1(rows.get('work')!.bytes!).assets.get(image.assetId)?.bytes).toEqual(image.bytes);
   await act(async () => host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!.click());
   await vi.waitFor(async () => expect(Object.values((await read()).work.frames[frameId]!.layerTree.nodes).some(node => node.kind === 'element' && node.assetId === image.assetId)).toBe(false));
+  await act(async () => images.querySelector<HTMLButtonElement>('button[aria-label="Close insert"]')!.click());
+  await act(async () => {
+    if (!cardRow()) [...host.querySelectorAll<HTMLElement>('[role="treeitem"][aria-expanded="false"]')][0]?.querySelector<HTMLElement>('.car')?.click();
+  });
+  await act(async () => cardRow().click());
+  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Swap block"]')!.click());
+  await refuseThenRetry(() => button(host, 'Unrelated component')!.click());
+  const placements = async () => Object.values((await read()).work.frames[frameId]!.layerTree.nodes)
+    .flatMap(node => readDesignBlockProvenance(node) ?? []);
+  expect(await placements()).toMatchObject([{ blockId: 'other' }]);
+  if (!button(host, 'Detach')) await act(async () => cardRow('Other card').click());
+  await refuseThenRetry(() => button(host, 'Detach')!.click());
+  expect(await placements()).toHaveLength(0);
+  expect(text((await read()).work)).toContain('Another block');
 });

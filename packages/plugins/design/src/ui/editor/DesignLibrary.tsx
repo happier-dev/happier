@@ -671,19 +671,13 @@ export function DesignLibraryBlockSection({
   const runAction = (
     kind: 'update' | 'reset' | 'detach' | 'swap',
     task: () => Promise<void>,
-    doneMessage?: string,
   ) => {
     if (busy) return;
     setBusy(kind);
     setFeedback(null);
-    void task().then(
-      () => {
-        setFeedback(doneMessage ?? null);
-      },
-      async (error: unknown) => {
-        setFeedback(await refusalText(error, say('plugins.design.ui.theLibraryBlockCouldNot', 'The library block could not be updated.')));
-      },
-    ).finally(() => setBusy(null));
+    void task().catch(async (error: unknown) => {
+      setFeedback(await refusalText(error, say('plugins.design.ui.theLibraryBlockCouldNot', 'The library block could not be updated.')));
+    }).finally(() => setBusy(null));
   };
   return (
     <div className="dce-sec dce-libins" role="region" aria-label={say('plugins.design.ui.libraryBlock', 'Library block')}>
@@ -710,7 +704,7 @@ export function DesignLibraryBlockSection({
             type="button"
             className="dce-btn secondary"
             disabled={busy !== null}
-            onClick={() => runAction('reset', () => library.onReset!(placement), say('plugins.design.ui.localOverridesReset', 'Local overrides reset'))}
+            onClick={() => runAction('reset', () => library.onReset!(placement))}
           >
             {say('plugins.design.ui.resetOverrides', 'Reset overrides')}
           </button>
@@ -769,7 +763,7 @@ export function DesignLibraryBlockSection({
             type="button"
             className="dce-btn ghost"
             disabled={busy !== null}
-            onClick={() => runAction('detach', () => library.onDetach!(placement), say('plugins.design.ui.detachedFromLibrary', 'Detached from library'))}
+            onClick={() => runAction('detach', () => library.onDetach!(placement))}
           >
             {say('plugins.design.ui.detach', 'Detach')}
           </button>
