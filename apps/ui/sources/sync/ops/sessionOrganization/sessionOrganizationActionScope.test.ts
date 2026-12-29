@@ -495,13 +495,14 @@ describe('Session organization Action scope', () => {
         expect(definitions).toHaveLength(2);
         expect(new URL(definitions[0]!.path, definitions[0]!.serverUrl).searchParams.get('includeFolders')).toBe('false');
     });
-    it('adds and removes tag labels as deltas without overwriting tags assigned elsewhere', async () => {
+    it('applies visible tag deltas and preserves private tags during an empty replacement', async () => {
         const serverId = await home.addHome({ name: 'Delta Home', serverUrl: 'https://delta-home.example', accountId: 'account-delta' });
         const label = (tagId: string, text: string): SessionOrganizationTag => ({ tagId, tagKey: tagId, sortKey: null,
             display: { t: 'plain', v: { label: text } }, archivedAt: null, createdAt: 1, updatedAt: 1 });
-        let tags: SessionOrganizationTag[] = [label('existing', 'Existing'), label('other', 'Other')];
+        let tags: SessionOrganizationTag[] = [label('existing', 'Existing'), label('other', 'Other'),
+            { ...label('private', 'Private'), display: null }];
         // Another device assigned "Other" after this list read the row.
-        let assigned: string[] = ['existing', 'other'];
+        let assigned: string[] = ['existing', 'other', 'private'];
         const mutations: unknown[] = [];
         home.answer(serverId, 'GET /v2/session-organization', { select: () => ({ body: { snapshot: {
             schemaVersion: 1, version: 1, pins: [], folders: [], folderAssignments: [], tags,
@@ -528,15 +529,18 @@ describe('Session organization Action scope', () => {
         if (!resolved.ok) throw new Error('Expected delta scope');
 
         await writeSessionOrganizationTagLabels({ scope: resolved.scope, sessionIds: ['source'], tags: ['New'], mode: 'add' });
-        const created = tags.find(tag => tag.tagId !== 'existing' && tag.tagId !== 'other')!;
+        const created = tags.find(tag => !['existing', 'other', 'private'].includes(tag.tagId))!;
         expect(mutations).toEqual([{ addTagIds: [created.tagId], removeTagIds: [] }]);
-        expect(assigned).toEqual(['existing', 'other', created.tagId]);
+        expect(assigned).toEqual(['existing', 'other', 'private', created.tagId]);
 
         await writeSessionOrganizationTagLabels({ scope: resolved.scope, sessionIds: ['source'], tags: ['Existing', 'Missing'], mode: 'remove' });
         expect(mutations.at(-1)).toEqual({ addTagIds: [], removeTagIds: ['existing'] });
-        expect(assigned).toEqual(['other', created.tagId]);
+        expect(assigned).toEqual(['other', 'private', created.tagId]);
         // Removing an unknown label never creates a tag.
-        expect(tags).toHaveLength(3);
+        expect(tags).toHaveLength(4);
+
+        await writeSessionOrganizationTagLabels({ scope: resolved.scope, sessionIds: ['source'], tags: [], mode: 'set' });
+        expect(assigned).toEqual(['private']);
     });
 
     it('returns the published unavailable result when the captured Account retires before dispatch', async () => {

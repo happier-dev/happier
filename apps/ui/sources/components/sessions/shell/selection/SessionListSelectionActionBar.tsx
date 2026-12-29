@@ -78,11 +78,10 @@ function safeActionTestId(actionId: string): string {
 
 function parsePromptTags(value: string | null): string[] | null {
     if (value == null) return null;
-    const tags = Array.from(new Set(value
+    return Array.from(new Set(value
         .split(',')
         .map((tag) => tag.trim())
         .filter(Boolean)));
-    return tags.length > 0 ? tags : null;
 }
 
 function createInitialProgress(total: number): SessionBulkActionProgressSnapshot {
@@ -327,7 +326,9 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
                     },
                 );
                 const tags = parsePromptTags(prompted);
-                return tags ? { request: { id: actionId, tags } } : null;
+                return tags && (tags.length > 0 || actionId === SESSION_BULK_ACTION_IDS.tagsSet)
+                    ? { request: { id: actionId, tags } }
+                    : null;
             }
             case SESSION_BULK_ACTION_IDS.moveToFolder: {
                 const selectedTarget = await props.onRequestMoveToFolder?.(selectedTargets);

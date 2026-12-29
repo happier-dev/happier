@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PhoneFloatingChromeFixture } from '@/dev/testkit/fixtures/phoneFloatingChromeFixture';
 import { renderScreen } from '@/dev/testkit';
+import { Modal } from '@/modal';
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { AgentInput } from '@/components/sessions/agentInput';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
@@ -19,7 +20,7 @@ import {
     useSessionListSelectionState,
 } from './SessionListSelectionContext';
 import { SessionListSelectionActionBarHost, type SessionListSelectionActionBarHostProps } from './SessionListSelectionActionBar';
-import { SESSION_BULK_ACTION_IDS, type SessionBulkActionTarget, type SessionBulkPinOperation } from '@/components/sessions/actions/sessionBulkActionTypes';
+import { SESSION_BULK_ACTION_IDS, type SessionBulkActionTarget, type SessionBulkPinOperation, type SessionBulkTagAssignmentOperation } from '@/components/sessions/actions/sessionBulkActionTypes';
 
 /** The external per-Home batch boundary, answering every target as applied. */
 function succeeded(targets: readonly SessionBulkActionTarget[]) {
@@ -318,6 +319,50 @@ describe('SessionListSelectionActionBarHost', () => {
         await pressByTestId(screen, 'session-list-selection-select-failed');
         expect(screen.findByProps({ testID: 'session-list-selection-count' }).props['data-selected-count']).toBe(1);
         expect(offersAction(screen, 'session-list.select-failed')).toBe(false);
+    });
+
+    it('dispatches only a confirmed empty replacement, leaving cancel and an empty Add alone', async () => {
+        const prompt = vi.spyOn(Modal, 'prompt')
+            .mockResolvedValueOnce(null)
+            .mockResolvedValueOnce('  ')
+            .mockResolvedValueOnce('  ');
+        const setSessionTagAssignments = vi.fn<SessionBulkTagAssignmentOperation>(async ({ targets }) => succeeded(targets));
+        const screen = await renderScreen(
+            <SessionListSelectionProvider scopeKey="scope-a" visibleOrderedKeys={['session-a']}>
+                <SelectionControls />
+                <SessionListSelectionActionBarHost
+                    tagsEnabled
+                    targetsByKey={new Map([
+                        ['session-a', { key: 'session-a', sessionId: 'session-a', serverId: 'server-a' }],
+                    ])}
+                    bulkActionContext={{ setSessionTagAssignments }}
+                />
+            </SessionListSelectionProvider>,
+        );
+        try {
+            await pressByTestId(screen, 'select-session-a');
+            const choose = async (id: typeof SESSION_BULK_ACTION_IDS.tagsSet | typeof SESSION_BULK_ACTION_IDS.tagsAdd) => {
+                const testID = `session-list-selection-action-${id.slice(3).replaceAll('.', '-')}`;
+                if (screen.findAllByProps({ testID }).length) {
+                    await pressByTestId(screen, testID);
+                } else {
+                    const overflow = screen.findByType(CoreSelectionBarOverflowMenu);
+                    expect(overflow.props.items).toContainEqual(expect.objectContaining({ id }));
+                    await act(async () => { overflow.props.onSelect(id); });
+                }
+            };
+            await choose(SESSION_BULK_ACTION_IDS.tagsSet);
+            await choose(SESSION_BULK_ACTION_IDS.tagsAdd);
+            expect(setSessionTagAssignments).not.toHaveBeenCalled();
+            await choose(SESSION_BULK_ACTION_IDS.tagsSet);
+            expect(prompt).toHaveBeenCalledTimes(3);
+            expect(setSessionTagAssignments).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                change: { mode: 'set', tags: [] },
+            }));
+        } finally {
+            prompt.mockRestore();
+            await screen.unmount();
+        }
     });
 
     it('reports failed folder-picker preparation and preserves selected sessions', async () => {
