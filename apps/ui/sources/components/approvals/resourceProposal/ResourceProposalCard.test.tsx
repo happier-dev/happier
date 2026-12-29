@@ -1,4 +1,5 @@
 import {
+  renderScreen,
   renderWithSessionTranscriptSource,
   createTestSessionTranscriptSource,
   findAllHostTestInstances,
@@ -803,7 +804,6 @@ describe('resource proposal card', () => {
     ).items;
     expect(declined.map((item) => item.ref.itemId)).toEqual([...ids]);
     expect(calls(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED)).toHaveLength(0);
-    expect(readApproval().actionArgs).toBeNull();
   });
 
   it('withholds approval while an item changed since the agent proposed it', async () => {
@@ -1180,12 +1180,16 @@ describe('resource proposal card', () => {
   });
 
   it('keeps a declined proposal as one line; Reopen runs the same Action from the UI and the request stays rejected', async () => {
-    const screen = await render(proposal({
-      status: 'rejected', updatedAtMs: 2, decision: { kind: 'reject', decidedAtMs: 2 },
-    }));
-    await waitForHomeGovernance(() => expect(screen.findByTestId('resource-proposal-declined')).toBeTruthy());
-    await screen.pressByTestIdAsync('resource-proposal-reopen');
+    const review = await render(proposal());
     await waitForHomeGovernance(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(1));
+    await review.pressByTestIdAsync('approval-prompt-reject');
+    await waitForHomeGovernance(() => expect(readApproval().status).toBe('rejected'));
+    await review.unmount();
+
+    const screen = await render(ApprovalRequestV2Schema.parse(readApproval()), false);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('resource-proposal-reopen')).toBeTruthy());
+    await screen.pressByTestIdAsync('resource-proposal-reopen');
+    await waitForHomeGovernance(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(2));
     await waitForHomeGovernance(() => expect(screen.findByTestId('resource-proposal-run')).toBeTruthy());
     await screen.pressByTestIdAsync('resource-proposal-item-old-wt');
     await screen.pressByTestIdAsync('resource-proposal-run');
@@ -1195,6 +1199,45 @@ describe('resource proposal card', () => {
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('machineStorage.pile.inTrash'));
     expect(readApproval().status).toBe('rejected');
     expect(calls(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED)).toHaveLength(0);
+  });
+
+  it('can reopen a declined service stop after reading the stored approval again', async () => {
+    const target = { ref: 'cHJvYzox', expect: {
+      level: 'proven' as const, owner: { kind: 'service' as const, serviceId: 'dev', workspaceId: 'workspace-1' },
+    } };
+    const actionId = 'machines.processes.stop';
+    const base = proposal();
+    const request = signed(ApprovalRequestV2Schema.parse({
+      ...base, actionId, actionArgs: { machineId: MACHINE, targets: [target] },
+      executionOriginV1: { ...base.executionOriginV1, actionId },
+    }));
+    const boundary = daemonRpc.getMockImplementation()!;
+    daemonRpc.mockImplementation(async call => {
+      if (call.method === RPC_METHODS.MACHINES_PROCESSES_CHECK) {
+        return { checks: [{ ref: target.ref, ...target.expect, present: true, identityEqual: true, memoryBytes: GB }] };
+      }
+      return boundary(call);
+    });
+    const review = await render(request);
+    await waitForHomeGovernance(() => expect(review.findByTestId('approval-prompt-approve')?.props.disabled).toBe(false));
+    await review.pressByTestIdAsync('approval-prompt-reject');
+    await waitForHomeGovernance(() => expect(readApproval().status).toBe('rejected'));
+    await review.unmount();
+
+    const screen = await render(ApprovalRequestV2Schema.parse(readApproval()), false);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('resource-proposal-reopen')).toBeTruthy());
+    await screen.unmount();
+
+    const { ApprovalDetailScreen } = await import('../ApprovalDetailScreen');
+    const page = await renderScreen(<ApprovalDetailScreen artifactId="approval-1" serverId={homeId} />);
+    await waitForHomeGovernance(() => expect(page.findByTestId('resource-proposal-reopen')).toBeTruthy());
+    const priorChecks = calls(RPC_METHODS.MACHINES_PROCESSES_CHECK).length;
+    await page.pressByTestIdAsync('resource-proposal-reopen');
+    await waitForHomeGovernance(() => expect(page.findByTestId('resource-proposal-run')).toBeTruthy());
+    expect(calls(RPC_METHODS.MACHINES_PROCESSES_CHECK).slice(priorChecks).map(call => call.payload))
+      .toEqual([expect.objectContaining({ refs: [target.ref] })]);
+    expect(calls(RPC_METHODS.MACHINES_PROCESSES_STOP)).toHaveLength(0);
+    expect(readApproval().status).toBe('rejected');
   });
 
   it.each(['storage', 'processes'] as const)('shows the typed %s refusal when a reopened proposal cannot act', async kind => {
@@ -1388,7 +1431,7 @@ describe('resource proposal card', () => {
       outcomes: [{ itemId: 'old-wt', status: 'failed', reason: { code: 'operation_failed' } }, { itemId: 'wt-merged', status: 'moved' }],
     }) };
     const receipt = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(pending, execution),
-      status: 'executed', execution, updatedAtMs: 3 });
+      status: 'executed', actionArgs: null, execution, updatedAtMs: 3 });
     const screen = await render(receipt);
     await vi.waitFor(() => expect(screen.findByTestId('resource-proposal-retry-old-wt')).toBeTruthy());
     expect(screen.findByTestId('resource-proposal-retry-wt-merged')).toBeNull();
@@ -1637,12 +1680,15 @@ describe('resource proposal card', () => {
       exec: { ok: true, result: { status: 'ended', outcomes: [{ ref: 'cHJvYzox', outcome: 'ended', freedBytes: GB }] } },
     });
     const receipt = ApprovalRequestV2Schema.parse(settled);
-    expect(receipt.actionArgs).toBeNull();
+    expect(receipt.actionArgs).toEqual(stopArgs);
     await review.unmount();
     await seed(receipt, 'approval-reloaded');
     const screen = await render(ApprovalRequestV2Schema.parse(readApproval('approval-reloaded')), false, 'approval-reloaded');
     await vi.waitFor(() => expect(screen.findByTestId('resource-proposal-start-again-cHJvYzox')).toBeTruthy());
     expect(screen.getTextContent()).toContain('resourceProposal.stoppedFreed');
+    expect(screen.findByTestId('approval-prompt-approve')).toBeNull();
+    expect(screen.findByTestId('resource-proposal-reopen')).toBeNull();
+    expect(screen.findByTestId('resource-proposal-run')).toBeNull();
     await screen.pressByTestIdAsync('resource-proposal-start-again-cHJvYzox');
     await vi.waitFor(() => expect(calls(RPC_METHODS.MACHINES_PROCESSES_START_AGAIN)).toHaveLength(1));
     expect(calls(RPC_METHODS.MACHINES_PROCESSES_START_AGAIN)[0]!.payload).toMatchObject({ machineId: MACHINE, ref: 'cHJvYzox' });

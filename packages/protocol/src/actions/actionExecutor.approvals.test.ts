@@ -2607,8 +2607,7 @@ describe('createActionExecutor (approvals)', () => {
         expect(request).toMatchObject({ status: 'executed', execution: { ok: true } });
       }
       expect(effects).toEqual([narrowedInput]);
-      // A finished request keeps no inputs; its digest still names the original ones.
-      expect(request).toMatchObject({ actionArgs: null, decision: { kind: 'approve' },
+      expect(request).toMatchObject({ actionArgs, decision: { kind: 'approve', narrowedInput },
         requestInputDigest: computeActionInputApprovalDigestV1(actionId, actionArgs) });
       expect(verifiedInputs.length).toBeGreaterThan(0);
       expect(verifiedInputs.every(input => isDeepStrictEqual(input, actionArgs))).toBe(true);

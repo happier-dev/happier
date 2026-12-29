@@ -411,7 +411,7 @@ describe('settled storage proposal retry receipts', () => {
       executionOriginV1: { ...base.executionOriginV1, actionId }, status: 'executed', updatedAtMs: 3,
       decision: { kind: 'approve', decidedAtMs: 2 }, execution: { executedAtMs: 3, ok: true, result: first } });
   }
-  it('keeps only failed Storage references and refuses unrelated retry receipts', () => {
+  it('retains the Storage review and admits retry receipts only for approved failures', () => {
     const historical = executed();
     const requested = historical.actionArgs as { machineId: string; items: readonly { ref: { itemId: string; path: string } }[] };
     const original = requested.items[0]!;
@@ -431,8 +431,8 @@ describe('settled storage proposal retry receipts', () => {
     }).request);
     expect(decideApprovalRequestTransition(executing, receipt)).toEqual({ ok: true, changed: true });
     expect(receipt.settledReceiptV1).toEqual({ storageRetryRefs: [{ itemId: 'item', path: '/cache/item' }] });
-    expect(receipt.actionArgs).toBeNull();
-    expect(receipt.decision?.narrowedInput).toBeNull();
+    expect(receipt.actionArgs).toEqual(executing.actionArgs);
+    expect(receipt.decision?.narrowedInput).toEqual(executing.decision?.narrowedInput);
     expect(receipt.preview).toBeUndefined();
     expect(decideApprovalRequestTransition(receipt, { ...receipt, updatedAtMs: 4, storageRetryResults: [retry] }))
       .toEqual({ ok: true, changed: true });

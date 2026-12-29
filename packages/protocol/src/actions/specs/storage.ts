@@ -137,7 +137,10 @@ function cleanupSpec<const Id extends typeof MACHINE_STORAGE_OPERATION_ACTION_ID
     cli: { acceptsServerId: true as const, commands: [{ path: id === 'machines.storage.deleteNow' ? ['machines', 'storage', 'delete-now'] : id.split('.'), visibility: 'canonical' as const }] },
     inputHints: { description, fields: [...fields, ...STORAGE_OPERATION_INPUT_FIELDS[id]] },
     ...(id === 'machines.storage.trash.move' || id === 'machines.storage.deleteNow' || id === 'machines.storage.suggestions.decline'
-      ? { approvalPresentation: { technicalInputPaths: ['items.[].ref.identity.dev', 'items.[].ref.identity.ino'] } } : {}),
+      ? { approvalPresentation: {
+          technicalInputPaths: ['items.[].ref.identity.dev', 'items.[].ref.identity.ino'],
+          ...(sideEffectClass === 'danger' ? { retainInputOnSettlement: true as const } : {}),
+        } } : {}),
     ...(voiceArgs ? { examples: { voice: { argsExample: JSON.stringify(voiceArgs) } } } : {}),
     ...(id === 'machines.storage.trash.move' ? { approvalNarrowing: subsetNarrowing({ path: 'items',
       key: item => storageRefKey(item.ref),
