@@ -19,7 +19,8 @@ export function useTeamSeatsCheckout(context: TeamSectionContext, reloadPlan?: (
     const [feedback, setFeedback] = React.useState<Readonly<{ message: string; tone: 'secondary' | 'danger' }> | null>(null);
     const [checkoutId, setCheckoutId] = React.useState<string>();
     const teamId = context.address.teamId;
-    const setFailure = (message: string) => setFeedback({ message, tone: 'danger' });
+    // A declined approval has no failure to show.
+    const setFailure = (message: string | null) => setFeedback(message ? { message, tone: 'danger' } : null);
 
     const continueCheckout = async () => {
         if (busy) return;
