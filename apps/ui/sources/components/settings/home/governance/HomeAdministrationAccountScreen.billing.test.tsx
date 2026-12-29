@@ -854,7 +854,7 @@ describe('the billing sheets', () => {
     expect(JSON.stringify(screen.tree.toJSON())).toContain('rst_token_value');
   });
 
-  it('uses the same gift key after a retry and shows its token', async () => {
+  it.each(['claimable', 'redeemed'])('uses the same gift key after a retry when it is %s', async (state) => {
     const home = await addHome();
     harness.answer(home, RESET_TOKEN_PATH, { status: 503, body: { error: 'home_billing_provider_unavailable' } });
     const screen = await renderWithBilling(home);
@@ -865,9 +865,17 @@ describe('the billing sheets', () => {
     await waitForHomeGovernance(() =>
       expect(hasTestId(screen, 'home-billing-sheet-refusal')).toBe(true),
     );
-    harness.answer(home, RESET_TOKEN_PATH, { body: { token: 'committed-token', grantId: 'committed-gift', claimExpiresAt: Date.now() + 86_400_000 } });
+    harness.answer(home, RESET_TOKEN_PATH, { body: state === 'redeemed'
+      ? { grantId: 'committed-gift', status: 'redeemed', redeemedAt: Date.now() }
+      : { token: 'committed-token', grantId: 'committed-gift', claimExpiresAt: Date.now() + 86_400_000 } });
     await pressPrimary(screen);
-    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('committed-token'));
+    if (state === 'redeemed') {
+      await waitForHomeGovernance(() => expect(hasTestId(screen, 'home-billing-reset-done')).toBe(true));
+      expect(hasTestId(screen, 'home-billing-reset-token')).toBe(false);
+      expect(hasTestId(screen, 'home-billing-sheet-refusal')).toBe(false);
+    } else {
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('committed-token'));
+    }
     const keys = harness.requestsFor(RESET_TOKEN_PATH).map((request) =>
       (request.input as { key?: string }).key);
     expect(keys).toEqual([expect.any(String), keys[0]]);

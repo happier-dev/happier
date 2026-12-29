@@ -9887,6 +9887,7 @@ const zhHant: typeof en = {
             resetDoneTitle: ({ limit }: { limit: string }) => `${limit} 已重設`,
             resetDoneLine: ({ date }: { date: string }) => `有效期限至 ${date}。`,
             tokenDoneTitle: '重設權杖已就緒',
+            tokenRedeemedTitle: '重設權杖已領取',
             tokenDoneLine: ({ date }: { date: string }) => `可在 ${date} 前領取。`,
             copyToken: '複製',
             copied: '已複製',

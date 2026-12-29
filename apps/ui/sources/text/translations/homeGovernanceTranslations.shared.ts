@@ -1039,6 +1039,7 @@ export const en = {
             resetDoneTitle: ({ limit }: { limit: string }) => `${limit} reset`,
             resetDoneLine: ({ date }: { date: string }) => `It lasts until ${date}.`,
             tokenDoneTitle: 'Reset token ready',
+            tokenRedeemedTitle: 'Reset token claimed',
             tokenDoneLine: ({ date }: { date: string }) => `It can be claimed until ${date}.`,
             copyToken: 'Copy',
             copied: 'Copied',

@@ -9926,6 +9926,7 @@ const ja: typeof en = {
             resetDoneTitle: ({ limit }: { limit: string }) => `${limit} をリセットしました`,
             resetDoneLine: ({ date }: { date: string }) => `${date} まで有効です。`,
             tokenDoneTitle: 'リセットトークンの準備ができました',
+            tokenRedeemedTitle: 'リセットトークンは使用済みです',
             tokenDoneLine: ({ date }: { date: string }) => `${date} まで受け取れます。`,
             copyToken: 'コピー',
             copied: 'コピーしました',

@@ -52,7 +52,8 @@ const BILLING_RESET_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({
 type How = 'grant' | 'token';
 type Done =
   | Readonly<{ kind: 'grant'; limit: string; expiresAt: number }>
-  | Readonly<{ kind: 'token'; token: string; claimExpiresAt: number }>;
+  | Readonly<{ kind: 'token'; token: string; claimExpiresAt: number }>
+  | Readonly<{ kind: 'redeemed' }>;
 
 /**
  * Reset limits (lab `abSheets-RL`): one more full limit of one monthly allowance, on top of this period's. Applied now
@@ -107,7 +108,12 @@ export function HomeBillingResetSheet(
       return;
     }
     const value = await write.run(() => issueHomeBillingResetToken(input));
-    if (value) setDone({ kind: 'token', token: value.token, claimExpiresAt: value.claimExpiresAt });
+    if (!value) return;
+    if ('token' in value) {
+      setDone({ kind: 'token', token: value.token, claimExpiresAt: value.claimExpiresAt });
+    } else {
+      setDone({ kind: 'redeemed' });
+    }
   }, [chosen, how, limit, note, requestKey, subject.accountId, subject.scope, write]);
 
   const primary =
@@ -120,12 +126,10 @@ export function HomeBillingResetSheet(
   const status = chosen
     ? null
     : t('homeGovernance.billing.sheets.noResettable');
-  const title =
-    done?.kind === 'grant'
-      ? t('homeGovernance.billing.sheets.resetDoneTitle', { limit: done.limit })
-      : done
-        ? t('homeGovernance.billing.sheets.tokenDoneTitle')
-        : t('homeGovernance.billing.sheets.resetTitle');
+  let title = t('homeGovernance.billing.sheets.resetTitle');
+  if (done?.kind === 'grant') title = t('homeGovernance.billing.sheets.resetDoneTitle', { limit: done.limit });
+  if (done?.kind === 'token') title = t('homeGovernance.billing.sheets.tokenDoneTitle');
+  if (done?.kind === 'redeemed') title = t('homeGovernance.billing.sheets.tokenRedeemedTitle');
   const subtitle =
     done?.kind === 'grant'
       ? t('homeGovernance.billing.sheets.resetDoneLine', {

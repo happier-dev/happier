@@ -9864,6 +9864,7 @@ const es: typeof en = {
             resetDoneTitle: ({ limit }: { limit: string }) => `${limit} restablecido`,
             resetDoneLine: ({ date }: { date: string }) => `Dura hasta el ${date}.`,
             tokenDoneTitle: 'Token de restablecimiento listo',
+            tokenRedeemedTitle: 'Token de restablecimiento canjeado',
             tokenDoneLine: ({ date }: { date: string }) => `Se puede canjear hasta el ${date}.`,
             copyToken: 'Copiar',
             copied: 'Copiado',

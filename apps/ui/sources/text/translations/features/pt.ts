@@ -9963,6 +9963,7 @@ const pt: typeof en = {
             resetDoneTitle: ({ limit }: { limit: string }) => `${limit} reposto`,
             resetDoneLine: ({ date }: { date: string }) => `Dura até ${date}.`,
             tokenDoneTitle: 'Token de reposição pronto',
+            tokenRedeemedTitle: 'Token de reposição resgatado',
             tokenDoneLine: ({ date }: { date: string }) => `Pode ser resgatado até ${date}.`,
             copyToken: 'Copiar',
             copied: 'Copiado',

@@ -9997,6 +9997,7 @@ const pl: typeof en = {
             resetDoneTitle: ({ limit }: { limit: string }) => `Zresetowano: ${limit}`,
             resetDoneLine: ({ date }: { date: string }) => `Obowiązuje do ${date}.`,
             tokenDoneTitle: 'Token resetu gotowy',
+            tokenRedeemedTitle: 'Token resetu odebrany',
             tokenDoneLine: ({ date }: { date: string }) => `Można go odebrać do ${date}.`,
             copyToken: 'Kopiuj',
             copied: 'Skopiowano',

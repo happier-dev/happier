@@ -10002,6 +10002,7 @@ const fr: typeof en = {
             resetDoneTitle: ({ limit }: { limit: string }) => `${limit} réinitialisé`,
             resetDoneLine: ({ date }: { date: string }) => `Valable jusqu’au ${date}.`,
             tokenDoneTitle: 'Jeton de réinitialisation prêt',
+            tokenRedeemedTitle: 'Jeton de réinitialisation utilisé',
             tokenDoneLine: ({ date }: { date: string }) => `Peut être utilisé jusqu’au ${date}.`,
             copyToken: 'Copier',
             copied: 'Copié',

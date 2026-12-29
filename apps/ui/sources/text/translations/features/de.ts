@@ -9978,6 +9978,7 @@ const de: typeof en = {
             resetDoneTitle: ({ limit }: { limit: string }) => `${limit} zurückgesetzt`,
             resetDoneLine: ({ date }: { date: string }) => `Gilt bis ${date}.`,
             tokenDoneTitle: 'Zurücksetzen-Token bereit',
+            tokenRedeemedTitle: 'Zurücksetzen-Token eingelöst',
             tokenDoneLine: ({ date }: { date: string }) => `Kann bis ${date} eingelöst werden.`,
             copyToken: 'Kopieren',
             copied: 'Kopiert',

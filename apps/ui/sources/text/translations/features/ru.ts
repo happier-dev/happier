@@ -10006,6 +10006,7 @@ const ru: typeof en = {
             resetDoneTitle: ({ limit }: { limit: string }) => `Сброшено: ${limit}`,
             resetDoneLine: ({ date }: { date: string }) => `Действует до ${date}.`,
             tokenDoneTitle: 'Токен сброса готов',
+            tokenRedeemedTitle: 'Токен сброса использован',
             tokenDoneLine: ({ date }: { date: string }) => `Его можно получить до ${date}.`,
             copyToken: 'Копировать',
             copied: 'Скопировано',

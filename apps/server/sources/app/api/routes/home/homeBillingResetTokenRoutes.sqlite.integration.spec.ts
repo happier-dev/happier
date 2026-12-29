@@ -87,6 +87,17 @@ it('issues one Account-bound reset token to an owner, stores only its hash, and 
         expect(receipt.statusCode).toBe(200);
         const redeemedChange = await readPlanChange(target.id);
         expect(redeemedChange?.cursor).toBeGreaterThan(issuedChange?.cursor ?? 0);
+
+        const redeemed = await db.usageGrant.findUniqueOrThrow({ where: { id: body.grantId },
+            select: { redeemedAt: true } });
+        const issueAfterRedemption = await issue(owner.id);
+        expect(issueAfterRedemption.statusCode).toBe(200);
+        expect(issueAfterRedemption.json()).toEqual({
+            grantId: body.grantId, status: 'redeemed', redeemedAt: redeemed.redeemedAt?.getTime(),
+        });
+        expect(await db.usageGrant.count({ where: { accountId: target.id } })).toBe(1);
+        expect(await db.homeAdministrationEvent.count({ where: { action: 'billing.reset.token.issue', targetId: target.id } })).toBe(1);
+        expect(await readPlanChange(target.id)).toEqual(redeemedChange);
         await db.teamMembership.create({ data: { teamId: team.id, accountId: target.id, role: 'member' } });
         const { quota, ...settled } = receipt.json();
         expect(quota.meters).toContainEqual(expect.objectContaining({ metric: 'hosted_ingress_events', granted: 120 }));

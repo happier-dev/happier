@@ -9969,6 +9969,7 @@ const ca: typeof en = {
             resetDoneTitle: ({ limit }: { limit: string }) => `${limit} restablert`,
             resetDoneLine: ({ date }: { date: string }) => `Dura fins al ${date}.`,
             tokenDoneTitle: 'Token de restabliment a punt',
+            tokenRedeemedTitle: 'Token de restabliment bescanviat',
             tokenDoneLine: ({ date }: { date: string }) => `Es pot reclamar fins al ${date}.`,
             copyToken: 'Copia',
             copied: 'Copiat',

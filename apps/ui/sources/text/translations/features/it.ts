@@ -9977,6 +9977,7 @@ const it: typeof en = {
             resetDoneTitle: ({ limit }: { limit: string }) => `${limit} reimpostato`,
             resetDoneLine: ({ date }: { date: string }) => `Dura fino al ${date}.`,
             tokenDoneTitle: 'Token di reimpostazione pronto',
+            tokenRedeemedTitle: 'Token di reimpostazione riscattato',
             tokenDoneLine: ({ date }: { date: string }) => `Può essere riscattato fino al ${date}.`,
             copyToken: 'Copia',
             copied: 'Copiato',

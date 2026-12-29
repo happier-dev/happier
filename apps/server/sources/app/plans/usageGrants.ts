@@ -57,7 +57,7 @@ export function usageResetRequestId(kind: 'grant' | 'token', actorAccountId: str
 }
 
 export async function readUsageResetRequestInTx(tx: Tx, id: string) {
-    return await tx.usageGrant.findUnique({ where: { id }, select: { id: true, expiresAt: true } });
+    return await tx.usageGrant.findUnique({ where: { id }, select: { id: true, expiresAt: true, redeemedAt: true } });
 }
 
 /** Adds allowance to the current UTC month. The paid pack ledgers are separate. */
@@ -118,10 +118,19 @@ export async function issueUsageResetTokenInTx(tx: Tx, input: Readonly<{
     requestId?: string;
     env: NodeJS.ProcessEnv;
 }>) {
+    const existing = input.requestId === undefined ? null : await readUsageResetRequestInTx(tx, input.requestId);
+    if (existing?.redeemedAt) {
+        return {
+            result: { grantId: existing.id, status: 'redeemed' as const, redeemedAt: existing.redeemedAt.getTime() },
+            replayed: true,
+        };
+    }
     const token = usageResetToken(input.requestId, input.env);
-    if (input.requestId !== undefined) {
-        const existing = await readUsageResetRequestInTx(tx, input.requestId);
-        if (existing) return { token, grantId: existing.id, claimExpiresAt: existing.expiresAt!, replayed: true };
+    if (existing) {
+        return {
+            result: { token, grantId: existing.id, claimExpiresAt: existing.expiresAt!.getTime() },
+            replayed: true,
+        };
     }
     const claimExpiresAt = input.claimExpiresAt ?? new Date(input.now.getTime() + 90 * 86_400_000);
     const grant = await tx.usageGrant.create({ data: {
@@ -130,7 +139,7 @@ export async function issueUsageResetTokenInTx(tx: Tx, input: Readonly<{
         expiresAt: claimExpiresAt, tokenHash: createHash('sha256').update(token).digest('hex'),
     }, select: { id: true } });
     await markAccountChangedForPlanInTx(tx, input.accountId);
-    return { token, grantId: grant.id, claimExpiresAt, replayed: false };
+    return { result: { token, grantId: grant.id, claimExpiresAt: claimExpiresAt.getTime() }, replayed: false };
 }
 
 export type RedeemUsageResetResult =

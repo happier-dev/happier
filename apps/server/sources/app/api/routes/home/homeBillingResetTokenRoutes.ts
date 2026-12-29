@@ -49,13 +49,10 @@ export function registerHomeBillingResetTokenRoutes(app: Fastify): void {
                 actor: { kind: 'account', accountId: request.userId },
                 target: { kind: 'account', id: authorized.result.accountId },
                 detail: { action: 'billing.reset.token.issue', summary: {
-                    meter, amount, reason, grantId: issued.grantId,
+                    meter, amount, reason, grantId: issued.result.grantId,
                 } },
             });
-            return { status: 'ok' as const, result: {
-                token: issued.token, grantId: issued.grantId,
-                claimExpiresAt: issued.claimExpiresAt.getTime(),
-            } };
+            return { status: 'ok' as const, result: issued.result };
         });
         if (outcome.status === 'rejected') {
             return await reply.code(homeGovernanceErrorHttpStatusV1(outcome.code)).send({ error: outcome.code });

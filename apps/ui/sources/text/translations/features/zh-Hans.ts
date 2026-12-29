@@ -9866,6 +9866,7 @@ const zhHans: typeof en = {
             resetDoneTitle: ({ limit }: { limit: string }) => `${limit} 已重置`,
             resetDoneLine: ({ date }: { date: string }) => `有效期至 ${date}。`,
             tokenDoneTitle: '重置令牌已就绪',
+            tokenRedeemedTitle: '重置令牌已领取',
             tokenDoneLine: ({ date }: { date: string }) => `可在 ${date} 前领取。`,
             copyToken: '复制',
             copied: '已复制',
