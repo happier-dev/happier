@@ -430,12 +430,12 @@ export function EntityFlatReorderList(props: Readonly<{
         readCachedRowBounds, writeCachedRowBounds, invalidateRowBounds,
         organizing, pointerInteraction, axis, registry, rowNodes, getBounds,
         readInternalScrollOffset: hasInternalViewport ? readInternalScrollOffset : null,
-        readViewportBounds: hasInternalViewport ? readViewportBounds : null,
+        readViewportBounds: hasInternalViewport || scrollRef ? readViewportBounds : null,
         measure, autoscroll, admittedMoves, landedItemId,
     }), [id, runtime, props.binding, itemsById, sourceIdToItemId, rowTargetIds, acceptedKinds,
         readCachedRowBounds, writeCachedRowBounds, invalidateRowBounds,
         organizing, pointerInteraction, axis, registry, rowNodes, getBounds,
-        hasInternalViewport, readInternalScrollOffset, readViewportBounds, measure, autoscroll, admittedMoves, landedItemId]);
+        hasInternalViewport, scrollRef, readInternalScrollOffset, readViewportBounds, measure, autoscroll, admittedMoves, landedItemId]);
     const subscribeCarried = React.useCallback(
         (listener: () => void) => (runtime.subscribePhase ?? runtime.subscribe)(listener),
         [runtime],
