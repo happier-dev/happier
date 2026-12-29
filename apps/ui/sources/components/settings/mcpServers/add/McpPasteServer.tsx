@@ -27,7 +27,6 @@ export function McpPasteServer(
     answers: McpPasteAnswers;
     secrets: readonly SavedSecretName[];
     scope: AccountSettingsScope | null;
-    canFlip: boolean;
     /** The caller already names the server above this editor (a Found row), so its own head would repeat it. */
     hideHead?: boolean;
     /** Whether a value still asked is flagged. A caller that asks before an Add attempt keeps the fields neutral. */
@@ -38,7 +37,7 @@ export function McpPasteServer(
      */
     part?: 'values' | 'transport';
     onRow: (inputId: string, value: ValueRefV1) => void;
-    onFlip: (name: string, transport: 'http' | 'sse') => void;
+    onFlip?: () => void;
     testID: string;
   }>,
 ) {
@@ -94,7 +93,7 @@ export function McpPasteServer(
           <Text variant="meta" style={{ color: theme.colors.text.secondary }}>
             {t('capabilities.mcpAdd.paste.transport')}
           </Text>
-          {props.canFlip ? (
+          {props.onFlip ? (
             <SegmentedTabBar
               tabs={[
                 {
@@ -109,9 +108,9 @@ export function McpPasteServer(
                 },
               ]}
               activeTabId={server.transport}
-              onSelectTab={(id) =>
-                props.onFlip(server.name, id as 'http' | 'sse')
-              }
+              onSelectTab={(id) => {
+                if (id !== server.transport) props.onFlip?.();
+              }}
               segmentSizing="content"
               accessibilityLabel={t('capabilities.mcpAdd.paste.transport')}
             />

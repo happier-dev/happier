@@ -2003,6 +2003,46 @@ describe('McpServerEditorScreen', () => {
     }
   });
 
+  it('keeps transport fixed for a registry document without an editable endpoint', async () => {
+    const screen = await renderEditorScreen({ addModal: true, addMode: 'paste',
+      installLink: JSON.stringify({ name: 'example.test/docs', description: 'Docs', version: '1.0.0',
+        remotes: [{ type: 'streamable-http', url: 'https://docs.example.test/mcp' }] }) });
+    await measureAddStage(screen);
+    await waitForPasteResult(screen, 'mcp.add.paste.server.example.test/docs.transport');
+    expect(screen.findByTestId('mcp.add.paste.server.example.test/docs.transport.transport.sse')).toBeNull();
+    expect(screen.getTextContent()).toContain('capabilities.mcpAdd.paste.http');
+  });
+
+  it.each(['flat', 'wrapped'] as const)('updates the transport of a %s configuration', async (shape) => {
+    const remote = { name: 'docs', url: 'https://docs.example.test/mcp' };
+    const screen = await renderEditorScreen({ addModal: true, addMode: 'paste',
+      installLink: JSON.stringify(shape === 'flat' ? remote : { mcp: { servers: { docs: remote } } }) });
+    await measureAddStage(screen);
+    const sse = 'mcp.add.paste.server.docs.transport.transport.sse';
+    await waitForPasteResult(screen, sse);
+    await act(async () => { screen.pressByTestId(sse); });
+    await vi.waitFor(() => {
+      expect(screen.findAllByTestId(sse).some(node => node.props.accessibilityState?.selected)).toBe(true);
+    });
+  });
+
+  it('names the invalid entry and enables Add when the whole configuration is corrected', async () => {
+    const good = { url: 'https://docs.example.test/mcp' };
+    const paste = (issues: object) => JSON.stringify({ mcpServers: { docs: good, issues } });
+    const screen = await renderEditorScreen({ addModal: true, addMode: 'paste', installLink: paste({ args: ['--serve'] }) });
+    await measureAddStage(screen);
+    await waitForPasteResult(screen, 'mcp.add.paste.detail.docs');
+    const add = () => screen.findAllByTestId('mcp.add.paste.add').find(node => typeof node.props.action === 'function')!;
+    expect(add().props.disabled).toBe(true);
+    expect(screen.getTextContent()).toContain('issues ·');
+    await typeConfig(screen, 'mcp.add.paste.input', paste({ url: 'https://issues.example.test/mcp' }));
+    await vi.waitFor(() => expect(add().props.disabled).toBe(false));
+    await act(async () => { screen.pressByTestId('mcp.add.paste.add'); });
+    await waitForPasteResult(screen, 'mcp.add.paste.done');
+    expect(McpServersSettingsV1Schema.parse(liveMcpSettings).servers.map(server => server.name))
+      .toEqual(expect.arrayContaining(['docs', 'issues']));
+  });
+
   it('names browser sign-in for a pasted OAuth server instead of saying nothing is needed', async () => {
     const pasted = JSON.stringify({
       mcpServers: {
