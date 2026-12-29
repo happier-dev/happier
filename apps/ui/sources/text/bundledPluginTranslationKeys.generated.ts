@@ -11872,8 +11872,11 @@ export type BundledPluginTranslationKey =
     | 'settingsAgents.plugins.ohmypi.title'
     | 'settingsAgents.plugins.pi.fields.piAgentDir.subtitle'
     | 'settingsAgents.plugins.pi.fields.piAgentDir.title'
+    | 'settingsAgents.plugins.pi.fields.piNativeTerminalEnabled.subtitle'
+    | 'settingsAgents.plugins.pi.fields.piNativeTerminalEnabled.title'
     | 'settingsAgents.plugins.pi.sections.storage.footer'
     | 'settingsAgents.plugins.pi.sections.storage.title'
+    | 'settingsAgents.plugins.pi.sections.terminal.title'
     | 'settingsAgents.plugins.pi.title'
     | 'settingsVoice.mode.codexRealtime'
     | 'settingsVoice.mode.codexRealtimeSubtitle'
@@ -23787,8 +23790,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "settingsAgents.plugins.ohmypi.title",
   "settingsAgents.plugins.pi.fields.piAgentDir.subtitle",
   "settingsAgents.plugins.pi.fields.piAgentDir.title",
+  "settingsAgents.plugins.pi.fields.piNativeTerminalEnabled.subtitle",
+  "settingsAgents.plugins.pi.fields.piNativeTerminalEnabled.title",
   "settingsAgents.plugins.pi.sections.storage.footer",
   "settingsAgents.plugins.pi.sections.storage.title",
+  "settingsAgents.plugins.pi.sections.terminal.title",
   "settingsAgents.plugins.pi.title",
   "settingsVoice.mode.codexRealtime",
   "settingsVoice.mode.codexRealtimeSubtitle",
