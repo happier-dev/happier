@@ -56,7 +56,8 @@ export async function observeInterruptedOwnServerDeployment(input: Readonly<{
             targets = await discover();
         }
         if (!targets) return 'unavailable';
-        if (link.activeDeploymentId && link.activeDeploymentId !== deployment.id && targets.every(target => target?.deploymentId === link.activeDeploymentId
+        if (link.activeDeploymentId && link.activeDeploymentId !== deployment.id && targets.every(target => target !== null
+            && target.deploymentId === link.activeDeploymentId
             && target.containers.every(row => row.state === 'running'))) return 'not_switched';
         const activeTargets = targets.filter(target => target !== null);
         if (activeTargets.length !== projection.services.length

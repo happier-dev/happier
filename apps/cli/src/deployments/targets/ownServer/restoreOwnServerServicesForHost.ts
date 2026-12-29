@@ -135,7 +135,7 @@ export async function restoreOwnServerServicesForHost(input: Readonly<{
                 }),
             });
             for await (const receipt of receiptHistory(input.signal, 4)) {
-                let observed = receipt;
+                let observed: DeploymentReceiptDetailV1 = receipt;
                 if (opened.size === 0 && input.readOperation) {
                     try {
                         await assertCurrent();
