@@ -2029,6 +2029,13 @@ can coexist in one panel. Commands published by the active source declare the
 available keys and operands; absent, pending, exhausted or inactive lists return
 `unavailable`. These are unreleased 0.3 operations, changed in place without a
 compatibility adapter.
+
+GitHub's Files panel loads Viewed marks through the currently loaded file page.
+The mounted SCM Viewed source keeps the cursor for that Account, pull request
+and head, and appends marks as more files load. A refresh or a head change
+starts a fresh read. The optional Action continuation and next cursor are
+available in matching 0.3 development builds.
+
 Concealing already revealed user details is an ordinary mounted intent. Revealing
 them uses `ui/reveal-source-user-v1`; adding the selected evidence uses
 `ui/insert-selected-evidence-v1`. Both named Actions apply the shared manifest

@@ -13,10 +13,11 @@ const unavailable = defineProtocolObject({ kind: defineProtocolLiteral('unavaila
   retryNotBeforeMs: defineProtocolNumber({ integer: true, minimum: 0 }).optional(),
 }, { policy: 'closed' }) }, { policy: 'closed' });
 
-/** One complete opened-source map, never a partially known page. */
+/** Viewed rows read from one head. A bounded read can carry its next page cursor. */
 export const ScmFileViewedReadResultV1Schema = defineProtocolUnion([
   defineProtocolObject({ kind: defineProtocolLiteral('ready'), headOid: text,
     files: defineProtocolArray(defineProtocolObject({ path: text, state: ScmFileViewedStateV1Schema }, { policy: 'closed' })),
+    nextCursor: defineProtocolUnion([text, defineProtocolLiteral(null)]).optional(),
   }, { policy: 'closed' }), unavailable,
 ]);
 export type ScmFileViewedReadResultV1 = ProtocolSchemaOutput<typeof ScmFileViewedReadResultV1Schema>;
