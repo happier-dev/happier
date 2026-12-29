@@ -1046,7 +1046,8 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     const answer = async () => {
       const { purpose: _purpose, ...answered } = invocation!;
       const message = await db.sessionMessage.create({ data: { sessionId, seq: input.seq + 1, messageRole: 'agent', content: { t: 'encrypted',
-        c: await cipher.seal({ role: 'agent', content: { type: 'text', text: answerText }, meta: { [WORKFLOW_ANSWER_META_KEY_V1]: answered } }) } } });
+        c: await cipher.seal({ role: 'agent', content: { type: 'text', text: answerText },
+          meta: { runtimeTurnId: turn.turnId, [WORKFLOW_ANSWER_META_KEY_V1]: answered } }) } } });
       await db.session.update({ where: { id: sessionId }, data: { seq: message.seq } });
       expect(await applySessionTurnMutation({ actorUserId: accountId, authentication, mutation: { ...turn, mutationId: 'complete', action: 'complete', observedAt: Date.now() + 1,
         transcriptAnchors: { startSeqInclusive: input.seq, endSeqInclusive: message.seq, finalAssistantMessageSeq: message.seq } } })).toMatchObject({ ok: true });
@@ -1096,9 +1097,9 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
       steps.push({ blockId: 'tidy', lifecycle: 'completed' });
     }
     // Continue can't reach such a computer, so this is the end and not a wait for the person.
-    expect(await working).toMatchObject({ state: 'failed', reason: 'session_input_failed' });
-    expect(await readRun()).toMatchObject({ state: 'failed', errorCode: 'session_input_failed', workflowCustodyState: 'settled' });
-    // The person reads why with their key. The Home's own row of the Run says only that the step failed.
+    expect(await working).toMatchObject({ state: 'failed', reason: 'FreeUsageLimitError' });
+    expect(await readRun()).toMatchObject({ state: 'failed', errorCode: 'FreeUsageLimitError', workflowCustodyState: 'settled' });
+    // The Home retains the failure code. The person opens the detailed reason with their key.
     const opened = await openSteps();
     expect(JSON.stringify(opened)).toContain('"code":"FreeUsageLimitError","source":"usage_limit"');
     expect(opened.invocationDetails!.flatMap(({ index, progress }) => index.parentRecordId === null ? [] : [{ blockId: progress!.invocationPath.blockId, lifecycle: index.lifecycle }])).toEqual(steps);

@@ -11,6 +11,7 @@ import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions';
 import { createActionAutomationInvocationV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
@@ -426,25 +427,33 @@ it.each([
     ...await readOwnInstallationRecipient(h.f.installation)});
 
   if (receiving === 'Restricted') {
-    // Nothing but the admitted start runs here, whoever asks: no file, no terminal, no Run on its own.
+    // The Session start admits neither file and terminal access nor a separate Run.
+    // Plain Runs can reach their own admission owner without an encrypted carrier.
     const send = async (actionId: string, asked: typeof plainEnvelope | typeof envelope, executionAuthorization: typeof authorization) =>
-      JSON.stringify(parseExternalActionDaemonDispatchResult(await receive({ actionId, envelope: asked, principal: { accountId: starter, authority: 'present_user', authentication },
+      parseExternalActionDaemonDispatchResult(await receive({ actionId, envelope: asked, principal: { accountId: starter, authority: 'present_user', authentication },
         placement: { machineId: 'machine', target }, executionAuthorization },
-      { authorization: ACTION_API_SERVER_ORIGIN, signal: h.signal, machineAdmission: admission })));
+      { authorization: ACTION_API_SERVER_ORIGIN, signal: h.signal, machineAdmission: admission }));
     const refused = JSON.stringify('target_requester_context');
     for (const [actionId, asked] of Object.entries({
       'daemon.filesystem.readFile': { rootPath: h.cwd, path: 'package.json' },
       'machines.terminal.open': { machineId: 'machine', cwd: h.cwd },
-      'execution.run.start': { intent: 'delegate', instructions: 'Do it.', backendId: 'codex' },
+      [EXECUTION_RUN_START_ACTION_ID_V1]: { intent: 'delegate', instructions: 'Do it.', backendId: 'codex' },
     })) {
       const other = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: `other-${actionId}`, target, input: asked });
-      expect(await send(actionId, other, ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-other', binding: {
+      const result = await send(actionId, other, ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-other', binding: {
         ...envelopeBinding, actionId, requestId: other.requestId, custodianAccountId: 'requester', admittedMachineRole: admission.role,
         accountEncryptionMode: plain ? 'plain' : 'e2ee', machineId: 'machine', installationId, restrictedTarget: true,
-        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(other) } })), actionId).toContain(refused);
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(other) } }));
+      if (plain && actionId === EXECUTION_RUN_START_ACTION_ID_V1) {
+        expect(result, actionId).toMatchObject({ kind: 'response', prepared: { response: {
+          execution: { ok: false, errorCode: 'not_authenticated', effectAttempted: false },
+        } } });
+      } else {
+        expect(JSON.stringify(result), actionId).toContain(refused);
+      }
     }
     // An encrypted Account's start counts only with what the person's own device sealed for this computer.
-    if (!plain) expect(await send('session.spawn_new', envelope, { ...authorization, requesterAccountContext: undefined })).toContain(refused);
+    if (!plain) expect(JSON.stringify(await send('session.spawn_new', envelope, { ...authorization, requesterAccountContext: undefined }))).toContain(refused);
     expect(received).toEqual([]);
   }
   const response = await receive({ actionId: 'session.spawn_new',
