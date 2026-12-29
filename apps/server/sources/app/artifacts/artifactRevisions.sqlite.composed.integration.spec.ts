@@ -1410,6 +1410,87 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
         });
     });
 
+    it.each(['plain', 'e2ee'] as const)('names the writer in %s Design history while the Share roster includes them', async mode => {
+        const { DESIGN_WORK_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { ArtifactAccessGrantsListResponseV1Schema } = await import('@happier-dev/protocol/artifacts/artifactAccessV1');
+        const { ArtifactRevisionHeadersResponseV1Schema, ArtifactRevisionListResponseV1Schema } =
+            await import('@happier-dev/protocol/artifacts/artifactActionsV1');
+        const { readArtifactHistoryAuthorV1 } = await import('@happier-dev/protocol/artifacts/artifactSavedByV1');
+        const [owner, editor, viewer] = await Promise.all(['Design owner', 'Design editor', 'Design viewer'].map(async name => {
+            if (mode === 'plain') return db.account.create({ data: { encryptionMode: mode, name } });
+            const { id } = await createEnrolledE2eeFixtureAccount();
+            return db.account.update({ where: { id }, data: { name } });
+        }));
+        await db.userRelationship.createMany({ data: [editor.id, viewer.id].map(toUserId => ({ fromUserId: owner.id, toUserId, status: 'friend' })) });
+        const id = crypto.randomUUID();
+        const url = `/v1/artifacts/${id}`;
+        const artifactHeader = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Shared design' };
+        const dataKey = tweetnacl.randomBytes(32);
+        const ownerEnvelope = mode === 'e2ee' ? await sealEnrolledRecipientKey(owner.id, dataKey, 'artifact') : null;
+        const storedBody = (text: string) => ownerEnvelope ? privacyKit.encodeBase64(Buffer.from(text)) : body(text);
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: headers(owner.id), payload: {
+                id, kind: deriveArtifactStoredKindV1(artifactHeader),
+                header: ownerEnvelope ? privacyKit.encodeBase64(Buffer.from(JSON.stringify(artifactHeader))) : encodePlainArtifactStoredContent(artifactHeader),
+                body: storedBody('Original'), dataEncryptionKey: ownerEnvelope?.encryptedDataKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                expectedOwnerContentPublicKeyFingerprint: ownerEnvelope?.recipientContentPublicKeyFingerprint,
+            } });
+            expect(created.statusCode, created.body).toBe(200);
+            const ownerHeaders = headers(owner.id);
+            const editorGrant = { artifactId: id, principal: { kind: 'account', accountId: editor.id } };
+            const share = async (accountId: string, accessLevel: 'edit' | 'view') => {
+                const grant = await app.inject({ method: 'PUT', url: `${url}/access/grants`, headers: ownerHeaders,
+                    payload: { artifactId: id, principal: { kind: 'account', accountId }, accessLevel } });
+                expect(grant.statusCode, grant.body).toBe(200);
+                if (!ownerEnvelope) return;
+                const recipient = await sealEnrolledRecipientKey(accountId, dataKey, 'artifact');
+                const commit = await app.inject({ method: 'POST', url: `${url}/access/key-envelopes`, headers: ownerHeaders, payload: {
+                    artifactId: id, expectedDataEncryptionKey: ownerEnvelope.encryptedDataKey,
+                    recipientKeyEnvelopes: [{ recipientAccountId: accountId, ...recipient }],
+                } });
+                expect(commit.statusCode, commit.body).toBe(200);
+            };
+            const save = async (accountId: string, expectedBodyVersion: number, text: string) => {
+                const saved = await app.inject({ method: 'POST', url, headers: headers(accountId),
+                    payload: { expectedBodyVersion, body: storedBody(text) } });
+                expect(saved.statusCode, saved.body).toBe(200);
+                expect(saved.json()).toMatchObject({ bodyVersion: expectedBodyVersion + 1 });
+            };
+            await share(editor.id, 'edit');
+            await share(viewer.id, 'view');
+            await save(editor.id, 1, 'Editor changes');
+            await save(owner.id, 2, 'Owner changes');
+            const revisionHeadersUrl = `${url}/revisions?projection=headers`;
+            const authorFromHistory = (history: { historyWriters?: readonly { bodyVersion: number; displayName: string | null }[] }, bodyVersion = 2) =>
+                readArtifactHistoryAuthorV1(history.historyWriters?.find(writer => writer.bodyVersion === bodyVersion));
+            for (const reader of [owner, viewer]) {
+                const roster = await app.inject({ url: `${url}/access/grants`, headers: headers(reader.id) });
+                expect(roster.statusCode, roster.body).toBe(200);
+                expect(ArtifactAccessGrantsListResponseV1Schema.parse(roster.json()).grants).toContainEqual(expect.objectContaining({
+                    principal: editorGrant.principal, display: expect.objectContaining({ name: editor.name }),
+                }));
+                const history = await app.inject({ url: revisionHeadersUrl, headers: headers(reader.id) });
+                expect(history.statusCode, history.body).toBe(200);
+                const parsed = ArtifactRevisionHeadersResponseV1Schema.parse(history.json());
+                expect(parsed.revisions).toContainEqual(expect.objectContaining({ bodyVersion: 2 }));
+                expect.soft(authorFromHistory(parsed), `${reader.name} opens History`).toEqual({ kind: 'member', name: editor.name });
+                if (reader === viewer) expect.soft(authorFromHistory(parsed, 1), 'the viewer sees whose Design it is').toEqual({ kind: 'member', name: owner.name });
+            }
+            const ownHistory = await app.inject({ url: `${url}/revisions`, headers: ownerHeaders });
+            expect(ownHistory.statusCode, ownHistory.body).toBe(200);
+            const history = ArtifactRevisionListResponseV1Schema.parse(ownHistory.json());
+            expect(history.revisions).toContainEqual(expect.objectContaining({ bodyVersion: 2, body: storedBody('Editor changes') }));
+            expect.soft(authorFromHistory(history)).toEqual({ kind: 'member', name: editor.name });
+
+            const revoked = await app.inject({ method: 'DELETE', url: `${url}/access/grants`, headers: ownerHeaders, payload: editorGrant });
+            expect(revoked.statusCode, revoked.body).toBe(200);
+            expect((await app.inject({ url: revisionHeadersUrl, headers: headers(editor.id) })).statusCode).toBe(404);
+            const reopened = await app.inject({ url: `${url}/revisions`, headers: { ...ownerHeaders, 'if-none-match': String(ownHistory.headers.etag) } });
+            expect.soft(reopened.statusCode, reopened.body).toBe(200);
+            if (reopened.statusCode === 200) expect(authorFromHistory(ArtifactRevisionListResponseV1Schema.parse(reopened.json()))).toEqual({ kind: 'user' });
+        });
+    });
+
     it('projects recorded writers for the saved body and the current Team audience', async () => {
         const { ArtifactRevisionListResponseV1Schema, ArtifactRevisionHeadersResponseV1Schema } =
             await import('@happier-dev/protocol/artifacts/artifactActionsV1');

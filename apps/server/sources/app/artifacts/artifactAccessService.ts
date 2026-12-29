@@ -137,7 +137,7 @@ function resolveArtifactAccessFromFacts(row: ArtifactAccessFacts, actorAccountId
 }
 
 /** One inspection decision for grants, census, selected-detail reads and envelope commits. */
-export function mayInspectArtifactAudience(kind: string | null, access: ArtifactAccess): boolean {
+export function mayInspectArtifactAudience(kind: string | null, access: Pick<ArtifactAccess, 'owner' | 'level' | 'canManageGrants'>): boolean {
     if (access.owner.kind === 'team') return access.canManageGrants;
     return access.level === 'owner' || getArtifactGrantInspectionPolicyV1(decodeArtifactKindV1(kind).kindHint) === 'all';
 }
@@ -685,11 +685,15 @@ export async function readBodiesForAdmittedArtifactHeadersInTx(tx: Tx,
 }
 
 type ArtifactHistoryWriterRow = Readonly<{ bodyVersion: number; bodyWrittenBy: string | null }>;
-type ArtifactHistoryWriterBasis = Readonly<{ head: ArtifactHistoryWriterRow; teamIds: readonly string[] }>;
+type ArtifactHistoryWriterBasis = Readonly<{
+    head: ArtifactHistoryWriterRow; teamIds: readonly string[]; directGrantArtifactId?: string;
+    owner?: Readonly<{ accountId: string; name: string }>;
+}>;
 type ArtifactHistoryWriterCapture = (basis: ArtifactHistoryWriterBasis) => void;
 
 function captureArtifactHistoryWriterBasis(
     row: ArtifactHistoryWriterRow & Parameters<typeof artifactGrantContributionFacts>[0] & Pick<StoredArtifactAccessFacts, 'ownerTeamId'>,
+    artifact: ArtifactHeaderForCaller,
     capture?: ArtifactHistoryWriterCapture,
 ) {
     if (!capture) return;
@@ -700,8 +704,16 @@ function captureArtifactHistoryWriterBasis(
         ...groupGrants.filter(grant => grant.teamGroup.archivedAt === null && grant.teamGroup.team.archivedAt === null)
             .map(grant => grant.teamGroup.teamId),
     ]);
+    const mayReadDirectGrants = artifact.kindHint === DESIGN_WORK_ARTIFACT_KIND_V1 && mayInspectArtifactAudience(row.kind, {
+        owner: artifact.owner, level: artifact.access, canManageGrants: artifact.canManageGrants,
+    });
+    // Whoever opens a Design already receives its owner's name with it.
+    const owner = artifact.kindHint === DESIGN_WORK_ARTIFACT_KIND_V1 && artifact.owner.kind === 'account' && artifact.ownerDisplayName
+        ? { accountId: artifact.ownerAccountId, name: artifact.ownerDisplayName } : undefined;
     capture({ head: { bodyVersion: row.bodyVersion, bodyWrittenBy: row.bodyWrittenBy },
-        teamIds: [...teamIds].filter((id): id is string => typeof id === 'string') });
+        ...(owner ? { owner } : {}),
+        teamIds: [...teamIds].filter((id): id is string => typeof id === 'string'),
+        ...(mayReadDirectGrants ? { directGrantArtifactId: artifact.id } : {}) });
 }
 
 export async function projectArtifactHistoryWritersInTx(tx: Tx, input: Readonly<{
@@ -723,6 +735,17 @@ export async function projectArtifactHistoryWritersInTx(tx: Tx, input: Readonly<
             if (names.size === otherWriters.length) break;
         }
     }
+    if (basis.owner && !names.has(basis.owner.accountId)) names.set(basis.owner.accountId, basis.owner.name);
+    if (basis.directGrantArtifactId !== undefined) {
+        const unnamedWriterIds = otherWriters.filter(id => !names.has(id));
+        for (const ids of portableQueryChunks({ values: unnamedWriterIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+            const { accountGrants } = await readArtifactGrantRowsForAdmittedCustodyInTx(tx, basis.directGrantArtifactId, { in: [...ids] });
+            for (const grant of accountGrants) {
+                const name = resolveAccountDisplayLabelV1(grant.account);
+                if (name) names.set(grant.accountId, name);
+            }
+        }
+    }
     const projected = rows.flatMap<ArtifactHistoryWriterV1>(row => {
         if (projectArtifactBodyWriter(row, input.actorAccountId).bodyWrittenBy)
             return [{ bodyVersion: row.bodyVersion, displayName: null }];
@@ -742,7 +765,7 @@ export async function readArtifactHeaderForCallerInTx(tx: Tx, input: Readonly<{
     if (!row) return { ok: false, error: "artifact_not_found" };
     const admitted = (await withArtifactAccessFactsInTx(tx, [row], input.actorAccountId, input.projectSourceId, undefined, input.authentication))[0]!;
     const header = projectArtifactAdmittedHeader(admitted, input.actorAccountId);
-    if (header.ok) captureArtifactHistoryWriterBasis(admitted, input.captureHistoryWriterBasis);
+    if (header.ok) captureArtifactHistoryWriterBasis(admitted, header.artifact, input.captureHistoryWriterBasis);
     if (!header.ok || input.bodyVersion === undefined || row.bodyVersion === input.bodyVersion) return header;
     const revision = await tx.artifactRevision.findUnique({
         where: { artifactId_bodyVersion: { artifactId: row.id, bodyVersion: input.bodyVersion } },
@@ -810,7 +833,7 @@ export async function readArtifactForCallerInTx(tx: Tx, input: Readonly<{
         return { ok: false, error: 'artifact_not_found' };
     }
     const read = await readArtifactAdmittedRowForCallerInTx(tx, input, admitted);
-    if (read.ok) captureArtifactHistoryWriterBasis(admitted, input.captureHistoryWriterBasis);
+    if (read.ok) captureArtifactHistoryWriterBasis(admitted, read.artifact, input.captureHistoryWriterBasis);
     return read;
 }
 
@@ -1953,15 +1976,19 @@ export async function reportArtifactTemplateAcceptedVersionInTx(tx: Tx,
     return { ok: true, value: report };
 }
 
+async function readArtifactGrantRowsForAdmittedCustodyInTx(tx: Tx, artifactId: string, accountId?: string | { in: string[] }) {
+    return projectResourceGrantRows(await tx.artifactGrant.findMany({ where: { artifactId, ...(accountId === undefined ? {}
+        : { principalKind: 'account', accountId }) }, include: {
+        account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT }, team: { select: { name: true } },
+        teamGroup: { select: { name: true, teamId: true } },
+    } }));
+}
+
 /** Internal grant facts for an already admitted resource relationship; never admits a caller. */
 export async function readArtifactAccessGrantsForAdmittedCustodyInTx(tx: Tx,
     artifactId: string, selfAccountId?: string, recipientAccountId?: string): Promise<ArtifactAccessGrantsListResponseV1['grants']> {
-    const { accountGrants: accounts, teamGrants: teams, groupGrants: groups } = projectResourceGrantRows(
-        await tx.artifactGrant.findMany({ where: { artifactId, ...(selfAccountId === undefined ? {}
-            : { principalKind: 'account', accountId: selfAccountId }) }, include: {
-            account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT }, team: { select: { name: true } },
-            teamGroup: { select: { name: true, teamId: true } },
-        } }));
+    const { accountGrants: accounts, teamGrants: teams, groupGrants: groups } =
+        await readArtifactGrantRowsForAdmittedCustodyInTx(tx, artifactId, selfAccountId);
     return [
             ...accounts.map(row => ({ principal: { kind: "account" as const, accountId: row.accountId }, accessLevel: row.accessLevel,
                 createdByAccountId: row.createdByAccountId, createdAt: row.createdAt.getTime(), requiredByTeamPolicy: row.requiredByTeamPolicy, display: { name: resolveAccountDisplayLabelV1(row.account), username: row.account.username } })),
