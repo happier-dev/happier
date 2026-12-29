@@ -454,7 +454,7 @@ describe('switchSessionConnectedServiceAuth', () => {
           const firstSettled = Promise.allSettled([first]);
           last = switchTo('backup');
           expect(await Promise.race([superseded.promise.then(() => 'superseded'), last])).toBe('superseded');
-          expect(await firstSettled).toMatchObject([{ status: 'rejected', reason: { code: 'switch_cancelled' } }]);
+          expect(await firstSettled).toEqual([{ status: 'fulfilled', value: { ok: false, errorCode: 'switch_cancelled', serviceId } }]);
         }
         expect(activeAccount).toBe('original');
         expect(writes).toEqual([]);

@@ -2464,14 +2464,18 @@ export async function switchSessionConnectedServiceAuth(
           requestIdentity: randomUUID(),
           signal: turnDeferral.signal,
           runSwitch: apply,
+        }).catch((error: unknown): SessionConnectedServiceAuthSwitchResult => {
+          if (error instanceof ConnectedServiceSwitchDeferralConflictError && error.code === 'switch_cancelled') {
+            return { ok: false, errorCode: error.code, serviceId };
+          }
+          throw error;
         });
         if (result && typeof result === 'object' && 'ok' in result && typeof result.ok === 'boolean') {
-          return await settleEvidence(result as SessionConnectedServiceAuthSwitchResult);
+          const switchResult = result as SessionConnectedServiceAuthSwitchResult;
+          if (!switchResult.ok && switchResult.errorCode === 'switch_cancelled') return switchResult;
+          return await settleEvidence(switchResult);
         }
-        throw new ConnectedServiceSwitchDeferralConflictError({
-          code: 'switch_cancelled',
-          message: 'Connected-service switch joined a planned runner restart',
-        });
+        return { ok: false, errorCode: 'switch_cancelled', serviceId };
       }
     }
   }

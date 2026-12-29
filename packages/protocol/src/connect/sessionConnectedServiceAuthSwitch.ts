@@ -82,6 +82,7 @@ const SwitchErrorCodeSchema = lazyZodSchema(() => z.enum([
   'group_generation_conflict', 'provider_state_sharing_required', 'provider_state_sharing_unavailable',
   'provider_state_sharing_settings_unavailable', 'provider_session_state_unavailable_for_resume',
   'metadata_update_failed', 'restart_failed', 'restart_disallowed_by_execution_policy',
+  'switch_cancelled',
   'hot_apply_failed', 'credential_revision_missing',
   'credential_revision_superseded', 'hot_apply_succeeded_but_recovery_failed',
   'provider_account_adoption_mismatch', 'post_switch_verification_failed',
