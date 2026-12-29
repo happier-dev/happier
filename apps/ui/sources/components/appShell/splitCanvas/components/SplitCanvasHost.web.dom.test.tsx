@@ -164,6 +164,50 @@ describe('keyboard ownership across retained Details', () => {
     });
 });
 
+it('previews and settles a divider drag only when both pane minimums fit', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    scratch.push(async () => { await act(async () => root.unmount()); container.remove(); });
+    const leaf = (id: string): SplitCanvasLeafNode<string> => ({ kind: 'leaf', id, leafKind: 'test', payload: id });
+    const initial: SplitCanvasState<string> = {
+        root: { kind: 'split', id: 'resize', axis: 'row', ratio: 0.5, first: leaf('left'), second: leaf('right') },
+        focusedLeafId: 'left', maximizedLeafId: null,
+    };
+    function Canvas() {
+        const [state, dispatch] = React.useReducer(splitCanvasReduce<string>, initial);
+        return <SplitCanvasHost state={state} dispatch={dispatch} keyboardEnabled={false} renderLeaf={() => null}
+            getLeafMinimumSizePx={() => ({ width: 400, height: 100 })} />;
+    }
+    await act(async () => root.render(<Canvas />));
+    const find = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+    const layout = (width: number) => act(async () => {
+        for (const id of ['split-canvas-host', 'split-canvas-split-resize']) {
+            Reflect.get(find(id), '__reactLayoutHandler')({ nativeEvent: { layout: { x: 0, y: 0, width, height: 600 } } });
+        }
+    });
+    const ratio = () => Number(getComputedStyle(find('split-canvas-pane-first-resize')).flexGrow);
+    const drag = (from: number, to: number) => act(async () => {
+        find('split-canvas-divider-handle-resize').dispatchEvent(new MouseEvent('pointerdown', { clientX: from, bubbles: true }));
+        window.dispatchEvent(new MouseEvent('pointermove', { clientX: to }));
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    });
+    const release = (x: number) => act(async () => { window.dispatchEvent(new MouseEvent('pointerup', { clientX: x })); });
+    await layout(760);
+    expect(ratio()).toBe(0.5);
+    await drag(380, 450);
+    expect(ratio()).toBe(0.5);
+    await release(450);
+    expect(ratio()).toBe(0.5);
+
+    await layout(1000);
+    await drag(500, 570);
+    expect(ratio()).toBeGreaterThan(0.5);
+    await release(570);
+    expect(ratio()).toBeGreaterThan(0.5);
+});
+
 describe('pane DOM carry through workspace owners', () => {
     it('presents an addressed tab when a hidden webview has layout but has not delivered onLayout', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);

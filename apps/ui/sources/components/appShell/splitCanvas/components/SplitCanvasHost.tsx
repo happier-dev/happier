@@ -144,7 +144,7 @@ function splitNodeSizing<TLeafPayload>(
     const hasMeasuredMinimums = firstMinimum !== null && secondMinimum !== null && availableSizePx > 0;
     const minimumsFit = hasMeasuredMinimums && minimumFirstSizePx + minimumSecondSizePx <= availableSizePx;
     return {
-        containerAxisSizePx, availableSizePx, minimumFirstSizePx, minimumSecondSizePx, hasMeasuredMinimums,
+        containerAxisSizePx, availableSizePx, minimumFirstSizePx, minimumSecondSizePx, hasMeasuredMinimums, minimumsFit,
         minRatio: minimumsFit ? minimumFirstSizePx / availableSizePx : 0.2,
         maxRatio: minimumsFit ? 1 - minimumSecondSizePx / availableSizePx : 0.8,
     };
@@ -782,14 +782,16 @@ const SplitNodeRenderer = React.memo(function SplitNodeRendererInner<TLeafPayloa
     const firstVisible = !props.maximizedLeafId || splitCanvasSubtreeContainsLeaf(props.node.first, props.maximizedLeafId);
     const secondVisible = !props.maximizedLeafId || splitCanvasSubtreeContainsLeaf(props.node.second, props.maximizedLeafId);
     const {
-        containerAxisSizePx, availableSizePx, minimumFirstSizePx, minimumSecondSizePx, hasMeasuredMinimums, minRatio, maxRatio,
+        containerAxisSizePx, availableSizePx, minimumFirstSizePx, minimumSecondSizePx, hasMeasuredMinimums, minimumsFit, minRatio, maxRatio,
     } = splitNodeSizing(props.node, containerSize, props.getLeafMinimumSizePx, props.dividerSizePx, props.subtreeMinimums);
-    const effectiveRatio = resolveSplitRatio(dragRatio ?? props.node.ratio, { minRatio, maxRatio });
+    const canResize = !hasMeasuredMinimums || minimumsFit;
+    const previewRatio = canResize ? dragRatio : null;
+    const effectiveRatio = resolveSplitRatio(previewRatio ?? props.node.ratio, { minRatio, maxRatio });
     const inverseRatio = roundRatio(1 - effectiveRatio);
     React.useLayoutEffect(() => {
-        props.publishLiveRatio(props.node.id, dragRatio === null ? null : effectiveRatio);
+        props.publishLiveRatio(props.node.id, previewRatio === null ? null : effectiveRatio);
         return () => props.publishLiveRatio(props.node.id, null);
-    }, [dragRatio, effectiveRatio, props.node.id, props.publishLiveRatio]);
+    }, [previewRatio, effectiveRatio, props.node.id, props.publishLiveRatio]);
 
     const handleLayout = React.useCallback((event: any) => {
         const width = event?.nativeEvent?.layout?.width;
@@ -814,18 +816,19 @@ const SplitNodeRenderer = React.memo(function SplitNodeRendererInner<TLeafPayloa
 
     const handleCommitRatio = React.useCallback((ratio: number) => {
         setDragRatio(null);
+        if (!canResize) return;
         props.dispatch({
             type: 'setSplitRatio',
             splitId: props.node.id,
             ratio,
             ...(hasMeasuredMinimums ? { availableSizePx, minimumFirstSizePx, minimumSecondSizePx } : {}),
         });
-    }, [availableSizePx, hasMeasuredMinimums, minimumFirstSizePx, minimumSecondSizePx, props.dispatch, props.node.id]);
+    }, [availableSizePx, canResize, hasMeasuredMinimums, minimumFirstSizePx, minimumSecondSizePx, props.dispatch, props.node.id]);
     React.useLayoutEffect(() => props.registerResize(props.node.id, (ratio) => {
-        if (props.maximizedLeafId || !hasMeasuredMinimums || minimumFirstSizePx + minimumSecondSizePx > availableSizePx) return false;
+        if (props.maximizedLeafId || !minimumsFit) return false;
         handleCommitRatio(ratio);
         return true;
-    }), [availableSizePx, handleCommitRatio, hasMeasuredMinimums, minimumFirstSizePx, minimumSecondSizePx, props.maximizedLeafId, props.node.id, props.registerResize]);
+    }), [handleCommitRatio, minimumsFit, props.maximizedLeafId, props.node.id, props.registerResize]);
 
 
     const firstContainerStyle = React.useMemo(() => ({ flex: effectiveRatio, minWidth: 0 as const, minHeight: 0 as const }), [effectiveRatio]);
@@ -860,7 +863,7 @@ const SplitNodeRenderer = React.memo(function SplitNodeRendererInner<TLeafPayloa
                     ratio={effectiveRatio}
                     minRatio={minRatio}
                     maxRatio={maxRatio}
-                    onDragRatio={handleDragRatio}
+                    onDragRatio={canResize ? handleDragRatio : undefined}
                     onCommitRatio={handleCommitRatio}
                 />
             ) : null}
