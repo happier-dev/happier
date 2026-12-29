@@ -115,6 +115,23 @@ describe('Artifact operations on a Home other than the focused Home', () => {
         await screen.unmount();
     });
 
+    it.each([
+        { name: 'direct link', publicAudience: 'retained' as const, warns: true },
+        { name: 'stored Design preview link', publicAudience: 'none' as const, warns: true, hasOpenDesignPreviewLink: true as const },
+        { name: 'no known link', publicAudience: 'none' as const, warns: false },
+    ])('uses the existing $name fact in the delete question', async ({ publicAudience, warns, ...facts }) => {
+        const { home, artifact, source } = await setup();
+        const hook = await renderOperations({ ...artifact, publicAudience, ...facts });
+        const before = home.requests.length;
+        vi.mocked(Modal.confirm).mockClear();
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+        await act(async () => { await hook.getCurrent().remove(); });
+        expect(vi.mocked(Modal.confirm).mock.calls.map(call => call[1])).toEqual([warns
+            ? 'approvals.irreversibleNote\n\napprovals.deletePublicLinkConsequence' : 'approvals.irreversibleNote']);
+        expect(home.requests.slice(before)).toEqual([]);
+        expect(source.read(artifact.id)).not.toBeNull();
+    });
+
     it('resolves a header-only delete and removes only the Artifact on its Home', async () => {
         const { home, artifact, source, focused } = await setup();
         const onDeleted = vi.fn();

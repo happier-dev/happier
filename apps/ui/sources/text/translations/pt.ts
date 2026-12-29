@@ -3377,6 +3377,7 @@ export const pt: TranslationStructure = {
     cannotRunTitle: "Não pode ser aprovado",
     cannotRunNoMachine: "Este pedido não tem nenhuma máquina registada para o executar, por isso não pode ser aprovado. Recuse-o ou peça-o novamente a partir da sessão que precisa dele.",
     irreversibleNote: "Isto não pode ser desfeito.",
+    deletePublicLinkConsequence: 'O link público deste item deixará de funcionar.',
     irreversibleFact: "Não pode ser desfeito",
     dismiss: "Dispensar",
     dismissHint: "Cancela o pedido sem o aprovar nem rejeitar. A ação não é executada.",

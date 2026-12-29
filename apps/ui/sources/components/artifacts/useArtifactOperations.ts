@@ -23,6 +23,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 import { createArtifactActionsClient, createMountedArtifactActionExecute } from './artifactActionsClient';
+import { artifactRemovalWithdrawsPublicLink, describePublicLinkRemoval } from './confirmSelectedRemoval';
 import { artifactViewRoute, classifyArtifactViewKind, isArtifactProseDocument, type ArtifactBrowserArtifact } from './artifactBrowserModel';
 import { artifactKindLabel } from './artifactKindPresentation';
 import { showArtifactHistorySheet } from './ArtifactHistorySheet';
@@ -168,11 +169,14 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
                 if (mounted.isCurrent()) deletions.end(artifact.id);
             }
         }
+        const hasOpenPublicLink = artifactRemovalWithdrawsPublicLink(artifact);
         const confirmed = dashboard ? confirmation !== undefined || await confirmDashboardDelete(name)
-            : locked ? confirmation === 'bulk' || await Modal.confirm(t('artifacts.browser.locked.deleteTitle'), t('artifacts.browser.locked.deleteBody'), {
+            : locked ? confirmation === 'bulk' || await Modal.confirm(t('artifacts.browser.locked.deleteTitle'),
+                describePublicLinkRemoval(t('artifacts.browser.locked.deleteBody'), hasOpenPublicLink), {
                 confirmText: t('artifacts.delete'), destructive: true,
             })
-            : confirmation !== undefined || await Modal.confirm(t('artifacts.deleteConfirm', { name }), t('approvals.irreversibleNote'), {
+            : confirmation !== undefined || await Modal.confirm(t('artifacts.deleteConfirm', { name }),
+                describePublicLinkRemoval(t('approvals.irreversibleNote'), hasOpenPublicLink), {
                 confirmText: t('artifacts.delete'), destructive: true,
             });
         if (!confirmed || !mounted.isCurrent() || !deletions.begin(artifact.id)) return null;

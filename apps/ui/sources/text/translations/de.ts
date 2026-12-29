@@ -2938,6 +2938,7 @@ export const de: TranslationStructure = {
         cannotRunTitle: "Kann nicht freigegeben werden",
         cannotRunNoMachine: "Für diese Anfrage ist kein Rechner hinterlegt, auf dem sie laufen kann, daher kann sie nicht freigegeben werden. Lehne sie ab oder lass sie aus der Session, die sie braucht, erneut senden.",
         irreversibleNote: 'Das lässt sich nicht rückgängig machen.',
+        deletePublicLinkConsequence: 'Der öffentliche Link zu diesem Element funktioniert dann nicht mehr.',
         irreversibleFact: "Nicht rückgängig zu machen",
         dismiss: "Verwerfen",
         dismissHint: "Bricht die Anfrage ab, ohne sie freizugeben oder abzulehnen. Die Aktion wird nicht ausgeführt.",

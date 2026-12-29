@@ -269,7 +269,15 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
                 artifactId: deleted.previewId, designSourceArtifactId: retained.previewId,
             }, context);
             expect(rejected).toMatchObject({ ok: false });
+            expect(await readWireArtifact(deleted.artifactId)).not.toHaveProperty('hasOpenDesignPreviewLink');
             const deletedLink = await openPublicLink(deleted);
+            expect(await readWireArtifact(deleted.artifactId)).toHaveProperty('hasOpenDesignPreviewLink', true);
+            expect(await readWireArtifact(retained.artifactId)).not.toHaveProperty('hasOpenDesignPreviewLink');
+            const inventory = await app.inject({ url: '/v1/artifacts', headers: { authorization: `Bearer ${token}` } });
+            expect(inventory.statusCode, inventory.body).toBe(200);
+            expect(inventory.json()).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: deleted.artifactId, hasOpenDesignPreviewLink: true }),
+            ]));
             const retainedLink = await openPublicLink(retained);
             const unknown = await deletedLink.guest(randomUUID());
             expect(unknown.statusCode).toBe(404);

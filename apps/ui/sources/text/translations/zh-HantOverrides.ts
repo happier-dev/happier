@@ -2516,6 +2516,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     cannotRunTitle: "無法核准",
     cannotRunNoMachine: "此請求沒有記錄可執行它的機器，因此無法核准。請拒絕它，或從需要它的工作階段重新提出請求。",
     irreversibleNote: '此操作無法復原。',
+    deletePublicLinkConsequence: '此項目的公開連結將失效。',
     irreversibleFact: "無法復原",
     dismiss: "忽略",
     dismissHint: "取消此請求，不核准也不拒絕。不會執行該操作。",

@@ -3159,6 +3159,7 @@ export const it: TranslationStructure = {
     cannotRunTitle: "Non può essere approvata",
     cannotRunNoMachine: "Per questa richiesta non è registrata nessuna macchina su cui eseguirla, quindi non può essere approvata. Rifiutala o richiedila di nuovo dalla sessione che ne ha bisogno.",
     irreversibleNote: "Questa azione non può essere annullata.",
+    deletePublicLinkConsequence: 'Il suo link pubblico smetterà di funzionare.',
     irreversibleFact: "Non annullabile",
     dismiss: "Ignora",
     dismissHint: "Annulla la richiesta senza approvarla né rifiutarla. L’azione non viene eseguita.",

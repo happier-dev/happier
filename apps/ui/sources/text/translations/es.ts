@@ -3343,6 +3343,7 @@ export const es: TranslationStructure = {
     cannotRunTitle: "No se puede aprobar",
     cannotRunNoMachine: "Esta solicitud no tiene ninguna máquina registrada para ejecutarla, así que no se puede aprobar. Recházala o pídela de nuevo desde la sesión que la necesita.",
     irreversibleNote: "Esto no se puede deshacer.",
+    deletePublicLinkConsequence: 'Su enlace público dejará de funcionar.',
     irreversibleFact: "No se puede deshacer",
     dismiss: "Descartar",
     dismissHint: "Cancela la solicitud sin aprobarla ni rechazarla. La acción no se ejecuta.",

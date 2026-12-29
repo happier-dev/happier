@@ -15,7 +15,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 
 import { useArtifactFolderCommands } from './ArtifactFolderTree';
-import { confirmSelectedRemoval, describeSelectedArtifactRemoval } from './confirmSelectedRemoval';
+import { artifactRemovalWithdrawsPublicLink, confirmSelectedRemoval, describeSelectedArtifactRemoval } from './confirmSelectedRemoval';
 import { canRemoveArtifact, useArtifactOperations } from './useArtifactOperations';
 
 function artifactContext(artifact: DecryptedArtifact): SessionBoundActionToolContext {
@@ -62,7 +62,8 @@ export function ArtifactBrowserSelection(props: Readonly<{
         setRunning(true);
         try {
             const targets = removable.map(artifact => ({ label: artifact.title || t('artifacts.untitled'), artifact }));
-            if (!await confirmSelectedRemoval(targets.map(({ label, artifact }) => describeSelectedArtifactRemoval(label, artifact)), t('artifacts.delete'))) return;
+            if (!await confirmSelectedRemoval(targets.map(({ label, artifact }) => describeSelectedArtifactRemoval(label, artifact)),
+                t('artifacts.delete'), removable.some(artifactRemovalWithdrawsPublicLink))) return;
             await executeCatalogActionTargets(targets.map(({ label, artifact }) => ({ label,
                 execute: () => operations.removeArtifact(artifact, false, true, 'bulk') })));
         } finally { setRunning(false); }

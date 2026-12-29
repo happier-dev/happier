@@ -40,7 +40,7 @@ import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifa
 import { ARTIFACT_BROWSER_NON_LISTED_KINDS_V1, artifactKindRequiresSharedAudienceV1, getArtifactGrantInspectionPolicyV1,
     projectArtifactReadAudienceV1, type ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { withdrawBoundApiTokenGrantsInTx } from '@/app/auth/apiTokenProfileBindings';
-import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, artifactKindHasIndexedChildrenV1, ArtifactCoarseKindV1Schema, decodeArtifactKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1,
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, artifactKindHasIndexedChildrenV1, ArtifactCoarseKindV1Schema, decodeArtifactKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1,
     type ArtifactCoarseKindV1, type ArtifactKindCoverageV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { mergeResourceGrantArmPages, resourceGrantArmWheres, resourceGrantPageAccessArms,
     resourceGrantReceivedIdsSql } from '@/app/teams/resourceGrantAccess';
@@ -80,6 +80,19 @@ export type ArtifactAccess = StoredArtifactAccess;
 /** Retained anonymous or authenticated links both expose replacement Artifact bytes. */
 export function projectArtifactPublicAudience(publication: Parameters<typeof isPublicSessionShareActive>[0], signedInLinkPresent: boolean): 'retained' | 'none' {
     return signedInLinkPresent || isPublicSessionShareActive(publication) ? 'retained' : 'none';
+}
+
+export type ArtifactPublicLinkReadFacts = Readonly<{
+    publicAudience: 'retained' | 'none';
+    hasOpenDesignPreviewLink?: true;
+}>;
+
+function projectArtifactPublicLinkReadFacts(publication: Parameters<typeof isPublicSessionShareActive>[0],
+    signedInLinkPresent: boolean, hasOpenDesignPreviewLink: boolean): ArtifactPublicLinkReadFacts {
+    return {
+        publicAudience: projectArtifactPublicAudience(publication, signedInLinkPresent),
+        ...(hasOpenDesignPreviewLink ? { hasOpenDesignPreviewLink: true } : {}),
+    };
 }
 
 /** Request-private admission carried into the transaction that changes the Artifact. */
@@ -518,13 +531,13 @@ function artifactWithheld(facts: Parameters<typeof resolveArtifactSignInTeamIdFr
     return { ok: false, error: 'artifact_not_found', ...(signInTeamId ? { signInTeamId } : {}) };
 }
 export type ArtifactReadResult = Readonly<{ ok: true; artifact: ArtifactForCaller }> | ArtifactReadFailure;
-export type ArtifactFullReadResult = Readonly<{ ok: true; artifact: ArtifactForCaller & { publicAudience: 'retained' | 'none' } }> | ArtifactReadFailure;
+export type ArtifactFullReadResult = Readonly<{ ok: true; artifact: ArtifactForCaller & ArtifactPublicLinkReadFacts }> | ArtifactReadFailure;
 export type ArtifactHeaderForCaller = Omit<ArtifactForCaller, "body" | "bodyVersion" | "provenance">;
 export type ArtifactListItemForCaller = ArtifactHeaderForCaller & Pick<ArtifactForCaller, "bodyVersion" | "provenance">
-    & Partial<Pick<ArtifactForCaller, "body">> & Readonly<{ publicAudience: "retained" | "none"; hasBinaryBody?: true }>;
+    & Partial<Pick<ArtifactForCaller, "body">> & ArtifactPublicLinkReadFacts & Readonly<{ hasBinaryBody?: true }>;
 export type ArtifactLockedListItemForCaller = Pick<ArtifactListItemForCaller,
     'id' | 'kind' | 'kindHint' | 'owner' | 'ownerAccountId' | 'canManageGrants' | 'canDelete' | 'ownerDisplayName' | 'access' | 'sharedTeamIds' | 'sharedWithTeamScope'
-    | 'headerVersion' | 'bodyVersion' | 'seq' | 'createdAt' | 'updatedAt' | 'publicAudience'>
+    | 'headerVersion' | 'bodyVersion' | 'seq' | 'createdAt' | 'updatedAt'> & ArtifactPublicLinkReadFacts
     & Readonly<{ availability: ArtifactLockedAvailabilityV1; encryptionMode?: 'plain' | 'e2ee' }>;
 export type ArtifactInventoryItemForCaller = ArtifactListItemForCaller | ArtifactLockedListItemForCaller;
 export type ArtifactHeaderReadResult = Readonly<{ ok: true; artifact: ArtifactHeaderForCaller }> | ArtifactReadFailure;
@@ -583,7 +596,7 @@ function projectArtifactLockedHeaderForCaller(
         & Pick<ArtifactForCaller, 'id' | 'headerVersion' | 'bodyVersion' | 'seq' | 'createdAt' | 'updatedAt'>,
     access: ArtifactAccess,
     actorAccountId: string,
-    publicAudience: ArtifactInventoryItemForCaller['publicAudience'],
+    publicLinks: ArtifactPublicLinkReadFacts,
 ): ArtifactLockedListItemForCaller {
     const { kind, kindHint } = decodeArtifactKindV1(row.kind);
     const sharedTeamIds = resolveResourceGrantTeamIdsFromFacts(artifactGrantContributionFacts(row), actorAccountId);
@@ -593,7 +606,7 @@ function projectArtifactLockedHeaderForCaller(
         ...(sharedTeamIds.length === 0 ? {} : { sharedTeamIds }),
         availability: { kind: 'locked', reason: 'encryption_material_unavailable' },
         headerVersion: row.headerVersion, bodyVersion: row.bodyVersion, seq: row.seq,
-        createdAt: row.createdAt, updatedAt: row.updatedAt, publicAudience };
+        createdAt: row.createdAt, updatedAt: row.updatedAt, ...publicLinks };
 }
 
 function projectArtifactHeader(row: StoredArtifactHeader, access: ArtifactAccess, key: Uint8Array<ArrayBuffer> | null,
@@ -782,7 +795,9 @@ async function readArtifactAdmittedRowForCallerInTx(tx: Tx, input: Readonly<{
     const read = input.projection === 'headers' ? projectArtifactRevisionMetadata(facts, body) : projectArtifactBody(facts, body);
     if (!read.ok) return read;
     const publication = await tx.publicSessionShare.findUnique({ where: { artifactId: input.artifactId }, select: { expiresAt: true } });
-    return { ok: true, artifact: { ...read.artifact, publicAudience: projectArtifactPublicAudience(publication, row.signedInLink !== null) } };
+    const openPreviewSources = await readOpenDesignPreviewSourceIdsInTx(tx, input.actorAccountId, [row]);
+    return { ok: true, artifact: { ...read.artifact,
+        ...projectArtifactPublicLinkReadFacts(publication, row.signedInLink !== null, openPreviewSources.has(row.id)) } };
 }
 
 /**
@@ -978,12 +993,12 @@ type ArtifactPageReadRow = Prisma.ArtifactGetPayload<{ select: ReturnType<typeof
 
 /** A page row consumes the ordinary Artifact admission and content projection. */
 function projectArtifactPageReadRow(row: ArtifactPageReadRow, actorAccountId: string,
-    publication: Parameters<typeof projectArtifactPublicAudience>[0]): ArtifactFullReadResult {
+    publication: Parameters<typeof projectArtifactPublicAudience>[0], hasOpenDesignPreviewLink: boolean): ArtifactFullReadResult {
     const header = projectArtifactAdmittedHeader(row, actorAccountId);
     if (!header.ok) return header;
     const read = projectArtifactBody(header.artifact, row);
     return read.ok ? { ok: true, artifact: { ...read.artifact,
-        publicAudience: projectArtifactPublicAudience(publication, row.signedInLink !== null) } } : read;
+        ...projectArtifactPublicLinkReadFacts(publication, row.signedInLink !== null, hasOpenDesignPreviewLink) } } : read;
 }
 
 const browserNonListedStoredKinds = ARTIFACT_BROWSER_NON_LISTED_KINDS_V1.flatMap(kind =>
@@ -1245,6 +1260,7 @@ async function listArtifactHeaderSelectionInTx(tx: Tx, input: Parameters<typeof 
                 currentBlobId: input.includeBinaryBodyPresence === true,
                 publicShare: { select: { expiresAt: true } },
             } });
+        const openPreviewSources = await readOpenDesignPreviewSourceIdsInTx(tx, input.actorAccountId, rows);
         for (const row of await withArtifactAccessFactsInTx(tx, rows, input.actorAccountId, undefined, undefined, input.credential, candidateAccess.admittedFolder)) {
             // MySQL's retained column collation is case-insensitive. Indexed SQL
             // narrows candidates; exact literal membership precedes private opening.
@@ -1254,17 +1270,17 @@ async function listArtifactHeaderSelectionInTx(tx: Tx, input: Parameters<typeof 
                 && !row.kind?.startsWith(`v1:${input.kind}:`)) continue;
             const access = resolveArtifactAccessFromFacts(row, input.actorAccountId);
             if (!access) continue;
-            const publicAudience = projectArtifactPublicAudience(row.publicShare, row.signedInLink !== null);
+            const publicLinks = projectArtifactPublicLinkReadFacts(row.publicShare, row.signedInLink !== null, openPreviewSources.has(row.id));
             const read = projectArtifactAdmittedHeader(row, input.actorAccountId, undefined, access);
             const content = !read.ok ? read : input.includeBody && !input.unclassified
                 ? projectArtifactBody(read.artifact, row) : projectArtifactRevisionMetadata(read.artifact, row);
             if (content.ok) {
                 result.push({ ...content.artifact,
                     ...(input.includeBinaryBodyPresence && row.currentBlobId != null ? { hasBinaryBody: true as const } : {}),
-                    publicAudience });
+                    ...publicLinks });
             } else if (access.level === 'owner' || access.owner.kind === 'team'
                 || input.sharedWithTeamId !== undefined || input.sharedFolderId !== undefined) {
-                result.push(projectArtifactLockedHeaderForCaller(row, access, input.actorAccountId, publicAudience));
+                result.push(projectArtifactLockedHeaderForCaller(row, access, input.actorAccountId, publicLinks));
             }
             if (result.length === input.limit) return result;
         }
@@ -1494,6 +1510,27 @@ async function readArtifactBatchRowsInTx(tx: Tx, actorAccountId: string | undefi
     return withArtifactAccessFactsInTx(tx, rows, actorAccountId, undefined, undefined, authentication);
 }
 
+/** The Design owner can learn about active local preview links through an ordinary Artifact read. */
+async function readOpenDesignPreviewSourceIdsInTx(tx: Tx, actorAccountId: string,
+    rows: readonly Readonly<{ id: string; accountId: string | null; kind: string | null }>[],
+): Promise<ReadonlySet<string>> {
+    const sourceIds = rows.filter(row => row.accountId === actorAccountId
+        && decodeArtifactKindV1(row.kind).kindHint === DESIGN_WORK_ARTIFACT_KIND_V1).map(row => row.id);
+    const open = new Set<string>();
+    const now = new Date();
+    for (const ids of portableQueryChunks({ values: sourceIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const links = await tx.publicSessionShare.findMany({
+            where: { workflowSourceArtifactId: { in: [...ids] }, createdByUserId: actorAccountId,
+                artifact: { is: artifactVisibleWhere } },
+            select: { workflowSourceArtifactId: true, expiresAt: true },
+        });
+        for (const link of links) {
+            if (link.workflowSourceArtifactId !== null && isPublicSessionShareActive(link, now)) open.add(link.workflowSourceArtifactId);
+        }
+    }
+    return open;
+}
+
 async function readArtifactBatchPublicationsInTx(tx: Tx, artifactIds: readonly string[]) {
     const publications = new Map<string, { expiresAt: Date | null }>();
     for (const ids of portableQueryChunks({ values: artifactIds, bindingsPerValue: 1, fixedBindings: 1 })) {
@@ -1510,9 +1547,10 @@ async function readArtifactBatchPublicationsInTx(tx: Tx, artifactIds: readonly s
 export async function readArtifactsForCallerInTx(tx: Tx, actorAccountId: string, artifactIds: readonly string[], authentication?: SessionAccessAuthentication) {
     const rows = await readArtifactBatchRowsInTx(tx, actorAccountId, [...new Set(artifactIds)], true, true, authentication);
     const publications = await readArtifactBatchPublicationsInTx(tx, rows.map(row => row.id));
+    const openPreviewSources = await readOpenDesignPreviewSourceIdsInTx(tx, actorAccountId, rows);
     const reads = new Map<string, ArtifactFullReadResult>();
     for (const row of rows) {
-        reads.set(row.id, projectArtifactPageReadRow(row, actorAccountId, publications.get(row.id) ?? null));
+        reads.set(row.id, projectArtifactPageReadRow(row, actorAccountId, publications.get(row.id) ?? null, openPreviewSources.has(row.id)));
     }
     return reads;
 }
@@ -1560,7 +1598,9 @@ async function captureArtifactBatchInTx(tx: Tx, input: Readonly<{
     }
     const accounts = await readArtifactCensusAccountsInTx(tx, [...audienceByArtifact.values()].flat());
     const publications = includeContent ? await readArtifactBatchPublicationsInTx(tx, admittedRows.map(row => row.id)) : new Map();
-    return { rows: admittedRows, accessByArtifact, audienceByArtifact, audienceProjectionIds, ownerAudienceByArtifact, provenanceRecipientsByArtifact, accounts, publications };
+    const openPreviewSources = includeContent
+        ? await readOpenDesignPreviewSourceIdsInTx(tx, input.actorAccountId, admittedRows) : new Set<string>();
+    return { rows: admittedRows, openPreviewSources, accessByArtifact, audienceByArtifact, audienceProjectionIds, ownerAudienceByArtifact, provenanceRecipientsByArtifact, accounts, publications };
 }
 
 type ArtifactBatchCapture = Awaited<ReturnType<typeof captureArtifactBatchInTx>>;
@@ -1604,12 +1644,13 @@ function materializeArtifactBatch(captured: ArtifactBatchCapture, input: Artifac
         const access = captured.accessByArtifact.get(artifactId);
         if (!access) return { artifactId, read: artifactWithheld(row, input.actorAccountId), census: null };
         const header = projectArtifactAdmittedHeader(row, input.actorAccountId, accounts.get(input.actorAccountId)?.readiness, access);
-        const publicAudience = projectArtifactPublicAudience(captured.publications.get(artifactId) ?? null, row.signedInLink !== null);
+        const publicLinks = projectArtifactPublicLinkReadFacts(captured.publications.get(artifactId) ?? null,
+            row.signedInLink !== null, captured.openPreviewSources.has(artifactId));
         const unavailable = (failure: ArtifactReadFailure): ArtifactBatchReadItem<ArtifactInventoryItemForCaller> => {
             // A recipient whose key hasn't arrived learns that, instead of a failed read. An owner's failure is their own recovery.
             if (includeLocked && input.projection === 'headers' && (access.owner.kind === 'team' || access.level !== 'owner')
                 && failure.error === 'artifact_content_unavailable') {
-                return { artifactId, read: { ok: true, artifact: projectArtifactLockedHeaderForCaller(row, access, input.actorAccountId, publicAudience) }, census: null };
+                return { artifactId, read: { ok: true, artifact: projectArtifactLockedHeaderForCaller(row, access, input.actorAccountId, publicLinks) }, census: null };
             }
             return { artifactId, read: failure, census: null };
         };
@@ -1618,9 +1659,9 @@ function materializeArtifactBatch(captured: ArtifactBatchCapture, input: Artifac
             : projectArtifactBody(header.artifact, row);
         if (!content.ok) return unavailable(content);
         const audience = captured.audienceProjectionIds.has(row.id)
-            ? projectArtifactReadAudienceV1(access.level, captured.ownerAudienceByArtifact.get(artifactId), publicAudience)
+            ? projectArtifactReadAudienceV1(access.level, captured.ownerAudienceByArtifact.get(artifactId), publicLinks.publicAudience)
             : undefined;
-        return { artifactId, read: { ok: true, artifact: { ...content.artifact, publicAudience } },
+        return { artifactId, read: { ok: true, artifact: { ...content.artifact, ...publicLinks } },
             audience,
             census: input.projection !== 'headers' && header.artifact.encryptionMode === 'e2ee'
                 && (access.owner.kind === 'account' || access.canManageGrants)

@@ -3177,6 +3177,7 @@ export const pl: TranslationStructure = {
     cannotRunTitle: "Nie można zatwierdzić",
     cannotRunNoMachine: "Ta prośba nie ma zapisanej maszyny, na której mogłaby działać, więc nie można jej zatwierdzić. Odrzuć ją lub poproś o nią ponownie z sesji, która jej potrzebuje.",
     irreversibleNote: "Tego nie można cofnąć.",
+    deletePublicLinkConsequence: 'Publiczny link do tego elementu przestanie działać.',
     irreversibleFact: "Nie można cofnąć",
     dismiss: "Odrzuć bez odpowiedzi",
     dismissHint: "Anuluje prośbę bez zatwierdzania ani odrzucania. Akcja nie zostanie wykonana.",

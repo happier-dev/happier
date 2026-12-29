@@ -1,5 +1,5 @@
 import * as privacyKit from 'privacy-kit';
-import type { ArtifactForCaller } from './artifactAccessService';
+import type { ArtifactForCaller, ArtifactPublicLinkReadFacts } from './artifactAccessService';
 
 type ArtifactHttpByteField = 'header' | 'body' | 'dataEncryptionKey' | 'provenance' | 'provenanceDataEncryptionKey';
 
@@ -12,7 +12,7 @@ export function projectArtifactHttpAuthority(artifact: Pick<ArtifactForCaller, '
 type ArtifactHttpReadInput = Omit<ArtifactForCaller, ArtifactHttpByteField>
     & Record<Exclude<ArtifactHttpByteField, 'provenance' | 'provenanceDataEncryptionKey'>, Uint8Array>
     & Record<'provenance' | 'provenanceDataEncryptionKey', Uint8Array | null>
-    & { publicAudience: 'retained' | 'none' };
+    & ArtifactPublicLinkReadFacts;
 
 /** Reads and create acknowledgements project the same caller-authorized bytes and exposure facts. */
 export function projectArtifactHttpRead(artifact: ArtifactHttpReadInput) {
@@ -25,6 +25,7 @@ export function projectArtifactHttpHeaderRead(artifact: Omit<ArtifactHttpReadInp
         id: artifact.id, kind: artifact.kind, ...(artifact.kindHint === undefined ? {} : { kindHint: artifact.kindHint }), ...projectArtifactHttpAuthority(artifact), encryptionMode: artifact.encryptionMode,
         header: privacyKit.encodeBase64(artifact.header), headerVersion: artifact.headerVersion,
         bodyVersion: artifact.bodyVersion, publicAudience: artifact.publicAudience,
+        hasOpenDesignPreviewLink: artifact.hasOpenDesignPreviewLink,
         ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: [...artifact.sharedTeamIds] }),
         provenance: artifact.provenance ? privacyKit.encodeBase64(artifact.provenance) : null,
         provenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey ? privacyKit.encodeBase64(artifact.provenanceDataEncryptionKey) : null,

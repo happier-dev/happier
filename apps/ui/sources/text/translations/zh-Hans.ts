@@ -3157,6 +3157,7 @@ export const zhHans: TranslationStructure = {
     cannotRunTitle: "无法批准",
     cannotRunNoMachine: "此请求没有记录可运行它的机器，因此无法批准。请拒绝它，或从需要它的会话中重新发起请求。",
     irreversibleNote: "此操作无法撤销。",
+    deletePublicLinkConsequence: '此项目的公开链接将失效。',
     irreversibleFact: "无法撤销",
     dismiss: "忽略",
     dismissHint: "取消此请求，不批准也不拒绝。不会执行该操作。",

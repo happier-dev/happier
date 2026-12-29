@@ -545,6 +545,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                             pdfNote={pdfNote}
                             pdfWaitingFor={pdfWaitingFor}
                             onShare={canShare ? share : undefined}
+                            hasOpenPublicLink={boardArtifact?.publicAudience === 'retained'}
                             onDeleted={canDelete ? () => router.replace(BOARDS_ROUTE as never) : undefined}
                         /> : null}
                     </View>

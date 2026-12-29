@@ -2014,6 +2014,7 @@ const enApprovals = {
   cannotRunTitle: "Can't be approved",
   cannotRunNoMachine: "This request has no machine recorded to run it on, so it can't be approved. Deny it, or ask for it again from the session that needs it.",
   irreversibleNote: 'This can’t be undone.',
+  deletePublicLinkConsequence: 'Its public link stops working.',
   irreversibleFact: "Can't be undone",
   dismiss: "Dismiss",
   dismissHint: "Cancels the request without approving or denying it. The Action doesn’t run.",

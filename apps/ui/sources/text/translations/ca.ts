@@ -3179,6 +3179,7 @@ export const ca: TranslationStructure = {
         cannotRunTitle: "No es pot aprovar",
         cannotRunNoMachine: "Aquesta sol·licitud no té cap màquina registrada per executar-la, així que no es pot aprovar. Denega-la o torna-la a demanar des de la sessió que la necessita.",
         irreversibleNote: 'Això no es pot desfer.',
+        deletePublicLinkConsequence: 'El seu enllaç públic deixarà de funcionar.',
         irreversibleFact: "No es pot desfer",
         dismiss: "Descarta",
         dismissHint: "Cancel·la la sol·licitud sense aprovar-la ni rebutjar-la. L’acció no s’executa.",

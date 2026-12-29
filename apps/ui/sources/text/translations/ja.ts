@@ -3323,6 +3323,7 @@ export const ja: TranslationStructure = {
     cannotRunTitle: "承認できません",
     cannotRunNoMachine: "このリクエストには実行するマシンが記録されていないため、承認できません。拒否するか、必要としているセッションからもう一度依頼してください。",
     irreversibleNote: "この操作は取り消せません。",
+    deletePublicLinkConsequence: 'この項目の公開リンクは使えなくなります。',
     irreversibleFact: "取り消せません",
     dismiss: "閉じる",
     dismissHint: "承認も拒否もせずにリクエストを取り消します。アクションは実行されません。",

@@ -36,6 +36,7 @@ export interface Artifact {
     access: ArtifactCallerAccessV1;
     encryptionMode: 'plain' | 'e2ee';
     publicAudience?: ArtifactPublicAudienceV1;
+    hasOpenDesignPreviewLink?: true;
     sharedTeamIds?: readonly string[];
     sharedWithTeamScope?: ResourceTeamShareScopeV1;
     header: string;  // Base64 encoded encrypted JSON { "title": string | null }
@@ -124,6 +125,7 @@ export interface DecryptedArtifactBase {
     sharedTeamIds?: readonly string[];
     /** Authenticated exact-read exposure; missing/socket/list facts never establish privacy. */
     publicAudience?: ArtifactPublicAudienceV1;
+    hasOpenDesignPreviewLink?: true;
     id: string;
     header?: ArtifactHeader | null;
     /** Exact opened storage metadata; presentation defaults must never be repersisted. */
