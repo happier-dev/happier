@@ -12,6 +12,7 @@ import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiC
 import { AppShellTailSlot } from '@/components/navigation/shell/appShellTail';
 import { DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX } from '@/components/navigation/shell/desktopChrome/desktopChromeMetrics';
 import { useComposerKeyboardLayout } from '@/components/sessions/keyboardAvoidance';
+import { resolveKeyboardHeightWithinScaffold } from '@/components/sessions/keyboardAvoidance/composerKeyboardGeometry';
 import { ReportComposerBandHeightContext, ReportComposerBottomSheetHeightContext } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
 import { useSideChatBodyTakenOver } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
@@ -27,8 +28,15 @@ import { resolveOverlayPointerEvents } from '@/components/ui/overlays/resolveOve
 import { ResizableDockedPane } from '@/components/ui/panels/ResizableDockedPane';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { VOICE_ORB_Z_INDEX } from '@/components/voice/presence/voicePresenceGeometry';
-import { useReportSessionCockpitComposerChromeHeight, useReportSessionCockpitPageFloatingCover, useSessionCockpitPageBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { resolveVoicePresenceContentBottom, VOICE_ORB_Z_INDEX } from '@/components/voice/presence/voicePresenceGeometry';
+import {
+    useReportSessionCockpitComposerChromeHeight,
+    useReportSessionCockpitPageFloatingCover,
+    useSessionCockpitComposerChromeHeight,
+    useSessionCockpitComposerChromeTop,
+    useSessionCockpitPageBottomClearance,
+    useSessionCockpitTranscriptBottomClearance,
+} from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { readDocumentFocusReturnTarget, readPressFocusReturnTarget, restoreFocusToBestTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
 import { Modal } from '@/modal';
 import { resolveSideChatFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -46,6 +54,7 @@ import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAcc
 import { t } from '@/text';
 
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
 import { EntityDragDropLayerProvider, TreeDropOutline, useEntityDragDropRuntime, useEntityDropDomBinding, useEntityDropTargetState,
     type WindowBounds } from '@/components/ui/treeDragDrop';
 import { useOptionalWorkspaceNavigation, useWorkspaceRouterFacts, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
@@ -1260,7 +1269,22 @@ const SideChatPhoneBar = React.memo(function SideChatPhoneBar({ header }: { head
     const insets = useChromeSafeAreaInsets();
     const { theme } = useUnistyles();
     const bottomChrome = useSessionCockpitPageBottomClearance();
-    return <View style={[styles.phoneCollapsed, { bottom: Math.max(insets.bottom, bottomChrome) + theme.space.s8 }]}>
+    const composerChromeHeight = useSessionCockpitComposerChromeHeight();
+    const composerTopFromBottom = useSessionCockpitComposerChromeTop();
+    const keyboardHeight = useKeyboardHeight();
+    const transcriptClearance = useSessionCockpitTranscriptBottomClearance();
+    const reservedChrome = Math.max(0, bottomChrome - insets.bottom);
+    const keyboardLift = resolveKeyboardHeightWithinScaffold(keyboardHeight, reservedChrome);
+    const composerClearance = resolveVoicePresenceContentBottom({
+        safeAreaBottom: insets.bottom,
+        bottomChromeHeight: reservedChrome,
+        composerChromeHeight,
+        composerTopFromBottom: composerTopFromBottom > 0 ? composerTopFromBottom + keyboardLift : 0,
+        keyboardHeight,
+        petOffset: 0,
+    });
+    // The docked Island is in bottomChrome. A floating Voice presence reports above the composer.
+    return <View style={[styles.phoneCollapsed, { bottom: composerClearance + transcriptClearance + theme.space.s8 }]}>
         <SideChatWindowSurface shape="bar" focused>{header}</SideChatWindowSurface>
     </View>;
 });
