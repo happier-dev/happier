@@ -1687,7 +1687,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       materializedContent: promptDelivery.message.content,
       ...(params.observeReply && promptDelivery.message.sidechainId ? { sidechainId: promptDelivery.message.sidechainId } : {}),
       ctx: sessionTarget.ctx,
-      ...(params.throughSignedStart ? { answerOfInput: sessionTarget.signedWorkflowInputLocalId ?? localId } : {}),
+      ...(params.throughSignedStart ? { answerOfInput: ('signedWorkflowInputLocalId' in sessionTarget && sessionTarget.signedWorkflowInputLocalId) || localId } : {}),
       deadlineMs: acceptedDeadlineMs,
       scope: params.scope,
       events,

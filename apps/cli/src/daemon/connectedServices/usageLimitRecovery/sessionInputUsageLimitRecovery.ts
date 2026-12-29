@@ -103,7 +103,7 @@ export function createSessionInputUsageLimitRecovery(deps: Readonly<{
     try {
       while (true) {
         const observedVersion = version;
-        const decide = async (recovery: SessionUsageLimitRecoveryV1 | undefined, token: string, restricted?: RestrictedRead) => {
+        const decide = async (recovery: SessionUsageLimitRecoveryV1 | null | undefined, token: string, restricted?: RestrictedRead) => {
           const sameWait = recovery && matches(issue, recovery) ? recovery : undefined;
           if (sameWait && isPendingUsageLimitRecoveryStatus(sameWait.status)) return { kind: 'waiting' as const };
           if (sameWait?.status === 'cancelled') {

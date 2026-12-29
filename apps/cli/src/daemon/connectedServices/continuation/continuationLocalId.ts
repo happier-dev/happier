@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { deriveWorkflowSessionInputLocalIdV2, readPressedWorkflowStepRecordId } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { CONTINUATION_LOCAL_ID_PREFIX, deriveRestrictedSessionContinuationLocalId, readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 
@@ -39,7 +39,7 @@ export function createContinuationLocalId(sessionId: string, attemptId: string, 
 
 /** A signed start identifies the Workflow input across every turn in its continuation chain. */
 export function resolveRestrictedUsageLimitContinuationLocalId(options: Readonly<{
-  binding: Pick<ExternalActionExecutionAuthorizationBindingV1, 'enrolledWorkflowRunStep'>;
+  binding: Partial<Pick<ExternalActionExecutionAuthorizationBindingV1, 'enrolledWorkflowRunStep'>>;
   sessionId: string;
   inputLocalId: string;
   endedTurnId: string;

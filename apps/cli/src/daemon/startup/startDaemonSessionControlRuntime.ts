@@ -14639,7 +14639,7 @@ export async function startDaemonSessionControlRuntime(
   };
 
   const onScopedSessionGrantPublished = (sessionId: string) => checkScopedSessionGrant(
-    sessionId, findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId));
+    sessionId, findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId) ?? undefined);
   let sourceFollow: Readonly<{ machine: ApiMachineClient; serverHttpBaseUrl: string; personalSettingsLifetime: number; isCurrent: () => Promise<boolean>;
     dispatcher: ReturnType<typeof createSessionFollowOccurrenceDispatcher> }> | null = null;
   let sourceRunRoutes: Readonly<{ machine: ApiMachineClient; isCurrent: () => Promise<boolean>;
