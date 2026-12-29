@@ -124,10 +124,25 @@ export function resolveWorkspaceFileReference(params: Readonly<{
     url: string;
     workspacePath: string | null | undefined;
 }>): ResolvedWorkspaceFileReference | null {
-    const rawPath = readUrlPath(params.url);
+    // Codex links generated files on the session host as sandbox:/mnt/data/...
+    const sandbox = /^sandbox:\/{1,3}mnt\/data\/([^?]+)$/.exec(params.url.trim());
+    let rawPath: string | null;
+    if (sandbox?.[1]) {
+        try {
+            rawPath = decodeURIComponent(sandbox[1]);
+        } catch {
+            return null;
+        }
+    } else {
+        rawPath = readUrlPath(params.url);
+    }
     if (!rawPath) return null;
 
     const parsed = splitLineSuffix(rawPath);
+    if (sandbox) {
+        if (!isSafeWorkspaceRelativePath(parsed.path)) return null;
+        parsed.path = '/mnt/data/' + parsed.path;
+    }
     if (/^[a-z][a-z0-9+.-]*:/i.test(parsed.path) && !/^[a-z]:[\\/]/i.test(parsed.path)) return null;
     const normalizedCandidate = normalizeLocalPathForComparison(parsed.path);
     if (!normalizedCandidate || /[\u0000-\u001f\u007f]/.test(normalizedCandidate)) return null;
