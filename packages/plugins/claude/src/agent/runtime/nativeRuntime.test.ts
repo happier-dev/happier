@@ -528,6 +528,7 @@ describe('createClaudeNativeRuntime', () => {
       ANTHROPIC_BASE_URL: 'http://127.0.0.1:3100',
       ANTHROPIC_API_KEY: 'test-selected-provider-key',
     };
+    const launchPermissionIntent = { value: 'yolo', updatedAtMs: 0 } as const;
     const modelId = nativeModel ?? 'gateway-selected';
     const options: NonNullable<AgentSessionOpenRequest['configuration']>['options'] = nativeModel
       ? { reasoning_effort: { value: nativeEffort ?? 'low', updatedAtMs: 0 } } : {};
@@ -542,7 +543,7 @@ describe('createClaudeNativeRuntime', () => {
       mcpToolPolicy: { linear: { unlisted: 'ask', tools: { read: 'allow', write: 'off' } } },
       configuration: {
         mode: { value: null, updatedAtMs: 0 }, model: { value: modelId, updatedAtMs: 0 },
-        permissionIntent: { value: 'yolo', updatedAtMs: 0 }, options,
+        permissionIntent: launchPermissionIntent, options,
         allowedTools: ['mcp__wilson__*'], unlistedTools: 'deny',
       },
       ...(!nativeModel ? { providerBinding: {
@@ -622,7 +623,7 @@ describe('createClaudeNativeRuntime', () => {
         const controlsBefore = vi.mocked(terminal.service.controlPort).mock.calls.length;
         await expect(session.updateConfiguration({
           mode: { value: null, updatedAtMs: 1 }, model: { value: nativeModel, updatedAtMs: 1 },
-          permissionIntent: { value: 'yolo', updatedAtMs: 1 },
+          permissionIntent: launchPermissionIntent,
           options: { reasoning_effort: { value: 'low', updatedAtMs: 1 } },
           allowedTools: ['mcp__wilson__*'], unlistedTools: 'deny',
         })).resolves.toMatchObject({
@@ -633,14 +634,16 @@ describe('createClaudeNativeRuntime', () => {
         // attempt to reset a control the launch never applied to this model.
         await expect(session.updateConfiguration({
           mode: { value: null, updatedAtMs: 1 }, model: { value: nativeModel, updatedAtMs: 1 },
-          permissionIntent: { value: 'yolo', updatedAtMs: 1 }, options: {},
+          permissionIntent: launchPermissionIntent, options: {},
           allowedTools: ['mcp__wilson__*'], unlistedTools: 'deny',
         })).resolves.toMatchObject({ status: 'deferred' });
         return;
       }
+      // A serialized replay keeps the launch intent's timestamp. A new timestamp
+      // would request native verification of a fresh permission selection.
       const serializedConfiguration = AgentSessionConfigurationSnapshotV1Schema.parse(JSON.parse(JSON.stringify({
         mode: { value: null, updatedAtMs: 1 }, model: { value: 'gateway-selected', updatedAtMs: 1 },
-        permissionIntent: { value: 'yolo', updatedAtMs: 1 }, options: {},
+        permissionIntent: launchPermissionIntent, options: {},
         allowedTools: ['mcp__wilson__*'], unlistedTools: 'deny',
       })));
       await expect(session.updateConfiguration(serializedConfiguration)).resolves.toEqual(expect.objectContaining({
