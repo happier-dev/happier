@@ -1,12 +1,16 @@
-import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
+import type { ManagedConnectionFailure, ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 
 import { readAuthenticationStatus, readHomeRefusalCode } from '@/api/client/httpStatusError';
 import { ConfiguredHomeGatewayRefusal, HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { InvalidHomeProxyConfigurationError } from '@/utils/proxy/resolveProxyForUrl';
 
-export function readProtectedHomeReadinessFailure(
-  error: unknown,
-): Extract<ReadinessProbeResult, { status: 'server_unreachable' }> | undefined {
+type ProtectedHomeReadinessFailure = Extract<ReadinessProbeResult, { status: 'server_unreachable' }> & Readonly<{
+  failure: ManagedConnectionFailure & Readonly<{
+    code: InvalidHomeProxyConfigurationError['code'] | ConfiguredHomeGatewayRefusal['code'] | HomeClientCertificateUnavailableError['code'];
+  }>;
+}>;
+
+export function readProtectedHomeReadinessFailure(error: unknown): ProtectedHomeReadinessFailure | undefined {
   if (error instanceof InvalidHomeProxyConfigurationError) {
     return {
       status: 'server_unreachable',
