@@ -3292,6 +3292,35 @@ describe('MachineStorageTab', () => {
         const enabled = () => ({ metadata: { ...machine().metadata!, resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, storage: { wholeDiskEnabled: true } }) } });
         const retainedFolder = scanState({ scanId: 'retained', target: { folderPath: '/Users/leeroy/old' } });
 
+
+        it('offers only indexed folder-scan ancestors and reopens their children', async () => {
+            const { HappierBreadcrumb } = await import('@happier-dev/plugin-ui/presentation');
+            const path = '/Users/leeroy/old';
+            const root = { ...folder(path, '/Users/leeroy'), childCount: 1 };
+            const child = { ...folder(`${path}/docs`, path), childCount: 1 };
+            const reads: Array<string | undefined> = [];
+            const { screen } = await mount({ id: 'storage', view: 'disk' }, enabled(), rpc => {
+                if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) {
+                    return { ...SUMMARY, wholeDisk: { enabled: true, scans: [retainedFolder] } };
+                }
+                if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SCAN_GET) {
+                    const nodeId = (rpc.payload?.view as { nodeId?: string } | undefined)?.nodeId;
+                    reads.push(nodeId);
+                    return { state: retainedFolder, coverage: [], root: nodeId ? child : root, nodes: nodeId ? [] : [child] };
+                }
+            }, true);
+            const crumbs = () => screen.findByType(HappierBreadcrumb).props.items as Array<{ label: string; onPress?: () => void }>;
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('docs'));
+            expect(crumbs().map(crumb => crumb.label)).toEqual(['old']);
+            expect(crumbs()[0]?.onPress).toBeUndefined();
+            await screen.pressByTestIdAsync(`machine-storage-disk-row-${child.nodeId}`);
+            await vi.waitFor(() => expect(crumbs().map(crumb => crumb.label)).toEqual(['old', 'docs']));
+            await act(async () => { crumbs()[0]!.onPress!(); });
+            await vi.waitFor(() => expect(crumbs().map(crumb => crumb.label)).toEqual(['old']));
+            expect(screen.findByTestId(`machine-storage-disk-row-${child.nodeId}`)).not.toBeNull();
+            expect([...new Set(reads)]).toEqual([undefined, child.nodeId]);
+        });
+
         it.each([
             ['the folder picker', 'machine-storage-disk-folder'],
             ['a shortcut', 'machine-storage-disk-shortcut-0'],
