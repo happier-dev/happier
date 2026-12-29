@@ -491,7 +491,7 @@ function readComposerAttachmentsForDispatch(
         message: 'Composer attachment input is invalid',
       });
     }
-    const semanticKey = buildComposerAttachmentDedupeKeyV1(parsed.data.attachment, parsed.data.key);
+    const semanticKey = buildComposerAttachmentDedupeKeyV1(parsed.data.attachment, parsed.data.key, parsed.data.instanceId);
     if (instanceIds.has(parsed.data.instanceId) || semanticAttachmentKeys.has(semanticKey)) {
       throw composerAttachmentResolutionError({
         code: 'composer_attachment_resolution_invalid',

@@ -679,7 +679,7 @@ function mergeComposerAttachmentAdditions(
         const record = ComposerAttachmentDraftV1Schema.safeParse(raw);
         if (!record.success) return null;
         const { instanceId, attachment, key } = record.data;
-        const dedupeKey = buildComposerAttachmentDedupeKeyV1(attachment, key);
+        const dedupeKey = buildComposerAttachmentDedupeKeyV1(attachment, key, instanceId);
         // Compare the stored payload so even opaque presentation data is preserved.
         const { instanceId: _instanceId, ...payload } = raw;
         if (index >= current.length) {

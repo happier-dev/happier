@@ -96,12 +96,14 @@ export type ComposerInstanceId = z.infer<typeof ComposerInstanceIdSchema>;
 export const ComposerAttachmentInstanceIdV1Schema = ComposerInstanceIdSchema;
 export type ComposerAttachmentInstanceIdV1 = ComposerInstanceId;
 
-/** The one semantic attachment-upsert identity: exact definition + domain key. */
+/** Authored expressions are repeatable instances. Other attachments upsert by their domain key. */
 export function buildComposerAttachmentDedupeKeyV1(
   identity: PluginContributionIdentityV1,
   key: ComposerAttachmentKeyV1,
+  instanceId?: ComposerAttachmentInstanceIdV1,
 ): string {
-  return `plugin:${buildQualifiedPluginContributionKey(identity)}:${key}`;
+  const dedupeKey = instanceId !== undefined && isComposerExpressionAttachment(identity) ? instanceId : key;
+  return `plugin:${buildQualifiedPluginContributionKey(identity)}:${dedupeKey}`;
 }
 
 export const ComposerAttachmentKeyV1Schema = boundedText(

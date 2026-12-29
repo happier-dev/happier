@@ -95,7 +95,7 @@ function readSelectedRawAttachments(meta: MetadataRecord): readonly ComposerAtta
   const instanceIds = new Set<string>();
   const semanticAttachmentKeys = new Set<string>();
   for (const draft of attachments) {
-    const semanticKey = buildComposerAttachmentDedupeKeyV1(draft.attachment, draft.key);
+    const semanticKey = buildComposerAttachmentDedupeKeyV1(draft.attachment, draft.key, draft.instanceId);
     if (instanceIds.has(draft.instanceId) || semanticAttachmentKeys.has(semanticKey)) {
       throwAdmissionFailure('session_structured_input_attachment_invalid');
     }
