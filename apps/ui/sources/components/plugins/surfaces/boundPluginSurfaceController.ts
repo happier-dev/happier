@@ -1124,7 +1124,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         const previous = agentEdit?.subscription === subscription ? agentEdit : undefined;
         // Selection and tool changes republish the same edit; it keeps its offer and its Session.
         if (published && previous && sameStrictJsonValue(previous.published, published)) return previous.offer;
-        const sessionId = published ? lastCallerByAction.get(published.action) ?? null : null;
+        const sessionId = published ? published.observedSessionId ?? lastCallerByAction.get(published.action) ?? null : null;
         if (!published || sessionId === null) {
             agentEdit = undefined;
             return undefined;

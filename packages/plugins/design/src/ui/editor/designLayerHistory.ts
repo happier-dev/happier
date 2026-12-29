@@ -1,6 +1,6 @@
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
-import type { ArtifactDocumentV1Schema, ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
-import { designLayerEditRequiresWorkRevision, designLayerEditUsesMode, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import type { ArtifactRevisionV1, readArtifactRevisionDisplayAuthorV1 } from '@happier-dev/plugin-sdk/resources';
+import { deriveObservedDesignLayerUndo, designLayerEditRequiresWorkRevision, designLayerEditUsesMode, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 
 export type DesignLayerHistoryStep = Readonly<{ frameId: string; inverse: DesignLayerEditV1[]; allowLocked?: boolean }>;
 export type DesignLayerHistoryEntry = DesignLayerHistoryStep & Readonly<{
@@ -8,6 +8,7 @@ export type DesignLayerHistoryEntry = DesignLayerHistoryStep & Readonly<{
   group?: readonly DesignLayerHistoryStep[];
   cutoutNodeId?: string;
   agentFrameRevision?: number;
+  derivedAgentInverse?: true;
 }>;
 export type DesignHistoryDirection = 'undo' | 'redo';
 
@@ -26,7 +27,17 @@ export function createDesignLayerHistory<Entry = DesignLayerHistoryEntry>() {
   });
   return {
     peek: (direction: DesignHistoryDirection) => stacks[direction].at(-1),
-    has: (matches: (entry: Entry) => boolean) => stacks.undo.some(matches) || stacks.redo.some(matches),
+    find: (matches: (entry: Entry) => boolean) => stacks.undo.find(matches) ?? stacks.redo.find(matches),
+    replace(previous: Entry, replacement: Entry) {
+      // Keep the original position, including in an observed replay awaiting its receipt.
+      for (const history of [stacks, awaitingReplay?.stacks]) {
+        if (!history) continue;
+        for (const stack of [history.undo, history.redo]) {
+          const index = stack.indexOf(previous);
+          if (index !== -1) stack[index] = replacement;
+        }
+      }
+    },
     record(entry: Entry, replay?: Readonly<{ direction: DesignHistoryDirection; entry: Entry }>) {
       awaitingReplay = undefined;
       if (replay) {
@@ -53,7 +64,7 @@ export function createDesignLayerHistory<Entry = DesignLayerHistoryEntry>() {
 type ObservedDesignRevision = Readonly<{
   revision: ArtifactRevisionV1;
   work: DesignWorkV1;
-  savedBy?: ReturnType<typeof ArtifactDocumentV1Schema.parse>['displaySavedBy'];
+  savedBy?: ReturnType<typeof readArtifactRevisionDisplayAuthorV1>;
 }>;
 
 export async function reconcileObservedDesignSaves(input: Readonly<{
@@ -64,6 +75,7 @@ export async function reconcileObservedDesignSaves(input: Readonly<{
   readHistoricalWork?: (revision: ArtifactRevisionV1) => Promise<ObservedDesignRevision | undefined | null>;
   isCurrent: () => boolean;
   recordRestore: (priorBodyVersion: number, work: DesignWorkV1) => void;
+  recordAgentEdit: (step: NonNullable<ReturnType<typeof deriveObservedDesignLayerUndo>>, revision: ArtifactRevisionV1, sessionId?: string) => void;
   invalidateOverlaps: (previous: DesignWorkV1, saved: ObservedDesignRevision, previousBodyVersion: number) => void;
 }>): Promise<void> {
   const { bodyVersion, headerVersion } = input.opened.revision;
@@ -82,7 +94,9 @@ export async function reconcileObservedDesignSaves(input: Readonly<{
   for (const saved of versions.reverse()) {
     if (saved.revision.bodyVersion === beforeVersion + 1
       && saved.savedBy?.kind === 'agent' && saved.savedBy.accountId === input.selfAccountId) {
-      input.recordRestore(beforeVersion, saved.work);
+      const step = deriveObservedDesignLayerUndo(before, saved.work);
+      if (step) input.recordAgentEdit(step, saved.revision, saved.savedBy.sessionId);
+      else input.recordRestore(beforeVersion, saved.work);
     } else {
       input.invalidateOverlaps(before, saved, beforeVersion);
     }

@@ -2138,6 +2138,12 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         // Voice and other callers without a Session own no Side Chat, so their edit is offered in none.
         mounted.onActionResult!(event, null);
         expect((await publish({ ...agentEdit, title: '1 layer changed' })).agentEdit).toBeUndefined();
+        mounted.onActionResult!(event, 'chat-b');
+        const observed = (await publish({ ...agentEdit, observedSessionId: 'chat-a' })).agentEdit!;
+        expect(observed.sessionId).toBe('chat-a');
+        settlement = { ok: true, result: { frameRevision: 6 } };
+        await expect(observed.undo()).resolves.toBe('done');
+        expect(delivered).toHaveBeenLastCalledWith({ action: 'layers-edit', input, result: { frameRevision: 6 } });
         controller.dispose();
         await expect(offer.undo()).resolves.not.toBe('done');
     });

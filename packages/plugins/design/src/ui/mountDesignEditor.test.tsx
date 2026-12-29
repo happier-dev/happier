@@ -4,6 +4,18 @@ import { setDesignTranslations } from './designText.js';
 import { act } from 'react';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
+import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
+import { artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { createTargetActionExecutor } from '../../../../../apps/cli/src/plugins/runtime/invocation/actionExecutor';
+import { createUnavailablePluginInvocationServiceBinding } from '../../../../../apps/cli/src/plugins/runtime/invocation/services/factory';
+import { createTargetActionCurrentIntentAdapter } from '../../../../../apps/cli/src/session/actions/approvals/targetActionCurrentIntent';
+import { settleTargetActionExecution } from '../../../../../apps/cli/src/session/actions/approvals/targetActionSettlement';
 import { DiscussionListQueryV1Schema } from '@happier-dev/protocol/discussions/query';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -5082,6 +5094,7 @@ describe('Studio editing commands', () => {
             return { status: 'ready' as const, value: null };
         };
         let presenceListener: Parameters<NonNullable<Parameters<typeof mountDesignEditor>[0]['watchPresence']>>[1] | undefined;
+        const publishCurrentUiContext = vi.fn<NonNullable<NonNullable<DesignEditorMountInput['hostApi']>['publishCurrentUiContext']>>();
         let receiveAction: Parameters<NonNullable<NonNullable<DesignEditorMountInput['hostApi']>['watchCurrentUiAction']>>[0] | undefined;
         let page = new AbortController();
         const mount = () => act(async () => { detach = mountDesignEditor({
@@ -5089,7 +5102,7 @@ describe('Studio editing commands', () => {
             opened: head, reopen, editorOptions: { initialSelection: { frameId, layerId } }, onStatus: status,
             ...(template ? { readTemplate: async () => ({ work: template }) } : {}),
             ...(observeSaves ? {
-                accountEncryptionMode: observeSaves, selfAccountId: 'owner', readHistoricalWork: historical,
+                sessionId: 'side-chat', accountEncryptionMode: observeSaves, selfAccountId: 'owner', readHistoricalWork: historical,
                 watchRevision: async (_artifactId, listener) => { revisionListener = listener; return { dispose() {} }; },
             } : {}),
             ...(onImplement ? { onImplement } : {}),
@@ -5104,7 +5117,7 @@ describe('Studio editing commands', () => {
             ...(browseMedia ? { hostApi: { browseMedia, version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['browseMedia'] }),
                 publishCurrentUiContext: async () => {} } as unknown as NonNullable<Parameters<typeof mountDesignEditor>[0]['hostApi']> } : {}),
             ...(device || observeSaves ? { hostApi: { ...(device ? { deviceState } : {}),
-                ...(handoffs ? { openSideChat: handoffs.openSideChat } : {}), publishCurrentUiContext: async () => {},
+                ...(handoffs ? { openSideChat: handoffs.openSideChat } : {}), publishCurrentUiContext,
                 watchCurrentUiAction: async (listener: NonNullable<typeof receiveAction>) => {
                     receiveAction = listener;
                     return { dispose() {} };
@@ -5132,11 +5145,13 @@ describe('Studio editing commands', () => {
             target.dispatchEvent(event);
             return event.defaultPrevented;
         };
-        async function saveObservedEdit(operations: DesignLayerEditV1[], author?: DesignArtifactEditorOpened['savedBy'], targetFrameId = frameId) {
+        async function saveObservedEdit(operations: DesignLayerEditV1[], author?: DesignArtifactEditorOpened['savedBy'], target: string | string[] = frameId) {
+            const edit = (frameId: string) => ({ frameId, operations });
             const request = {
-                ref: { serverId: 'home', artifactId: 'work' }, frameId: targetFrameId, expectedRevision: head.revision,
-                expectedFrameRevision: head.work.frames[targetFrameId]!.frameRevision, mutationId: 'outside-' + head.revision.bodyVersion,
-                operations,
+                ref: { serverId: 'home', artifactId: 'work' }, expectedRevision: head.revision, mutationId: 'outside-' + head.revision.bodyVersion,
+                ...(typeof target === 'string'
+                    ? { ...edit(target), expectedFrameRevision: head.work.frames[target]!.frameRevision }
+                    : { edits: target.map(edit) }),
             };
             savedBy = author;
             try {
@@ -5147,10 +5162,103 @@ describe('Studio editing commands', () => {
                 savedBy = undefined;
             }
         }
+        async function approveDirectAgentText(nodeId: string, text: string) {
+            const accountId = 'owner';
+            const serverId = 'home';
+            const serverIdentityId = 'srv_home';
+            const machineId = 'machine';
+            const sessionId = 'side-chat';
+            const artifactId = 'design-edit-ask';
+            const id = { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.edit };
+            const qualifiedId = formatQualifiedPluginActionId(id);
+            const action = designActions[id.localId];
+            const actionInput = {
+                ref: { serverId, artifactId: 'work' }, frameId, expectedRevision: head.revision,
+                expectedFrameRevision: head.work.frames[frameId]!.frameRevision, mutationId: 'direct-agent-edit',
+                operations: [{ op: 'set_text', nodeId, text }],
+            };
+            // Only the transport and installation ports are in memory. An actual Ask must
+            // be created, approved and settled before the Studio sees the persisted Work.
+            let stored: TargetActionApprovalRequestV1 | null = null;
+            const read = async () => stored;
+            const update = async ({ request }: { request: TargetActionApprovalRequestV1 }) => {
+                if (!stored) throw new Error('Missing approval');
+                const transition = admitTargetActionApprovalTransition(stored, request);
+                if (transition.ok) stored = TargetActionApprovalRequestV1Schema.parse(structuredClone(request));
+                return transition;
+            };
+            const createAsk = createTargetActionCurrentIntentAdapter({
+                async create(request) { stored = request; return { artifactId }; },
+                read, update,
+            });
+            const occurrenceId = 'installed-design';
+            const target = createTargetActionExecutor({
+                resolve: () => ({ ...action, ...id, qualifiedId, occurrenceId, input: actionInput, hostAccess: [], accountId,
+                    sourceCustody: { kind: 'development', registeredRootId: 'design' }, policyFingerprint: 'a'.repeat(64) }),
+                resolveAuthorizationFacts: () => ({ generation: { targetGeneration: occurrenceId,
+                    desiredGeneration: occurrenceId, appliedGeneration: occurrenceId },
+                    resourceSelections: [], scopedGrants: [], operatingSystemAuthorization: [] }),
+                resolveHostBinding: async resolved => ({ action: resolved,
+                    serviceBinding: createUnavailablePluginInvocationServiceBinding(occurrenceId, 'direct-design-edit') }),
+                requestCurrentIntent: request => createAsk({ ...request, executionOriginV1: {
+                    v: 1, surface: 'agent', authority: 'account_automation', actionId: ACTION_INVOKE_ACTION_ID_V1,
+                    requestId: 'direct-design-edit', accountId, serverId, serverIdentityId, machineId, sessionId,
+                    caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, requesterSessionMachineId: machineId,
+                    sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'agent-turn', via: 'action' },
+                } }),
+                invoke: async () => { throw new Error('Direct Agent edit ran before approval'); },
+            });
+            const pending = await target.execute({ ...id, input: actionInput, surface: 'agent',
+                invocationAuthority: 'account_automation', requireCurrentIntent: true,
+                replayPlacement: { serverId, machineId, defaultSessionId: sessionId } });
+            expect(pending).toMatchObject({ status: 'deferred', artifactId });
+            expect(await read()).toMatchObject({ status: 'open', qualifiedActionId: qualifiedId });
+            expect(persist).not.toHaveBeenCalled();
+
+            const sent: { sessionId: string; message: string }[] = [];
+            const executor = createActionExecutor({
+                approvalsGet: read,
+                targetActionApprovalReplay: createTargetActionApprovalDecision({
+                    read, update,
+                    executeApproved: async ({ request, persist: persistApproval, nextTimestamp }) => {
+                        expect(parseQualifiedPluginActionId(request.qualifiedActionId)).toEqual(id);
+                        const claim = { ...request, status: 'executing' as const, updatedAtMs: nextTimestamp(request) };
+                        const refusal = await persistApproval(claim);
+                        if (refusal) return refusal;
+                        savedBy = artifactWriteAttributionFromActionContextV1({
+                            surface: 'ui', authority: 'present_user', runtimeAccountId: accountId,
+                            approvedActionReplay: { origin: claim.executionOriginV1 },
+                        }, true).savedBy;
+                        try {
+                            const result = await action.run(StrictJsonValueSchema.parse(claim.input), artifactBoundary);
+                            return await settleTargetActionExecution({ request: claim, result: { ok: true, result },
+                                operationCredentialUses: [], persist: persistApproval, executedAtMs: nextTimestamp(claim) });
+                        } finally {
+                            savedBy = undefined;
+                        }
+                    },
+                }),
+                sessionSendMessage: async message => {
+                    sent.push({ sessionId: message.sessionId, message: message.message });
+                    return { status: 'accepted', localId: message.localId! };
+                },
+            });
+            const decision = await executor.execute(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId, decision: 'approve' },
+                { surface: 'ui', authority: 'present_user', runtimeAccountId: accountId, serverId, serverIdentityId });
+            expect(decision).toMatchObject({ ok: true, result: { status: 'executed', delivery: { status: 'accepted' } } });
+            expect(await read()).toMatchObject({ status: 'executed', execution: {
+                ok: true, result: { frameRevision: head.work.frames[frameId]!.frameRevision,
+                    result: { inverse: [expect.objectContaining({ op: 'set_text', nodeId })] } },
+            } });
+            expect(head.savedBy).toEqual({ kind: 'agent', accountId, sessionId });
+            expect(sent).toHaveLength(1);
+            expect(sent[0]!.sessionId).toBe(sessionId);
+            expect(JSON.parse(sent[0]!.message)).toMatchObject({ actionId: qualifiedId, status: 'executed' });
+        }
         return { host, reload, deviceReads, executeAction, frameId, layerId, key, clipboard, status, confirm, persist, reopen, historical,
             waitingEdits: createDesignWaitingEdits({ request: deviceState, key: 'designWaitingEdits:["home","work"]' }),
             publishRevision: () => revisionListener?.(head.revision),
-            saveObservedEdit,
+            saveObservedEdit, approveDirectAgentText, publishCurrentUiContext,
             saveObservedText: (nodeId: string, text: string, author?: DesignArtifactEditorOpened['savedBy'], targetFrameId = frameId) =>
                 saveObservedEdit([{ op: 'set_text', nodeId, text }], author, targetFrameId),
             async uploadFromAnotherStudio() {
@@ -6532,10 +6640,10 @@ describe('Studio editing commands', () => {
     const ownAgent = { kind: 'agent', accountId: 'owner', sessionId: 'side-chat' } as const;
 
     it.each(['Undo', 'Redo'] as const)('retires whole-Design %s after reopening with newly imported media', async direction => {
-        const f = await studio({ observeSaves: 'plain' });
+        const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true });
         const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
         const band = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
-        await f.saveObservedText(textId, 'Ordinary Agent save', ownAgent);
+        await f.saveObservedEdit([{ op: 'set_text', nodeId: textId, text: 'Ordinary Agent save' }], ownAgent, [f.frameId, 'checkout']);
         await act(async () => f.publishRevision());
         expect(band('Undo').disabled).toBe(false);
         if (direction === 'Redo') await act(async () => band('Undo').click());
@@ -6645,11 +6753,109 @@ describe('Studio editing commands', () => {
         expect(undo().disabled).toBe(false);
         await f.saveObservedText(textId, 'Later outside edit', author);
         await act(async () => f.publishRevision());
+        expect(undo().disabled).toBe(true);
         await act(async () => undo().click());
         expect(f.nodes()[textId]).toMatchObject({ text: 'Later outside edit' });
         expect(f.persist).toHaveBeenCalledTimes(4);
-        expect(f.status).toHaveBeenLastCalledWith('This Design version is unavailable.');
-        expect(undo().disabled).toBe(true);
+    });
+
+    it('offers Undo for a directly approved Agent edit and keeps the collaborator’s other frame', async () => {
+        const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const original = f.nodes()[textId];
+        const shownText = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`))
+            .find(Boolean)?.textContent;
+        const undo = () => f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+        expect(f.publishCurrentUiContext.mock.lastCall?.[0]?.commands).toEqual(expect.arrayContaining([
+            expect.objectContaining({ command: expect.objectContaining({ action: DESIGN_ACTION_IDS.edit }) }),
+        ]));
+
+        await f.approveDirectAgentText(textId, 'Direct Agent text');
+        await act(async () => f.publishRevision());
+        expect(shownText()).toBe('Direct Agent text');
+        expect.soft(f.publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit).toMatchObject({ state: 'applied', observedSessionId: ownAgent.sessionId });
+        expect(undo().disabled).toBe(false);
+
+        await f.saveObservedText(textId, 'Collaborator text', { kind: 'person', accountId: 'collaborator' }, 'checkout');
+        await act(async () => f.publishRevision());
+        await act(async () => undo().click());
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toMatchObject({ text: 'Collaborator text' });
+        expect(f.nodes()[textId]).toEqual(original);
+    });
+
+    it.each(['before', 'after'] as const)('records one Agent step when the receipt arrives %s the watch', async timing => {
+        const f = await studio({ observeSaves: 'plain' });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const original = f.nodes()[textId];
+        const button = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        const operations = [
+            { op: 'set_styles', nodeId: f.layerId, styles: { translate: '20px 4px' } },
+            { op: 'set_text', nodeId: textId, text: 'Pinned Agent edit' },
+        ] satisfies DesignLayerEditV1[];
+        const receipt = await f.saveObservedEdit(operations, ownAgent);
+        if (timing === 'before') await act(async () => receipt());
+        await act(async () => f.publishRevision());
+        if (timing === 'after') {
+            expect(f.publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit).toMatchObject({
+                state: 'applied', observedSessionId: ownAgent.sessionId,
+            });
+            await act(async () => receipt());
+        }
+        expect(f.publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit?.input).toMatchObject({
+            operations: [expect.objectContaining({ op: 'set_text' }), expect.objectContaining({ op: 'set_styles' })],
+        });
+        await act(async () => button('Undo').click());
+        expect(f.nodes()[textId]).toEqual(original);
+        expect(button('Undo').disabled).toBe(true);
+        await act(async () => button('Redo').click());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Pinned Agent edit' });
+        expect(button('Redo').disabled).toBe(true);
+        await f.reload();
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Pinned Agent edit' });
+        expect(button('Undo').disabled).toBe(true);
+        expect(f.publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit).toBeUndefined();
+    });
+
+    it('undoes an observed Agent deletion with its original layer IDs and leaves the other frame intact', async () => {
+        const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true });
+        const tree = f.scene().frames[f.frameId]!.layerTree;
+        const textId = (tree.nodes[f.layerId] as { children: string[] }).children[0]!;
+        const button = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        await f.saveObservedEdit([{ op: 'delete', nodeId: f.layerId }], ownAgent);
+        await act(async () => f.publishRevision());
+        expect(f.nodes()[f.layerId]).toBeUndefined();
+        await f.saveObservedText(textId, 'Peer text', { kind: 'person', accountId: 'collaborator' }, 'checkout');
+        await act(async () => f.publishRevision());
+        await act(async () => button('Undo').click());
+        expect(f.scene().frames[f.frameId]!.layerTree).toEqual(tree);
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toMatchObject({ text: 'Peer text' });
+        await act(async () => button('Redo').click());
+        expect(f.nodes()[f.layerId]).toBeUndefined();
+    });
+
+    it('keeps whole-version Undo for an observed Agent save to two frames', async () => {
+        const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const original = f.scene().frames;
+        await f.saveObservedEdit([{ op: 'set_text', nodeId: textId, text: 'Two frames' }], ownAgent, [f.frameId, 'checkout']);
+        await act(async () => f.publishRevision());
+        expect(f.publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit).toBeUndefined();
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Two frames' });
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toMatchObject({ text: 'Two frames' });
+        await act(async () => f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!.click());
+        expect(f.scene().frames[f.frameId]!.layerTree).toEqual(original[f.frameId]!.layerTree);
+        expect(f.scene().frames.checkout!.layerTree).toEqual(original.checkout!.layerTree);
+    });
+
+    it('keeps a different Session’s observed Agent edit out of the open Side Chat', async () => {
+        const f = await studio({ observeSaves: 'plain' });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        await f.saveObservedText(textId, 'Other Session', { ...ownAgent, sessionId: 'other' });
+        await act(async () => f.publishRevision());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Other Session' });
+        expect(f.publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit).toBeUndefined();
+        expect(f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!.disabled).toBe(false);
     });
 
     it('uses the late Agent receipt to undo its frame after a collaborator saves another frame', async () => {
@@ -6764,10 +6970,10 @@ describe('Studio editing commands', () => {
     });
 
     it.each(['separate', 'joined'] as const)('withdraws Agent Undo after a collaborator upload with %s notifications', async notifications => {
-        const f = await studio({ observeSaves: 'e2ee' });
+        const f = await studio({ observeSaves: 'e2ee', sameLayersInCheckout: true });
         const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
         const undo = () => f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
-        await f.saveObservedText(textId, 'Agent edit', ownAgent);
+        await f.saveObservedEdit([{ op: 'set_text', nodeId: textId, text: 'Agent edit' }], ownAgent, [f.frameId, 'checkout']);
         if (notifications === 'separate') {
             await act(async () => f.publishRevision());
             expect(undo().disabled).toBe(false);
@@ -6789,10 +6995,10 @@ describe('Studio editing commands', () => {
 
     it.each(['restore conflict', 'Retry after a failed read', 'delayed notice after a failed read', 'rebased layer edit'] as const)(
     'withdraws Agent Undo after a collaborator upload first discovered by %s', async recovery => {
-        const f = await studio({ observeSaves: 'e2ee' });
+        const f = await studio({ observeSaves: 'e2ee', sameLayersInCheckout: true });
         const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
         const undo = () => f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
-        await f.saveObservedText(textId, 'Agent edit', ownAgent);
+        await f.saveObservedEdit([{ op: 'set_text', nodeId: textId, text: 'Agent edit' }], ownAgent, [f.frameId, 'checkout']);
         await act(async () => f.publishRevision());
         expect(undo().disabled).toBe(false);
         await f.uploadFromAnotherStudio();

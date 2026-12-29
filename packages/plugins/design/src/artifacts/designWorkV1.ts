@@ -3,7 +3,7 @@ import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources'
 import { CanvasEditOperationV1Schema, CanvasInsertLayersV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
-import { DESIGN_BLOCK_BASE_ATTRIBUTE, designCssPropertyNames, designId, designLayerCanContainChildren, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, mapDesignSvgPresentationAttributes, renameDesignCssVariables, replaceDesignCssValue, sameDesignInlineStyles, sameDesignLayer,
+import { DESIGN_BLOCK_BASE_ATTRIBUTE, designCssPropertyNames, designId, designLayerCanContainChildren, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, mapDesignSvgPresentationAttributes, renameDesignCssVariables, replaceDesignCssValue, sameDesignInlineStyles, sameDesignLayer, sameDesignLayerTree,
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
 import { DESIGN_MEDIA_CREDIT_ATTRIBUTES, remapDesignMediaAsset } from './designUnsplashPhoto.js';
 import { DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema, type DesignTokenModeV1 } from './designSystemV1.js';
@@ -1061,6 +1061,95 @@ export function editDesignWorkLayers(work: DesignWorkV1, frameId: string, operat
         work: nextWork,
         inverse,
     };
+}
+
+/** Revision numbers order saves but do not describe the content of a frame. */
+export function sameDesignFrameContent(before: DesignFrameV1, after: DesignFrameV1): boolean {
+    const { frameRevision: _beforeRevision, styles: beforeStyles, layerTree: beforeTree, ...beforeFrame } = before;
+    const { frameRevision: _afterRevision, styles: afterStyles, layerTree: afterTree, ...afterFrame } = after;
+    return pluginJsonValuesEqual(beforeFrame, afterFrame) && sameDesignInlineStyles(beforeStyles, afterStyles)
+        && sameDesignLayerTree(beforeTree, afterTree);
+}
+
+export function designLayerInversePassesLock(inverse: readonly DesignLayerEditV1[], tree?: DesignLayerTreeV1): boolean {
+    return inverse.some(edit => designLayerEditChangesBrandLock(edit)
+        || (edit.op === 'delete' && tree && Object.hasOwn(tree.nodes, edit.nodeId)
+            && designLayerLocks(collectDesignLayerSubtree(tree, edit.nodeId)).size > 0));
+}
+
+/** Recover an ordinary layer inverse only when it can restore a single saved frame exactly. */
+export function deriveObservedDesignLayerUndo(previous: DesignWorkV1, saved: DesignWorkV1) {
+    const { frames: beforeFrames, assets: beforeAssets, ...beforeWork } = previous;
+    const { frames: afterFrames, assets: afterAssets, ...afterWork } = saved;
+    if (!pluginJsonValuesEqual(beforeWork, afterWork) || Object.keys(beforeFrames).length !== Object.keys(afterFrames).length) return;
+    const changed = Object.keys(afterFrames).filter(id => !beforeFrames[id] || !sameDesignFrameContent(beforeFrames[id], afterFrames[id]));
+    const frameId = changed[0];
+    if (changed.length !== 1 || frameId === undefined || !beforeFrames[frameId]) return;
+    const before = beforeFrames[frameId];
+    const after = afterFrames[frameId]!;
+    const { layerTree: wanted } = before;
+    const { layerTree: current } = after;
+    const originalAssets = new Set(beforeAssets);
+    if (!pluginJsonValuesEqual(afterAssets.filter(id => originalAssets.has(id)), beforeAssets)) return;
+    if (afterAssets.length > beforeAssets.length) {
+        const used = new Set(Object.values(current.nodes).flatMap(node => node.kind === 'element' && node.assetId ? [node.assetId] : []));
+        if (afterAssets.some(id => !originalAssets.has(id) && !used.has(id))) return;
+    }
+
+    const inverse: DesignLayerEditV1[] = [];
+    function patchStyles(original: Record<string, string>, savedStyles: Record<string, string>,
+        target: { op: 'set_frame_styles' } | { op: 'set_styles'; nodeId: string }) {
+        if (sameDesignInlineStyles(original, savedStyles)) return;
+        // Restoring the declaration order matters for shorthand/longhand pairs.
+        if (!pluginJsonValuesEqual(Object.keys(original), Object.keys(savedStyles)) && Object.keys(savedStyles).length) {
+            inverse.push({ ...target, styles: Object.fromEntries(Object.keys(savedStyles).map(key => [key, null])) });
+        }
+        if (Object.keys(original).length) inverse.push({ ...target, styles: original });
+    }
+    function restoreChildren(parentId: string | null, children: readonly string[], savedChildren: readonly string[]) {
+        const siblings = savedChildren.filter(id => Object.hasOwn(wanted.nodes, id));
+        for (const nodeId of savedChildren) {
+            if (!Object.hasOwn(wanted.nodes, nodeId)) inverse.push({ op: 'delete', nodeId });
+        }
+        for (const [index, nodeId] of children.entries()) {
+            if (!Object.hasOwn(current.nodes, nodeId)) {
+                inverse.push({ op: 'insert_layers', parentId, index, layerTree: collectDesignLayerSubtree(wanted, nodeId) });
+                siblings.splice(index, 0, nodeId);
+            } else if (siblings[index] !== nodeId) {
+                const from = siblings.indexOf(nodeId);
+                // A reparented layer can fall back to the existing whole-version step.
+                if (from === -1) return false;
+                inverse.push({ op: 'move', nodeId, parentId, index });
+                siblings.splice(from, 1);
+                siblings.splice(index, 0, nodeId);
+            }
+        }
+        return true;
+    }
+    if (!restoreChildren(null, wanted.roots, current.roots)) return;
+    patchStyles(before.styles, after.styles, { op: 'set_frame_styles' });
+    if (before.stylesheet !== after.stylesheet) inverse.push({ op: 'set_stylesheet', stylesheet: before.stylesheet });
+    for (const [nodeId, original] of Object.entries(wanted.nodes)) {
+        const layer = current.nodes[nodeId];
+        if (!layer || sameDesignLayer(original, layer)) continue;
+        if (original.kind === 'text' && layer.kind === 'text') inverse.push({ op: 'set_text', nodeId, text: original.text });
+        if (original.kind !== 'element' || layer.kind !== 'element') continue;
+        if (!restoreChildren(nodeId, original.children, layer.children)) return;
+        patchStyles(original.styles, layer.styles, { op: 'set_styles', nodeId });
+        if (original.assetId !== layer.assetId) inverse.push(designImageBindingEdit(nodeId, original.assetId));
+        const attributes = Object.fromEntries([...new Set([...Object.keys(original.attributes), ...Object.keys(layer.attributes)])]
+            .filter(name => original.attributes[name] !== layer.attributes[name])
+            .map(name => [name, original.attributes[name] ?? null]));
+        if (Object.keys(attributes).length) inverse.push({ op: 'set_attributes', nodeId, attributes });
+    }
+    if (!inverse.length) return;
+    const allowLocked = designLayerInversePassesLock(inverse, current);
+    try {
+        const restored = editDesignWorkLayers(saved, frameId, inverse, after.frameRevision + 1, { allowLocked }).work.frames[frameId]!;
+        if (sameDesignFrameContent(before, restored)) return { frameId, inverse, allowLocked, frameRevision: after.frameRevision };
+    } catch (error) {
+        if (!(error instanceof PluginError)) throw error;
+    }
 }
 
 /** Admit the asset edit on the opened Work before the replacement bytes are available. */
