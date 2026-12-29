@@ -109,3 +109,52 @@ it.each([
   if (expected !== undefined) expect(label).toBe(expected);
   else expect(Array.from(label)).toHaveLength(MAX_AUTOMATION_SOURCE_DISPLAY_LABEL_CODE_POINTS);
 });
+
+it.each<{
+  name: string;
+  constraints: Record<string, unknown> & { properties?: Record<string, unknown> };
+  valid?: Record<string, unknown>;
+}>([
+  { name: 'unsupported format', constraints: { properties: { region: { type: 'integer', format: 'int64' } } }, valid: { warehouse: 'west', region: 42 } },
+  { name: 'unsupported type form', constraints: { type: ['object', 'null'] } },
+  { name: 'boolean property schema', constraints: { properties: { x: true }, additionalProperties: false }, valid: { warehouse: 'west', x: 'aisle' } },
+  { name: 'nested negation', constraints: { not: { minProperties: 3 } } },
+  { name: 'lossy exclusive alternatives', constraints: { oneOf: [{ minProperties: 1 }, { maxProperties: 0 }] } },
+  { name: 'conditional and dependency', constraints: { if: { required: ['warehouse'] }, then: { required: ['region'] }, dependencies: { warehouse: ['region'] } } },
+  { name: 'pattern property and closed remainder', constraints: { patternProperties: { '^extension': true }, additionalProperties: false }, valid: { warehouse: 'west', extensionName: 'aisle' } },
+  { name: 'property names', constraints: { propertyNames: { not: { minContains: 1, const: 'warehouse' } } } },
+  { name: 'pruned reference target', constraints: { properties: { region: { $ref: '#/dependentSchemas/region' } }, dependentSchemas: { region: { type: 'string' } } }, valid: { warehouse: 'west', region: 'north' } },
+  { name: 'indirect negation', constraints: { properties: { warehouse: { not: { $ref: '#/definitions/blocked' } } }, definitions: { blocked: { const: 'west', minContains: 1 } } } },
+])('preserves usable MCP events with $name in a peer schema', ({ constraints, valid = { warehouse: 'west' } }) => {
+  const schema = {
+    type: 'object', required: ['warehouse'], ...constraints,
+    properties: { warehouse: { type: 'string' }, ...constraints.properties },
+  };
+  const [entry] = projectMcpEventsToAutomationCatalog({ serverId: 'shop', events: [{
+    name: 'stock.changed', inputSchema: schema, payloadSchema: schema,
+  }] });
+  if (!entry?.setupAction.inputSchema || !entry.event.payloadSchema.properties?.data) {
+    throw new Error('The peer schema hid the event');
+  }
+  const validateSource = compilePluginJsonSchema(entry.setupAction.inputSchema);
+  const validatePayload = compilePluginJsonSchema(entry.event.payloadSchema.properties.data);
+  const address = { serverId: 'shop', eventName: 'stock.changed' };
+  expect.soft(validateSource({ ...address, input: valid })).toBe(true);
+  expect.soft(validateSource({ ...address, input: {} })).toBe(false);
+  expect.soft(validatePayload(valid)).toBe(true);
+  expect.soft(validatePayload({})).toBe(false);
+});
+
+it('keeps intact references and exclusive branches in an MCP event schema', () => {
+  const [entry] = projectMcpEventsToAutomationCatalog({ serverId: 'shop', events: [{
+    name: 'stock.changed', inputSchema: {
+      type: 'object', required: ['warehouse'], properties: { warehouse: { $ref: '#/$defs/warehouse' } },
+      $defs: { warehouse: { oneOf: [{ type: 'string' }, { const: 'reserved' }] } },
+    },
+  }] });
+  if (!entry?.setupAction.inputSchema) throw new Error('Missing MCP event setup');
+  const validate = compilePluginJsonSchema(entry.setupAction.inputSchema);
+  const address = { serverId: 'shop', eventName: 'stock.changed' };
+  expect(validate({ ...address, input: { warehouse: 'west' } })).toBe(true);
+  expect(validate({ ...address, input: { warehouse: 'reserved' } })).toBe(false);
+});

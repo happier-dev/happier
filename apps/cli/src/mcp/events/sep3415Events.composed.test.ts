@@ -2622,12 +2622,31 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     await updateMachineRegistration(() => ({ machineId }));
     const accountId = 'mcp-event-account';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`, encryption: null };
-    const sourceConfig = { serverId: 'release-server', eventName: 'release.published' };
-    const descriptor = { name: sourceConfig.eventName, delivery: [delivery] } satisfies McpEventDefinitionV1;
+    const sourceConfig = { serverId: 'release-server', eventName: 'release.published', input: { warehouse: 'west' } };
+    const inventorySchema = {
+      type: 'object', minProperties: 1, maxProperties: 1, required: ['warehouse'],
+      properties: { warehouse: { type: 'string', examples: ['west'] }, region: { type: 'string' } },
+    };
+    const descriptor = {
+      name: sourceConfig.eventName, delivery: [delivery], inputSchema: inventorySchema, payloadSchema: inventorySchema,
+    } satisfies McpEventDefinitionV1;
     const transportKind = delivery === 'poll' ? 'checkpointedPull' : 'socket';
-    const event = projectMcpEventsToAutomationCatalog({
+    const [entry] = projectMcpEventsToAutomationCatalog({
       serverId: sourceConfig.serverId, events: [descriptor],
-    })[0]!.event;
+    });
+    const event = entry!.event;
+    const { compilePluginJsonSchema } = await import('@happier-dev/protocol/plugins/actions/json-schema-validation');
+    const validateSource = compilePluginJsonSchema(event.automation.source.sourceConfigSchema);
+    const { input, ...sourceAddress } = sourceConfig;
+    for (const invalid of [{}, { input: {} }, { input: { region: 'north' } }]) {
+      expect.soft(validateSource({ ...sourceAddress, ...invalid })).toBe(false);
+    }
+    expect(validateSource({ ...sourceAddress, input })).toBe(true);
+    const payloadDataSchema = event.payloadSchema.properties?.data;
+    if (!payloadDataSchema) throw new Error('Missing declared payload data');
+    const validatePayload = compilePluginJsonSchema(payloadDataSchema);
+    expect.soft(validatePayload({ region: 'north' })).toBe(false);
+    expect(validatePayload({ warehouse: 'west' })).toBe(true);
     const pluginId = SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
     const selector = {
       automationId: 'automation-release', triggerId: 'trigger-release', triggerRevision: 1,
@@ -2653,15 +2672,19 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     const firstStream = Promise.withResolvers<{ cursor?: string | null; requestId: string | number }>();
     const pair = await createStubSep3415McpPair({
       listEvents: () => [descriptor],
-      onStreamRequest: ({ cursor }, requestId) => firstStream.resolve({ cursor, requestId }),
-      pollEvents({ name, cursor }) {
+      onStreamRequest: ({ cursor, arguments: args }, requestId) => {
+        expect(args).toEqual(sourceConfig.input);
+        firstStream.resolve({ cursor, requestId });
+      },
+      pollEvents({ name, cursor, arguments: args }) {
+        expect(args).toEqual(sourceConfig.input);
         pollCursors.push(cursor);
         if (pollCursors.length === 2) return { events: [], cursor, hasMore: true, nextPollMs: 1 };
         if (pollCursors.length === 3) return secondGap.promise;
         if (pollCursors.length > 3) return { events: [], cursor, hasMore: false, nextPollMs: 60_000 };
         return {
           events: [{ eventId: 'release-1', name, timestamp: '2026-12-09T13:00:00.000Z',
-            data: { tag: 'v1.0.0' }, cursor: 'cur-release' }],
+            data: { warehouse: 'west' }, cursor: 'cur-release' }],
           truncated: true, cursor: 'cur-release', hasMore: true,
         };
       },
@@ -2752,7 +2775,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         await pair.server.notification({ method: 'notifications/events/active', params: { truncated: true, _meta } });
         await pair.server.notification({ method: 'notifications/events/event', params: {
           eventId: 'release-1', name: sourceConfig.eventName, timestamp: '2026-12-09T13:00:00.000Z',
-          data: { tag: 'v1.0.0' }, cursor: 'cur-release', _meta,
+          data: { warehouse: 'west' }, cursor: 'cur-release', _meta,
         } });
       }
       await vi.waitFor(() => {

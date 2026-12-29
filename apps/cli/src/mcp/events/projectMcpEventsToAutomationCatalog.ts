@@ -58,10 +58,38 @@ function mapDeliveryModesToObservationTransports(
   return result;
 }
 
+function isSchemaObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Keeps the constraints of a peer's schema that Happier can represent. Leaving one out may only widen
+ * what is accepted (the peer still checks), so references, `not` and `oneOf` stay whole or go.
+ */
+function keepRepresentableConstraints(schema: unknown): Record<string, unknown> {
+  const kept: Record<string, unknown> = {};
+  if (!isSchemaObject(schema)) return kept;
+  for (const [key, member] of Object.entries(schema)) {
+    // Without its sibling, the closed remainder would refuse members the peer accepts.
+    if (key === 'additionalProperties' && 'patternProperties' in schema || key === 'items' && 'prefixItems' in schema) continue;
+    if (key === 'properties' && isSchemaObject(member)) {
+      kept.properties = Object.fromEntries(Object.entries(member).map(([name, child]) => [name, keepRepresentableConstraints(child)]));
+    } else if (key === 'items' && isSchemaObject(member)) {
+      kept.items = keepRepresentableConstraints(member);
+    } else if ((key === 'allOf' || key === 'anyOf') && Array.isArray(member) && member.length > 0) {
+      kept[key] = member.map(keepRepresentableConstraints);
+    } else if (key !== '$ref' && !JSON.stringify(member).includes('"$ref"')
+      && PluginJsonSchemaV2Schema.safeParse({ [key]: member }).success) {
+      kept[key] = member;
+    }
+  }
+  return kept;
+}
+
 function parseOptionalJsonSchema(raw: Record<string, unknown> | undefined): PluginJsonSchemaV2 | undefined {
   if (!raw) return undefined;
   const parsed = PluginJsonSchemaV2Schema.safeParse(raw);
-  return parsed.success ? parsed.data : undefined;
+  return parsed.success ? parsed.data : PluginJsonSchemaV2Schema.parse(keepRepresentableConstraints(raw));
 }
 
 /** Automation admits the wrapped observation, with the upstream schema under `data`. */
