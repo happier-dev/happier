@@ -26,6 +26,7 @@ import {
 } from "./accountDirectoryService";
 import { canonicalHomeLoginAssertionBytes } from "./accountDirectorySigner";
 import { createHomeApprovalGate } from "@/app/api/routes/auth/homeApprovalGate";
+import { initializeServerIdentityCache } from "@/app/serverIdentity/serverIdentity";
 import { setAccountStatusInTx } from "@/app/home/governance/accountLifecycle";
 
 type ContractProvider = "postgres" | "mysql" | "sqlite";
@@ -68,6 +69,7 @@ function signingKey(seed: number) {
     };
 }
 
+let homeIdentityId: string;
 let clientRecipient: Awaited<ReturnType<typeof createHomeEnrollmentTokenRecipient>>;
 
 function signedAssertion(params: Readonly<{
@@ -82,9 +84,9 @@ function signedAssertion(params: Readonly<{
         purpose: "happier.home-login" as const,
         issuerServerIdentityId: params.issuerServerIdentityId,
         issuerSubjectId: params.issuerSubjectId,
-        audienceHomeServerIdentityId: "srv_home_tx_test",
+        audienceHomeServerIdentityId: homeIdentityId,
         credentialDestinationDigestBase64Url: createHomeCredentialDestinationDigestV1(
-            descriptor("srv_home_tx_test"),
+            descriptor(homeIdentityId),
         ),
         clientBoxPublicKeyBase64: encodeBase64(clientRecipient.publicKey, "base64"),
         issuedAtMs: params.nowMs,
@@ -107,8 +109,7 @@ async function approveAssertionRequest(params: Readonly<{
     const pending = await redeemHomeLoginAssertion({
         assertion: params.assertion,
         nowMs: params.nowMs,
-        env: { HAPPIER_SERVER_IDENTITY_ID: "srv_home_tx_test" } as NodeJS.ProcessEnv,
-        resolveHomeConnectionDescriptor: async () => descriptor("srv_home_tx_test"),
+        resolveHomeConnectionDescriptor: async () => descriptor(homeIdentityId),
         homeApprovalGate: createHomeApprovalGate({ HAPPIER_HOME_DEVICE_APPROVAL_REQUIRED: "1" }),
         issueHomeToken: async () => {
             throw new Error("approval request must not issue a Home token");
@@ -138,15 +139,18 @@ describe("Account Directory database contract", () => {
             sqliteHarness = await createLightSqliteHarness({
                 tempDirPrefix: "happier-account-directory-dbcontract-",
             });
-            return;
+        } else {
+            if (!process.env.DATABASE_URL) {
+                throw new Error("Missing DATABASE_URL (required for PostgreSQL/MySQL db contract tests).");
+            }
+            if (provider === "mysql") await initDbMysql();
+            else initDbPostgres();
+            await db.$connect();
+            nativeDbConnected = true;
         }
-        if (!process.env.DATABASE_URL) {
-            throw new Error("Missing DATABASE_URL (required for PostgreSQL/MySQL db contract tests).");
-        }
-        if (provider === "mysql") await initDbMysql();
-        else initDbPostgres();
-        await db.$connect();
-        nativeDbConnected = true;
+        const identity = await initializeServerIdentityCache();
+        if (!identity) throw new Error("The test Home must have a server identity");
+        homeIdentityId = identity;
     });
 
     afterAll(async () => {
@@ -410,8 +414,7 @@ describe("Account Directory database contract", () => {
             await expect(redeemHomeLoginAssertion({
                 assertion,
                 nowMs,
-                env: { HAPPIER_SERVER_IDENTITY_ID: "srv_home_tx_test" },
-                resolveHomeConnectionDescriptor: async () => descriptor("srv_home_tx_test"),
+                resolveHomeConnectionDescriptor: async () => descriptor(homeIdentityId),
                 homeApprovalGate: createHomeApprovalGate({ HAPPIER_HOME_DEVICE_APPROVAL_REQUIRED: approvalRequired }),
                 issueHomeToken: async () => {
                     issuedTokens.push(account.id);
@@ -448,8 +451,7 @@ describe("Account Directory database contract", () => {
             await expect(redeemHomeLoginAssertion({
                 assertion,
                 nowMs,
-                env: { HAPPIER_SERVER_IDENTITY_ID: "srv_home_tx_test" },
-                resolveHomeConnectionDescriptor: async () => descriptor("srv_home_tx_test"),
+                resolveHomeConnectionDescriptor: async () => descriptor(homeIdentityId),
                 homeApprovalGate: {
                     evaluate: async (request) => {
                         const decision = await gate.evaluate(request);
@@ -497,8 +499,7 @@ describe("Account Directory database contract", () => {
             await expect(redeemHomeLoginAssertion({
                 assertion,
                 nowMs,
-                env: { HAPPIER_SERVER_IDENTITY_ID: "srv_home_tx_test" } as NodeJS.ProcessEnv,
-                resolveHomeConnectionDescriptor: async () => descriptor("srv_home_tx_test"),
+                resolveHomeConnectionDescriptor: async () => descriptor(homeIdentityId),
                 homeApprovalGate: {
                     evaluate: async () => {
                         await deleteAccountDirectoryLink({ accountId: account.id, issuerServerIdentityId });
@@ -513,8 +514,7 @@ describe("Account Directory database contract", () => {
             await expect(redeemHomeLoginAssertion({
                 assertion,
                 nowMs,
-                env: { HAPPIER_SERVER_IDENTITY_ID: "srv_home_tx_test" } as NodeJS.ProcessEnv,
-                resolveHomeConnectionDescriptor: async () => descriptor("srv_home_tx_test"),
+                resolveHomeConnectionDescriptor: async () => descriptor(homeIdentityId),
                 homeApprovalGate: {
                     evaluate: async () => {
                         await upsertAccountDirectoryLink({
@@ -561,8 +561,7 @@ describe("Account Directory database contract", () => {
                 assertion,
                 approvalId,
                 nowMs,
-                env: { HAPPIER_SERVER_IDENTITY_ID: "srv_home_tx_test" } as NodeJS.ProcessEnv,
-                resolveHomeConnectionDescriptor: async () => descriptor("srv_home_tx_test"),
+                resolveHomeConnectionDescriptor: async () => descriptor(homeIdentityId),
                 homeApprovalGate: {
                     evaluate: async (facts) => {
                         const decision = await createHomeApprovalGate({ HAPPIER_HOME_DEVICE_APPROVAL_REQUIRED: "1" }).evaluate(facts);
@@ -610,8 +609,7 @@ describe("Account Directory database contract", () => {
                 assertion: freshAssertion,
                 approvalId,
                 nowMs: nowMs + 1,
-                env: { HAPPIER_SERVER_IDENTITY_ID: "srv_home_tx_test" } as NodeJS.ProcessEnv,
-                resolveHomeConnectionDescriptor: async () => descriptor("srv_home_tx_test"),
+                resolveHomeConnectionDescriptor: async () => descriptor(homeIdentityId),
                 homeApprovalGate: createHomeApprovalGate({ HAPPIER_HOME_DEVICE_APPROVAL_REQUIRED: "1" }),
                 issueHomeToken: async () => {
                     issueCalls += 1;
@@ -659,8 +657,7 @@ describe("Account Directory database contract", () => {
                 assertion: replacementAssertion,
                 approvalId,
                 nowMs: nowMs + 1,
-                env: { HAPPIER_SERVER_IDENTITY_ID: "srv_home_tx_test" } as NodeJS.ProcessEnv,
-                resolveHomeConnectionDescriptor: async () => descriptor("srv_home_tx_test"),
+                resolveHomeConnectionDescriptor: async () => descriptor(homeIdentityId),
                 homeApprovalGate: createHomeApprovalGate({ HAPPIER_HOME_DEVICE_APPROVAL_REQUIRED: "1" }),
                 issueHomeToken: async () => {
                     issueCalls += 1;
@@ -703,8 +700,7 @@ describe("Account Directory database contract", () => {
                 assertion,
                 approvalId,
                 nowMs,
-                env: { HAPPIER_SERVER_IDENTITY_ID: "srv_home_tx_test" } as NodeJS.ProcessEnv,
-                resolveHomeConnectionDescriptor: async () => descriptor("srv_home_tx_test"),
+                resolveHomeConnectionDescriptor: async () => descriptor(homeIdentityId),
                 homeApprovalGate: createHomeApprovalGate({ HAPPIER_HOME_DEVICE_APPROVAL_REQUIRED: "1" }),
                 issueHomeToken: async () => {
                     issueCalls += 1;

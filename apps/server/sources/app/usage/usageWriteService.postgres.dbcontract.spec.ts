@@ -1,4 +1,8 @@
+import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { on } from 'node:events';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -262,26 +266,46 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Usage native-hi
             const refreshedResources = () => statements
                 .filter(event => /^SELECT\b/i.test(event.query.trimStart()) && event.query.includes('"TeamCredentialResource"'))
                 .flatMap(event => JSON.parse(event.params) as string[]);
+            const peerEntry = fileURLToPath(new URL('./nativeUsageDeletePeer.fixture.mjs', import.meta.url));
+            const peer = fork(peerEntry, [], {
+                cwd: fileURLToPath(new URL('../../..', import.meta.url)),
+                execArgv: ['--conditions=happier-source', '--import', createRequire(import.meta.url).resolve('tsx/esm')],
+            });
+            const exited = new Promise<void>(resolve => peer.once('close', () => resolve()));
+            const messages = on(peer, 'message', { close: ['exit'] });
+            const receive = async (stage: string): Promise<unknown> => {
+                const message = await messages.next();
+                if (message.done) throw new Error(`Deletion peer exited before ${stage}`);
+                return message.value[0];
+            };
             let overlapped = false;
             let deletedBeforeOverlap = false;
-            statements.length = 0;
-            const restore = afterCandidateRead(async rows => {
-                if (overlapped || !rows.some(row => row.id === conflictingId)) return;
-                overlapped = true;
-                deletedBeforeOverlap = statements.some(event => /^DELETE\b/i.test(event.query.trimStart())
-                    && event.query.includes('"UsageEvent"'));
-                statements.length = 0;
-                const narrow = { ...broad, dateRange: { startMs: firstObservedAt, endMs: firstObservedAt } };
-                await expect(deleteNativeUsageHistory(accountId, narrow))
-                    .resolves.toEqual({ ok: true, deletedEventCount: 1 });
-                expect(refreshedResources()).toContain(resources[0]!.id);
-                statements.length = 0;
-            });
             try {
-                await expect(deleteNativeUsageHistory(accountId, broad))
-                    .resolves.toEqual({ ok: true, deletedEventCount: deletePageSize + 1 });
+                expect(await receive('connecting')).toEqual({ ready: true });
+                statements.length = 0;
+                const restore = afterCandidateRead(async rows => {
+                    if (overlapped || !rows.some(row => row.id === conflictingId)) return;
+                    overlapped = true;
+                    deletedBeforeOverlap = statements.some(event => /^DELETE\b/i.test(event.query.trimStart())
+                        && event.query.includes('"UsageEvent"'));
+                    // Separate Home processes hold independent in-process write locks.
+                    peer.send({ accountId, request: { ...broad, dateRange: { startMs: firstObservedAt, endMs: firstObservedAt } } });
+                    expect(await receive('deleting')).toEqual({
+                        result: { ok: true, deletedEventCount: 1 },
+                        refreshedResources: expect.arrayContaining([resources[0]!.id]),
+                    });
+                    statements.length = 0;
+                });
+                try {
+                    await expect(deleteNativeUsageHistory(accountId, broad))
+                        .resolves.toEqual({ ok: true, deletedEventCount: deletePageSize + 1 });
+                } finally {
+                    restore();
+                }
             } finally {
-                restore();
+                await messages.return?.();
+                if (peer.exitCode === null && peer.signalCode === null && peer.pid) peer.kill();
+                await exited;
             }
             expect(overlapped).toBe(true);
             expect(deletedBeforeOverlap, 'overlap must occur after a page already deleted rows').toBe(true);
