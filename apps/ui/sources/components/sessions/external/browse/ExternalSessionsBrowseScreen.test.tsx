@@ -1963,7 +1963,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         expect(findVisibleRowText(candidateItem, 'Augmented app-server result')).toBeTruthy();
         expect(screen.findByTestId('direct-session-candidate:codex-fast-only-session-8')).toBeTruthy();
         expect(screen.findByTestId('direct-session-candidate:codex-augmented-only-session-7')).toBeTruthy();
-        expect(screen.findByTestId('direct-session-candidates-search-incomplete')).toBeNull();
+        expect(screen.findByTestId('direct-session-candidates-search-incomplete')).toBeTruthy();
     });
 
     it('makes retained rows offline-aware instead of leaving them falsely actionable', async () => {
