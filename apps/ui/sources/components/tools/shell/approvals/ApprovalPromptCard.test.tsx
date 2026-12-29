@@ -127,6 +127,7 @@ vi.mock('@/text', async () => {
 
 vi.mock('@/components/ui/text/Text', () => ({
     Text: (props: any) => React.createElement('Text', props, props.children),
+    TextSelectabilityScope: (props: any) => props.children,
 }));
 
 vi.mock('@/modal', async () => {
