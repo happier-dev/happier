@@ -1,6 +1,7 @@
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import {
   ACTION_INVOKE_ACTION_ID_V1,
+  isWorkflowRunContentReadActionIdV1,
   isWorkflowRunSummaryActionIdV1,
   isWorkspaceSyncRelationshipWriteActionId,
   PROJECT_SERVICE_RELOCATE_ACTION_ID_V1,
@@ -753,6 +754,13 @@ export async function resolvePatActionTransportPlan(params: Readonly<{
     return { kind: 'ready', input: params.input };
   }
   const requestedMachineId = params.machineId ?? (operand?.kind === 'ready' ? operand.machineId : undefined);
+  if (requestedMachineId === undefined && !params.context?.externalActionTarget
+    && isWorkflowRunContentReadActionIdV1(publicActionId.data)
+    && parseAccountApiTokenCredentialV1(resolveCliApiTokenForSdk(params.credentials.token))?.permissionPublicKey) {
+    // The SDK resolves an unnamed relay from the signed token statement.
+    const configured = params.allowConfiguredMachineTarget ? await resolveConfiguredMachineTarget() : null;
+    return { kind: 'ready', input: params.input, ...(configured ? { target: configured } : {}) };
+  }
   const target = await resolvePatMachineTarget({
     credentials: params.credentials,
     ...(requestedMachineId !== undefined ? { requestedMachineId } : {}),
@@ -824,7 +832,10 @@ export async function executePatPublicActionPlan(params: Readonly<{
       return {
         ...actionFailure(error.code),
         // The SDK pairs these codes with the sentence a person should read.
-        ...(error.code === 're_link_required' || error.code === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED ? { error: error.message } : {}),
+        ...(error.code === 're_link_required' || error.code === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED
+          || isWorkflowRunContentReadActionIdV1(publicActionId)
+            && (error.code === 'target_required' || error.code === 'target_unavailable')
+          ? { error: error.message } : {}),
         ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
         ...(error.details === undefined ? {} : { details: error.details }),
         ...(error.failureCause === undefined ? {} : { failureCause: error.failureCause }),

@@ -538,7 +538,8 @@ export function createCliWorkflowFamily(
     const authorization = caller.context.externalActionExecutionAuthorization;
     const requester = authorization && authorization.binding.accountId === authorization.binding.custodianAccountId
       ? readRequesterAccountActionContext(authorization) : null;
-    const credentials = approvalRunCredentials ?? (authorization ? requester?.credentials : params.credentials);
+    const credentials = approvalRunCredentials ?? (authorization && !host.sealsWithOwnSignIn
+      ? requester?.credentials : params.credentials);
     if (!credentials) return resolved;
     return { ...resolved, readPredecessorHistory: async () => {
       const { readCliAccountPredecessorHistory } = await import('@/api/client/accountKvJsonTransport');

@@ -162,8 +162,10 @@ computer or in one of your Sessions, and its findings are saved with the Review 
 created. If its access includes the Review comment Actions, it can also read and change
 the comments of one Review at a time on your own computer. It can't apply findings or
 settle them as a group: do that in the app, or with the CLI while signed in.
-With an encrypted account, a token can't start a Review on a computer yet. A limited token
-can't start a Review yet: start it in Happier, or use a full-access token.
+On an encrypted Account, start a Review that targets a computer from Happier.
+On a plain Account, a limited token can start a Review when it allows `review.start`
+and has no target limits. With a limited token on an encrypted Account, start the
+Review in Happier.
 
 A limited token can start or continue a Run in one of your Sessions, or in the
 background on your own computer, if its Actions and computers allow it and the Run's
@@ -181,7 +183,10 @@ A limited token whose Actions allow it can start the Workflows you saved, also w
 step starts an Agent. The steps are yours, so they aren't held to the token's model and
 permission limits. To allow only some Workflows, name them in the token. That limits
 `workflow.trigger.run_now`; leave out `workflow.run.start`, which can start any of them. The
-token can fill in the fields you declared. If it sends steps or role changes of its own
+token can fill in the fields you declared. A token with `workflow.run.get` or
+`workflow.run.list` can read your Workflow Runs with the corresponding Action. Choosing
+specific Workflows for `workflow.trigger.run_now` does not narrow those reads.
+If the token sends steps or role changes of its own
 and a step starts an Agent, the start returns `run_access_denied` with reason
 `run_agent_start_not_granted`, and no Run is created. Use a full-access token for that.
 
@@ -218,6 +223,10 @@ approvals work as before.
 - The token can't start a Session under a managing Session or in a discussion.
 - The token can start Workflows you saved. It can't run a Workflow whose steps it sends
   itself.
+- The SDK and CLI send `workflow.run.get` and `workflow.run.list` sealed to one of
+  your computers named in the token's signed rules. If you have not selected a
+  computer and the token names only one, Happier uses that one. Otherwise, choose
+  a computer. It must be online to answer.
 - The token can make a child token with `client.apiTokens.createChild`. The token signs
   what the child may do, so you aren't asked again. Pass on the whole returned token: it
   holds the child's own secret and opens the Sessions its grant names and those it starts.

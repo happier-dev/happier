@@ -329,7 +329,7 @@ async function projectTransportError(
   body: unknown,
   mode: 'ordinary' | 'credential_bootstrap' | 'protected_action',
   expectedRequestId?: string,
-): Promise<Readonly<{ code?: string; details?: unknown; failureCause?: ActionFailureCauseV1 }>> {
+): Promise<Readonly<{ code?: string; message?: string; details?: unknown; failureCause?: ActionFailureCauseV1 }>> {
   if (mode === 'credential_bootstrap') {
     const { AccountApiTokensServerErrorV1Schema } = await loadAccountApiTokens();
     const apiTokenError = AccountApiTokensServerErrorV1Schema.safeParse(body);
@@ -362,6 +362,9 @@ async function projectTransportError(
     }
     return {
       code,
+      ...('code' in refusal && refusal.code === 'target_unavailable' && 'diagnostic' in refusal
+        && refusal.diagnostic?.reason === 'machine_offline'
+        ? { message: 'That Machine isn’t answering. Try again once it’s back online.' } : {}),
       ...('failureCause' in externalActionError.data && externalActionError.data.failureCause !== undefined
         ? { failureCause: externalActionError.data.failureCause }
         : {}),
@@ -813,7 +816,7 @@ function createClient(
           : code === 'session_key_pending' ? API_TOKEN_SESSION_NOT_INCLUDED_REFUSAL
           : code === MACHINE_MANAGE_REQUIRED ? MACHINE_MANAGE_REQUIRED_MESSAGE
           : isSessionWithoutRequesterSignInCauseV1(transportError.failureCause) ? SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1
-          : `The Happier API returned HTTP ${response.statusCode}${code ? ` (${code})` : ''}.`, {
+          : transportError.message ?? `The Happier API returned HTTP ${response.statusCode}${code ? ` (${code})` : ''}.`, {
         code,
         status: response.statusCode,
         failureCause: transportError.failureCause,
@@ -1129,6 +1132,60 @@ function createClient(
     let cachedMachineTargetKey: string | undefined;
     try {
       const encryption = credential.encryption;
+      const projectSpawnAdmission = async (
+        address: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionTargetV1 | undefined,
+      ) => {
+        if (!encryption || actionId !== 'session.spawn_new' || address?.kind !== 'machine') return undefined;
+        const [{ projectApiTokenSessionSpawnAdmissionV1 }, { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewMachineActionInputV2Schema }] = await Promise.all([
+          loadApiTokenGrantModule(),
+          loadSessionSpawnNewInputV2Module(),
+        ]);
+        return projectApiTokenSessionSpawnAdmissionV1(admitSessionSpawnNewTargetedAuthoringInputV2(
+          SessionSpawnNewMachineActionInputV2Schema.parse({ ...(typeof requestInput === 'object' && requestInput !== null ? requestInput : {}), executionTarget: {
+            serverId: encryption.pins.serverIdentityId, machineId: address.machineId,
+          } }),
+        ));
+      };
+      const getLimitedTokenCaller = encryption?.getLimitedTokenCaller;
+      const sealLimitedInvocation = encryption && getLimitedTokenCaller
+        ? async (address?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionTargetV1) => {
+          const { proofSecretKey, ...statement } = await getLimitedTokenCaller(
+            () => readEncryptionAccess(allowAfterClose, options.signal),
+          );
+          let sessionDataKey: Uint8Array | undefined;
+          try {
+            const [actionSpec, { sealLimitedApiTokenRequestV1 }, sessionSpawnAdmission] = await Promise.all([
+              ensureActionSpec(), loadExternalActionEncryption(), projectSpawnAdmission(address),
+            ]);
+            if (address?.kind === 'session') {
+              sessionDataKey = await requireLimitedTokenSessionKey(address.sessionId, options.signal, allowAfterClose);
+            }
+            const sealed = await sealLimitedApiTokenRequestV1({
+              binding: { serverIdentityId: encryption.pins.serverIdentityId, accountId: encryption.pins.accountId,
+                credentialId: encryption.pins.tokenId, actionId, requestId: requestId!,
+                ...(address === undefined ? {} : { target: address }) },
+              input: requestInput, ...statement, proofSecretKey,
+              projectMachineRuntimeDemand: (candidate, input, candidateTarget) => candidate === actionId
+                ? projectActionSpecMachineRuntimeDemand(actionSpec, input, candidateTarget) : undefined,
+              ...(sessionDataKey ? { sessionDataKey } : {}),
+              ...(sessionSpawnAdmission ? { sessionSpawnAdmission } : {}),
+              nowMs: Date.now(),
+              randomBytes: (length) => globalThis.crypto.getRandomValues(new Uint8Array(length)),
+            });
+            if (!sealed) {
+              if (address) throw new HappierTransportError(API_TOKEN_COMPUTER_NOT_INCLUDED_REFUSAL, { code: 'client_required', requestId });
+              return;
+            }
+            if (sealed.material.type === 'contentRoot') invocationSecret = sealed.material.contentRoot;
+            protectedInvocation = {
+              material: sealed.material, binding: sealed.binding, request: { ...sealed.envelope, ...surfaceClaim },
+            };
+          } finally {
+            proofSecretKey.fill(0);
+            sessionDataKey?.fill(0);
+          }
+        }
+        : undefined;
       const target = encryption
         ? (effectiveTarget !== undefined && admittedExternalActionTargets.has(effectiveTarget)
           ? { success: true as const, data: effectiveTarget }
@@ -1136,8 +1193,11 @@ function createClient(
         : undefined;
       if (encryption && target && !target.success) {
         // Loaded only here: this module carries every Action id, and most calls name a target.
-        const { isWorkflowRunSummaryActionIdV1 } = await import('@happier-dev/protocol/actions/actionIds');
-        if (!isWorkflowRunSummaryActionIdV1(actionId) && !await executedAtHomeFromClearInput()) {
+        const { isWorkflowRunContentReadActionIdV1, isWorkflowRunSummaryActionIdV1 } = await import('@happier-dev/protocol/actions/actionIds');
+        if (effectiveTarget === undefined && isWorkflowRunContentReadActionIdV1(actionId)) {
+          await sealLimitedInvocation?.();
+        }
+        if (!protectedInvocation && !isWorkflowRunSummaryActionIdV1(actionId) && !await executedAtHomeFromClearInput()) {
           throw new HappierTransportError('An encrypted Action requires an explicit target.', {
             code: 'target_required', requestId,
           });
@@ -1240,48 +1300,7 @@ function createClient(
             );
           }
         }
-        const projectSpawnAdmission = async () => {
-          if (actionId !== 'session.spawn_new' || target.data.kind !== 'machine') return undefined;
-          const [{ projectApiTokenSessionSpawnAdmissionV1 }, { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewMachineActionInputV2Schema }] = await Promise.all([
-            loadApiTokenGrantModule(),
-            loadSessionSpawnNewInputV2Module(),
-          ]);
-          return projectApiTokenSessionSpawnAdmissionV1(admitSessionSpawnNewTargetedAuthoringInputV2(
-            SessionSpawnNewMachineActionInputV2Schema.parse({ ...(typeof requestInput === 'object' && requestInput !== null ? requestInput : {}), executionTarget: {
-              serverId: encryption.pins.serverIdentityId, machineId: target.data.machineId,
-            } }),
-          ));
-        };
-        if (usingLimitedToken && encryption.getLimitedTokenCaller) {
-          const { data: address } = target;
-          const [caller, actionSpec, { sealLimitedApiTokenRequestV1 }, sessionDataKey, sessionSpawnAdmission] = await Promise.all([
-            encryption.getLimitedTokenCaller(() => readEncryptionAccess(allowAfterClose, options.signal)),
-            ensureActionSpec(),
-            loadExternalActionEncryption(),
-            address.kind === 'session' ? requireLimitedTokenSessionKey(address.sessionId, options.signal, allowAfterClose) : undefined,
-            projectSpawnAdmission(),
-          ]);
-          const { proofSecretKey, ...statement } = caller;
-          try {
-            const binding = { serverIdentityId: encryption.pins.serverIdentityId, accountId: encryption.pins.accountId,
-              credentialId: encryption.pins.tokenId, actionId, requestId: requestId!, target: address };
-            const sealed = await sealLimitedApiTokenRequestV1({
-              binding, input: requestInput, ...statement, proofSecretKey,
-              projectMachineRuntimeDemand: (candidate, input, candidateTarget) => candidate === actionId
-                ? projectActionSpecMachineRuntimeDemand(actionSpec, input, candidateTarget) : undefined,
-              ...(sessionDataKey ? { sessionDataKey } : {}),
-              ...(sessionSpawnAdmission ? { sessionSpawnAdmission } : {}),
-              nowMs: Date.now(),
-              randomBytes: (length) => globalThis.crypto.getRandomValues(new Uint8Array(length)),
-            });
-            if (!sealed) throw new HappierTransportError(API_TOKEN_COMPUTER_NOT_INCLUDED_REFUSAL, { code: 'client_required', requestId });
-            if (sealed.material.type === 'contentRoot') invocationSecret = sealed.material.contentRoot;
-            protectedInvocation = { material: sealed.material, binding, request: { ...sealed.envelope, ...surfaceClaim } };
-          } finally {
-            proofSecretKey.fill(0);
-            sessionDataKey?.fill(0);
-          }
-        }
+        if (usingLimitedToken && sealLimitedInvocation) await sealLimitedInvocation(target.data);
         if (material) {
           const [actionSpec, { sealExternalActionRequestV2 }] = await Promise.all([
             ensureActionSpec(),
@@ -1418,7 +1437,7 @@ function createClient(
           }
           if (!protectedInvocation) {
             try {
-              const sessionSpawnAdmission = await projectSpawnAdmission();
+              const sessionSpawnAdmission = await projectSpawnAdmission(target.data);
               const contentDemand = readActionSpecRequesterAccountContentDemand(actionSpec, requestInput, target.data);
               const apiTokenContentAccess = allowsApiTokenContentDelegation(contentDemand, usingAccountMaterial)
                 ? encryption.apiTokenContentAccess(usingAccountMaterial && writePolicy !== 'invocation' && writePolicy.writeRule === 'current')

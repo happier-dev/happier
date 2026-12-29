@@ -642,6 +642,12 @@ describe('Happier SDK client', () => {
       expect(calls.join('')).not.toContain(encodeBase64(wrappingSecret, 'base64url'));
 
       calls.length = 0;
+      await expect(client.actions.workflow.run.get({ runId: tokenId })).rejects.toMatchObject({ status: 409 });
+      await expect(client.actions.workflow.run.list({})).rejects.toMatchObject({ status: 409 });
+      expect(calls.map(body => ExternalActionRequestEnvelopeV2Schema.parse(JSON.parse(body)).target))
+        .toEqual(Array(2).fill({ kind: 'machine', machineId: 'laptop' }));
+
+      calls.length = 0;
       const controller = new AbortController();
       const reason = new Error('Cancel this call');
       holdNextLookup = true;

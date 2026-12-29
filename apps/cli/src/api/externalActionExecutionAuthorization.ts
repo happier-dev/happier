@@ -10,7 +10,7 @@ import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, readManagedProvisionerCredentialRoot
 import { deliverExternalActionRequest } from './deliverExternalActionRequest';
 import { reportDefaultAccountUse, reportRequesterMachineUse } from './machine/requesterMachineNotice';
 export { deliverExternalActionRequest } from './deliverExternalActionRequest';
-import { EXECUTION_RUN_SEND_ACTION_ID_V1, isExecutionRunStartActionIdV1, isProjectCheckoutRemovalActionIdV1, isProjectSessionDefaultsPreparationReadActionIdV1, isReviewAgentRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_SEND_ACTION_ID_V1, isExecutionRunStartActionIdV1, isProjectCheckoutRemovalActionIdV1, isProjectSessionDefaultsPreparationReadActionIdV1, isReviewAgentRunActionIdV1, isWorkflowRunContentReadActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { SCM_WORKTREE_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scmActionIdsV1';
 import { PROJECT_DEFINITION_ACTION_IDS, isRequesterProjectDefinitionActionIdV1 } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { projectActionFailureCauseV1, readActionErrorCodeV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -4178,7 +4178,12 @@ export function resolveExternalActionServerRequestHeaders(input: Readonly<{
   if (contributed) return contributed;
   // Session placement can clear an inherited routing target. Home reads for
   // the verified root still spend its exact admitted target and requester.
+  const isWorkflowRunStorageRead = input.effectActionId === binding.actionId
+    && isWorkflowRunContentReadActionIdV1(binding.actionId)
+    && input.method.toUpperCase() === 'POST' && input.path === WORKFLOW_RUN_STORAGE_HTTP_PATH;
   const target = input.context?.externalActionTarget
+    // Run reads can use the computer only to relay the request. The storage proof still names it.
+    ?? (isWorkflowRunStorageRead && 'credentialId' in binding && authorization.requesterHttpProjection ? binding.target : undefined)
     ?? (input.effectActionId === binding.actionId && input.method.toUpperCase() === 'GET' && input.body === undefined
       ? readRetainedVerifiedExternalActionRequester(authorization)?.authorization.binding.target
         // A token root's host-private HTTP projection is minted only after Home admitted the root; its

@@ -24,7 +24,7 @@ import { isAcceptedWorkflowRunAuthorization } from './acceptedWorkflowRunAuthori
 import { createAccountArtifactStore, type AccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, ActionIdSchema, isClientCommandOrFileActionId, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, ActionIdSchema, isClientCommandOrFileActionId, isWorkflowRunContentReadActionIdV1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { LOCAL_HISTORY_READ_ACTION_IDS } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import { EXTERNAL_LINK_ACTION_IDS } from '@happier-dev/protocol/actions/externalLinkActionIdsV1';
 import { doesExternalActionConsumeRequesterAccountContentV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -370,10 +370,19 @@ export function isProvenStartOfSavedWorkflow(authorization: ExternalActionExecut
   return start.success && start.data.source.kind !== 'inline';
 }
 
+/** The owner's computer can answer these reads for a limited token whose sealed call it opened. */
+export function isProvenLimitedWorkflowRunRead(
+  authorization: ExternalActionExecutionAuthorizationV1 | undefined, actionId: string,
+): boolean {
+  return authorization?.binding.actionId === actionId && authorization.binding.target.kind === 'machine'
+    && isWorkflowRunContentReadActionIdV1(actionId) && readProvenLimitedApiToken(authorization) !== undefined;
+}
+
 /** Approval can authorize an effect. It cannot change the requester's Account key custody. */
 export function readRequesterActionCredentialRefusal({ encryptionUnavailable }: StoredCredentials, actionId: string, input: unknown,
   authorization?: ExternalActionExecutionAuthorizationV1) {
-  if (!encryptionUnavailable || isProvenStartOfSavedWorkflow(authorization, actionId, input)) return undefined;
+  if (!encryptionUnavailable || isProvenStartOfSavedWorkflow(authorization, actionId, input)
+    || isProvenLimitedWorkflowRunRead(authorization, actionId)) return undefined;
   // The Action owner refuses this Review and says why.
   if (actionId === REVIEW_START_ACTION_ID_V1 && readProvenLimitedApiToken(authorization)) return undefined;
   // Saved Secret content effects and external link delivery need requester keys.

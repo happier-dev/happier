@@ -75,6 +75,17 @@ describe('limited API token request', () => {
     expect(await f.seal({}, { permissionPublicKey: deriveApiTokenPermissionPublicKeyV1(new Uint8Array(32).fill(42)) })).toBeNull();
   });
 
+  it('uses the single signed computer when the caller has no target', async () => {
+    const f = await fixture();
+    const { target: _target, ...request } = binding;
+    const options = { binding: { ...request, actionId: 'workflow.run.list' }, input: {}, sessionDataKey: undefined };
+    expect(await f.seal({}, options)).toBeNull();
+    expect(await f.seal({ computers: [] }, options)).toBeNull();
+    const sealed = await f.seal({ computers: f.statement.computers.slice(0, 1) }, options);
+    expect(sealed?.envelope.target).toEqual({ kind: 'machine', machineId: 'laptop' });
+    expect(sealed?.envelope.invocationKeys?.map(entry => entry.installationId)).toEqual(['install-laptop']);
+  });
+
   it.each<[string, Partial<Parameters<typeof openLimitedApiTokenRequestV1>[0]>]>([
     ['another request id', { binding: { ...binding, requestId: 'request-2' } }],
     ['another Session', { binding: { ...binding, target: { kind: 'session', sessionId: 'session-2' } } }],

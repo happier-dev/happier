@@ -557,10 +557,12 @@ export function openLimitedApiTokenRequestV1(params: Omit<Parameters<typeof open
 /** Who receives the key of a Session this call starts: the calling token, or the Embed that made it. */
 export type LimitedApiTokenRecipientV1 = Readonly<{ recipientTokenId: string; recipientPublicKey: string }>;
 
+type LimitedApiTokenRequestBinding = Extract<ExternalActionEncryptionBindingV2, { credentialId: string }>;
+
 /** The caller's half: one fresh key, sealed to the computers from the owner's statement. */
 export async function sealLimitedApiTokenRequestV1(params: Omit<Parameters<typeof sealExternalActionRequestV2>[0],
   'material' | 'writePolicy' | 'binding' | 'limitedApiToken' | 'invocationKeys'> & Readonly<{
-  binding: Extract<ExternalActionEncryptionBindingV2, { credentialId: string }>;
+  binding: Omit<LimitedApiTokenRequestBinding, 'target'> & Partial<Pick<LimitedApiTokenRequestBinding, 'target'>>;
   recipientBinding: string;
   /** What the maker signed, for a token made by another token. `recipientBinding` is then about the maker. */
   childStatement?: string;
@@ -568,15 +570,24 @@ export async function sealLimitedApiTokenRequestV1(params: Omit<Parameters<typeo
   proofSecretKey: Uint8Array;
   sessionDataKey?: Uint8Array;
   nowMs: number;
-}>): Promise<Readonly<{ envelope: ExternalActionRequestEnvelopeV2; material: ExternalActionEncryptionMaterialV2 }> | null> {
-  const { binding, randomBytes, childStatement } = params;
+}>): Promise<Readonly<{
+  envelope: ExternalActionRequestEnvelopeV2;
+  material: ExternalActionEncryptionMaterialV2;
+  binding: LimitedApiTokenRequestBinding;
+}> | null> {
+  const { binding: requestedBinding, randomBytes, childStatement } = params;
   const stated = childStatement === undefined ? undefined : readUnverifiedApiTokenChildStatementV1(childStatement);
   if (stated === null) return null;
   const allowed = verifyEmbedSessionRecipientBindingV2({ binding: params.recipientBinding, permissionPublicKey: params.permissionPublicKey,
-    expected: { homeId: binding.serverIdentityId, accountId: binding.accountId, tokenId: stated?.parentTokenId ?? binding.credentialId } });
-  const { target } = binding;
+    expected: { homeId: requestedBinding.serverIdentityId, accountId: requestedBinding.accountId,
+      tokenId: stated?.parentTokenId ?? requestedBinding.credentialId } });
+  if (!allowed) return null;
+  const [soleComputer] = allowed.computers.length === 1 ? allowed.computers : [];
+  const target = requestedBinding.target ?? (soleComputer && { kind: 'machine' as const, machineId: soleComputer.machineId });
+  if (!target) return null;
+  const binding = { ...requestedBinding, target };
   // A Session doesn't say which computer runs it, so any of the owner's listed computers can open its request.
-  const computers = allowed?.computers.filter(entry => target.kind === 'session' || entry.machineId === target.machineId) ?? [];
+  const computers = allowed.computers.filter(entry => target.kind === 'session' || entry.machineId === target.machineId);
   if (computers.length === 0) return null;
   const invocationKey = randomBytes(32);
   const invocationKeys = await Promise.all(computers.map(async computer => {
@@ -588,7 +599,7 @@ export async function sealLimitedApiTokenRequestV1(params: Omit<Parameters<typeo
     return { installationId: computer.installationId, encryptedKey: encodeBase64(sealed) };
   }));
   const material = { type: 'contentRoot' as const, contentRoot: invocationKey };
-  return { material, envelope: sealExternalActionRequestV2({ ...params, material, invocationKeys,
+  return { material, binding, envelope: sealExternalActionRequestV2({ ...params, binding, material, invocationKeys,
     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 0 }),
     limitedApiToken: { binding: params.recipientBinding, ...(childStatement === undefined ? {} : { child: childStatement }), signedAt: new Date(params.nowMs).toISOString(), proofSecretKey: params.proofSecretKey,
       ...(params.sessionDataKey ? { sessionDataKey: encodeBase64(params.sessionDataKey, 'base64url') } : {}) } }) };

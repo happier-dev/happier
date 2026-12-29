@@ -650,6 +650,10 @@ export function isWorkflowProjectTrustReadActionIdV1(actionId: string): boolean 
 export function isWorkflowRunActionIdV1(actionId: string): boolean {
   return actionId.startsWith('workflow.run.');
 }
+export function isWorkflowRunContentReadActionIdV1(actionId: string): boolean {
+  return actionId === WORKFLOW_RUN_GET_ACTION_ID_V1 || actionId === 'workflow.run.list';
+}
+
 /** The Home can perform this Account read without Machine placement or opening private Run content. */
 export function isWorkflowRunSummaryActionIdV1(actionId: string): actionId is typeof WORKFLOW_RUN_SUMMARY_ACTION_ID_V1 {
   return actionId === WORKFLOW_RUN_SUMMARY_ACTION_ID_V1;

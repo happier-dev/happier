@@ -398,10 +398,16 @@ sign-in. A definition the token sends itself is refused. The steps of an accepte
 need no further proof, also for a full-access token: the computer opens only Runs that
 were made with the Account's keys.
 
-The call then runs without the Account's keys. Only creating a new Session, starting
-such a Workflow, proving a message so that it can wake a stopped Session, and a
-background Run without a Session use the computer's own sign-in. The token's model and permission limits apply to that
-Run too. A Session its person stopped stays stopped, and the caller is told so. A start
+`workflow.run.get` and `workflow.run.list` use the same signed path. If no target is
+selected, the SDK and CLI use the sole computer in the signed statement or ask the
+caller to choose one. The computer uses the Account's Workflow Run readers and seals
+the reply. Workflow IDs in the grant apply only to `workflow.trigger.run_now`.
+Action and target limits still apply to reads.
+
+Most calls run without the Account's keys. Creating a new Session, starting such a
+Workflow, reading Workflow Runs, proving a message so that it can wake a stopped
+Session, and a background Run without a Session use the computer's own sign-in. The token's
+model and permission limits apply to that Run too. A Session its person stopped stays stopped, and the caller is told so. A start
 that names a managing Session or a discussion is
 refused, because those bring in documents only the Account's keys open. A creation key
 belongs to the token that used it. Afterwards the computer seals the Session key for the token,
