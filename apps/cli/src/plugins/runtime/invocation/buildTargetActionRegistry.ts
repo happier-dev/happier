@@ -18,10 +18,11 @@ import type { AutomationEventSourceDefinitionV1 } from '@happier-dev/protocol/au
 import type { ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
 import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { readTargetActionSecretInputs } from './targetActionSecretInputs';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { resolveEffectiveInputFields } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { readInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import type { InputOption } from '@happier-dev/protocol/inputs';
+import type { InputFieldHint, InputOption } from '@happier-dev/protocol/inputs';
 import { resolveInputTypeOptions, readInputFieldOptionsConstraint, readInputFieldSelectedValues, validateInputTypeValue, validateInputFieldValue } from '@happier-dev/protocol/inputs/runtime';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createRegistryInputTypeDeps } from './actions/createCommittedContributedActionDeps';
@@ -93,6 +94,19 @@ type TargetRegistration = Readonly<{
     occurrenceId: string;
     registration: ContributionRuntimeRegistration;
 }>;
+
+function describeInputFieldRefusal(
+    field: InputFieldHint,
+    validation: Exclude<ReturnType<typeof validateInputFieldValue>, { status: 'valid' }>,
+) {
+    return {
+        status: validation.status,
+        code: validation.reasonCode,
+        message: validation.reasonCode === 'input_type_option_invalid'
+            ? `${resolvePluginLocalizedStringV2Text(field.title)}: That choice isn’t available anymore. Choose another.`
+            : 'Input value is invalid',
+    };
+}
 
 function readAdmittedTargetDefinition(target: ResolvedActionAdmittedTarget): TargetActionDefinition {
     const declaration = target.declaration;
@@ -532,7 +546,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                         ? { ...type, definition: { ...type.definition, options: undefined } }
                         : type;
                     const validation = validateInputFieldValue({ field, value: selected.data, type: custodianType, options: undefined });
-                    if (validation.status !== 'valid') return { status: validation.status, code: validation.reasonCode, message: 'Input value is invalid' };
+                    if (validation.status !== 'valid') return describeInputFieldRefusal(field, validation);
                     input.signal.throwIfAborted();
                     if (!input.isCurrent()) return { status: 'unavailable', code: 'input_type_retired', message: 'Input invocation is retired' };
                 }
@@ -672,7 +686,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     options = pages;
                 }
                 const validation = validateInputFieldValue({ field, value: selected.data, type, options });
-                if (validation.status !== 'valid') return { status: validation.status, code: validation.reasonCode, message: 'Input value is invalid' };
+                if (validation.status !== 'valid') return describeInputFieldRefusal(field, validation);
                 input.signal.throwIfAborted();
                 if (!input.isCurrent()) return { status: 'unavailable', code: 'input_type_retired', message: 'Input invocation is retired' };
             }

@@ -3177,7 +3177,7 @@ describe('buildTargetActionInvocationRegistry', () => {
             .toMatchObject({ status: 'executed', value: { accepted: true } });
         options = [];
         expect(await target.invoke({ pluginId: 'acme.alpha', localId: 'run', input: { repository: 'one' }, surface: 'cli' }))
-            .toMatchObject({ status: 'invalid', code: 'input_type_option_invalid' });
+            .toMatchObject({ status: 'invalid', code: 'input_type_option_invalid', message: expect.stringMatching(/Repository.*choice.*available anymore/i) });
         expect(invoked).toBe(1);
         const failureCause = { phase: 'repositories.list', errorClass: 'HttpStatusError', errorCode: null, httpStatus: 403 };
         resourceFailure = new PluginError({
