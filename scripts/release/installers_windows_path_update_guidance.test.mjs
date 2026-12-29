@@ -31,6 +31,6 @@ test('install.ps1 refreshes the current session PATH and prints Windows PATH rel
     'expected the single PATH guidance block after any guided setup handoff',
   );
   assert.equal((raw.match(/Write-Host "Next steps"/g) ?? []).length, 0, 'PATH guidance must not add a competing next-steps heading');
-  assert.match(raw, /Write-Host "\s+version:\s+\$version"/i, 'expected a labeled installed version in the install summary');
+  assert.match(raw, /Write-Host "\s+version:\s+\$displayVersion"/i, 'expected a labeled installed version in the install summary');
   assert.doesNotMatch(raw, /^\s*& \$invoker --version\s*$/mu, 'the raw --version result must not be rendered directly');
 });

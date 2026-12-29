@@ -75,16 +75,12 @@ test('install.ps1 skips background-service inventory loading when daemon setup i
   );
 });
 
-test('published preview and dev PowerShell installers keep background-service auto-install opt-in by default', async () => {
+test('published preview and dev PowerShell installers select their own channel', async () => {
   const previewRaw = await readFile(join(repoRoot, 'apps', 'website', 'public', 'install-preview.ps1'), 'utf8');
   const devRaw = await readFile(join(repoRoot, 'apps', 'website', 'public', 'install-dev.ps1'), 'utf8');
 
   assert.match(previewRaw, /\[string\] \$Channel = \$\(if \(\$env:HAPPIER_CHANNEL\) \{ \$env:HAPPIER_CHANNEL \} else \{ "preview" \}\),/i);
   assert.match(devRaw, /\[string\] \$Channel = \$\(if \(\$env:HAPPIER_CHANNEL\) \{ \$env:HAPPIER_CHANNEL \} else \{ "dev" \}\),/i);
-  assert.match(previewRaw, /if \(\$Channel -eq "stable"\) \{\s*return "1"\s*\}/i);
-  assert.match(devRaw, /if \(\$Channel -eq "stable"\) \{\s*return "1"\s*\}/i);
-  assert.doesNotMatch(previewRaw, /if \(\$Channel -eq "preview"\) \{\s*return "1"\s*\}/i);
-  assert.doesNotMatch(devRaw, /if \(\$Channel -eq "dev"\) \{\s*return "1"\s*\}/i);
 });
 
 test('published preview and dev PowerShell installers keep the HAPPIER_HOME_DIR install-dir fallback', async () => {

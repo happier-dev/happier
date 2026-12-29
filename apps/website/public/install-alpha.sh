@@ -1319,15 +1319,25 @@ normalize_installer_boolean() {
   esac
 }
 
+is_folder_of_another_happier() {
+  local folder="$1"
+  [[ -n "${folder}" ]] || return 1
+  [[ -e "${folder}/cli/current" || -e "${folder}/cli-preview/current" || -e "${folder}/cli-dev/current" ]] \
+    || grep -q '"machineIdByServerId' "${folder}/settings.json" 2>/dev/null
+}
+
 default_daemon_install_choice() {
   if [[ "${NONINTERACTIVE}" == "1" ]]; then
     echo "0"
     return
   fi
-  case "${CHANNEL}" in
-    stable) echo "1" ;;
-    *) echo "0" ;;
-  esac
+  # Beside an installed service only stable suggests changing what starts automatically.
+  # Alpha's service is always its own, so it never replaces another one.
+  if [[ "${1:-0}" == "1" && "${CHANNEL}" != "stable" ]]; then
+    echo "0"
+    return
+  fi
+  echo "1"
 }
 
 prompt_for_daemon_install_choice() {
@@ -1396,12 +1406,12 @@ resolve_with_daemon_choice() {
     return
   fi
 
-  local default_choice
-  default_choice="$(default_daemon_install_choice)"
   local has_existing_services="0"
   if background_service_inventory_is_supported "${services_json}" && ! background_service_inventory_is_empty "${services_json}"; then
     has_existing_services="1"
   fi
+  local default_choice
+  default_choice="$(default_daemon_install_choice "${has_existing_services}")"
 
   if [[ "${NONINTERACTIVE}" == "1" ]]; then
     if [[ "${has_existing_services}" == "1" ]]; then
@@ -2229,6 +2239,14 @@ CHANNEL="$(normalize_channel "${CHANNEL}")"
 DEFAULT_INSTALL_DIR="$HOME/.happier"
 if [[ "${CHANNEL}" == "alpha" ]]; then
   DEFAULT_INSTALL_DIR="$HOME/.happier-alpha"
+  # Stable writes a folder of the person's choice into the shell. The alpha never shares it
+  # (same signs as readHappierHomeDirOverride in cli-common).
+  if is_folder_of_another_happier "${HAPPIER_HOME_DIR:-}"; then
+    if [[ "${ACTION}" == "install" ]]; then
+      echo "Another Happier uses ${HAPPIER_HOME_DIR}. The alpha keeps its own data in ${DEFAULT_INSTALL_DIR}." >&2
+    fi
+    unset HAPPIER_HOME_DIR
+  fi
 fi
 INSTALL_DIR="${HAPPIER_INSTALL_DIR:-${DEFAULT_INSTALL_DIR}}"
 STATE_HOME_DIR="${HAPPIER_HOME_DIR:-${INSTALL_DIR}}"
