@@ -74,7 +74,7 @@ function isPresented(nodes: readonly ReactTestInstance[]): boolean {
     });
 }
 
-it.each(['clean', 'file', 'retained', 'stash'] as const)('returns from phone Files through Chat to the list that opened the Session (%s)', async (entry) => {
+it.each(['clean', 'file', 'retained', 'stash', 'chat-file'] as const)('returns from phone Files through Chat to the list that opened the Session (%s)', async (entry) => {
     const { Platform } = await import('react-native');
     const platform = Platform.OS;
     Object.assign(Platform, { OS: 'web' });
@@ -87,9 +87,12 @@ it.each(['clean', 'file', 'retained', 'stash'] as const)('returns from phone Fil
     onTestFinished(() => { setPreferredLanguageFromSettings(previousLanguage); });
 
     const rootPath = '/tmp/repo';
-    const fileName = entry === 'retained' ? 'untracked.txt' : 'README.md';
-    const fileRowTestId = `repository-tree-row-${fileName}`;
-    const snapshot = fileViewSnapshot({ rootPath, ...(entry === 'stash' ? { capabilities: { readStash: true } } : {}), ...(entry === 'clean' ? {} : { entries: [{
+    const fromChat = entry === 'chat-file';
+    const fileName = entry === 'retained' ? 'untracked.txt' : fromChat ? 'note-a.txt' : 'README.md';
+    const filePath = fromChat ? `notes/${fileName}` : fileName;
+    const { toTestIdSafeValue } = await import('@/utils/ui/toTestIdSafeValue');
+    const fileRowTestId = `repository-tree-row-${toTestIdSafeValue(filePath)}`;
+    const snapshot = fileViewSnapshot({ rootPath, ...(entry === 'stash' ? { capabilities: { readStash: true } } : {}), ...(entry === 'clean' || fromChat ? {} : { entries: [{
         path: fileName,
         ...(entry === 'retained'
             ? { kind: 'untracked', includeStatus: '?', pendingStatus: '?' }
@@ -103,7 +106,13 @@ it.each(['clean', 'file', 'retained', 'stash'] as const)('returns from phone Fil
         rootPath,
         rpc: request => {
             if (request.method === RPC_METHODS.LIST_DIRECTORY) {
-                return { success: true, truncated: false, entries: [{ name: fileName, type: 'file' }] };
+                const entries = fromChat
+                    ? typeof request.payload === 'object' && request.payload !== null
+                        && 'path' in request.payload && String(request.payload.path).endsWith('/notes')
+                        ? [{ name: fileName, type: 'file' }, { name: 'note-b.txt', type: 'file' }]
+                        : [{ name: 'notes', type: 'directory' }]
+                    : [{ name: fileName, type: 'file' }];
+                return { success: true, truncated: false, entries };
             }
             if (request.method === RPC_METHODS.SCM_STASH_LIST) return { success: true, stashes: [
                 { stashRef: 'stash@{0}', stashOid: 'a'.repeat(40), kind: 'branch', branch: 'main' },
@@ -118,6 +127,13 @@ it.each(['clean', 'file', 'retained', 'stash'] as const)('returns from phone Fil
     });
     onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); resetRouteParams(); });
     fixture.setSnapshot(snapshot);
+    if (fromChat) {
+        fixture.storage.getState().applyMessages('s1', [{
+            id: 'notes-message', localId: null, createdAt: Date.now(), role: 'agent', isSidechain: false,
+            content: [{ type: 'text', text: '[Note A](./notes/note-a.txt) and [Note B](./notes/note-b.txt)',
+                uuid: 'notes-reply', parentUUID: null }],
+        }]);
+    }
     fixture.storage.getState().applySettingsLocal({ mobileWorkspaceExperienceV1: 'cockpit' });
     fixture.storage.setState(state => ({
         isDataReady: true,
@@ -151,13 +167,19 @@ it.each(['clean', 'file', 'retained', 'stash'] as const)('returns from phone Fil
         externalSessions: false, inbox: false, workflows: false, friends: false,
     } });
     let workspace!: WorkspaceNavigationContextValue;
+    let setChromeMounted!: React.Dispatch<React.SetStateAction<boolean>>;
+    function PhoneChrome() {
+        const [mounted, setMounted] = React.useState(true);
+        setChromeMounted = setMounted;
+        return mounted ? <MobileBottomChromeHost /> : null;
+    }
     const screen = await fixture.render(
         <InboxSummaryProvider><MainAppTabStateProvider><SessionCockpitChromeRegistryProvider>
             <WorkspaceProvider enabled={false} phone catalog={catalog}>{navigation => {
                 workspace = navigation;
                 return <>
                     <WorkspaceShell catalog={catalog} />
-                    <MobileBottomChromeHost />
+                    <PhoneChrome />
                 </>;
             }}</WorkspaceProvider>
         </SessionCockpitChromeRegistryProvider></MainAppTabStateProvider></InboxSummaryProvider>,
@@ -181,9 +203,14 @@ it.each(['clean', 'file', 'retained', 'stash'] as const)('returns from phone Fil
         await settle();
         await vi.waitFor(() => {
             expect(new URL(window.location.href).searchParams.get('mobileSurface')).toBe('browse');
-            expect(isPresented(screen.findAllHostsByTestId(fileRowTestId))).toBe(true);
             expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:browse'))).toBe(true);
         });
+        if (fromChat) {
+            await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('repository-tree-row-notes'))).toBe(true));
+            await screen.pressByTestIdAsync('repository-tree-row-notes');
+            await settle();
+        }
+        await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId(fileRowTestId))).toBe(true));
     };
 
     await settle();
@@ -219,7 +246,7 @@ it.each(['clean', 'file', 'retained', 'stash'] as const)('returns from phone Fil
         await settle();
         const fileUrl = new URL(window.location.href);
         expect(fileUrl.pathname).toBe('/session/s1/details');
-        expect(fileUrl.searchParams.get('path')).toBe(fileName);
+        expect(fileUrl.searchParams.get('path')).toBe(filePath);
         await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('file-details-header'))).toBe(true));
 
         if (entry === 'retained') {
@@ -248,13 +275,35 @@ it.each(['clean', 'file', 'retained', 'stash'] as const)('returns from phone Fil
         expect(isPresented(screen.findAllHostsByTestId(fileRowTestId))).toBe(true);
     }
 
+    // The app shell can defer its chrome while the retained Session is already interactive.
+    if (fromChat) await act(async () => { setChromeMounted(false); });
     expect(screen.findAllHostsByTestId('session-header-back')).toHaveLength(1);
     await screen.pressByTestIdAsync('session-header-back');
     await settle();
-    await vi.waitFor(() => {
-        expect(new URL(window.location.href).searchParams.get('mobileSurface')).toBe('chat');
-        expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:chat'))).toBe(true);
-    });
+    await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:chat'))).toBe(true));
+    expect(new URL(window.location.href).searchParams.get('mobileSurface')).toBe('chat');
+
+    if (fromChat) {
+        const { MarkdownView } = await import('@/components/markdown/MarkdownView');
+        for (const [path, back] of [[filePath, 'app'], ['notes/note-b.txt', 'browser']] as const) {
+            const linkMessage = () => screen.findAllByType(MarkdownView).find(node => node.props.markdown?.includes('[Note A]'));
+            await vi.waitFor(() => expect(linkMessage()).toBeDefined());
+            await act(async () => { linkMessage()!.props.onLinkPress(`./${path}`); });
+            await settle();
+            expect(window.location.pathname).toBe('/session/s1/details');
+            expect(new URL(window.location.href).searchParams.get('path')).toBe(path);
+            await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('file-details-header'))).toBe(true));
+            if (back === 'app') await screen.pressByTestIdAsync('session-header-back');
+            else await act(async () => browser.window.history.back());
+            await settle();
+            await vi.waitFor(() => {
+                expect(window.location.pathname).toBe('/session/s1');
+                expect(new URL(window.location.href).searchParams.get('mobileSurface')).toBe('chat');
+                expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:chat'))).toBe(true);
+                expect(isPresented(screen.findAllHostsByTestId(fileRowTestId))).toBe(false);
+            });
+        }
+    }
 
     await screen.pressByTestIdAsync('session-header-back');
     await settle();

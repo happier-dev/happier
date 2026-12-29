@@ -103,6 +103,7 @@ const { SessionCockpitChromeRegistryProvider, useSessionCockpitChromeRegister, u
     '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry'
 );
 const { resolveSessionCockpitMobileCatalog } = await import('@/components/workspaceCockpit/session/sessionCockpitMobileCatalog');
+const { useSessionCockpitRouteProjection } = await import('@/components/workspaceCockpit/session/SessionCockpitTabNavigator');
 const { normalizeSessionMobileSurface } = await import('@/components/workspaceCockpit/session/sessionCockpitState');
 const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
 const { createSessionScmReviewDetailsTab } = await import('@/components/sessions/panes/details/sessionDetailsTabBuilders');
@@ -113,6 +114,7 @@ const { buildActiveDetailsRouteParams, parseSessionPaneUrlState } = await import
 function MountedSession(props: Readonly<{ surface: SessionMobileSurface; terminalAvailable: boolean; detailsCount: number }>) {
     const register = useSessionCockpitChromeRegister();
     const [surface, setSurface] = React.useState(props.surface);
+    useSessionCockpitRouteProjection(true, 'session-1', surface, props.terminalAvailable);
     React.useEffect(() => setSurface(props.surface), [props.surface]);
     const catalog = React.useMemo(() => resolveSessionCockpitMobileCatalog({ terminalTabAvailable: props.terminalAvailable }), [props.terminalAvailable]);
     React.useEffect(() => register({ sessionId: 'session-1', serverId: runtime.serverId, activeSurface: surface,
@@ -776,7 +778,7 @@ describe('MobileBottomChromeHost mounted chrome', () => {
     it.each(['browse', 'git', 'terminal'] as const)('a %s tab press on the web replaces the Session route with its surface query', async surface => {
         route.pathname = '/session/session-1'; route.params.mobileSurface = 'chat'; enableCockpit();
         const screen = await renderScreen(<Harness mounted />);
-        // The host mirrors only presses after the cockpit's own registration (a restored deep link is never rewritten).
+        // The mounted navigator publishes a transition after the initial surface is shown.
         await vi.waitFor(() => expect(screen.findByType(SessionCockpitTabBar).props.activeSurface).toBe('chat'));
         // The web bar also draws preview copies of its cells; press the bar the host owns.
         await act(async () => screen.findByType(SessionCockpitTabBar).props.onSurfacePress(surface));
@@ -789,7 +791,7 @@ describe('MobileBottomChromeHost mounted chrome', () => {
     it.each(['browse', 'git', 'terminal'] as const)('a %s tab press on a native phone moves only the Session route query', async surface => {
         native.os = 'android'; route.pathname = '/session/session-1'; route.params.mobileSurface = 'chat'; enableCockpit();
         const screen = await renderScreen(<Harness mounted />);
-        // The host mirrors only presses after the cockpit's own registration (a restored deep link is never rewritten).
+        // The mounted navigator publishes a transition after the initial surface is shown.
         await vi.waitFor(() => expect(screen.findByType(SessionCockpitTabBar).props.activeSurface).toBe('chat'));
         await screen.pressByTestIdAsync(`session-cockpit-tab-${surface}`);
         await waitForRouteWrite(route.setParams);
@@ -820,7 +822,7 @@ describe('MobileBottomChromeHost mounted chrome', () => {
         expect(screen.findByType(SessionCockpitTabBar).props.activeSurface).toBe('browse');
         expect(screen.findHostByTestId('mounted-surface')?.props.children).toBe('browse');
     });
-    it('mirrors a Back-selected registered surface without rewriting the initial deep link', async () => {
+    it('projects a Back-selected Session surface without rewriting the initial deep link', async () => {
         route.pathname = '/session/session-1/git'; enableCockpit();
         const screen = await renderScreen(<Harness mounted surface="git" />);
         expect(route.replace).not.toHaveBeenCalled();

@@ -27,18 +27,21 @@ import { RightSidebarActionsContext, type RightSidebarActions } from '@/componen
 import { buildActiveDetailsRouteParams, buildSessionDetailsTabHref } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue, type WorkspacePhoneControls } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { useDestinationParamsSelector, useDestinationPathname, useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
-import { useDestinationInstance, type DestinationInstanceContextValue } from '@/components/appShell/workspace/destinationInstanceContext';
+import { useDestinationFocusSignal, useDestinationInstance, type DestinationInstanceContextValue } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useSessionViewerPresentingReader } from '@/components/sessions/viewer/SessionViewerDestinationScope';
 import { useAppPaneContext } from '@/components/appShell/panes/AppPaneContext';
 import { useSessionPaneUrlState } from '@/components/sessions/panes/url/useSessionPaneUrlState';
 
 import {
     isSessionPluginMobileSurface,
+    isSessionRootRoutePath,
     normalizeSessionMobileSurface,
     resolveSessionCockpitLandingSurface,
     resolveSessionCockpitRouteFromPathname,
     resolveSessionMobileSurfaceIntent,
     resolveSessionPaneIntentSurface,
+    resolveSessionRoutePathForSurface,
+    shouldRouteSessionCockpitSurfacePressThroughUrl,
     type SessionMobileSurface,
 } from './sessionCockpitState';
 import {
@@ -308,6 +311,7 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
                                     {...tabBarProps}
                                     cockpit={cockpit}
                                     scopeId={props.scopeId}
+                                    sessionId={props.sessionId}
                                     readViewerPresenting={readViewerPresenting}
                                     fallbackInitialSurface={isSessionPluginMobileSurface(requestedInitialSurface) ? 'chat' : initialSurface}
                                     requestedInitialSurface={requestedInitialSurface}
@@ -507,9 +511,52 @@ const SessionCockpitSceneActivityBoundary = React.memo((props: Readonly<{
 const readExplicitSurfaceHint = (params: Readonly<Record<string, string | string[] | undefined>>) =>
     normalizeSessionMobileSurface(typeof params.mobileSurface === 'string' ? params.mobileSurface : null);
 
+const readRouteServerId = (params: Readonly<Record<string, string | string[] | undefined>>) =>
+    (Array.isArray(params.serverId) ? params.serverId[0] : params.serverId)?.trim() || null;
+
+/** Publish navigator transitions at the retained Session before another page can open from it. */
+export function useSessionCockpitRouteProjection(
+    cockpit: boolean, sessionId: string, activeSurface: SessionMobileSurface, terminalTabAvailable: boolean,
+): void {
+    const pathname = useDestinationPathname();
+    const router = useDestinationRouter();
+    const focus = useDestinationFocusSignal();
+    const routeServerId = useDestinationParamsSelector(readRouteServerId);
+    const explicitSurfaceHint = useDestinationParamsSelector(readExplicitSurfaceHint);
+    const paneUrlState = useSessionPaneUrlState();
+    const previousSurface = React.useRef(activeSurface);
+    React.useLayoutEffect(() => {
+        const previous = previousSurface.current;
+        previousSurface.current = activeSurface;
+        if (!cockpit || previous === activeSurface || !focus.get() || activeSurface === 'tabs') return;
+        const route = resolveSessionCockpitRouteFromPathname(pathname);
+        if (route?.sessionId !== sessionId) return;
+
+        // A file link can open as soon as its scene is shown. Replace the source entry
+        // here, before a file open can retain it and before any shell chrome is ready.
+        // On fold, a desktop pane address selecting its phone surface stays a Session URL.
+        const root = isSessionRootRoutePath(pathname, sessionId);
+        if (root && resolveSessionPaneIntentSurface(paneUrlState, terminalTabAvailable, explicitSurfaceHint) === activeSurface) return;
+        if (!shouldRouteSessionCockpitSurfacePressThroughUrl({
+            pathname,
+            sessionId,
+            surface: activeSurface,
+            terminalTabAvailable,
+            explicitRootSurfaceHint: explicitSurfaceHint,
+            paneUrlState,
+        })) return;
+
+        // Updating the native root's query preserves the existing stack scene.
+        if (Platform.OS !== 'web' && root) router.setParams({ mobileSurface: activeSurface });
+        else router.replace(resolveSessionRoutePathForSurface(sessionId, activeSurface, { serverId: routeServerId }));
+    }, [activeSurface, explicitSurfaceHint, focus, paneUrlState, pathname, cockpit, sessionId,
+        terminalTabAvailable, routeServerId, router]);
+}
+
 const SessionCockpitNavigatorInitialSurfaceBridge = React.memo((props: BottomTabBarProps & Readonly<{
     cockpit: boolean;
     scopeId: string;
+    sessionId: string;
     readViewerPresenting: () => boolean;
     fallbackInitialSurface: SessionMobileSurface;
     requestedInitialSurface: SessionMobileSurface;
@@ -523,6 +570,7 @@ const SessionCockpitNavigatorInitialSurfaceBridge = React.memo((props: BottomTab
     const routeSurface = resolveSessionCockpitRouteFromPathname(useDestinationPathname())?.surface;
     const presentsDetails = routeSurface === 'tabs';
     const explicitSurfaceHint = useDestinationParamsSelector(readExplicitSurfaceHint);
+    useSessionCockpitRouteProjection(props.cockpit, props.sessionId, activeSurface, props.terminalTabAvailable);
 
     // The navigator is also Chat's stable parent on wide screens. Save its
     // actual phone state (including Back history), temporarily present Chat,

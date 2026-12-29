@@ -883,12 +883,15 @@ it.each(['tabs', 'terminal', 'git', 'git-review', 'git-uncommitted', 'git-uncomm
             if (!sessionTabId) sessionTabId = selected.id;
             const href = hrefForDestinationRef(catalog, selected.target)!;
             const pathname = new URL(href, 'https://happier.test').pathname;
-            return <DestinationInstanceHost key={`${selected.id}:${destinationVersion}`} tabId={selected.id} ref={selected.target} pathname={pathname} focused visible phone
-                navigation={navigation.navigationForTab(selected.id)}>
-                <Probe tabId={selected.id} /><WorkspaceDestinationBody target={selected.target} pathname={pathname}
-                    renderSession={() => <SessionDestinationBody />} renderSessionDetails={() => <SessionDetailsDestinationBody />} />
-            </DestinationInstanceHost>;
-        }}</WorkspaceProvider><MobileBottomChromeHost />
+            return <>
+                <DestinationInstanceHost key={`${selected.id}:${destinationVersion}`} tabId={selected.id} ref={selected.target} pathname={pathname} focused visible phone
+                    navigation={navigation.navigationForTab(selected.id)}>
+                    <Probe tabId={selected.id} /><WorkspaceDestinationBody target={selected.target} pathname={pathname}
+                        renderSession={() => <SessionDestinationBody />} renderSessionDetails={() => <SessionDetailsDestinationBody />} />
+                </DestinationInstanceHost>
+                <MobileBottomChromeHost />
+            </>;
+        }}</WorkspaceProvider>
     </SessionCockpitChromeRegistryProvider></MainAppTabStateProvider>;
     const screen = await fixture.render(page());
     const measure = async () => act(async () => {
@@ -1066,6 +1069,10 @@ it.each(['tabs', 'terminal', 'git', 'git-review', 'git-uncommitted', 'git-uncomm
         const tabCount = Object.keys(workspace.state.tabs).length;
         await act(async () => { workspace.activateTab(workspace.state.focusedGroupId, sessionTabId); });
         await settle();
+        expect(selectedTab().id, bodyEvidence()).toBe(sessionTabId);
+        if (entry === 'tabs') {
+            await vi.waitFor(() => expect(screen.findHostByTestId('session-cockpit-tab-more'), bodyEvidence()).not.toBeNull());
+        }
         await openPage();
         expect(selectedTab().id).toBe(opened.id);
         expect(Object.keys(workspace.state.tabs)).toHaveLength(tabCount);
