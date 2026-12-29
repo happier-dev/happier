@@ -137,6 +137,11 @@ when you manage a Preview Domain. Vercel makes the first deployment Production,
 so review and approve that deploy separately before deploying from the Preview
 link. [Vercel environments](https://vercel.com/docs/deployments/environments)
 
+When automatic production domain assignment is off in Vercel, a new build can
+finish while the production address still serves the previous version. If there
+is no promotion in progress for that build, Happier ends the deploy with an
+explanation. Promote the build in Vercel or turn automatic assignment on there.
+
 For Sandbox creation, also select a project on the Connected Account. A
 team-only Sandbox check returns `vercel_project_required` with an account link
 to [choose a project](/plugins/services/auth-connected-services#choose-a-project-for-vercel-sandboxes).

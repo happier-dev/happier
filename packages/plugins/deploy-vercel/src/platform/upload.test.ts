@@ -61,6 +61,31 @@ async function fixture(effect?: (request: HttpRequest, controller: AbortControll
 }
 
 describe('Vercel activated controller upload', () => {
+  it('settles a ready production upload when automatic domain assignment is disabled', async () => {
+    const h = await fixture(undefined, undefined, request => {
+      const { pathname } = new URL(request.url);
+      if (pathname === '/v9/projects/prj_exact') return {
+        id: 'prj_exact', accountId: 'team_exact', autoAssignCustomDomains: false,
+        targets: { production: { id: 'dpl_prior', aliasAssigned: true, alias: ['example.vercel.app'] } },
+      };
+      if (pathname === '/v13/deployments') return {
+        id: 'dpl_exact', projectId: 'prj_exact', target: 'production', readyState: 'READY', aliasAssigned: false,
+      };
+    });
+    try {
+      const result = DeploymentTargetRoleResultV1ProtocolSchema.parse(await h.invoke());
+      expect(result).toMatchObject({ state: 'failed', providerDeploymentId: 'dpl_exact',
+        failureCause: { errorCode: 'vercel_auto_assign_custom_domains_disabled' } });
+      expect(result.urls).toBeUndefined();
+      expect(result.builtInUrls).toBeUndefined();
+      expect(h.requests.filter(request => request.method === 'GET').map(request => {
+        const url = new URL(request.url);
+        return [url.pathname, url.searchParams.get('rollbackInfo')];
+      })).toEqual([['/v9/projects/prj_exact', 'true'], ['/v9/projects/prj_exact', 'true']]);
+      expect(h.requests.some(request => request.method === 'POST' && request.url.includes('/promote/'))).toBe(false);
+    } finally { await h.dispose(); }
+  });
+
   it.each(['upload', 'gitIntegration'] as const)('moves the production address after rollback for %s', async method => {
     let building = false;
     let promotionRequested = false;

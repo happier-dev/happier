@@ -728,11 +728,20 @@ export function readVercelServingTarget(production: Awaited<ReturnType<typeof re
 
 async function confirmVercelProductionTraffic(identity: ProjectCoordinates, result: DeploymentTargetRoleResultV1,
   context: VercelPlatformContext): Promise<DeploymentTargetRoleResultV1> {
-  const { production, job } = await readVercelProjectTraffic(identity, context);
+  const { autoAssignCustomDomains, production, job } = await readVercelProjectTraffic(identity, context);
   const target = readVercelServingTarget(production, result.providerDeploymentId);
   if (target) return { ...result, ...projectVercelDeploymentAddresses(target, true) };
   const { urls: _urls, builtInUrls: _builtInUrls, ...pending } = result;
-  if (job?.type === 'promote' && job.toDeploymentId === result.providerDeploymentId && job.jobStatus === 'failed') {
+  const promotionStatus = job?.type === 'promote' && job.toDeploymentId === result.providerDeploymentId ? job.jobStatus : undefined;
+  // After an Instant Rollback, Deploy promotes the build itself. Vercel can still name the rollback, or a
+  // finished promotion, before the address follows.
+  if (autoAssignCustomDomains === false && job?.type !== 'rollback'
+    && (promotionStatus === undefined || promotionStatus === 'failed')) {
+    return { ...pending, state: 'failed', failureCause: {
+      phase: 'deployment.vercel.traffic', errorClass: 'Error', errorCode: 'vercel_auto_assign_custom_domains_disabled', httpStatus: null,
+    } };
+  }
+  if (promotionStatus === 'failed') {
     return { ...pending, state: 'failed', failureCause: projectActionFailureCauseV1({ code: 'deployment_failed' }, 'deployment.vercel.traffic') };
   }
   return { ...pending, state: 'running' };
