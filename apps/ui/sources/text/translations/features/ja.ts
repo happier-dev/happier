@@ -20850,6 +20850,10 @@ const japanese: TeamsTranslationRoot = {
                     stale: "古い",
                     unknown: "不明",
                 },
+                syncReceipt: {
+                    requested: "同期をリクエストしました",
+                    coalesced: "同期はすでに待機中または実行中です",
+                },
                 detail: {
                     status: "状態",
                     sourceType: "ソースの種類",

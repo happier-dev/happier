@@ -20953,6 +20953,10 @@ const russian: TeamsTranslationRoot = {
                     stale: "Устарел",
                     unknown: "Неизвестно",
                 },
+                syncReceipt: {
+                    requested: "Синхронизация запрошена",
+                    coalesced: "Синхронизация уже в очереди или выполняется",
+                },
                 detail: {
                     status: "Состояние",
                     sourceType: "Тип источника",

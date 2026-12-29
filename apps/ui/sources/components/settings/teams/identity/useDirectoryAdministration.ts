@@ -16,6 +16,7 @@ import type {
     TeamDirectorySourceRemovalPreflightV1,
     TeamDirectorySourceRemoveResultV1,
     TeamDirectorySourceSummaryV1,
+    TeamDirectorySourceSyncResultV1,
 } from '@happier-dev/protocol/teams';
 import type { IdentityAdministrationActionResult } from './identityAdministrationClient';
 import { isTeamHomeAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -124,6 +125,16 @@ export function useDirectoryAdministration(
     return React.useMemo(() => ({ state, refresh, loadMore }), [loadMore, refresh, state]);
 }
 
+type DirectorySourceActionOutput =
+    | TeamDirectorySourceSyncResultV1
+    | TeamDirectorySourceSummaryV1
+    | TeamDirectorySourceRemoveResultV1;
+
+type DirectorySourceActionOptions = Readonly<{
+    onSyncAccepted?: (status: TeamDirectorySourceSyncResultV1['status']) => void;
+    onApprovalFailed?: (code: string) => void;
+}>;
+
 export function useDirectorySourceAdministration(
     scope: ServerAccountScope,
     teamId: string,
@@ -139,11 +150,8 @@ export function useDirectorySourceAdministration(
             | 'teams.directory.sources.pause'
             | 'teams.directory.sources.resume'
             | 'teams.directory.sources.remove'>,
-        options?: Readonly<{
-            onApprovalSucceeded?: () => void | Promise<void>;
-            onApprovalFailed?: (code: string) => void;
-        }>,
-    ) => Promise<IdentityAdministrationActionResult<unknown>>;
+        options?: DirectorySourceActionOptions,
+    ) => Promise<IdentityAdministrationActionResult<DirectorySourceActionOutput>>;
     readRemovalImpact: () => Promise<IdentityAdministrationActionResult<TeamDirectorySourceRemovalPreflightV1>>;
     removeSource: (options?: Readonly<{
         onApprovalSucceeded?: (value: TeamDirectorySourceRemoveResultV1) => void | Promise<void>;
@@ -214,21 +222,19 @@ export function useDirectorySourceAdministration(
             | 'teams.directory.sources.pause'
             | 'teams.directory.sources.resume'
             | 'teams.directory.sources.remove'>,
-        options?: Readonly<{
-            onApprovalSucceeded?: () => void | Promise<void>;
-            onApprovalFailed?: (code: string) => void;
-        }>,
-    ): Promise<IdentityAdministrationActionResult<unknown>> => {
+        options?: DirectorySourceActionOptions,
+    ): Promise<IdentityAdministrationActionResult<DirectorySourceActionOutput>> => {
         setBoundPendingAction({ bindingKey, value: actionId });
+        const settleSuccess = (value: DirectorySourceActionOutput) => {
+            if ('source' in value) options?.onSyncAccepted?.(value.status);
+            if (actionId !== 'teams.directory.sources.remove') refresh();
+        };
         try {
             const result = await client.executeDirectory(actionId, { v: 1, teamId, sourceId }, {
-                onApprovalSucceeded: async () => {
-                    if (actionId !== 'teams.directory.sources.remove') refresh();
-                    await options?.onApprovalSucceeded?.();
-                },
+                onApprovalSucceeded: settleSuccess,
                 ...(options?.onApprovalFailed ? { onApprovalFailed: options.onApprovalFailed } : {}),
             });
-            if (result.ok && actionId !== 'teams.directory.sources.remove') refresh();
+            if (result.ok) settleSuccess(result.value);
             return result;
         } finally {
             setBoundPendingAction((current) => current.bindingKey === bindingKey

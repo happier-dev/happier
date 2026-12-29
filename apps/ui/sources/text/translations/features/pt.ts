@@ -20899,6 +20899,10 @@ const portuguese: TeamsTranslationRoot = {
                     stale: "Desatualizada",
                     unknown: "Desconhecida",
                 },
+                syncReceipt: {
+                    requested: "Sincronização solicitada",
+                    coalesced: "Já há uma sincronização na fila ou em andamento",
+                },
                 detail: {
                     status: "Estado",
                     sourceType: "Tipo de fonte",

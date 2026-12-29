@@ -362,6 +362,23 @@ describe('DirectorySourceDetailScreen through real Home governance', () => {
         await screen.pressByTestIdAsync('team-directory-source-sync');
         await waitForHomeGovernance(() => expect(textOf(screen, 'team-directory-source-action-error')).toBe('identityAdministration.errorSyncPaused'));
     });
+    it.each(['requested', 'coalesced'] as const)('presents the %s Sync receipt before another source read arrives', async (status) => {
+        if (status === 'coalesced') await harness.requireUiApproval(serverId, 'teams.directory.sources.sync');
+        const screen = await renderDetail();
+        const held = createDeferred<void>();
+        harness.answer(serverId, sourcePath, { body: teamDirectorySourceFixture(), respondAfter: held.promise });
+        harness.answer(serverId, `${sourcePath}/sync`, { body: {
+            v: 1, status, source: teamDirectorySourceFixture(),
+        } });
+        try {
+            await screen.pressByTestIdAsync('team-directory-source-sync');
+            const receipt = `teams.authentication.directory.syncReceipt.${status}`;
+            await waitForHomeGovernance(() => expect(textOf(screen, 'team-directory-source-sync-receipt')).toBe(receipt));
+            expect(announce).toHaveBeenCalledWith(receipt);
+        } finally {
+            await act(async () => held.resolve());
+        }
+    });
     it('uses Sync as Retry and restores its ordinary label after recovery', async () => {
         harness.answer(serverId, sourcePath, { body: teamDirectorySourceFixture({ state: 'needs_attention', allowedActions: ['teams.directory.sources.sync'], error: { code: 'directory_source_permission_lost', retryable: false } }) });
         const screen = await renderDetail();

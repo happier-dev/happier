@@ -20914,6 +20914,10 @@ const italian: TeamsTranslationRoot = {
                     stale: "Non aggiornata",
                     unknown: "Sconosciuta",
                 },
+                syncReceipt: {
+                    requested: "Sincronizzazione richiesta",
+                    coalesced: "Una sincronizzazione è già in coda o in corso",
+                },
                 detail: {
                     status: "Stato",
                     sourceType: "Tipo di origine",

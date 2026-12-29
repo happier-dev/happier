@@ -20790,6 +20790,10 @@ const simplifiedChinese: TeamsTranslationRoot = {
                     stale: "已过期",
                     unknown: "未知",
                 },
+                syncReceipt: {
+                    requested: "已请求同步",
+                    coalesced: "已有同步正在排队或运行",
+                },
                 detail: {
                     status: "状态",
                     sourceType: "源类型",

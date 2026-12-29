@@ -20942,6 +20942,10 @@ const polish: TeamsTranslationRoot = {
                     stale: "Nieaktualne",
                     unknown: "Nieznane",
                 },
+                syncReceipt: {
+                    requested: "Zlecono synchronizację",
+                    coalesced: "Synchronizacja już oczekuje w kolejce lub trwa",
+                },
                 detail: {
                     status: "Stan",
                     sourceType: "Typ źródła",

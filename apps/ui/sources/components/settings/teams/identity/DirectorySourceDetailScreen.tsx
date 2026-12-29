@@ -20,7 +20,7 @@ import { useTeamGroups } from '@/hooks/teams/useTeamGroups';
 import { useTeamGroupNameProjectionDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
 import { useTeamObservedPagedList } from '@/hooks/teams/useTeamObservedPagedList';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
-import { isTeamLegacyCredentialRefusalV1, type TeamDirectoryGroupPageV1 } from '@happier-dev/protocol/teams';
+import { isTeamLegacyCredentialRefusalV1, type TeamDirectoryGroupPageV1, type TeamDirectorySourceSyncResultV1 } from '@happier-dev/protocol/teams';
 import { identityAdministrationFailure, identityAdministrationFailureMessage } from '@/components/settings/identity/identityAdministrationFailure';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { t } from '@/text';
@@ -385,7 +385,10 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
         : readFailure?.retryable && identityAdministrationFailure(readFailure.code).kind !== 'policy_unavailable'
             ? { label: t('common.retry'), onPress: refresh, testID: 'team-directory-source-retry' }
             : undefined;
-    const [actionFailure, setActionFailure] = React.useState<string | null>(null);
+    const [actionFeedback, setActionFeedback] = React.useState<{
+        kind: 'success' | 'error';
+        message: string;
+    } | null>(null);
     const [workosPortalPending, setWorkosPortalPending] = React.useState(false);
     const portalReturnController = React.useRef(createWorkosPortalReturnController()).current;
     const client = React.useMemo(
@@ -398,7 +401,13 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
     // Announced as well as shown: the outcome renders far below the control.
     const reportActionFailure = React.useCallback((code: string) => {
         const message = identityAdministrationFailureMessage(code);
-        setActionFailure(message);
+        setActionFeedback({ kind: 'error', message });
+        announceAccessibilityMessage(message);
+    }, []);
+
+    const reportSyncReceipt = React.useCallback((status: TeamDirectorySourceSyncResultV1['status']) => {
+        const message = t(`teams.authentication.directory.syncReceipt.${status}`);
+        setActionFeedback({ kind: 'success', message });
         announceAccessibilityMessage(message);
     }, []);
 
@@ -428,11 +437,14 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
         source?.allowedActions.includes(actionId) ?? false
     ), [source]);
     const run = React.useCallback(async (actionId: Parameters<typeof runAction>[0]) => {
-        setActionFailure(null);
-        const result = await runAction(actionId, { onApprovalFailed: reportActionFailure });
+        setActionFeedback(null);
+        const result = await runAction(actionId, {
+            onSyncAccepted: reportSyncReceipt,
+            onApprovalFailed: reportActionFailure,
+        });
         if (!result.ok && !('approvalPending' in result)) reportActionFailure(result.failure.code);
         return result.ok;
-    }, [reportActionFailure, runAction]);
+    }, [reportActionFailure, reportSyncReceipt, runAction]);
     const pause = React.useCallback(async () => {
         if (!source) return;
         await run('teams.directory.sources.pause');
@@ -441,7 +453,7 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
         const connectionId = source?.workosAdminPortalConnectionId;
         if (!connectionId || source.kind !== 'workos_directory' || !props.mutationsAvailable) return;
         setWorkosPortalPending(true);
-        setActionFailure(null);
+        setActionFeedback(null);
         try {
             const continuePortal = async (
                 value: TeamIdentityActionOutput<'teams.identity.workos.adminPortalLink.create'>,
@@ -481,7 +493,7 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
     }, [client, portalReturnController, props.mutationsAvailable, props.teamId, reportActionFailure, source]);
     const remove = React.useCallback(async () => {
         if (!source) return;
-        setActionFailure(null);
+        setActionFeedback(null);
         const leave = () => safeRouterBack({ router, fallbackHref: teamDirectoryPath(props.address) });
         const outcome = await runDirectorySourceRemoval({
             sourceId: source.id,
@@ -636,13 +648,13 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
                 />
             ) : null}
             <ItemGroup title={t('teams.authentication.directory.detail.syncSection')}>
-                {actionFailure ? (
+                {actionFeedback ? (
                     <SurfaceStateCard
-                        testID="team-directory-source-action-error"
-                        kind="error"
+                        testID={actionFeedback.kind === 'error' ? 'team-directory-source-action-error' : 'team-directory-source-sync-receipt'}
+                        kind={actionFeedback.kind}
                         size="line"
-                        title={actionFailure}
-                        accessibilitySemantics="alert"
+                        title={actionFeedback.message}
+                        accessibilitySemantics={actionFeedback.kind === 'error' ? 'alert' : 'status'}
                     />
                 ) : null}
                 <Item

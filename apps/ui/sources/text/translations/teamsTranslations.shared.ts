@@ -747,6 +747,10 @@ export const english = {
                     stale: "Stale",
                     unknown: "Unknown",
                 },
+                syncReceipt: {
+                    requested: "Sync requested",
+                    coalesced: "A sync is already queued or running",
+                },
                 detail: {
                     status: "Status",
                     sourceType: "Source type",

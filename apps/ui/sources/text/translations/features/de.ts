@@ -20713,6 +20713,10 @@ const german: TeamsTranslationRoot = {
                     stale: "Veraltet",
                     unknown: "Unbekannt",
                 },
+                syncReceipt: {
+                    requested: "Synchronisierung angefordert",
+                    coalesced: "Eine Synchronisierung ist bereits geplant oder läuft",
+                },
                 detail: {
                     status: "Zustand",
                     sourceType: "Quelltyp",

@@ -20987,6 +20987,10 @@ const french: TeamsTranslationRoot = {
                     stale: "Obsolète",
                     unknown: "Inconnue",
                 },
+                syncReceipt: {
+                    requested: "Synchronisation demandée",
+                    coalesced: "Une synchronisation est déjà en attente ou en cours",
+                },
                 detail: {
                     status: "État",
                     sourceType: "Type de source",

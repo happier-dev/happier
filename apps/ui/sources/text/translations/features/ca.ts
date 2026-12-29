@@ -20927,6 +20927,10 @@ const catalan: TeamsTranslationRoot = {
                     stale: "Obsoleta",
                     unknown: "Desconeguda",
                 },
+                syncReceipt: {
+                    requested: "S’ha sol·licitat la sincronització",
+                    coalesced: "Ja hi ha una sincronització en cua o en curs",
+                },
                 detail: {
                     status: "Estat",
                     sourceType: "Tipus de font",
