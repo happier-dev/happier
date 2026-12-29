@@ -13,9 +13,13 @@ import { RegistryCopyLineageV1Schema, CommunityIndexPublishInputV1Schema,
     type CommunityIndexPublishInputV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import { buildRoleArtifactHeaderV1, type RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsCatalogV1Schema,
+    splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { DEFAULT_PROVIDER_SETTINGS_V1 } from '@happier-dev/protocol/providers/settings/v1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { hashWave2StoreCopyContentV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { standardCleanup } from '@/dev/testkit';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
@@ -35,6 +39,11 @@ const { Modal } = await import('@/modal');
 const { t } = await import('@/text');
 const { freezeArtifactForStore } = await import('./freezeArtifactForStore');
 const { buildStorePublishInput } = await import('./storePublication');
+
+/** The Account's one saved Provider connection, first read when something names it. */
+const providerConnections = ProviderConnectionsCatalogV1Schema.parse({ ...splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog,
+    connections: [{ v: 1, id: 'pc_release', source: { kind: 'contribution', contributionKey: 'acme.gateway/gateway' }, role: 'named',
+        displayName: 'Release GLM', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }] });
 
 const publisher = 'publisher';
 const recipient = 'recipient';
@@ -60,6 +69,10 @@ async function roundTrip(kind: Wave2CommunityArtifactKindV1, document: Readonly<
                 publication = CommunityIndexPublishInputV1Schema.parse(request.body);
                 versions.set(publication.version, publication);
                 return Response.json({ slug: publication.slug, version: publication.version }, { status: 201 });
+            }
+            if (request.path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (request.method === 'GET' && request.path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) {
+                return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: providerConnections } });
             }
             const init = { method: request.method, headers: request.headers,
                 ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) };
@@ -289,6 +302,8 @@ it('uses the Role detail labels when comparing changed instructions and executio
             oldText: expect.stringContaining(t('roles.settings.handsOffTitle')),
             newText: expect.stringContaining(t('roles.settings.secondOpinionEncouraged')),
         });
+        // A saved Role reads whole, from its name on, wherever its first change is.
+        expect(config.props).toMatchObject({ contextLines: expect.any(Number) });
         expect(config.props).toMatchObject({ oldText: expect.stringContaining('Read my release checklist.'),
             newText: expect.stringMatching(/Review daily release changes[\s\S]*0 9 \* \* \*/),
         });
@@ -311,8 +326,9 @@ it.each([
     { edit: 'Skill title', oldFact: 'My release checklist', newFact: 'Release checklist', decision: 'cancel' },
     { edit: 'Skill file mode', oldFact: '0755', newFact: '0644', decision: 'replace' },
     { edit: 'Role execution intent', oldFact: 'review', newFact: 'task', decision: 'separate' },
-    { edit: 'Role Provider binding', oldFact: 'release-provider', newFact: 'GLM-4.7', decision: 'cancel' },
-] as const)('shows a $edit edit before the person chooses $decision', async ({ edit, oldFact, newFact, decision }) => {
+    { edit: 'Role Provider binding', connectionId: 'pc_release', oldFact: 'Release GLM', newFact: 'GLM-4.7', decision: 'cancel' },
+    { edit: 'Role Provider binding', connectionId: 'pc_deleted', oldFact: t('settingsProviders.detail.notFoundTitle'), newFact: 'GLM-4.7', decision: 'cancel' },
+] as const)('shows a $edit edit before the person chooses $decision', async ({ edit, oldFact, newFact, decision, ...row }) => {
     const title = 'Release checklist';
     const skillMarkdown = '---\nname: release-checklist\ndescription: Check a release.\n---\n\nCheck the release.';
     const entries = [
@@ -336,7 +352,7 @@ it.each([
     if (kind === 'role') {
         const editedRole: RoleArtifactV1 = edit === 'Role execution intent'
             ? { ...role, runsAs: { kind: 'background_run', intent: 'review' } }
-            : { ...role, engine: { ...engine, providerConnectionId: ProviderConnectionIdSchema.parse(oldFact) } };
+            : { ...role, engine: { ...engine, providerConnectionId: ProviderConnectionIdSchema.parse('connectionId' in row ? row.connectionId : '') } };
         expect(await round.execute.confirmed('roles.update', { roleId: round.copyId, expectedRevision, role: editedRole },
             context)).toMatchObject({ ok: true });
     } else {
@@ -353,6 +369,7 @@ it.each([
             oldText: expect.stringContaining(oldFact), newText: expect.stringContaining(newFact),
         });
         expect(config.props).not.toMatchObject({ newText: expect.stringContaining(oldFact) });
+        if ('connectionId' in row) expect(JSON.stringify(config.props)).not.toContain(row.connectionId);
         config.onRequestClose?.();
         return 'comparison';
     });
