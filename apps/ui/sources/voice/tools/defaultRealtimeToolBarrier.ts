@@ -30,6 +30,8 @@ import type { VoiceMachineError } from '@/voice/runtime/machine/voiceMachineErro
 import {
   createRealtimeToolBarrier,
   RealtimeToolExecutionError,
+  type BeginSessionReply,
+  type QueueSessionReply,
   type RealtimeToolContinuation,
 } from './realtimeToolBarrier';
 
@@ -39,6 +41,8 @@ type VoiceHandlerBarrierDeps = Readonly<{
   handlers: VoiceToolHandlers;
   exposure?: 'voice_assistant' | 'current_ui_only';
   readRedactionPrefs: () => VoiceToolResultRedactionPrefs;
+  queueSessionReply?: QueueSessionReply;
+  beginSessionReply?: BeginSessionReply;
   canSubmitImage?: () => boolean;
   submitResults: (
     responseId: string,
@@ -62,6 +66,8 @@ type DefaultRealtimeToolBarrierDeps = Readonly<{
   resolveCurrentSessionAddress?: () => Promise<SessionAddress | null>;
   /** Provider-local current-context capability; absent means no such tool. */
   currentUiContext?: VoiceCurrentUiToolPort;
+  queueSessionReply?: QueueSessionReply;
+  beginSessionReply?: BeginSessionReply;
   canSubmitImage?: () => boolean;
   submitResults: (
     responseId: string,
@@ -82,6 +88,8 @@ function parseHandlerResult(serialized: string): unknown {
 export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarrierDeps) {
   return createRealtimeToolBarrier({
     readRedactionContext: deps.readRedactionPrefs,
+    queueSessionReply: deps.queueSessionReply,
+    beginSessionReply: deps.beginSessionReply,
     canSubmitImage: deps.canSubmitImage,
     validateCall: (call) => {
       const rejected = { status: 'rejected' as const, code: 'invalid_tool_call' };
@@ -154,6 +162,8 @@ export function createDefaultRealtimeToolBarrier(deps: DefaultRealtimeToolBarrie
       ...(deps.currentUiContext ? { currentUiContext: deps.currentUiContext } : {}),
     }),
     exposure: deps.exposure,
+    queueSessionReply: deps.queueSessionReply,
+    beginSessionReply: deps.beginSessionReply,
     canSubmitImage: deps.canSubmitImage,
     readRedactionPrefs: () => {
       const settings = (storage.getState() as { settings?: unknown }).settings;

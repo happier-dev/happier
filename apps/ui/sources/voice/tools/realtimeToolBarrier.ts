@@ -1,9 +1,12 @@
-import { VoiceRealtimeToolCallV1Schema, VoiceRealtimeToolResultV1Schema, type VoiceRealtimeJsonValue, type VoiceRealtimeToolCallV1, type VoiceRealtimeToolDelivery, type VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { VOICE_REALTIME_AWAITING_SESSION_REPLY, VoiceRealtimeToolCallV1Schema, VoiceRealtimeToolResultV1Schema, type VoiceRealtimeJsonValue, type VoiceRealtimeToolCallV1, type VoiceRealtimeToolDelivery, type VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
 import type { VoiceMediaImagePart } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 import { decodeVoiceToolInput, resolveVoiceExecutionSpec } from './voiceActionExecution';
 import { executeVoiceToolSequence } from './executeVoiceToolSequence';
 import { isVoiceActionApprovalPending } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { resolveVoiceToolExecutionFailure } from './voiceToolExecutionFailure';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SpokenActionTurnOrigin } from './executeSpokenAction';
 
 export class RealtimeToolBarrierError extends Error {
@@ -67,12 +70,15 @@ export type RealtimeToolContinuation = (
   hostText?: string, continueAfterReadout?: true,
 ) => Promise<void>;
 
+export type BeginSessionReply = (target: SessionAddress) => ((result: VoiceRealtimeToolResultV1) => void) | undefined;
+export type QueueSessionReply = (readResult: () => VoiceRealtimeToolResultV1 | null) => void;
+
 type RealtimeToolBarrierDeps = Readonly<{
   validateCall?: (call: VoiceRealtimeToolCallV1) => RealtimeToolValidation;
   classifyCall?: (call: VoiceRealtimeToolCallV1) => RealtimeToolEffectClass;
   canSubmitImage?: () => boolean;
   executeCall: (call: VoiceRealtimeToolCallV1, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, responseSignal: AbortSignal,
-    personTurnSeq?: number, attachImage?: AttachImage, stopSignal?: AbortSignal, stopFurtherEffects?: () => void, endInReply?: boolean, onSessionReplyAwaited?: () => void) => Promise<unknown>;
+    personTurnSeq?: number, attachImage?: AttachImage, stopSignal?: AbortSignal, stopFurtherEffects?: () => void, endInReply?: boolean, onSessionReplyAwaited?: (target: SessionAddress) => void) => Promise<unknown>;
   /** Immutable privacy preferences, compared by value; absent readers retain conservative re-redaction. */
   readRedactionContext?: () => unknown;
   redactResult: (value: unknown, call: VoiceRealtimeToolCallV1) => unknown;
@@ -86,6 +92,8 @@ type RealtimeToolBarrierDeps = Readonly<{
     signal: AbortSignal,
   ) => Promise<void>;
   continueResponse: RealtimeToolContinuation;
+  queueSessionReply?: QueueSessionReply;
+  beginSessionReply?: BeginSessionReply;
 }>;
 
 type ResponseRecord = {
@@ -96,6 +104,7 @@ type ResponseRecord = {
   controller: AbortController;
   /** The person stopped this reply. Its running call keeps its result; nothing further starts or is said. */
   stopSignal?: AbortSignal;
+  deferredSessionReply?: Promise<RetainedToolResult>;
 };
 
 type EffectOutcomeRecord = {
@@ -339,7 +348,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     attachImage?: AttachImage,
     stopSignal?: AbortSignal,
     endInReply?: boolean,
-    onSessionReplyAwaited?: () => void,
+    onSessionReplyAwaited?: (target: SessionAddress) => void,
   ): Promise<RetainedToolResult> => {
     const controller = new AbortController();
     const abort = () => controller.abort();
@@ -447,15 +456,38 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     const completedResults = await executeVoiceToolSequence(calls, call => {
       const prepared = prepareCall(call);
       if ('refusal' in prepared) return prepared;
+      const actionId = resolveVoiceExecutionSpec(prepared.admittedCall.toolName, prepared.admittedCall.arguments)?.id;
+      // Tool batches still return their results together and in the original order.
+      const canDefer = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && calls.length === 1 && deps.queueSessionReply !== undefined;
       return {
-        actionId: resolveVoiceExecutionSpec(prepared.admittedCall.toolName, prepared.admittedCall.arguments)?.id,
+        actionId,
         readOnly: prepared.effectClass === 'read_only',
         run: async (endInReply, onSessionReplyAwaited) => {
           if (record.stopSignal?.aborted) return { result: cancelUnstarted(call), permitsNextEffect: false };
-          const result = await executeOne(call, prepared.admittedCall, prepared.effectClass, controller.signal, record.turnOrigin, record.personTurnSeq,
+          let markAwaited: ((target: SessionAddress) => void) | undefined;
+          let settleAwaited: ReturnType<BeginSessionReply>;
+          const awaiting = canDefer ? new Promise<null>(resolve => {
+            markAwaited = target => {
+              if (controller.signal.aborted) return;
+              settleAwaited = deps.beginSessionReply?.(target);
+              resolve(null);
+            };
+          }) : undefined;
+          const execution = executeOne(call, prepared.admittedCall, prepared.effectClass, controller.signal, record.turnOrigin, record.personTurnSeq,
             images && ((image, sourceSignal, isCurrent) => {
               if (!controller.signal.aborted) images.set(call.callId, { image, sourceSignal, isCurrent });
-            }), record.stopSignal, endInReply, onSessionReplyAwaited);
+            }), record.stopSignal, endInReply, markAwaited ?? onSessionReplyAwaited).then(settled => {
+              settleAwaited?.(settled.result);
+              return settled;
+            });
+          const result = awaiting ? await Promise.race([execution, awaiting]) : await execution;
+          if (!result) {
+            record.deferredSessionReply = execution;
+            return { result: projectSuccess(call, {
+              status: VOICE_REALTIME_AWAITING_SESSION_REPLY,
+              guidance: 'The wait announcement already completed every part of this turn about the Session. No message receipt or answer has been observed. Never mention the Session, send, wait, or delivery in your next reply. Never call any tool on this continuation. Speak only a direct answer to a separate question you can answer yourself. Asking what the Session says is part of the wait. If there is no separate question, emit zero text tokens and no tool calls. The correct response in that case is an empty assistant message.',
+            }), permitsNextEffect: false };
+          }
           return { result, permitsNextEffect: result.result.status === 'success' && result.awaitingApproval !== true && result.permitsNextEffect !== false };
         },
       };
@@ -497,11 +529,30 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
       responseId, calls, turnOrigin: input.turnOrigin ?? 'synthetic', personTurnSeq: input.personTurnSeq, controller, stopSignal: input.stopSignal,
     };
     activeResponses.add(record);
-    try {
-      return publicBarrierResult(await executeResponse(responseId, calls, record));
-    } finally {
+    const releaseResponse = () => {
       activeResponses.delete(record);
       input.signal?.removeEventListener('abort', abort);
+    };
+    try {
+      const result = await executeResponse(responseId, calls, record);
+      if (result.status === 'submitted' && record.deferredSessionReply && deps.queueSessionReply) {
+        const queueReply = deps.queueSessionReply;
+        fireAndForget(record.deferredSessionReply.then(settled => {
+          if (controller.signal.aborted || record.stopSignal?.aborted) return;
+          queueReply(() => {
+            if (disposed || controller.signal.aborted || record.stopSignal?.aborted) return null;
+            return redactCompletedResults([settled], calls)[0]!.result;
+          });
+        }).finally(releaseResponse), { tag: 'voice.deferredSessionReply', logError: false });
+      } else {
+        if (record.deferredSessionReply) abort();
+        releaseResponse();
+      }
+      return publicBarrierResult(result);
+    } catch (error) {
+      if (record.deferredSessionReply) abort();
+      releaseResponse();
+      throw error;
     }
   };
 

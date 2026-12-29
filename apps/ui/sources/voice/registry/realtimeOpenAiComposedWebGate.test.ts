@@ -3022,16 +3022,22 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
-  it.each(['after readout', 'while waiting'] as const)('admits Session sends from one request %s', async order => {
+  it.each([
+    'after readout', 'while waiting', 'beside an independent question', 'then a new question',
+    'with an interruption', 'with spoken Stop', 'with the Stop control', 'when the call ends', 'with Ready first',
+  ] as const)('admits Session sends from one request %s', async order => {
     const { openHostedVoiceCall, settleHostedVoiceEvents } = await import('@/voice/visual/hostedVoiceCall.testkit');
     const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
     const { DELIVERY_MUTE_HTTP_PATHS_V1 } = await import('@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1');
+    const { getVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleControllerStore');
     const { voiceHooks } = await import('@/voice/context/voiceHooks');
     const { useVoiceTargetStore } = await import('@/voice/runtime/voiceTargetStore');
     const { getActionSpec, SessionSendMessageInputSchema } = await import('@happier-dev/protocol/actions/actionSpecs');
     const { actionSpecToActionDefinitionV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
     const { serverId, serverUrl } = getActiveServerSnapshot();
     const heldReply = createDeferred<void>();
+    const machineAnswered = createDeferred<void>();
+    const mixed = order !== 'after readout' && order !== 'while waiting';
     const requests: unknown[] = [];
     const scope = { serverUrl, serverIdentityId: 'srv_realtime_send', accountId: 'openai-composed-account',
       machineId: OPENAI_CREDENTIAL_MACHINE_ID, tokenEpoch: 0 };
@@ -3042,9 +3048,10 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       async execute(input, { requestId }) {
         const message = SessionSendMessageInputSchema.parse(input);
         requests.push(message);
-        const localId = message.localId ?? requestId;
+        const localId = requestId;
         if (order === 'after readout') return { status: 'accepted', localId };
         await heldReply.promise;
+        machineAnswered.resolve();
         const sessionId = message.sessionId;
         return { status: 'replied', localId, outcome: { kind: 'answer',
           text: sessionId === 'willow-plan' ? 'Build passed' : 'Tests passed',
@@ -3060,7 +3067,9 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         id, active: true, activeAt: Date.now(), metadata,
       }));
       storage.getState().applySessions([createSessionFixture({ id, serverId, active: true, presence: 'online',
-        encryptionMode: 'plain', metadata })]);
+        encryptionMode: 'plain', metadata,
+        ...(mixed && id === 'cedar-plan' ? { latestTurnStatus: 'in_progress' } : {}),
+      })]);
     }
     voiceRequest.mockImplementation(async (path, init) => {
       if (path === '/v1/features' || path === '/v1/features/authenticated') {
@@ -3074,9 +3083,25 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       if (path === '/v1/machines') return Response.json([machine]);
       if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === machine.id ? machine : null);
       const url = new URL(path, serverUrl);
-      return await send.handle(url, init) ?? await describeSend.handle(url, init);
+      return await send.handle(url, init) ?? await describeSend.handle(url, init) ?? undefined;
     });
-    const call = await openHostedVoiceCall(environment);
+    let elapsedMs = 0;
+    const readClock = Date.now.bind(Date);
+    const clock = order === 'with an interruption'
+      ? vi.spyOn(Date, 'now').mockImplementation(() => readClock() + elapsedMs) : undefined;
+    if (clock) {
+      hostedVadBoundary.options = null;
+      if (typeof window === 'undefined') {
+        vi.stubGlobal('window', Object.assign(new EventTarget(), { localStorage: globalThis.localStorage }));
+      }
+      if (typeof document === 'undefined') {
+        vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+      }
+    }
+    const call = await openHostedVoiceCall(environment).catch(error => {
+      clock?.mockRestore();
+      throw error;
+    });
     const previousTarget = useVoiceTargetStore.getState().primaryActionSessionAddress;
     try {
       const { settings } = storage.getState();
@@ -3086,13 +3111,16 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       const replyRequests = call.replyRequests();
       const words = wait
         ? 'Ask Willow Plan for the build status and Cedar Plan for the test status.'
-        : 'Tell Cedar Plan to check the build and Willow Plan to check the tests.';
+        : mixed ? 'Tell Cedar Plan to check ticket number 962, and tell me what is the capital of France.'
+          : 'Tell Cedar Plan to check the build and Willow Plan to check the tests.';
       call.emit({ type: 'input_audio_buffer.speech_started', item_id: 'person_audio' });
       call.emit({ type: 'input_audio_buffer.committed', item_id: 'person_audio' });
       call.emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'person_audio', transcript: words });
       call.emit({ type: 'input_audio_buffer.speech_stopped', item_id: 'person_audio' });
       await vi.waitFor(() => expect(call.replyRequests()).toBe(replyRequests + 1));
-      const first = { sessionTitle: wait ? 'Willow Plan' : 'Cedar Plan', message: wait ? 'What is the build status?' : 'Check the build', ...(wait ? { reply: 'wait' } : {}) };
+      const first = { sessionTitle: wait ? 'Willow Plan' : 'Cedar Plan',
+        message: wait ? 'What is the build status?' : mixed ? 'Check ticket number 962' : 'Check the build',
+        ...(wait || mixed ? { reply: 'wait' } : {}) };
       const second = { sessionTitle: wait ? 'Cedar Plan' : 'Willow Plan', message: wait ? 'What is the test status?' : 'Check the tests', ...(wait ? { reply: 'wait' } : {}) };
       const tool = (id: string, input: typeof first) => ({
         type: 'function_call', id: id + '_item', call_id: id, name: 'sendSessionMessage', arguments: JSON.stringify(input),
@@ -3121,6 +3149,92 @@ describe('realtime_openai source-composed WebRTC gate', () => {
           expect(JSON.stringify(result('first'))).toContain('Build passed');
           expect(JSON.stringify(result('second'))).toContain('Tests passed');
         });
+        return;
+      }
+      if (mixed) {
+        await vi.waitFor(() => {
+          expect(requests).toEqual([expect.objectContaining({ sessionId: 'cedar-plan', message: first.message, reply: 'wait' })]);
+          expect(call.forcedWords()).toContainEqual(expect.stringContaining('Cedar Plan'));
+        });
+        await call.playForcedWords();
+        await vi.waitFor(() => expect(call.replyRequests(), 'answer the person before Cedar unblocks').toBe(replyRequests + 2));
+        expect(result('first')).toMatchObject({ status: 'awaiting_reply' });
+        const spoken = async (id: string, transcript: string) => {
+          const firstSource = call.speaker.sources.length;
+          call.beginReply(id);
+          call.playReply(id);
+          call.emit({ type: 'response.output_audio_transcript.done', response_id: id, item_id: id + '_item', transcript });
+          call.endReply(id);
+          await vi.waitFor(() => expect(call.speaker.sources.length).toBeGreaterThan(firstSource));
+          for (const source of call.speaker.sources.slice(firstSource)) source.onended?.();
+          await settleHostedVoiceEvents();
+        };
+        const nextUtterance = (itemId: string, transcript: string) => {
+          call.emit({ type: 'input_audio_buffer.speech_started', item_id: itemId });
+          call.emit({ type: 'input_audio_buffer.committed', item_id: itemId });
+          call.emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: itemId, transcript });
+          call.emit({ type: 'input_audio_buffer.speech_stopped', item_id: itemId });
+        };
+        if (order === 'with an interruption') {
+          const firstSource = call.speaker.sources.length;
+          call.beginReply('independent_question');
+          call.playReply('independent_question');
+          await vi.waitFor(() => expect(call.speaker.sources[firstSource]?.start).toHaveBeenCalled());
+          await vi.waitFor(() => expect(readAttachedVad()).toBeTruthy());
+          elapsedMs += 1_500;
+          call.speaker.currentTime += 0.25;
+          readAttachedVad()!.onSpeechStart();
+          nextUtterance('interruption', 'What is two plus two?');
+          await vi.waitFor(() => {
+            expect(call.sent()).toContainEqual(expect.objectContaining({ type: 'response.cancel' }));
+            expect(call.speaker.sources[firstSource]!.stop).toHaveBeenCalled();
+          });
+          call.emit({ type: 'response.done', response: { id: 'independent_question', status: 'cancelled', output: [] } });
+        } else {
+          await spoken('independent_question', 'The capital of France is Paris.');
+          if (order === 'then a new question') nextUtterance('another_question', 'What is two plus two?');
+        }
+        if (order === 'then a new question' || order === 'with an interruption') {
+          await vi.waitFor(() => expect(call.replyRequests()).toBe(replyRequests + 3));
+          await spoken('next_question', 'Four.');
+        }
+        const beforeSettlement = call.replyRequests();
+        const address = { serverId, sessionId: 'cedar-plan' };
+        useVoiceTargetStore.getState().setPrimaryActionSessionAddress(address);
+        const ready = () => voiceHooks.onReady(address, [{ kind: 'agent-text', id: 'cedar-plan-answer', localId: null,
+          text: 'Tests passed', createdAt: Date.now() }]);
+        const lifecycle = getVoiceSessionLifecycleController()!;
+        const stopped = order === 'with spoken Stop' || order === 'with the Stop control';
+        if (order === 'with spoken Stop') {
+          nextUtterance('spoken_stop', 'Stop.');
+          await vi.waitFor(() => expect(call.sent().some(event => event.type === 'response.cancel')).toBe(true));
+        } else if (order === 'with the Stop control') {
+          await lifecycle.interrupt(lifecycle.getSnapshot().sessionId!);
+        } else if (order === 'when the call ends') {
+          await lifecycle.stop(lifecycle.getSnapshot().sessionId!);
+        } else if (order === 'with Ready first') {
+          await ready();
+          await settleHostedVoiceEvents();
+        }
+        expect(call.spokenTexts().filter(text => text.includes('Tests passed')), 'speech before the Action settles').toHaveLength(0);
+        heldReply.resolve();
+        await machineAnswered.promise;
+        if (stopped || order === 'when the call ends') {
+          await settleHostedVoiceEvents();
+          await ready();
+          await settleHostedVoiceEvents();
+          expect(call.spokenTexts().filter(text => text.includes('Tests passed'))).toHaveLength(0);
+          expect(call.replyRequests()).toBe(beforeSettlement);
+          return;
+        }
+        await vi.waitFor(() => expect(call.replyRequests()).toBe(beforeSettlement + 1));
+        expect(call.spokenTexts().filter(text => text.includes('Tests passed'))).toHaveLength(1);
+        await spoken('cedar_answer', 'Cedar Plan says the tests passed.');
+        if (order !== 'with Ready first') await ready();
+        await settleHostedVoiceEvents();
+        expect(call.sent().filter(event => event.item?.type === 'function_call_output' && event.item.call_id === 'first')).toHaveLength(1);
+        expect(requests).toHaveLength(1);
+        expect(call.replyRequests()).toBe(beforeSettlement + 1);
         return;
       }
       await vi.waitFor(() => expect(call.forcedWords()).toEqual(['Sent to Cedar Plan']));
@@ -3153,6 +3267,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     } finally {
       useVoiceTargetStore.getState().setPrimaryActionSessionAddress(previousTarget);
       heldReply.resolve();
+      clock?.mockRestore();
       await call.close();
     }
   });

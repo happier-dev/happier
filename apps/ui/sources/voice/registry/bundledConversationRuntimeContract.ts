@@ -15,7 +15,7 @@ import type {
 } from '@happier-dev/plugin-sdk/voice/client';
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import type { RealtimeToolContinuation } from '@/voice/tools/realtimeToolBarrier';
+import type { QueueSessionReply, RealtimeToolContinuation } from '@/voice/tools/realtimeToolBarrier';
 import type { createDefaultRealtimeToolBarrier } from '@/voice/tools/defaultRealtimeToolBarrier';
 
 import type {
@@ -357,6 +357,7 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
       signal: AbortSignal,
     ): Promise<void>;
     continueResponse: RealtimeToolContinuation;
+    queueSessionReply?: QueueSessionReply;
   }>): ReturnType<typeof createDefaultRealtimeToolBarrier>;
   voiceHooks: Readonly<{
     /**

@@ -3,6 +3,8 @@ import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { z } from '../../zodRuntimePolicy.js';
 import type { VoiceMediaImagePart } from '../voiceVisualFeatureContract.js';
 
+export const VOICE_REALTIME_AWAITING_SESSION_REPLY = 'awaiting_reply';
+
 const REALTIME_ID_MAX_LENGTH = 256;
 const TRANSCRIPT_TEXT_MAX_LENGTH = 256 * 1024;
 const TOOL_NAME_MAX_LENGTH = 128;

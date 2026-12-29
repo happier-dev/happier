@@ -113,7 +113,7 @@ export type VoiceToolInvocationContext = Readonly<{
   /** This result can be delivered, but the prepared answer cannot start further effects. */
   stopFurtherEffects?: () => void;
   endInReply?: boolean;
-  onSessionReplyAwaited?: () => void;
+  onSessionReplyAwaited?: (target: SessionAddress) => void;
   attachImage?: AttachImage;
   /** The caller shows and settles an approval itself, so it does not wait with the call. */
   approvalStaysWithCaller?: true;
@@ -832,7 +832,7 @@ export function createVoiceToolHandlers(
     const executeWithReply = onSessionReplyAwaited ? createFrontDoorActionExecute(undefined, {
       ...actionExecuteOptions,
       onSessionReplyAwaited(target, signal) {
-        onSessionReplyAwaited();
+        onSessionReplyAwaited(target);
         actionExecuteOptions.onSessionReplyAwaited?.(target, signal);
       },
     }) : invocationExecute;

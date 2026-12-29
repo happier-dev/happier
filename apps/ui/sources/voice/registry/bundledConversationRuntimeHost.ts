@@ -846,6 +846,12 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
       const readBinding = () => voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId, adapterId });
       const binding = readBinding();
       const serverId = binding?.conversationSessionAddress.serverId;
+      const noteDeliveredAnswer = (output: unknown) => {
+        const sessionId = readDeliveredAnswerSessionId(output);
+        const address = sessionId
+          ? normalizeSessionAddress(resolvePreferredServerIdForSessionId(sessionId) ?? serverId, sessionId) : null;
+        if (address) voiceHooks.onSessionAnswerDelivered(address);
+      };
       return createDefaultRealtimeToolBarrier({
         ...deps,
         voiceSessionBinding: binding,
@@ -853,13 +859,17 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
           await deps.submitResults(responseId, results, signal);
           if (signal.aborted || !generation.isCurrent()) return;
           for (const result of results) {
-            if (result.status !== 'success') continue;
-            const sessionId = readDeliveredAnswerSessionId(result.output);
-            if (!sessionId) continue;
-            const address = normalizeSessionAddress(resolvePreferredServerIdForSessionId(sessionId) ?? serverId, sessionId);
-            if (address) voiceHooks.onSessionAnswerDelivered(address);
+            if (result.status === 'success') noteDeliveredAnswer(result.output);
           }
         },
+        queueSessionReply: deps.queueSessionReply && (readResult => {
+          deps.queueSessionReply?.(() => generation.isCurrent() ? readResult() : null);
+        }),
+        beginSessionReply: deps.queueSessionReply && (address => {
+          const settle = voiceHooks.onSessionReplyAwaited(address);
+          if (!settle) return;
+          return result => settle(result.status === 'success' && Boolean(readDeliveredAnswerSessionId(result.output)));
+        }),
         resolveCurrentSessionAddress: async () => {
           const liveBinding = readBinding();
           return liveBinding ? resolveToolSessionAddress({ binding: liveBinding }) : null;

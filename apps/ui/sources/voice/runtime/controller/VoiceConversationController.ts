@@ -1639,7 +1639,7 @@ export function createVoiceConversationController(
     if (!attempt || !owns(attempt)) return;
     if (!replyOnly) {
       attempt.untoldResults.clear();
-      for (const id of attempt.activeToolResponseIds) readResponseStop(attempt, id).abort();
+      for (const stop of attempt.responseStops.values()) stop.abort();
     }
     const stopReply = (id: string) => {
       if (replyOnly && attempt.activeToolResponseIds.has(id)) return;

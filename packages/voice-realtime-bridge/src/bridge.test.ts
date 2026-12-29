@@ -1556,6 +1556,36 @@ it.each([
   expect(f.closedLeases[0]?.providerUsage.interruptedInputTokens ?? 0).toBe(0);
 });
 
+it('completes a silent continuation of a Session reply wait without retrying', async () => {
+  const requests: bridgeModule.Message[][] = [];
+  const f = await fixture(10_000, false, {}, false, undefined, undefined, false, {
+    async *mediaModel(messages) {
+      requests.push(structuredClone(messages));
+      if (messages.at(-1)?.role === 'tool') {
+        yield { finish: 'stop STOP' };
+      } else {
+        yield { calls: [{ id: 'send', function: { name: 'sendSessionMessage', arguments: '{}' } }] };
+      }
+      yield { usage: { input: 20, output: 0, cached: 0 } };
+    },
+  });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send({ type: 'session.update', session: { tools: [{ type: 'function', name: 'sendSessionMessage' }] } });
+  client.send(user);
+  client.send(create);
+  const first = await client.event('response.done');
+  client.send({ type: 'conversation.item.create', item: {
+    type: 'function_call_output', call_id: 'send', output: JSON.stringify({ status: 'awaiting_reply' }),
+  } });
+  client.send(create);
+  const pending = await client.event('response.done', event => event.response.id !== first.response.id);
+  expect(pending.response).toMatchObject({ status: 'completed', output: [] });
+  expect(requests).toHaveLength(2);
+  expect(f.synthesis).toEqual([]);
+  client.ws.close();
+});
+
 it('creates exactly one response for each user turn and complete tool-result batch', async () => {
   const f = await fixture();
   f.mode('tools');

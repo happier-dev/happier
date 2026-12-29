@@ -71,8 +71,9 @@ const voiceAttemptAnnouncedPermissionRequests = new Set<string>();
  */
 type VoiceSessionWatch = 'watching' | 'told' | Readonly<{ runId: string }>;
 type OwedSessionAnswer = Readonly<{ localId: string; account: ServerAccountScopeLifetime }>;
+type AwaitingSessionAnswer = { ready: boolean; owed?: OwedSessionAnswer };
 /** An explicit watch takes precedence over an answer owed or already delivered by a tool. */
-const voiceAttemptSessionWatches = new Map<string, VoiceSessionWatch | OwedSessionAnswer | 'answered'>();
+const voiceAttemptSessionWatches = new Map<string, VoiceSessionWatch | OwedSessionAnswer | AwaitingSessionAnswer | 'answered'>();
 
 type VoiceDebugEvent =
   | 'voice_contextual_update'
@@ -337,7 +338,12 @@ function voiceSessionWatchKey(address: SessionAddress): string {
 }
 
 function consumeDeliveredSessionAnswer(key: string): boolean {
-  if (voiceAttemptSessionWatches.get(key) !== 'answered') return false;
+  const watch = voiceAttemptSessionWatches.get(key);
+  if (typeof watch === 'object' && 'ready' in watch) {
+    watch.ready = true;
+    return true;
+  }
+  if (watch !== 'answered') return false;
   voiceAttemptSessionWatches.delete(key);
   return true;
 }
@@ -506,9 +512,27 @@ export const voiceHooks = {
       if (admission?.status !== 'accepted') return;
       const key = voiceSessionWatchKey(address);
       const watch = voiceAttemptSessionWatches.get(key);
-      if (!watch || watch === 'answered' || (typeof watch === 'object' && 'localId' in watch)) {
-        voiceAttemptSessionWatches.set(key, { localId: admission.localId, account });
+      const owed = { localId: admission.localId, account };
+      if (typeof watch === 'object' && 'ready' in watch) {
+        watch.owed = owed;
+      } else if (!watch || watch === 'answered' || (typeof watch === 'object' && 'localId' in watch)) {
+        voiceAttemptSessionWatches.set(key, owed);
       }
+    };
+  },
+
+  onSessionReplyAwaited(address: SessionAddress): ((hasAnswer: boolean) => void) | undefined {
+    const key = voiceSessionWatchKey(address);
+    const previous = voiceAttemptSessionWatches.get(key);
+    if (previous && previous !== 'answered' && !(typeof previous === 'object' && 'localId' in previous)) return;
+    const awaiting: AwaitingSessionAnswer = { ready: false };
+    if (typeof previous === 'object') awaiting.owed = previous;
+    voiceAttemptSessionWatches.set(key, awaiting);
+    return hasAnswer => {
+      if (voiceAttemptSessionWatches.get(key) !== awaiting) return;
+      if (hasAnswer && !awaiting.ready) voiceAttemptSessionWatches.set(key, 'answered');
+      else if (!hasAnswer && awaiting.owed) voiceAttemptSessionWatches.set(key, awaiting.owed);
+      else voiceAttemptSessionWatches.delete(key);
     };
   },
 

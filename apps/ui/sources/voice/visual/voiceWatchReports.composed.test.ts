@@ -980,11 +980,18 @@ describe('a Session watched by speaking', () => {
             await vi.waitFor(() => expect(call.forcedWords()).toEqual([
                 t('voiceSurface.sessionReplyAwaited', shareTitle ? { title: 'Blue notes' } : {}),
             ]));
+            const beforeContinuation = call.replyRequests();
             await call.playForcedWords();
-            const requests = call.replyRequests();
+            expect(await reply).toMatchObject({ status: 'awaiting_reply' });
+            await vi.waitFor(() => expect(call.replyRequests()).toBe(beforeContinuation + 1));
+            call.beginReply('waiting');
+            call.endReply('waiting');
+            await settled();
             expect(finishes()).toBe(0);
             answer.resolve();
-            const told = await reply;
+            await vi.waitFor(() => expect(call.replyRequests()).toBe(beforeContinuation + 2));
+            const report = call.spokenTexts().at(-1)!;
+            const told = JSON.parse(report.slice(report.indexOf('{')));
             expect(told).toMatchObject({ status: 'replied', outcome: { kind: 'answer' } });
             if (shareTitle) expect(told.title).toBe('Blue notes');
             else expect(told).not.toHaveProperty('title');
@@ -994,7 +1001,6 @@ describe('a Session watched by speaking', () => {
             } else {
                 expect(told.outcome).not.toHaveProperty('text');
             }
-            await vi.waitFor(() => expect(call.replyRequests()).toBe(requests + 1));
             expect(call.forcedWords()).toHaveLength(1);
             call.beginReply('told');
             call.playReply('told');
@@ -1156,17 +1162,25 @@ describe('a Session watched by speaking', () => {
             const tool = afterApproval ? sendAfterApproval() :
                 call.askFor(reply === 'none' ? 'Ask Harbour what failed, then check whether it is active.' : 'Ask Harbour what failed.',
                     'sendSessionMessage', sendInput);
-            if (spokenReplies === 'off') {
-                expect(call.sent().find(event => event.type === 'session.update')?.session.output_modalities).toEqual(['text']);
-                expect(await tool).toMatchObject({ ok: false, errorCode: 'session_reply_timeout' });
-                expect(call.forcedWords()).toEqual([]);
-                return;
-            }
             if (reply === 'wait') {
-                await vi.waitFor(() => expect(call.forcedWords()).toContain(t('voiceSurface.sessionReplyAwaited', { title: 'Harbour' })));
-                await call.playForcedWords();
+                if (spokenReplies === 'off') {
+                    expect(call.sent().find(event => event.type === 'session.update')?.session.output_modalities).toEqual(['text']);
+                    expect(call.forcedWords()).toEqual([]);
+                } else {
+                    await vi.waitFor(() => expect(call.forcedWords()).toContain(t('voiceSurface.sessionReplyAwaited', { title: 'Harbour' })));
+                    await call.playForcedWords();
+                }
+                expect(await tool).toMatchObject({ status: 'awaiting_reply' });
+                call.beginReply('waiting');
+                call.endReply('waiting');
+                await vi.waitFor(() => expect(call.spokenTexts()).toContainEqual(expect.stringContaining('session_reply_timeout')));
+                call.beginReply('send_returned');
+                call.endReply('send_returned');
+                await settled();
+                if (spokenReplies === 'off') return;
+            } else {
+                expect(await tool).toMatchObject({ status: 'accepted', title: 'Harbour' });
             }
-            expect(await tool).toMatchObject(reply === 'wait' ? { ok: false, errorCode: 'session_reply_timeout' } : { status: 'accepted', title: 'Harbour' });
             if (reply === 'none') {
                 const confirmation = `${t('session.askRecord.sentTo')} Harbour`;
                 await vi.waitFor(() => expect(call.forcedWords()).toEqual([confirmation]));
@@ -1184,10 +1198,6 @@ describe('a Session watched by speaking', () => {
                 call.beginReply('activity_checked');
                 call.endReply('activity_checked');
                 expect(call.forcedWords()).toEqual([confirmation]);
-            } else {
-                call.beginReply('send_returned');
-                call.endReply('send_returned');
-                await settled();
             }
             const { localId, message } = await accepted.promise;
             const delivery = sync as unknown as {

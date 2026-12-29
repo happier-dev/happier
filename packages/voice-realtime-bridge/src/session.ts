@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { batchSpeechTextForSynthesis, createStreamingSpeechTextChunker, normalizeVoiceSpeechTextChunk, type VoiceSpeechTextState } from '@happier-dev/protocol/voice/speechText';
 import type { HostedVoiceConversationStopCause, HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
+import { VOICE_REALTIME_AWAITING_SESSION_REPLY } from '@happier-dev/protocol/voice/realtime/events';
 import { VOICE_ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/voice/actions';
 import { COMPUTER_NORMALIZED_COORDINATE_SPACE_V1 } from '@happier-dev/protocol/computer/v1';
 import WebSocket from 'ws';
@@ -199,13 +200,20 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     if (!tts || closed) return;
     const refusal = providerBudgetRefusal(usage, budget);
     if (refusal) return stop(refusal);
+    let allowsSilentContinuation = false;
     // Exact words need no result, so a running tool doesn't hold them back.
     if (pendingTools && !(exactSpeech && pendingTools.results.size !== pendingTools.calls.length)) {
       pendingTools.requested = true;
       if (pendingTools.results.size !== pendingTools.calls.length) return;
       if (active) return;
       const { calls, results, historyIndex } = pendingTools;
-      history.splice(historyIndex, 0, ...calls.map(call => results.get(call.id)!));
+      const toolMessages = calls.map(call => results.get(call.id)!);
+      if (toolMessages.length === 1 && !history.slice(historyIndex).some(message => message.role === 'user')) {
+        try {
+          allowsSilentContinuation = record(JSON.parse(toolMessages[0]!.content)).status === VOICE_REALTIME_AWAITING_SESSION_REPLY;
+        } catch { /* Ordinary tool outputs do not have to be JSON. */ }
+      }
+      history.splice(historyIndex, 0, ...toolMessages);
       pendingTools = undefined;
       responseReady = true;
     }
@@ -379,6 +387,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       // The model sometimes ends a reply without a word or a tool call. The person would wait in silence, so ask it once more.
       let answered = false;
       let finish = 'unknown';
+      const finishedSilently = () => allowsSilentContinuation && !answered && finish.split(' ', 1)[0]?.toLowerCase() === 'stop';
       for (let attempt = 1; !exact && !signal.aborted; attempt += 1) {
         if (usage.modelRequestCount !== undefined) usage.modelRequestCount += 1;
         for await (const event of providers.llm(messages, session.tools, signal, outputTokens)) {
@@ -417,7 +426,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           if ('incomplete' in event) incomplete = event.incomplete;
           if ('finish' in event) finish = event.finish;
         }
-        if (answered || attempt === 2 || incomplete || signal.aborted || turn.awaitingUsage || providerBudgetRefusal(usage, budget)
+        if (answered || finishedSilently() || attempt === 2 || incomplete || signal.aborted || turn.awaitingUsage || providerBudgetRefusal(usage, budget)
           || (budget.maxTokens !== undefined && usedProviderTokens(usage) + inputTokens + outputTokens > budget.maxTokens)) break;
         const mediaRefusal = projectedMediaRefusal();
         if (mediaRefusal) {
@@ -433,7 +442,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         if (requireUsage) return stop('voice_provider_usage_unavailable');
       }
       if (signal.aborted || active !== turn) return;
-      if (!exact && !answered && !incomplete) throw new Error('voice_upstream_failed', { cause: `empty reply, finish ${finish}` });
+      if (!exact && !answered && !incomplete && !finishedSilently()) throw new Error('voice_upstream_failed', { cause: `empty reply, finish ${finish}` });
       if (incomplete) calls = [];
       if (calls.length) {
         const allowed = new Set(session.tools.map(tool => tool.function.name));
@@ -460,7 +469,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         await audio;
         if (audioFailure) throw audioFailure;
         if (signal.aborted || active !== turn) return;
-        if (bytes === 0 && !incomplete) throw new Error('voice_upstream_failed');
+        if (bytes === 0 && !incomplete && !finishedSilently()) throw new Error('voice_upstream_failed');
       }
       if (!textOnly) message.content = exact?.text ?? segments.map(segment => segment.text).join('');
       messageBytesCache.delete(message);
