@@ -198,6 +198,34 @@ describe('transcript Find model', () => {
         expect(revealed).toEqual(['target']);
         expect(model.status).toMatchObject({ kind: 'results', current: 1, total: 2 });
     });
+    it('reveals the exact Memory hit when the cold transcript hydrates after an unavailable jump', async () => {
+        const query = 'lastbamberwren';
+        let messages: Message[] = [];
+        const revealed: string[] = [];
+        const model = createTranscriptFindModel({
+            readCorpus: () => ({ messages, history: { isLoaded: messages.length > 0, hasOlder: false, isLoadingOlder: false } }),
+            loadPage: null,
+            jumpToTarget: async (target) => {
+                expect(target).toEqual({ kind: 'seq', seq: 1, exact: true });
+                return { status: 'not-found', reason: 'unavailable' };
+            },
+            reveal: async (match) => { revealed.push(match.messageId); },
+        });
+        await model.applySeed({ query, options: { matchCase: false, regex: false }, target: { kind: 'seq', seq: 1 } });
+
+        messages = [message('other-hit', query, 2)];
+        model.refresh();
+        await model.settled();
+        expect(revealed).toEqual([]);
+        expect(model.getSnapshot()).toMatchObject({ seedUnavailable: true, status: { current: null, total: 1 } });
+
+        messages = [message('addressed-hit', query, 1), ...messages];
+        model.refresh();
+        await model.settled();
+        expect(revealed).toEqual(['addressed-hit']);
+        expect(model.getOverview().currentMessageId).toBe('addressed-hit');
+        expect(model.getSnapshot()).toMatchObject({ seedUnavailable: false, status: { current: 1, total: 2 } });
+    });
     it('keeps a deleted History hit unselected until Next is pressed', async () => {
         const revealed: string[] = [];
         const model = createTranscriptFindModel({

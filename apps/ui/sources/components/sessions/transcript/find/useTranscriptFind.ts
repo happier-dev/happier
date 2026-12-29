@@ -367,7 +367,10 @@ export function createTranscriptFindModel(input: TranscriptFindModelInput) {
             const target = seedTarget;
             const foundIndex = searching === 'seed' ? -1 : matches.findIndex((match) => messageMatchesTarget(match.message, target));
             setCurrent(foundIndex >= 0 ? matches[foundIndex]! : null, foundIndex);
-            if (current) seedTarget = null;
+            if (current) {
+                seedTarget = null;
+                failedSearch = null;
+            }
         } else {
             const prevCurrent = current;
             const foundIndex = prevCurrent ? matches.findIndex((match) => sameMatch(prevCurrent, match)) : -1;
@@ -523,12 +526,12 @@ export function createTranscriptFindModel(input: TranscriptFindModelInput) {
                 await input.afterLoad?.();
                 if (!snapshot.open || token !== operation) return;
                 searching = null;
-                const unavailable = result.status === 'not-found' || result.status === 'aborted';
-                if (unavailable) {
-                    seedTarget = null;
+                if (result.status === 'not-found' || result.status === 'aborted') {
+                    // A cold transcript can still publish the exact hit after the viewport jump settles.
+                    if (result.status === 'aborted' || result.reason !== 'unavailable') seedTarget = null;
                     failedSearch = 'seed';
                 }
-                await recompute(false, !unavailable);
+                await recompute(false, true);
             })().catch(() => {
                 if (!snapshot.open || token !== operation) return;
                 searching = null;
