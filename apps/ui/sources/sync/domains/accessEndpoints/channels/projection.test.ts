@@ -106,7 +106,7 @@ describe('access channel projection', () => {
         }));
     });
 
-    it('surfaces native tunnel transport diagnostics as access-channel limitations', async () => {
+    it('shows native tunnel failures on a separate channel beside a live tunnel', async () => {
         const loaded = await import('./buildProjection').catch(() => null);
         expect(loaded).not.toBeNull();
 
@@ -115,7 +115,7 @@ describe('access channel projection', () => {
                 endpoint({
                     id: 'ssh-tunnel-native:key-a',
                     source: 'ssh-tunnel-native',
-                    label: 'Phone SSH tunnel',
+                    label: 'Alpha',
                     reachability: 'loopback',
                     hostedHttpsCompatibility: 'not-applicable',
                     durability: 'session',
@@ -130,7 +130,7 @@ describe('access channel projection', () => {
                 },
                 {
                     id: 'native-ssh.host-key-untrusted',
-                    severity: 'warning',
+                    severity: 'error',
                     message: 'settings.accessEndpoints.limitation.host-key-untrusted',
                 },
                 {
@@ -161,9 +161,15 @@ describe('access channel projection', () => {
             ],
         });
 
-        expect(channels[0]?.limitations).toEqual(expect.arrayContaining([
+        expect(channels).toHaveLength(2);
+        expect(channels[0]).toMatchObject({ label: 'Alpha', endpointIds: ['ssh-tunnel-native:key-a'] });
+        expect(channels[0]?.limitations.map((limitation) => limitation.reason)).toEqual([
+            'this-device-only', 'not-hosted-web-compatible', 'not-public-share-url', 'session-scoped', 'foreground-only',
+        ]);
+        expect(channels[1]).toMatchObject({ kind: 'ssh-tunnel-native', endpointIds: [] });
+        expect(channels[1]?.limitations).toEqual(expect.arrayContaining([
             expect.objectContaining({ reason: 'authentication-failed', severity: 'error' }),
-            expect.objectContaining({ reason: 'host-key-untrusted', severity: 'warning' }),
+            expect.objectContaining({ reason: 'host-key-untrusted', severity: 'error' }),
             expect.objectContaining({ reason: 'host-key-rejected', severity: 'error' }),
             expect.objectContaining({ reason: 'host-key-mismatch', severity: 'error' }),
             expect.objectContaining({ reason: 'remote-service-unreachable', severity: 'error' }),
