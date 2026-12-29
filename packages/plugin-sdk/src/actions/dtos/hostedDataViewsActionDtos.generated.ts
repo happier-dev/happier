@@ -47,6 +47,7 @@ export type HostedDataViewsActionResultById = {
         sourceKind: 'analytics_view' | 'database_query';
         rowCount: number;
         projection: JsonValue;
+        sourceRevision?: number | undefined;
     };
     readonly "dataViews.hosted.invalidate": {
         ok: false;

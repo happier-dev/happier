@@ -3760,6 +3760,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.createDesign'
     | 'plugins.design.ui.createDesigns'
     | 'plugins.design.ui.createFolder'
+    | 'plugins.design.ui.createOrAttachASystemFor'
     | 'plugins.design.ui.createSlides'
     | 'plugins.design.ui.createSlides2'
     | 'plugins.design.ui.created'
@@ -3882,6 +3883,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.edited'
     | 'plugins.design.ui.edited2'
     | 'plugins.design.ui.editingAnAffectedFrameMay'
+    | 'plugins.design.ui.editsSavedOnThisDevice'
     | 'plugins.design.ui.effects'
     | 'plugins.design.ui.elementChanged'
     | 'plugins.design.ui.elevated'
@@ -4386,6 +4388,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.openInDetails2'
     | 'plugins.design.ui.openInSocialComposer'
     | 'plugins.design.ui.openInStudio'
+    | 'plugins.design.ui.openPack'
     | 'plugins.design.ui.openPreview'
     | 'plugins.design.ui.openSession'
     | 'plugins.design.ui.openTheSessionComposerTo'
@@ -15645,6 +15648,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.createDesign",
   "plugins.design.ui.createDesigns",
   "plugins.design.ui.createFolder",
+  "plugins.design.ui.createOrAttachASystemFor",
   "plugins.design.ui.createSlides",
   "plugins.design.ui.createSlides2",
   "plugins.design.ui.created",
@@ -15767,6 +15771,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.edited",
   "plugins.design.ui.edited2",
   "plugins.design.ui.editingAnAffectedFrameMay",
+  "plugins.design.ui.editsSavedOnThisDevice",
   "plugins.design.ui.effects",
   "plugins.design.ui.elementChanged",
   "plugins.design.ui.elevated",
@@ -16271,6 +16276,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.openInDetails2",
   "plugins.design.ui.openInSocialComposer",
   "plugins.design.ui.openInStudio",
+  "plugins.design.ui.openPack",
   "plugins.design.ui.openPreview",
   "plugins.design.ui.openSession",
   "plugins.design.ui.openTheSessionComposerTo",
