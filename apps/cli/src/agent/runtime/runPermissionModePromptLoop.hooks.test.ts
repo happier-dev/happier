@@ -640,7 +640,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
       const log = vi.spyOn(logger, 'infoFile').mockImplementation(() => undefined);
       const runtime = createRuntime();
       const runnerLifetime = new AbortController();
-      const replacementStarted = createDeferred<void>();
+      const connectionDropped = createDeferred<void>();
       const replacement = createServer(servePrompt);
       const originalStateFile = configuration.daemonStateFile;
       const daemonStateFile = join(directory, 'daemon.state.json');
@@ -658,7 +658,6 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
         readNativeSessionId: () => 'provider-session-1',
         daemonBridge: {
           resolvePrompt: async ({ signal }) => {
-            if (replacementInputQueued) replacementStarted.resolve();
             const result = await resolveCurrentAgentRuntimeDaemonTurnContributions({
               authority, requestId: 'retained-prompt', request: { kind: 'prompt' },
               signal: replacementInputQueued ? runnerLifetime.signal : signal,
@@ -686,16 +685,20 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
             errorCode: 'agent_runtime_daemon_service_generation_not_current', actionPhase: 'agent_runtime.daemon_result' },
           { localId: 'broker-refusal', status: 200, responseCode: 'broker_unavailable',
             errorCode: 'broker_unavailable', actionPhase: 'agent_runtime.daemon_result' },
-          { localId: 'lost-reply', errorCode: 'native_agent_privileged_effect_authority_unavailable', actionPhase: 'agent_runtime.daemon_response' },
         ] as const;
         // Keep one runner and one loop. Advance the fixture only once the actual
         // Provider dispatch or the pre-turn failure completes.
         let next = 0;
         const configureNextEndpoint = async () => {
           const failure = cases[next];
-          if (!failure) return await closeEndpoint();
-          if (failure.localId === 'lost-reply') serve = (_request, response) => response.destroy();
-          else serve = (_request, response) => {
+          if (!failure) {
+            serve = (_request, response) => {
+              response.destroy();
+              connectionDropped.resolve();
+            };
+            return;
+          }
+          serve = (_request, response) => {
             response.writeHead(failure.status, { 'content-type': 'application/json' });
             response.end(JSON.stringify({ ok: false, error: {
               code: failure.responseCode, message: 'Private fixture diagnostic',
@@ -721,9 +724,8 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
             return { text: 'continue after replacement', localId: 'during-replacement' };
           },
         });
-        await Promise.race([replacementStarted.promise, running]);
-        // Let the stopped listener refuse the connection with publication still withheld.
-        await new Promise(resolve => setTimeout(resolve, 100));
+        await Promise.race([connectionDropped.promise, running]);
+        await closeEndpoint();
         expect(runtime.sendTurnPrompt).toHaveBeenCalledTimes(1);
         expect(onPromptFailure).toHaveBeenCalledTimes(cases.length);
         replacement.listen(0, '127.0.0.1');
