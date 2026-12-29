@@ -197,20 +197,21 @@ test('a run ends the programs left in its folders, also those in a scope of thei
   assert.equal(alive('checkout'), true);
 });
 
-test('a run gives its place back before its files are removed', { skip }, async t => {
+test('a run whose folder cannot stay gives its place back before its files are removed', { skip }, async t => {
   const { run, base, worker } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1 }] }));
   const rm = execFileSync('sh', ['-c', 'command -v rm'], { encoding: 'utf8' }).trim();
   writeFileSync(join(base, 'bin/rm'), `#!/bin/sh\nfor last; do :; done\ncase "$last" in */run/runs/*|runs/*) [ ! -e "$last/package.json" ] || sleep 4 ;; esac\nexec ${rm} "$@"\n`, { mode: 0o755 });
-  const own = '(cd "$TMPDIR" && exec sleep 300 >/dev/null 2>&1 </dev/null &); echo $PWD';
+  // Sources in a closed folder are made anew.
+  const own = '(cd "$TMPDIR" && exec sleep 300 >/dev/null 2>&1 </dev/null &); chmod a-w packages/a/src; echo $PWD';
   const [first, second] = [run('--target=w', '--', 'sh', '-c', own), run('--target=w', '--', 'pwd')];
   assert.equal(second.stdout, first.stdout, second.stderr);
   assert.doesNotMatch(second.stderr, /places for large runs are taken/);
   const runs = join(worker, '.happier-stack/run/runs');
-  while (readdirSync(runs).length) await sleep(100, null, { signal: t.signal });
+  while (readdirSync(runs).some(name => name.startsWith('gone.'))) await sleep(100, null, { signal: t.signal });
 });
 
-test('a worker gets the files as they are now and keeps nothing of the run', { skip }, async t => {
+test('a worker gets the files as they are now and keeps nothing that the run made', { skip }, async t => {
   const { run, start, write, repo, worker } = checkout(t);
   const show = ['--cwd=packages/b', '--target=w', '--', 'sh', '-c',
     'node -p "require(\'@happier-dev/a\')"; node -p "require(\'plain-name\')"; ls ../../gone.txt; git ls-files ../a | wc -l; echo changed > ../a/package.json; exit 3'];
@@ -237,8 +238,9 @@ test('a worker gets the files as they are now and keeps nothing of the run', { s
   child.kill('SIGKILL');
   await gone(marker);
   const runs = join(worker, '.happier-stack/run/runs');
-  for (let i = 0; i < 50 && readdirSync(runs).length; i++) await sleep(200);
-  assert.deepEqual(readdirSync(runs), []);
+  const left = () => ['left', 'node_modules'].filter(name => existsSync(join(runs, 'large-1.copy', name)));
+  for (let i = 0; i < 50 && left().length; i++) await sleep(200);
+  assert.deepEqual([readdirSync(runs), left()], [['large-1.copy'], []], 'only the sources, for the next run');
   const kept = text => {
     const id = createHash('sha1').update(`blob ${Buffer.byteLength(text)}\0${text}`).digest('hex');
     return join(worker, '.happier-stack/run/files', id.slice(0, 2), id);
@@ -287,7 +289,7 @@ test('a place keeps the sources for its next run, and nothing that the last one 
   assert.deepEqual(probe().texts, third.texts);
   // Another kind of run writes into its sources, so it gets copies in a folder of its own.
   const copies = run('--target=w', '--', 'sh', '-c', 'pwd; echo changed >packages/a/src/index.js');
-  assert.match(copies.stdout, /small-1\.own$|large-1\.own$/mu);
+  assert.match(copies.stdout, /small-1\.copy$|large-1\.copy$/mu);
   assert.equal(readFileSync(join(left, 'packages/a/src/index.js'), 'utf8'), 'module.exports = "committed";\n');
 });
 
@@ -317,13 +319,13 @@ test('the bytes that arrive on a worker are those of the last edit', { skip }, t
 test('a run stops when the folder of an earlier one cannot be removed', { skip: skip || (process.getuid() === 0 && 'root may remove everything') }, t => {
   const { run, worker } = checkout(t);
   const runs = join(worker, '.happier-stack/run/runs');
-  mkdirSync(join(runs, 'large-1.own/old'), { recursive: true });
+  mkdirSync(join(runs, 'large-1.copy/old'), { recursive: true });
   chmodSync(runs, 0o555);
   const result = run('--target=w', '--', 'echo', 'started');
   chmodSync(runs, 0o755);
   assert.equal(result.status, 75, result.stderr);
   assert.equal(result.stdout, '');
-  assert.match(result.stderr, /could not remove \S+\/runs\/large-1\.own on /);
+  assert.match(result.stderr, /could not remove \S+\/runs\/large-1\.copy on /);
 });
 
 test('a lost connection is not reported as the result of the command', { skip }, t => {
@@ -518,27 +520,27 @@ test('a run that names its test files does not wait for a large one', { skip }, 
   assert.match(plain.stdout, /\/runs\/small-1\//, plain.stderr);
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'all'], { cwd: repo });
   const types = run('--target=w', '--base=HEAD', '--', 'sh', '-c', 'pwd; : typecheck');
-  assert.match(types.stdout, /\/runs\/large-1(?:\.own)?\n/, types.stderr);
+  assert.match(types.stdout, /\/runs\/large-1(?:\.copy)?\n/, types.stderr);
   // The types of one package take 2 GB, those of an app many times that.
   for (const [folder, size] of [['packages/b', 'small'], ['apps/cli', 'large']]) {
     const own = run('--target=w', '--base=HEAD', '--', 'sh', '-c', `pwd; : --dir ${folder} typecheck`);
-    assert.match(own.stdout, new RegExp(`/runs/${size}-1(?:\\.own)?\n`), own.stderr);
+    assert.match(own.stdout, new RegExp(`/runs/${size}-1(?:\\.copy)?\n`), own.stderr);
   }
   // The checks of the documentation take less than 3 GB; an open checkout is no reason for a large place.
   for (const command of ['pnpm --dir apps/docs run types:check', 'pnpm --dir apps/docs run check:content', 'pnpm run tsc -p packages/b/tsconfig.json --noEmit']) {
     const docs = run('--target=w', '--', 'sh', '-c', `pwd; : ${command}`);
-    assert.match(docs.stdout, /\/runs\/small-\d(?:\.own)?\n/, docs.stderr);
+    assert.match(docs.stdout, /\/runs\/small-\d(?:\.copy)?\n/, docs.stderr);
   }
   const all = run('--target=w', '--', 'sh', '-c', 'pwd; : pnpm run tsc -p packages/tests/tsconfig.json');
-  assert.match(all.stdout, /\/runs\/large-\d(?:\.own)?\n/, all.stderr);
+  assert.match(all.stdout, /\/runs\/large-\d(?:\.copy)?\n/, all.stderr);
   // A journey starts a Server, a daemon and an Agent.
   const journey = run('--target=w', '--base=HEAD', '--', 'node', '-p', 'process.cwd()', 'suites/a.slow.e2e.test.ts');
-  assert.match(journey.stdout, /\/runs\/large-1(?:\.own)?\n/, journey.stderr);
+  assert.match(journey.stdout, /\/runs\/large-1(?:\.copy)?\n/, journey.stderr);
   const marker = 300_000 + process.pid;
   const large = start('--target=w', '--', 'sh', '-c', `echo started; sleep ${marker}`);
   await new Promise(resolve => large.stdout.once('data', resolve));
   const small = run('--target=w', '--', 'node', 'a.test.js');
-  assert.match(small.stdout, /\/runs\/small-1(?:\.own)?\n/, small.stderr);
+  assert.match(small.stdout, /\/runs\/small-1(?:\.copy)?\n/, small.stderr);
   large.kill('SIGKILL');
   await gone(marker);
 });
@@ -790,7 +792,7 @@ test('a worker takes as many small runs at once as its list entry says', { skip 
   const second = start('--target=w', '--', 'sh', '-c', 'pwd', 'a.test.js');
   const output = new Promise(resolve => { let text = ''; second.stdout.on('data', chunk => { text += chunk; }); second.once('close', () => resolve(text)); });
   // A large run has a place of its own. It takes longer than the second one needs to find a free place.
-  assert.match(run('--target=w', '--', 'pwd').stdout, /\/runs\/large-1\.own\n/);
+  assert.match(run('--target=w', '--', 'pwd').stdout, /\/runs\/large-1\.copy\n/);
   first.kill('SIGKILL');
   assert.match(await output, /\/runs\/small-1\n/);
   await gone(marker);
@@ -1277,6 +1279,33 @@ test('a folder whose files are gone here is gone in the next run too, whichever 
   rmSync(join(repo, 'packages/a/first'), { recursive: true });
   rmSync(join(repo, 'packages/a/second'), { recursive: true });
   assert.deepEqual(folders(), ['package.json', 'src']);
+});
+
+test('a run that may write takes over the copies of an earlier one, whatever place that had, except those it touched', { skip }, t => {
+  const { run, write } = checkout(t);
+  const probe = then => {
+    const result = run('--target=w', '--', 'bash', '-c', `pwd; cat packages/a/src/index.js; stat -c %i packages/c/src/index.js; ls packages/a; ${then}`);
+    assert.equal(result.status, 0, result.stderr);
+    const [place, text, copy, ...files] = result.stdout.trim().split('\n');
+    return { place, text, copy, files };
+  };
+  const written = 'cp -p packages/a/src/index.js "$TMPDIR/before"; echo changed >packages/a/src/index.js; touch -r "$TMPDIR/before" packages/a/src/index.js; echo new >packages/a/new.js';
+  write('packages/a/src/index.js', 'one\n');
+  const first = probe(written);
+  const second = probe(`${written}; : a.test.js`);
+  assert.notEqual(second.place, first.place);
+  assert.deepEqual(second, { ...first, place: second.place });
+  assert.equal(first.text, 'one');
+  write('packages/a/src/index.js', 'two\n');
+  assert.equal(probe(':').text, 'two');
+  assert.equal(probe(':').copy, first.copy);
+});
+
+test('an installation reads the sources without copying them', { skip }, t => {
+  const { run, write } = checkout(t);
+  write('package.json', '{"name":"root","private":true,"scripts":{"postinstall":"stat -c %h packages/a/src/index.js >links.txt"}}');
+  const result = run('--target=w', '--', 'cat', 'links.txt');
+  assert.ok(Number(result.stdout) > 1, result.stdout + result.stderr);
 });
 
 test('a worker installs again only for what an installation reads, and keeps the copies of versions that take turns', { skip }, t => {
