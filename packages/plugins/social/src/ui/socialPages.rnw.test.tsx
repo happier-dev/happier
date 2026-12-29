@@ -387,7 +387,7 @@ describe('Social native surfaces', () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const saved = { id: 'retained-inventory-failure', account: nativeAccount, scheduledAt: NOW,
       parts: [{ text: 'Retained release after inventory failure' }], automation: null,
-      outcome: { status: 'failed', code: 'rate_limited' } };
+      outcome: { status: 'failed', code: 'provider_rejected' } };
     const inventory = Promise.withResolvers<typeof nativeAccounts>();
     let accountReads = 0;
     let historyReads = 0;
@@ -417,7 +417,7 @@ describe('Social native surfaces', () => {
     expect(historyReads).toBe(1);
     await page.press(await buttonNamed(page, 'Retained release after inventory failure'));
     const detail = byTestId('social.post.detail.retained-inventory-failure');
-    expect(detail?.textContent).toContain('Choose Post now to try again, or cancel the post.');
+    expect(detail?.textContent).toContain('did not accept this post. Choose Post now to try again, or cancel the post.');
     expect(detail?.textContent).not.toContain('Open it to see what to do next');
     expect(await page.getByRole('button', { name: 'Post now' })).toBeDefined();
   });
@@ -2273,6 +2273,7 @@ describe('Growth → Social → New post', () => {
 
   it('submits one publication and retries only a refused target', async () => {
     const sends: string[][] = [];
+    const retry = Promise.withResolvers<void>();
     const schedule = vi.fn(() => { throw new PluginError({ code: 'provider_unavailable' }); });
     const page = await liveComposer(['mastodon', 'x', 'bluesky', 'threads'], () => null, {
       presentActionFailure: () => ({ reason: 'This isn’t available right now.', nextStep: null, technicalDetails: [] }),
@@ -2282,11 +2283,12 @@ describe('Growth → Social → New post', () => {
       'post-publish': input => {
         const targets = (input as { targets?: { account: ReturnType<typeof accountFor> }[] }).targets ?? [];
         sends.push(targets.map(({ account }) => account.accountId));
-        return { targets: targets.map(({ account }) => {
+        const reply = { targets: targets.map(({ account }) => {
           if (account.accountId === 'mastodon') return { account, outcome: { status: 'outcome_unknown', posts: [], failedIndex: 0 } };
           if (account.accountId === 'bluesky' && sends.length === 1) return { account, outcome: { status: 'failed', cause: { code: 'provider_rejected' } } };
           return { account, outcome: { status: 'published', posts: [] } };
         }) };
+        return sends.length === 1 ? reply : retry.promise.then(() => reply);
       },
     });
     await page.press(await page.getByRole('radio', { name: 'Schedule' }));
@@ -2303,6 +2305,8 @@ describe('Growth → Social → New post', () => {
     expect(document.body.textContent).not.toContain('provider_rejected');
     await page.press(await buttonNamed(page, 'Retry 1 account'));
     expect(sends).toEqual([['mastodon', 'x', 'bluesky', 'threads'], ['bluesky']]);
+    expect(byTestId('social.compose.target.bluesky')?.textContent).not.toContain('did not accept');
+    await act(async () => { retry.resolve(); });
     expect(byTestId('social.compose.footer')?.textContent).not.toContain('post was refused');
     expect(byTestId('social.compose.target.mastodon')?.textContent).toContain('Check the profile');
   });

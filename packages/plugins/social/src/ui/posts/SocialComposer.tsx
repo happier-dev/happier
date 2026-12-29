@@ -53,6 +53,7 @@ import {
   formatLocalizedNumber,
   networkLabelForAccounts,
   networkName,
+  rejectedWords,
   type SocialClock,
   type SocialTranslate,
 } from './postWords.js';
@@ -297,10 +298,7 @@ function targetKey(account: SocialAccountFacts) {
 function failureLine(t: SocialTranslate, target: SocialDraftTarget, code: string): string {
   if (code === 'reconnect_required')
     return t('plugins.social.compose.reconnect', 'Reconnect it in Settings to post');
-  if (code === 'provider_rejected')
-    return t('plugins.social.compose.failed.rejected', '{network} did not accept this post.', {
-      network: networkName(target.account.network, target.account.networkLabel),
-    });
+  if (code === 'provider_rejected') return rejectedWords(t, target.account);
   return t('plugins.social.compose.failed', 'This post was not sent.');
 }
 
@@ -939,10 +937,12 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
       >
         {all.map((target) => {
           const key = targetKey(target.account);
-          const settlement = settled.get(key);
+          const lastSettlement = settled.get(key);
           const on =
-            selected.includes(key) && canSubmitTarget(settlement) &&
+            selected.includes(key) && canSubmitTarget(lastSettlement) &&
             !target.account.reconnectRequired;
+          // The refusal of the last try says nothing about the one running now.
+          const settlement = busy && on ? undefined : lastSettlement;
           return (
             <Item
               key={key}

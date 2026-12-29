@@ -41,6 +41,7 @@ import {
   attentionWords,
   compactNumber,
   previewNetwork,
+  rejectedWords,
   timeWords,
   whenWords,
   type SocialClock,
@@ -302,7 +303,10 @@ export function QueuedPostDetail(
           post.parts.length,
         );
   const attentionReason = post.attention?.kind === 'failed'
-    ? t('plugins.social.detail.failed.reason', 'Choose Post now to try again, or cancel the post.')
+    ? [
+        ...(post.attention.code === 'provider_rejected' ? [rejectedWords(t, post.account)] : []),
+        t('plugins.social.detail.failed.reason', 'Choose Post now to try again, or cancel the post.'),
+      ].join(' ')
     : attention?.reason;
   const preview = published ? (
     <PublishedPostDetail post={published} clock={clock} intents={intents} mark={props.mark} narrow={props.narrow} />

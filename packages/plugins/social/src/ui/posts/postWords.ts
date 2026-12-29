@@ -101,6 +101,13 @@ export function groupTitle(
 }
 
 /** The state word and the one reason line that says why, in the person's words; never a refusal code. */
+/** The network itself refused this post. */
+export function rejectedWords(t: SocialTranslate, account: Pick<SocialAccountFacts, 'network' | 'networkLabel'>): string {
+  return t('plugins.social.compose.failed.rejected', '{network} did not accept this post.', {
+    network: networkName(account.network, account.networkLabel),
+  });
+}
+
 export function attentionWords(
   t: SocialTranslate,
   attention: SocialPostAttention,
