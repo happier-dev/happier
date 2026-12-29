@@ -1237,9 +1237,10 @@ export const DeploymentEnvironmentDraft = React.memo(
             }
           }
           const hostedCreate = actions.createHosted;
-          if (place.kind === 'home' && (platformEnvironment?.projectSourceId || platformEnvironment?.newProject) && branch && hostedCreate) {
-            const hostedProject = platformEnvironment.newProject ? { newProject: platformEnvironment.newProject }
-              : { projectSourceId: platformEnvironment.projectSourceId! };
+          const hostedPlace: Readonly<{ projectSourceId?: string; newProject?: NonNullable<typeof hostedNewProject> }> = platformEnvironment ?? {};
+          const hostedProject = hostedPlace.newProject ? { newProject: hostedPlace.newProject }
+            : hostedPlace.projectSourceId ? { projectSourceId: hostedPlace.projectSourceId } : null;
+          if (place.kind === 'home' && hostedProject && branch && hostedCreate) {
             createdNewProject = 'newProject' in hostedProject;
             // The Home places the repository Environment with no Machine; that shape carries no Review to prepare.
             const input = { ...hostedProject, controllerMachineId: null, purpose: 'standard' as const, name: name.trim(),
