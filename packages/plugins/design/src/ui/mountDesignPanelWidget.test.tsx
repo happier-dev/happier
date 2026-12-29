@@ -2466,7 +2466,7 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(preview?.style.getPropertyValue('--sc-preview')).toBe('#123');
     });
 
-    it('draws the Mix at the viewer width in the saved mode without saving that width', async () => {
+    it('draws the Mix at the viewer width and sends it without saving that width', async () => {
         const { native, hostApi } = await mixedDesigns();
         const original = native.rows.get('destination')!;
         delete original.breakpoints;
@@ -2492,6 +2492,10 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(preview?.style.width).toBe('511px');
         const drawing = preview?.querySelector('.dpc-host')?.shadowRoot;
         expect(drawing?.querySelector<HTMLElement>('[data-sc-frame]')?.style.getPropertyValue('--sc-mix')).toBe('#123');
+        await page.click('Implement');
+        expect((await deliveredFrame(native)).bundle.destination.viewports).toEqual([
+            { id: 'bp-511', width: 511, height: 844 },
+        ]);
         await page.click('Apply to Pricing');
         expect(native.revisions.get('destination')?.bodyVersion).toBe(2);
         expect(native.rows.get('destination')?.breakpoints).toBeUndefined();

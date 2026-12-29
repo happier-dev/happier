@@ -828,43 +828,67 @@ it('does not send a revision while background removal is still saving', async ()
     expect(handoffs).toHaveLength(1);
 });
 
-it('hands a frame opened in Studio to a new Session from Export / Code', async () => {
+it.each(['new', 'existing'] as const)('hands the personal viewport shown in Design to the %s Session', async target => {
     const { root, context, work, artifact, discussions } = studioFixture(1440);
-    Object.values(work.frames)[0]!.layerTree = importDesignHtml('<h1>Autumn sale</h1>');
-    const openNewSession = vi.fn(async (_request: { prompt?: string; attachments?: readonly { value: { value: unknown } }[] }) => {});
+    const frame = Object.values(work.frames)[0]!;
+    frame.layerTree = importDesignHtml('<h1>Autumn sale</h1>');
+    const sessionId = 'receiving-session';
+    const home = await createDesignMixFixture({ targetSession: { serverId: 'home', sessionId } });
+    onTestFinished(() => home.dispose());
+    home.rows.set(artifact.artifactId, work);
+    home.revisions.set(artifact.artifactId, artifact.revision);
+    const openNewSession = vi.fn(async (_request: Parameters<PluginUiHostApi['openNewSession']>[0]) => ({ kind: 'opened' as const }));
     await act(() => mountDesignPageFixture({
-        ...context, launchInput: { artifactId: 'work' },
+        ...context,
+        ...(target === 'existing' ? {
+            subPath: '',
+            surface: { ...context.surface, target: { kind: 'session' as const, sessionId } },
+            launchInput: { artifactId: 'work', frameId: frame.frameId },
+        } : { launchInput: { artifactId: 'work' } }),
         hostApi: {
             openNewSession, replacePageLocation: async (subPath: string) => ({ subPath }),
             async watchResource() { return { dispose() {} }; },
             async readResource() { throw new PluginError({ code: 'plugin_resource_unavailable' }); },
-            async executeAction(id: string) {
-                if (id === 'artifact.get') return { artifact: { ...artifact, body: JSON.stringify(work) } };
-                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            async executeAction(id: string, input: JsonValue) {
+                if (id === 'artifact.get') return home.executeNative(id, input);
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: { breakpoints: [640], alwaysIncludePersonalBreakpoints: true } };
                 if (id === 'discussion.list') return discussions;
                 if (id === DESIGN_ACTION_IDS.exportCode) return { code: '<main />' };
+                if (id === DESIGN_ACTION_IDS.mixHandoff) return home.invoke(id, input);
                 throw new Error(id);
             },
         },
     }));
     const button = (label: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === label);
-    await act(async () => button('Export / Code')!.click());
+    await vi.waitFor(() => expect(root.querySelector('[aria-label="Design canvas"]')?.textContent).toContain('Tablet640'));
+    if (target === 'new') await act(async () => button('Export / Code')!.click());
     expect(button('Implement')).toBeDefined();
     await act(async () => button('Implement')!.click());
-    expect(openNewSession).toHaveBeenCalledOnce();
-    // The new Session's composer opens over the page: the menu makes way for it.
-    expect(button('Implement')).toBeUndefined();
-    const request = openNewSession.mock.calls[0]![0];
-    const frame = Object.values(work.frames)[0]!;
-    expect(request.prompt).toContain('Build the attached design');
-    // The design itself travels with the request, pinned to the revision on screen.
-    expect(request.attachments?.[0]?.value.value).toMatchObject({
-        destination: { ref: { artifactId: 'work' }, revision: artifact.revision, frameId: frame.frameId, frameRevision: frame.frameRevision },
-        bundle: { destination: {
-            frame: { layerTree: frame.layerTree },
-            viewports: work.viewports.map(({ id, width, height }) => ({ id, width, height })),
-        } },
-    });
+    const authored = openNewSession.mock.calls[0]?.[0];
+    const sent = home.sends[0];
+    if (target === 'new') {
+        expect(openNewSession).toHaveBeenCalledOnce();
+        expect(button('Implement')).toBeUndefined();
+        expect(authored?.prompt).toContain('Build the attached design');
+    } else {
+        expect(sent?.session).toEqual({ serverId: 'home', sessionId });
+        expect(sent?.input.text).toContain('Build the attached design');
+    }
+    const attachment = (target === 'new' ? authored?.attachments : sent?.input.attachments)?.[0];
+    expect(attachment).toBeDefined();
+    const delivered = await home.resolveAttachment(attachment!);
+    expect(delivered.attachments.map(item => item.status === 'ready' && JSON.parse(item.context!))).toMatchObject([
+        {
+            destination: { ref: { artifactId: 'work' }, revision: artifact.revision, frameId: frame.frameId, frameRevision: frame.frameRevision },
+            bundle: { destination: {
+                frame: { layerTree: frame.layerTree },
+                viewports: [
+                    ...work.viewports.map(({ id, width, height }) => ({ id, width, height })),
+                    { id: 'bp-640', width: 640, height: 1024 },
+                ],
+            } },
+        },
+    ]);
 });
 
 it('retries the same revision after a typed package transfer failure', async () => {

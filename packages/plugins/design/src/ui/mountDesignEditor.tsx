@@ -283,7 +283,7 @@ export type DesignEditorMountInput = Readonly<{
   initialProposalRef?: DiscussionOpenedMessageV1['messageRef'];
   onInitialProposalDisposition?(result: { kind: 'accepted'; revision: ArtifactRevisionV1 } | { kind: 'declined' }): void;
   /** Implement the saved frame, or return the revision chosen elsewhere so the editor can show it first. */
-  onImplement?(saved: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work'>, frameId: string): Promise<ArtifactRevisionV1 | void>;
+  onImplement?(saved: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work' | 'breakpointProjection'>, frameId: string): Promise<ArtifactRevisionV1 | void>;
   figmaImport?: Readonly<{
     projectKey?: string;
     projectSourceId?: string;
@@ -3570,7 +3570,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function implementFrame(frameId: string) {
     const saved = await savedWork({ leaveRetryVisible: true });
     if (!saved?.artifact) return;
-    const chosen = await input.onImplement!({ artifactId: saved.artifact.ref.artifactId, revision: saved.artifact.revision, work: saved.work }, frameId);
+    const chosen = await input.onImplement!({
+      artifactId: saved.artifact.ref.artifactId, revision: saved.artifact.revision, work: saved.work, breakpointProjection,
+    }, frameId);
     if (chosen) {
       const failure = await enqueue(() => reopen(undefined, chosen), false, async () => {});
       if (failure) throw failure.cause;

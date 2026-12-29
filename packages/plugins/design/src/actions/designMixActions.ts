@@ -15,12 +15,13 @@ import { designPackageAssetIdFromSha256, encodeDesignPackageV1, fontFaceIdentity
     type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from '../artifacts/designPackageV1.js';
 import { designId } from '../artifacts/designMarkup.js';
 import { buildDesignHandoffBundle } from '../artifacts/designExport.js';
+import { DesignBreakpointProjectionSchema, type DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
 import { designMixComponentKey, designPartName } from '../artifacts/designLayerNames.js';
 import { collectDesignLayerCopy, collectDesignLayerSubtree, copyDesignLayerParameters, editDesignWorkLayers, remapDesignLayerCopy, DesignFrameV1Schema, type DesignLayerEditV1, type DesignFrameV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { DesignExploreAttachmentValueSchema, designExploreDispatchContext, DesignPanelKeepSchema, DesignPinnedFrameSchema as pinnedFrame } from '../artifacts/designExplore.js';
 import { designPanelVariantRevisionKey } from '../workflows/designPanelResults.js';
 import { DESIGN_EXPLORE_RENDERER } from '../ui/designPage.js';
-import { designFrameViewports } from '../ui/editor/designWorkProjection.js';
+import { designFrameViewports, designViewports } from '../ui/editor/designWorkProjection.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { conflict, defineDesignAccountAction, designActionJsonSchema, designArtifactRef, designArtifactRevision,
     designRepoWorkRef, designRepoSaveBasis, designWorkMutation, openDesignWorkRevision, save, saveDesignPackageContent } from './designActions.js';
@@ -87,6 +88,7 @@ const handoffInput = z.strictObject({
     ...mixShape,
     intentNotes,
     draftFrame: DesignFrameV1Schema.optional(),
+    breakpointProjection: DesignBreakpointProjectionSchema.optional(),
     displayedSelection: displayedSelection.optional(),
     sessionId: designId,
     idempotencyKey: PluginSessionInputIdempotencyKeyV1Schema,
@@ -372,15 +374,19 @@ const implementFields = [
 ];
 
 /** What a Session gets to build a design: the request and the pinned design, with its content when that fits a message. */
-export function designImplementMessage(references: MixReferences, composed: Readonly<{ work: DesignWorkV1; frame: DesignFrameV1 }>,
+export function designImplementMessage(references: MixReferences, composed: Readonly<{
+    work: DesignWorkV1; frame: DesignFrameV1; breakpointProjection?: DesignBreakpointProjection;
+}>,
     words: Readonly<{ version: string; selection?: z.infer<typeof displayedSelection>; instructions?: string }>, draftFrame?: DesignFrameV1) {
     const frame = draftFrame ?? composed.frame;
     const work = draftFrame ? { ...composed.work, frames: { ...composed.work.frames, [frame.frameId]: frame } } : composed.work;
-    const viewports = designFrameViewports(work, frame.frameId).map(({ id, width, height }) => ({ id, width, height }));
+    const viewports = designFrameViewports(work, frame.frameId, designViewports(work, composed.breakpointProjection))
+        .map(({ id, width, height }) => ({ id, width, height }));
     const attachment = {
         value: { ...references, bundle: { destination: { ...buildDesignHandoffBundle(composed.work, frame), viewports } } },
         key: computeCanonicalDomainSeparatedDigest('design.mix.attachment.v1', [
             JSON.stringify(references), ...(draftFrame ? [JSON.stringify(draftFrame)] : []),
+            ...(composed.breakpointProjection ? [JSON.stringify(viewports)] : []),
         ]),
         presentation: { label: 'Design selection', icon: 'preview' as const },
     };
@@ -453,7 +459,9 @@ export const designMixActions = {
             const { bodyVersion } = input.destination.revision;
             const version = input.draftFrame ? `This is an unsaved round, drawn from revision ${bodyVersion}.`
                 : input.variants.length ? `This is revision ${bodyVersion} with parts from other designs mixed in.` : `This is revision ${bodyVersion}.`;
-            const { inline, text, attachments } = designImplementMessage(references, composed, { version, selection: input.displayedSelection, instructions: authoredInstructions(input) }, input.draftFrame);
+            const { inline, text, attachments } = designImplementMessage(references,
+                { ...composed, breakpointProjection: input.breakpointProjection },
+                { version, selection: input.displayedSelection, instructions: authoredInstructions(input) }, input.draftFrame);
             if (!inline && input.draftFrame) {
                 refuse('attachment_too_large', 'This draft is too large to attach.');
             }

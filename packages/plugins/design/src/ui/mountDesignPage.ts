@@ -12,6 +12,7 @@ import { PluginUiActionOperationHostReadResultV1ProtocolSchema, projectNativeJso
 import { ProjectsListOutputV1Schema, ProjectPagesListOutputV1Schema, PROJECT_SOURCE_READ_ACTION_ID_V1, ProjectSourceV1Schema, readProjectDesignSystemAttachmentV1 } from '@happier-dev/plugin-sdk/actions';
 import { DesignPreferencesSchema } from '../actions/designWorkBreakpoints.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
 import { designBrowserMedia } from '../render/designBrowserMedia.js';
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
 import { DesignImprovementRoundIdentitySchema, designDisplayedRevision, sameDesignRevision, type DesignImprovementRoundIdentity } from './designDisplayedRevision.js';
@@ -348,8 +349,14 @@ export async function mountDesignPage(context: RenderContext) {
         };
     }
 
-    async function deliverToAgent(input: JsonValue) {
-        const handoff = readDesignHandoff(await executeAction(DESIGN_ACTION_IDS.mixHandoff, input, options));
+    async function deliverToAgent(input: Readonly<Record<string, unknown>>, projection?: DesignBreakpointProjection) {
+        const request = projectNativeJsonValueForTransport({
+            ...input,
+            ...(projection ? { breakpointProjection: {
+                breakpoints: projection.breakpoints, personalBreakpoints: projection.personalBreakpoints,
+            } satisfies DesignBreakpointProjection } : {}),
+        });
+        const handoff = readDesignHandoff(await executeAction(DESIGN_ACTION_IDS.mixHandoff, request, options));
         if (!handoff.delivered && !handoff.approvalPending) {
             const words = handoff.failure
                 ? await designActionFailureWords(hostApi, handoff.failure, options.signal).catch(() => undefined)
@@ -359,7 +366,7 @@ export async function mountDesignPage(context: RenderContext) {
         return handoff;
     }
 
-    async function sendToAgent(opened: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work'>, frameId: string,
+    async function sendToAgent(opened: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work' | 'breakpointProjection'>, frameId: string,
         original?: ArtifactRevisionV1, retained?: DesignPanelCandidateSelection['retainedDraft']) {
         const frame = opened.work.frames[frameId];
         if (!frame) throw new Error(say('plugins.design.ui.thisDesignFrameCouldNot', 'This Design frame could not be sent to the Session.'));
@@ -368,7 +375,7 @@ export async function mountDesignPage(context: RenderContext) {
         const displayedSelection = original && !retained ? sameDesignRevision(original, opened.revision) ? 'drawn' : 'refined' : undefined;
         if (!sessionId) {
             // Studio has no Session of its own: the person picks the project in New Session and sends it there.
-            const { text, attachments } = designImplementMessage({ destination, variants: [] }, { work: opened.work, frame },
+            const { text, attachments } = designImplementMessage({ destination, variants: [] }, { ...opened, frame },
                 { version: `This is revision ${opened.revision.bodyVersion}.`, selection: displayedSelection });
             await hostApi.openNewSession({ prompt: text, attachments }, options);
             return;
@@ -378,7 +385,7 @@ export async function mountDesignPage(context: RenderContext) {
             ...(retained ? { draftFrame: frame } : {}),
             ...(displayedSelection ? { displayedSelection } : {}),
             destination,
-        });
+        }, opened.breakpointProjection);
         showOutcome(handoff.outcome);
     }
 
@@ -1271,9 +1278,9 @@ export async function mountDesignPage(context: RenderContext) {
                                 await sendToAgent(saved, composed.frame.frameId, original);
                                 return;
                             }
-                            const handoff = await deliverToAgent(projectNativeJsonValueForTransport({
+                            const handoff = await deliverToAgent({
                                 ...input, sessionId: id, idempotencyKey: globalThis.crypto.randomUUID(),
-                            }));
+                            }, destination.opened.breakpointProjection);
                             controls.notice({ tone: handoff.approvalPending ? 'waiting' : 'done', text: handoff.outcome });
                         });
                     },
