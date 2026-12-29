@@ -14,6 +14,7 @@ export function ReviewSummaryHost(props: Readonly<{
     scope?: ServerAccountScope | null;
     subject?: string | null;
     rows?: ReviewSummaryProps['rows'];
+    transcriptGlance?: ReviewSummaryProps['glance'];
     more?: ReviewSummaryProps['more'];
     reviewers?: ReviewSummaryProps['reviewers'];
     onOpenReview?: () => void;
@@ -24,9 +25,10 @@ export function ReviewSummaryHost(props: Readonly<{
     progress?: readonly string[];
 }>): React.ReactElement {
     const detail = useReviewDetail(props.reviewId, { scope: props.scope });
-    const glance = projectReviewGlance(undefined, detail.data?.review ?? null,
+    const metadataGlance = projectReviewGlance(undefined, detail.data?.review ?? null,
         { needsYou: detail.data?.human.needsYou, workflowFailureCode: props.workflowFailureCode,
             workflowTranscript: props.workflowTranscript, progress: props.progress });
+    const glance = metadataGlance ?? (detail.error ? props.transcriptGlance : undefined);
     const relevantServerIds = detail.scope ? [detail.scope.serverId] : [];
     if (!glance) return <HomeReachabilityGate variant="line" relevantServerIds={relevantServerIds}>
         {detail.error ? <ReviewReadFailure failure={detail.error} onRetry={detail.refresh} serverId={detail.scope?.serverId} />
@@ -37,8 +39,8 @@ export function ReviewSummaryHost(props: Readonly<{
             more={props.more} reviewers={props.reviewers ?? []}
             {...(props.onOpenReview ? { onOpenReview: props.onOpenReview } : {})} footerAction={props.footerAction} />
         <HomeReachabilityGate variant="line" presentation="inline" relevantServerIds={relevantServerIds}>
-            {detail.error ? <ReviewReadFailure testID="review-summary:retry" size="line"
-                failure={detail.error} onRetry={detail.refresh} /> : null}
+            {detail.error ? <ReviewReadFailure testID="review-summary:retry" size={metadataGlance ? 'line' : undefined}
+                failure={detail.error} onRetry={detail.refresh} serverId={detail.scope?.serverId} /> : null}
         </HomeReachabilityGate>
     </>;
 }

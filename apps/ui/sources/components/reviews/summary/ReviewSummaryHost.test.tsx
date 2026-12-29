@@ -46,3 +46,19 @@ it.each([false, true])('opens an embedded verdict from the addressed Review meta
         expect(homes.requestsFor('/v1/reviews/get')).toHaveLength(2);
     } finally { await screen.unmount(); }
 });
+
+it('keeps transcript findings and the metadata retry visible after a cold Home failure', async () => {
+    const serverId = await homes.addHome({ serverUrl: 'https://summary-review.example', name: 'Summary', accountId: 'alice' });
+    homes.answer(serverId, 'POST /v1/reviews/get', { status: 503, body: { error: 'home_temporarily_unavailable' } });
+    const open = vi.fn();
+    const screen = await renderScreen(<ReviewSummaryHost reviewId="summary-review" scope={{ serverId, accountId: 'alice' }}
+        transcriptGlance={{ sentence: 'One finding', tone: 'quiet', facts: [] }}
+        rows={[{ rowId: 'finding-1', title: 'Handle an empty selection', severity: 'low', reviewer: 'Reviewer' }]}
+        onOpenReview={open} />);
+    try {
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('common.error')));
+        expect(screen.getTextContent()).toContain('Handle an empty selection');
+        await screen.pressByTestIdAsync('review-summary:open');
+        expect(open).toHaveBeenCalledOnce();
+    } finally { await screen.unmount(); }
+});

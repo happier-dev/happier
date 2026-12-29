@@ -303,6 +303,7 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
         const reviewId = reviewRunCommentsTargetFromFindings(normalized).reviewId;
         const href = reviewId ? artifactResourceRoute({ kind: 'artifact', artifactId: reviewId }, serverId ?? undefined) : openFindingsHref;
         const open = () => { if (href) transcriptSource?.navigate?.(href); };
+        const transcriptGlance = { sentence: headline, tone: highCount > 0 ? 'attention' : 'quiet', facts: [] } as const;
         const summaryProps = {
             subject: null,
             rows: compactRows.map(row => ({ rowId: row.rowId, severity: row.finding.severity, title: row.finding.title,
@@ -326,8 +327,9 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
                 presentation="message"
                 testID="review-findings"
             >
-                {reviewId ? <ReviewSummaryHost {...summaryProps} reviewId={reviewId} scope={scope} />
-                    : <ReviewSummary {...summaryProps} glance={{ sentence: headline, tone: highCount > 0 ? 'attention' : 'quiet', facts: [] }} />}
+                {reviewId ? <ReviewSummaryHost {...summaryProps} reviewId={reviewId} scope={scope}
+                    transcriptGlance={compactRows.length > 0 ? transcriptGlance : undefined} />
+                    : <ReviewSummary {...summaryProps} glance={transcriptGlance} />}
             </ExecutionRunResultLayout>
             </>
         );
