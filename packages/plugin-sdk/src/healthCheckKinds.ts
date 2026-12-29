@@ -82,6 +82,18 @@ export const HealthCheckSourceConfigV1ProtocolSchema: ProtocolComposableSchema<H
 export const HealthCheckTransitionV1ProtocolSchema: ProtocolComposableSchema<HealthCheckTransitionV1> = canonicalTransition;
 export const SavedHealthCheckSelectorV1ProtocolSchema: ProtocolComposableSchema<SavedHealthCheckSelectorV1> = canonicalSelector;
 
+/** Machine-local freshness for a check in an admitted, retained Environment result. */
+export type ReadEnvironmentHealthLastCheckedAt = (check: Readonly<{
+    environmentId: string;
+    sourceInstanceId: string;
+    automationId: string;
+    triggerId: string;
+    triggerRevision: number;
+    sourceSelectorId: string;
+    checkId: string;
+    observedAt: number;
+}>) => number | undefined;
+
 /** @realm daemon
  * Finite reads of admitted saved selectors, never caller-supplied endpoints.
  */
@@ -94,7 +106,8 @@ export interface HealthChecksService {
     readCollectorTelemetry?(input: Omit<TelemetryMetricsReadInputV1, 'serverId'> & Pick<TelemetryKeyFlowConfigV1, 'serviceName'>,
         options?: PluginCancellationOptions): Promise<Readonly<{ kind: 'local' } | { kind: 'remote'; result: unknown }>>;
     /** Read only the saved observations selected by this Environment member's admitted watcher request. */
-    readEnvironmentSavedResults?(input: EnvironmentSavedHealthReadInputV1, options?: PluginCancellationOptions): Promise<unknown>;
+    readEnvironmentSavedResults?(input: EnvironmentSavedHealthReadInputV1,
+        options?: PluginCancellationOptions & Readonly<{ readLastCheckedAt?: (check: Parameters<ReadEnvironmentHealthLastCheckedAt>[0], authorAccountId: string) => number | undefined }>): Promise<unknown>;
     /** Control an exact saved heartbeat without disclosing its secret address. */
     manageHeartbeat(input: PluginWebhookHeartbeatManageInputV1, options?: PluginCancellationOptions): Promise<PluginWebhookHeartbeatManageResultV1>;
     /** Explicit setup enrolls declared capability endpoints; saved config retains only nonsecret identities. */

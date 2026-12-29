@@ -18,7 +18,7 @@ import { ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1, HEALTH_CHECK_DOMAIN_REMOVE
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { readSavedHealthCheckSourceForHost, type SavedHealthCheckSourceRead } from './readSavedHealthCheckSource';
 import { HealthCheckSetupPreviewResultV1Schema, type HealthCheckSetupPreviewInputV1, type HealthCheckSetupPreviewResultV1, type HealthCheckSourceConfigV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
-import type { HealthChecksService, HealthCheckKindCatalogV1, JsonValue } from '@happier-dev/plugin-sdk';
+import type { HealthChecksService, HealthCheckKindCatalogV1, JsonValue, ReadEnvironmentHealthLastCheckedAt } from '@happier-dev/plugin-sdk';
 import { z } from 'zod/mini';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
@@ -116,7 +116,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
     readKinds?(): HealthCheckKindCatalogV1;
     readSavedSource?(sourceInstanceId: string, signal: AbortSignal): Promise<SavedHealthCheckSourceRead>;
     readEnvironmentSavedResults?(request: EnvironmentSavedHealthReadInputV1 & Readonly<{ machineId: string; installationId: string }>,
-        seed: PluginInvocationServicesSeed, signal: AbortSignal): Promise<unknown>;
+        seed: PluginInvocationServicesSeed, signal: AbortSignal, readLastCheckedAt?: ReadEnvironmentHealthLastCheckedAt): Promise<unknown>;
     readAccountSettings?(signal: AbortSignal): Promise<Readonly<{ accountId: string; settings: Pick<AccountSettings, 'deploymentDefaultsV1'> }>>;
     resolveSourceOwner?(): Readonly<{ caller: PluginMachineMaterializationRefV1; occurrenceId: string }> | null;
     readCollectorTelemetry?(request: Readonly<{ accountId: string; serverId: string; machineId: string;
@@ -443,7 +443,8 @@ export function createSavedHealthChecksHost(input: Readonly<{
                     return batch.kind === 'available' ? batch.source : unavailable(batch.reason);
                 },
                 ...(input.readEnvironmentSavedResults ? {
-                    async readEnvironmentSavedResults(request: EnvironmentSavedHealthReadInputV1, options?: { signal?: AbortSignal }) {
+                    async readEnvironmentSavedResults(request: EnvironmentSavedHealthReadInputV1,
+                        options?: Parameters<NonNullable<HealthChecksService['readEnvironmentSavedResults']>>[1]) {
                         const signal = options?.signal ? AbortSignal.any([seed.signal, options.signal]) : seed.signal;
                         signal.throwIfAborted();
                         const authorization = seed.approvalContext?.externalActionExecutionAuthorization
@@ -459,7 +460,9 @@ export function createSavedHealthChecksHost(input: Readonly<{
                             || createCanonicalJsonSigningInput(scope.savedHealthWatcher) !== createCanonicalJsonSigningInput({
                                 ...request, triggerIds: [...new Set(request.triggerIds)],
                             })) return unavailable('source_access_denied');
-                        return input.readEnvironmentSavedResults!({ ...scope.savedHealthWatcher, ...observer }, seed, signal);
+                        const readLastCheckedAt = options?.readLastCheckedAt;
+                        return input.readEnvironmentSavedResults!({ ...scope.savedHealthWatcher, ...observer }, seed, signal,
+                            readLastCheckedAt && (check => readLastCheckedAt(check, binding.custodianAccountId)));
                     },
                 } : {}),
                 ...(input.readCollectorTelemetry ? {

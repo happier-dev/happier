@@ -806,7 +806,7 @@ function SharedCheckRow(props: Readonly<{ row: SharedServiceCheckRow; testID: st
   const facts = React.useMemo(() => serviceCheckListFacts(row), [row]);
   return (
     <EnvironmentCheckRow testID={`${props.testID}.shared.${row.triggerId}.${row.checkId}`} title={facts.title} href={serviceCheckRowHref(row)}
-      row={row} scope={row.scope} status={facts.status} observedAt={facts.recent.bars.at(-1)?.observedAt ?? null}
+      row={row} scope={row.scope} status={facts.status} observedAt={row.lastResults.kind === 'available' ? row.lastResults.checks[0]?.result.observedAt ?? null : null}
       detail={row.setUpBy ? t('projects.deployments.monitoring.setUpBy', { name: row.setUpBy }) : null} />
   );
 }

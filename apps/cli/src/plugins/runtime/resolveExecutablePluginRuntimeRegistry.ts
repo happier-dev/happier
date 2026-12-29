@@ -4335,7 +4335,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             })),
             resolveSourceOwner: resolveHealthCheckSourceOwner,
             readSavedSource: sourceInstanceId => automationAssembly.readHealthAlertSource(sourceInstanceId),
-            async readEnvironmentSavedResults(request, seed, signal) {
+            async readEnvironmentSavedResults(request, seed, signal, readLastCheckedAt) {
                 const credentials = await readHealthCheckCredentials();
                 const owner = resolveHealthCheckSourceOwner();
                 if (!credentials || !owner) throw new PluginError({ code: 'target_unavailable', retryable: true });
@@ -4348,7 +4348,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     serverHttpBaseUrl: notificationServerHttpBaseUrl, signal });
                 const definitions = await readDefinitions(request);
                 if (definitions.length !== request.triggerIds.length) throw new PluginError({ code: 'source_changed', retryable: true });
-                return readSavedEnvironmentHealthResults(storage.kv, { environmentId: request.environmentId, definitions }, signal);
+                return readSavedEnvironmentHealthResults(storage.kv, { environmentId: request.environmentId, definitions, readLastCheckedAt }, signal);
             },
             async onDomainRemoved(request) {
                 const credentials = await readHealthCheckCredentialsFor(request.requester);
