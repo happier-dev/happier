@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   addSessionShareRecipientsV1,
@@ -17,7 +17,7 @@ import { SessionPermissionApprovalReviewerClaimV1Schema } from '../permissions/v
 import { mapAcpRegistryAgentToDefinitionV1 } from '../../acp/catalog/registry/mapAcpRegistryAgentV1.js';
 import { ACP_REGISTRY_V1_FIXTURE } from '../../registries/formats/fixtures/acpRegistryV1Fixture.js';
 import { acpRegistryAdapterV1 } from '../../registries/formats/acpRegistry.js';
-import { BUILT_IN_REGISTRY_SOURCES_V1 } from '../../registries/registrySourcesV1.js';
+import { BUILT_IN_ACP_REGISTRY_SOURCE_V1, BUILT_IN_REGISTRY_SOURCES_V1 } from '../../registries/registrySourcesV1.js';
 import { buildConfiguredAcpAgentSelectionV1 } from '../../agents/executionTargetV1.js';
 
 describe('Session share statement', () => {
@@ -214,6 +214,26 @@ describe('retained metadata projection', () => {
 });
 
 describe('released Goose Session metadata', () => {
+  it('does not rederive the fixed ACP Registry address on each retained Goose metadata read', () => {
+    const metadata = {
+      path: '/work', host: 'machine', flavor: 'goose',
+      acpTransportV1: { v: 1, provider: 'goose' }, gooseSessionId: 'native-goose-id',
+    };
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      for (let index = 0; index < 64; index++) {
+        expect(createSessionOwnerMetadataV1({ metadata }, 'stored')).toMatchObject({
+          ok: true,
+          ownerMetadata: { nativeSession: { nativeResumeIdentityV1: { v: 1, vendorResumeId: 'native-goose-id' } } },
+        });
+      }
+      const addressEncodings = encode.mock.calls.filter(([value]) => value === BUILT_IN_ACP_REGISTRY_SOURCE_V1.url);
+      expect(addressEncodings.length).toBeLessThanOrEqual(1);
+    } finally {
+      encode.mockRestore();
+    }
+  });
+
   it('retains the native Session id when the 0.2.29 record is brought into the owner layout', async () => {
     // cli-v0.2.29 (c239aa8416e): createSessionMetadata and createVendorResumeIdMetadataPublisher.
     const metadata = {

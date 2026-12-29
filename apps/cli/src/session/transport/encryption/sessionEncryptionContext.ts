@@ -4,7 +4,7 @@ import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryp
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { openAdmittedSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
-import { projectSessionOwnerCompatibilityViewV1, resolveSessionOwnerMetadataModeV1, SESSION_METADATA_LAYOUT_VERSION_V1, SessionSharedMetadataV1Schema, StoredSessionOwnerMetadataEnvelopeV1Schema, type SessionOwnerMetadataEnvelopeV1, type SessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectReleasedConfiguredAcpNativeResumeV1, projectSessionOwnerCompatibilityViewV1, resolveSessionOwnerMetadataModeV1, SESSION_METADATA_LAYOUT_VERSION_V1, SessionSharedMetadataV1Schema, StoredSessionOwnerMetadataEnvelopeV1Schema, type SessionOwnerMetadataEnvelopeV1, type SessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { resolveUnavailableSessionEnvelopeCause } from '@happier-dev/protocol/sessions/awareness/availability';
@@ -579,7 +579,14 @@ function readSessionOwnerViewBase(
   const metadataLayoutVersion = readSessionMetadataLayoutVersion(
     params.rawSession.metadataLayoutVersion,
   );
-  if (metadataLayoutVersion === 0) return { kind: 'view', view: sharedOrLegacyMetadata };
+  if (metadataLayoutVersion === 0) {
+    const releasedAcp = projectReleasedConfiguredAcpNativeResumeV1(sharedOrLegacyMetadata);
+    return { kind: 'view', view: releasedAcp?.ok ? {
+      ...sharedOrLegacyMetadata,
+      runtimeDescriptorV1: releasedAcp.runtimeDescriptorV1,
+      nativeResumeIdentityV1: releasedAcp.nativeResumeIdentityV1,
+    } : sharedOrLegacyMetadata };
+  }
   if (metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1) return { kind: 'view', view: null };
 
   const sharedMetadata = SessionSharedMetadataV1Schema.safeParse(

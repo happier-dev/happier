@@ -2,6 +2,7 @@ import { hostname } from 'node:os';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { readBuiltInAcpRegistryDefinitionIdV1 } from '@happier-dev/protocol/registries/registrySourcesV1';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildConfiguredAcpBackendSessionMetadata } from '@/agent/acp/catalog/configured/sessionMetadata';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -84,16 +85,19 @@ async function signedInTerminal(dir: string, configure?: Parameters<typeof start
       ...(input.sharedProvider ? { flavor: 'opencode', startedBy: 'daemon', agentRuntimeCapabilitiesV1: {
         localControl: { supported: true, topology: 'shared', attachStrategy: 'provider_attach', remoteWritable: true },
       } } : {}) };
-    const fields = buildSessionMetadataEnvelopeCreateFields({ credentials: input.writer, accountEncryptionMode: 'e2ee',
-      storedContentMode: 'e2ee', encryptionKey: key.dataKey, encryptionVariant: 'dataKey', writePolicy,
-      metadata: storedMetadata, agentState: null });
+    const storedFields = input.layout0
+      ? { metadata: encodeBase64(encrypt(key.dataKey, 'dataKey', storedMetadata)) }
+      : (() => {
+        const fields = buildSessionMetadataEnvelopeCreateFields({ credentials: input.writer, accountEncryptionMode: 'e2ee',
+          storedContentMode: 'e2ee', encryptionKey: key.dataKey, encryptionVariant: 'dataKey', writePolicy,
+          metadata: storedMetadata, agentState: null });
+        return { metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
+          ownerMetadata: fields.ownerMetadata };
+      })();
     const row = createCurrentSessionProjectionRecordFixture({
       ...createSessionNotificationContextFixture(input.id), encryptionMode: 'e2ee', dataEncryptionKey: key.dataEncryptionKey,
       agentState: null, active: input.active ?? false,
-      ...(input.layout0
-        ? { metadata: encodeBase64(encrypt(key.dataKey, 'dataKey', storedMetadata)) }
-        : { metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
-          ownerMetadata: fields.ownerMetadata }),
+      ...storedFields,
     });
     // The Home serves a recipient their grant and never the owner's private envelope.
     const { ownerMetadata: _withheld, ...recipientRow } = row;
@@ -311,7 +315,10 @@ it('agrees on configured ACP resume in the CLI picker, list, and direct launch',
       { id: 'load-disabled', supportsLoadSession: false, vendorResumeId: 'cannot-reopen' },
       { id: 'no-native-id', supportsLoadSession: true, vendorResumeId: null },
     ];
-    const catalog = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: cases.map(({ id, supportsLoadSession }) => ({
+    const gooseDefinitionId = readBuiltInAcpRegistryDefinitionIdV1('goose');
+    const catalog = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [
+      ...cases, { id: gooseDefinitionId, supportsLoadSession: true },
+    ].map(({ id, supportsLoadSession }) => ({
       id, title: id, name: id, createdAt: 1, updatedAt: 1, env: {},
       launch: { kind: 'command', command: process.execPath, args: [] },
       capabilities: { supportsLoadSession },
@@ -340,6 +347,9 @@ it('agrees on configured ACP resume in the CLI picker, list, and direct launch',
     for (const entry of cases) {
       await storeConfigured(entry);
     }
+    await store({ id: 'released-goose', writer: credentials, title: 'Released Goose', layout0: true,
+      metadata: { path: dir, host: hostname(), machineId, flavor: 'goose',
+        acpTransportV1: { v: 1, provider: 'goose' }, gooseSessionId: 'native-goose-conversation' } });
 
     const launches: string[][] = [];
     const handler: CommandHandler = async ({ args }) => { launches.push([...args]); };
@@ -353,7 +363,9 @@ it('agrees on configured ACP resume in the CLI picker, list, and direct launch',
     const output = captureConsoleJsonOutput<{ ok: boolean; data: { sessions: { id: string }[] } }>();
     try {
       await handleSessionCommand(['list', '--resumable', '--json'], { readCredentialsFn: async () => credentials });
-      expect.soft(output.json()).toMatchObject({ ok: true, data: { sessions: [{ id: 'can-load' }] } });
+      const listed = output.json();
+      expect.soft(listed.ok).toBe(true);
+      expect.soft(listed.data.sessions.map(({ id }) => id).sort()).toEqual(['can-load', 'released-goose']);
     } finally {
       output.restore();
     }
@@ -362,16 +374,18 @@ it('agrees on configured ACP resume in the CLI picker, list, and direct launch',
     await resume([]);
     expect.soft(catalogReads).toBe(2);
     expect.soft(Object.fromEntries(selector.rows.map(row => [row.sessionId, row.disabled]))).toEqual({
-      'can-load': false, 'load-disabled': true, 'no-native-id': true,
+      'can-load': false, 'load-disabled': true, 'no-native-id': true, 'released-goose': false,
     });
 
     await expect.soft(resume(['can-load'])).resolves.toBeUndefined();
+    await expect.soft(resume(['released-goose'])).resolves.toBeUndefined();
     await expect.soft(resume(['load-disabled'])).rejects.toThrow('agent_unsupported');
     await expect.soft(resume(['no-native-id'])).rejects.toThrow('vendor_resume_id_missing');
     const expectedResumeArgs = [
       '--backend', 'can-load', '--existing-session', 'can-load', '--resume', 'native-conversation',
     ];
-    expect(launches).toEqual([expect.arrayContaining(expectedResumeArgs)]);
+    const expectedGooseArgs = ['--backend', gooseDefinitionId, '--existing-session', 'released-goose', '--resume', 'native-goose-conversation'];
+    expect(launches).toEqual([expect.arrayContaining(expectedResumeArgs), expect.arrayContaining(expectedGooseArgs)]);
 
     // The pane is restored, but the relay still shows the previous runner as active.
     const herdr = { sessionName: 'work', socketPath: '/fixture/herdr.sock', terminalId: 'term_restored', paneId: 'restored' };
@@ -379,6 +393,13 @@ it('agrees on configured ACP resume in the CLI picker, list, and direct launch',
     await expect(resume(['can-load'], {
       mode: 'herdr', herdrSessionName: herdr.sessionName, herdrSocketPath: herdr.socketPath, herdrPaneId: herdr.paneId,
     })).resolves.toBeUndefined();
-    expect(launches).toEqual([expect.arrayContaining(expectedResumeArgs), expect.arrayContaining(expectedResumeArgs)]);
+    expect(launches).toEqual([expect.arrayContaining(expectedResumeArgs), expect.arrayContaining(expectedGooseArgs),
+      expect.arrayContaining(expectedResumeArgs)]);
+
+    // Deleting the Account definition preserves history, and the next open refuses to launch it.
+    content = sealAcpCatalogContentV1({ mode, material, writePolicy: admittedWritePolicy,
+      record: { v: 1, definitions: catalog.definitions.filter(({ id }) => id !== gooseDefinitionId) } });
+    await expect(resume(['released-goose'])).rejects.toThrow('agent_unsupported');
+    expect(launches).toHaveLength(3);
   });
 });

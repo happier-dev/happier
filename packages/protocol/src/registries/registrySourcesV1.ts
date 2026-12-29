@@ -237,13 +237,19 @@ export const BUILT_IN_ACP_REGISTRY_SOURCE_V1 = {
   addedAt: 0, origin: { kind: 'built_in' }, removable: false,
 } satisfies RegistryRemoteSourceDescriptorV1;
 
+function deriveAcpRegistryDefinitionPrefix(sourceUrl: string): string {
+  return `registry-${deriveRegistrySourceIdV1(sourceUrl).slice('registry:'.length)}-`;
+}
+
+const builtInAcpRegistryDefinitionPrefix = deriveAcpRegistryDefinitionPrefix(BUILT_IN_ACP_REGISTRY_SOURCE_V1.url);
+
 /** Registry imports and retained Agent references share this definition identity. */
 export function deriveAcpRegistryDefinitionId(sourceUrl: string, itemId: string): string {
-  return `registry-${deriveRegistrySourceIdV1(sourceUrl).slice('registry:'.length)}-${itemId}`;
+  return `${deriveAcpRegistryDefinitionPrefix(sourceUrl)}${itemId}`;
 }
 
 export function readBuiltInAcpRegistryDefinitionIdV1(itemId: string): string {
-  return deriveAcpRegistryDefinitionId(BUILT_IN_ACP_REGISTRY_SOURCE_V1.url, itemId);
+  return `${builtInAcpRegistryDefinitionPrefix}${itemId}`;
 }
 
 export const BUILT_IN_REGISTRY_SOURCES_V1: readonly RegistryRemoteSourceDescriptorV1[] = [{
