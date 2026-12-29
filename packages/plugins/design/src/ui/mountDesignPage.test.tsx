@@ -274,7 +274,7 @@ it.each([
             header: { kind: system.kind, title: 'Studio kit' }, body: JSON.stringify(system) } };
         return home.executeNative(id, input);
     });
-    await act(() => mountDesignPageFixture({ ...context, subPath: 'system/system',
+    await act(() => mountDesignPageFixture({ ...context, subPath: 'system/system', surface: { ...context.surface, accountEncryptionMode: 'e2ee' },
         launchInput: access === 'view' ? { signedInLink: true } : undefined, hostApi: { executeAction },
     }));
     expect(executeAction.mock.calls.map(([id]) => id)).not.toContain('discussion.list');
@@ -284,6 +284,7 @@ it.each([
     const sheet = existing!.closest('.dce')!;
     await act(async () => existing!.click());
     expect(sheet.textContent).toContain('Try the lighter blue.');
+    expect(sheet.textContent).toContain("This Design isn't encrypted");
     const replyText = 'I can update the accent this afternoon.';
     const replyDraft = sheet.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')!;
     await act(async () => {
@@ -305,14 +306,16 @@ it.each([
     const post = [...root.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Post comment')!;
     await act(async () => post.click());
     expect(root.textContent).toContain('Keep the dark accent on the footer.');
+    expect(root.textContent).toContain("This Design isn't encrypted");
     // The address carried by a notice opens the thread and the specific reply without pressing Comment.
     await act(async () => lifetime.abort());
     root.remove();
     const focused = studioFixture(width);
-    await act(() => mountDesignPageFixture({ ...focused.context,
+    await act(() => mountDesignPageFixture({ ...focused.context, surface: { ...focused.context.surface, accountEncryptionMode: 'e2ee' },
         subPath: `system/system/comment/home/${existingThread.discussion.id}/${reply.message.id}`, hostApi: { executeAction },
     }));
     expect(focused.root.querySelector('[data-focused-comment]')?.textContent).toContain('Try the lighter blue.');
+    expect(focused.root.textContent).toContain("This Design isn't encrypted");
 });
 
 it.each(['open thread', 'list push', 'archive before open', 'failed refresh'] as const)('follows System discussion changes (%s)', async scenario => {
@@ -334,7 +337,7 @@ it.each(['open thread', 'list push', 'archive before open', 'failed refresh'] as
     let archived = false;
     let refuseRefresh = false;
     const { DiscussionDetailsResultV1Schema } = await import('@happier-dev/plugin-sdk/actions');
-    await act(() => mountDesignPageFixture({ ...context, subPath: 'system/system', hostApi: {
+    await act(() => mountDesignPageFixture({ ...context, subPath: 'system/system', surface: { ...context.surface, accountEncryptionMode: 'e2ee' }, hostApi: {
         async executeAction(id: string, input: Parameters<typeof home.executeNative>[1]) {
             if (id === 'artifact.get') return { artifact: { ...artifact, artifactId: 'system', access: 'owner', storageMode: 'plain',
                 header: { kind: system.kind, title: 'Studio kit' }, body: JSON.stringify(system) } };
@@ -377,6 +380,7 @@ it.each(['open thread', 'list push', 'archive before open', 'failed refresh'] as
     }
     const draft = sheet.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')!;
     expect(draft).toBeTruthy();
+    expect(sheet.textContent).toContain("This Design isn't encrypted");
     await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(draft, 'A draft still in progress');
         draft.dispatchEvent(new Event('input', { bubbles: true }));
@@ -400,6 +404,7 @@ it.each(['open thread', 'list push', 'archive before open', 'failed refresh'] as
     await push();
     expect(sheet.querySelector('.dce-thread .msgs')?.textContent).toContain('The other editor suggests lighter blue.');
     expect(sheet.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')?.value).toBe('A draft still in progress');
+    expect(sheet.textContent).toContain("This Design isn't encrypted");
 
     archived = true;
     await push();

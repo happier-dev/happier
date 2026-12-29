@@ -20,6 +20,7 @@ type ThreadSource = Readonly<{
   id: string;
   resolved: boolean;
   canReply: boolean;
+  encryptionMode: ListPage['threads'][number]['encryptionMode'];
 }>;
 type OpenedThread = { source: ThreadSource; messages: readonly DiscussionOpenedMessageV1[] };
 type Selection = 'new' | { id: string } | { focus: DesignStudioProposal };
@@ -64,7 +65,7 @@ export function DesignSystemComments(props: Props) {
       const ref = summary.anchor?.kind === 'canvas' ? summary.anchor.canvas.ref : null;
       if (openedServer !== serverId || summary.id !== discussionId || ref?.serverId !== serverId || ref.artifactId !== artifactId)
         throw new Error(readError());
-      const source = { id: discussionId, resolved: summary.archivedAt !== null, canReply: summary.capabilities.postMessages };
+      const source = { id: discussionId, resolved: summary.archivedAt !== null, canReply: summary.capabilities.postMessages, encryptionMode: summary.encryptionMode };
       const result = await readDesignDiscussionMessages(executeAction, serverId, { discussionId }, active);
       if (!active.aborted) {
         if (!result?.messages.some(message => message.seq === 1)) throw new Error(readError());
@@ -142,7 +143,7 @@ export function DesignSystemComments(props: Props) {
   const first = opened?.messages[0];
   const thread: DesignCommentThread | null = opened && first ? {
     id: opened.source.id, where, frameId: '', nodeId: '', unpinned: true, resolved: opened.source.resolved,
-    parent: first.messageRef, messageCount: opened.messages.length, startedAt: first.createdAt,
+    parent: first.messageRef, encryptionMode: opened.source.encryptionMode, messageCount: opened.messages.length, startedAt: first.createdAt,
     messages: opened.messages.flatMap(message => projectDesignDiscussionMessage(message, accountId).comment ?? []),
   } : null;
   const retryRead = () => retry(previous => previous + 1);
@@ -182,7 +183,8 @@ export function DesignSystemComments(props: Props) {
             } else {
               const { discussion, firstMessage } = committed.created;
               created.current = {
-                source: { id: discussion.id, resolved: discussion.archivedAt !== null, canReply: discussion.capabilities.postMessages },
+                source: { id: discussion.id, resolved: discussion.archivedAt !== null,
+                  canReply: discussion.capabilities.postMessages, encryptionMode: discussion.encryptionMode },
                 messages: [firstMessage],
               };
             }
