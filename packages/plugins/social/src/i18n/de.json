@@ -310,7 +310,7 @@
   "plugins.social.state.notConfirmed.reconnect": "Melde dich erneut an, um zu prüfen, ob dieser Beitrag veröffentlicht wurde.",
   "plugins.social.state.notConfirmed.reason": "{network} hat nicht rechtzeitig geantwortet",
   "plugins.social.state.partial": "Teilweise gepostet",
-  "plugins.social.state.partial.reason": "{posted} von {total} sind rausgegangen",
+  "plugins.social.state.partial.reason": "Rausgegangen: {posted} von {total}",
   "plugins.social.posted.nowOne": "Auf 1 Konto gepostet.",
   "plugins.social.posted.now": "Auf {count} Konten gepostet.",
   "plugins.social.posted.scheduledOne": "1 Post geplant.",

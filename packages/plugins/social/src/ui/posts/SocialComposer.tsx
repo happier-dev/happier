@@ -26,6 +26,7 @@ import {
   Toggle,
   usePluginHostApi,
   usePluginUiFocusTarget,
+  usePluginTheme,
   usePluginTranslation,
   usePublishCurrentUiContext,
 } from '@happier-dev/plugin-ui';
@@ -356,6 +357,7 @@ function unmeasured({ constraints: _constraints, ...account }: SocialAccountFact
  */
 export function SocialComposer(props: SocialComposerProps): ReactElement {
   const t = usePluginTranslation();
+  const theme = usePluginTheme();
   const attachmentSource = usePluginUiFocusTarget();
   const { clock } = props;
   const initialDraft = props.initialDraft?.draft;
@@ -910,6 +912,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             {tag && choices?.length ? (
               <ItemGroup title={t('plugins.social.compose.keywordListPicker', 'Keyword Lists')}>
                 <ContentInset>
+                <Stack gap="none" style={{ paddingVertical: theme.spacing.medium }}>
                 {choices.map(({ id, name }) => (
                   <Checkbox key={id} label={name} checked={attachedKeywordLists.includes(id)} disabled={busy}
                     onChange={checked => setKeywordSelection({
@@ -918,6 +921,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                     })}
                   />
                 ))}
+                </Stack>
                 </ContentInset>
               </ItemGroup>
             ) : null}

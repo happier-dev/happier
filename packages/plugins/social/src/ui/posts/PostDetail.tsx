@@ -681,6 +681,7 @@ function AfterPosted(
   props: Readonly<{ post: SocialPublishedPost; clock: SocialClock; intents: SocialPostIntents }>,
 ): ReactElement {
   const t = usePluginTranslation();
+  const theme = usePluginTheme();
   const { post, clock, intents } = props;
   const [text, setText] = useState('');
   const [delay, setDelay] = useState<number>(PLUG_DELAYS[0]);
@@ -713,7 +714,7 @@ function AfterPosted(
           />
           {selectedDelay !== undefined && scheduledDelay === undefined ? (
             <ContentInset>
-              <Stack gap="small">
+              <Stack gap="small" style={{ paddingBottom: theme.spacing.medium }}>
                 <Select
                   label={t('plugins.social.plug.delay', 'When')}
                   presentation="segmented"
