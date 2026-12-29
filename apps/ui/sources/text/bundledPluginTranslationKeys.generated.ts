@@ -3553,6 +3553,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.basedOnRevision'
     | 'plugins.design.ui.basedOnRevisionTheWork'
     | 'plugins.design.ui.before'
+    | 'plugins.design.ui.bestRenderedDraftStructure'
     | 'plugins.design.ui.bindParameter'
     | 'plugins.design.ui.black'
     | 'plugins.design.ui.blackPoint'
@@ -3844,6 +3845,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.downloaded2'
     | 'plugins.design.ui.downloaded3'
     | 'plugins.design.ui.downloadingBackgroundRemovalModel'
+    | 'plugins.design.ui.draftRenderedBestStructure'
     | 'plugins.design.ui.draftRestored'
     | 'plugins.design.ui.drawing'
     | 'plugins.design.ui.drawing2'
@@ -5068,6 +5070,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.thisVariantBelongsToAnother'
     | 'plugins.design.ui.thisVersionCouldNotBe'
     | 'plugins.design.ui.thisVersionCouldNotBeRestored'
+    | 'plugins.design.ui.thisVersionIsNoLongerInHistory'
     | 'plugins.design.ui.thisWorkCouldNotBe'
     | 'plugins.design.ui.thisWorkHasNoFonts'
     | 'plugins.design.ui.thisWorkHasNoTokens'
@@ -7937,6 +7940,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.scm.forge.github.failure.github_setup_input_invalid'
     | 'plugins.scm.forge.github.failure.github_setup_repository_invalid'
     | 'plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable'
+    | 'plugins.scm.forge.github.failure.webhook_endpoint_unavailable'
     | 'plugins.scm.forge.gitlab.failure.gitlab_setup_input_invalid'
     | 'plugins.scm.forge.gitlab.failure.gitlab_source_unavailable'
     | 'plugins.scmAzureDevops.kind.pullRequest'
@@ -8093,6 +8097,13 @@ export type BundledPluginTranslationKey =
     | 'plugins.scmGithub.text.deleteReview'
     | 'plugins.scmGithub.text.deleteSourceBranchQuestion'
     | 'plugins.scmGithub.text.deploymentReviews'
+    | 'plugins.scmGithub.text.deploymentWatchAutomatic'
+    | 'plugins.scmGithub.text.deploymentWatchDelivery'
+    | 'plugins.scmGithub.text.deploymentWatchMachine'
+    | 'plugins.scmGithub.text.deploymentWatchPollingFloor'
+    | 'plugins.scmGithub.text.deploymentWatchPollingIntervalMs'
+    | 'plugins.scmGithub.text.deploymentWatchPollingOnly'
+    | 'plugins.scmGithub.text.deploymentWatchWebhookOnly'
     | 'plugins.scmGithub.text.destinationRepository'
     | 'plugins.scmGithub.text.discoverGithubAccounts'
     | 'plugins.scmGithub.text.dismiss'
@@ -15424,6 +15435,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.basedOnRevision",
   "plugins.design.ui.basedOnRevisionTheWork",
   "plugins.design.ui.before",
+  "plugins.design.ui.bestRenderedDraftStructure",
   "plugins.design.ui.bindParameter",
   "plugins.design.ui.black",
   "plugins.design.ui.blackPoint",
@@ -15715,6 +15727,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.downloaded2",
   "plugins.design.ui.downloaded3",
   "plugins.design.ui.downloadingBackgroundRemovalModel",
+  "plugins.design.ui.draftRenderedBestStructure",
   "plugins.design.ui.draftRestored",
   "plugins.design.ui.drawing",
   "plugins.design.ui.drawing2",
@@ -16939,6 +16952,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.thisVariantBelongsToAnother",
   "plugins.design.ui.thisVersionCouldNotBe",
   "plugins.design.ui.thisVersionCouldNotBeRestored",
+  "plugins.design.ui.thisVersionIsNoLongerInHistory",
   "plugins.design.ui.thisWorkCouldNotBe",
   "plugins.design.ui.thisWorkHasNoFonts",
   "plugins.design.ui.thisWorkHasNoTokens",
@@ -19808,6 +19822,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.scm.forge.github.failure.github_setup_input_invalid",
   "plugins.scm.forge.github.failure.github_setup_repository_invalid",
   "plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable",
+  "plugins.scm.forge.github.failure.webhook_endpoint_unavailable",
   "plugins.scm.forge.gitlab.failure.gitlab_setup_input_invalid",
   "plugins.scm.forge.gitlab.failure.gitlab_source_unavailable",
   "plugins.scmAzureDevops.kind.pullRequest",
@@ -19964,6 +19979,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.scmGithub.text.deleteReview",
   "plugins.scmGithub.text.deleteSourceBranchQuestion",
   "plugins.scmGithub.text.deploymentReviews",
+  "plugins.scmGithub.text.deploymentWatchAutomatic",
+  "plugins.scmGithub.text.deploymentWatchDelivery",
+  "plugins.scmGithub.text.deploymentWatchMachine",
+  "plugins.scmGithub.text.deploymentWatchPollingFloor",
+  "plugins.scmGithub.text.deploymentWatchPollingIntervalMs",
+  "plugins.scmGithub.text.deploymentWatchPollingOnly",
+  "plugins.scmGithub.text.deploymentWatchWebhookOnly",
   "plugins.scmGithub.text.destinationRepository",
   "plugins.scmGithub.text.discoverGithubAccounts",
   "plugins.scmGithub.text.dismiss",

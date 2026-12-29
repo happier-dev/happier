@@ -965,6 +965,7 @@ export type TeamsActionResultById = {
                 settled: number;
             }[];
             teamProviderStandardHoursThisMonth?: number | undefined;
+            teamProviderEstimatedCostUsdThisMonth?: number | undefined;
         }[];
     };
     readonly "teams.usage.sharing.get": {
