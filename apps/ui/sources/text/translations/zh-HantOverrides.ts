@@ -17340,6 +17340,7 @@ settingsSession: {
                 lineError: ({ line, message }: { line: number; message: string }) => `第 ${line} 行：${message}`,
                 unknownKeys: "部分欄位無法辨識",
                 unknownKeysBody: ({ keys }: { keys: string }) => `Happier 會忽略 ${keys}，並在檔案中保留它們。`,
+                unknownKeysPersonalBody: ({ keys }: { keys: string }) => `請先從 JSON 中移除 ${keys}，再儲存個人設定。`,
                 toolchain: "工具",
                 toolchainBody: "此專案的每個代理、終端機、指令碼和服務都使用這些工具。透過讀取檔案偵測；在設定獲准前不會評估任何內容。",
                 toolsFrom: "工具來源",

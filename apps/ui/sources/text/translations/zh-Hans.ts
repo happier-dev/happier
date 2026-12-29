@@ -21416,6 +21416,7 @@ settingsSession: {
             lineError: ({ line, message }: { line: number; message: string }) => `第 ${line} 行：${message}`,
             unknownKeys: "部分字段无法识别",
             unknownKeysBody: ({ keys }: { keys: string }) => `Happier 会忽略 ${keys}，并在文件中保留它们。`,
+            unknownKeysPersonalBody: ({ keys }: { keys: string }) => `请先从 JSON 中移除 ${keys}，再保存个人配置。`,
             target: { title: "更改保存到", repository: "此仓库", repositoryBody: "打开 .happier/project.json 的所有人都会获得", personal: "仅自己", personalBody: "叠加在仓库和共享设置之上", personalUnavailable: "此检出尚未加入项目", personalNote: "仅自己 · 永不共享", personalFailed: "无法打开你的个人设置" },
             environment: { title: "环境变量名", body: "此设置需要的名称。值保留在这台电脑上。", action: "导入变量名", empty: "尚无名称", none: "此检出中没有 .env.example", secret: "密钥", value: "值", failed: "无法读取 .env.example", skippedTitle: ".env.example 中有些行被跳过", exampleUnreadable: "无法读取示例文件", markSecret: "作为密钥处理", markValue: "作为普通值处理", markRequired: "设为必填", markOptional: "设为可选", remove: "移除", skippedLine: ({ line }: { line: number }) => `第 ${line} 行不是 NAME=value 格式`, moreA11y: ({ name }: { name: string }) => `${name} 的选项` },
             toolchain: "工具",

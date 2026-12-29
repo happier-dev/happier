@@ -21705,6 +21705,7 @@ settingsSession: {
             lineError: ({ line, message }: { line: number; message: string }) => `${line} 行目: ${message}`,
             unknownKeys: "認識されないフィールドがあります",
             unknownKeysBody: ({ keys }: { keys: string }) => `Happier は ${keys} を無視し、ファイルにはそのまま残します。`,
+            unknownKeysPersonalBody: ({ keys }: { keys: string }) => `個人用の設定を保存する前に、JSON から ${keys} を削除してください。`,
             target: { title: "変更の保存先", repository: "このリポジトリ", repositoryBody: ".happier/project.json を開く全員に反映されます", personal: "自分だけ", personalBody: "リポジトリと共有セットアップの上に重ねます", personalUnavailable: "このチェックアウトはまだプロジェクトにありません", personalNote: "自分だけ · 共有されません", personalFailed: "個人用セットアップを開けませんでした" },
             environment: { title: "環境変数名", body: "このセットアップに必要な名前です。値はこのコンピューターに残ります。", action: "変数名をインポート", empty: "まだ名前はありません", none: "このチェックアウトに .env.example はありません", secret: "シークレット", value: "値", failed: ".env.example を読み込めませんでした", skippedTitle: ".env.example の一部の行をスキップしました", exampleUnreadable: "サンプルファイルを読み込めませんでした", markSecret: "シークレットとして扱う", markValue: "通常の値として扱う", markRequired: "必須にする", markOptional: "任意にする", remove: "削除", skippedLine: ({ line }: { line: number }) => `${line} 行目は NAME=value 形式ではありません`, moreA11y: ({ name }: { name: string }) => `${name} のオプション` },
             toolchain: "ツール",

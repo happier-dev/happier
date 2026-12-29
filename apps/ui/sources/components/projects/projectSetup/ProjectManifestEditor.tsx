@@ -489,7 +489,9 @@ function ProjectManifestEditorLeaf(
           testID="project-manifest-editor.unknownKeys"
           tone="neutral"
           title={t('projects.scripts.editor.unknownKeys')}
-          description={t('projects.scripts.editor.unknownKeysBody', {
+          description={t(personal
+            ? 'projects.scripts.editor.unknownKeysPersonalBody'
+            : 'projects.scripts.editor.unknownKeysBody', {
             keys: unknownKeys
               .map((diagnostic) => diagnostic.path.join('.'))
               .join(', '),

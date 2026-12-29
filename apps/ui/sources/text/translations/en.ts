@@ -24219,6 +24219,7 @@ const enProjects = {
       lineError: ({ line, message }: { line: number; message: string }) => `Line ${line}: ${message}`,
       unknownKeys: "Some fields aren’t recognized",
       unknownKeysBody: ({ keys }: { keys: string }) => `Happier ignores ${keys} and keeps them in the file.`,
+      unknownKeysPersonalBody: ({ keys }: { keys: string }) => `Remove ${keys} in JSON before saving your personal setup.`,
       target: { title: "Save changes to", repository: "This repository", repositoryBody: "Everyone who opens .happier/project.json gets them", personal: "Just for you", personalBody: "Layered over the repository and shared setup", personalUnavailable: "This checkout isn’t in a Project yet", personalNote: "Just for you · never shared", personalFailed: "Couldn’t open your personal setup" },
       environment: { title: "Environment names", body: "Names this setup needs. Values stay on this computer.", action: "Import variable names", empty: "No names yet", none: "No .env.example in this checkout", secret: "Secret", value: "Value", failed: "Couldn’t read .env.example", skippedTitle: "Some lines of .env.example were skipped", exampleUnreadable: "The example file couldn’t be read", markSecret: "Treat as a secret", markValue: "Treat as a plain value", markRequired: "Make required", markOptional: "Make optional", remove: "Remove", skippedLine: ({ line }: { line: number }) => `Line ${line} isn’t NAME=value`, moreA11y: ({ name }: { name: string }) => `Options for ${name}` },
       toolchain: "Tools",

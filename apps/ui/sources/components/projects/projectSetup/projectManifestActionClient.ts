@@ -320,6 +320,10 @@ export function createProjectManifestActionClient(
     }>): Promise<PersonalProjectManifestEditorUpdateResult> {
       const document = readProjectManifestDocument(request.bytes);
       if (document.status !== 'valid') return { status: 'refused', code: 'invalid_manifest' };
+      // Personal setup stores the strict manifest projection, so an unknown field cannot round-trip.
+      if (document.diagnostics.some(diagnostic => diagnostic.code === 'unrecognized_key')) {
+        return { status: 'refused', code: 'invalid_manifest' };
+      }
       const result = await setSetup({ projectRef: request.projectRef, expectedRevision: request.expectedRevision,
         intent: { kind: 'personal', setupOverrides: document.manifest } });
       // A refused CAS retains the draft and its old basis until an actual current detail is received.
