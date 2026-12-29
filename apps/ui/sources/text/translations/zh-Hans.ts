@@ -15027,7 +15027,7 @@ deleteWarning: "这会删除配置文件中保存的登录信息和网站数据�
 
 settingsSession: {
     pageDescription: '新会话如何开始、Happier 记住什么，以及会话列表如何组织。',
-    newSessionAfterSend: { title: "发送后", footer: "选择从新会话编辑器发送时的行为。长按发送可为单条消息选择另一种方式。", openTitle: "打开会话", openSubtitle: "会话启动后立即前往。", startAnotherTitle: "留下并开始另一个", startAnotherSubtitle: "在后台继续启动，并打开新的草稿。" },
+    newSessionAfterSend: { defaultSubtitle: "从首页和其他编辑器发送时打开会话。从停靠的编辑器发送时留在原处并开始另一个会话。", title: "发送后", footer: "选择从新会话编辑器发送时的行为。长按发送可为单条消息选择另一种方式。", openTitle: "打开会话", openSubtitle: "会话启动后立即前往。", startAnotherTitle: "留下并开始另一个", startAnotherSubtitle: "在后台继续启动，并打开新的草稿。" },
     newSessionDraftEntry: {
         title: '新会话草稿',
         footer: '选择“新会话”是继续此设备上的草稿，还是打开新草稿。',

@@ -16785,7 +16785,7 @@ const enWorkspaceSync = {
 const enSettingsSession = {
   pageDescription:
     'How new sessions start, what Happier remembers, and how the session list is organized.',
-  newSessionAfterSend: { title: "After sending", footer: "Choose what happens when you send from the new session composer. Hold Send to choose the other way for one message.", openTitle: "Open the session", openSubtitle: "Go to the session as soon as it starts.", startAnotherTitle: "Stay and start another", startAnotherSubtitle: "Keep it starting in the background and open a fresh draft." },
+  newSessionAfterSend: { defaultSubtitle: "Open the session from Home and other composers. Stay and start another from the dock.", title: "After sending", footer: "Choose what happens when you send from the new session composer. Hold Send to choose the other way for one message.", openTitle: "Open the session", openSubtitle: "Go to the session as soon as it starts.", startAnotherTitle: "Stay and start another", startAnotherSubtitle: "Keep it starting in the background and open a fresh draft." },
   newSessionDraftEntry: {
     title: 'New session drafts',
     footer:

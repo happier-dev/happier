@@ -15224,7 +15224,7 @@ deleteWarning: "Les connexions et données des sites enregistrées dans ce profi
 
 settingsSession: {
     pageDescription: 'Comment les sessions démarrent, ce que Happier retient et comment la liste des sessions est organisée.',
-    newSessionAfterSend: { title: "Après l’envoi", footer: "Choisissez ce qui se passe quand vous envoyez depuis l’éditeur de nouvelle session. Maintenez Envoyer pour choisir l’autre option pour un seul message.", openTitle: "Ouvrir la session", openSubtitle: "Aller à la session dès qu’elle démarre.", startAnotherTitle: "Rester et en démarrer une autre", startAnotherSubtitle: "Continuer le démarrage en arrière-plan et ouvrir un nouveau brouillon." },
+    newSessionAfterSend: { defaultSubtitle: "Ouvrez la session depuis l’accueil et les autres éditeurs. Restez dans l’éditeur ancré et démarrez une autre session.", title: "Après l’envoi", footer: "Choisissez ce qui se passe quand vous envoyez depuis l’éditeur de nouvelle session. Maintenez Envoyer pour choisir l’autre option pour un seul message.", openTitle: "Ouvrir la session", openSubtitle: "Aller à la session dès qu’elle démarre.", startAnotherTitle: "Rester et en démarrer une autre", startAnotherSubtitle: "Continuer le démarrage en arrière-plan et ouvrir un nouveau brouillon." },
     newSessionDraftEntry: {
         title: 'Brouillons de nouvelle session',
         footer: 'Choisis si Nouvelle session reprend le brouillon de cet appareil ou en ouvre un nouveau.',

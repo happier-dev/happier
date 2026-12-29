@@ -13037,7 +13037,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
 
 settingsSession: {
     pageDescription: '新工作階段如何開始、Happier 記住什麼，以及工作階段清單如何整理。',
-    newSessionAfterSend: { title: "傳送後", footer: "選擇從新工作階段編輯器傳送時的行為。長按傳送可為單則訊息選擇另一種方式。", openTitle: "開啟工作階段", openSubtitle: "工作階段啟動後立即前往。", startAnotherTitle: "留下並開始另一個", startAnotherSubtitle: "在背景繼續啟動，並開啟新的草稿。" },
+    newSessionAfterSend: { defaultSubtitle: "從首頁和其他編輯器傳送時開啟工作階段。從停駐的編輯器傳送時留在原處並開始另一個工作階段。", title: "傳送後", footer: "選擇從新工作階段編輯器傳送時的行為。長按傳送可為單則訊息選擇另一種方式。", openTitle: "開啟工作階段", openSubtitle: "工作階段啟動後立即前往。", startAnotherTitle: "留下並開始另一個", startAnotherSubtitle: "在背景繼續啟動，並開啟新的草稿。" },
     newSessionDraftEntry: {
         title: '新工作階段草稿',
         footer: '選擇「新工作階段」要繼續此裝置上的草稿，還是開啟新草稿。',

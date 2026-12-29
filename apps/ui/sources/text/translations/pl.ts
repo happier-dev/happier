@@ -15217,7 +15217,7 @@ deleteWarning: "Spowoduje to usunięcie zapisanych logowań i danych witryn prof
 
 settingsSession: {
     pageDescription: 'Jak zaczynają się sesje, co Happier zapamiętuje i jak jest uporządkowana lista sesji.',
-    newSessionAfterSend: { title: "Po wysłaniu", footer: "Wybierz, co ma się dziać po wysłaniu z edytora nowej sesji. Przytrzymaj Wyślij, aby dla jednej wiadomości wybrać drugą opcję.", openTitle: "Otwórz sesję", openSubtitle: "Przejdź do sesji, gdy tylko się rozpocznie.", startAnotherTitle: "Zostań i rozpocznij kolejną", startAnotherSubtitle: "Kontynuuj uruchamianie w tle i otwórz nowy szkic." },
+    newSessionAfterSend: { defaultSubtitle: "Otwórz sesję ze strony głównej i innych edytorów. Pozostań w zadokowanym edytorze i rozpocznij kolejną sesję.", title: "Po wysłaniu", footer: "Wybierz, co ma się dziać po wysłaniu z edytora nowej sesji. Przytrzymaj Wyślij, aby dla jednej wiadomości wybrać drugą opcję.", openTitle: "Otwórz sesję", openSubtitle: "Przejdź do sesji, gdy tylko się rozpocznie.", startAnotherTitle: "Zostań i rozpocznij kolejną", startAnotherSubtitle: "Kontynuuj uruchamianie w tle i otwórz nowy szkic." },
     newSessionDraftEntry: {
         title: 'Wersje robocze nowych sesji',
         footer: 'Wybierz, czy Nowa sesja ma kontynuować wersję roboczą z tego urządzenia, czy otwierać nową.',

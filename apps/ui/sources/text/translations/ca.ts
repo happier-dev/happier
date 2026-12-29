@@ -14659,7 +14659,7 @@ deleteWarning: "Això elimina els inicis de sessió i les dades dels llocs desat
 
 settingsSession: {
     pageDescription: 'Com comencen les sessions, què recorda Happier i com s’organitza la llista de sessions.',
-    newSessionAfterSend: { title: "Després d’enviar", footer: "Tria què passa quan envies des del redactor de sessió nova. Mantén premut Envia per triar l’altra opció per a un sol missatge.", openTitle: "Obre la sessió", openSubtitle: "Ves a la sessió tan bon punt comenci.", startAnotherTitle: "Queda’t i comença una altra", startAnotherSubtitle: "Continua iniciant-la en segon pla i obre un esborrany nou." },
+    newSessionAfterSend: { defaultSubtitle: "Obre la sessió des de la pàgina d’inici i altres redactors. Queda’t al redactor acoblat i inicia una altra sessió.", title: "Després d’enviar", footer: "Tria què passa quan envies des del redactor de sessió nova. Mantén premut Envia per triar l’altra opció per a un sol missatge.", openTitle: "Obre la sessió", openSubtitle: "Ves a la sessió tan bon punt comenci.", startAnotherTitle: "Queda’t i comença una altra", startAnotherSubtitle: "Continua iniciant-la en segon pla i obre un esborrany nou." },
     newSessionDraftEntry: {
         title: 'Esborranys de sessió nova',
         footer: 'Tria si Sessió nova continua l’esborrany d’aquest dispositiu o n’obre un de nou.',

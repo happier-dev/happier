@@ -15387,7 +15387,7 @@ deleteWarning: "Se borran los inicios de sesión y datos de sitios guardados en 
 
 settingsSession: {
     pageDescription: 'Cómo empiezan las sesiones, qué recuerda Happier y cómo se organiza la lista de sesiones.',
-    newSessionAfterSend: { title: "Después de enviar", footer: "Elige qué ocurre al enviar desde el editor de nueva sesión. Mantén pulsado Enviar para elegir la otra opción en un solo mensaje.", openTitle: "Abrir la sesión", openSubtitle: "Ir a la sesión en cuanto empiece.", startAnotherTitle: "Quedarse y empezar otra", startAnotherSubtitle: "Seguir iniciándola en segundo plano y abrir un borrador nuevo." },
+    newSessionAfterSend: { defaultSubtitle: "Abre la sesión desde Inicio y otros editores. Quédate en el editor acoplado e inicia otra sesión.", title: "Después de enviar", footer: "Elige qué ocurre al enviar desde el editor de nueva sesión. Mantén pulsado Enviar para elegir la otra opción en un solo mensaje.", openTitle: "Abrir la sesión", openSubtitle: "Ir a la sesión en cuanto empiece.", startAnotherTitle: "Quedarse y empezar otra", startAnotherSubtitle: "Seguir iniciándola en segundo plano y abrir un borrador nuevo." },
     newSessionDraftEntry: {
         title: 'Borradores de sesión nueva',
         footer: 'Elige si Nueva sesión continúa el borrador de este dispositivo o abre uno nuevo.',

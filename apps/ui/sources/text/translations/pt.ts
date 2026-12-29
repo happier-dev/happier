@@ -15497,7 +15497,7 @@ deleteWarning: "Isso exclui os logins e dados de sites salvos no perfil e fecha 
 
 settingsSession: {
     pageDescription: 'Como as sessões começam, o que o Happier lembra e como a lista de sessões é organizada.',
-    newSessionAfterSend: { title: "Depois de enviar", footer: "Escolha o que acontece ao enviar pelo editor de nova sessão. Mantenha Enviar pressionado para escolher a outra opção em uma única mensagem.", openTitle: "Abrir a sessão", openSubtitle: "Ir para a sessão assim que ela começar.", startAnotherTitle: "Ficar e começar outra", startAnotherSubtitle: "Continuar iniciando em segundo plano e abrir um novo rascunho." },
+    newSessionAfterSend: { defaultSubtitle: "Abra a sessão na página inicial e nos outros editores. Fique no editor encaixado e inicie outra sessão.", title: "Depois de enviar", footer: "Escolha o que acontece ao enviar pelo editor de nova sessão. Mantenha Enviar pressionado para escolher a outra opção em uma única mensagem.", openTitle: "Abrir a sessão", openSubtitle: "Ir para a sessão assim que ela começar.", startAnotherTitle: "Ficar e começar outra", startAnotherSubtitle: "Continuar iniciando em segundo plano e abrir um novo rascunho." },
     newSessionDraftEntry: {
         title: 'Rascunhos de nova sessão',
         footer: 'Escolha se Nova sessão continua o rascunho deste dispositivo ou abre um novo.',

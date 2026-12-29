@@ -15354,7 +15354,7 @@ deleteWarning: "Gespeicherte Anmeldungen und Website-Daten dieses Profils werden
 
 settingsSession: {
     pageDescription: 'Wie neue Sessions starten, was Happier sich merkt und wie die Session-Liste organisiert ist.',
-    newSessionAfterSend: { title: "Nach dem Senden", footer: "Lege fest, was beim Senden aus dem Editor für neue Sessions passiert. Halte Senden gedrückt, um für eine Nachricht die andere Option zu wählen.", openTitle: "Session öffnen", openSubtitle: "Zur Session wechseln, sobald sie startet.", startAnotherTitle: "Bleiben und weitere starten", startAnotherSubtitle: "Im Hintergrund weiter starten und einen neuen Entwurf öffnen." },
+    newSessionAfterSend: { defaultSubtitle: "Öffne die Session von der Startseite und anderen Editoren aus. Bleibe im angedockten Editor und starte eine weitere Session.", title: "Nach dem Senden", footer: "Lege fest, was beim Senden aus dem Editor für neue Sessions passiert. Halte Senden gedrückt, um für eine Nachricht die andere Option zu wählen.", openTitle: "Session öffnen", openSubtitle: "Zur Session wechseln, sobald sie startet.", startAnotherTitle: "Bleiben und weitere starten", startAnotherSubtitle: "Im Hintergrund weiter starten und einen neuen Entwurf öffnen." },
     newSessionDraftEntry: {
         title: 'Entwürfe für neue Sessions',
         footer: 'Lege fest, ob „Neue Session“ den Entwurf auf diesem Gerät fortsetzt oder einen neuen öffnet.',

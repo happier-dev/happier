@@ -133,17 +133,18 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
                     />
                 </SettingAnchor>
                 <SettingAnchor setting={settings.afterSend}>
-                    <SegmentedChoiceItem<NewSessionAfterSendMode>
+                    <SegmentedChoiceItem<NewSessionAfterSendMode | 'default'>
                         subtitleLines={0}
                         testID="settings-new-session-after-send"
                         testIDPrefix="settings-new-session-after-send"
                         title={t(settings.afterSend.titleKey)}
                         options={[
+                            { id: 'default', label: t('common.default'), description: t('settingsSession.newSessionAfterSend.defaultSubtitle') },
                             { id: 'open', label: t('settingsSession.newSessionAfterSend.openTitle'), description: t('settingsSession.newSessionAfterSend.openSubtitle') },
                             { id: 'startAnother', label: t('settingsSession.newSessionAfterSend.startAnotherTitle'), description: t('settingsSession.newSessionAfterSend.startAnotherSubtitle') },
                         ]}
-                        value={newSessionAfterSend ?? (newSessionPresentationMode === 'docked' ? 'startAnother' : 'open')}
-                        onChange={setNewSessionAfterSend}
+                        value={newSessionAfterSend ?? 'default'}
+                        onChange={(next) => setNewSessionAfterSend(next === 'default' ? null : next)}
                     />
                 </SettingAnchor>
                 <SettingAnchor setting={settings.presentation}>

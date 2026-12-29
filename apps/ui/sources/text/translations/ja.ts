@@ -15691,7 +15691,7 @@ deleteWarning: "このプロファイルに保存されたログイン情報と�
 
 settingsSession: {
     pageDescription: '新しいセッションの開始方法、Happier が記憶する内容、セッション一覧の整理方法。',
-    newSessionAfterSend: { title: "送信後の動作", footer: "新規セッションのコンポーザーから送信したときの動作を選びます。送信を長押しすると、1 件だけもう一方の動作を選べます。", openTitle: "セッションを開く", openSubtitle: "開始したらすぐセッションに移動します。", startAnotherTitle: "このまま次を開始", startAnotherSubtitle: "バックグラウンドで開始を続け、新しい下書きを開きます。" },
+    newSessionAfterSend: { defaultSubtitle: "ホームやその他のコンポーザーではセッションを開きます。ドッキングされたコンポーザーではそのまま次のセッションを開始します。", title: "送信後の動作", footer: "新規セッションのコンポーザーから送信したときの動作を選びます。送信を長押しすると、1 件だけもう一方の動作を選べます。", openTitle: "セッションを開く", openSubtitle: "開始したらすぐセッションに移動します。", startAnotherTitle: "このまま次を開始", startAnotherSubtitle: "バックグラウンドで開始を続け、新しい下書きを開きます。" },
     newSessionDraftEntry: {
         title: '新規セッションの下書き',
         footer: '「新規セッション」でこのデバイスの下書きを再開するか、新しい下書きを開くかを選択します。',

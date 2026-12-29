@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { resolveNewSessionAfterSend } from '@/components/sessions/new/modules/newSessionAfterSend';
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
 import { standardCleanup } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
@@ -88,6 +89,21 @@ describe('SessionComposerSettingsView', () => {
 
         await screen.pressByTestIdAsync('settings-new-session-draft-entry:alwaysFresh');
         await vi.waitFor(() => expect(storage.getState().settings.newSessionDraftEntryMode).toBe('alwaysFresh'));
+    });
+
+    it('keeps the context default distinct from an explicit Stay with Docked selected', async () => {
+        await account.restore({ settings: { newSessionPresentationModeV1: 'docked', newSessionAfterSendV1: null } });
+        const { SessionComposerSettingsView } = await import('./SessionComposerSettingsView');
+        const screen = await renderSettingsView(<SessionComposerSettingsView />);
+        const stored = () => storage.getState().settings.newSessionAfterSendV1;
+        const homeSend = () => resolveNewSessionAfterSend({ configured: stored(), backgroundable: true });
+
+        expect(findChoice(screen, 'settings-new-session-after-send')?.props.value).toBe('default');
+        expect(homeSend()).toBe('open');
+        await screen.pressByTestIdAsync('settings-new-session-after-send:startAnother');
+        await vi.waitFor(() => expect(homeSend()).toBe('startAnother'));
+        await screen.pressByTestIdAsync('settings-new-session-after-send:default');
+        await vi.waitFor(() => expect(stored()).toBeNull());
     });
 
     it('offers the inactive-session resume policies and persists changes', async () => {

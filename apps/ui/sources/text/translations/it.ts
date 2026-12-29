@@ -15617,7 +15617,7 @@ deleteWarning: "Le credenziali e i dati dei siti salvati nel profilo vengono eli
 
 settingsSession: {
     pageDescription: 'Come iniziano le sessioni, cosa ricorda Happier e come è organizzato l’elenco delle sessioni.',
-    newSessionAfterSend: { title: "Dopo l’invio", footer: "Scegli cosa succede quando invii dall’editor di nuova sessione. Tieni premuto Invia per scegliere l’altra opzione per un solo messaggio.", openTitle: "Apri la sessione", openSubtitle: "Vai alla sessione appena si avvia.", startAnotherTitle: "Resta e iniziane un’altra", startAnotherSubtitle: "Continua l’avvio in background e apri una nuova bozza." },
+    newSessionAfterSend: { defaultSubtitle: "Apri la sessione dalla Home e dagli altri editor. Resta nell’editor ancorato e avvia un’altra sessione.", title: "Dopo l’invio", footer: "Scegli cosa succede quando invii dall’editor di nuova sessione. Tieni premuto Invia per scegliere l’altra opzione per un solo messaggio.", openTitle: "Apri la sessione", openSubtitle: "Vai alla sessione appena si avvia.", startAnotherTitle: "Resta e iniziane un’altra", startAnotherSubtitle: "Continua l’avvio in background e apri una nuova bozza." },
     newSessionDraftEntry: {
         title: 'Bozze di nuova sessione',
         footer: 'Scegli se Nuova sessione continua la bozza su questo dispositivo o ne apre una nuova.',
