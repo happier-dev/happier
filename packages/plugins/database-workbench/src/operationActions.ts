@@ -67,7 +67,7 @@ const savedQuerySelected = { op: 'truthy', path: 'savedQuery' } as const;
 const typedRun = { op: 'not', predicate: savedQuerySelected } as const;
 const runInputHints = { fields: [
     { ...savedQueryInputField, visibleWhen: { op: 'not', predicate: { op: 'or', any: [
-        { op: 'truthy', path: 'target' }, { op: 'truthy', path: 'statement' }, { op: 'truthy', path: 'statements' },
+        { op: 'truthy', path: 'statement' }, { op: 'truthy', path: 'statements' },
     ] } } },
     { path: 'mode', title: consoleCopy('mode', 'Mode'), widget: 'select', required: true, options: readWriteOptions, visibleWhen: typedRun },
     { path: 'parameters', title: { key: 'plugins.database.savedQuery.parameters', fallback: 'Parameters' }, widget: 'json',

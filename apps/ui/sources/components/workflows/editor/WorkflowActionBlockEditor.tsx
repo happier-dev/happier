@@ -288,9 +288,9 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     const { requests, rows } = React.useMemo(() => {
         const fields = spec === null ? [] : readWorkflowActionFieldRequests({ blocks: [block] }, [spec]).requests;
         const allRows = resolveActionFieldRows(fields.map(({ field }) => field), block.input, spec?.inputHints);
-        const typedOperandBound = block.actionId === DATABASE_STATEMENT_RUN_ACTION_ID_V1
-            && block.input.savedQuery === undefined && (block.input.target ?? block.input.statement ?? block.input.statements) !== undefined;
-        const rows = typedOperandBound ? allRows.filter(row => row.key !== 'savedQuery')
+        const statementTyped = block.actionId === DATABASE_STATEMENT_RUN_ACTION_ID_V1
+            && block.input.savedQuery === undefined && (block.input.statement ?? block.input.statements) !== undefined;
+        const rows = statementTyped ? allRows.filter(row => row.key !== 'savedQuery')
             : choosesSeriesView ? allRows.filter(row => !WORKFLOW_SERIES_VIEW_FIELDS.includes(row.key))
             : sendTo !== null ? allRows.filter(row => row.key !== 'channelDestinations') : allRows;
         const offeredOptions = new Set(rows.flatMap(row => {
@@ -359,9 +359,10 @@ export function WorkflowActionBlockEditor(props: Readonly<{
         const rest = Object.fromEntries(Object.entries(block.input).filter(([name]) => !replaced.includes(name)));
         if (isSavedQueryField(key)) {
             const { parameters, ...input } = rest;
-            // Writing either arm belongs to the field edit. Imported operands stay intact until edited.
+            // A saved query brings its own database, so it replaces one chosen before. Imported operands stay intact until edited.
+            const { target: _target, ...kept } = input;
             props.onChangeBlock({ ...block, input: binding === undefined ? input : {
-                ...input, [key]: binding, mode: { kind: 'literal', value: 'read' },
+                ...kept, [key]: binding, mode: { kind: 'literal', value: 'read' },
                 parameters: parameters ?? { kind: 'literal', value: [] },
             } });
             return;

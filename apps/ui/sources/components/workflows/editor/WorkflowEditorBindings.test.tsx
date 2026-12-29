@@ -553,8 +553,8 @@ describe('workflow editor declared bindings', () => {
         const added = draft.blocks[0];
         if (added?.kind !== 'action') throw new Error('Expected Run SQL');
         const block = added;
-        function Editor() {
-            const [current, update] = React.useState(block as WorkflowActionLeafV1);
+        function Editor({ start = block as WorkflowActionLeafV1 }: Readonly<{ start?: WorkflowActionLeafV1 }>) {
+            const [current, update] = React.useState(start);
             return <harness.WorkflowActionBlockEditor block={current} draft={draft}
                 composerScope={{ kind: 'machine', machineId: 'machine-a' }} selected ordinal={1} total={1} actions={[]}
                 onSelect={() => {}} testIDPrefix="sql" onChangeBlock={next => {
@@ -745,7 +745,9 @@ describe('workflow editor declared bindings', () => {
             execute: () => ({ actionId, fieldPath: 'savedQuery', optionsSourceId: null,
                 options: [{ value: ref, label: 'Recent orders', description: '#2' }] }),
         });
-        const savedEditor = await renderScreen(<Editor />);
+        // Most people choose the database first; the saved query then brings its own.
+        const savedEditor = await renderScreen(<Editor start={{ ...block, input: { ...block.input,
+            target: { kind: 'literal', value: personal } } } as WorkflowActionLeafV1} />);
         const queryPicker = () => savedEditor.findAllByType(HappierChoiceField)
             .find(choice => choice.props.triggerTestID === `${field('savedQuery')}-literal`);
         await vi.waitFor(() => expect(queryPicker()?.props.options).toEqual([{ value: ref, label: 'Recent orders', description: '#2' }]));
