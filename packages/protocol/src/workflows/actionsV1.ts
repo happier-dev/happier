@@ -138,14 +138,15 @@ const RevisionSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegati
  * overflowing before that owner can return path-addressed typed issues.
  */
 const WorkflowIngressCarrierV1Schema = lazyZodSchema(() => {
+  const list = (): z.ZodMiniType<readonly unknown[], readonly unknown[]> => z.array(z.unknown());
   const schema = z.strictObject({
     ...WorkflowIngressSchema.shape,
-    inputs: z.optional(z.array(z.unknown())),
+    inputs: z.optional(list()),
     defaults: z.optional(z.unknown()),
     roles: z.optional(z.unknown()),
-    blocks: z.array(z.unknown()).check(z.minLength(1)),
-    onRunFailure: z.optional(z.array(z.unknown())),
-    alwaysAtEnd: z.optional(z.array(z.unknown())),
+    blocks: list().check(z.minLength(1)),
+    onRunFailure: z.optional(list()),
+    alwaysAtEnd: z.optional(list()),
     finalOutput: z.optional(z.unknown()),
     observationFingerprint: z.optional(z.unknown()),
   });
