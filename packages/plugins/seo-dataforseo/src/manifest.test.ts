@@ -194,3 +194,56 @@ it('keeps the paid answers when the credit runs out in the middle and asks nothi
         expect(save).toHaveBeenCalledOnce();
     } finally { await host.dispose(); }
 });
+
+it('records live Google Overview citations, absence and failure through the paid Action', async () => {
+    // Relevant fields from DataForSEO's Google Organic Live Advanced response example.
+    const reference = { type: 'ai_overview_reference', source: 'lindasbakery.com', domain: 'www.lindasbakery.com',
+        url: 'https://www.lindasbakery.com/', title: "Linda's Bakery", text: null };
+    const overview = { type: 'ai_overview', asynchronous_ai_overview: false,
+        items: [{ type: 'ai_overview_element', references: [reference] }], references: [reference] };
+    const organic = { type: 'organic', domain: reference.domain, url: reference.url };
+    const { services, materialize, request } = boundaries([
+        [{ items: [organic, overview] }],
+        [{ items: [organic] }],
+        [{ items: [{ ...overview, references: null, items: [{ type: 'ai_overview_element', references: [{
+            ...reference, domain: 'notlindasbakery.com', url: 'https://notlindasbakery.com/',
+        }] }] }] }],
+        [{ items: [{ ...overview, asynchronous_ai_overview: true, items: null, references: null }] }],
+    ]);
+    const save = vi.fn(async (_action: unknown, _input: unknown) => ({ artifactId: 'live-overview' }));
+    const host = await createPluginTestkit({ manifest, module: { activate, activateAccount },
+        services: { ...services, actions: { execute: save } as never } });
+    try {
+        const actionId = 'ai/google-overviews';
+        const queries = ['bakery', 'cakes', 'bread', 'pastry'];
+        const result = await host.invokeAction(actionId, { credentialRef, ...locale, domain: 'lindasbakery.com', queries });
+        expect(result).toMatchObject({
+            provider: 'dataforseo', surface: 'google_ai_overview', ...locale, domain: 'lindasbakery.com',
+            cited: 1, successful: 3, total: 4, saved: { artifactId: 'live-overview' },
+            observations: [
+                { query: 'bakery', status: 'shown', citedPages: [reference.url] },
+                { query: 'cakes', status: 'not_shown' },
+                { query: 'bread', status: 'shown', citedPages: [] },
+                { query: 'pastry', status: 'failed', code: 'invalid_provider_response' },
+            ],
+        });
+        const contribution = PluginActionContributionV2Schema.parse(manifest.contributes.actions!.find(action => action.id === actionId));
+        expect(contribution).toMatchObject({
+            confirmation: { body: { fallback: expect.stringContaining('$0.006') } },
+            surfaces: expect.arrayContaining(['ui', 'agent']),
+        });
+        expect(pluginActionRequiresPresentUserIntent(contribution, 'agent')).toBe(true);
+        expect(pluginActionRequiresPresentUserIntent(contribution, 'ui')).toBe(true);
+        expect(materialize).toHaveBeenCalledOnce();
+        expect(request.mock.calls.map(([call]) => [new URL(call.url).pathname, JSON.parse(new TextDecoder().decode(call.body))]))
+            .toEqual(queries.map(keyword => ['/v3/serp/google/organic/live/advanced', [{
+                keyword, location_code: 2840, language_code: 'en', depth: 10, load_async_ai_overview: true,
+            }]]));
+        expect(save).toHaveBeenCalledExactlyOnceWith('artifact.create', {
+            header: expect.objectContaining({ kind: 'seo.ai-overview.v1', aiOverview: expect.objectContaining({
+                ...locale, domain: 'lindasbakery.com', cited: 1, successful: 3, total: 4,
+            }) }),
+            body: expect.stringContaining(reference.url),
+        }, { signal: expect.any(AbortSignal) });
+    } finally { await host.dispose(); }
+});

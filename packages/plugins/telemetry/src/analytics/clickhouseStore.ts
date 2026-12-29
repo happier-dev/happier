@@ -431,13 +431,16 @@ export function createClickHouseAnalyticsStore(options: {
         async queryWebVitals(input) {
             const { where, params } = selection(selectWebVitalSamples(input));
             const limit = input.limit ?? webVitalPageSize;
-            const deployment = input.groupBy === 'page' ? 'CAST(NULL AS Nullable(String))'
+            const wholeWindow = input.groupBy === 'window';
+            const bucket = wholeWindow ? '{since:Int64}' : bucketExpression(millisecond, input.bucketMs);
+            const absent = 'CAST(NULL AS Nullable(String))';
+            const deployment = input.groupBy !== undefined ? absent
                 : "nullIf(JSONExtract(properties['deploymentId'], 'String'), '')";
             const rows = await query<WebVitalsRow>(`
-                SELECT bucket AS at, metric, path, deploymentId, count() AS samples,
+                SELECT bucket AS at, metric, sample_path AS path, deploymentId, count() AS samples,
                     quantileExactInclusive(0.75)(value) AS p75
                 FROM (
-                    SELECT ${bucketExpression(millisecond, input.bucketMs)} AS bucket, path,
+                    SELECT ${bucket} AS bucket, ${wholeWindow ? absent : 'path'} AS sample_path,
                         JSONExtract(properties['metric'], 'String') AS metric,
                         ${deployment} AS deploymentId,
                         toFloat64OrNull(properties['value']) AS value
@@ -445,8 +448,8 @@ export function createClickHouseAnalyticsStore(options: {
                 )
                 WHERE isFinite(value) AND value >= 0 AND metric IN (${webVitalMetricSql})
                     AND ({metric:String} = '' OR metric = {metric:String})
-                GROUP BY bucket, metric, path, deploymentId
-                ORDER BY bucket, metric, path NULLS LAST, deploymentId NULLS LAST LIMIT {limit:UInt64} OFFSET {offset:UInt64}`,
+                GROUP BY bucket, metric, sample_path, deploymentId
+                ORDER BY bucket, metric, sample_path NULLS LAST, deploymentId NULLS LAST LIMIT {limit:UInt64} OFFSET {offset:UInt64}`,
             { ...params, bucketMs: input.bucketMs, metric: input.metric ?? '', limit: limit + 1, offset: input.offset ?? 0 }, input.signal);
             return projectWebVitalsPage(rows, limit);
         },

@@ -731,6 +731,8 @@ export const bundledContentFr = {
                 findBrokenBacklinksAndSuggest301Redirects: "Trouver les backlinks cassés et suggérer des redirections 301",
                 measureAiMentions: "Mesurer les mentions par l’IA",
                 runPaidAiMentionResearch: "Lancer une recherche payante de mentions par l’IA",
+                runPaidGoogleOverviews: "Vérifier les aperçus IA de Google",
+                googleOverviewsPrice: "Chaque requête coûte jusqu’à 0,006 USD au tarif standard du compte DataForSEO sélectionné. Les opérateurs de recherche Google peuvent augmenter le prix.",
                 eachSelectedQueryIncursOneBillableRequest: "Chaque requête sélectionnée entraîne une requête facturée sur le compte sélectionné. Le résultat est enregistré comme artefact.",
                 dataforseoApiCredentials: "Identifiants de l’API DataForSEO",
                 openApiAccessInTheDataforseoDashboard: "Ouvre API Access dans le tableau de bord DataForSEO.",

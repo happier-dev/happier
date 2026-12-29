@@ -316,6 +316,10 @@ function storeContract(open: () => Promise<StoreFixture>) {
             { at: start, metric: 'LCP', path: '/shop', deploymentId: 'green', p75: 16, samples: 1 },
             { at: start + 1000, metric: 'LCP', path: '/shop', deploymentId: 'blue', p75: 17, samples: 1 },
         ] });
+        expect(await store.queryWebVitals({ ...input, groupBy: 'window' })).toEqual({ hasMore: false, rows: [
+            { at: start, metric: 'CLS', path: null, deploymentId: null, p75: 0.125, samples: 1 },
+            { at: start, metric: 'LCP', path: null, deploymentId: null, p75: 30, samples: 7 },
+        ] });
         expect(await store.queryWebVitals({ ...input, metric: 'INP' })).toEqual({ rows: [], hasMore: false });
         expect(await store.queryWebVitals({ ...input, metric: 'LCP', limit: 1, offset: 1 })).toEqual({
             hasMore: true, rows: [{ at: start, metric: 'LCP', path: '/shop', deploymentId: 'blue', p75: 55, samples: 4 }],

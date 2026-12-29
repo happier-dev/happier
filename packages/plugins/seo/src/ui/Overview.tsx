@@ -95,6 +95,7 @@ export type SeoOverviewProps = Readonly<{
   }> | null;
   onOpenDeployDiff: (crawlId: string) => void;
   renderDeploySearchImpact?: (crawlId: string) => React.ReactNode;
+  unplottedSearchDeploys?: readonly { id: string; title: string }[];
   onOpenAudit: () => void;
   onOpenIssue: (issueId: string) => void;
   onOpenCrawl: (crawlId: string) => void;
@@ -544,6 +545,9 @@ export function SearchCard(props: Readonly<{
   history: SeoSearchHistory;
   onOpenDeployDiff?: SeoOverviewProps['onOpenDeployDiff'];
   renderDeploySearchImpact?: SeoOverviewProps['renderDeploySearchImpact'];
+  unplottedSearchDeploys?: SeoOverviewProps['unplottedSearchDeploys'];
+  /** Search Console isn't connected: only the deploys another source can compare, no empty tiles or chart. */
+  deploysOnly?: boolean;
   action?: React.ReactNode;
 }>) {
   const text = usePluginTranslation();
@@ -553,7 +557,8 @@ export function SearchCard(props: Readonly<{
   const [impactId, setImpactId] = React.useState<string | null>(null);
   const { history } = props;
   const ready = history.kind === 'ready' ? history : null;
-  const impactMarker = ready?.markers.find(marker => marker.id === impactId);
+  const impactLabel = ready?.markers.find(marker => marker.id === impactId)?.version
+    ?? props.unplottedSearchDeploys?.find(deploy => deploy.id === impactId)?.title;
   const toggle = (id: SeoKpiId) =>
     setPlotted((current) =>
       current.includes(id)
@@ -562,7 +567,7 @@ export function SearchCard(props: Readonly<{
     );
   return (
     <ItemGroup testID="seo-search-card" title={props.action ? text('plugins.seo.ui.search', 'Search') : undefined} action={props.action}>
-      <Row gap="none" wrap>
+      {props.deploysOnly ? null : <Row gap="none" wrap>
         {KPI_IDS.map((id) => (
           <KpiTile
             key={id}
@@ -572,43 +577,51 @@ export function SearchCard(props: Readonly<{
             onToggle={DEFAULT_PLOTTED.includes(id) ? () => toggle(id) : undefined}
           />
         ))}
-      </Row>
+      </Row>}
       {history.kind !== 'offline' ? <Stack gap="small" style={{ padding: theme.spacing.medium }}>
         {history.kind === 'ready' ? (
           <>
-            <SearchChart
-              days={history.days}
-              plotted={plotted}
-              markers={history.markers}
-              onOpenDiff={props.onOpenDeployDiff}
-              onOpenSearchImpact={props.renderDeploySearchImpact ? setImpactId : undefined}
-            />
-            <Row gap="medium" align="center" wrap>
-              {history.finalThrough ? (
-                <Text
-                  variant="meta"
-                  tone="secondary"
-                  value={text('plugins.seo.ui.finalDataThrough', 'Final data through {date}', { date: history.finalThrough })}
-                />
-              ) : null}
-              <Stack grow />
-              <Text variant="meta" tone="secondary" value={`│ ${text('plugins.seo.ui.deploy', 'Deploy')}`} />
-              <Row gap="xsmall" align="center">
-                <SeverityDot severity="Critical" />
-                <Text
-                  variant="meta"
-                  tone="secondary"
-                  value={text('plugins.seo.ui.deployWithCriticalIssues', 'Deploy with critical issues')}
-                />
+            {props.unplottedSearchDeploys?.length ? <Stack gap="xsmall">
+              {props.unplottedSearchDeploys?.map(deploy => (
+                <Button key={deploy.id} title={text('plugins.seo.ui.searchImpact2', 'Search impact · {version}', { version: deploy.title })}
+                  variant="plain" size="small" onPress={() => setImpactId(deploy.id)} />
+              ))}
+            </Stack> : null}
+            {!props.deploysOnly ? <>
+              <SearchChart
+                days={history.days}
+                plotted={plotted}
+                markers={history.markers}
+                onOpenDiff={props.onOpenDeployDiff}
+                onOpenSearchImpact={props.renderDeploySearchImpact ? setImpactId : undefined}
+              />
+              <Row gap="medium" align="center" wrap>
+                {history.finalThrough ? (
+                  <Text
+                    variant="meta"
+                    tone="secondary"
+                    value={text('plugins.seo.ui.finalDataThrough', 'Final data through {date}', { date: history.finalThrough })}
+                  />
+                ) : null}
+                <Stack grow />
+                <Text variant="meta" tone="secondary" value={`│ ${text('plugins.seo.ui.deploy', 'Deploy')}`} />
+                <Row gap="xsmall" align="center">
+                  <SeverityDot severity="Critical" />
+                  <Text
+                    variant="meta"
+                    tone="secondary"
+                    value={text('plugins.seo.ui.deployWithCriticalIssues', 'Deploy with critical issues')}
+                  />
+                </Row>
               </Row>
-            </Row>
-            {impactMarker && props.renderDeploySearchImpact ? (
+            </> : null}
+            {impactId && impactLabel && props.renderDeploySearchImpact ? (
               <Stack gap="small">
                 <Row gap="small" align="center" wrap>
-                  <Text variant="label" emphasis="semiBold" value={text('plugins.seo.ui.searchImpact2', 'Search impact · {version}', { version: impactMarker.version })} />
+                  <Text variant="label" emphasis="semiBold" value={text('plugins.seo.ui.searchImpact2', 'Search impact · {version}', { version: impactLabel })} />
                   <Button title={text('plugins.seo.ui.closeSearchImpact', 'Close search impact')} variant="plain" size="small" onPress={() => setImpactId(null)} />
                 </Row>
-                {props.renderDeploySearchImpact(impactMarker.id)}
+                {props.renderDeploySearchImpact(impactId)}
               </Stack>
             ) : null}
           </>
@@ -825,12 +838,15 @@ export function SeoOverview(props: SeoOverviewProps) {
         />
       ) : null}
       {history.kind === 'ready' && history.days.length === 0 && props.onConnectSearch ? (
-        <EmptyState
-          size="pane"
-          layout="line"
-          title={sourceSetup(text).gsc.line}
-          action={<Button title={sourceSetup(text).gsc.action} variant="secondary" size="small" onPress={props.onConnectSearch} />}
-        />
+        <>
+          <EmptyState
+            size="pane"
+            layout="line"
+            title={sourceSetup(text).gsc.line}
+            action={<Button title={sourceSetup(text).gsc.action} variant="secondary" size="small" onPress={props.onConnectSearch} />}
+          />
+          {props.unplottedSearchDeploys?.length ? <SearchCard {...props} deploysOnly /> : null}
+        </>
       ) : (
         <>
           <FilterBar {...props} />

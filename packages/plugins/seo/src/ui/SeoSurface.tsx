@@ -114,34 +114,59 @@ const indexNowNotes = (text: PluginTranslate): Readonly<Record<string, string>> 
   no_changes: text('plugins.seo.ui.noPublicPagesChangedIn', 'No public pages changed in that deploy, so nothing was sent.'),
 });
 
-function DeploySearchImpact({ crawlId, read, syncedAt }: Readonly<{
+function DeploySearchImpact({ crawlId, read, syncedAt, hasGoogle, hasBing }: Readonly<{
   crawlId: string;
   syncedAt: number | null;
-  read: (crawlId: string, signal: AbortSignal) => Promise<SeoDeployComparisonReport['deployComparison']>;
+  read: (crawlId: string, signal: AbortSignal) => Promise<SeoDeployComparisonReport>;
+  hasGoogle: boolean;
+  hasBing: boolean;
 }>) {
   const words = useSeoWords();
   const { text } = words;
   const [comparison, retry] = useSeoRead(signal => read(crawlId, signal), [read, crawlId, syncedAt]);
   if (comparison.kind === 'loading') return <LoadingState title={text('plugins.seo.ui.readingSearchImpact', 'Reading Search impact')} />;
   if (comparison.kind === 'failed') return <Action.Failure layout="centered" execution={comparison.failure} title={text('plugins.seo.ui.searchImpactCouldNotBe', 'Search impact could not be read')} onRetry={retry} />;
-  const value = comparison.value;
-  if (value?.status !== 'comparable') {
-    return <Text value={text('plugins.seo.ui.finalSearchConsoleDataIs', 'Final Search Console data is still needed for both comparison periods.')} />;
-  }
+  const { deployComparison: value, gscComparisonError, bingDeployComparison: bing } = comparison.value;
+  const period = ({ startDate, endDate }: { startDate: string; endDate: string }) =>
+    `${formatDay(startDate, words.locale)} – ${formatDay(endDate, words.locale)}`;
+  const periods = (before: Parameters<typeof period>[0], after: Parameters<typeof period>[0]) =>
+    text('plugins.seo.ui.comparedWith3', '{before} compared with {after}', { before: period(before), after: period(after) });
+  const totals = (label: string, before: number, after: number) => text('plugins.seo.ui.bingImpactTotals', '{metric} {before} → {after}', {
+    metric: label, before: formatSeoNumber(before, words.locale), after: formatSeoNumber(after, words.locale),
+  });
   return (
-    <Stack gap="small">
-      <Text variant="meta" value={text('plugins.seo.ui.comparedWith3', '{before} compared with {after}', {
-        before: `${formatDay(value.before.startDate, words.locale)} – ${formatDay(value.before.endDate, words.locale)}`,
-        after: `${formatDay(value.after.startDate, words.locale)} – ${formatDay(value.after.endDate, words.locale)}` })} />
-      {value.incomplete ? <Text variant="meta" value={text('plugins.seo.ui.atLeastOnePeriodContains', 'At least one period contains only the reported top pages.')} /> : null}
-      {value.changes.length === 0 ? <Text value={text('plugins.seo.ui.noDeclinesInImpressionsWere', 'No declines in impressions were observed on the compared pages.')} /> : null}
-      {value.changes.map(change => (
-        <Row key={change.url} gap="small" wrap>
-          <Text variant="label" value={pagePath(change.url)} />
-          <Text variant="meta" value={change.impressionsDelta === null ? text('plugins.seo.ui.outsideTheReportedTopPages', 'Outside the reported top pages')
-            : text('plugins.seo.ui.impressions2', '{count} impressions', { count: `−${formatSeoNumber(Math.abs(change.impressionsDelta), words.locale)}` })} />
-        </Row>
-      ))}
+    <Stack gap="medium">
+      {hasGoogle ? <Stack gap="small">
+        <Text variant="label" value="Google Search Console" />
+        {gscComparisonError ? <Action.Failure execution={seoFailure({ code: gscComparisonError }, text)} onRetry={retry} />
+          : value?.status !== 'comparable'
+            ? <Text value={text('plugins.seo.ui.finalSearchConsoleDataIs', 'Final Search Console data is still needed for both comparison periods.')} />
+            : <Stack gap="small">
+              <Text variant="meta" value={periods(value.before, value.after)} />
+              {value.incomplete ? <Text variant="meta" value={text('plugins.seo.ui.atLeastOnePeriodContains', 'At least one period contains only the reported top pages.')} /> : null}
+              {value.changes.length === 0 ? <Text value={text('plugins.seo.ui.noDeclinesInImpressionsWere', 'No declines in impressions were observed on the compared pages.')} /> : null}
+              {value.changes.map(change => (
+                <Row key={change.url} gap="small" wrap>
+                  <Text variant="label" value={pagePath(change.url)} />
+                  <Text variant="meta" value={change.impressionsDelta === null ? text('plugins.seo.ui.outsideTheReportedTopPages', 'Outside the reported top pages')
+                    : text('plugins.seo.ui.impressions2', '{count} impressions', { count: `−${formatSeoNumber(Math.abs(change.impressionsDelta), words.locale)}` })} />
+                </Row>
+              ))}
+            </Stack>}
+      </Stack> : null}
+      {hasBing ? <Stack gap="small">
+        <Text variant="label" value={text('plugins.seo.ui.bingSiteImpact', 'Bing Webmaster Tools · whole site')} />
+        {bing?.status === 'comparable' ? <>
+          <Text variant="meta" value={periods(bing.before, bing.after)} />
+          <Text value={totals(text('plugins.seo.ui.clicks', 'Clicks'), bing.before.clicks, bing.after.clicks)} />
+          <Text value={totals(text('plugins.seo.ui.impressions', 'Impressions'), bing.before.impressions, bing.after.impressions)} />
+        </> : bing?.status === 'unavailable'
+          ? <Action.Failure execution={seoFailure({ code: bing.code }, text)} onRetry={retry} />
+          : <Text value={bing
+            ? text('plugins.seo.ui.bingImpactNeedsDays', 'Bing daily totals are needed for every day in both periods.')
+            : text('plugins.seo.ui.bingImpactUnavailable', 'Bing Search impact is unavailable.')} />}
+        <Text variant="meta" value={text('plugins.seo.ui.bingImpactPageCoverage', 'Bing top-page statistics lack comparable deploy windows. Microsoft: “The data will be updated every week.”')} />
+      </Stack> : null}
     </Stack>
   );
 }
@@ -209,13 +234,13 @@ export function SeoSiteSurface(
   const connectedAccount = site?.gscConnectedAccountId
     ? { service: gscServiceRef, accountId: site.gscConnectedAccountId } : null;
   const searchAccountId = connectedAccount?.accountId;
-  const readDeployImpact = React.useCallback(async (crawlId: string, signal: AbortSignal) => {
-    const report = await exec<SeoDeployComparisonReport>(SEO_ACTION_IDS.gscReport, { siteId, compareDeployCrawlId: crawlId, comparisonOnly: true,
-      connectedAccount: { service: gscServiceRef, accountId: searchAccountId },
+  const hasGoogleImpact = !!(searchAccountId && site?.gscProperty);
+  const hasBingImpact = !!site?.bingProperty;
+  const readDeployImpact = React.useCallback((crawlId: string, signal: AbortSignal) =>
+    exec<SeoDeployComparisonReport>(SEO_ACTION_IDS.gscReport, { siteId, compareDeployCrawlId: crawlId, comparisonOnly: true,
+      ...(searchAccountId ? { connectedAccount: { service: gscServiceRef, accountId: searchAccountId } } : {}),
       ...(device !== 'all' ? { device } : {}), ...(country ? { country } : {}),
-    }, signal);
-    return report.deployComparison;
-  }, [country, device, exec, searchAccountId, siteId]);
+    }, signal), [country, device, exec, searchAccountId, siteId, site?.bingProperty]);
   const [machineRead] = useSeoRead(
     site ? (signal) => hostApi.readMachineDisplayName(
       { serverId: site.serverId, machineId: site.homeMachineId }, { signal },
@@ -693,13 +718,22 @@ export function SeoSiteSurface(
             setAuditMode('diff');
             setTab('audit');
           }}
-          {...(searchAccountId && site.gscProperty ? {
+          {...(hasBingImpact && !(history.kind === 'ready' && history.markers.length) ? {
+            unplottedSearchDeploys: (crawls?.items ?? []).flatMap(crawl => {
+              if (crawl.trigger !== 'deploy' || !crawl.deploymentId || crawl.state !== 'succeeded') return [];
+              return [{ id: crawl.crawlId,
+                title: deployVersion(crawl.deploymentId, crawl.commitSha) ?? text('plugins.seo.ui.deploy', 'Deploy') }];
+            }),
+          } : {})}
+          {...(hasGoogleImpact || hasBingImpact ? {
             renderDeploySearchImpact: (crawlId: string) => (
               <DeploySearchImpact
                 key={JSON.stringify([crawlId, device, searchAccountId])}
                 crawlId={crawlId}
                 read={readDeployImpact}
-                syncedAt={syncedAt}
+                syncedAt={cloud ? homeRevision : syncedAt}
+                hasGoogle={hasGoogleImpact}
+                hasBing={hasBingImpact}
               />
             ),
           } : {})}

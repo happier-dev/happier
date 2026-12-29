@@ -1773,6 +1773,43 @@ it('moves Bing history to Cloud and syncs a new day through the selected account
     })).resolves.toMatchObject({ daily: [{ date: '2026-12-23', clicks: 3 }, { date: '2026-12-24', clicks: 4 }] });
 });
 
+it('compares retained Bing daily totals in the same deploy windows on Machine and Cloud', async () => {
+    const web = await siteFixture();
+    const { cloud, placementService } = movableHistoryFixture();
+    const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'bing' }, accountId: 'bing-account' };
+    let omitDay = true;
+    const vendorRequest = vi.fn<HttpService['request']>(async ({ url }) => {
+        const d = url.includes('GetRankAndTrafficStats') ? Array.from({ length: 14 }, (_, index) => ({
+            Date: `2026-11-${String(index + 1).padStart(2, '0')}`,
+            Clicks: index < 7 ? 0 : 2, Impressions: index < 7 ? 10 : 20,
+        })).filter(row => !omitDay || row.Date !== '2026-11-02') : [];
+        return webResponse(url, JSON.stringify({ d }));
+    });
+    const { site, action, mountedAction } = await hostFixture(web.baseUrl, { vendorRequest,
+        growthPlacementService: placementService, siteOptions: {
+            gscProperty: null, gscConnectedAccountId: null,
+            bingProperty: `${web.baseUrl}/`, bingConnectedAccountId: connectedAccount.accountId,
+        } });
+    const { crawlId } = await action(SEO_ACTION_IDS.crawlRun, {
+        siteId: site.id, deploymentId: 'eligible', deploymentObservedAt: Date.UTC(2026, 10, 8, 18),
+    }) as { crawlId: string };
+    const sync = () => action(SEO_ACTION_IDS.searchSync, { siteId: site.id, source: 'bing', bingAccount: connectedAccount });
+    const report = () => action(SEO_ACTION_IDS.gscReport, { siteId: site.id, compareDeployCrawlId: crawlId, comparisonOnly: true });
+    await sync();
+    await expect(report()).resolves.toMatchObject({ bingDeployComparison: { status: 'insufficient_data' } });
+    omitDay = false;
+    await sync();
+    const expected = { bingDeployComparison: { status: 'comparable',
+        before: { startDate: '2026-11-01', endDate: '2026-11-07', clicks: 0, impressions: 70 },
+        after: { startDate: '2026-11-08', endDate: '2026-11-14', clicks: 14, impressions: 140 },
+    } };
+    vendorRequest.mockClear();
+    await expect(report()).resolves.toMatchObject(expected);
+    await mountedAction(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: cloud });
+    await expect(report()).resolves.toMatchObject(expected);
+    expect(vendorRequest).not.toHaveBeenCalled();
+});
+
 it('preserves older search observations while adding provider identity', async () => {
     const sqlite = createCaptureSqliteFixture();
     disposals.push(sqlite.close);
@@ -1805,7 +1842,9 @@ it('writes editable deploy takeaways and preserves missing evidence as insuffici
     expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('eligible') });
 });
 
-it('uses retained body and title changes in Machine and scheduled Cloud deploy learning', async () => {
+it('uses retained body, title, and CrUX evidence in Machine and scheduled Cloud deploy learning', async ({ onTestFinished }) => {
+    vi.stubEnv('HAPPIER_SEO_CRUX_API_KEY', 'fixture-key');
+    onTestFinished(() => vi.unstubAllEnvs());
     const { readCloudDeployLearningDocument } = await import('./deployLearning.js');
     vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
     const pages = ['/', '/body-edit', '/title-edit', '/unchanged'];
@@ -1820,8 +1859,13 @@ it('uses retained body and title changes in Machine and scheduled Cloud deploy l
         const body = changed && pathname === '/body-edit' ? 'Updated body paragraphs' : 'Original body paragraphs';
         return webResponse(url, '<html><title>' + title + '</title><main>' + body + '</main></html>');
     };
+    const vendorRequest = vi.fn<HttpService['request']>(async ({ url }) => webResponse(url, JSON.stringify({
+        record: { collectionPeriods: [{ firstDate: { year: 2026, month: 10, day: 4 }, lastDate: { year: 2026, month: 10, day: 31 } }],
+            metrics: { largest_contentful_paint: { percentilesTimeseries: { p75s: [2400] } } },
+        },
+    })));
     const { cloud, placementService, rows } = movableHistoryFixture();
-    const { site, action, artifacts, mountedAction } = await hostFixture(fixtureOrigin, { request, growthPlacementService: placementService });
+    const { site, action, artifacts, mountedAction } = await hostFixture(fixtureOrigin, { request, vendorRequest, growthPlacementService: placementService });
     const now = Date.now();
     const day = 86_400_000;
     await action('crawls/run', { siteId: site.id, deploymentId: 'baseline', deploymentObservedAt: now - 40 * day });
@@ -1829,8 +1873,12 @@ it('uses retained body and title changes in Machine and scheduled Cloud deploy l
     const crawl = await action('crawls/run', {
         siteId: site.id, deploymentId: 'eligible', deploymentObservedAt: now - 21 * day,
     }) as { crawlId: string };
+    await expect(action('cwv/sync', { siteId: site.id })).resolves.toMatchObject({ status: 'synced', periods: 1 });
+    vendorRequest.mockClear();
     await expect(action('deploy-impact/learn', { siteId: site.id })).resolves.toMatchObject({ changedPages: 2 });
     expect(artifacts[0]).toMatchObject({ body: expect.stringContaining(fixtureOrigin + '/body-edit') });
+    const retainedPeriod = '28-day rolling period), 2026-10-04 through 2026-10-31: LCP 2400 ms.';
+    expect(artifacts[0]).toMatchObject({ body: expect.stringContaining(retainedPeriod) });
     const publicDiff = await action('crawls/diff', { siteId: site.id, crawlId: crawl.crawlId }) as {
         changes: Array<{ url: string; code: string }>;
     };
@@ -1844,6 +1892,8 @@ it('uses retained body and title changes in Machine and scheduled Cloud deploy l
     expect(report).toMatchObject({ changedPages: 2, markdown: expect.stringContaining(fixtureOrigin + '/body-edit') });
     expect(report!.markdown).toContain(fixtureOrigin + '/title-edit');
     expect(report!.markdown).not.toContain(fixtureOrigin + '/unchanged');
+    expect(report!.markdown).toContain(retainedPeriod);
+    expect(vendorRequest).not.toHaveBeenCalled();
 });
 
 it.each(['hosted', 'local collector', 'remote collector'] as const)('compares the %s site goal before and after a deployment in its takeaways', async source => {
@@ -1861,6 +1911,15 @@ it.each(['hosted', 'local collector', 'remote collector'] as const)('compares th
         expect(event).toBe('signup');
         return { totalEvents: since < deployedAt ? 3 : 11, uniqueActors: null, buckets: [] };
     });
+    const field = vi.fn((input: JsonValue) => {
+        const { since, until } = input as { since: number; until: number };
+        expect(input).toMatchObject({ environmentId: 'production', groupBy: 'window' });
+        expect(until - since).toBe(14 * day);
+        return { hasMore: false, rows: [
+            { at: since, path: null, deploymentId: null, metric: 'LCP', p75: since < deployedAt ? 3000 : 2000, samples: 12 },
+            { at: since, path: null, deploymentId: null, metric: 'CLS', p75: 0, samples: 9 },
+        ] };
+    });
     const collector = source === 'remote collector' ? 'collector-b' : placement.chosenMachine.machineId;
     let collectorOnline = true;
     vi.spyOn(services.actions, 'execute').mockImplementation(async (ref: string | { localId: string }, input: JsonValue, options?: { machineId?: string; machineAvailability?: 'current' }) => {
@@ -1869,19 +1928,19 @@ it.each(['hosted', 'local collector', 'remote collector'] as const)('compares th
             ...(source === 'hosted' ? {} : { telemetryMachineId: collector }),
         } } as never;
         if (source === 'hosted' && ref === 'deployments.environments.analytics.query') {
-            expect(input).toMatchObject({ operation: 'trend' });
-            return { ok: true, result: query((input as { input: JsonValue }).input) } as never;
+            const { operation, input: window } = input as { operation: string; input: JsonValue };
+            return { ok: true, result: (operation === 'webVitals' ? field : query)(window) } as never;
         }
         if (typeof ref !== 'string' && ref.localId === SEO_ACTION_IDS.collectorAnalyticsRead) {
             expect(options?.machineId).toBeUndefined();
             return await host.invokeAction(ref.localId, input, { surface: 'plugin', requesterAccount: placement.requesterAccount }) as never;
         }
-        if (source !== 'hosted' && typeof ref !== 'string' && ref.localId === 'events/trend') {
+        if (source !== 'hosted' && typeof ref !== 'string' && ['events/trend', 'events/web-vitals'].includes(ref.localId)) {
             const target = options?.machineId ?? placement.chosenMachine.machineId;
             if (target !== collector) throw new PluginError({ code: 'machine_unavailable' });
             expect(options?.machineAvailability).toBe('current');
             if (!collectorOnline) throw new PluginError({ code: 'machine_offline' });
-            return query(input) as never;
+            return (ref.localId === 'events/trend' ? query : field)(input) as never;
         }
         return execute(ref, input) as never;
     });
@@ -1889,6 +1948,10 @@ it.each(['hosted', 'local collector', 'remote collector'] as const)('compares th
     expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('signup 3 → 11') });
     expect(artifacts[0]).not.toMatchObject({ body: expect.stringContaining('evidence is unavailable') });
     expect(query).toHaveBeenCalledTimes(2);
+    expect(field).toHaveBeenCalledTimes(2);
+    expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('LCP p75: 3000 ms (12 samples) → 2000 ms (12 samples)') });
+    expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('CLS p75: 0 (9 samples) → 0 (9 samples)') });
+    expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('INP p75: Too few samples (0) → Too few samples (0)') });
     if (source === 'remote collector') {
         collectorOnline = false;
         await expect(action('deploy-impact/learn', { siteId: site.id })).resolves.toMatchObject({

@@ -731,6 +731,8 @@ export const bundledContentPl = {
                 findBrokenBacklinksAndSuggest301Redirects: "Znajdź uszkodzone backlinki i zaproponuj przekierowania 301",
                 measureAiMentions: "Zmierz wzmianki AI",
                 runPaidAiMentionResearch: "Uruchom płatne badanie wzmianek AI",
+                runPaidGoogleOverviews: "Sprawdź przeglądy od AI w Google",
+                googleOverviewsPrice: "Każde zapytanie kosztuje do 0,006 USD według taryfy standardowej wybranego konta DataForSEO. Operatory wyszukiwania Google mogą zwiększyć cenę.",
                 eachSelectedQueryIncursOneBillableRequest: "Każde wybrane zapytanie generuje jedno płatne żądanie na wybranym koncie. Wynik zostanie zapisany jako Artefakt.",
                 dataforseoApiCredentials: "Dane uwierzytelniające API DataForSEO",
                 openApiAccessInTheDataforseoDashboard: "Otwórz API Access w panelu DataForSEO.",

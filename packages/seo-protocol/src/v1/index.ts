@@ -11,6 +11,23 @@ export const dataForSeoKeywordIdeasRef = { pluginId: dataForSeoAccountRef.plugin
 export const dataForSeoKeywordGapRef = { pluginId: dataForSeoAccountRef.pluginId, localId: 'keywords/gap' } as const;
 export const dataForSeoBrokenBacklinksRef = { pluginId: dataForSeoAccountRef.pluginId, localId: 'backlinks/broken' } as const;
 export const dataForSeoAiVisibilityRef = { pluginId: dataForSeoAccountRef.pluginId, localId: 'ai/visibility' } as const;
+export const dataForSeoGoogleOverviewsRef = { pluginId: dataForSeoAccountRef.pluginId, localId: 'ai/google-overviews' } as const;
+export const DATAFORSEO_GOOGLE_OVERVIEW_ARTIFACT_KIND = 'seo.ai-overview.v1';
+export const dataForSeoGoogleOverviewsConfirmation = {
+    title: { key: 'bundledPlugins.seoDataforseo.text.runPaidGoogleOverviews', fallback: 'Check Google AI Overviews' },
+    body: {
+        key: 'bundledPlugins.seoDataforseo.text.googleOverviewsPrice',
+        fallback: 'Each query costs up to $0.006 at standard pricing on the selected DataForSEO account. Google search operators can increase the price.',
+    },
+} as const;
+
+export function dataForSeoDomain(value: string): string | null {
+    try {
+        const url = new URL(value.includes('://') ? value : 'https://' + value);
+        if (url.username || url.password || !['https:', 'http:'].includes(url.protocol)) return null;
+        return url.hostname.replace(/^www\./, '');
+    } catch { return null; }
+}
 export const dataForSeoKeywordGapConfirmation = {
     title: { key: 'bundledPlugins.shared.runPaidKeywordGapResearch', fallback: 'Run paid keyword gap research' }, body: { key: 'bundledPlugins.shared.runOneBillableDomainComparisonOnThe', fallback: 'Run one billable domain comparison on the selected account.' },
 } as const;
@@ -59,6 +76,37 @@ export const dataForSeoAiVisibilityResult = defineProtocolObject({
         defineProtocolObject({ error: text }, closed),
     ]),
 }, { policy: 'additive-open/drop' });
+
+export const dataForSeoGoogleOverviewsInput = defineProtocolObject({
+    ...dataForSeoLocalSearch,
+    domain: text,
+    queries: defineProtocolArray(text, { minItems: 1 }),
+}, closed);
+const overviewCount = defineProtocolNumber({ integer: true, minimum: 0 });
+const overviewSummary = {
+    provider: defineProtocolLiteral('dataforseo'),
+    surface: defineProtocolLiteral('google_ai_overview'),
+    domain: text,
+    locationCode: positive,
+    languageCode: text,
+    observedAtMs: overviewCount,
+    cited: overviewCount,
+    successful: overviewCount,
+    total: overviewCount,
+};
+export const dataForSeoGoogleOverviewSummary = defineProtocolObject(overviewSummary, closed);
+export const dataForSeoGoogleOverviewsResult = defineProtocolObject({
+    ...overviewSummary,
+    observations: defineProtocolArray(defineProtocolUnion([
+        defineProtocolObject({ query: text, status: defineProtocolLiteral('shown'), citedPages: defineProtocolArray(text) }, closed),
+        defineProtocolObject({ query: text, status: defineProtocolLiteral('not_shown') }, closed),
+        defineProtocolObject({ query: text, status: defineProtocolLiteral('failed'), code: text }, closed),
+    ])),
+    saved: defineProtocolUnion([
+        defineProtocolObject({ artifactId: text }, { policy: 'additive-open/drop' }),
+        defineProtocolObject({ error: text }, closed),
+    ]),
+}, closed);
 
 export const redirectSuggestionResult = defineProtocolObject({ suggestions: defineProtocolArray(defineProtocolObject({
     source: text, destination: defineProtocolUnion([text, defineProtocolLiteral(null)]),

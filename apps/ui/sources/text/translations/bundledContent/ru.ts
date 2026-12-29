@@ -731,6 +731,8 @@ export const bundledContentRu = {
                 findBrokenBacklinksAndSuggest301Redirects: "Найти битые обратные ссылки и предложить редиректы 301",
                 measureAiMentions: "Измерить упоминания ИИ",
                 runPaidAiMentionResearch: "Запустить платное исследование упоминаний ИИ",
+                runPaidGoogleOverviews: "Проверить обзоры ИИ Google",
+                googleOverviewsPrice: "Каждый запрос стоит до 0,006 доллара США по стандартному тарифу выбранного аккаунта DataForSEO. Поисковые операторы Google могут повысить цену.",
                 eachSelectedQueryIncursOneBillableRequest: "Каждый выбранный запрос создаёт один платный запрос в выбранном аккаунте. Результат сохраняется как артефакт.",
                 dataforseoApiCredentials: "Учётные данные API DataForSEO",
                 openApiAccessInTheDataforseoDashboard: "Откройте API Access в панели управления DataForSEO.",

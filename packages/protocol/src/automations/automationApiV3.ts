@@ -335,6 +335,9 @@ export const AutomationCloudGrowthLearningTargetSchema = lazyZodSchema(() => z.s
   siteId: z.nullable(z.string().check(z.minLength(1))),
   campaign: z.optional(z.string().check(z.trim(), z.minLength(1))),
   gscProperty: z.optional(z.string().check(z.minLength(1))),
+  bingProperty: z.optional(z.string().check(z.minLength(1))),
+  /** The SEO Site's Analytics environment, including sites without a conversion goal. */
+  analyticsEnvironmentId: z.optional(z.string().check(z.minLength(1))),
   /** Analytics addresses captured from the private Site settings when saving Social learning. */
   siteAnalytics: z.optional(z.array(z.strictObject({
     siteId: z.string().check(z.minLength(1)),

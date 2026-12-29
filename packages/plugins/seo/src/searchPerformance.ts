@@ -5,7 +5,7 @@ import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defin
     growthGscDimensionRowPrefix, growthGscLegacyDimensionRowPrefix, growthGscRowV1Schema, growthGscSyncStateRowId, growthGscWindowEndingAt,
     growthGscWindowV1Schema, growthPlacementHasCloudHistory, previousGrowthGscWindow,
     type GrowthGscRowV1, type GrowthGscWindow, type GrowthRow } from '@happier-dev/plugin-sdk/protocol';
-import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabaseReadTransaction, type DaemonDatabaseTransaction } from '@happier-dev/plugin-sdk/storage';
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabase, type DaemonDatabaseReadTransaction, type DaemonDatabaseTransaction } from '@happier-dev/plugin-sdk/storage';
 import { bingAccountRef, fetchBing } from './bing.js';
 import { listCloudHistory, seoHistoryRowId, transferPrefix, type CloudHistoryReader } from './crawlRepository.js';
 import { collectPages, insertSeoRows, openSeoDatabase, readJsonPage } from './database.js';
@@ -462,6 +462,20 @@ export async function reportPlacedSearchPerformance(input: SearchReportInput, co
     return readMachineReport(site, input, placement, context);
 }
 
+function readMachineSearchDays(db: DaemonDatabase, siteId: string, source: Source, property: string, signal: AbortSignal,
+    { startDate, endDate }: { startDate?: string; endDate?: string } = {}) {
+    return collectPages<Daily>(last => readJsonPage(db, `SELECT date,
+        json_object('date',date,'clicks',clicks,'impressions',impressions,'ctr',ctr,'position',position) AS value
+        FROM search_daily WHERE site_id=? AND source=? AND property=? AND date>?
+            AND (? IS NULL OR date>=?) AND (? IS NULL OR date<=?)`,
+    [siteId, source, property, last?.date ?? '', startDate ?? null, startDate ?? null, endDate ?? null, endDate ?? null], 'date', signal));
+}
+
+export function readMachineBingDays(db: DaemonDatabase, site: Pick<Site, 'id' | 'bingProperty' | 'gscProperty'>, signal: AbortSignal,
+    startDate: string) {
+    return readMachineSearchDays(db, site.id, 'bing', searchProperty(site, 'bing') ?? '', signal, { startDate });
+}
+
 export async function reportSearchPerformance(input: SearchReportInput, context: PluginInvocationContext): Promise<SearchReport> {
     const { value: site } = await readSite(input.siteId, context, true);
     const db = await openSeoDatabase(context);
@@ -470,11 +484,7 @@ export async function reportSearchPerformance(input: SearchReportInput, context:
     const storageProperty = input.source === 'gsc' ? await gscStorageProperty(db, site.id, property ?? '', signal) : property ?? '';
     const args = [site.id, input.source, storageProperty];
     const dateArgs = [input.startDate ?? null, input.startDate ?? null, input.endDate ?? null, input.endDate ?? null];
-    const daily = await collectPages<Daily>(last => readJsonPage(db, `SELECT date,
-        json_object('date',date,'clicks',clicks,'impressions',impressions,'ctr',ctr,'position',position) AS value
-        FROM search_daily WHERE site_id=? AND source=? AND property=? AND date>?
-            AND (? IS NULL OR date>=?) AND (? IS NULL OR date<=?)`,
-    [...args, last?.date ?? '', ...dateArgs], 'date', signal));
+    const daily = await readMachineSearchDays(db, site.id, input.source, storageProperty, signal, input);
     const dimensions = await collectPages<ReturnType<typeof dimensionRow.parse>>(last => readJsonPage(db, `SELECT dimension,key,window_start,window_end,
         json_object('dimension',dimension,'key',key,'clicks',clicks,'impressions',impressions,'ctr',ctr,'position',position,
             'windowStart',nullif(window_start,''),'windowEnd',nullif(window_end,''),'incomplete',json(CASE incomplete WHEN 1 THEN 'true' ELSE 'false' END)) AS value

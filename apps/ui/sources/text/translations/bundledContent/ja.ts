@@ -731,6 +731,8 @@ export const bundledContentJa = {
                 findBrokenBacklinksAndSuggest301Redirects: "リンク切れの被リンクを探し、301リダイレクトを提案",
                 measureAiMentions: "AIでの言及を計測",
                 runPaidAiMentionResearch: "有料のAI言及調査を実行",
+                runPaidGoogleOverviews: "Google AIによる概要を確認",
+                googleOverviewsPrice: "選択したDataForSEOアカウントの標準料金では、クエリごとに最大0.006米ドルかかります。Google検索演算子を使うと料金が上がる場合があります。",
                 eachSelectedQueryIncursOneBillableRequest: "選択した各クエリごとに、選択したアカウントで課金対象のリクエストが1回発生します。結果はアーティファクトとして保存されます。",
                 dataforseoApiCredentials: "DataForSEOのAPI認証情報",
                 openApiAccessInTheDataforseoDashboard: "DataForSEO ダッシュボードで API Access を開いてください。",

@@ -455,6 +455,9 @@ describe('the site surface', () => {
   it('reads the selected deploy’s Search impact on demand and keeps missing top rows distinct', async () => {
     const boundary = handlers(false, []);
     const deployCrawlId = 'crawl-142';
+    const site = liveSites(() => SITES.map(item => item.id === 'site-fathom'
+      ? { ...item, bingProperty: 'https://fathom.dev/' }
+      : item));
     const countryReport = Promise.withResolvers<JsonValue>();
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       const { localId } = call.action as { localId?: string };
@@ -467,11 +470,15 @@ describe('the site surface', () => {
           after: { startDate: '2026-03-23', endDate: '2026-03-29' },
           changes: [{ url: 'https://fathom.dev/measured-drop', impressionsDelta: input.country ? -8 : -26 },
             { url: 'https://fathom.dev/unobserved', impressionsDelta: null, status: 'not_in_top_rows', beforeImpressions: 80 }],
+        }, bingDeployComparison: {
+          status: 'comparable',
+          before: { startDate: '2026-03-16', endDate: '2026-03-22', clicks: 0, impressions: 70 },
+          after: { startDate: '2026-03-23', endDate: '2026-03-29', clicks: 14, impressions: 140 },
         } });
       }
       return boundary.executeAction(call);
     });
-    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: 'site-fathom' });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, ...site.host, executeAction }, { siteId: 'site-fathom' });
     await settle(mounted, '11.7k');
     mounted.measure('seo-overview-chart', 900);
     const comparisonCalls = () => executeAction.mock.calls.filter(([{ input }]) =>
@@ -490,6 +497,9 @@ describe('the site surface', () => {
     expect(mounted.text()).toContain('−26');
     expect(mounted.text()).toContain('/unobserved');
     expect(mounted.text()).toContain('Outside the reported top pages');
+    expect(mounted.text()).toContain('Google Search Console');
+    expect(mounted.text()).toContain('Bing Webmaster Tools');
+    expect(mounted.text()).toContain('Clicks 0 → 14');
 
     await settle(mounted, 'All countries');
     await mounted.pressByName('Country: All countries');
@@ -511,6 +521,31 @@ describe('the site surface', () => {
     expect(comparisonCalls().at(-1)?.[0].input).not.toHaveProperty('country');
     expect(executeAction.mock.calls.filter(([call]) => isCountryChoices(call.input))).toHaveLength(1);
 
+  });
+
+  it('opens Bing Search impact without a Google connection or chart', async () => {
+    const boundary = handlers(false, []);
+    const site = liveSites(() => SITES.map(item => item.id === 'site-fathom'
+      ? { ...item, bingProperty: 'https://fathom.dev/', gscProperty: null, gscConnectedAccountId: null }
+      : item));
+    const readComparison = vi.fn(async (_input: unknown) => json({
+      deployComparison: { status: 'awaiting_final_data', changes: [] },
+      bingDeployComparison: { status: 'insufficient_data' },
+    }));
+    const executeAction = async (call: Parameters<typeof boundary.executeAction>[0]) => {
+      if ((call.action as { localId?: string }).localId !== SEO_ACTION_IDS.gscReport) return boundary.executeAction(call);
+      const input = call.input as { comparisonOnly?: boolean };
+      if (input.comparisonOnly) return readComparison(input);
+      return json({ ...REPORT, daily: [], latestFinalDate: null });
+    };
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, ...site.host, executeAction }, { siteId: 'site-fathom' });
+    await settle(mounted, 'Search impact · 4f2a91c');
+    expect(readComparison).not.toHaveBeenCalled();
+    await mounted.pressByName('Search impact · 4f2a91c');
+    await settle(mounted, 'Bing daily totals are needed');
+    expect(readComparison.mock.calls).toEqual([[{
+      compareDeployCrawlId: 'crawl-142', comparisonOnly: true, siteId: 'site-fathom',
+    }]]);
   });
 
   it('refreshes an open deploy’s Search impact when Search Console sync supplies final days', async () => {
@@ -886,6 +921,100 @@ describe('the site surface', () => {
     expect(openResource).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       resource: { kind: 'artifact', artifactId: 'mentions-report' },
     }));
+  });
+
+  it('checks live Overviews and reopens saved history with no additional paid calls', async () => {
+    const site = SITES[0]!;
+    const boundary = handlers(false, []);
+    const credentialRef = { service: dataForSeoAccountRef, accountId: 'research' };
+    const openResource = vi.fn(async () => {});
+    const summary = { provider: 'dataforseo', surface: 'google_ai_overview', domain: 'fathom.dev',
+      locationCode: 2826, languageCode: 'en', observedAtMs: NOW, cited: 1, successful: 2, total: 3 };
+    const paidSearch = vi.fn((_input: unknown) => json({
+      ...summary, observations: [
+        { query: 'best analytics tool', status: 'shown', citedPages: ['https://fathom.dev/docs'] },
+        { query: 'cookie-free analytics', status: 'not_shown' },
+        { query: 'privacy analytics', status: 'failed', code: 'rate_limited' },
+      ], saved: { artifactId: 'new-overview' },
+    }));
+    const historyReads = vi.fn();
+    const admissions = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    mounted = await mountSeo(() => <SeoSiteSurface siteId={site.id} initialSite={site} now={NOW} />, {
+      ...boundary, openResource,
+      async openConnectedAccounts() { return { kind: 'selected', account: credentialRef }; },
+      async executeAction(call) {
+        const { action, input } = call;
+        if (action === 'artifact.list') {
+          historyReads(input);
+          return json({ items: [
+            ...(paidSearch.mock.calls.length ? [{
+              artifactId: 'new-overview', header: { aiOverview: summary },
+            }] : []),
+            { artifactId: 'old-overview', header: { title: 'Renamed report', aiOverview: {
+              ...summary, observedAtMs: NOW - 86_400_000, cited: 1, successful: 1, total: 1,
+            } } },
+            { artifactId: 'other-site', header: { aiOverview: {
+              ...summary, domain: 'other.fathom.dev',
+            } } },
+            { artifactId: 'other-market', header: { aiOverview: {
+              ...summary, locationCode: 2840, cited: 0, successful: 5, total: 5,
+            } } },
+          ] });
+        }
+        if (typeof action === 'object' && action !== null && 'localId' in action) {
+          if (action.localId === 'ai/google-overviews') {
+            if (!admissions()) throw new PluginError({ code: 'plugin_action_current_intent_rejected' });
+            return paidSearch(input);
+          }
+          if (action.localId === SEO_ACTION_IDS.keywordsList) return json({ items: [], nextCursor: null });
+        }
+        return boundary.executeAction(call);
+      },
+    });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Keywords' })));
+    await settle(mounted, 'No list attached to this site yet.');
+    await pressPaidResearchControl(mounted, 'AI mentions');
+    expect(historyReads).not.toHaveBeenCalled();
+    await pressPaidResearchControl(mounted, 'Choose DataForSEO account');
+    await act(async () => {
+      changeResearchField('Questions', 'best analytics tool\ncookie-free analytics\nprivacy analytics');
+      changeResearchField('Location code', '2826');
+      changeResearchField('Language code', 'en');
+    });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('radio', { name: 'Google AI Overviews' })));
+    expect(mounted.text()).toContain('$0.006');
+    await settle(mounted, 'Saved runs shown');
+    expect(paidSearch).not.toHaveBeenCalled();
+    expect(historyReads).toHaveBeenCalledExactlyOnceWith({
+      kind: 'seo.ai-overview.v1', sort: 'created_desc',
+    });
+
+    await pressPaidResearchControl(mounted, 'Check Google AI Overviews');
+    await vi.waitFor(() => expect(admissions).toHaveBeenCalledOnce());
+    expect(paidSearch).not.toHaveBeenCalled();
+    await pressPaidResearchControl(mounted, 'Check Google AI Overviews');
+    await settle(mounted, 'https://fathom.dev/docs');
+    expect(mounted.text()).toContain('No Overview shown');
+    expect(mounted.text()).toContain('Not measured');
+    expect(mounted.text()).toContain('1 cited / 2 successful');
+    await settle(mounted, '2 cited / 3 successful');
+    expect(mounted.text()).toContain('50%–100%');
+    expect(mounted.text()).toContain('3 / 4 measured');
+    expect(historyReads).toHaveBeenCalledTimes(2);
+    expect(paidSearch).toHaveBeenCalledExactlyOnceWith({
+      credentialRef, domain: site.baseUrl, queries: ['best analytics tool', 'cookie-free analytics', 'privacy analytics'],
+      locationCode: 2826, languageCode: 'en',
+    });
+    await pressPaidResearchControl(mounted, 'Cancel');
+    await pressPaidResearchControl(mounted, 'AI mentions');
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('radio', { name: 'Google AI Overviews' })));
+    await settle(mounted, 'Saved runs shown');
+    const savedRuns = await mounted!.kit.getAllByRole('button', { name: 'Open' });
+    await act(async () => mounted!.kit.press(savedRuns[1]!));
+    expect(openResource).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      resource: { kind: 'artifact', artifactId: 'old-overview' },
+    }));
+    expect(paidSearch).toHaveBeenCalledTimes(1);
   });
 
   it('opens the latest Deploy Diff directly and follows an explicit historical selection into the agent', async () => {

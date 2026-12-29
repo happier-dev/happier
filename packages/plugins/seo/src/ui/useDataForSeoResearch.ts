@@ -38,6 +38,7 @@ export function useDataForSeoResearch<Result>(
       setSettled(data === null
         ? { queryKey, status: 'failed', failure: seoSentence('seo_research_unreadable', unreadableMessage) }
         : { queryKey, status: 'success', data });
+      return data;
     } else if (outcome.status === 'outcomeUnknown' ||
       (outcome.status === 'error' && !isPluginActionConfirmationDeclined(outcome))) {
       setSettled({ queryKey, status: 'failed', failure: outcome });

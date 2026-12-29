@@ -206,7 +206,7 @@ export function SeoSiteLearning({ site, machineName, connectedAccount, placement
 }>) {
   const words = useSeoWords();
   const { text } = words;
-  const { id: siteId, latestLearningArtifactId, workspaceTarget, gscProperty, environmentId, conversionGoalEvent } = site;
+  const { id: siteId, latestLearningArtifactId, workspaceTarget, gscProperty, bingProperty, environmentId, conversionGoalEvent } = site;
   const host = usePluginHostApi();
   const [manualResult, setManualResult] = useState<SeoLearningResult>({ kind: 'none' });
   const [schedulesRead, retrySchedules] = useSeoRead(
@@ -240,7 +240,8 @@ export function SeoSiteLearning({ site, machineName, connectedAccount, placement
   const conversionGoal = environmentId && conversionGoalEvent ? { environmentId, event: conversionGoalEvent } : undefined;
   // The Home cannot read the private Site settings, so its schedule carries what the report needs from them.
   const cloudGrowth = { jobKind: 'workflow_template' as const, workflow, siteId, ...(gscProperty ? { gscProperty } : {}),
-    ...(conversionGoal ? { conversionGoal } : {}) };
+    ...(bingProperty ? { bingProperty } : {}),
+    ...(conversionGoal ? { conversionGoal } : environmentId ? { analyticsEnvironmentId: environmentId } : {}) };
 
   async function enableSchedule() {
     if (!cadence) return;

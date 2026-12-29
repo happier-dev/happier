@@ -222,12 +222,15 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
         async queryWebVitals(input) {
             const { where, params } = selection(selectWebVitalSamples(input));
             const limit = input.limit ?? webVitalPageSize;
-            const deployment = input.groupBy === 'page' ? 'NULL' : `CASE WHEN json_type(properties, '$.deploymentId') = 'text'
+            const wholeWindow = input.groupBy === 'window';
+            const bucket = wholeWindow ? '?' : bucketExpression('at', input.bucketMs);
+            const bucketParams = wholeWindow ? [input.since] : [input.bucketMs, input.bucketMs];
+            const deployment = input.groupBy !== undefined ? 'NULL' : `CASE WHEN json_type(properties, '$.deploymentId') = 'text'
                 THEN NULLIF(json_extract(properties, '$.deploymentId'), '') END`;
             const order = 'at, metric, path NULLS LAST, deploymentId NULLS LAST';
             const rows = await database.query<WebVitalsRow & { hasOlder: 0 | 1 }>(`
                 WITH samples AS (
-                    SELECT ${bucketExpression('at', input.bucketMs)} AS bucket, path,
+                    SELECT ${bucket} AS bucket, ${wholeWindow ? 'NULL' : 'path'} AS path,
                         json_extract(properties, '$.metric') AS metric,
                         ${deployment} AS deploymentId,
                         json_extract(properties, '$.value') AS value
@@ -250,7 +253,7 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
                     FROM bounds ORDER BY ${order} LIMIT ? OFFSET ?
                 )
                 ${sizedCapturePage(['at', 'metric', 'path', 'deploymentId', 'samples', 'p75'], '?', order)}`,
-            [input.bucketMs, input.bucketMs, ...params, input.metric ?? null, input.metric ?? null,
+            [...bucketParams, ...params, input.metric ?? null, input.metric ?? null,
                 limit + 1, input.offset ?? 0, Math.min(limit, limits.maximumResultRows), limits.maximumResultBytes]);
             return { rows: rows.map(({ hasOlder, ...row }) => row), hasMore: Boolean(rows[0]?.hasOlder) };
         },

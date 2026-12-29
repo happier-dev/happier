@@ -731,6 +731,8 @@ export const bundledContentZhHant = {
                 findBrokenBacklinksAndSuggest301Redirects: "尋找失效的反向連結並建議 301 重新導向",
                 measureAiMentions: "衡量 AI 提及",
                 runPaidAiMentionResearch: "執行付費 AI 提及研究",
+                runPaidGoogleOverviews: "檢查 Google AI 摘要",
+                googleOverviewsPrice: "按所選 DataForSEO 帳戶的標準價格，每個查詢最多收費 0.006 美元。Google 搜尋運算子可能會提高價格。",
                 eachSelectedQueryIncursOneBillableRequest: "所選的每個查詢都會在所選帳戶上產生一次計費要求。結果會儲存為成品。",
                 dataforseoApiCredentials: "DataForSEO API 憑證",
                 openApiAccessInTheDataforseoDashboard: "在 DataForSEO 儀表板中開啟 API Access。",

@@ -18,7 +18,7 @@ import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessio
 import { openSessionDataKeyBundleV0, sealAesGcmPayloadWebCrypto, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { AutomationDefinitionListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
-import { cloudCrawlRows, createCrawlRecord } from '@happier-dev/plugins-seo/hosted';
+import { cloudCrawlRows, createCrawlRecord, projectHostedBingObservation } from '@happier-dev/plugins-seo/hosted';
 import type { GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
 import { SOCIAL_SCHEDULED_POST_BODY_PATH_V1, SocialScheduledPostActionInputSchemasV1 } from '@happier-dev/protocol/growth/socialScheduledPostActionsV1';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
@@ -623,10 +623,23 @@ describe('Growth worker SQLite execution', () => {
         const reportEnv = conversionGoal || template.hostedVisits
             ? { ...env, HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: 'http://clickhouse.test:8123' } : env;
         const trendReads: number[] = [];
+        const fieldReads: Array<{ since: number; until: number }> = [];
         const gscProperty = hasSearchEvidence ? 'sc-domain:synthetic.example' : undefined;
         const searchReads: Array<{ dimension: string; startDate: string; endDate: string }> = [];
         const calendar = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', dateStyle: 'short' });
         const dateAt = (days: number) => calendar.format(deployedAt + days * dayMs);
+        const bingProperty = site ? 'https://synthetic.example/' : undefined;
+        if (site && bingProperty) {
+            const daily = Array.from({ length: 14 }, (_, index) => ({
+                date: dateAt(index - 7),
+                clicks: index < 7 ? 0 : 2,
+                impressions: index < 7 ? 10 : 20,
+                ctr: index < 7 ? 0 : 0.1,
+                position: 3,
+            }));
+            const observation = projectHostedBingObservation(site.siteId, { property: bingProperty, daily, dimensions: [] }, now.getTime());
+            expect(await site.store.writeSiteRows(site.siteId, 1, observation.rows)).toEqual({ ok: true });
+        }
         if (conversionGoal) {
             // Provider HTTP boundary. GSC responses keep Google's keys and units.
             vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -660,6 +673,13 @@ describe('Growth worker SQLite execution', () => {
                 expect(url.hostname).toBe('clickhouse.test');
                 const since = url.searchParams.get('param_since');
                 if (since === null) return new Response('');
+                if (url.searchParams.has('param_metric')) {
+                    fieldReads.push({ since: Number(since), until: Number(url.searchParams.get('param_until')) });
+                    return new Response([
+                        { at: Number(since), path: null, deploymentId: null, metric: 'LCP', p75: Number(since) < deployedAt ? 3000 : 2000, samples: 12 },
+                        { at: Number(since), path: null, deploymentId: null, metric: 'CLS', p75: 0, samples: 9 },
+                    ].map(row => JSON.stringify(row)).join('\n'));
+                }
                 trendReads.push(Number(since));
                 return new Response(JSON.stringify({ bucket: 0, isTotal: 1, actors: 0,
                     events: Number(since) < deployedAt ? 3 : 11 }));
@@ -722,7 +742,7 @@ describe('Growth worker SQLite execution', () => {
                     method: 'POST', url: '/v3/automations', headers: ownerHeaders,
                     payload: {
                         automationId, name: template.localId, enabled, assignments: [], workflowDefinitionId: workflow,
-                        cloudGrowth: { jobKind: 'workflow_template', siteId: site?.siteId ?? null, workflow, conversionGoal, gscProperty,
+                        cloudGrowth: { jobKind: 'workflow_template', siteId: site?.siteId ?? null, workflow, conversionGoal, gscProperty, bingProperty,
                             ...(siteAnalytics.length ? { siteAnalytics } : {}) },
                         triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
                             schedule: { kind: 'once', scheduledAt: scheduledFor } } }],
@@ -916,6 +936,15 @@ describe('Growth worker SQLite execution', () => {
                 expect(saved).toMatchObject({ body: expect.stringContaining(conversionGoal
                     ? 'Site conversions, 14 days before and after: signup 3 → 11.' : 'no Analytics goal was set') });
                 expect(trendReads).toHaveLength(conversionGoal ? 2 : 0);
+                expect(saved).toMatchObject({ body: expect.stringContaining('clicks 0 → 14, impressions 70 → 140') });
+                if (conversionGoal) {
+                    expect(fieldReads.sort((left, right) => left.since - right.since)).toEqual([
+                        { since: deployedAt - 14 * dayMs, until: deployedAt },
+                        { since: deployedAt, until: deployedAt + 14 * dayMs },
+                    ]);
+                    expect(saved).toMatchObject({ body: expect.stringContaining('LCP p75: 3000 ms (12 samples) → 2000 ms (12 samples)') });
+                    expect(saved).toMatchObject({ body: expect.stringContaining('CLS p75: 0 (9 samples) → 0 (9 samples)') });
+                }
                 expect(saved).toMatchObject({ body: expect.stringContaining('https://synthetic.example/sparse') });
                 expect(saved).not.toMatchObject({ body: expect.stringContaining('https://synthetic.example/unchanged') });
                 expect(result).toMatchObject({ changedPages: 2, insufficientSample: false });
