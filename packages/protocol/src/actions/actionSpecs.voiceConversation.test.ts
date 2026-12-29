@@ -60,7 +60,7 @@ describe('local Voice Action contract', () => {
       const spec = getActionSpec(parsed.data);
       expect(spec.executionPlacement).toBe('client');
       expect(spec.requiredAuthority).toBe('account_automation');
-      expect(spec.surfaces).toMatchObject({ agent: true, mcp: true, plugin: true, cli: id.startsWith('dictation.'), voice: id === 'brief.request' });
+      expect(spec.surfaces).toMatchObject({ agent: true, mcp: true, plugin: true, cli: id.startsWith('dictation.'), voice: id === 'brief.request' || id === 'end' });
       expect(PublicActionIdSchema.safeParse(actionId).success).toBe(true);
     }
   });

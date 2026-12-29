@@ -1076,6 +1076,7 @@ async function readNativeTurnMessage(
   playbackEpoch = playbackController.captureEpoch(),
   onTextOnly?: () => void,
   onCompleted?: () => void,
+  waitUntilQuiet?: () => Promise<boolean>,
 ): Promise<void> {
   const sessionId = captureAttempt.controlSessionId;
   const isCurrent = () => isPromptCurrent() && isCaptureAttemptCurrent(admission, captureAttempt);
@@ -1088,50 +1089,69 @@ async function readNativeTurnMessage(
       new VoiceMachineFailure('provider_error', 'voice_transcript_persist_failed', error), admission, captureAttempt);
     return;
   }
-  if (!isCurrent() || !playbackController.isEpochCurrent(playbackEpoch)) return;
   const { config } = resolveLocalVoiceAdapterSettings(captureAttempt.settings);
-  if (config?.tts?.autoSpeakReplies === false) {
-    onTextOnly?.();
-    return;
-  }
   const duplex = listen && isEndpointDrivenCaptureProvider(captureAttempt.provider) && isVoiceBargeInEnabled(captureAttempt.settings);
-  if (!duplex && localVoiceCaptureOwner.isCaptureActive(sessionId)) {
-    await localVoiceCaptureOwner.stopSession(sessionId);
-    if (!isCurrent() || !playbackController.isEpochCurrent(playbackEpoch)) return;
-  }
   let spoken = false;
-  let interrupted = false;
-  const registerPlaybackStopper = playbackController.registerStopper.captureAttempt?.() ?? playbackController.registerStopper;
-  try {
-    await speakAssistantText({
-      sessionId, text, settings: captureAttempt.settings,
-      networkTimeoutMs: resolveVoiceNetworkTimeoutMs(config?.networkTimeoutMs, 15_000),
-      registerPlaybackStopper: Object.assign(
-        (stopper: () => void) => registerPlaybackStopper(() => { interrupted = true; stopper(); }),
-        { registerTarget: registerPlaybackStopper.registerTarget && ((target: VoicePlaybackTarget) =>
-          registerPlaybackStopper.registerTarget!({ ...target, stop: () => { interrupted = true; target.stop(); } })) },
-      ),
-      onSpeaking: () => {
-        if (!isCurrent() || spoken) return;
-        spoken = true;
-        onStarted();
-        noteTtsStarted(text, assistantEntryId);
-        voiceConversationRuntimeMachine.transitionToSpeaking({ controlSessionId: sessionId });
-      },
-    });
-    if (spoken && !interrupted && isCurrent() && playbackController.isEpochCurrent(playbackEpoch)) onCompleted?.();
-  } catch (error) {
-    if (!isCurrent() || interrupted) return;
-    // Only speech failed. Keep the native turn and its pending request alive
-    // while retiring the failed capture through the usual failure cleanup.
-    await surfaceLocalVoiceTurnFailure(
-      sessionId, error instanceof VoiceMachineFailure ? error : new VoiceMachineFailure('tts_failed', 'tts_failed', error),
-      admission, captureAttempt,
-    );
-  } finally { noteTtsStopped(); }
-  if (!isCurrent() || interrupted) return;
-  voiceConversationRuntimeMachine.transitionToThinking({ controlSessionId: sessionId });
-  if (!listen || !spoken || !isCaptureInputEnabled(admission, captureAttempt)) return;
+  while (isCurrent()) {
+    if (playbackController.isEpochCurrent(playbackEpoch)) {
+      if (config?.tts?.autoSpeakReplies === false) {
+        onTextOnly?.();
+        return;
+      }
+      if (!duplex && localVoiceCaptureOwner.isCaptureActive(sessionId)) {
+        await localVoiceCaptureOwner.stopSession(sessionId);
+        if (!isCurrent()) break;
+      }
+      if (playbackController.isEpochCurrent(playbackEpoch)) {
+        let interrupted = false;
+        const registerPlaybackStopper = playbackController.registerStopper.captureAttempt?.() ?? playbackController.registerStopper;
+        try {
+          await speakAssistantText({
+            sessionId, text, settings: captureAttempt.settings,
+            networkTimeoutMs: resolveVoiceNetworkTimeoutMs(config?.networkTimeoutMs, 15_000),
+            registerPlaybackStopper: Object.assign(
+              (stopper: () => void) => registerPlaybackStopper(() => { interrupted = true; stopper(); }),
+              { registerTarget: registerPlaybackStopper.registerTarget && ((target: VoicePlaybackTarget) =>
+                registerPlaybackStopper.registerTarget!({ ...target, stop: () => { interrupted = true; target.stop(); } })) },
+            ),
+            ...(waitUntilQuiet ? { onPlaybackCancelled: () => { interrupted = true; } } : {}),
+            onSpeaking: () => {
+              if (!isCurrent() || spoken) return;
+              spoken = true;
+              onStarted();
+              noteTtsStarted(text, assistantEntryId);
+              voiceConversationRuntimeMachine.transitionToSpeaking({ controlSessionId: sessionId });
+            },
+          });
+        } catch (error) {
+          if (!isCurrent()) break;
+          if (!interrupted) {
+            // Keep the native turn and its pending request alive while retiring the failed capture.
+            await surfaceLocalVoiceTurnFailure(
+              sessionId, error instanceof VoiceMachineFailure ? error : new VoiceMachineFailure('tts_failed', 'tts_failed', error),
+              admission, captureAttempt,
+            );
+          }
+        } finally { noteTtsStopped(); }
+        if (!isCurrent()) break;
+        if (!interrupted && playbackController.isEpochCurrent(playbackEpoch)) {
+          if (spoken) onCompleted?.();
+          break;
+        }
+      }
+    }
+    // A canceled Agent question still belongs to the presenter until its first sound.
+    if (!isCurrent()) break;
+    if (spoken || !waitUntilQuiet) return;
+    await waitUntilQuiet();
+    playbackEpoch = playbackController.captureEpoch();
+  }
+  // A card can settle the request without retiring the capture this readout paused.
+  if (!isCaptureAttemptCurrent(admission, captureAttempt)) return;
+  if (spoken) voiceConversationRuntimeMachine.transitionToThinking({ controlSessionId: sessionId });
+  // The running turn opens the microphone again when it ends.
+  if (!isPromptCurrent() && activeTurnAbortSessionId === sessionId) return;
+  if (!listen || (!spoken && (duplex || isPromptCurrent())) || !isCaptureInputEnabled(admission, captureAttempt)) return;
   if (localVoiceCaptureOwner.isCaptureActive(sessionId)) {
     voiceConversationRuntimeMachine.transitionToListening({ controlSessionId: sessionId });
     return;
@@ -1172,8 +1192,12 @@ function startNativePermissionInput(admission: LocalVoiceCaptureAdmission, captu
     signal: admission.captureAbortController.signal,
     readVoiceAgentHandle: () => voiceAgentSessions.readVoiceAgentHandle(sessionId),
     isConversationTurnPending: () => activeTurnAbortSessionId === sessionId,
-    readOut: (text, listen, isCurrent, onStarted, onTextOnly) =>
-      readNativeTurnMessage(admission, captureAttempt, text, listen, isCurrent, onStarted, undefined, onTextOnly),
+    readOut: async (text, listen, isCurrent, onStarted, onTextOnly, waitForQuiet) => {
+      const waitUntilQuiet = waitForQuiet ? () => waitForQuietMoment(admission) : undefined;
+      await waitUntilQuiet?.();
+      await readNativeTurnMessage(admission, captureAttempt, text, listen, isCurrent, onStarted, undefined, onTextOnly,
+        undefined, waitUntilQuiet);
+    },
     commitTranscript: (text, localId) => voiceAgentSessions.commitUserTranscript(sessionId, text, localId),
     onResponding: () => voiceConversationRuntimeMachine.transitionToThinking({ controlSessionId: sessionId }),
     onResponseSettled: async result => {
@@ -1499,6 +1523,7 @@ async function stopAndSendRecordedTurn(
       return;
     }
     const currentUiContext = admission.currentUiContext;
+    const questionContext = activeNativePermissionInput?.readQuestionContext();
     await runVoiceTurnWithSendFailureHandling(sessionId, (signal) =>
       dispatch({
         settings: captureAttempt.settings,
@@ -1508,6 +1533,7 @@ async function stopAndSendRecordedTurn(
         onTtsStopped: noteTtsStopped,
         waitForPendingReadout: activeNativePermissionInput?.waitForPendingReadout,
         signal,
+        ...(questionContext ? { context: questionContext } : {}),
         ...(currentUiContext ? { currentUiContext } : {}),
       }),
     );
@@ -1599,6 +1625,7 @@ async function stopSttAndSend(
     return;
   }
 
+  const questionContext = activeNativePermissionInput?.readQuestionContext();
   await runVoiceTurnWithSendFailureHandling(sessionId, (signal) =>
     dispatch({
       settings: captureAttempt.settings,
@@ -1609,6 +1636,7 @@ async function stopSttAndSend(
       onTtsStopped: noteTtsStopped,
       waitForPendingReadout: activeNativePermissionInput?.waitForPendingReadout,
       signal,
+      ...(questionContext ? { context: questionContext } : {}),
       ...(admission.currentUiContext ? { currentUiContext: admission.currentUiContext } : {}),
     }),
   );
@@ -1752,6 +1780,7 @@ export function prepareLocalVoiceTypedTurn(sessionId: string, text: string): (op
       }
       await dispatch({
         settings, userText: trimmed,
+        context: activeNativePermissionInput?.readQuestionContext(),
         onTtsStarted: noteTtsStarted,
         onAssistantFinalAvailable: noteAssistantFinalAvailable,
         onTtsStopped: noteTtsStopped,

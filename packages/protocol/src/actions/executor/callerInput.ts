@@ -91,6 +91,7 @@ export async function bindCallerInput(
       ...(ctx.externalActionTarget !== undefined
         ? { externalActionTarget: ctx.externalActionTarget }
         : {}),
+      ...(toolSurface === 'voice' && ctx.voiceCallAttemptId ? { voiceCallAttemptId: ctx.voiceCallAttemptId } : {}),
       ...(ctx.signal ? { signal: ctx.signal } : {}),
     });
     return { ok: true, input: bound };

@@ -1661,6 +1661,63 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     });
   }
 
+  it('ends a Hosted call by voice and releases the microphone while the tool result is pending', async () => {
+    const browser = installVoiceWebRtcBrowserBoundary({
+      createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,
+    });
+    const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
+    serveHostedVoiceCalls();
+    await environment.configureVoice({
+      ...acceptHostedVoiceProcessing(voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1)),
+      providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID,
+    });
+    const screen = await renderScreen(React.createElement(VoiceSessionRuntime));
+    const lifecycle = getVoiceSessionLifecycleController();
+    try {
+      if (!lifecycle) throw new Error('Expected the mounted Voice lifecycle');
+      await act(async () => { await lifecycle.toggle(null); });
+      const socket = XaiVoiceWebSocket.instances.at(-1)!;
+      const emit = (event: Readonly<Record<string, unknown>>) => socket.emit('message', { data: JSON.stringify(event) });
+      const sent = () => socket.sent.map(frame => JSON.parse(frame));
+      expect(browser.micTrack.readyState).toBe('live');
+      const tools = sent().flatMap(event => event.session?.tools ?? []);
+      expect(tools).toContainEqual(
+        expect.objectContaining({ name: 'endVoiceCall', parameters: expect.objectContaining({ properties: {} }) }),
+      );
+      const watch = tools.find(tool => tool.name === 'startVoiceWatch');
+      expect(watch).toBeDefined();
+      expect(JSON.stringify(watch.parameters)).not.toContain('"hangUp"');
+      const beforeSpeech = sent().length;
+      emit({ type: 'input_audio_buffer.speech_started', item_id: 'goodbye', event_id: 'goodbye_start' });
+      emit({ type: 'input_audio_buffer.speech_stopped', item_id: 'goodbye', event_id: 'goodbye_end' });
+      emit({ type: 'input_audio_buffer.committed', item_id: 'goodbye', event_id: 'goodbye_commit' });
+      emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'goodbye',
+        event_id: 'goodbye_text', transcript: "That's all, bye." });
+      await vi.waitFor(() => expect(sent().slice(beforeSpeech).map(event => event.type)).toContain('response.create'));
+      emit({ type: 'response.created', event_id: 'ending', response: { id: 'ending', status: 'in_progress' } });
+      emit({ type: 'response.done', event_id: 'ended', response: { id: 'ending', status: 'completed', output: [
+        { type: 'function_call', call_id: 'end-call', name: 'endVoiceCall', arguments: '{}' },
+      ] } });
+      await vi.waitFor(() => {
+        expect({
+          status: getVoiceSessionSnapshot().status,
+          canStop: getVoiceSessionSnapshot().canStop,
+          mic: browser.micTrack.readyState,
+          deliveredToolResult: sent().find(event => event.item?.call_id === 'end-call')?.item.output,
+        }).toEqual({ status: 'disconnected', canStop: false, mic: 'ended', deliveredToolResult: undefined });
+      }, { timeout: 20_000 });
+      expect(getVoiceSessionSnapshot().errorMessage).toBeUndefined();
+      expect(XaiVoiceWebSocket.instances).toHaveLength(1);
+    } finally {
+      await screen.unmount();
+      await lifecycle?.dispose();
+      setVoiceSessionLifecycleController(null);
+      capture.mockRestore();
+      browser.restore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('names the Hosted picture recipient when Computer Share is pressed during reconnect', async () => {
     const browser = installVoiceWebRtcBrowserBoundary({
       createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,

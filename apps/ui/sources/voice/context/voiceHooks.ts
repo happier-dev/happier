@@ -34,7 +34,8 @@ import { resolveEffectiveVoiceTargetState } from '@/voice/context/resolveEffecti
 import { getVoiceContextFormatterPrefs } from '@/voice/context/voiceContextPrefs';
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 import { readSessionIncludedInVoiceFromState, resolveVoiceSessionUpdatePolicy, type VoiceSessionUpdatePolicy } from '@/voice/runtime/voiceUpdatePolicy';
-import type { AgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { buildAgentRequestSemanticSummary, type AgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { readNativeVoiceRequestAddresses } from '@/voice/binding/VoiceConversationBindingResolver';
 import { resolveVoiceContextSessionFromState } from '@/voice/context/resolveVoiceContextSession';
 import type { VoiceCurrentUiContext } from '@/voice/tools/currentUiContextToolPort';
 import type { HostAuthoredContextClass, VoiceHostAuthoredContextScope, VoiceHostTextNow } from '@/voice/session/types';
@@ -428,6 +429,10 @@ export const voiceHooks = {
     if (!address) return;
     if (VOICE_CONFIG.DISABLE_PERMISSION_REQUESTS) return;
     const sessionId = address.sessionId;
+    const snapshot = getVoiceSessionSnapshot();
+    if (requestKind === 'user_action' && snapshot.adapterId === 'local_conversation' && snapshot.sessionId
+      && readNativeVoiceRequestAddresses(snapshot.sessionId).some(bound => areSessionAddressesEqual(address, bound))
+      && buildAgentRequestSemanticSummary({ kind: requestKind, toolName, toolInput: toolArgs }).questions.length > 0) return;
     const admitted = await admitSessionUpdate(address);
     if (!admitted) return;
     const { sink } = admitted;

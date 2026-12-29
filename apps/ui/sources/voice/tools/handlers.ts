@@ -1,7 +1,8 @@
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { CurrentUiContextCommandInvokeInputSchema, CurrentUiContextReadInputSchema, getActionSpec, isVoiceSdkSafeActionSpec, listVoiceToolActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
+import { VOICE_END_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { parseSessionAwarenessListResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { SessionMessageSendActionResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -77,7 +78,7 @@ import type { AttachImage } from './realtimeToolBarrier';
 import { captureVisualTools, readAdmittedVisualTurn } from '@/voice/visual/voiceVisualTurn';
 import { isVoiceBrowserReviewId } from '@/voice/visual/voiceBrowserWork';
 import type { AskVoiceApproval } from '@/voice/visual/voiceWaitingRequest';
-import { getRegisteredVoiceVisualFeature } from '@/voice/session/voiceSessionStore';
+import { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId } from '@/voice/session/voiceSessionStore';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { getVoiceContextFormatterPrefs, selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
 import { formatUserActionRequest } from '@/voice/context/contextFormatters';
@@ -110,6 +111,7 @@ export type VoiceToolInvocationContext = Readonly<{
   personTurnSeq?: number;
   /** This result can be delivered, but the prepared answer cannot start further effects. */
   stopFurtherEffects?: () => void;
+  endInReply?: boolean;
   attachImage?: AttachImage;
   /** The caller shows and settles an approval itself, so it does not wait with the call. */
   approvalStaysWithCaller?: true;
@@ -483,6 +485,13 @@ export function createVoiceToolHandlers(
     canonicalResult = false,
     invocationExecute = actionExecute,
   ): Promise<string> => {
+    let voiceCallAttemptId: string | null = null;
+    if (actionId === VOICE_END_ACTION_ID_V1) {
+      if (ctx?.signal?.aborted) return jsonError('tool_cancelled');
+      if (ctx?.turnOrigin !== 'person') return jsonError('voice_tool_requires_user_input');
+      voiceCallAttemptId = getVoiceSessionAttemptId();
+      if (!voiceCallAttemptId) return jsonError('stale_voice_attempt');
+    }
     let input = asPlainObject(parameters ?? {});
     if (isBrowserVoiceActionIdV1(actionId)) {
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled');
@@ -777,13 +786,14 @@ export function createVoiceToolHandlers(
           spawnSelection = selection;
         } } : {}),
         ...(expectedAccountId ? { expectedAccountId } : {}),
+        ...(voiceCallAttemptId ? { voiceCallAttemptId } : {}),
         defaultSessionId: allRuns ? null : defaultSessionId,
         ...(namedRun?.machineId ? { executionRunTargetMachineId: namedRun.machineId } : {}),
         ...(serverId ? { serverId } : {}),
         ...(actionRequestId ? { actionRequestId } : {}),
         ...(signal ? { signal } : {}),
       }, ctx?.turnOrigin, deps.playHostText, { ledger: resolveDecisionLedger(), personTurnSeq: ctx?.personTurnSeq,
-        ...(heldItem ? { reviewOnCard: true } : {}), ...(waitingRequests || ctx?.approvalStaysWithCaller ? {} : { unasked: true }) });
+        ...(heldItem ? { reviewOnCard: true } : {}), ...(waitingRequests || ctx?.approvalStaysWithCaller ? {} : { unasked: true }) }, ctx);
     let res: Awaited<ReturnType<typeof invoke>>;
     try {
       if (!heldItem?.success && waitingRequests && decidesApproval

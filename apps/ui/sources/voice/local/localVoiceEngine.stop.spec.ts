@@ -39,7 +39,7 @@ afterAll(() => restoreHarnessModuleLoader());
 describe('local voice engine stop', () => {
   registerLocalVoiceEngineHarnessHooks();
 
-  it('completes public Start, a captured Agent turn and End, releasing the Run and microphone', async () => {
+  it.each(['control', 'voice'] as const)('completes public Start, a captured Agent turn and End by %s, releasing the Run and microphone', async end => {
     const storage = await getStorage();
     const voice = storage.getState().settings.voice;
     const local = readLocalConversationVoiceSettings(voice);
@@ -72,10 +72,21 @@ describe('local voice engine stop', () => {
     const respond = sessionRpcWithServerScope.getMockImplementation();
     if (!respond) throw new Error('Missing external daemon Socket responder');
     let replyPublished = false;
+    let voiceEndReply: 'none' | 'pending' | 'sent' = 'none';
     // The external daemon publishes its reply through Home's Socket/HTTP
     // boundary; Sync, projection and rendered message state stay real.
     sessionRpcWithServerScope.mockImplementation(async request => {
       const result = await respond(request);
+      if (voiceEndReply !== 'none' && request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) {
+        const { streamId } = ExecutionRunTurnStreamReadResponseSchema.parse(result);
+        const events = voiceEndReply === 'pending' ? [
+          { t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId, seq: 0,
+            effectId: 'close-the-call', action: { t: 'endVoiceCall', args: {} } } },
+          { t: 'voice_output', output: { v: 1, kind: 'turn_final', turnId: streamId, seq: 1, text: '' } },
+        ] : [{ t: 'voice_output', output: { v: 1, kind: 'turn_final', turnId: streamId, seq: 0, text: '' } }];
+        voiceEndReply = 'sent';
+        return ExecutionRunTurnStreamReadResponseSchema.parse({ streamId, events, nextCursor: events.length, done: true });
+      }
       if (!replyPublished && request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) {
         const done = ExecutionRunTurnStreamReadResponseSchema.parse(result).events.find(event => event.t === 'done');
         if (done?.t === 'done') {
@@ -109,9 +120,21 @@ describe('local voice engine stop', () => {
         expect.objectContaining({ kind: 'user-text', text: 'Read the project instructions.' }),
         expect.objectContaining({ kind: 'agent-text', text: 'Daemon reply' }),
       ]));
-      expect(await executeVoiceConversationAction('ui.voice_global.end', {
-        expectedAttempt: getVoiceSessionPresentedAttemptId(),
-      }, { navigate() {} })).toMatchObject({ status: 'completed' });
+      if (end === 'voice') {
+        const { getVoiceActionFunctionTools } = await import('@happier-dev/protocol/voice/actions');
+        expect(getVoiceActionFunctionTools().some(tool => tool.name === 'endVoiceCall')).toBe(true);
+        voiceEndReply = 'pending';
+        await lifecycle.bargeIn(VOICE_AGENT_GLOBAL_SESSION_ID);
+        expect(lifecycle.getSnapshot().canCommitInput).toBe(true);
+        const stoppedBeforeEnd = speechRecStop.mock.calls.length;
+        emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: "That's all, bye.", confidence: 0.9 }] });
+        await lifecycle.commitInput(VOICE_AGENT_GLOBAL_SESSION_ID);
+        expect(speechRecStop.mock.calls.length).toBeGreaterThan(stoppedBeforeEnd);
+      } else {
+        expect(await executeVoiceConversationAction('ui.voice_global.end', {
+          expectedAttempt: getVoiceSessionPresentedAttemptId(),
+        }, { navigate() {} })).toMatchObject({ status: 'completed' });
+      }
       expect(lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
       expect(lifecycle.getSnapshot().errorMessage).toBeUndefined();
       expect(voiceAgentSessions.isActive(VOICE_AGENT_GLOBAL_SESSION_ID)).toBe(false);

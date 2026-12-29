@@ -1,3 +1,4 @@
+import { VOICE_WATCH_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -506,8 +507,8 @@ describe('a Session watched by speaking', () => {
             : answer(path, init));
     });
 
-    const afterCall = (event: 'finished' | 'needs_you', hangUp = true) => ({
-        target: { kind: 'session', sessionId, afterCall: event, hangUp },
+    const afterCall = (event: 'finished' | 'needs_you') => ({
+        target: { kind: 'session', sessionId, afterCall: event },
     });
     const followPath = `/v2/sessions/${sessionId}/follow`;
     const follow = { sessionId, following: true, notificationLevel: 'important', includeInVoice: false };
@@ -545,7 +546,7 @@ describe('a Session watched by speaking', () => {
             await setUpNotificationBoundary(availability);
             const call = await openHostedVoiceCall(environment, exactSpeech);
             try {
-                const watch = call.askFor('Notify me when Blue notes finishes and hang up', 'startVoiceWatch', afterCall('finished'));
+                const watch = call.askFor('Notify me when Blue notes finishes', 'startVoiceWatch', afterCall('finished'));
                 if (exactSpeech) {
                     void watch.catch(() => {});
                     await vi.waitFor(() => expect(call.forcedWords()).toEqual([
@@ -554,7 +555,7 @@ describe('a Session watched by speaking', () => {
                     await call.playForcedWords();
                 }
                 const result = await watch;
-                expect(result).toMatchObject({ ok: true, notification, watchingInCall: true });
+                expect(result, JSON.stringify(result)).toMatchObject({ ok: true, notification, watchingInCall: true });
                 if (exactSpeech) expect(result.notificationTold).toBe(true);
                 expect(followWrites()).toEqual([]);
                 expect(getVoiceSessionSnapshot().status).toBe('connected');
@@ -569,7 +570,140 @@ describe('a Session watched by speaking', () => {
         },
     );
 
-    it('saves only the exact one-shot and hangs up after the confirmation plays', async () => {
+    it.each([
+        { availability: 'off', endFirst: false, unavailable: 'voiceSurface.followAfterCallOff' },
+        { availability: 'no-device', endFirst: false, unavailable: 'voiceSurface.followAfterCallNoDevice' },
+        { availability: 'enabled', endFirst: false },
+        { availability: 'enabled', endFirst: true },
+    ] as const)('settles an alert before End in the same Hosted reply ($availability, End first: $endFirst)', async ({ availability, endFirst, ...test }) => {
+        await setUpNotificationBoundary(availability, async () =>
+            Response.json({ changed: true, follow, voiceInitialSnapshotPending: false }));
+        const settings = environment.persistedAccountSettings;
+        await environment.publishAccountSettings({ ...settings, actionsSettingsV1: {
+            ...settings.actionsSettingsV1, approvalWaivedSurfaces: { [VOICE_WATCH_START_ACTION_ID_V1]: ['voice'] },
+        } });
+        await withCall(async call => {
+            const previousReplies = call.replyRequests();
+            const id = call.personSays('Notify me when Blue notes finishes, then end the call.');
+            await vi.waitFor(() => expect(call.replyRequests()).toBe(previousReplies + 1));
+            const watch = { type: 'function_call', call_id: 'watch-in-reply', name: 'startVoiceWatch',
+                arguments: JSON.stringify(afterCall('finished')) };
+            const end = { type: 'function_call', call_id: 'end-in-reply', name: 'endVoiceCall', arguments: '{}' };
+            call.beginReply(id);
+            call.endReply(id, endFirst ? [end, watch] : [watch, end]);
+
+            if ('unavailable' in test) {
+                await vi.waitFor(() => expect(call.forcedWords()).toEqual([
+                    [t(test.unavailable), t('voiceSurface.followInCall')].join(' '),
+                ]));
+                await call.playForcedWords();
+                await vi.waitFor(() => {
+                    const result = call.sent().find(event => event.item?.call_id === end.call_id)?.item.output;
+                    expect(JSON.parse(result ?? '{}')).toMatchObject({ errorCode: 'tool_cancelled' });
+                });
+                expect(getVoiceSessionSnapshot().status).toBe('connected');
+                expect(followWrites()).toEqual([]);
+                return;
+            }
+
+            await vi.waitFor(() => expect(followWrites()).toHaveLength(1));
+            await vi.waitFor(() => expect(call.forcedWords()).toEqual([t('voiceSurface.followAfterCallFinished')]));
+            expect(getVoiceSessionSnapshot().status).toBe('connected');
+            await call.playForcedWords();
+            await vi.waitFor(() => expect(getVoiceSessionSnapshot().status).toBe('disconnected'));
+            expect(followWrites()).toHaveLength(1);
+        });
+    });
+
+    it('returns a Session list and asks for a reply when the same reply arms a Watch', async () => {
+        await setUpNotificationBoundary('enabled', async () =>
+            Response.json({ changed: true, follow, voiceInitialSnapshotPending: false }));
+        const settings = environment.persistedAccountSettings;
+        await environment.publishAccountSettings({ ...settings, actionsSettingsV1: {
+            ...settings.actionsSettingsV1, approvalWaivedSurfaces: { [VOICE_WATCH_START_ACTION_ID_V1]: ['voice'] },
+        } });
+        await withCall(async call => {
+            const previousReplies = call.replyRequests();
+            const id = call.personSays('Notify me when Blue notes finishes, and which Sessions do I have?');
+            await vi.waitFor(() => expect(call.replyRequests()).toBe(previousReplies + 1));
+            call.beginReply(id);
+            call.endReply(id, [
+                { type: 'function_call', call_id: 'watch', name: 'startVoiceWatch', arguments: JSON.stringify(afterCall('finished')) },
+                { type: 'function_call', call_id: 'read', name: 'listSessions', arguments: '{}' },
+            ]);
+            const result = (id: string) => JSON.parse(call.sent().find(event => event.item?.call_id === id)?.item.output ?? '{}');
+            await vi.waitFor(() => {
+                expect(result('watch')).toMatchObject({ ok: true, notification: 'armed' });
+                expect(result('read')).toMatchObject({
+                    ok: true, sessions: expect.arrayContaining([expect.objectContaining({ title: 'Blue notes' })]),
+                });
+                expect(call.replyRequests()).toBe(previousReplies + 2);
+            });
+            expect(followWrites()).toHaveLength(1);
+            expect(call.forcedWords()).toEqual([]);
+            expect(getVoiceSessionSnapshot().status).toBe('connected');
+        });
+    });
+
+    it('keeps the call open without replaying an armed Watch confirmation when the person speaks over it', async () => {
+        await setUpNotificationBoundary('enabled', async () =>
+            Response.json({ changed: true, follow, voiceInitialSnapshotPending: false }));
+        const settings = environment.persistedAccountSettings;
+        await environment.publishAccountSettings({ ...settings, actionsSettingsV1: {
+            ...settings.actionsSettingsV1, approvalWaivedSurfaces: { [VOICE_WATCH_START_ACTION_ID_V1]: ['voice'] },
+        } });
+        await withCall(async call => {
+            const previousReplies = call.replyRequests();
+            const id = call.personSays('Notify me when Blue notes finishes, then end the call.');
+            await vi.waitFor(() => expect(call.replyRequests()).toBe(previousReplies + 1));
+            call.beginReply(id);
+            call.endReply(id, [
+                { type: 'function_call', call_id: 'watch', name: 'startVoiceWatch', arguments: JSON.stringify(afterCall('finished')) },
+                { type: 'function_call', call_id: 'end', name: 'endVoiceCall', arguments: '{}' },
+            ]);
+            const confirmation = t('voiceSurface.followAfterCallFinished');
+            await vi.waitFor(() => expect(call.forcedWords()).toEqual([confirmation]));
+            const playback = call.sent().find(event => event.item?.type === 'force_message')!.item;
+            const sourceCount = call.speaker.sources.length;
+            call.beginReply('watch-confirmation');
+            call.emit({ type: 'response.output_audio.delta', response_id: 'watch-confirmation', item_id: playback.id,
+                delta: Buffer.from(new Int16Array(24_000).fill(8_000).buffer).toString('base64') });
+            await vi.waitFor(() => expect(call.speaker.sources.length).toBeGreaterThan(sourceCount));
+            call.emit({ type: 'response.output_audio_transcript.done', response_id: 'watch-confirmation',
+                item_id: playback.id, transcript: confirmation });
+            call.endReply('watch-confirmation');
+            const repliesAtPlayback = call.replyRequests();
+
+            const next = call.personSays('Wait, one more thing.');
+            await vi.waitFor(() => {
+                const end = call.sent().find(event => event.item?.call_id === 'end')?.item.output;
+                expect(JSON.parse(end ?? '{}')).toMatchObject({ errorCode: 'tool_cancelled' });
+                expect(call.replyRequests()).toBeGreaterThan(repliesAtPlayback);
+            });
+            call.beginReply(next);
+            call.endReply(next);
+            await settled();
+            expect(call.forcedWords()).toEqual([confirmation]);
+            expect(followWrites()).toHaveLength(1);
+            expect(getVoiceSessionSnapshot().status).toBe('connected');
+        });
+    });
+
+    it('refuses a Watch hang-up operand for a request to hang up later', async () => {
+        await setUpNotificationBoundary('enabled', async () =>
+            Response.json({ changed: true, follow, voiceInitialSnapshotPending: false }));
+        const call = await openHostedVoiceCall(environment, false);
+        try {
+            const result = await call.askFor('Hang up when it’s done', 'startVoiceWatch', {
+                target: { ...afterCall('finished').target, hangUp: true },
+            });
+            expect(result).toMatchObject({ ok: false, errorCode: 'invalid_tool_call' });
+            expect(followWrites()).toEqual([]);
+            expect(getVoiceSessionSnapshot().status).toBe('connected');
+        } finally { await call.close(); }
+    });
+
+    it('saves only the exact one-shot and keeps the call open after acknowledgement', async () => {
         const requested = createDeferred<void>();
         const acknowledged = createDeferred<void>();
         await setUpNotificationBoundary('enabled', async init => {
@@ -579,39 +713,15 @@ describe('a Session watched by speaking', () => {
             return Response.json({ changed: true, follow, voiceInitialSnapshotPending: false });
         });
         await withCall(async call => {
-            const replies = call.replyRequests();
-            const id = call.personSays('Notify me when Blue notes finishes and hang up');
-            await vi.waitFor(() => expect(call.replyRequests()).toBe(replies + 1));
-            call.beginReply(id);
-            call.endReply(id, [{ type: 'function_call', call_id: id + '_follow', name: 'startVoiceWatch',
-                arguments: JSON.stringify(afterCall('finished')) }]);
-            await vi.waitFor(() => expect(followWrites()).toHaveLength(1));
+            const result = call.askFor('Notify me when Blue notes finishes', 'startVoiceWatch', afterCall('finished'));
             await requested.promise;
             expect(call.forcedWords()).toEqual([]);
             expect(getVoiceSessionSnapshot().status).toBe('connected');
             acknowledged.resolve();
-            await vi.waitFor(() => expect(call.forcedWords()).toEqual([t('voiceSurface.followAfterCallFinished')]));
+            expect(await result).toMatchObject({ ok: true, notification: 'armed' });
             expect(getVoiceSessionSnapshot().status).toBe('connected');
-            await call.playForcedWords();
-            await vi.waitFor(() => expect(getVoiceSessionSnapshot().status).toBe('disconnected'));
             // The Home merges the wish itself, so nothing is read for it first.
             expect(voiceRequest.mock.calls.filter(([path]) => path === followPath)).toHaveLength(1);
-        });
-    });
-
-    it('stays in the call when the person speaks over the confirmation', async () => {
-        await setUpNotificationBoundary('enabled', async () =>
-            Response.json({ changed: true, follow, voiceInitialSnapshotPending: false }));
-        await withCall(async call => {
-            const id = call.personSays('Notify me when Blue notes finishes and hang up');
-            call.beginReply(id);
-            call.endReply(id, [{ type: 'function_call', call_id: id + '_follow', name: 'startVoiceWatch',
-                arguments: JSON.stringify(afterCall('finished')) }]);
-            await vi.waitFor(() => expect(call.forcedWords()).toEqual([t('voiceSurface.followAfterCallFinished')]));
-            call.personSays('Wait, one more thing');
-            await settled();
-            expect(followWrites()).toHaveLength(1);
-            expect(getVoiceSessionSnapshot().status).toBe('connected');
         });
     });
 
@@ -620,7 +730,7 @@ describe('a Session watched by speaking', () => {
             Response.json({ changed: true, follow, voiceInitialSnapshotPending: false }));
         const call = await openHostedVoiceCall(environment, false);
         try {
-            const result = await call.askFor('Notify me when Blue notes finishes and hang up', 'startVoiceWatch', afterCall('finished'));
+            const result = await call.askFor('Notify me when Blue notes finishes', 'startVoiceWatch', afterCall('finished'));
             expect(result).toMatchObject({ ok: true, notification: 'armed' });
             expect(result).not.toHaveProperty('notificationTold');
             expect(getVoiceSessionSnapshot().status).toBe('connected');
@@ -630,7 +740,7 @@ describe('a Session watched by speaking', () => {
     it('leaves the call open when the one-shot write is refused', async () => {
         await setUpNotificationBoundary('enabled', async () => Response.json({ error: 'invalid_parameters' }, { status: 400 }));
         await withCall(async call => {
-            const result = await call.askFor('Notify me if Blue notes needs me and hang up', 'startVoiceWatch', afterCall('needs_you'));
+            const result = await call.askFor('Notify me if Blue notes needs me', 'startVoiceWatch', afterCall('needs_you'));
             expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
             expect(JSON.parse(String(followWrites()[0]?.[1]?.body))).toEqual({ once: { kind: 'first_needs_you' } });
             expect(getVoiceSessionSnapshot().status).toBe('connected');
@@ -666,9 +776,7 @@ describe('a Session watched by speaking', () => {
     it('says the Session already finished and leaves Follow untouched', async () => {
         setStatus('completed');
         await withCall(async call => {
-            const result = await call.askFor('Notify me when Blue notes finishes and hang up', 'startVoiceWatch', {
-                target: { kind: 'session', sessionId, afterCall: 'finished', hangUp: true },
-            });
+            const result = await call.askFor('Notify me when Blue notes finishes', 'startVoiceWatch', afterCall('finished'));
             expect(result).toMatchObject({ ok: true, notification: 'already_finished' });
             expect(voiceRequest.mock.calls.some(([path, init]) => path.endsWith('/follow') && init?.method === 'PUT')).toBe(false);
             expect(getVoiceSessionSnapshot().status).toBe('connected');

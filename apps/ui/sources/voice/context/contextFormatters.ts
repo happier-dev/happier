@@ -222,20 +222,20 @@ export function summarizeAgentRequestForVoiceHuman(
             ? `${announcement} ${t('voice.readiness.permissionLongCommand')}` : announcement;
     }
 
-    const summary = collectUserActionSummary(toolName, toolArgs, resolved);
-    if (summary) {
-        const firstQuestion = summary
-            .split('\n')
-            .find((line) => line.startsWith('<question_text '))
-            ?.replace(/^<question_text[^>]*>/, '')
-            ?.replace(/<\/question_text>$/, '')
-            ?.trim();
-        if (firstQuestion) {
-            return t('voice.readiness.userActionAnnouncement', { question: firstQuestion });
-        }
+    const questions = buildAgentRequestSemanticSummary({ kind: requestKind, toolName, toolInput: toolArgs }).questions;
+    if (questions.length > 0) {
+        const spokenSentence = (text: string) => {
+            const shared = maybeRedactVoiceString(text, resolved.voiceShareFilePaths);
+            return /[.?!…]$/u.test(shared) ? shared : `${shared}.`;
+        };
+        const prompt = questions.map(({ question, choices }) => [
+            spokenSentence(question),
+            ...choices.map(({ label }) => spokenSentence(label)),
+        ].join(' ')).join(' ');
+        return t('voice.readiness.userActionAnnouncement', { question: prompt });
     }
 
-  return t('voice.readiness.userActionFallback');
+    return t('voice.readiness.userActionFallback');
 }
 
 export function summarizeAssistantMessagesForVoiceHuman(
@@ -346,6 +346,7 @@ export function formatUserActionRequest(
     toolName: string,
     toolArgs: any,
     prefs?: VoiceContextFormatterPrefs,
+    presentation: 'ask' | 'answer_current_turn' = 'ask',
 ): string {
     const resolved = resolvePrefs(prefs);
     const summary = collectUserActionSummary(toolName, toolArgs, resolved);
@@ -358,17 +359,20 @@ export function formatUserActionRequest(
         ? 'Review the request and approve, reject, or request changes based on the user intent.'
         : '';
     const sessionReference = formatSessionReference(sessionId, resolved, 'the Session with this request');
+    const instructions = presentation === 'answer_current_turn'
+        ? 'If the person is answering this question in the current turn, call answerUserActionRequest with this Session and request. Never send the answer as a new message. For unrelated speech, continue the conversation normally.'
+        : 'Interrupt your previous plan and present this request to the human now. Do not call other tools or send new coding-session work until the human answers. Ask the human for the missing input. Reply with answerUserActionRequest, never with a new message.';
     return trimIdent(`
         Coding assistant needs user input to continue in ${sessionReference}:
+        ${presentation === 'answer_current_turn' && typeof sessionId !== 'string' ? `<session_id>${sessionId.sessionId}</session_id>` : ''}
         <request_id>${requestId}</request_id>
         <request_kind>user_action</request_kind>
         ${sharedToolName ? `<tool_name>${sharedToolName}</tool_name>` : '<tool_name_redacted>true</tool_name_redacted>'}
         ${summary ? summary : ''}
         ${args ? `<request_payload>${args}</request_payload>` : '<request_payload_redacted>true</request_payload_redacted>'}
         ${redactedActionGuidance}
-        Interrupt your previous plan and present this request to the human now.
-        Do not call other tools or send new coding-session work until the human answers.
-        Ask the human for the missing input. Reply with answerUserActionRequest using structured question/values entries for this user_action request.
+        ${instructions}
+        Use the exact question and option labels in structured question/values entries. If the question has no options, use an empty values array and put the person's answer in freeText.
     `);
 }
 

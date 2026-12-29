@@ -1,3 +1,5 @@
+import { VOICE_END_ACTION_ID_V1, VOICE_WATCH_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
+import { resolveVoiceExecutionSpec } from '@/voice/tools/voiceActionExecution';
 import { readActionReadoutDisposition, readSpokenActionOutcomeOwner } from '@/voice/context/spokenActionOutcome';
 import { resolveVoiceToolResultHumanSummary } from '@/voice/context/resolveVoiceToolResultHumanSummary';
 import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
@@ -225,12 +227,12 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
 
   const retainedEffectOutcomes = getRetainedLocalVoiceEffectOutcomes(params.sessionId);
 
-  const invokeTool = async (handler: VoiceToolHandler, args: unknown, turnOrigin: SpokenActionTurnOrigin, effectId: string | null) => {
+  const invokeTool = async (handler: VoiceToolHandler, args: unknown, turnOrigin: SpokenActionTurnOrigin, effectId: string | null, endInReply: boolean) => {
     let allowsEffects = true;
     const value = await handler(args, {
       ...(params.signal ? { signal: params.signal } : {}),
       ...(effectId ? { effectId } : {}),
-      turnOrigin, personTurnSeq, stopFurtherEffects: () => { allowsEffects = false; },
+      turnOrigin, personTurnSeq, endInReply, stopFurtherEffects: () => { allowsEffects = false; },
     });
     const result = parseToolResult(value);
     return { result, permitsNextEffect: allowsEffects && permitsNextEffect(result) };
@@ -241,6 +243,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
     toolName: string;
     args: unknown;
     handler: VoiceToolHandler;
+    endInReply: boolean;
     turnOrigin: SpokenActionTurnOrigin;
   }>): Promise<Readonly<{
     result: LocalVoiceAgentToolResultEntry;
@@ -263,7 +266,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
     const outcome: RetainedLocalVoiceEffectOutcome['outcome'] = (async () => {
       try {
         const { result: parsedResult, permitsNextEffect: permitsEffect } = await invokeTool(
-          input.handler, input.args, input.turnOrigin, input.effectId,
+          input.handler, input.args, input.turnOrigin, input.effectId, input.endInReply,
         );
         const result = readToolResultErrorCode(parsedResult) === 'action_failed'
           ? createLocalToolErrorResult(input.toolName, input.args, 'outcome_unknown')
@@ -298,15 +301,16 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
         const readOnly = resolveVoiceToolEffectClass(toolName, args) === 'read_only';
         if (!readOnly && !effectId) return { refusal: createLocalToolErrorResult(toolName, args, 'tool_call_identity_required') };
         return {
+          actionId: resolveVoiceExecutionSpec(toolName, args)?.id,
           readOnly,
-          async run() {
+          async run(endInReply) {
             if (!readOnly && effectId) {
-              const retained = await runRetainedEffect({ effectId, toolName, args, handler, turnOrigin });
+              const retained = await runRetainedEffect({ effectId, toolName, args, handler, turnOrigin, endInReply });
               interruptedAfterRetainedOutcome = retained.completedOrReused && isAbortRequested(params.signal);
               return retained;
             }
             try {
-              const { result, permitsNextEffect } = await invokeTool(handler, args, turnOrigin, effectId);
+              const { result, permitsNextEffect } = await invokeTool(handler, args, turnOrigin, effectId, endInReply);
               return { result: { t: toolName, args, result }, permitsNextEffect };
             } catch (error) {
               return { result: { t: toolName, args, result: resolveVoiceToolExecutionFailure(error, false) },
@@ -391,6 +395,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
       toolResultBatches.push(toolResults);
       const summaryPrefs = resolveVoiceToolResultPrivacyPrefs();
       const outcomes = projectVoiceToolResultsForFollowUp(toolResults, summaryPrefs).map(entry => ({
+        owner: readSpokenActionOutcomeOwner(entry.t, entry.args),
         result: entry.result,
         outcome: resolveVoiceToolResultHumanSummary({
           toolName: entry.t, toolInput: entry.args, toolResult: entry.result,
@@ -398,8 +403,8 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
           outcomeOnly: true,
         }),
       }));
-      const spokenOutcomes = outcomes.flatMap(({ result, outcome }) => typeof outcome === 'string'
-        ? [{ text: outcome, disposition: readActionReadoutDisposition(result) }] : []);
+      const spokenOutcomes = outcomes.flatMap(({ owner, result, outcome }) => typeof outcome === 'string'
+        ? [{ owner, text: outcome, disposition: readActionReadoutDisposition(result) }] : []);
       const delegatedReplyPositions = outcomes.flatMap(({ outcome }, index) =>
         outcome && typeof outcome !== 'string' && outcome.kind === 'delegated_reply' ? [index + 1] : []);
       await params.onToolResults?.({

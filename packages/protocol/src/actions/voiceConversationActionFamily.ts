@@ -1,5 +1,5 @@
 import { lazyActionSpecArray } from './lazyActionSpecValue.js';
-import { VOICE_BRIEF_REQUEST_ACTION_ID_V1, VOICE_CONVERSATION_LIST_ACTION_ID_V1, VOICE_CONVERSATION_ACTION_IDS, VOICE_CONVERSATION_COMMAND_PALETTE_ACTION_IDS } from './voiceConversationActionIdsV1.js';
+import { VOICE_BRIEF_REQUEST_ACTION_ID_V1, VOICE_CONVERSATION_LIST_ACTION_ID_V1, VOICE_CONVERSATION_ACTION_IDS, VOICE_CONVERSATION_COMMAND_PALETTE_ACTION_IDS, VOICE_END_ACTION_ID_V1 } from './voiceConversationActionIdsV1.js';
 export { VOICE_CONVERSATION_ACTION_IDS } from './voiceConversationActionIdsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -63,17 +63,18 @@ export const VoiceDictationActionResultSchema = lazyZodSchema(() => z.discrimina
     'dictation_cancelled', 'dictation_failed']) }),
 ]));
 export type VoiceDictationActionResult = z.infer<typeof VoiceDictationActionResultSchema>;
-const AfterCallWatchInputFields = {
-  afterCall: z.optional(z.enum(['finished', 'needs_you'])),
-  hangUp: z.optional(z.boolean()),
-};
-const WatchInputSchema = lazyZodSchema(() => z.strictObject({ target: z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('session'), sessionId: IdSchema, ...AfterCallWatchInputFields }),
-  /** Without a Session, the Run belongs to the Session this call acts in. */
-  z.strictObject({ kind: z.literal('run'), runId: IdSchema, sessionId: z.optional(IdSchema), ...AfterCallWatchInputFields }),
-  z.strictObject({ kind: z.literal('marked_region'), mode: z.optional(z.enum(['once', 'continuous'])) }),
-  z.strictObject({ kind: z.literal('browser'), locator: voiceBrowserLocatorSchema(), mode: z.optional(z.enum(['once', 'continuous'])) }),
-]) }));
+const AfterCallWatchInputFields = { afterCall: z.optional(z.enum(['finished', 'needs_you'])) };
+function createWatchInputSchema<T extends z.core.$ZodShape>(callControl: T) {
+  return z.strictObject({ target: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('session'), sessionId: IdSchema, ...AfterCallWatchInputFields, ...callControl }),
+    /** Without a Session, the Run belongs to the Session this call acts in. */
+    z.strictObject({ kind: z.literal('run'), runId: IdSchema, sessionId: z.optional(IdSchema), ...AfterCallWatchInputFields, ...callControl }),
+    z.strictObject({ kind: z.literal('marked_region'), mode: z.optional(z.enum(['once', 'continuous'])) }),
+    z.strictObject({ kind: z.literal('browser'), locator: voiceBrowserLocatorSchema(), mode: z.optional(z.enum(['once', 'continuous'])) }),
+  ]) });
+}
+const WatchInputSchema = lazyZodSchema(() => createWatchInputSchema({ hangUp: z.optional(z.boolean()) }));
+const WatchVoiceToolInputSchema = lazyZodSchema(() => createWatchInputSchema({}));
 export const VoiceConversationActionInputSchemas = {
   'ui.voice_global.say.start': z.strictObject({ text: z.string().check(z.trim(), z.minLength(1)) }),
   'ui.voice_global.say.stop': z.strictObject({}),
@@ -215,7 +216,7 @@ export const VoiceConversationActionOutputSchemas = {
 } as const;
 
 /** How Voice picks what to watch; every id is one a list gave it. */
-const VOICE_WATCH_DESCRIPTION = 'Tell the person aloud when something ends or changes during this call. Use target.kind "session" when a Session finishes its work (sessionId from listSessions), "run" when one Run ends (runId and sessionId from listExecutionRuns), "browser" for changing text in the shared Browser tab, or "marked_region" for a change in the shared Computer picture. For "browser", read the tab with browser.automation.semanticSnapshot and use a stable locator for the element whose text changes, preferably its selector from that read. Do not locate it by the changing text. For "marked_region", use the marked part or the whole picture if no part was marked. Never draw a mark or invent an id. For either visual target, use "once" (the default) for "tell me when" or "continuous" for "keep telling me". For a Session or Run notification after the call, set target.afterCall to "finished" or "needs_you" and target.hangUp only if asked to hang up. For a watch in this call, omit both; once started, confirm and let Voice report by itself.';
+const VOICE_WATCH_DESCRIPTION = 'Tell the person aloud when something ends or changes during this call. Use target.kind "session" when a Session finishes its work (sessionId from listSessions), "run" when one Run ends (runId and sessionId from listExecutionRuns), "browser" for changing text in the shared Browser tab, or "marked_region" for a change in the shared Computer picture. For "browser", read the tab with browser.automation.semanticSnapshot and use a stable locator for the element whose text changes, preferably its selector from that read. Do not locate it by the changing text. For "marked_region", use the marked part or the whole picture if no part was marked. Never draw a mark or invent an id. For either visual target, use "once" (the default) for "tell me when" or "continuous" for "keep telling me". For a Session or Run notification after the call, set target.afterCall to "finished" or "needs_you". For a watch in this call, omit target.afterCall; once started, confirm and let Voice report by itself.';
 
 /** What a person reads in Settings, approvals and the form. Agents read `description`. */
 const VOICE_CONVERSATION_ACTION_SUMMARIES = {
@@ -325,19 +326,28 @@ function createVoiceConversationActionSpecs() {
   placements: VOICE_CONVERSATION_COMMAND_PALETTE_ACTION_IDS.includes(id) ? ['command_palette'] : [],
   bindings: { mcpToolName: id.replaceAll('.', '_'),
     ...(id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 ? { voiceClientToolName: 'requestVoiceBrief' } : {}),
+    ...(id === VOICE_END_ACTION_ID_V1 ? { voiceClientToolName: 'endVoiceCall' } : {}),
     ...(id === 'ui.voice_global.watch.start' ? { voiceClientToolName: 'startVoiceWatch' } : {}),
   },
   // The App knows which call Voice speaks in; the model would have to make it up.
   ...(id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 ? { surfaceBindings: { voice: { inputSchema: z.object({}) } } } : {}),
   ...(id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 ? { prompting: { voiceHotPath: true } } : {}),
+  ...(id === VOICE_END_ACTION_ID_V1 ? {
+    prompting: { voiceToolSchema: 'inline' },
+    surfaceBindings: { voice: {
+      inputSchema: z.strictObject({}),
+      bindInput: (_input, context) => ({ expectedAttempt: context.voiceCallAttemptId }),
+      toolDescription: 'End this call immediately on the person’s explicit request to end now or a farewell. For a conditional or delayed hang-up, including “hang up when it’s done”, keep the call connected.',
+    } },
+  } : {}),
   ...(id === 'ui.voice_global.watch.start' ? {
     prompting: { voiceHotPath: true },
     surfaceBindings: { voice: {
-      inputSchema: VoiceConversationActionInputSchemas[id],
-      toolDescription: 'Wait for the result before promising delivery. In target use session/sessionId or run/sessionId/runId. Omit afterCall and hangUp for in-call updates. For later alerts set afterCall (finished or needs_you); set hangUp only if asked. Only armed allows a later alert or hangup. If watchingInCall, say you’ll stay and tell them here, and explain the alert setting. For marked_region or browser, mode once means “when it changes” and continuous means “keep telling me”; use a stable browser locator.',
+      inputSchema: WatchVoiceToolInputSchema,
+      toolDescription: 'Wait for the result before promising delivery. In target use session/sessionId or run/sessionId/runId. Omit afterCall for in-call updates. For later alerts set afterCall (finished or needs_you). Only armed allows a later alert. If watchingInCall, say you’ll stay and tell them here, and explain the alert setting. For marked_region or browser, mode once means “when it changes” and continuous means “keep telling me”; use a stable browser locator.',
     } },
   } : {}),
-  surfaces: { ui: true, voice: id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 || id === 'ui.voice_global.watch.start' || id === 'ui.voice_global.new_conversation' || id === 'ui.voice_global.continue_conversation'
+  surfaces: { ui: true, voice: id === VOICE_END_ACTION_ID_V1 || id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 || id === 'ui.voice_global.watch.start' || id === 'ui.voice_global.new_conversation' || id === 'ui.voice_global.continue_conversation'
     || id.startsWith('ui.voice_global.conversations.'), agent: true, mcp: true,
     cli: isVoiceDictationActionId(id) || id === VOICE_CONVERSATION_LIST_ACTION_ID_V1, rpc: false },
   ...(isVoiceDictationActionId(id) || id === VOICE_CONVERSATION_LIST_ACTION_ID_V1

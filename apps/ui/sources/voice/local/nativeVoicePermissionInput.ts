@@ -1,4 +1,6 @@
 import { t } from '@/text';
+import { SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { resolveAgentIdForPermissionUi } from '@/agents/catalog/resolve';
 import { randomUUID } from '@/platform/randomUUID';
 import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -9,18 +11,19 @@ import { subscribeRegisteredStorageState } from '@/sync/domains/state/storageSta
 import { readStoredSessionMessagesForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
 import { listPendingSessionRequests, type SessionPendingRequest } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { mayVoiceApproveBySpokenConsent, readLocalVoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { mayVoiceApproveBySpokenConsent, readLocalVoiceSpokenDecisionLedger, resolveVoiceSpokenDecisionRequestKey } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { resolveSessionPermissionBehavior } from '@/sync/ops/sessionPermissionAnswers';
 import { buildSessionPermissionChoiceActionAnswer, getSessionPermissionChoiceKind, resolveSessionPermissionChoices, resolveSessionPermissionChoiceShortLabels, selectSessionPermissionChoiceForDecision, type SessionPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
 import { resolveSpokenPermissionDecision } from '@/sync/domains/permissions/resolveSpokenPermissionDecision';
 import { resolveVoiceContextSessionFromState } from '@/voice/context/resolveVoiceContextSession';
 import { getVoiceContextFormatterPrefs } from '@/voice/context/voiceContextPrefs';
-import { summarizeAgentRequestForVoiceHuman } from '@/voice/context/contextFormatters';
+import { formatUserActionRequest, summarizeAgentRequestForVoiceHuman } from '@/voice/context/contextFormatters';
 import { redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 import { resolveVoiceSessionLabel } from '@/voice/context/resolveVoiceSessionLabel';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { voiceConversationBindingResolver } from '@/voice/binding/VoiceConversationBindingResolver';
+import { readNativeVoiceRequestAddresses, voiceConversationBindingResolver } from '@/voice/binding/VoiceConversationBindingResolver';
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
+import { VOICE_CONFIG } from '@/voice/runtime/voiceConfig';
 import type { VoiceAgentHandle } from '@/voice/agent/types';
 
 type NativePermissionDecision = 'approved' | 'denied' | 'abort';
@@ -29,6 +32,7 @@ type SettledPermission = Readonly<{ ok: true; decision: NativePermissionDecision
 export type NativeVoicePermissionInput = Readonly<{
   canAccept(): boolean;
   recognizesAnswer(text: string): boolean;
+  readQuestionContext(): string | undefined;
   beginTurn(): void;
   waitForPendingReadout(): Promise<boolean>;
   resumeReadout(): Promise<boolean>;
@@ -39,13 +43,13 @@ export type NativeVoicePermissionInput = Readonly<{
 
 type NativePermissionPrompt = { address: SessionAddress; request: SessionPendingRequest; ready: boolean; needsReadout: boolean };
 
-/** Input for a read-out native request; the existing permission Action owns settlement. */
+/** Present bound Session requests through Local playback. Permissions also own direct spoken input. */
 export function createNativeVoicePermissionInput(params: Readonly<{
   controlSessionId: string;
   signal: AbortSignal;
   readVoiceAgentHandle: () => VoiceAgentHandle | undefined;
   isConversationTurnPending: () => boolean;
-  readOut: (text: string, listen: boolean, isCurrent: () => boolean, onStarted: () => void, onTextOnly: () => void) => Promise<void>;
+  readOut: (text: string, listen: boolean, isCurrent: () => boolean, onStarted: () => void, onTextOnly: () => void, waitForQuiet?: true) => Promise<void>;
   commitTranscript: (text: string, localId: string) => Promise<void>;
   onResponding: () => void;
   onResponseSettled: (result: SettledPermission | Readonly<{ ok: false; error: unknown }>) => Promise<void>;
@@ -70,14 +74,14 @@ export function createNativeVoicePermissionInput(params: Readonly<{
   let responseSettlement: Promise<NativePermissionDecision | null> = Promise.resolve(null);
   const answeredRequests = new Set<string>();
   const requestKey = (address: SessionAddress, requestId: string) => JSON.stringify([address.serverId, address.sessionId, requestId]);
-  const readAddresses = (): readonly SessionAddress[] => {
-    const binding = voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId: params.controlSessionId });
-    if (binding?.transcriptMode !== 'native_session') return [];
-    return [binding.conversationSessionAddress,
-      ...(binding.targetSessionAddress && !areSessionAddressesEqual(binding.conversationSessionAddress, binding.targetSessionAddress)
-        ? [binding.targetSessionAddress] : [])];
-  };
+  const readAddresses = () => readNativeVoiceRequestAddresses(params.controlSessionId);
   let addresses = readAddresses();
+  const readPrefs = (address: SessionAddress) => getVoiceContextFormatterPrefs({
+    settings: storage.getState().settings, sessionAddress: address, sessionId: address.sessionId, isCurrentAttemptTarget: true,
+  });
+  const readQuestionKey = ({ address, request }: NativePermissionPrompt) => resolveVoiceSpokenDecisionRequestKey(
+    SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, { sessionId: address.sessionId, requestId: request.id },
+  );
   const resolveChoices = ({ address, request }: NativePermissionPrompt) => {
     const input = {
       toolName: request.tool, toolInput: request.arguments, source: request.source,
@@ -121,25 +125,31 @@ export function createNativeVoicePermissionInput(params: Readonly<{
   const readPrompt = (selected: NativePermissionPrompt, text: string, listen: boolean): Promise<void> => {
     selected.ready = false;
     selected.needsReadout = true;
-    const played = listen ? ledger.reserveReadout(requestKey(selected.address, selected.request.id)) : null;
+    const permission = selected.request.kind === 'permission';
+    const key = permission ? requestKey(selected.address, selected.request.id) : readQuestionKey(selected);
+    const played = listen && key ? ledger.reserveReadout(key) : null;
     const presentation = params.readOut(text, listen,
       () => !disposed && !params.signal.aborted && prompt === selected,
       () => { played?.(); selected.ready = listen; selected.needsReadout = false; },
-      () => { selected.needsReadout = false; }).finally(() => {
-      if (reading === presentation) reading = null;
+      () => { if (!permission) played?.(); selected.needsReadout = false; },
+      permission ? undefined : true,
+    ).finally(() => {
+      if (reading !== presentation) return;
+      reading = null;
       if (!disposed) observe();
     });
-    reading = presentation;
+    // Only permission readout may replace a reply or take over rearming.
+    if (permission) reading = presentation;
     return presentation;
   };
   const presentPrompt = async (selected: NativePermissionPrompt): Promise<void> => {
-    const prefs = getVoiceContextFormatterPrefs({ settings: storage.getState().settings, sessionAddress: selected.address,
-      sessionId: selected.address.sessionId, isCurrentAttemptTarget: true });
+    const prefs = readPrefs(selected.address);
     const request = selected.request;
     const summary = summarizeAgentRequestForVoiceHuman(request.kind, request.id, request.tool, request.arguments, prefs,
       resolveVoiceSessionLabel(selected.address, prefs, { fallbackLabel: '' }), { nativeChoices: request.nativeChoices });
-    await readPrompt(selected, `${summary} ${readCanApproveRequests() ? question() : t('voice.readiness.permissionTapRequired')}`,
-      true);
+    await readPrompt(selected, request.kind === 'permission'
+      ? `${summary} ${readCanApproveRequests() ? question() : t('voice.readiness.permissionTapRequired')}`
+      : summary, true);
   };
   const observe = (): void => {
     if (disposed || params.signal.aborted) return;
@@ -147,15 +157,19 @@ export function createNativeVoicePermissionInput(params: Readonly<{
     const requests = addresses.flatMap(address => {
       const session = resolveVoiceContextSessionFromState(address, state);
       return session ? listPendingSessionRequests(session, readStoredSessionMessagesForAddress(state, address))
-        .filter(request => request.kind === 'permission' && !answeredRequests.has(requestKey(address, request.id)))
+        .filter(request => request.kind === 'permission'
+          ? !answeredRequests.has(requestKey(address, request.id))
+          : !VOICE_CONFIG.DISABLE_PERMISSION_REQUESTS
+            && buildAgentRequestSemanticSummary({ kind: request.kind, toolName: request.tool, toolInput: request.arguments }).questions.length > 0)
         .map(request => ({ address, request })) : [];
     });
     const currentPrompt = prompt;
-    if (currentPrompt && requests.some(({ address, request }) => request.id === currentPrompt.request.id
-      && areSessionAddressesEqual(address, currentPrompt.address))) return;
+    const permission = requests.find(({ request }) => request.kind === 'permission');
+    const entry = permission ?? requests[0];
+    if (currentPrompt && entry && entry.request.id === currentPrompt.request.id
+      && areSessionAddressesEqual(entry.address, currentPrompt.address)) return;
     prompt = null;
     if (reading) return;
-    const entry = requests[0];
     if (!entry) return;
     const { address, request } = entry;
     const prefs = getVoiceContextFormatterPrefs({ settings: state.settings, sessionAddress: address,
@@ -188,41 +202,48 @@ export function createNativeVoicePermissionInput(params: Readonly<{
   params.signal.addEventListener('abort', dispose, { once: true });
   observe();
   return {
-    canAccept: () => !disposed && !params.signal.aborted && prompt?.ready === true,
-    recognizesAnswer: text => Boolean(prompt?.ready && interpretAnswer(text, resolveChoices(prompt))),
+    canAccept: () => !disposed && !params.signal.aborted && prompt?.request.kind === 'permission' && prompt.ready,
+    recognizesAnswer: text => Boolean(prompt?.request.kind === 'permission' && prompt.ready && interpretAnswer(text, resolveChoices(prompt))),
+    readQuestionContext() {
+      if (disposed || params.signal.aborted || prompt?.request.kind !== 'user_action') return;
+      const { address, request } = prompt;
+      const prefs = readPrefs(address);
+      if (!prefs.voiceSharePermissionRequests) return;
+      return formatUserActionRequest(address, request.id, request.tool, request.arguments, prefs, 'answer_current_turn');
+    },
     beginTurn: () => {
       responseSettlement = Promise.resolve(null);
       promptAtTurnStart = prompt;
       if (prompt) prompt.ready = false;
     },
     async waitForPendingReadout() {
-      if (disposed || params.signal.aborted || !prompt) return false;
+      if (disposed || params.signal.aborted || prompt?.request.kind !== 'permission') return false;
       // A request from an earlier turn must not replace this turn's reply.
       if (prompt === promptAtTurnStart && !reading && !prompt.needsReadout) return false;
       // The request itself is the spoken acknowledgement. Keep its original
       // synthesis/playback and listening rearm ahead of the model's final reply.
       await reading;
-      return prompt !== null;
+      return prompt?.request.kind === 'permission';
     },
     async resumeReadout() {
       if (disposed || params.signal.aborted) return false;
       if (reading) {
         await reading;
         // The caller rearms after a text-only prompt or a prompt retired by a UI answer.
-        return Boolean(prompt?.ready || prompt?.needsReadout);
+        return prompt?.request.kind === 'permission' && (prompt.ready || prompt.needsReadout);
       }
-      if (!prompt?.needsReadout) return false;
+      if (prompt?.request.kind !== 'permission' || !prompt.needsReadout) return false;
       const prefs = getVoiceContextFormatterPrefs({ settings: storage.getState().settings, sessionAddress: prompt.address,
         sessionId: prompt.address.sessionId, isCurrentAttemptTarget: true });
       if (!prefs.voiceSharePermissionRequests) return false;
       // A genuine playback interruption can still leave the request unheard.
       // Re-present it at the turn's existing settlement.
       await presentPrompt(prompt);
-      return Boolean(prompt?.ready || prompt?.needsReadout);
+      return prompt?.request.kind === 'permission' && (prompt.ready || prompt.needsReadout);
     },
     captureResponse(speechTurnSeq) {
       const selected = prompt;
-      if (disposed || params.signal.aborted || !selected?.ready) return null;
+      if (disposed || params.signal.aborted || selected?.request.kind !== 'permission' || !selected.ready) return null;
       const key = requestKey(selected.address, selected.request.id);
       if (!ledger.consumeDecision(key, 'person', speechTurnSeq ?? ledger.beginPersonTurn())) return null;
       selected.ready = false;
