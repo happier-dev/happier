@@ -133,7 +133,7 @@ function createDecision(deps: Parameters<typeof createTargetActionApprovalDecisi
     // lifecycle owner re-reads the subject for CAS. Consent readback runs only after a failed write.
     try { existing = await deps.read(artifactId, initialRead); }
     catch (error) {
-      return withActionFailureCauseDiagnostic({
+      return withActionFailureCauseDiagnostic<ActionExecuteFailure>({
         ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable', effectAttempted: false,
       }, error, 'target_action.approval.read');
     }
