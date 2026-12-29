@@ -498,7 +498,8 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
         const accountGrants = [{ folderId: destination.id, accessLevel: test.to }];
         if (test.from !== null) accountGrants.push({ folderId: start.id, accessLevel: test.from });
         await db.artifactSharedFolderGrant.createMany({ data: accountGrants.map(grant => ({ ...grant, principalKind: 'account', accountId: reader.id, createdByAccountId: owner.id })) });
-        if ('group' in test) {
+        const groupAccess = test.group;
+        if (groupAccess !== undefined) {
             const recipientTeam = await db.team.create({ data: { name: 'Readers' } });
             const membership = await db.teamMembership.create({ data: { teamId: recipientTeam.id, accountId: reader.id, role: 'member' } });
             const group = await db.teamGroup.create({ data: { teamId: recipientTeam.id, name: storedPlainPrivateLabel('Readers') } });
@@ -507,7 +508,7 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             });
             const groupFolders = test.from === null ? [start] : [start, destination];
             await db.artifactSharedFolderGrant.createMany({ data: groupFolders.map(parent => ({
-                folderId: parent.id, principalKind: 'group', teamGroupId: group.id, accessLevel: test.group, createdByAccountId: owner.id,
+                folderId: parent.id, principalKind: 'group', teamGroupId: group.id, accessLevel: groupAccess, createdByAccountId: owner.id,
             })) });
         }
 
