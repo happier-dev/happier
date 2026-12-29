@@ -16,6 +16,7 @@ import {
   readPresentationNotices,
   retirePresentationNotice,
 } from '@/components/sessions/presentation/presentationNotices';
+import { Modal } from '@/modal';
 import { useNavigationSurfacePlacement } from '@/components/ui/navigation/useNavigationSurfacePlacement';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import {
@@ -111,7 +112,8 @@ async function withAccount(
   const account = await createSecretSettingsTestHarness({
     ...options,
     settings: settingsParse({
-      actionsSettingsV1: normalizeActionsSettingsV1({
+      ...options.settings,
+      actionsSettingsV1: options.settings?.actionsSettingsV1 ?? normalizeActionsSettingsV1({
         v: 1,
         approvalWaivedSurfaces: { 'settings.set': ['agent'] },
       }),
@@ -297,6 +299,33 @@ it('brings Machines onto the rail once there is a Machine besides this computer,
         (candidate) => candidate.key === MACHINES_NOTICE,
       ),
     ).toBe(false);
+  });
+});
+
+it('explains why Move to More was refused and keeps Machines in place', async () => {
+  const alert = vi.mocked(Modal.alert);
+  alert.mockClear();
+  await withAccount(async scope => {
+    await act(async () => {
+      storage.getState().applyLocalSettings(
+        { navigationSurfacePlacementsV1: { appRail: { orderedIds: [], placements: {} } } },
+        { persist: false },
+      );
+    });
+    const screen = await renderScreen(<Rail scope={scope} />);
+    await settleMachineList(scope);
+    await addMachine(scope, 'build-box');
+    await vi.waitFor(() => expect(arrivedText(screen)).toBe('app-rail-machines'));
+    const notice = readPresentationNotices().find(candidate => candidate.key === MACHINES_NOTICE);
+    expect(notice?.action?.label).toBe('navigationPlacement.moveToMore');
+    await act(async () => { notice!.action!.run(); });
+    await vi.waitFor(() => expect(alert).toHaveBeenCalledOnce());
+    expect(alert.mock.calls[0]?.[1]).toBe('actionConfirmations.turnedOffMessage');
+    expect(savedRail().placements['app-rail-machines']).toBeUndefined();
+  }, {
+    settings: settingsParse({
+      actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } },
+    }),
   });
 });
 
