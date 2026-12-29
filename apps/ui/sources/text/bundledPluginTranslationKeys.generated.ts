@@ -10975,6 +10975,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.actions.form.create'
     | 'plugins.triage.surface.actions.form.update'
     | 'plugins.triage.surface.actions.investigateRun'
+    | 'plugins.triage.surface.actions.linkOnly'
     | 'plugins.triage.surface.actions.loading'
     | 'plugins.triage.surface.actions.moveDown'
     | 'plugins.triage.surface.actions.moveUp'
@@ -11476,9 +11477,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.session.heldIn'
     | 'plugins.triage.surface.session.instructionMissing'
     | 'plugins.triage.surface.session.investigate'
+    | 'plugins.triage.surface.session.linkOnlyFailed'
     | 'plugins.triage.surface.session.linkPending'
     | 'plugins.triage.surface.session.linkUncertain'
     | 'plugins.triage.surface.session.linkedNotOpened'
+    | 'plugins.triage.surface.session.linkedOnly'
     | 'plugins.triage.surface.session.newSessionUnavailable'
     | 'plugins.triage.surface.session.newSessionUnsupported'
     | 'plugins.triage.surface.session.noSelection'
@@ -23017,6 +23020,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.actions.form.create",
   "plugins.triage.surface.actions.form.update",
   "plugins.triage.surface.actions.investigateRun",
+  "plugins.triage.surface.actions.linkOnly",
   "plugins.triage.surface.actions.loading",
   "plugins.triage.surface.actions.moveDown",
   "plugins.triage.surface.actions.moveUp",
@@ -23518,9 +23522,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.session.heldIn",
   "plugins.triage.surface.session.instructionMissing",
   "plugins.triage.surface.session.investigate",
+  "plugins.triage.surface.session.linkOnlyFailed",
   "plugins.triage.surface.session.linkPending",
   "plugins.triage.surface.session.linkUncertain",
   "plugins.triage.surface.session.linkedNotOpened",
+  "plugins.triage.surface.session.linkedOnly",
   "plugins.triage.surface.session.newSessionUnavailable",
   "plugins.triage.surface.session.newSessionUnsupported",
   "plugins.triage.surface.session.noSelection",
