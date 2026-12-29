@@ -58,7 +58,7 @@ export type ModelCatalogRow = Readonly<{
   progress: number | null;
   /** Declared size of the artifact whose daemon runtime is loaded, or null; not RSS. */
   loadedArtifactBytes: number | null;
-  /** Verified upstream language codes, or null when unknown. */
+  /** Verified language coverage of this pack, or null when unknown. */
   languages: readonly string[] | null;
   /** Compressed upstream archive bytes, not installed size, transfer bytes or RAM. */
   archiveBytes: number | null;

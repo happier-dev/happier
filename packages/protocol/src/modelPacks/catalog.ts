@@ -45,7 +45,7 @@ type ModelPackCatalogEntryBase = Readonly<{
   sizeBytes: number | null;
   /** Verified upstream terms for the artifacts this pack redistributes; omitted while unknown. */
   license?: ModelPackLicenseV1;
-  /** Upstream language codes; omitted when no verified model-card fact is available. */
+  /** Verified language coverage of this pack as delivered, when known. */
   languages?: readonly string[];
   /** Compressed upstream archive size, distinct from installed files, transfer bytes and RAM. */
   archiveSizeBytes?: number;
@@ -86,6 +86,8 @@ export const MODEL_PACK_CATALOG = [
     task: 'text-to-speech',
     model: 'kokoro-int8-multi-lang-v1_1',
     displayName: 'Kokoro',
+    // The published bundle uses the English frontend. Speaker embeddings do not extend it.
+    languages: ['en'],
     runtimeFamily: 'sherpa_kokoro_offline',
     defaultFor: 'tts_sherpa',
     runtimeArtifacts: {
@@ -239,6 +241,7 @@ export const MODEL_PACK_CATALOG = [
     task: 'text-to-speech',
     model: 'kokoro-en-v0_19',
     displayName: 'Kokoro English v0.19',
+    languages: ['en'],
     runtimeFamily: 'sherpa_kokoro_offline',
     runtimeArtifacts: {
       model: { type: 'file', path: 'model.onnx' },

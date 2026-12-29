@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { getLanguageDisplayNameForCode } from '@/constants/Languages';
+
 import type { DaemonVoiceInferenceModelStatus } from '@happier-dev/protocol/daemon/voiceInference';
 import {
   getDefaultModelPackId,
@@ -7,6 +9,7 @@ import {
 } from '@happier-dev/protocol/modelPacks/catalog';
 
 import { buildModelCatalogRows } from './buildModelCatalogRows';
+import { formatModelCatalogRowFacts } from './formatModelCatalogRowDetail';
 
 function status(
   packId: string,
@@ -31,6 +34,17 @@ function status(
 }
 
 describe('buildModelCatalogRows', () => {
+  it('states the bundled Kokoro synthesis language before download', () => {
+    const packId = getDefaultModelPackId('tts_sherpa')!;
+    const row = buildModelCatalogRows({
+      statuses: [status(packId)],
+      selectedSttPackId: null,
+      selectedTtsPackId: packId,
+    }).tts.find(candidate => candidate.packId === packId)!;
+    expect(row.state).toBe('not_installed');
+    expect(formatModelCatalogRowFacts(row)).toContain(getLanguageDisplayNameForCode('en'));
+  });
+
   it('projects sourced multilingual archive facts without treating selection or residency as active use', () => {
     const packId = 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8';
     const selected = buildModelCatalogRows({

@@ -39,6 +39,7 @@ const { LocalNeuralTtsSettings } = await import('./LocalNeuralTtsSettings.native
 const { localNeuralTtsPreviewController } = await import('./providers/localNeural/previewLocalNeuralTts');
 const { invokeVoiceSettingsOperation } = await import('@/voice/settings/voiceSettingsOperationInvoker');
 const { useDaemonVoiceModelCatalogState } = await import('@/voice/settings/panels/modelCatalog/useDaemonVoiceModelCatalogState');
+const { getLanguageDisplayNameForCode } = await import('@/constants/Languages');
 const { t, getPreferredLanguage, setPreferredLanguageFromSettings } = await import('@/text');
 const { Alert } = await import('react-native');
 const initialLanguage = getPreferredLanguage();
@@ -355,6 +356,10 @@ describe('LocalNeuralTtsSettings (native)', () => {
 
     const modelRow = screen.tree.root.findAll(node => node.props.title === t('settingsVoice.local.kokoro.model.title')
       && typeof node.props.onPress === 'function')[0]!;
+    expect(modelRow.props.subtitle).toContain(getLanguageDisplayNameForCode('en'));
+    const voiceMenu = screen.tree.root.findAllByType(DropdownMenu).find(node =>
+      node.props.itemTrigger?.title === t('settingsVoice.local.kokoro.voice.title'));
+    expect(voiceMenu?.props.itemTrigger?.subtitle).toBe(getLanguageDisplayNameForCode('en'));
     let preparing!: Promise<void>;
     await act(async () => { preparing = modelRow.props.onPress(); });
     const request = await requested.promise;

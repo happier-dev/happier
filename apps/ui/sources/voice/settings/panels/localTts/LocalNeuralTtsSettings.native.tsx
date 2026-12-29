@@ -30,6 +30,7 @@ import { formatModelPackBuildLabel } from '@/voice/modelPacks/formatBuildLabel';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
 import { DaemonVoiceInferenceExecutionChoice } from '@/voice/settings/panels/daemonInference/DaemonVoiceInferenceExecutionChoice';
+import { formatModelCatalogLanguages } from '@/voice/settings/panels/modelCatalog/formatModelCatalogRowDetail';
 import { SelectedDaemonModelPackRow } from '@/voice/settings/panels/modelCatalog/DaemonModelPackRow';
 import type { VoiceDaemonRouteDiagnosticReason } from '@/voice/settings/voiceProviderLocalAvailability';
 
@@ -60,6 +61,7 @@ export function LocalNeuralTtsSettings(props: {
   const usesDaemonExecution = executionPolicy.preferredExecution === 'daemon';
   const assetSets = getKokoroAssetSetOptions().filter((s) => s.id);
   const catalogEntry = getModelPackCatalogEntry(effectiveAssetSetId);
+  const synthesisLanguages = formatModelCatalogLanguages(catalogEntry?.languages);
   const publicationAvailable = catalogEntry === null || isPublishedModelPackCatalogEntry(catalogEntry);
   const runtimeSupported = React.useMemo(
     () => publicationAvailable && isKokoroRuntimeSupported(),
@@ -192,7 +194,8 @@ export function LocalNeuralTtsSettings(props: {
           <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.ttsPrepareModel}>
           <Item
             title={t('settingsVoice.local.kokoro.model.title')}
-            subtitle={transferRow?.subtitle ?? t('settingsVoice.local.kokoro.model.subtitleNative')}
+            subtitle={[synthesisLanguages, transferRow?.subtitle ?? t('settingsVoice.local.kokoro.model.subtitleNative')]
+              .filter(Boolean).join(' · ')}
             subtitleLines={transferRow ? 0 : undefined}
             detail={modelDetail}
             onPress={prepareModel}
@@ -261,7 +264,7 @@ export function LocalNeuralTtsSettings(props: {
         popoverBoundaryRef={props.popoverBoundaryRef}
         itemTrigger={{
           title: t('settingsVoice.local.kokoro.voice.title'),
-          subtitle: t('settingsVoice.local.kokoro.voice.subtitleNative'),
+          subtitle: synthesisLanguages ?? t('settingsVoice.local.kokoro.voice.subtitleNative'),
           showSelectedSubtitle: false,
           detailFormatter: () => effectiveVoiceId ?? t('common.unavailable'),
         }}

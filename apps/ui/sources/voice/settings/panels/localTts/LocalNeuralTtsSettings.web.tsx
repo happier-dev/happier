@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { getModelPackCatalogEntry } from '@happier-dev/protocol/modelPacks/catalog';
 
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import type { VoiceLocalTtsSettings } from '@/sync/domains/settings/voiceLocalTtsSettings';
@@ -6,6 +7,7 @@ import { t } from '@/text';
 import { resolveKokoroDaemonTtsPackId } from '@/voice/kokoro/assets/resolveKokoroDaemonTtsPackId';
 import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
 import { DaemonVoiceInferenceExecutionChoice } from '@/voice/settings/panels/daemonInference/DaemonVoiceInferenceExecutionChoice';
+import { formatModelCatalogLanguages } from '@/voice/settings/panels/modelCatalog/formatModelCatalogRowDetail';
 import { SelectedDaemonModelPackRow } from '@/voice/settings/panels/modelCatalog/DaemonModelPackRow';
 import type { VoiceDaemonRouteDiagnosticReason } from '@/voice/settings/voiceProviderLocalAvailability';
 import { useDaemonVoiceModelCatalogController } from '@/voice/settings/panels/modelCatalog/DaemonVoiceModelCatalogContext';
@@ -35,6 +37,7 @@ export function LocalNeuralTtsSettings(props: {
         () => resolveKokoroDaemonTtsPackId(props.cfgKokoro.assetId),
         [props.cfgKokoro.assetId],
     );
+    const synthesisLanguages = formatModelCatalogLanguages(getModelPackCatalogEntry(daemonPackId)?.languages);
     const daemonCatalog = useDaemonVoiceModelCatalogController();
     const voiceSelection = React.useMemo(() => resolveDaemonTtsVoiceSelection({
         packId: daemonPackId,
@@ -94,7 +97,7 @@ export function LocalNeuralTtsSettings(props: {
                 popoverBoundaryRef={props.popoverBoundaryRef}
                 itemTrigger={{
                     title: t('settingsVoice.local.kokoro.voice.titleWeb'),
-                    subtitle: t('settingsVoice.local.kokoro.voice.subtitleWeb'),
+                    subtitle: synthesisLanguages ?? t('settingsVoice.local.kokoro.voice.subtitleWeb'),
                     showSelectedSubtitle: false,
                     detailFormatter: () => selectedVoice?.title ?? t('common.unavailable'),
                 }}
