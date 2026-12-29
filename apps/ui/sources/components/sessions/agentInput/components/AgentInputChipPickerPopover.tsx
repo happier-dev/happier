@@ -25,6 +25,7 @@ export type AgentInputChipPickerPopoverProps = Readonly<{
     railWidth?: number;
     railMaxWidth?: number | `${number}%`;
     detailPaneHeaderAccessory?: React.ReactNode;
+    footer?: React.ReactNode;
     detailContentOwnsScroll?: boolean;
     maxHeightCap?: number;
     maxWidthCap?: number;
@@ -71,6 +72,7 @@ function OpenAgentInputChipPickerPopover(props: AgentInputChipPickerPopoverProps
                     railWidth={props.railWidth}
                     railMaxWidth={props.railMaxWidth}
                     detailPaneHeaderAccessory={props.detailPaneHeaderAccessory}
+                    footer={props.footer}
                     detailContentOwnsScroll={props.detailContentOwnsScroll}
                     maxHeight={maxHeight}
                     hostWidth={maxWidth}

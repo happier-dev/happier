@@ -733,6 +733,8 @@ interface AgentInputProps {
     agentPickerSelectedOptionId?: string | null;
     onAgentPickerSelect?: (id: string) => void;
     agentPickerApplyLabel?: string;
+    /** One line across the foot of the agent window. */
+    agentPickerFooter?: React.ReactNode;
     agentPickerProbe?: OptionPickerProbeState;
     machineName?: string | null;
     onMachineClick?: () => void;
@@ -4704,6 +4706,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             onAgentPickerSelect={props.onAgentPickerSelect}
             onAgentPickerRequestClose={closeAgentPicker}
             agentPickerApplyLabel={props.agentPickerApplyLabel}
+            agentPickerFooter={props.agentPickerFooter}
             showSessionModePicker={showSessionModePicker}
             shouldRenderSessionModeChip={shouldRenderSessionModeChip}
             sessionModePickerAnchor={sessionModePickerAnchor}

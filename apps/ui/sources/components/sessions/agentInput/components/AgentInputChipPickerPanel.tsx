@@ -322,6 +322,7 @@ export function AgentInputChipPickerPanel(
           </View>
         </View>
       )}
+      {props.footer}
     </View>
   );
 }

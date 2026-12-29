@@ -460,6 +460,7 @@ import { type SessionAuthSurfaceState } from "@/components/sessions/shell/sessio
 import { selectSessionViewShellSessionForRouteState } from "@/components/sessions/shell/sessionViewStableSession";
 import { useSessionRuntimeStatusSource } from "@/components/sessions/shell/useSessionRuntimeStatusSource";
 import { SESSION_USAGE_LIMIT_RECOVERY_BADGE_KEY, buildSessionUsageLimitRecoveryPresentation, resolveSessionUsageLimitRecoveryOperationStatus, isSessionUsageLimitRecoveryCheckNowAction, isSessionUsageLimitRecoveryCheckingOperationAction, readSessionUsageLimitRecoveryFromMetadata, type SessionUsageLimitRecoveryActionKind, type UsageLimitRecoveryOperationStatus, type UsageLimitRecoverySettings } from "@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation";
+import { AgentPickerHelpersNote } from "@/components/sessions/agentPicker/AgentPickerHelpersNote";
 import { SessionUsageLimitRecoveryCard } from "@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner";
 import { buildMultiProviderPoolSettingsRoute } from "@/components/settings/connectedServices/collection/connectedServicesCollectionRoutes";
 import { readConversationGoneIssue, resolveSessionStartFailureNotice } from "@/components/sessions/startFailure/sessionStartFailureNotice";
@@ -2109,6 +2110,11 @@ export function useSessionComposerController({
         pane: embedded ? undefined : pane ?? undefined });
     const workProjection = sessionWorkSources?.projection;
     const workSummary = workProjection?.summary;
+    // Helpers are Sessions of their own, so another Agent taking this chat leaves them where they are.
+    const helperSessionCount = workProjection?.sessions.length ?? 0;
+    const agentPickerFooter = React.useMemo(
+        () => !embedded && agentSwitchingDecision?.state === 'enabled' && helperSessionCount > 0 ? <AgentPickerHelpersNote count={helperSessionCount} /> : undefined,
+        [agentSwitchingDecision, embedded, helperSessionCount]);
     // The popover names the workers as Work groups them.
     const workWorkers = React.useMemo(() => {
         if (!workProjection) return NO_WORK_WORKERS;
@@ -8158,6 +8164,7 @@ export function useSessionComposerController({
                 onUnarmRoute={armedRouteContinuation && hasWriteAccess ? unarmRoute : null}
                 unarmRoutePending={unarmRoutePending || (isComposerSending && !modelChoiceHoldsSend)}
                 composeAgentPickerOptions={embedded ? undefined : composeAgentPickerOptionsWithRoles}
+                agentPickerFooter={agentPickerFooter}
                 inputPresentation={embeddedComposerInputPresentation}
                 {...(embeddedComposerControls ? {
                     voiceAffordance: embeddedComposerControls.voiceAffordance,

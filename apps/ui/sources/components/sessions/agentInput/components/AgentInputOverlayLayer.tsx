@@ -186,6 +186,7 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
     onAgentPickerSelect?: (selectedId: string) => void;
     onAgentPickerRequestClose: () => void;
     agentPickerApplyLabel?: string;
+    agentPickerFooter?: React.ReactNode;
     agentPickerDetailPaneHeaderAccessory?: React.ReactNode;
 
     showSessionModePicker: boolean;
@@ -440,6 +441,7 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
                     onRequestClose={props.onAgentPickerRequestClose}
                     applyLabel={props.agentPickerApplyLabel}
                     detailPaneHeaderAccessory={props.agentPickerDetailPaneHeaderAccessory}
+                    footer={props.agentPickerFooter}
                     detailContentOwnsScroll
                     // A picker without a detail pane never has a rail, so it stays narrower; one with a detail pane
                     // takes the composer's cap, and the panel stacks itself when its host gives it less room.

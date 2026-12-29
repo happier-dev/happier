@@ -370,6 +370,20 @@ describe('AgentInputChipPickerPanel', () => {
         expect(onRequestClose).not.toHaveBeenCalled();
     });
 
+    it('keeps its footer beneath both a plain list and a detailed picker', async () => {
+        const { AgentInputChipPickerPanel } = await import('./AgentInputChipPickerPanel');
+        for (const detailDescription of [undefined, 'Engine detail']) {
+            const screen = await renderScreen(<AgentInputChipPickerPanel
+                title=""
+                options={[{ id: 'one', label: 'One', detailDescription }]}
+                onSelect={() => {}}
+                onRequestClose={() => {}}
+                footer={React.createElement('View', { testID: 'picker-foot' })}
+            />);
+            expect(screen.findByTestId('picker-foot')).toBeTruthy();
+        }
+    });
+
     it('lets a focused option name its own apply consequence', async () => {
         const { AgentInputChipPickerPanel } = await import('./AgentInputChipPickerPanel');
 
