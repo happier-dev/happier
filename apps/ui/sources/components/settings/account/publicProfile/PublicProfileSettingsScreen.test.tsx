@@ -14,6 +14,7 @@ import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/act
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 
 installSettingsViewCommonModuleMocks({ storage: 'real',
@@ -56,7 +57,13 @@ const publishedRecord = {
   layout: { v: 1, items: [] }, appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, publishedAtMs: 1_700_000_000_000,
 };
 
-async function renderOwnerPage(restricted: boolean, options: { enabled?: boolean; record?: unknown; loseUnpublishReply?: boolean; usernameReleased?: boolean } = {}) {
+async function renderOwnerPage(restricted: boolean, options: {
+  enabled?: boolean;
+  record?: unknown;
+  loseUnpublishReply?: boolean;
+  usernameReleased?: boolean;
+  onRender?: React.ProfilerOnRenderCallback;
+} = {}) {
   const serverUrl = 'https://profile-restriction.test';
   const serverId = await harness.addHome({ name: 'Profile restriction', serverUrl,
     accountId: 'account-a', currentAccount: true });
@@ -94,12 +101,46 @@ async function renderOwnerPage(restricted: boolean, options: { enabled?: boolean
     const { storage } = await import('@/sync/domains/state/storageStore');
     storage.setState(state => ({ profile: { ...state.profile, username: 'leeroy' } }));
   }
-  const screen = await renderScreen(<PublicProfileSettingsScreen />);
+  const view = <PublicProfileSettingsScreen />;
+  const screen = await renderScreen(options.onRender
+    ? <React.Profiler id="public-profile" onRender={options.onRender}>{view}</React.Profiler>
+    : view);
   await vi.waitFor(() => expect(screen.findByTestId('settings-public-profile-loading')).toBeNull());
   return screen;
 }
 
 describe('PublicProfileSettingsScreen', () => {
+  it('ignores unrelated profile mutations and shows the renamed Home handle', async () => {
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    let renders = 0;
+    const screen = await renderOwnerPage(false, { record: publishedRecord, onRender: () => { renders += 1; } });
+    if (!connection) throw new Error('Expected the Profile Home connection');
+    const { serverId } = connection;
+    expect(screen.getTextContent()).toContain(context.handle);
+
+    const rendersBefore = renders;
+    for (let index = 0; index < 20; index += 1) {
+      await act(async () => {
+        storage.setState(state => ({
+          profile: { ...state.profile, firstName: `User-${index}`, lastName: `Last-${index}` },
+        }));
+      });
+    }
+    expect(renders - rendersBefore).toBe(0);
+
+    const handle = 'renamed-owner';
+    harness.answer(serverId, 'GET /v1/account/public-profile', { body: PublicProfileOwnerReadV1Schema.parse({
+      kind: 'ready', context: { ...context, handle }, record: publishedRecord,
+    }) });
+    await act(async () => {
+      publishHomeAccountChangeWake(serverId, { t: 'account-change', changeKinds: ['account'],
+        entityIds: ['self'], sessionSystemRecords: [] }, 'socket');
+    });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(handle));
+    expect(screen.getTextContent()).not.toContain(context.handle);
+    expect(renders - rendersBefore).toBeGreaterThanOrEqual(1);
+  });
+
   it('offers to choose a username after Home releases the cached username', async () => {
     const screen = await renderOwnerPage(false, { usernameReleased: true });
 
