@@ -36,6 +36,10 @@ export type SessionWorkflowActivityState = Readonly<{
     loadedRunsById: ReadonlyMap<string, SessionWorkflowRunSnapshotV1>;
 }>;
 
+export type WorkflowRunHeadlineLookup = Readonly<{
+    resolve(toolUseId: string | null | undefined): SessionWorkflowRunHeadlineV1 | null;
+}>;
+
 type WorkflowRunDetailEntry = Readonly<{
     fetchKey: string;
     ownerKey: string;
@@ -46,14 +50,32 @@ function runFetchKey(run: SessionWorkflowRunHeadlineV1): string {
     return `${run.runId}::${run.recordRevision}::${run.recordUpdatedAt}`;
 }
 
-function resolveWorkflowRunHeadlineForToolUseId(metadata: unknown, toolUseId: string | null | undefined): SessionWorkflowRunHeadlineV1 | null {
-    const id = toolUseId?.trim();
+const EMPTY_WORKFLOW_RUN_HEADLINE_LOOKUP: WorkflowRunHeadlineLookup = {
+    resolve: () => null,
+};
+
+function createWorkflowRunHeadlineLookup(metadata: unknown): WorkflowRunHeadlineLookup {
     const headline = readSessionWorkflowActivityHeadlineFromMetadata(metadata);
-    if (!id || !headline) return null;
-    const allRuns = [...headline.activeRuns, ...(headline.recentRuns ?? [])];
-    return allRuns.find((run) => run.workflowToolUseId === id)
-        ?? allRuns.find((run) => run.runId === id)
-        ?? null;
+    if (!headline) return EMPTY_WORKFLOW_RUN_HEADLINE_LOOKUP;
+    const byToolUseId = new Map<string, SessionWorkflowRunHeadlineV1>();
+    const byRunId = new Map<string, SessionWorkflowRunHeadlineV1>();
+    for (const run of [...headline.activeRuns, ...(headline.recentRuns ?? [])]) {
+        if (run.workflowToolUseId && !byToolUseId.has(run.workflowToolUseId)) byToolUseId.set(run.workflowToolUseId, run);
+        if (!byRunId.has(run.runId)) byRunId.set(run.runId, run);
+    }
+    return {
+        resolve: (toolUseId) => {
+            const id = toolUseId?.trim();
+            return id ? byToolUseId.get(id) ?? byRunId.get(id) ?? null : null;
+        },
+    };
+}
+
+export function useWorkflowRunHeadlineLookup(metadata: unknown, enabled = true): WorkflowRunHeadlineLookup {
+    return React.useMemo(
+        () => enabled ? createWorkflowRunHeadlineLookup(metadata) : EMPTY_WORKFLOW_RUN_HEADLINE_LOOKUP,
+        [enabled, metadata],
+    );
 }
 
 export function useSessionWorkflowActivity(params: Readonly<{
@@ -173,7 +195,7 @@ export function useSessionWorkflowActivity(params: Readonly<{
 export function useWorkflowRunForToolUseId(params: Readonly<{
     sessionId: string;
     serverId?: string;
-    metadata: unknown;
+    headlineLookup: WorkflowRunHeadlineLookup;
     toolUseId: string | null | undefined;
 }>): Readonly<{
     runHeadline: SessionWorkflowRunHeadlineV1 | null;
@@ -183,8 +205,8 @@ export function useWorkflowRunForToolUseId(params: Readonly<{
     const serverId = params.serverId;
     const ownerKey = JSON.stringify([accountScope?.serverId, accountScope?.accountId, serverId, params.sessionId]);
     const runHeadline = React.useMemo(
-        () => resolveWorkflowRunHeadlineForToolUseId(params.metadata, params.toolUseId),
-        [params.metadata, params.toolUseId],
+        () => params.headlineLookup.resolve(params.toolUseId),
+        [params.headlineLookup, params.toolUseId],
     );
 
     // Narrow fetch key: run id + record revision/updatedAt. Refetches only when the matched run's

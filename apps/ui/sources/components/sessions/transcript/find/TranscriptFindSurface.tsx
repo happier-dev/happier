@@ -21,7 +21,8 @@ import { useSessionDebugInformationEnabled } from '@/sync/runtime/useSessionDebu
 import { useReviewRunsComments } from '@/components/sessions/reviews/findings/useReviewRunComments';
 import { collectStructuredMessageReviewRunTargets, structuredMessageFindUsesSessionMessages } from '../structured/StructuredMessageBlock';
 import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
-import { useWorkflowRunForToolUseId } from '@/components/sessions/workState/useSessionWorkflowActivity';
+import { useWorkflowRunForToolUseId, useWorkflowRunHeadlineLookup } from '@/components/sessions/workState/useSessionWorkflowActivity';
+import type { WorkflowRunHeadlineLookup } from '@/components/sessions/workState/useSessionWorkflowActivity';
 import type { WorkflowRunDetailState } from '@/components/sessions/workState/sessionWorkflowActivityTypes';
 import type { SessionTranscriptSource } from '../source/types';
 import { useTranscriptWorkflowRunCardsAvailable } from '../source/useTranscriptWorkflowRuns';
@@ -153,11 +154,11 @@ function TranscriptFindSeed(props: Readonly<{
 
 function WorkflowFindObservation(props: Readonly<{
     source: SessionTranscriptSource; message: Extract<Message, { kind: 'tool-call' }>;
-    metadata: ReturnType<SessionTranscriptSource['useMetadata']>;
+    headlineLookup: WorkflowRunHeadlineLookup;
     publish(messageId: string, detail: WorkflowRunDetailState | null): void;
 }>) {
     const { detail } = useWorkflowRunForToolUseId({ sessionId: props.source.sessionId,
-        serverId: props.source.serverId ?? undefined, metadata: props.metadata, toolUseId: props.message.tool.id });
+        serverId: props.source.serverId ?? undefined, headlineLookup: props.headlineLookup, toolUseId: props.message.tool.id });
     React.useEffect(() => { props.publish(props.message.id, detail); }, [detail, props.message.id, props.publish]);
     return null;
 }
@@ -244,6 +245,7 @@ function TranscriptFindActive(props: Props & Readonly<{
     const workflowMessages = React.useMemo(() => messages.filter((message): message is Extract<Message, {kind:'tool-call'}> =>
         props.source.kind === 'app' && message.kind === 'tool-call'
         && normalizeToolNameForView(message.tool.name) === 'Workflow'), [messages, props.source.kind]);
+    const workflowRunHeadlineLookup = useWorkflowRunHeadlineLookup(metadata, props.visible && workflowMessages.length > 0);
     const workflowCards = useWorkflowRunCardFindText(messages, props.serverId, props.visible);
     const reviewRunTargets = React.useMemo(() => collectStructuredMessageReviewRunTargets(messages, {
         canNavigate: props.source.navigate !== null, debugInformationEnabled,
@@ -340,7 +342,7 @@ function TranscriptFindActive(props: Props & Readonly<{
     }</FindBarPlacement>;
     return <>
         {visible ? workflowMessages.map((message) => <WorkflowFindObservation key={message.id} message={message}
-            source={props.source} metadata={metadata} publish={publishWorkflow} />) : null}
+            source={props.source} headlineLookup={workflowRunHeadlineLookup} publish={publishWorkflow} />) : null}
         {/* The phone bar sits on the keyboard and has no ruler (lab F1p); wide surfaces mark the scroll edge. */}
         {phone || !visible ? null : <TranscriptFindRuler model={props.model} measureMessage={props.measureMessage}
             contentHeight={props.contentHeight}

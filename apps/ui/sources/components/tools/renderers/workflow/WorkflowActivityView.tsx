@@ -12,7 +12,7 @@ import {
     computeWorkflowRunRollup,
     resolveActiveWorkflowPhasePosition,
 } from '@/components/sessions/workState/sessionWorkflowActivityPresentation';
-import { useWorkflowRunForToolUseId } from '@/components/sessions/workState/useSessionWorkflowActivity';
+import { useWorkflowRunForToolUseId, useWorkflowRunHeadlineLookup } from '@/components/sessions/workState/useSessionWorkflowActivity';
 import type { WorkflowActivityRowViewModel } from '@/components/sessions/workState/sessionWorkflowActivityTypes';
 import type { SessionWorkflowAgentStatusV1, SessionWorkflowRunSnapshotV1 } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowRunSnapshotV1';
 import { useTranscriptRowLayoutMutation } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
@@ -146,10 +146,11 @@ export const WorkflowActivityView = React.memo<ToolViewProps>(({ tool, messageId
     const toolUseId = typeof tool.id === 'string' ? tool.id : null;
     const rowLayoutMutation = useTranscriptRowLayoutMutation();
     const rowLayoutMutationSourceId = `workflow-activity:${toolUseId ?? 'unknown'}`;
+    const headlineLookup = useWorkflowRunHeadlineLookup(metadata);
     const { detail: sourceDetail } = useWorkflowRunForToolUseId({
         sessionId: sessionId ?? '',
         serverId,
-        metadata,
+        headlineLookup,
         toolUseId,
     });
     // The records hook updates outside this component. Buffer its next value through a
