@@ -166,7 +166,7 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
             decision: result.decision,
             reason: result.storedRefusalReason,
             toolCallId: context?.toolCallId,
-            turnId: context?.turnId,
+            turnId: context?.turnId ?? undefined,
             sidechainId: context?.sidechainId ?? undefined,
           });
         }
