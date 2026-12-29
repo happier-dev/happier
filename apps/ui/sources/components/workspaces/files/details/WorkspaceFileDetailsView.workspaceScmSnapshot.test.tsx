@@ -8,6 +8,7 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { renderScreen, flushHookEffects, standardCleanup } from '@/dev/testkit';
 import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import type { ScmCommitSelectionPatch, ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
+import type { Settings } from '@/sync/domains/settings/settings';
 import { config } from '@/config';
 
 installSessionFilesViewBoundaries({ platformOS: 'android', confirmResult: true });
@@ -46,6 +47,11 @@ let outsideWrites: OutsideWrites | null;
 function enableFileFeature(key: 'files.editor' | 'files.reviewComments') {
     const state = fixture.storage.getState();
     state.applySettingsLocal({ featureToggles: { ...state.settings.featureToggles, [key]: true } });
+}
+function applyFileViewAccountSettings(update: Partial<Settings>) {
+    const { applySettingsForScope, settings, settingsScope } = fixture.storage.getState();
+    if (!settingsScope) throw new Error('Expected the file-view fixture Account');
+    applySettingsForScope(settingsScope, { ...settings, ...update }, 2);
 }
 function wrapFilePage(element: React.ReactElement) {
     fixture.storage.getState().updateWorkspaceScmSnapshot(fixture.scope, {
@@ -168,12 +174,10 @@ describe('WorkspaceFileDetailsView (workspace SCM snapshot)', () => {
     });
 
     it('stages the chosen pending line after Select lines switches from the combined diff', async () => {
-        const settings = fixture.storage.getState();
-        settings.applySettingsForScope(settings.settingsScope, {
-            ...settings.settings,
+        applyFileViewAccountSettings({
             scmCommitStrategy: 'git_staging',
             scmDefaultDiffModeByBackend: { git: 'both' },
-        }, 2);
+        });
         workspaceSnapshot = {
             ...workspaceSnapshot,
             entries: workspaceSnapshot.entries.map(entry => ({
@@ -450,8 +454,7 @@ describe('WorkspaceFileDetailsView (workspace SCM snapshot)', () => {
 
 
         stageFails = true;
-        const settings = fixture.storage.getState();
-        settings.applySettingsForScope(settings.settingsScope, { ...settings.settings, scmCommitStrategy: 'git_staging' }, 2);
+        applyFileViewAccountSettings({ scmCommitStrategy: 'git_staging' });
         workspaceCommitSelectionPatches = [{
             path: 'src/a.txt',
             patch: [
