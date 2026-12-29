@@ -115,7 +115,11 @@ export async function createPortableConnectedAccountAuthenticationHttpFixture(or
         return QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse({ success: true,
             credentialRevision: credential.credentialRevision, configurationRevision: credential.configurationRevision });
     };
-    app.get('/v4/connect/qualified/credential', async (_request, reply) => credential ?? reply.code(404).send({ error: 'not_found' }));
+    let credentialReads = 0;
+    app.get('/v4/connect/qualified/credential', async (_request, reply) => {
+        credentialReads += 1;
+        return credential ?? reply.code(404).send({ error: 'not_found' });
+    });
     app.get('/v4/connect/qualified/configuration', async (_request, reply) => credential && initialConfiguration
         ? QualifiedConnectedAccountConfigurationSnapshotV4Schema.parse({ target: { kind: 'account', ref: credential.ref },
             authenticationModeId: credential.authenticationModeId, revisionSemantics: 'revisioned',
@@ -135,15 +139,19 @@ export async function createPortableConnectedAccountAuthenticationHttpFixture(or
             service: parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountServiceRefSchema, request.query.service),
             accounts: [],
         }));
-    app.get('/v1/account/saved-secrets/resources/materials', async () => SavedSecretResourceMaterialsResponseV1Schema.parse({
-        resources: promotedResources.map(resource => ({ resourceId: resource.resourceId, encryptionMode: resource.encryptionMode,
-            storedContent: resource.storedContent, recipientEnvelope: null, entry: {
-                ref: formatSharedSavedSecretRefV1(resource.resourceId), source: 'shared_resource', relationship: 'owner',
-                ownerAccountId: accountId, name: resource.displayName, kind: resource.kind,
-                revision: resourceRevisions.get(resource.resourceId), materialStatus: 'ready',
-                capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
-            } })),
-    }));
+    let materialReads = 0;
+    app.get('/v1/account/saved-secrets/resources/materials', async () => {
+        materialReads += 1;
+        return SavedSecretResourceMaterialsResponseV1Schema.parse({
+            resources: promotedResources.map(resource => ({ resourceId: resource.resourceId, encryptionMode: resource.encryptionMode,
+                storedContent: resource.storedContent, recipientEnvelope: null, entry: {
+                    ref: formatSharedSavedSecretRefV1(resource.resourceId), source: 'shared_resource', relationship: 'owner',
+                    ownerAccountId: accountId, name: resource.displayName, kind: resource.kind,
+                    revision: resourceRevisions.get(resource.resourceId), materialStatus: 'ready',
+                    capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+                } })),
+        });
+    });
     app.post(SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update'], async request =>
         SharedSavedSecretMutationOutputV1Schema.parse(updateResource(SharedSavedSecretUpdateInputV1Schema.parse(request.body))));
     app.post('/v4/connect/qualified/credential', async request => {
@@ -186,6 +194,9 @@ export async function createPortableConnectedAccountAuthenticationHttpFixture(or
         get machineRequests() { return machineRequests; },
         get addressedAttemptReads() { return addressedAttemptReads; },
         get directCredentialWrites() { return directCredentialWrites; },
+        get credentialReads() { return credentialReads; },
+        get materialReads() { return materialReads; },
+        get promotedResourceRefs() { return promotedResources.map(resource => formatSharedSavedSecretRefV1(resource.resourceId)); },
         get promotedResourceCount() { return promotedResources.length; },
         get initialConfiguration() { return initialConfiguration; },
         reopenInitialConfiguration() {

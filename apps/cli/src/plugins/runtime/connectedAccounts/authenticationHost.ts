@@ -308,9 +308,8 @@ export function createCredentialedConnectedAccountAuthenticationHost(input: Read
                 if (command.operation === 'testConnection') {
                     try {
                         const declared = input.contributions.describe(command.account.service);
-                        const credential = await persistence.attempts.accounts.readExact(command.account);
                         const placement = resolveCredentialedConnectedAccountAuthenticationPlacement(
-                            declared?.descriptor.authentication, machineId, credential?.authenticationModeId, 'testConnection');
+                            declared?.descriptor.authentication, machineId, undefined, 'testConnection');
                         if (placement.kind !== 'account') return machineId
                             ? options.native(machineId, command) : unavailable('connected_account_authentication_mode_unavailable');
                         const selected = await select(command.account.service);
