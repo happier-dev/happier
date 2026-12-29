@@ -1467,6 +1467,12 @@ export const WorkflowTargetUnavailableDetailsV1Schema = lazyZodSchema(() => z.st
 }));
 export type WorkflowTargetUnavailableDetailsV1 = z.infer<typeof WorkflowTargetUnavailableDetailsV1Schema>;
 
+/** Project ordinary start details onto the content-free Workflow refusal shape. */
+export function readActionStartTargetUnavailableDetailsV1(input: unknown): WorkflowTargetUnavailableDetailsV1 | undefined {
+  const { name: _name, ...details } = readRecord(input);
+  return WorkflowTargetUnavailableDetailsV1Schema.safeParse(details).data;
+}
+
 const WorkflowContentNeedsSessionMachineV1Schema = lazyZodSchema(() => z.strictObject({
   code: z.literal('placement_requires_session_machine'), blockId: WorkflowBlockIdSchema,
 }));

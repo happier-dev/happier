@@ -5,7 +5,7 @@ import { createPluginActionPresentUserGate, pluginActionRequiresPresentUserInten
 import { createApprovalAutomaticChecksV1 } from '@happier-dev/protocol/actions/executor/automaticApprovalContinuation';
 import { isApprovalPersonReviewedV1, type ApprovalAutomaticChecksV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
 import { readCurrentIntentMismatchFieldV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
-import { WorkflowTargetUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readActionStartTargetUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
 import { ActionFailureCauseV1Schema, ActionOperationCredentialUseV1Schema, projectApprovalExecutionOutcomeUnknownV1, type ActionFailureCauseV1, type ActionOperationCredentialUseV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -251,8 +251,8 @@ function readDiagnosticStartRefusal(result: TargetActionExecutionResult): Readon
   if (result.status !== 'failed' || result.code !== 'target_unavailable') return {};
   const data = 'data' in result ? result.data : undefined;
   const details = data && typeof data === 'object' && !Array.isArray(data) ? (data as Readonly<Record<string, unknown>>).details : undefined;
-  const parsed = WorkflowTargetUnavailableDetailsV1Schema.safeParse(details);
-  return parsed.success ? { refusalReason: parsed.data.reason } : {};
+  const refusal = readActionStartTargetUnavailableDetailsV1(details);
+  return refusal ? { refusalReason: refusal.reason } : {};
 }
 
 /** The wrapped handler's Protocol-projected cause; only its closed schema fields reach a diagnostic. */

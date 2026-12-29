@@ -7,7 +7,7 @@ import { resolveWorkflowRunStartInputsV1, WorkflowInputErrorV1 } from '../../wor
 import type { ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecute, WorkflowActionExecuteArgs } from './types.js';
 import type { WorkflowActionIdV1, WorkflowIngressContextV1 } from '../../workflows/index.js';
 import type { WorkflowTriggerActions } from './workflowTriggerActions.js';
-import { AUTOMATION_ASSIGNMENT_REQUIRED, WORKFLOW_HOME_DISABLED_DETAILS_V1, readWorkflowOperationProblemCopyV1, WORKFLOW_OPERATION_PROBLEM_COPY_V1, WorkflowActionFailureV1Schema, WorkflowTargetUnavailableDetailsV1Schema, type WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
+import { AUTOMATION_ASSIGNMENT_REQUIRED, WORKFLOW_HOME_DISABLED_DETAILS_V1, readWorkflowOperationProblemCopyV1, WORKFLOW_OPERATION_PROBLEM_COPY_V1, WorkflowActionFailureV1Schema, readActionStartTargetUnavailableDetailsV1, type WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../workflowTriggerActionIds.js';
 import { AutomationSessionLifecycleRegistrationErrorCodeSchema } from '../../automations/automationTriggerDefinition.js';
@@ -128,8 +128,8 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
   // particular, an internal schema failure must not lose that cause merely
   // because it has no native code or HTTP response.
   // An operation record keeps the cause but not these details, so the cause names the reason too.
-  const targetReason = sourceCause === undefined && code === 'target_unavailable'
-    ? WorkflowTargetUnavailableDetailsV1Schema.safeParse(details).data?.reason : undefined;
+  const targetDetails = code === 'target_unavailable' ? readActionStartTargetUnavailableDetailsV1(details) : undefined;
+  const targetReason = sourceCause === undefined ? targetDetails?.reason : undefined;
   const nativeErrorReason = sourceTurnReason ?? targetReason;
   const causeFields = { failureCause: nativeErrorReason === undefined ? projectedCause : {
     phase: projectedCause.phase,
@@ -150,7 +150,7 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
   };
   const failure = WorkflowActionFailureV1Schema.safeParse({
     ...envelope,
-    ...(details !== undefined ? { details } : code === 'target_unavailable'
+    ...(details !== undefined ? { details: targetDetails ?? details } : code === 'target_unavailable'
       ? { details: { code: 'target_unavailable', reason: 'selection_unavailable' } } : {}),
   });
   // Keep the typed HTTP refusal when the Workflow variant does not declare the transport details.

@@ -136,5 +136,17 @@ it('says that it is the lead’s Role that is gone when the crew can’t start',
     openRole: async roleId => ({ ok: false, errorCode: 'role_target_unavailable', error: 'role_target_unavailable', details: { roleId, roleLeftOut } }),
     openPreset: async () => { throw new Error('No row uses a Preset'); },
   });
-  expect(result).toMatchObject({ ok: false, errorCode: 'role_target_unavailable', details: { roleId: 'deleted-role', crewId: 'delivery', roleLeftOut } });
+  expect(result).toMatchObject({ ok: false, errorCode: 'role_target_unavailable', details: { roleId: 'deleted-role', crewId: 'delivery', crewName: 'Delivery', roleLeftOut } });
+});
+
+it('names only a Crew reference visible on the requesting Session', async () => {
+  const parent = { sessionId: 'parent', crew: { source: { kind: 'session_edit' as const, sessionId: 'parent' },
+    rows: [{ rowId: 'member', as: 'session' as const, job: 'Ship',
+      setup: { kind: 'crew' as const, crewId: 'inaccessible', crewName: 'Release Crew' } }] } };
+  const ports = { roles: {}, openCrew: async () => ({ ok: false as const, errorCode: 'crew_not_found', error: 'crew_not_found' }),
+    openPreset: async () => { throw new Error('No Preset selected'); } };
+  await expect(openCrewStartDocumentsV1({ kind: 'session', crewRowId: 'member', parent }, ports))
+    .resolves.toMatchObject({ ok: false, errorCode: 'crew_not_found', details: { crewName: 'Release Crew' } });
+  await expect(openCrewStartDocumentsV1({ kind: 'session', crewId: 'inaccessible' }, ports))
+    .resolves.not.toHaveProperty('details.crewName');
 });

@@ -9,7 +9,7 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 import { readExternalActionEnvelopeRefusalStepV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { WorkflowTargetUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readActionStartTargetUnavailableDetailsV1, WorkflowTargetUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { SessionCreationCurrentnessFailureV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 
 import { readTeamCredentialRefusalCodeV1, TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
@@ -272,7 +272,7 @@ export function describeCrewRowStartRefusal(code: string, details?: unknown): st
         case 'crew_row_unavailable':
             return t('crews.memberGone');
         case 'role_target_unavailable':
-            return t('crews.memberRoleGone');
+            return withStartChoiceName(t('crews.memberRoleGone'), isRecord(details) ? details.name : undefined);
         default:
             return null;
     }
@@ -286,27 +286,35 @@ export function presentStartSavedSecretUnavailable(code: unknown, details: unkno
         : reason === 'not_shareable' ? 'newSession.startSecretNotShareable' : 'newSession.startSecretUnavailable', { name });
 }
 
+function withStartChoiceName(message: string, name: unknown): string {
+    return typeof name === 'string' && name ? `${message} (${name})` : message;
+}
+
 /** The start decision names which choice is gone, so the person knows which one to change. */
 function presentStartSelectionUnavailable(result: Readonly<{ errorCode: string; details?: unknown }>): string | null {
+    const details = isRecord(result.details) ? result.details : undefined;
     if (result.errorCode === 'role_target_unavailable') {
         const leftOut = readRoleLeftOutV1(result.details);
-        if (leftOut) return t(`workflows.problem.roleLeftOut.${leftOut.reason}`, { role: leftOut.name });
-        // With a crew the Role is its lead's: that is changed in the crew, not in Start as.
-        return t(isRecord(result.details) && typeof result.details.crewId === 'string' ? 'crews.leadRoleGone' : 'newSession.startRoleUnavailable');
+        const crewLead = typeof details?.crewId === 'string';
+        const message = leftOut ? t(`workflows.problem.roleLeftOut.${leftOut.reason}`, { role: leftOut.name })
+            : t(crewLead ? 'crews.leadRoleGone' : 'newSession.startRoleUnavailable');
+        return withStartChoiceName(message, crewLead ? details?.crewName : leftOut ? undefined : details?.name);
     }
-    if (result.errorCode === 'crew_not_found') return t('crews.sessionStartUnavailable');
+    if (result.errorCode === 'crew_not_found' || (result.errorCode === 'crew_content_unavailable' && details?.crewName)) {
+        return withStartChoiceName(t('crews.sessionStartUnavailable'), details?.crewName);
+    }
     if (result.errorCode === 'connected_account_selection_conflict') return t('newSession.startPresetAccountsConflict');
     const savedSecret = presentStartSavedSecretUnavailable(result.errorCode, result.details);
     if (savedSecret) return savedSecret;
     if (result.errorCode !== 'target_unavailable') return null;
     const crewRow = describeCrewRowStartRefusal(result.errorCode, result.details);
     if (crewRow) return crewRow;
-    switch (WorkflowTargetUnavailableDetailsV1Schema.safeParse(result.details).data?.reason) {
+    switch (readActionStartTargetUnavailableDetailsV1(result.details)?.reason) {
         case 'selection_unavailable':
         case 'engine_unavailable':
             return t('newSession.startAgentUnavailable');
         case 'profile_unavailable':
-            return t('newSession.startPresetUnavailable');
+            return withStartChoiceName(t('newSession.startPresetUnavailable'), details?.name);
         default:
             return null;
     }

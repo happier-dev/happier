@@ -1,6 +1,7 @@
 import type { CrewRecipientChoicesV1 } from '../../account/settings/accountSettings.js';
 import type { ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import type { ArtifactRevisionV1 } from '../../artifacts/artifactRevisionV1.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import type { AiLaunchProfile } from '../../profiles/read.js';
 import { getProfileDefaultBackendTarget } from '../../profiles/profileCompatibility.js';
 import { isLaunchProfileV2 } from '../../profiles/read.js';
@@ -113,7 +114,8 @@ export async function openCrewStartDocumentsV1(
 
   let crew = parent ? inheritSessionCrewV1(parent, { fromSessionId: parent.sessionId,
     rowId: assignment?.rowId, inheritDefaultList: input.inheritDefaultList }) : undefined;
-  const launchCrewId = directCrewId ?? (assignment?.setup?.kind === 'crew' ? assignment.setup.crewId : undefined);
+  const selectedCrew = assignment?.setup?.kind === 'crew' ? assignment.setup : undefined;
+  const launchCrewId = directCrewId ?? selectedCrew?.crewId;
   const defaultList = crew ? undefined : input.defaultList;
   const crewId = launchCrewId ?? defaultList?.crewId;
   // Read together and settle in admission order so a missing assignment remains its own refusal.
@@ -125,7 +127,11 @@ export async function openCrewStartDocumentsV1(
   if (!assignmentRole.value.ok) return assignmentRole.value;
   if (crewRead.status === 'rejected') throw crewRead.reason;
   const opened = crewRead.value;
-  if (opened && !opened.ok) return { ...opened, effectAttempted: false };
+  if (opened && !opened.ok) {
+    return { ...opened, effectAttempted: false,
+      ...(selectedCrew && (opened.errorCode === 'crew_not_found' || opened.errorCode === 'crew_content_unavailable')
+        ? { details: { ...readRecord(opened.details), crewName: selectedCrew.crewName } } : {}) };
+  }
 
   const lead = launchCrewId && opened ? opened.crew.lead : undefined;
   if (launchCrewId && !lead) return refuse('crew_lead_unavailable', { crewId: launchCrewId });
@@ -142,7 +148,8 @@ export async function openCrewStartDocumentsV1(
     // The crew's own lead lost its Role: naming the crew says where to repair it.
     const { details } = leadRole.value;
     return lead && leadRole.value.errorCode === 'role_target_unavailable'
-      ? { ...leadRole.value, details: { ...(details && typeof details === 'object' ? details : {}), roleId: lead.roleId, crewId: launchCrewId } }
+      ? { ...leadRole.value, details: { ...readRecord(details), roleId: lead.roleId,
+        crewId: launchCrewId, crewName: opened?.crew.name } }
       : leadRole.value;
   }
   const openedRole = leadRole.value.role;

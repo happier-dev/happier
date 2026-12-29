@@ -27,6 +27,7 @@ it('retains authored cause and correlation through immediate and retained daemon
 
 it.each<Readonly<Record<string, string>>>([
   { code: 'target_unavailable', reason: 'caller_workspace_unavailable' },
+  { code: 'target_unavailable', reason: 'profile_unavailable', name: 'Release checklist' },
   // Platform refusals also name the Agent and platform fact; the reason stays.
   { code: 'target_unavailable', reason: 'platform_unsupported', agentId: 'codex', platformReason: 'os' },
 ])('carries a nested Start refusal reason to the approval record (%o)', async (refusal) => {
@@ -41,5 +42,6 @@ it.each<Readonly<Record<string, string>>>([
     createdBy: { surface: 'cli' }, requestedSurface: 'cli', actionId, actionArgs: {}, summary: 'Start',
     executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
       serverId: 'home', accountId: 'owner', machineId: 'machine', actionId, requestId: 'panel-start' } });
-  expect(projectApprovalExecutionFailureV2({ request, failure, executedAtMs: 2 }).details).toEqual(refusal);
+  const { name: _name, ...storedDetails } = refusal;
+  expect(projectApprovalExecutionFailureV2({ request, failure, executedAtMs: 2 }).details).toEqual(storedDetails);
 });

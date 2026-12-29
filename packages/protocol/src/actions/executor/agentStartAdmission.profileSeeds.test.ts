@@ -133,7 +133,15 @@ describe('Preset capabilities at new Session admission', () => {
     }
   });
 
-  it.each([false, true])('refuses an unknown explicit Profile without Session birth or approval (inherited target=%s)', async inherited => {
+  it.each([{ inherited: false, disabled: false }, { inherited: true, disabled: false }, { inherited: false, disabled: true }])
+    ('refuses an unavailable explicit Preset without birth or approval ($inherited, $disabled)', async ({ inherited, disabled }) => {
+    const presetName = 'Release checklist';
+    const rows = disabled ? [{ revision: 1, record: ProfileRecordV1Schema.parse({
+      v: 1, id: 'unknown-profile', enabled: false, promptStack: [], secretBindings: {}, skillSeeds: [],
+      definition: { kind: 'inline', profile: {
+        v: SESSION_PRESET_BODY_VERSION, id: 'unknown-profile', name: presetName, createdAt: 1, updatedAt: 1,
+      } },
+    }) }] : [];
     let catalogReads = 0;
     let births = 0;
     let approvals = 0;
@@ -142,7 +150,7 @@ describe('Preset capabilities at new Session admission', () => {
       readCatalog: () => {
         catalogReads += 1;
         return { status: 'ready', source: 'destination', authority: 'inactive', control: null,
-          controlRevision: 'absent', records: [], diagnostics: [], referenceGuardRevision: 1 };
+          controlRevision: 'absent', records: rows, diagnostics: [], referenceGuardRevision: 1 };
       },
       writeRecord: async () => { throw new Error('Admission must not change the Profile'); },
       deleteRecord: async () => { throw new Error('Admission must not delete the Profile'); },
@@ -180,6 +188,8 @@ describe('Preset capabilities at new Session admission', () => {
         surface === 'agent' ? context : { surface, authority: 'present_user', serverId: 'home', actionCaller: { kind: 'host' } });
       expect(result, surface).toMatchObject({ ok: false, errorCode: 'target_unavailable',
         details: { code: 'target_unavailable', reason: 'profile_unavailable' } });
+      if (disabled) expect(result).toHaveProperty('details.name', presetName);
+      else expect(result).not.toHaveProperty('details.name');
       expect({ births, approvals }).toEqual({ births: 0, approvals: 0 });
     }
     expect(catalogReads).toBeGreaterThan(0);

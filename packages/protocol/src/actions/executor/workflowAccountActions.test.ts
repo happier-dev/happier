@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from '../../zodRuntimePolicy.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actionExecutor.js';
+import { ActionExecuteFailureSchema } from '../actionExecutionResult.js';
 import { createWorkflowActionExecutor, normalizeWorkflowActionThrownError, type WorkflowActionFailureDiagnosticV1 } from './workflowAccountActions.js';
 import { createWorkflowDefinitionActions, type WorkflowDefinitionArtifactOperations } from './workflowDefinitions.js';
 import { createWorkflowAccountRunActionOwner } from './workflowRunActions.js';
@@ -61,6 +62,17 @@ describe('workflow Action refusal classification', () => {
     }), undefined, true, phase);
     expect(malformed).toMatchObject({ ok: false, errorCode: 'storage_unavailable' });
     expect(malformed).not.toHaveProperty('details');
+  });
+  it('keeps the existing typed Workflow refusal when a direct start includes a private choice name', () => {
+    const code = 'target_unavailable';
+    const details = { code, reason: 'profile_unavailable' };
+    const named = { ...details, name: 'Release checklist' };
+    expect(ActionExecuteFailureSchema.parse({ ok: false, errorCode: code, error: code, details: named }))
+      .toHaveProperty('details.name', named.name);
+    const result = normalizeWorkflowActionThrownError(Object.assign(new Error(code), { code, details: named }),
+      undefined, true, 'workflow.run.start');
+    expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({ ok: false, errorCode: code, details });
+    expect(result).not.toHaveProperty('details.name');
   });
   it('explains the Copy once refusal in public direct Run failures', () => {
     const code = 'target_unavailable';

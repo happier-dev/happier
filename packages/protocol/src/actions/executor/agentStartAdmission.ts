@@ -229,7 +229,10 @@ export async function openSessionStartPresetV1(input: Pick<SessionSpawnNewAction
     const opened = input.profileId ? await readSessionStartPresetV1(input.profileId, deps, context) : undefined;
     if (opened && !opened.ok) return opened;
     const preset = opened?.profile;
-    if (preset?.enabled === false) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'profile_unavailable');
+    if (preset?.enabled === false) {
+        const refusal = actionStartTargetUnavailableV1(context, 'agent_start_context', 'profile_unavailable');
+        return { ...refusal, details: { ...refusal.details, name: preset.name } };
+    }
     const startsAs = preset?.startsAs;
     const roleId = input.roleId ?? (startsAs?.kind === 'role' ? startsAs.roleId : undefined);
     const presetCrewId = !input.roleId && startsAs?.kind === 'crew' ? startsAs.crewId : undefined;
@@ -249,7 +252,8 @@ async function openStartRoleV1(roleId: string, deps: Pick<ActionExecutorDeps, 'r
         if (failure) return failure;
         const parsed = RoleActionOutputSchemasV1['roles.get'].safeParse(result);
         if (!parsed.success || !parsed.data.role.enabled) {
-            return { ok: false as const, errorCode: 'role_target_unavailable', error: 'role_target_unavailable', details: { roleId } };
+            return { ok: false as const, errorCode: 'role_target_unavailable', error: 'role_target_unavailable',
+                details: { roleId, ...(parsed.success ? { name: parsed.data.role.name } : {}) } };
         }
         return { ok: true as const, role: { ...parsed.data.role, roleId: parsed.data.roleId } };
     } catch (error) {
