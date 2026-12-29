@@ -5,7 +5,15 @@ import type { PluginAgentCliAuthMetadata } from '@happier-dev/protocol/plugins/c
 import { z } from 'zod';
 
 import type { AgentLaunchMaterialization } from '@/daemon/agentIsolation/agentLaunchMaterials';
-import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import {
+    isHostAgentIsolationPolicyUnread,
+    refuseIsolationNotReady,
+    resolveHostRequesterExecutionIdentityForLaunch,
+    type HostAgentIsolationLaunchContext,
+    type HostAgentIsolationLaunchSnapshot,
+    type HostRequesterExecutionIdentity,
+} from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { readSettledMachineIsolationPolicy } from '@/daemon/agentIsolation/sessionPreparation';
 import type { AgentIsolationMemberNativeIdentity } from '@/daemon/agentIsolation/agentIsolationNativeIdentity';
 import { createUnixAgentIdentityLaunch } from '@/daemon/agentIsolation/unixAgentIdentityAdapter';
 import { runMemberAgentEffect } from '@/daemon/agentIsolation/runMemberNativeOperation';
@@ -34,23 +42,60 @@ export function createMemberAgentCliLaunchContext(input: Readonly<{
 }
 
 /** Which Agent services were being built when a member launch was unavailable. */
-export type MemberAgentCliLaunchSite = 'agent_invocation_services' | 'retained_runner_agent_services' | 'terminal_launch' | 'agent_sign_in_status';
+export type MemberAgentCliLaunchSite = 'agent_invocation_services' | 'retained_runner_agent_services' | 'managed_server_supervision' | 'terminal_launch' | 'agent_sign_in_status';
 
 /** Consume the operation/Session owner's admitted native selection. */
 export function readMemberAgentCliLaunchContext(context: HostAgentIsolationLaunchContext | undefined,
     site: MemberAgentCliLaunchSite): MemberAgentCliLaunchContext | undefined {
     const snapshot = context?.read();
     if (!snapshot || resolveMachineAgentExecutionPlacementV1({ policy: snapshot, platform: process.platform }) !== 'member') return undefined;
-    if (!snapshot.memberIdentity || !snapshot.launch) {
+    return requirePreparedMemberAgentCliLaunch(snapshot, site);
+}
+
+function requirePreparedMemberAgentCliLaunch(snapshot: HostAgentIsolationLaunchSnapshot | undefined,
+    site: MemberAgentCliLaunchSite, signal?: AbortSignal): MemberAgentCliLaunchContext | undefined {
+    if (!snapshot?.memberIdentity || !snapshot.launch) {
         // Content-free cause: the services family and whether no Session member
         // reached this context or its launch was not yet prepared (R126U3).
-        const reason = snapshot.memberIdentity ? 'member_launch_not_prepared' : 'member_identity_absent';
+        const reason = snapshot?.memberIdentity ? 'member_launch_not_prepared' : 'member_identity_absent';
         throw new PluginError({ code: 'agent_isolation_unavailable', retryable: false,
             message: `Current member launch material is unavailable (${site}: ${reason})`,
             details: { phase: site, reason } });
     }
     return createMemberAgentCliLaunchContext({ material: { ...snapshot.launch, memberIdentity: snapshot.memberIdentity },
-        managedHappierBinaryPath: snapshot.launch.managedHappierBinaryPath });
+        managedHappierBinaryPath: snapshot.launch.managedHappierBinaryPath, signal });
+}
+
+export type AgentCliInvocationNativeContext = Readonly<{
+    agentIsolation: HostAgentIsolationLaunchContext;
+    prepareNativeOperation?(signal: AbortSignal): Promise<Readonly<{ agentIsolation: HostAgentIsolationLaunchContext }> | undefined>;
+}>;
+
+/** Resolve CLI variants using the same prepared native placement as other invocation effects. */
+export async function readInvocationMemberAgentCliLaunch(
+    invocation: AgentCliInvocationNativeContext,
+    signal: AbortSignal,
+    site: MemberAgentCliLaunchSite,
+    admission?: Readonly<{ snapshot: HostAgentIsolationLaunchSnapshot | undefined; identity: HostRequesterExecutionIdentity }>,
+): Promise<MemberAgentCliLaunchContext | undefined> {
+    signal.throwIfAborted();
+    const isolation = invocation.agentIsolation;
+    const snapshot = admission ? admission.snapshot : await readSettledMachineIsolationPolicy({
+        read: isolation.read, isUnread: isHostAgentIsolationPolicyUnread, awaitReadable: isolation.awaitReadable, signal,
+    });
+    signal.throwIfAborted();
+    if (snapshot && isHostAgentIsolationPolicyUnread(snapshot)) {
+        refuseIsolationNotReady(snapshot.status, 'agent_isolation_unavailable', 'exec');
+    }
+    if (!snapshot || resolveMachineAgentExecutionPlacementV1({ policy: snapshot, platform: process.platform }) !== 'member') return;
+
+    const operation = await invocation.prepareNativeOperation?.(signal);
+    const prepared = operation ? operation.agentIsolation : await isolation.prepareLaunch?.({
+        requesterIdentity: admission?.identity ?? await resolveHostRequesterExecutionIdentityForLaunch({ context: isolation, signal }),
+        signal,
+    });
+    signal.throwIfAborted();
+    return requirePreparedMemberAgentCliLaunch(prepared?.read(), site, signal);
 }
 
 const resolvedRecord = z.object({ t: z.literal('resolved'), launch: z.object({

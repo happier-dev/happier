@@ -87,6 +87,7 @@ import {
 } from '@/plugins/runtime/invocation/services/exec';
 import { assertHostRequesterExecutionAdmissionForHost, resolveHostRequesterExecutionIdentityForLaunch,
     isHostAgentIsolationPolicyUnread, type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchKind } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { readInvocationMemberAgentCliLaunch, type MemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/memberAgentCliLaunch';
 import { readSettledMachineIsolationPolicy } from '@/daemon/agentIsolation/sessionPreparation';
 import type {
     AgentInvocationTurnAdmissionWitness,
@@ -490,7 +491,8 @@ type ManagedAgentServiceSupervisionAuthority = Readonly<{
 }>;
 
 export type RunnerDaemonPluginServicesHost = Readonly<{
-    authorizeManagedAgentServiceSupervision(input: ManagedAgentServiceSupervisionAuthority): Promise<void>;
+    authorizeManagedAgentServiceSupervision(input: ManagedAgentServiceSupervisionAuthority):
+        Promise<(() => Promise<MemberAgentCliLaunchContext | undefined>) | undefined>;
     readManagedProviderSupervisionAuthority(input: Readonly<{
         sessionId: string;
         runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity;
@@ -1002,8 +1004,10 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         }
         await isolation?.qualifyNativeReadiness?.({ requesterIdentity: identity, signal: admissionSignal });
         await assertCurrent();
+        const snapshot = isolation?.read();
         assertHostRequesterExecutionAdmissionForHost({ identity: identity ?? { kind: 'unknown', reason: 'requester_authority_unavailable' },
-            snapshot: isolation?.read(), agentLaunchKind: kind });
+            snapshot, agentLaunchKind: kind });
+        return { identity, admissionSignal, snapshot };
     };
 
     const dispatchOperation = async (
@@ -3331,9 +3335,14 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         async authorizeManagedAgentServiceSupervision(authorityInput: ManagedAgentServiceSupervisionAuthority) {
             const invocation = requireInvocation(authorityInput.sessionId, authorityInput.runner, authorityInput.retainedAgent,
                 { kind: 'plugin_exec.resolved_agent_launch.authorize_v1', invocationId: authorityInput.invocationId }, authorityInput);
-            await admitInvocationNativeLaunch(invocation, 'managedService', authorityInput.signal,
+            const { identity, admissionSignal, snapshot } = await admitInvocationNativeLaunch(invocation, 'managedService', authorityInput.signal,
                 () => { requireInvocation(authorityInput.sessionId, authorityInput.runner, authorityInput.retainedAgent,
                     { kind: 'plugin_exec.resolved_agent_launch.authorize_v1', invocationId: authorityInput.invocationId }, authorityInput); });
+            const agentIsolation = invocation.agentIsolation;
+            if (!agentIsolation || identity?.kind !== 'isolated') return;
+            return () => readInvocationMemberAgentCliLaunch({
+                agentIsolation, prepareNativeOperation: invocation.prepareNativeOperation,
+            }, admissionSignal, 'managed_server_supervision', { identity, snapshot });
         },
         dispatch(input: Parameters<typeof dispatchOperation>[0]) {
             const operation = input.operation;

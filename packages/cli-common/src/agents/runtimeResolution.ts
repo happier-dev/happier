@@ -55,6 +55,8 @@ export type AgentCliCommandResolutionOptions = Readonly<
 export type AgentCliRuntimeDescriptor = Readonly<
   Omit<AgentCliRuntimeSpec, 'id'> & {
     id: string;
+    /** Ordered executable names from the selected Agent CLI tool. */
+    systemBinaryNames?: readonly string[];
     /** The vendor can invoke GitHub CLI by name for native authentication. */
     usesGithubCliFallback?: true;
     programPathSetting?: AgentProgramPathSetting;
@@ -425,7 +427,7 @@ export function collectAgentCliSystemCandidatesForRuntime(
   processEnv: NodeJS.ProcessEnv,
   runtimeOptions: RuntimeResolutionOptions,
 ): readonly string[] {
-  const binaryNames = getAgentCliBinaryNamesForRuntime(runtimeSpec, processEnv);
+  const binaryNames = runtimeSpec.systemBinaryNames ?? getAgentCliBinaryNamesForRuntime(runtimeSpec, processEnv);
   const candidates = binaryNames.map((binaryName) => ({
     knownUserCommand: resolveCommandInKnownUserDirs(runtimeSpec, binaryName, processEnv),
     pathCommand: resolveExecutableCommand(binaryName, { env: processEnv, cwd: runtimeOptions.cwd }),

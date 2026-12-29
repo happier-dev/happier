@@ -105,7 +105,11 @@ export type OpenCodeQuestion = Readonly<{ header: string; question: string; mult
 export const withOpenCodeEngine = (
   run: (engine: SimulatedEngine & { vendor: OpenCodeVendor }) => Promise<void>,
   serverMode?: 'attached' | 'managed' | 'attached-healthy' | 'managed-v2',
-  startup?: Readonly<{ executable: 'opencode' | 'opencode2'; shape: 'release' | 'preview' | 'v1' }>,
+  startup?: Readonly<{
+    executable: 'opencode' | 'opencode2';
+    shape: 'release' | 'preview' | 'v1';
+    exec?: Pick<ExecService, 'systemTools' | 'run'>;
+  }>,
 ) => withTempDir('happier-engine-opencode-', async cwd => {
   const v2 = serverMode === 'managed-v2';
   const v1Mode = v2 ? undefined : serverMode;
@@ -572,12 +576,12 @@ export const withOpenCodeEngine = (
     managedServerBaseUrl: baseUrl,
     ...(startup ? { systemToolExecutablePath: `/usr/local/bin/${startup.executable}` } : {}),
   });
-  const systemTools: ExecService['systemTools'] = {
+  const systemTools: ExecService['systemTools'] = startup?.exec?.systemTools ?? {
     async resolve(request) {
       return { ...await exec.systemTools.resolve(request), executable: { kind: 'systemTool', id: OPEN_CODE_SYSTEM_TOOL_ID } };
     },
   };
-  const engineExec: Pick<typeof exec, 'systemTools' | 'run'> = serverMode ? {
+  const engineExec: Pick<typeof exec, 'systemTools' | 'run'> = startup?.exec ?? (serverMode ? {
     systemTools,
     async run(spec) {
       if (spec.args?.join(' ') !== '--version') throw new Error('Expected the OpenCode version command');
@@ -589,7 +593,7 @@ export const withOpenCodeEngine = (
         stderrTruncated: false,
       };
     },
-  } : exec;
+  } : exec);
   const hostExec: ExecService = { ...createUnavailablePluginServices().exec, ...engineExec, systemTools };
   const supervise = async (spec: ManagedServiceSpec): Promise<ManagedServiceHandle> => {
     const vendor = await startVendor(spec);
@@ -611,7 +615,12 @@ export const withOpenCodeEngine = (
       },
     };
     associateSupervisedPluginProcessHandleForHost(child, { pid: 24_001 });
-    const spawnExec = { ...hostExec, spawn: async () => child };
+    const spawnExec: ExecService = { ...hostExec, async spawn(request) {
+      // The recording replaces the vendor server. Resolve and run the installed
+      // fixture at this process boundary before it can stand in for that server.
+      if (startup.exec) await startup.exec.run({ executable: request.executable, args: ['--version'] });
+      return child;
+    } };
     const owner = createManagedServicesOwner({
       dependencies: createUnavailableManagedServices().dependencies,
       resolveScope: scope => scope,
@@ -676,6 +685,7 @@ export const withOpenCodeEngine = (
   } };
   await run({ agentId: 'opencode', cwd, runtime: await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
     agent: { id: 'opencode' }, signal: new AbortController().signal }), services: { exec: engineExec, logger, settings: unsetAccountSettings, storage, connectedAccounts, managedServices: { supervise } },
+    ...(startup?.exec ? { configOptions: { opencodeCliGeneration: 'v2' } } : {}),
     ...(v1Mode?.startsWith('attached') ? { configOptions: { opencodeServerBaseUrl: baseUrl } } : {}),
     model: `${MODEL.providerID}/${MODEL.modelID}`, effort: 'high', effortOption: 'reasoning_effort', vendor: {
       prompts, steers, inventoryRequests, get stops() { return stops; }, get running() { return running; },

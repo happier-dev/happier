@@ -85,14 +85,12 @@ it('resolves an OpenCode child Run CLI independently of its Codex carrier launch
       launch: { kind: 'daemonResolved', value: { command: executable, args: [] } } } });
     const v2 = buildOpenCodeManagedServerSpawnSpec({ id: spec.id, dialect: 'v2', systemToolId: OPEN_CODE_V2_SYSTEM_TOOL_ID });
     if (v2.mode.kind !== 'spawn') throw new Error('Expected managed server launch');
-    const missing = await h.dispatch({ kind: 'managed_server.supervision.authorize', requestId: 'v2-child-launch',
+    const authorizedV2 = await h.dispatch({ kind: 'managed_server.supervision.authorize', requestId: 'v2-child-launch',
       operationClaimId: runId, contributionId: 'happier.agent.opencode/agents/opencode', serverId: v2.id,
       executable: v2.mode.launch.executable, environmentKeys: projectManagedServiceSpawnEnvironmentKeys(v2),
     }, snapshotId);
-    expect(missing).toMatchObject({ ok: false, error: {
-      code: 'plugin_exec_system_tool_unavailable', retryable: false,
-      cause: { code: 'plugin_exec_system_tool_unavailable', stage: 'dispatch' },
-    } });
+    expect(authorizedV2).toMatchObject({ ok: true, result: { kind: 'managed_server.supervision', status: 'authorized',
+      launch: { kind: 'daemonResolved', value: { command: executable, args: [] } } } });
   } finally {
     await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase(runId) }, snapshotId);
     await h.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId });
@@ -149,6 +147,26 @@ it.skipIf(process.platform === 'win32').each([
   });
   expect(authorized, JSON.stringify(authorized)).toMatchObject({ ok: true, result: { kind: 'managed_server.supervision', status: 'authorized',
     launch: { kind: 'daemonResolved', value: { command: expected === 'preset' ? presetProgram : join(daemonBin, 'opencode2') } } } });
+});
+
+it.skipIf(process.platform !== 'linux')('returns a typed refusal when managed OpenCode startup has no Session member material', async () => {
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'opencode', false,
+    undefined, createPluginReloadController(), {
+      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_session_home', machineId: 'machine' }),
+      agentIsolation: { managedHappierBinaryPath: process.execPath,
+        read: () => ({ enabled: true, memberProvisioning: 'linuxUsersV1',
+          status: { kind: 'effective', platform: 'linux' }, workspaceRoots: [] }) },
+    });
+  const operationClaimId = 'opencode-without-session-material';
+  expect(await h.dispatch({ kind: 'plugin_services.prepare_v1', ...h.operationBase(operationClaimId) })).toMatchObject({ ok: true });
+  const spec = buildOpenCodeManagedServerSpawnSpec({ id: 'opencode-server', dialect: 'v2', systemToolId: OPEN_CODE_V2_SYSTEM_TOOL_ID });
+  if (spec.mode.kind !== 'spawn') throw new Error('Expected managed server launch');
+  await expect(h.dispatch({ kind: 'managed_server.supervision.authorize', requestId: operationClaimId,
+    operationClaimId, contributionId: 'happier.agent.opencode/agents/opencode', serverId: spec.id,
+    executable: spec.mode.launch.executable, environmentKeys: projectManagedServiceSpawnEnvironmentKeys(spec),
+  })).resolves.toMatchObject({ ok: false, error: {
+    code: 'agent_isolation_unavailable', retryable: false,
+  } });
 });
 
 const accountAuthentication = PluginConnectedAccountAuthenticationV2Schema.parse({ defaultModeId: 'token', modes: [{

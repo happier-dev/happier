@@ -406,6 +406,27 @@ function projectSystemToolGrant(params: SystemToolGrantProjectionInput): SystemT
     });
 }
 
+export function createUnavailableSystemToolError(
+    definition: PluginExecSystemToolDefinition,
+    request: SystemToolResolveRequestV1,
+): PluginError {
+    assertNotAborted(request.signal);
+    assertSystemToolSupportedOnHost(definition);
+    const diagnostic = createMissingSystemToolDiagnostic({
+        toolId: definition.toolId,
+        displayName: definition.displayName,
+        executablePath: request.preferredPath ?? definition.executablePath,
+        lookupNames: definition.lookupNames,
+    });
+    return new PluginError({
+        code: 'plugin_exec_system_tool_unavailable',
+        message: definition.readiness?.unidentifiedGuidance
+            ?? `${definition.displayName} isn’t available on this Machine. Install it there and make sure the daemon finds it on its PATH.`,
+        details: { ...MISSING_SYSTEM_TOOL_DETAILS, toolId: definition.toolId },
+        diagnostics: projectSystemToolDiagnostics([diagnostic]),
+    });
+}
+
 export function createPluginExecSystemToolResolver(params: CreatePluginExecSystemToolResolverParams) {
     const definitions = new Map<string, PluginExecSystemToolDefinition>();
     for (const definition of params.definitions ?? []) {
@@ -512,20 +533,7 @@ export function createPluginExecSystemToolResolver(params: CreatePluginExecSyste
                 }
             }
 
-            assertNotAborted(request.signal);
-            const diagnostic = createMissingSystemToolDiagnostic({
-                toolId: definition.toolId,
-                displayName: definition.displayName,
-                executablePath: request.preferredPath ?? definition.executablePath,
-                lookupNames: definition.lookupNames,
-            });
-            throw new PluginError({
-                code: 'plugin_exec_system_tool_unavailable',
-                message: tool.readiness?.unidentifiedGuidance
-                    ?? `${definition.displayName} isn’t available on this Machine. Install it there and make sure the daemon finds it on its PATH.`,
-                details: { ...MISSING_SYSTEM_TOOL_DETAILS, toolId: definition.toolId },
-                diagnostics: projectSystemToolDiagnostics([diagnostic]),
-            });
+            throw createUnavailableSystemToolError(definition, request);
         },
     });
 }

@@ -1,3 +1,7 @@
+import { resolveAgentCliManagedCommandPathForRuntime } from '@happier-dev/cli-common/agents/runtimeResolution';
+import { execFileWithDeadline } from '@happier-dev/cli-common/process';
+import { PluginManifestV2Schema } from '@happier-dev/protocol';
+import { PLUGIN_MANIFEST as OPEN_CODE_MANIFEST } from '@happier-dev/plugins-opencode/manifest';
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -16,6 +20,12 @@ import { describeEngine, describeEngineEffort } from './engineContract';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { projectNativeAgentCliRuntimeDescriptor } from '@/plugins/projection/registry/agentCliRuntimeDescriptor';
+import { createDeclaredAgentCliSystemToolService } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
+import { projectPluginSystemToolContributions } from '@/plugins/runtime/exec/system/tools/definitions';
+import { createPluginExecSystemToolResolver } from '@/plugins/runtime/exec/system/tools/resolveGrant';
+import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
+import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { createRunParentSession, ENGINE_MACHINE_ID, openSession, startRun, withRuntimeObserver } from './host';
 import { withOpenCodeEngine } from './opencode';
@@ -27,6 +37,70 @@ import type { SimulatedEngine } from './types';
 const withOpenCodeV2Engine: typeof withOpenCodeEngine = run => withOpenCodeEngine(run, 'managed-v2');
 describeEngine('OpenCode', withOpenCodeEngine, undefined, withOpenCodeEngine, { name: 'V2', withEngine: withOpenCodeV2Engine });
 describeEngineEffort('OpenCode V2', withOpenCodeV2Engine, 'default');
+
+describe.each([['Session', openSession], ['Run', startRun]] as const)('explicit OpenCode V2 in a %s', (_surface, start) => {
+  it.each(['usual install', 'Happier install', 'daemon override'] as const)('sends from a program in the %s', source =>
+    withTempDir('happier-opencode-daemon-', async root => {
+      const manifest = PluginManifestV2Schema.parse(OPEN_CODE_MANIFEST);
+      const agent = manifest.contributes.agents[0];
+      if (!agent?.cli || !agent.catalog?.agentCliSystemTool) throw new Error('Expected the OpenCode CLI binding');
+      const runtimeSpec = projectNativeAgentCliRuntimeDescriptor({
+        agentId: agent.id, pluginId: manifest.id, title: agent.title, cli: agent.cli,
+      });
+      const windows = process.platform === 'win32';
+      const processEnv = { HOME: root, USERPROFILE: root, HAPPIER_HOME_DIR: root,
+        PATH: root, HAPPIER_OPENCODE_PATH: '', PATHEXT: '.EXE;.CMD' };
+      const bin = source === 'usual install' ? join(root, '.opencode', 'bin')
+        : source === 'Happier install' ? dirname(resolveAgentCliManagedCommandPathForRuntime(runtimeSpec, { processEnv }))
+          : join(root, 'outside-path');
+      await mkdir(bin, { recursive: true });
+      const wrapper = writeExecutableShimSync({
+        dir: bin, fileName: windows ? 'opencode.cmd' : 'opencode',
+        contents: windows ? '@echo off\r\necho 2.6.7\r\n' : '#!/bin/sh\nprintf "2.6.7\\n"\n',
+      });
+      if (source === 'daemon override') processEnv.HAPPIER_OPENCODE_PATH = wrapper;
+      const definitions = projectPluginSystemToolContributions(manifest.contributes.systemTools);
+      const systemTools = createDeclaredAgentCliSystemToolService({
+        agentId: agent.id, localAgentId: agent.id, binding: agent.catalog.agentCliSystemTool,
+        runtimeSpec, definitions, processEnv,
+        delegate: createPluginExecSystemToolResolver({ definitions, baseEnv: processEnv, registerGrant() {} }),
+      });
+      const hostExec = createStablePluginExecService({
+        systemTools, signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+        async resolveExecutable() { throw new Error('The vendor fixture runs only the declared version command'); },
+        async resolvePath() { throw new Error('Expected an absolute working directory'); },
+      });
+      await withOpenCodeEngine(async engine => {
+        const conversation = await start(engine, 'First message');
+        try {
+          const outcome = conversation.outcome();
+          await Promise.race([
+            outcome.then(value => expect(value).toEqual(COMPLETED)),
+            vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1)),
+          ]);
+          await engine.vendor.say('Ready to answer.');
+          await engine.vendor.finishTurn();
+          expect(await outcome).toEqual(COMPLETED);
+        } finally {
+          await conversation.dispose();
+        }
+      }, 'managed-v2', { executable: 'opencode', shape: 'preview', exec: {
+        systemTools: hostExec.systemTools,
+        async run({ executable, args = [] }, options) {
+          if (executable.kind !== 'systemTool' || args.join(' ') !== '--version') throw new Error('Expected the declared version command');
+          const { launch } = await systemTools.resolve({ toolId: executable.id, purpose: 'OpenCode engine fixture' });
+          expect(launch.executablePath).toBe(wrapper);
+          const { stdout, stderr } = await execFileWithDeadline(launch.executablePath, args, {
+            cwd: root, env: processEnv, signal: options?.signal, encoding: 'utf8', shell: windows,
+          });
+          return { termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
+            stdout: new TextEncoder().encode(String(stdout)), stderr: new TextEncoder().encode(String(stderr)),
+            stdoutTruncated: false, stderrTruncated: false };
+        },
+      } });
+    }),
+  );
+});
 
 it.each([
   { version: 'v1', withEngine: withOpenCodeEngine, mode: 'read-only' },

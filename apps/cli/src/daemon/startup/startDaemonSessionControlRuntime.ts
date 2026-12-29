@@ -17119,9 +17119,10 @@ export async function startDaemonSessionControlRuntime(
                   },
                 )
               : null;
+            let readMemberLaunch: Awaited<ReturnType<typeof runnerDaemonPluginServicesHost.authorizeManagedAgentServiceSupervision>>;
             if (!managedProviderAuthority) {
               try {
-                await runnerDaemonPluginServicesHost.authorizeManagedAgentServiceSupervision({
+                readMemberLaunch = await runnerDaemonPluginServicesHost.authorizeManagedAgentServiceSupervision({
                   sessionId, runner, retainedAgent, invocationId: operation.operationClaimId ?? '',
                   ...(executionRunSnapshotId ? { executionRunSnapshotId, runnerRetainedAgent: context.retainedAgent } : {}),
                   ...(context.signal ? { signal: context.signal } : {}),
@@ -17170,6 +17171,7 @@ export async function startDaemonSessionControlRuntime(
                       sourceCustody: retainedAgent.sourceCustody,
                     },
                     ...(context.signal ? { signal: context.signal } : {}),
+                    readMemberLaunch,
                   }),
                 );
               return AgentRuntimeDaemonServiceResponseV1Schema.parse({
@@ -17181,8 +17183,9 @@ export async function startDaemonSessionControlRuntime(
                 },
               });
             } catch (error) {
-              // The tool resolver settles this availability refusal before the runner can start a process.
-              if (!isPluginError(error) || error.code !== 'plugin_exec_system_tool_unavailable') throw error;
+              // Preserve native placement and tool availability refusals from managed startup.
+              if (!isPluginError(error) || (error.code !== 'plugin_exec_system_tool_unavailable'
+                && error.code !== 'agent_cli_not_runnable' && error.code !== 'agent_isolation_unavailable')) throw error;
               return { ok: false as const, error: projectRunnerDaemonPluginServicesFailure(error, 'dispatch') };
             }
           }

@@ -1250,6 +1250,65 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               message: 'Retained Runner Agent PluginServices are unavailable',
             });
           }
+          // Account/Session custody is independent of whether this Machine has
+          // an optional native isolation policy/transport port installed.
+          const isolationOrigin = await params.resolveCurrentMachineExecutionOriginContext?.(signal) ?? null;
+          const { resolve: resolveIsolationIdentity, isCurrent: isolationStillCurrent, prefetch: prefetchIsolationIdentity } = createRunnerIsolationIdentity({
+            signal, serverId: params.serverId, serverBaseUrl: params.serverBaseUrl, machineId: params.machineId,
+            sessionId, credentials: params.credentials, custodianAccountId: params.externalActionAccountId,
+            tracked, origin: isolationOrigin, readOrigin: params.resolveCurrentMachineExecutionOriginContext,
+            nativeRequester: runSnapshot?.nativeRequester,
+            isCurrent: () => authorizeOperation(undefined) && isCurrentTrackedSession(params.trackedSessionsByKey, tracked)
+              && tracked.reportMarkerCustody?.retiring !== true,
+            ...(params.resolveRequesterSessionRuntimeContext ? { resolveRuntime: (requestSignal: AbortSignal) =>
+              resolveSessionAccountContext(sessionId, requesterAttribution, requestSignal) } : {}),
+            releaseRuntime: releaseSessionAccountContext,
+          });
+          // Every native launch of this invocation (the Agent at open, Git, tools) consumes it.
+          prefetchIsolationIdentity();
+          let runNativeOperation: ExecutionRunNativeOperationOwner | undefined;
+          const providerEnvironmentKeys = capturedAgentProviderBinding
+            ? readProviderOwnedEnvironmentKeys(capturedAgentProviderBinding.support.authIsolation) : [];
+          const providerNativeHome = runSnapshot ? readLeasedAgentProviderNativeHome({ lease, agentId: retainedAgent.agentId }) : undefined;
+          const prepareNativeOperation = runSnapshot ? async (nativeSignal: AbortSignal, cwd?: string,
+            launch?: ExecutionRunLaunchInput) => {
+            // A Connected Account/combined Run retains its canonical selected
+            // material and state descriptor. Missing material there stays a
+            // typed refusal; a second empty generation must not replace it.
+            if (connectedAccountBinding.hasRunAccounts) return undefined;
+            if (!params.agentIsolation) return undefined;
+            if (!runNativeOperation) {
+              const machine = params.getApiMachineForSessions();
+              if (!machine) throw new PluginError({ code: 'agent_isolation_unavailable',
+                message: 'Run native execution is unavailable', retryable: false });
+              runNativeOperation = createExecutionRunNativeOperationOwner({
+                machine, agentIsolation: params.agentIsolation, ingress: { signal },
+                resolveRequesterIdentity: () => resolveIsolationIdentity(nativeSignal),
+                providerEnvironmentKeys,
+                pickedSecretNames: runSnapshot.pickedSecretNames,
+                sessionAccountId: (tracked.requesterWorkAttributionV1 ?? tracked.spawnOptions?.requesterWorkAttributionV1
+                  ?? tracked.scopedSessionRequester?.attribution)?.accountId ?? params.externalActionAccountId,
+                ...(runSnapshot.provider.preparation
+                  ? { providerLaunch: { agentId: retainedAgent.agentId,
+                      descriptor: providerNativeHome?.descriptor,
+                      read: async () => await runSnapshot.provider.preparation } } : {}),
+              });
+            }
+            return await runNativeOperation.prepareNativeOperation(cwd ?? invocationContext.cwd, nativeSignal, correlationId, launch);
+          } : undefined;
+          const agentIsolation = createAgentIsolationSessionContext({
+            machine: params.agentIsolation, managedHappierBinaryPath: params.agentIsolation?.managedHappierBinaryPath,
+            ...(runSnapshot?.nativeRequester !== undefined
+              ? { requesterIdentity: runSnapshot.nativeRequester ?? { kind: 'unknown', reason: 'session_requester_unavailable' } }
+              : { sessionRequester: tracked.requesterWorkAttributionV1,
+                  sessionRequesterHomeServerIdentityId: tracked.requesterSessionRuntimeContext?.bootstrap.homeServerIdentityId }),
+            sessionCustodianAccountId: params.externalActionAccountId,
+            hostHomeServerIdentityId: isolationOrigin?.machineId === params.machineId ? isolationOrigin.serverIdentityId : null,
+            resolveRequesterIdentity: resolveIsolationIdentity,
+            providerEnvironmentKeys,
+            readMaterial: () => (runSnapshot ? connectedAccountBinding.readTarget()
+              : connectedServiceRuntimeRegistry.getBySessionId(sessionId))?.agentLaunchMaterials,
+          });
           const invocationProjection = await createRetained({
             binding: retainedAgent,
             runnerSnapshotIdentity: runner.snapshotIdentity,
@@ -1269,6 +1328,8 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   agentCliLaunch: invocationContext.agentCliLaunch,
                 }
               : {}),
+            agentIsolation,
+            prepareNativeOperation,
             providerBindingActive: invocationContext.providerBindingActive,
             signal,
             isOccurrenceCurrent: () => authorizeOperation(undefined),
@@ -1745,52 +1806,6 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             if (prepared?.setupLeftOut) setupLeftOut = true;
             return prepared;
           };
-          // Account/Session custody is independent of whether this Machine has
-          // an optional native isolation policy/transport port installed.
-          const isolationOrigin = await params.resolveCurrentMachineExecutionOriginContext?.(signal) ?? null;
-          const { resolve: resolveIsolationIdentity, isCurrent: isolationStillCurrent, prefetch: prefetchIsolationIdentity } = createRunnerIsolationIdentity({
-            signal, serverId: params.serverId, serverBaseUrl: params.serverBaseUrl, machineId: params.machineId,
-            sessionId, credentials: params.credentials, custodianAccountId: params.externalActionAccountId,
-            tracked, origin: isolationOrigin, readOrigin: params.resolveCurrentMachineExecutionOriginContext,
-            nativeRequester: runSnapshot?.nativeRequester,
-            isCurrent: () => authorizeOperation(undefined) && isCurrentTrackedSession(params.trackedSessionsByKey, tracked)
-              && tracked.reportMarkerCustody?.retiring !== true,
-            ...(params.resolveRequesterSessionRuntimeContext ? { resolveRuntime: (requestSignal: AbortSignal) =>
-              resolveSessionAccountContext(sessionId, requesterAttribution, requestSignal) } : {}),
-            releaseRuntime: releaseSessionAccountContext,
-          });
-          // Every native launch of this invocation (the Agent at open, Git, tools) consumes it.
-          prefetchIsolationIdentity();
-          let runNativeOperation: ExecutionRunNativeOperationOwner | undefined;
-          const providerEnvironmentKeys = capturedAgentProviderBinding
-            ? readProviderOwnedEnvironmentKeys(capturedAgentProviderBinding.support.authIsolation) : [];
-          const providerNativeHome = runSnapshot ? readLeasedAgentProviderNativeHome({ lease, agentId: retainedAgent.agentId }) : undefined;
-          const prepareNativeOperation = runSnapshot ? async (nativeSignal: AbortSignal, cwd?: string,
-            launch?: ExecutionRunLaunchInput) => {
-            // A Connected Account/combined Run retains its canonical selected
-            // material and state descriptor. Missing material there stays a
-            // typed refusal; a second empty generation must not replace it.
-            if (connectedAccountBinding.hasRunAccounts) return undefined;
-            if (!params.agentIsolation) return undefined;
-            if (!runNativeOperation) {
-              const machine = params.getApiMachineForSessions();
-              if (!machine) throw new PluginError({ code: 'agent_isolation_unavailable',
-                message: 'Run native execution is unavailable', retryable: false });
-              runNativeOperation = createExecutionRunNativeOperationOwner({
-                machine, agentIsolation: params.agentIsolation, ingress: { signal },
-                resolveRequesterIdentity: () => resolveIsolationIdentity(nativeSignal),
-                providerEnvironmentKeys,
-                pickedSecretNames: runSnapshot.pickedSecretNames,
-                sessionAccountId: (tracked.requesterWorkAttributionV1 ?? tracked.spawnOptions?.requesterWorkAttributionV1
-                  ?? tracked.scopedSessionRequester?.attribution)?.accountId ?? params.externalActionAccountId,
-                ...(runSnapshot.provider.preparation
-                  ? { providerLaunch: { agentId: retainedAgent.agentId,
-                      descriptor: providerNativeHome?.descriptor,
-                      read: async () => await runSnapshot.provider.preparation } } : {}),
-              });
-            }
-            return await runNativeOperation.prepareNativeOperation(cwd ?? invocationContext.cwd, nativeSignal, correlationId, launch);
-          } : undefined;
           const readMemberTranscriptFilesystem = runSnapshot ? async () => {
             const operation = await prepareNativeOperation?.(signal);
             const target = connectedAccountBinding.readTarget()?.agentLaunchMaterials;
@@ -1851,19 +1866,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             ...(setupQuestion ? { watchProjectSetupQuestion: setupQuestion.watch } : {}),
             ...(prepareNativeOperation ? { prepareNativeOperation } : {}),
             ...(readMemberTranscriptFilesystem ? { readMemberTranscriptFilesystem } : {}),
-            agentIsolation: createAgentIsolationSessionContext({
-              machine: params.agentIsolation, managedHappierBinaryPath: params.agentIsolation?.managedHappierBinaryPath,
-              ...(runSnapshot?.nativeRequester !== undefined
-                ? { requesterIdentity: runSnapshot.nativeRequester ?? { kind: 'unknown', reason: 'session_requester_unavailable' } }
-                : { sessionRequester: tracked.requesterWorkAttributionV1,
-                    sessionRequesterHomeServerIdentityId: tracked.requesterSessionRuntimeContext?.bootstrap.homeServerIdentityId }),
-              sessionCustodianAccountId: params.externalActionAccountId,
-              hostHomeServerIdentityId: isolationOrigin?.machineId === params.machineId ? isolationOrigin.serverIdentityId : null,
-              resolveRequesterIdentity: resolveIsolationIdentity,
-              providerEnvironmentKeys,
-              readMaterial: () => (runSnapshot ? connectedAccountBinding.readTarget()
-                : connectedServiceRuntimeRegistry.getBySessionId(sessionId))?.agentLaunchMaterials,
-            }),
+            agentIsolation,
             ...(managedProvider ? { managedProvider } : {}),
             ...(providerTransitionPreparation ? { providerTransition: providerTransitionPreparation } : {}),
             ...(bindHostEventsForAccount ? {

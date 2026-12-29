@@ -449,6 +449,7 @@ import {
     readMemberAgentCliLaunchContext,
     resolvePresetAgentCliLaunch,
 } from './exec/system/tools/agentCliBinding';
+import { readInvocationMemberAgentCliLaunch } from './exec/system/tools/memberAgentCliLaunch';
 import type {
     BoundAgentCliLaunchSpec,
 } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
@@ -7903,7 +7904,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 }) : undefined
         );
         const agentSystemTools = createDeclaredAgentCliSystemToolService({
-            ...(!agentCliLaunch ? { readMemberLaunch } : {}),
+            readMemberLaunch,
             agentId: agentParams.agentId,
             localAgentId: declaredAgentLocalId,
             binding,
@@ -9159,7 +9160,13 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 registerGrant() {},
             });
             const systemTools = createDeclaredAgentCliSystemToolService({
-                ...(!agentParams.agentCliLaunch ? { readMemberLaunch: () => readMemberAgentCliLaunchContext(params?.agentIsolation, 'retained_runner_agent_services') } : {}),
+                readMemberLaunch: requestSignal => agentParams.agentIsolation
+                    ? readInvocationMemberAgentCliLaunch({
+                        agentIsolation: agentParams.agentIsolation,
+                        prepareNativeOperation: agentParams.prepareNativeOperation,
+                    }, requestSignal ? AbortSignal.any([agentParams.signal, requestSignal]) : agentParams.signal,
+                    'retained_runner_agent_services')
+                    : readMemberAgentCliLaunchContext(params?.agentIsolation, 'retained_runner_agent_services'),
                 agentId: binding.agentId,
                 localAgentId: binding.localAgentId,
                 binding: declaredAgent.catalog?.agentCliSystemTool,

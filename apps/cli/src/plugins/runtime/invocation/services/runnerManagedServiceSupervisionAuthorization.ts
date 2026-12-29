@@ -33,6 +33,7 @@ import { projectNativeAgentCliRuntimeDescriptor } from '@/plugins/projection/reg
 import { createAgentCliHostResolutionEnvironment, createDeclaredAgentCliSystemToolService } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { projectPluginSystemToolContributions } from '@/plugins/runtime/exec/system/tools/definitions';
 import { createPluginExecSystemToolResolver } from '@/plugins/runtime/exec/system/tools/resolveGrant';
+import type { MemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/memberAgentCliLaunch';
 import type { BoundAgentCliLaunchSpec } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
 
 export type RunnerManagedServiceSupervisionAuthorizationRequest = Readonly<{
@@ -56,6 +57,7 @@ type RunnerManagedAgentServiceSupervisionAuthorizationInput = Readonly<{
     processEnv?: NodeJS.ProcessEnv;
     happyHomeDir?: string;
     agentCliLaunch?: BoundAgentCliLaunchSpec;
+    readMemberLaunch?: () => Promise<MemberAgentCliLaunchContext | undefined>;
     signal?: AbortSignal;
 }>;
 
@@ -391,6 +393,7 @@ export async function authorizeRunnerManagedServiceSupervision(
         }) } : {}),
         ...(input.agentCliLaunch ? { agentCliLaunch: input.agentCliLaunch } : {}),
         definitions, processEnv,
+        readMemberLaunch: input.readMemberLaunch,
         delegate: createPluginExecSystemToolResolver({
             definitions,
             baseEnv: Object.fromEntries(Object.entries(processEnv).filter((entry): entry is [string, string] => entry[1] !== undefined)),

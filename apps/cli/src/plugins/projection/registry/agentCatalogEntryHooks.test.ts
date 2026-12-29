@@ -1,6 +1,7 @@
+import { resolveAgentCliManagedCommandPathForRuntime } from '@happier-dev/cli-common/agents/runtimeResolution';
 import { access, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import { getHappierTempRoot } from '@happier-dev/cli-common/tempDirs';
 
@@ -29,6 +30,7 @@ import { COPILOT_PLUGIN } from '../../../../../../packages/plugins/copilot/src/m
 import { COPILOT_PREFLIGHT_SESSION_CONTROLS } from '../../../../../../packages/plugins/copilot/src/agent/acp/preflight';
 import { CURSOR_PREFLIGHT_SESSION_CONTROLS } from '../../../../../../packages/plugins/cursor/src/agent/preflight/models';
 import { buildConnectedServiceCredentialRecord, PluginManifestV2Schema } from '@happier-dev/protocol';
+import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createConnectedServiceRuntimeAuthNativeHome } from '@/daemon/connectedServices/runtimeAuth/createRuntimeAuthNativeHome';
@@ -1057,6 +1059,63 @@ describe('Agent registration catalog projections', () => {
       await expect(access(path)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally { controller.abort(); await rm(toolRoot, { recursive: true, force: true }); }
   }, 15_000);
+
+  it.each([
+    { source: 'usual install', program: 'usual', result: '2.6.7' },
+    { source: 'Happier install', program: 'managed', result: '2.6.7' },
+    { source: 'daemon override', program: 'override', result: '2.6.7' },
+    { source: 'alias ahead of usual install', program: 'alias', result: '2.6.8' },
+    { source: 'only OpenCode 1 installed', program: 'v1', result: '1.19.6' },
+    { source: 'no install', program: 'none', result: null },
+  ] as const)('resolves the explicit OpenCode V2 model probe with $source', async ({ program, result }) => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-opencode-preflight-'));
+    const manifest = PluginManifestV2Schema.parse(OPENCODE_MANIFEST);
+    const agent = manifest.contributes.agents[0];
+    if (!agent?.cli) throw new Error('OpenCode CLI declaration is required');
+    const runtimeSpec = projectNativeAgentCliRuntimeDescriptor({ agentId: 'opencode', pluginId: manifest.id, title: agent.title, cli: agent.cli });
+    const windows = process.platform === 'win32';
+    const writeProgram = async (dir: string, name: string, version: string) => {
+      await mkdir(dir, { recursive: true });
+      return writeExecutableShimSync({ dir, fileName: windows ? `${name}.cmd` : name,
+        contents: windows ? `@echo off\r\necho ${version}\r\n` : `#!/bin/sh\nprintf "${version}\\n"\n` });
+    };
+    const env = { HOME: root, USERPROFILE: root, HAPPIER_HOME_DIR: root, PATH: root,
+      HAPPIER_OPENCODE_PATH: '', PATHEXT: '.EXE;.CMD' };
+    try {
+      if (program === 'usual' || program === 'alias') await writeProgram(join(root, '.opencode', 'bin'), 'opencode', '2.6.7');
+      if (program === 'alias') await writeProgram(root, 'opencode2', '2.6.8');
+      if (program === 'v1') await writeProgram(root, 'opencode', '1.19.6');
+      if (program === 'managed') {
+        const command = resolveAgentCliManagedCommandPathForRuntime(runtimeSpec, { processEnv: env });
+        await writeProgram(dirname(command), 'opencode', '2.6.7');
+      }
+      if (program === 'override') env.HAPPIER_OPENCODE_PATH = await writeProgram(join(root, 'outside-path'), 'opencode', '2.6.7');
+      for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+      const command = { toolId: OPEN_CODE_V2_SYSTEM_TOOL_ID, args: ['--version'] };
+      const projected = projectAgentPreflightSessionControlsCatalogEntry({
+        agentId: 'opencode', agentCliSystemTool: agent.catalog?.agentCliSystemTool, runtimeSpec,
+        preflightSessionControls: { managedServiceCommands: [command], async probeModels(context) {
+          await context.resolveDeclaredSystemTool({ toolId: command.toolId });
+          return (await context.runDeclaredSystemToolCommand(command)).stdout.trim();
+        } },
+        systemTools: manifest.contributes.systemTools, retirementSignal: new AbortController().signal, isCurrent: () => true,
+      });
+      const adapter = await projected.getPreflightSessionControlsProbeAdapter?.();
+      if (!adapter?.probeModelsRaw) throw new Error('Expected an OpenCode model probe');
+      const observed = adapter.probeModelsRaw({ cwd: root, timeoutMs: 5_000, env });
+      if (result === null) {
+        const error: unknown = await observed.catch((failure: unknown) => failure);
+        expect(projectSessionRuntimeFailureCause(error, 'client_start', 'capabilities.preflight.models'))
+          .toMatchObject({ providerErrorCode: 'plugin_exec_system_tool_unavailable',
+            providerErrorMessage: 'No runnable executable for opencode-cli-v2 was found on this machine.' });
+      } else {
+        await expect(observed).resolves.toBe(result);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 
   it.skipIf(process.platform === 'win32')('runs generation-specific model preflight with the Preset program override', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-opencode-preflight-'));
