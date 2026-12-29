@@ -2,6 +2,7 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_ROUTE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationXWingSeedFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, type ProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { projectAdmittedSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -2943,7 +2944,7 @@ describe('captured Account Action response decoding', () => {
         const replayRole = { roleId: 'resumed-writer', name: 'Writer', instructions: [], runsAs: { kind: 'session' },
             engine: { agentTargetKey: 'agent:happier.agent.claude/claude' } };
         const sourceRoleOverrides = [{ roleId: replayRole.roleId,
-            engine: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId, modelId: 'guest-model' } }];
+            engine: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: ProviderConnectionIdSchema.parse(providerConnectionId), modelId: 'guest-model' } }];
         const savedStep = namedModel ? { kind: 'step', id: 'guest-work', document: { text: 'Go' }, execution: {
             agentTarget: { kind: 'agent', identity: { pluginId: ownCodex.service.pluginId, localId: 'codex' } },
             modelSelection: { v: 2, updatedAt: 1, ref: { source: 'account_provider_connection',
