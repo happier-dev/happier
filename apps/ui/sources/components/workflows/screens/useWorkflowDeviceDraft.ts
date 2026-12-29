@@ -5,6 +5,7 @@ import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/a
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { WorkflowDraftRoleV1Schema } from '@happier-dev/protocol/prompts/roles/rolesV1';
+import { TeamPrincipalRefV1Schema } from '@happier-dev/protocol/teams/principal';
 import { WorkflowInputDefinitionSchema } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowRunsOnTargetV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { WorkflowDraftSettingsV1Schema } from '@happier-dev/protocol/actions/workflowAuthoringAction';
@@ -52,6 +53,8 @@ const draftSchema = z.extend(z.omit(WorkflowDefinitionBaseSchema, { version: tru
 const recordSchema = z.object({
     version: z.literal(1),
     baseRevision: z.nullable(WorkflowArtifactRevisionV1Schema),
+    // Absent keeps the New route's default. Null is an explicit choice of Yours.
+    createOwnerTeamId: z.optional(z.nullable(TeamPrincipalRefV1Schema.shape.teamId)),
     // Absent if the person did not edit the trigger set. Its current rows stay server-owned.
     triggerBaseRevision: z.optional(z.nullable(z.number())),
     pendingComputerRunId: z.optional(z.string()),
@@ -68,6 +71,7 @@ const recordSchema = z.object({
 
 export type WorkflowDeviceDraft = Readonly<{
     baseRevision: z.infer<typeof WorkflowArtifactRevisionV1Schema> | null;
+    createOwnerTeamId?: string | null;
     triggerBaseRevision?: number | null;
     pendingComputerRunId?: string;
     pendingComputerRunPlace?: z.infer<typeof WorkflowRunsOnTargetV1Schema>;

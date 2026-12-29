@@ -1331,6 +1331,7 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
         if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
             return await publicFeatures?.() ?? Response.json(features);
         }
+        if (request.path === '/v1/teams/list') return Response.json({ items: [workflowRouteTeam], nextCursor: null });
         const registryCatalogResponse = registryCatalog && await registryCatalog.handle(request.path, { method: request.method,
             ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
         if (registryCatalogResponse) return registryCatalogResponse;
@@ -5978,6 +5979,41 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(routerSpy.replace).toHaveBeenCalledWith(teamSharedKindPath(address, 'workflows'));
         await screen.unmount();
     });
+    it.each(['yours', workflowRouteTeam.id])('recovers the manually chosen Workflow owner ($0) after remount', async destination => {
+        const definition = createWorkflowDefinitionFixture({ defaults: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        } });
+        const boundary = await serveMountedDraftActionHome(definition);
+        const { serverId } = boundary.scope;
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready',
+            features: createRootLayoutFeaturesResponse({ features: { teams: { enabled: true } } }) } });
+        const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({ name: 'First title', definition });
+        const source = { kind: 'new' as const, definitionDraftSeedId,
+            ...(destination === 'yours' ? { teamCreation: { serverId, teamId: workflowRouteTeam.id } } : {}) };
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+        await act(async () => readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name: 'Recovered owner draft' }));
+        await screen.pressByTestIdAsync('workflow-editor:create-owner.trigger');
+        const option = `workflow-editor:create-owner:${destination}`;
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(option)).not.toBeNull());
+        await screen.pressByTestIdAsync(option);
+        const owner = destination === 'yours' ? undefined : { kind: 'team', teamId: destination };
+        await waitForHomeGovernance(() => expect(readBodyProps()?.createOwnerField).toMatchObject({ props: { owner } }));
+        await screen.unmount();
+
+        const reopened = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+        await vi.waitFor(() => expect(readBodyProps()?.draftStore.get().name).toBe('Recovered owner draft'));
+        expect(readBodyProps()?.createOwnerField).toMatchObject({ props: { owner } });
+        await act(async () => { readBodyProps()!.onSave!(); });
+        await waitForHomeGovernance(() => expect(boundary.creates).toHaveLength(1));
+        expect(boundary.creates.map(request => request.owner)).toEqual([owner]);
+        const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        await expect(getWorkflowDefinition({ definitionId: boundary.creates[0]!.id })).resolves.toMatchObject({
+            metadata: { title: 'Recovered owner draft' },
+            access: owner === undefined ? 'owner' : 'admin',
+        });
+        await reopened.unmount();
+    });
+
     it('uses the Team owner and desktop default view when an open editor changes to Team New', async () => {
         const definition = createWorkflowDefinitionFixture({ defaults: {
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },

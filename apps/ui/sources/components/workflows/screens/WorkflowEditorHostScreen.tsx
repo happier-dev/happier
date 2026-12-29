@@ -668,6 +668,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const editableDefinitionId = saved?.definitionId ?? (props.source.kind === 'saved' ? props.source.definitionId : null);
     const routeAgentSourceIsCurrent = props.source.kind === 'saved' && props.source.definitionId === editableDefinitionId;
     const sourceKind = source.kind;
+    const createOwnerTeamId = createOwner?.teamId;
+    const createOwnerOverride = sourceKind === 'new' && saved === null && createOwnerTeamId !== teamCreation?.teamId
+        ? createOwnerTeamId ?? null : undefined;
     const sourceDefinitionId = props.source.kind === 'saved' ? props.source.definitionId : null;
     const privateSeedWithdrawn = privateSeeds.some(({ retired }) => retired);
     const requestedInitializationKey = `${authoringRouteKey}\u0000${accountScopeKey ?? ''}\u0000${privateSeedWithdrawn ? 'withdrawn' : ''}`;
@@ -1097,6 +1100,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         deviceDraftBasisRef.current = { key: deviceDraft.key, draft: recovered };
         pendingRunIdRef.current = recovered.pendingComputerRunId ?? null;
         setWarnPrivateRecovery(recovered.omittedPrivateValues);
+        if (sourceKind === 'new' && saved === null && recovered.createOwnerTeamId !== undefined) {
+            setCreateOwner(recovered.createOwnerTeamId === null ? undefined : { kind: 'team', teamId: recovered.createOwnerTeamId });
+        }
         if (canEditDefinition) {
             setDraft(snapshot.draft);
             setDescription(snapshot.description);
@@ -1129,7 +1135,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             || snapshot.incompleteTriggers.pending.length > 0 || Object.keys(snapshot.incompleteTriggers.edits).length > 0;
         // Recovery follows unsaved intent. Returning to the accepted baseline
         // must retire the old revision before a later saved update can advance it.
-        if (computerRunId === undefined && triggerRecoveryIssue === null && !definitionHasChanges(snapshot.draft)
+        if (computerRunId === undefined && createOwnerOverride === undefined && triggerRecoveryIssue === null && !definitionHasChanges(snapshot.draft)
             && snapshot.description === savedDescriptionRef.current
             && pluginJsonValuesEqual(snapshot.projectTarget, savedProjectTargetRef.current)
             && snapshot.executionTarget === savedExecutionTargetRef.current
@@ -1142,6 +1148,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 ? triggers.set?.revision ?? null : basis?.triggerBaseRevision;
         const next = {
             baseRevision: acceptedRevision ?? (basis === undefined ? saved?.revision ?? null : basis.baseRevision),
+            ...(createOwnerOverride === undefined ? {} : { createOwnerTeamId: createOwnerOverride }),
             ...(triggerBaseRevision === undefined ? {} : { triggerBaseRevision }),
             ...(computerRunId === undefined ? {} : { pendingComputerRunId: computerRunId,
                 ...(computerRunPlace ? { pendingComputerRunPlace: computerRunPlace } : {}) }),
@@ -1155,6 +1162,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             destinationInstance?.navigation?.persistDraftPreview?.();
         }
     });
+    React.useLayoutEffect(() => {
+        if (sourceKind !== 'new' || saved !== null || recoveryPending || snapshotRef.current === null) return;
+        const basis = deviceDraftBasisRef.current;
+        const persistedOwner = basis?.key === deviceDraft.key ? basis.draft.createOwnerTeamId : undefined;
+        if (persistedOwner !== createOwnerOverride) persistSnapshot(snapshotRef.current);
+    }, [createOwnerOverride, deviceDraft.key, persistSnapshot, recoveryPending, saved, sourceKind]);
     React.useLayoutEffect(() => {
         const snapshot = snapshotRef.current;
         if (snapshot && importedDraft && snapshot.draft === importedDraft) persistSnapshot(snapshot);
@@ -2213,7 +2226,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
 
     const hasDraft = useWorkflowEditorSelector(draftStore, readHasDraft);
     const routeDraftDirty = hasDraft
-        && (projectTargetDirty || executionTarget !== savedExecutionTargetRef.current || saveConflict !== null || saveFailure !== undefined
+        && (createOwnerOverride !== undefined || projectTargetDirty || executionTarget !== savedExecutionTargetRef.current || saveConflict !== null || saveFailure !== undefined
             || (canEditDefinition && (definitionDraftDirty || descriptionDraftDirty || retargetFailed))
             || (canManagePersonalTriggers && (triggersEdited || triggerRecoveryIssue !== null)));
     // Initial hydration, pushed saved content and Agent snapshots share one
@@ -2651,6 +2664,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         setDescription(savedDescriptionRef.current);
         setProjectTarget(savedProjectTargetRef.current);
         setExecutionTarget(savedExecutionTargetRef.current);
+        if (createOwnerOverride !== undefined) setCreateOwner(initialCreateOwner);
         setTriggerDraft(startingTriggers.draft);
         updateIncompleteTriggers(() => startingTriggers.incomplete);
         resetHistory();
@@ -2659,8 +2673,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         setSaveConflict(null);
         setSaveFailure(undefined);
         setRetargetFailed(false);
-    }, [captureTriggerSnapshot, clearDeviceDraft, isInPlaceImport, resetHistory, setTriggerDraft, sourceScopeKey,
-        startingTriggers, teamCreation, updateIncompleteTriggers]);
+    }, [captureTriggerSnapshot, clearDeviceDraft, createOwnerOverride, initialCreateOwner, isInPlaceImport, resetHistory,
+        setTriggerDraft, sourceScopeKey, startingTriggers, teamCreation, updateIncompleteTriggers]);
     const captureDraftDecisionCurrentness = React.useCallback(() => {
         const lifetime = accountLifetime;
         const sourceIsCurrent = captureSourceGeneration();
