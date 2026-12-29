@@ -130,9 +130,9 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
                 } : undefined);
             }
             if (mounted.current && !outcome.ok && outcome.code !== 'approval_canceled') {
-                alertActionExecutionFailure({ ...outcome, errorCode: outcome.code, error: outcome.message ?? outcome.reason }, {
-                    fallbackMessage: t('session.collaboration.pane.linkLoadFailed'),
-                });
+                const failure = { ...outcome, errorCode: outcome.code, error: outcome.message ?? outcome.reason };
+                alertActionExecutionFailure(failure, { fallbackMessage: t('session.collaboration.pane.linkLoadFailed') });
+                await link.recordPreviewFailure(id, failure);
             }
         } catch (error) {
             if (!mounted.current) return;

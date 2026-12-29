@@ -405,6 +405,17 @@ export function useDocumentPublicLinkController(input: Readonly<{
         }
         return { code: failure.errorCode, message: presentation.reason, retryable: !isPublicLinkGone(error), diagnosticDetail };
     }, [cloudHosted]);
+    const clearPreviewPublication = async (shareId: string) => {
+        if (!isReadCurrent() || publication.current?.id !== shareId) return;
+        setGone(true);
+        targetArtifact.current = null;
+        if (issued.current?.shareId === shareId) issued.current = null;
+        apply(null);
+        if (subject) await refreshRef.current();
+    };
+    const recordPreviewFailure = async (shareId: string, failure: unknown) => {
+        if (cloudHosted && isPublicLinkGone(failure)) await clearPreviewPublication(shareId);
+    };
     const recordPreviewRefresh = async (shareId: string, unsplashPhotoDelivery: DesignPreviewPhotoDeliveryV1,
         facts?: Pick<PublicationFacts, 'publishedVersion' | 'frozen'>) => {
         const previous = publication.current;
@@ -430,11 +441,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
         }
         const current = response.publicShares.find(share => share.id === shareId);
         if (!current) {
-            setGone(true);
-            targetArtifact.current = null;
-            if (issued.current?.shareId === shareId) issued.current = null;
-            if (subject) await refreshRef.current();
-            else apply(null);
+            await clearPreviewPublication(shareId);
             return;
         }
         apply(current, { unsplashPhotoDelivery,
@@ -472,7 +479,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
         }
     };
     return { ...state, publicationGone: gone && isCurrent(), issue: state.error ? presentFailure(state.failure) : null, presentFailure, networkPolicy, scopeKey, configurationScope: scope, shareUrl: canManage && issued.current?.shareId === state.publication?.id ? issued.current?.url ?? null : null,
-        canChoosePhotoDelivery: subject !== undefined, recordPreviewRefresh, readPreview,
+        canChoosePhotoDelivery: subject !== undefined, recordPreviewRefresh, recordPreviewFailure, readPreview,
         selectDesignLink: reload,
         cloudHosted,
         readOnly: !canManage, pendingApproval: approval.approvalPending, reload, create, remove, updateComments: updateSettings, listAccessLog,

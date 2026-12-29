@@ -2727,6 +2727,55 @@ describe('DocumentShareSheet', () => {
         }
     });
 
+    it.each([false, true])('reconciles a Cloud preview update only when its link is gone (offline: %s)', async offline => {
+        const disconnect = await connectCloudAccount();
+        const olderId = 'c4a03e95-f381-4a05-9785-e4e1f06c6fdf';
+        const publication = (artifactId: string, id: string, createdAt: number, bodyVersion: number): CloudDesignPreviewPublicationV1 => ({
+            publicShare: { id, subject: { kind: 'artifact', id: artifactId }, expiresAt: null, maxUses: null, useCount: 0,
+                isConsentRequired: false, networkOff: false, createdAt, updatedAt: createdAt, keyDerivation: 'fragment_v1' },
+            viewerOrigin: CLOUD_ENDPOINT, headerVersion: 1, bodyVersion, dataEncryptionKey: 'YQ==',
+            sealedDiscussionKey: null, discussionDataEncryptionKey: null,
+        });
+        host.cloudPublication = publication(olderId, 'older-cloud-share', 1, 4);
+        host.secondCloudPublication = publication(CLOUD_PREVIEW_ID, 'newer-cloud-share', 7200001, 6);
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const cloud = { key: CLOUD_ACCOUNT, destination: CLOUD_DESTINATION };
+        const subject = { key: 'cloud-design', list: async () => [{ artifactId: olderId }, { artifactId: CLOUD_PREVIEW_ID }], prepare: async () => null };
+        const updatePreview = async () => {
+            const directory = createAccountServiceDesignPreviewPublicationClient(CLOUD_DESTINATION);
+            try {
+                const current = await directory.read(CLOUD_PREVIEW_ID);
+                if (current) throw new Error('Expected the publication to be absent');
+                return { ok: false as const, code: 'public_share_unavailable', reason: 'public_share_unavailable' };
+            } catch (error) {
+                if (!(error instanceof Error) || !('code' in error) || error.code !== 'cloud_link_destination_unreachable') throw error;
+                return { ok: false as const, code: error.code, reason: error.code };
+            }
+        };
+        function PreviewLink() {
+            const link = useDocumentPublicLinkController({ scope, subject, cloud, enabled: true, canManage: true });
+            return <DocumentPublicLinkSection link={link} idPrefix="" kind="design_preview.v1" updatePreview={updatePreview} />;
+        }
+        const screen = await renderScreen(<PreviewLink />);
+        try {
+            const picker = 'document-share-public-link-select';
+            await waitForHomeGovernance(() => {
+                expect(screen.getTextContent()).toContain('Frozen at version 6');
+                expect(screen.findByTestId(picker)).not.toBeNull();
+            });
+            if (offline) host.cloudUnreachable = true;
+            else host.secondCloudPublication = null;
+            await screen.pressByTestIdAsync('document-share-public-link-update-preview');
+            await settle();
+            expect(Boolean(screen.findByTestId('document-share-public-link-gone'))).toBe(!offline);
+            expect(screen.getTextContent()).toContain(offline ? 'Frozen at version 6' : 'Frozen at version 4');
+            expect(screen.findByTestId('session-public-link-turn-off')).not.toBeNull();
+        } finally {
+            await screen.unmount();
+            await disconnect();
+        }
+    });
+
     it('requests the selected Cloud revision only when the owner opens What guests see', async () => {
         const disconnect = await connectCloudAccount();
         host.cloudPublication = {
