@@ -8,5 +8,5 @@ export function useProjectNavigationCatalog(input: Parameters<typeof resolveProj
         const state = resolveProjectPageCatalogState({ ...input, baseline: input.baseline ?? previous.current });
         previous.current = state;
         return state;
-    }, [input.target, input.placements, input.policyContext, input.localize, input.sidebar, input.activePage]);
+    }, [input.target, input.placements, input.policyContext, input.localize, input.sidebar, input.activePage, input.deploymentsVisible]);
 }

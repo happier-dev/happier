@@ -302,6 +302,7 @@ export type AppBuiltinDestinationAvailability = Readonly<{
     workflows: boolean;
     friends: boolean;
     bots?: boolean;
+    deployments?: boolean;
     botsRoster?: boolean;
 }>;
 
@@ -411,6 +412,7 @@ function readBuiltinDestinationRows(): readonly BuiltinDestinationRow[] {
         id: 'deployments', titleKey: 'projects.deployments.services.title', icon: 'rocket-launch',
         placement: { kind: 'rail', region: 'app' }, band: 'library', column: 'services', activation: 'navigate',
         routePath: SERVICES_ROUTE, currentRoutePatterns: ['/deployments/[projectSourceId]', `${SERVICES_ROUTE}/[...rest]`],
+        available: availability => availability.deployments !== false,
         signal: 'deploymentAttentionCount',
     },
     // Monitoring (MONITOR-LAB-1115 B): whether everything the Account runs is up, beside Services. Its rows are the
@@ -717,7 +719,7 @@ function compactDestinationVariantKey(builtins: AppBuiltinDestinationAvailabilit
     return Number(builtins.externalSessions) | (Number(builtins.inbox) << 1)
         | (Number(builtins.discussions === true) << 2) | (Number(builtins.workflows) << 3)
         | (Number(builtins.friends) << 4) | (Number(builtins.botsRoster === true) << 5) | (Number(builtins.bots === true) << 6)
-        | (Number(builtins.search === true) << 7);
+        | (Number(builtins.search === true) << 7) | (Number(builtins.deployments !== false) << 8);
 }
 
 function findCompactDestinationPublication(source: CompactAppDestinationSources): CompactDestinationPublication | undefined {
@@ -1121,6 +1123,11 @@ export function resolveDestinationRefFromHref(
         };
     }
     const destination = resolveCurrentAppDestination(catalog, path);
+    // Keep an addressed record reachable while its destination is hidden from discovery.
+    if (destination?.id !== 'deployments' && route
+        && (first === 'deployments' || first === 'projects' && second === 'deployments')) {
+        return { kind: 'deployments', params: { ...query, ...route.params, workspacePathname: path } };
+    }
     if (!destination || destination.activation !== 'navigate') return null;
     if (destination.id === 'settings') {
         if (!route) return null;

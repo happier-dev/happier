@@ -1,4 +1,8 @@
 import * as React from 'react';
+import { useFeatureLocalPolicySettings } from '@/hooks/server/useFeatureLocalPolicySettings';
+import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { t } from '@/text';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { UnboundSessionHomeScopeCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
@@ -24,11 +28,13 @@ export function DeploymentDefinitionDraftPage(props: Readonly<{ serverId: string
   const { displayBinding, resolution } = useServerCredentialAccountScopeDisplayBinding(explicitServerId);
   const lifetime = explicitServerId ? displayBinding : activeLifetime;
   const initialMachineId = props.initialMachineId ?? null;
+  const canDeploy = resolveLocalFeaturePolicyEnabled('deployments', useFeatureLocalPolicySettings());
   if (explicitServerId && !lifetime && resolution.kind !== 'resolving' && resolution.kind !== 'bound') {
     return <ItemList>
       <UnboundSessionHomeScopeCard resolution={resolution} serverId={explicitServerId} testIDPrefix="project-deployments.definition" />
     </ItemList>;
   }
+  if (lifetime && !canDeploy) return <SurfaceStateCard kind="unavailable" title={t('projects.deployments.unavailableTitle')} />;
   return lifetime ? <DefinitionDraft
     key={JSON.stringify([lifetime.scope.serverId, lifetime.scope.accountId, props.definitionKind, initialMachineId])}
     lifetime={lifetime} definitionKind={props.definitionKind} initialMachineId={initialMachineId} />

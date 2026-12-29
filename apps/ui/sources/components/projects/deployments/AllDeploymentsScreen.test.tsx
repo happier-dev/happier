@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createDeploymentReadControllerV1,
   type DeploymentReadControllerV1,
@@ -18,6 +18,13 @@ import {
   waitForTestEvent,
 } from '@/dev/testkit';
 import { t } from '@/text';
+import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+
+beforeEach(() => {
+  primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: { deployments: { enabled: true } }, capabilities: {} }) } });
+});
+afterEach(resetServerFeaturesClientForTests);
 
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } =
@@ -495,6 +502,29 @@ describe('Projects → All deployments', () => {
       expect(routerMock.spies.push).not.toHaveBeenCalled();
     } finally { show.mockRestore(); }
     controller.retire();
+  });
+
+  it('clears the empty page’s creation entrances when the Account disables Deployments', async () => {
+    const { storage } = await import('@/sync/domains/state/storage');
+    const features = storage.getState().settings.featureToggles;
+    const setEnabled = async (enabled: boolean) => {
+      await act(async () => { storage.getState().applySettingsLocal({ featureToggles: { ...features, deployments: enabled } }); });
+    };
+    const { controller } = controllerFor(() => page([]));
+    await setEnabled(true);
+    const screen = await render(controller, 'all-deployments.empty');
+    try {
+      expect(screen.findByTestId('all-deployments.empty.deployApp')).not.toBeNull();
+      await setEnabled(false);
+      expect(screen.findByTestId('all-deployments.empty.deployApp')).toBeNull();
+      expect(screen.findByTestId('services.views')).not.toBeNull();
+      await setEnabled(true);
+      expect(screen.findByTestId('all-deployments.empty.deployApp')).not.toBeNull();
+    } finally {
+      await screen.unmount();
+      await act(async () => { storage.getState().applySettingsLocal({ featureToggles: features }); });
+      controller.retire();
+    }
   });
 
   it('tells withdrawn access, which Retry cannot change, from a Home that is not answering', async () => {

@@ -14,7 +14,7 @@ import { useModalFocusEligibility } from '@/modal/context/ModalContentIdContext'
 import { readDeploymentHomeWake } from './deploymentHomeWake';
 import { createDeploymentActions, type DeploymentActions } from './deploymentActions';
 import { createDeploymentReadTransport } from './deploymentReadTransport';
-import { projectDeploymentEnvironmentTabResult, useDeploymentCollection } from './useDeploymentReads';
+import { projectDeploymentEnvironmentTabResult, useDeploymentActivity, useDeploymentCollection } from './useDeploymentReads';
 
 export interface DeploymentProjectOwner {
     readonly controller: DeploymentReadControllerV1;
@@ -175,6 +175,15 @@ function useDeploymentOwner(lifetime: ServerAccountScopeLifetime | null, project
         if (presented) return owner?.acquireDemand();
     }, [owner, presented]);
     return { controller: owner?.controller ?? null, actions: owner?.actions ?? null };
+}
+
+const DISCOVERY_DEMAND = { mounted: true, visible: true, focused: true };
+
+/** Off-state discovery retains the destination only for Accounts with accessible Environments. */
+export function useDeploymentAccountHasEnvironments(lifetime: ServerAccountScopeLifetime | null): boolean {
+    const { controller } = useDeploymentOwner(lifetime, undefined, true, DISCOVERY_DEMAND);
+    const { snapshot } = useDeploymentActivity(controller, DISCOVERY_DEMAND);
+    return (snapshot.value?.environmentCount ?? 0) > 0;
 }
 
 /** One Source shares its demand owner only within the captured Account lifetime. */

@@ -1,4 +1,8 @@
 import * as React from 'react';
+import { useDeploymentNewWorkEnabled } from '@/hooks/server/useFeatureDecision';
+import { useDeploymentProjectRoute } from '../deployments/useDeploymentProject';
+import { useDeploymentCollection } from '../deployments/useDeploymentReads';
+import { useDeploymentPresentationDemand } from '../deployments/useDeploymentPresentationDemand';
 import { useProjectNavigationCatalog } from './useProjectNavigationCatalog';
 import { useScopedPluginUiProjection } from '@/components/plugins/projection/useScopedPluginUiProjection';
 
@@ -130,7 +134,13 @@ function ProjectPageCatalogContent(props: React.ComponentProps<typeof ProjectPag
         locale: typeof locale; state: ProjectPageCatalogState }> | null>(null);
     const baseline = previous.current?.authority === declarations.accountLifetime && previous.current.target === target
         && previous.current.locale === locale ? previous.current.state : undefined;
-    const state = useProjectNavigationCatalog({ target, placements, policyContext: context.policyContext, localize, sidebar, activePage, baseline });
+    const deploymentWorkEnabled = useDeploymentNewWorkEnabled(serverId);
+    const deploymentDemand = useDeploymentPresentationDemand(!deploymentWorkEnabled);
+    const deployments = useDeploymentProjectRoute(serverId, deploymentWorkEnabled ? null : props.workspaceRef.source?.sourceId ?? null, deploymentDemand);
+    const deploymentCollection = useDeploymentCollection(deployments.controller, deployments.demand);
+    const deploymentsVisible = deploymentWorkEnabled || (deploymentCollection.snapshot.value?.items.length ?? 0) > 0;
+    const state = useProjectNavigationCatalog({ target, placements, policyContext: context.policyContext, localize,
+        sidebar, activePage, baseline, deploymentsVisible });
     previous.current = { authority: declarations.accountLifetime, target, locale, state };
     const pane = useAppPaneScope(scopeId, scope => ({ isOpen: scope?.right.isOpen, activeTabId: scope?.right.activeTabId }));
     const { buildHref, navigateToSegment, openTerminal } = useProjectRouteActions({ workspaceRef: props.workspaceRef,

@@ -3,6 +3,7 @@ import { selectScmChangedFileCount } from '@/scm/scmStatusFiles';
 import { useMountedScopeActionCommand } from '@/components/approvals/useMountedScopeActionCommand';
 import * as React from 'react';
 import { filterVisibleRepoWorktreeRows } from '@/components/workspaces/scm/worktrees/filterVisibleRepoWorktreeRows';
+import { useDeploymentNewWorkEnabled } from '@/hooks/server/useFeatureDecision';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -129,10 +130,11 @@ function useProjectHeaderPublish(
   const demand = useDeploymentPresentationDemand(presented);
   const { controller, scope } = useDeploymentProjectRoute(serverId, projectSourceId, demand);
   const collection = useDeploymentCollection(controller, demand);
+  const canPublish = useDeploymentNewWorkEnabled(serverId);
   const openNewApp = useOpenNewApp();
   React.useEffect(() => {
-    if (presented) prefetchNewAppScreen();
-  }, [presented]);
+    if (presented && canPublish) prefetchNewAppScreen();
+  }, [canPublish, presented]);
   const router = useRouter();
   const items = collection.snapshot.value?.items;
   const previousFact = React.useRef<ProjectHeaderProductionLiveAddressFact | null>(null);
@@ -174,7 +176,7 @@ function useProjectHeaderPublish(
       },
     };
   }, [accountId, liveFact, router, writeClipboard]);
-  return React.useMemo((): ProjectShellHeaderPublish => ({ onPublish, liveAddress }), [onPublish, liveAddress]);
+  return React.useMemo((): ProjectShellHeaderPublish => ({ onPublish: canPublish ? onPublish : null, liveAddress }), [canPublish, onPublish, liveAddress]);
 }
 
 /** A stored Project's header uses its exact admitted Source; it has no checkout or checkout-only destinations. */
@@ -578,17 +580,12 @@ export function ProjectPhoneHeadView(props: Readonly<{
           testID: 'project-phone-head.liveAddress',
           onSelect: publish.liveAddress.onOpen,
         },
-        {
-          id: 'publish',
-          title: t('newApp.menuTitle'),
-          testID: 'project-phone-head.publish',
-          onSelect: publish.onPublish,
-        },
       );
-    } else if (publish) {
+    }
+    if (publish?.onPublish) {
       actions.push({
         id: 'publish',
-        title: t('newApp.publish'),
+        title: t(publish.liveAddress ? 'newApp.menuTitle' : 'newApp.publish'),
         testID: 'project-phone-head.publish',
         onSelect: publish.onPublish,
       });

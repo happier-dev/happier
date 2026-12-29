@@ -43,7 +43,7 @@ import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import type { DeploymentEnvironmentCollectionV1, DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
-import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
+import { useDeploymentNewWorkEnabled } from '@/hooks/server/useFeatureDecision';
 
 import { useProjectSaveAsSource } from '../ProjectSaveAsSourceSheet';
 import { useProjectsSourcesComposition } from '../useProjectsSourcesComposition';
@@ -160,8 +160,9 @@ function ProjectDeploymentsNoSource(props: Readonly<{ checkout: WorkspaceRefV1 |
   const composition = useProjectsSourcesComposition();
   const saveSource = useProjectSaveAsSource(composition);
   const openNewApp = useOpenNewApp();
-  const deployApp = () => openNewApp();
-  usePublishPageCreateAction({ label: t('newApp.title'), testID: 'project-deployments.noSource.deployApp', onPress: deployApp });
+  const canDeploy = useDeploymentNewWorkEnabled(props.checkout?.serverId);
+  const deployApp = () => openNewApp(null, null, { serverId: props.checkout?.serverId });
+  usePublishPageCreateAction(canDeploy ? { label: t('newApp.title'), testID: 'project-deployments.noSource.deployApp', onPress: deployApp } : null);
   const { checkout } = props;
   return (
     <ItemList testID="project-deployments.noSource">
@@ -169,8 +170,8 @@ function ProjectDeploymentsNoSource(props: Readonly<{ checkout: WorkspaceRefV1 |
         layout="page"
         scene="shipped"
         title={t('projects.deployments.noSourceTitle')}
-        subtitle={t('projects.deployments.noSourceBody')}
-        primaryAction={{ label: t('newApp.title'), onPress: deployApp, testID: 'project-deployments.noSource.deployApp', shortcutCommandId: 'session.new' }}
+        subtitle={canDeploy ? t('projects.deployments.noSourceBody') : undefined}
+        primaryAction={canDeploy ? { label: t('newApp.title'), onPress: deployApp, testID: 'project-deployments.noSource.deployApp', shortcutCommandId: 'session.new' } : undefined}
         {...(checkout ? { secondaryAction: {
           label: t('projects.identity.saveAsSource'),
           onPress: () => { void saveSource(checkout); },
@@ -214,9 +215,8 @@ const ProjectDeploymentsPage = React.memo(
   function ProjectDeploymentsPage(
     props: React.ComponentProps<typeof ProjectDeploymentsView>,
   ) {
-    const newWorkEnabled = useFeatureDecision('deployments', {
-      scopeKind: 'spawn', serverId: props.serverId,
-    })?.state === 'enabled';
+    const newWorkEnabled = useDeploymentNewWorkEnabled(props.serverId);
+    const deploy = newWorkEnabled ? props.actions?.deploy ?? null : null;
     const { theme } = useUnistyles();
     // The shared Source reader owns readability, including retained reads during refresh. It reads only while the
     // page is presented; a hidden page keeps the last answer it showed and asks again when it is shown.
@@ -287,7 +287,7 @@ const ProjectDeploymentsPage = React.memo(
     React.useLayoutEffect(() => {
       setLocalDraft(current => localDraftSelected && current?.scope === draftScope ? current : undefined);
     }, [draftScope, localDraftSelected]);
-    const drafting = seededDraft || draftSource !== undefined;
+    const drafting = newWorkEnabled && (seededDraft || draftSource !== undefined);
     const selection = React.useMemo<Selection>(() => drafting && sourceAvailable ? DRAFTING : routeDefaults ? {
       environmentId: null, deploymentId: null, defaults: true,
     } : {
@@ -592,7 +592,7 @@ const ProjectDeploymentsPage = React.memo(
             layout="page"
             scene="shipped"
             title={t('projects.deployments.emptyTitle')}
-            subtitle={t('projects.deployments.emptyBody')}
+            subtitle={newWorkEnabled ? t('projects.deployments.emptyBody') : undefined}
             // Deploy an app leads, in the one Deploy an app dialog with this Project's code chosen (journey-deploy proj);
             // Settings is the second way forward, or the one action when deploying isn't open.
             {...(canCreate ? {
@@ -652,7 +652,7 @@ const ProjectDeploymentsPage = React.memo(
           promote={props.actions?.promote ?? null}
           onOpenPromotionReceipt={openPromotionReceipt}
           onCreateProduction={createProduction}
-          deploy={props.actions?.deploy ?? null}
+          deploy={deploy}
           teardown={props.actions?.teardown ?? null}
           readLogs={props.actions?.readLogs ?? null}
           serverId={props.serverId}
@@ -673,7 +673,7 @@ const ProjectDeploymentsPage = React.memo(
           lifetime={props.lifetime}
           sourceAudience={sourceRead.audience}
           review={review}
-          deploy={props.actions?.deploy ?? null}
+          deploy={deploy}
           restore={props.actions?.restore ?? null}
           setBindings={props.actions?.setBindings ?? null}
           onBack={back}
@@ -699,7 +699,7 @@ const ProjectDeploymentsPage = React.memo(
           accountId={props.accountId}
           serverId={props.serverId}
           phone={phone}
-          deploy={props.actions?.deploy ?? null}
+          deploy={deploy}
           promote={props.actions?.promote ?? null}
           onOpenPromotionReceipt={openPromotionReceipt}
           onCreateProduction={createProduction}

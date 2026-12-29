@@ -59,7 +59,17 @@ describe('DeploymentDefinitionDraftPage', () => {
       expect(drafts).toHaveLength(1);
       expect(drafts[0]?.props.lifetime.scope.serverId).toBe(homeId);
       expect(drafts[0]?.props.definitionKind).toBe('compose');
-      await screen.unmount();
+      const { storage } = await import('@/sync/domains/state/storageStore');
+      const featureToggles = storage.getState().settings.featureToggles;
+      try {
+        await act(async () => storage.getState().applySettingsLocal({ featureToggles: { ...featureToggles, deployments: false } }));
+        expect(screen.findAllByType(DeploymentEnvironmentDraft)).toHaveLength(0);
+        await act(async () => storage.getState().applySettingsLocal({ featureToggles: { ...featureToggles, deployments: true } }));
+        expect(screen.findAllByType(DeploymentEnvironmentDraft)).toHaveLength(1);
+      } finally {
+        await screen.unmount();
+        storage.getState().applySettingsLocal({ featureToggles });
+      }
     } finally {
       await connection.dispose();
     }

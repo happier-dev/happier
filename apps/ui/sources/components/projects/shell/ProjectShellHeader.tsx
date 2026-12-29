@@ -116,7 +116,7 @@ export type ProjectShellHeaderLiveAddress = Readonly<{
 }>;
 
 export type ProjectShellHeaderPublish = Readonly<{
-  onPublish: () => void;
+  onPublish: (() => void) | null;
   liveAddress: ProjectShellHeaderLiveAddress | null;
 }>;
 
@@ -347,7 +347,7 @@ export const ProjectShellHeader = React.memo(function ProjectShellHeader(
       popoverAccessibilityLabel={menuPage.menuTitle ?? menuPage.title}
       header={<Text style={{ padding: theme.space.s12, color: theme.colors.text.secondary }}>{menuPage.menuTitle ?? menuPage.title}</Text>} /> : null}
   </>;
-  const publishButtonPresent = props.publish != null && props.publish.liveAddress === null;
+  const publishButtonPresent = props.publish?.onPublish != null && props.publish.liveAddress === null;
   // The header's one +: New session, or the shown page's own primary (D11), drawn the same way.
   // While Publish is the lead bordered action, New session yields to the quiet ghost form at full width
   // and icon form in the compact band.
@@ -384,6 +384,7 @@ export const ProjectShellHeader = React.memo(function ProjectShellHeader(
         />
       );
     }
+    if (!publish.onPublish) return null;
     const label = t('newApp.publish');
     return twoRows ? (
       <IconButton
@@ -764,7 +765,7 @@ export const ProjectCheckoutChip = React.memo(function ProjectCheckoutChip(
 const ProjectLiveAddressChip = React.memo(function ProjectLiveAddressChip(
   props: Readonly<{
     liveAddress: ProjectShellHeaderLiveAddress;
-    onPublish: () => void;
+    onPublish: (() => void) | null;
     compact: boolean;
     testID: string;
   }>,
@@ -781,15 +782,15 @@ const ProjectLiveAddressChip = React.memo(function ProjectLiveAddressChip(
       { id: 'open', title: t('common.open'), testID: `${props.testID}.menu.open`, icon: glyph('arrow-square-out') },
       { id: 'copy', title: t('localServices.pane.copyAddress'), testID: `${props.testID}.menu.copy`, icon: glyph('copy') },
       { id: 'deployments', title: t('projects.pages.deployments'), testID: `${props.testID}.menu.deployments`, icon: glyph('sliders-horizontal') },
-      { id: 'publish', title: t('newApp.menuTitle'), testID: `${props.testID}.menu.publish`, icon: glyph('rocket-launch') },
+      ...(props.onPublish ? [{ id: 'publish', title: t('newApp.menuTitle'), testID: `${props.testID}.menu.publish`, icon: glyph('rocket-launch') }] : []),
     ];
-  }, [props.testID, theme.colors.text.secondary]);
+  }, [props.onPublish, props.testID, theme.colors.text.secondary]);
   const onSelect = React.useCallback((id: string) => {
     setOpen(false);
     if (id === 'open') props.liveAddress.onOpen();
     else if (id === 'copy') props.liveAddress.onCopy();
     else if (id === 'deployments') props.liveAddress.onOpenDeployments();
-    else if (id === 'publish') props.onPublish();
+    else if (id === 'publish') props.onPublish?.();
   }, [props.liveAddress, props.onPublish]);
 
   return (
