@@ -955,6 +955,42 @@ describe('saved Session spaces through the mounted query transport', () => {
             await screen.unmount();
         } finally { standardCleanup(); await boundary.dispose(); }
     });
+    it('settles an open Agent picker when its Home answers with no Sessions', async () => {
+        const boundary = await createSessionListQuerySourceHarness();
+        const home = boundary.serverIds[0]!;
+        try {
+            await boundary.http.selectHomes([home]);
+            const publishObservation = (phase: 'loading' | 'ready') => {
+                const state = storage.getState();
+                const cache = state.concurrentSessionListCacheByServerId ?? {};
+                storage.setState({ concurrentSessionListCacheByServerId: {
+                    ...cache,
+                    [home]: { ...cache[home], serverName: 'Home', listObservation: {
+                        phase, lastSuccessAt: phase === 'ready' ? Date.now() : null,
+                    } },
+                } });
+            };
+            publishObservation('loading');
+            function MountedFilters() {
+                const controller = useSessionListViewFilterController();
+                const ids = React.useMemo(() => controller.homeOptions.map(option => option.serverId), [controller.homeOptions]);
+                const options = useSessionListFilterEditorOptions(ids, controller.filters.homeServerIds);
+                return <SessionListFilterProbe {...options} {...controller} homes={controller.homeOptions}
+                    labels={buildSessionListFilterEditorLabels()} disableTransitions />;
+            }
+            const screen = await renderScreen(<MountedFilters />);
+            try {
+                await presentValues('agents');
+                const loading = () => menuProperty('agents')?.submenu?.items
+                    .some(item => item.id === 'collection-filter:loading:agents') ?? false;
+                expect(loading()).toBe(true);
+                await act(async () => publishObservation('ready'));
+                expect(loading()).toBe(false);
+                expect(menuProperty('agents')?.submenu).toMatchObject({ items: [], emptyLabel: expect.any(String) });
+            } finally { await screen.unmount(); }
+        } finally { standardCleanup(); await boundary.dispose(); }
+    });
+
     it('switches Source over an already loaded legacy corpus without a list request', async () => {
         const boundary = await createSessionListQuerySourceHarness();
         const home = boundary.serverIds[0]!;

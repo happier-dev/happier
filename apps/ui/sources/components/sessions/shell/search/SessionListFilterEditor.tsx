@@ -650,6 +650,7 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         hiddenFieldIds,
         lockedFieldIds: library ? LIBRARY_LOCKED_FIELDS : SESSION_LIST_LOCKED_CONDITION_FIELDS,
         addableFieldIds,
+        ...(openedFieldId === null ? {} : { openFieldId: openedFieldId }),
         fieldGroups,
         formatValue: choices.formatValue,
         summarizeValues: (field, values) => field.id === 'show' && values.length === 0
@@ -662,7 +663,7 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         doneLabel,
         testID: 'session-list-filter-conditions',
     }), [activeCount, addableFieldIds, choices.formatValue, conditionModel, doneLabel, fieldGroups, handleEdit,
-        handleValuePickerChange, hiddenFieldIds, library, onSaveAsSpace, renderValuePicker]);
+        handleValuePickerChange, hiddenFieldIds, library, onSaveAsSpace, openedFieldId, renderValuePicker]);
     const describeRows = React.useCallback((rows: typeof heldModel.rows, hiddenFields: ReadonlySet<string>) => rows.flatMap(row => {
         if (hiddenFields.has(row.fieldId)) return [];
         const field = row.operator === 'is_not'
