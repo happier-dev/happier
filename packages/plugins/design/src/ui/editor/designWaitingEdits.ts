@@ -15,10 +15,11 @@ const WaitingEditSchema = z.union([
 export type DesignWaitingEdit = z.infer<typeof WaitingEditSchema>;
 type NewWaitingEdit = Readonly<{ frameId: string; frameRevision: number; operations: readonly DesignLayerEditV1[]; inverse: readonly DesignLayerEditV1[] } | Omit<Extract<DesignWaitingEdit, { title: string }>, 'id'>>;
 
-/**
- * The Home read the change and said no; keeping it would only repeat the same refusal. One that met somebody else's
- * version stays: the next visit asks again, and the changes made after it wait for the same answer.
- */
+/** Refused changes with no text to recover can be removed from the device. */
+export function designWaitingText(operations: readonly DesignLayerEditV1[]) {
+  return operations.flatMap(operation => operation.op === 'set_text' && operation.text.trim() ? [operation] : []);
+}
+
 const REFUSED = new Set(['design_invalid_edit', 'access_denied', 'forbidden']);
 
 /** Changes this device sent, kept until the Home answers, so closing the page can't lose them. */
@@ -65,16 +66,17 @@ export function createDesignWaitingEdits(device: DesignDraftDevice | undefined) 
         operation: 'update', scope: 'plugin', key: at.key, initial: {},
         set: { [kept]: projectNativeJsonValueForTransport({ id: kept, ...edit }) as JsonValue },
       })).then(result => result?.status === 'ready');
+      const keepsText = 'operations' in edit && designWaitingText(edit.operations).length > 0;
       const sendKept = async (send: () => Promise<void>, stopped: () => boolean) => {
         try {
           await send();
         } catch (error) {
-          if (!stopped() && (isPluginError(error) ? REFUSED.has(error.code) : !isDesignNetworkFailure(error))) answered(kept);
+          if (!keepsText && !stopped() && (isPluginError(error) ? REFUSED.has(error.code) : !isDesignNetworkFailure(error))) answered(kept);
           throw error;
         }
         if (!stopped()) answered(kept);
       };
-      return { send: sendKept, deviceSaved };
+      return { id: kept, send: sendKept, deviceSaved };
     },
     /** A restored change whose effect is already saved. */
     drop: answered,

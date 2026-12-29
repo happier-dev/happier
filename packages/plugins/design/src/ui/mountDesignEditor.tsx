@@ -114,7 +114,7 @@ import { createHostedDesignWork, duplicateDesignArtifact } from './designArtifac
 import { CopyToRepoForm, mergeCheckoutDraft, readRepoDesignEditor, RepoDesignEditorNotice, type CopyRepoCheckout, type DesignRepoEditorFailure, type DesignRepoEditorOpened } from './repoDesignEditor.js';
 import { importDesignFigmaFile } from './designFigmaImport.js';
 import { designFeedbackDraftKey, designMarkupDraftKey } from './editor/designMarkupDrafts.js';
-import { createDesignWaitingEdits, type DesignWaitingEdit } from './editor/designWaitingEdits.js';
+import { createDesignWaitingEdits, designWaitingText, type DesignWaitingEdit } from './editor/designWaitingEdits.js';
 import { designCheckoutOfflineMessage, errorMessage, failureText, isDesignCheckoutOffline, isDesignCommentOutcomeUnknown, isDesignNetworkFailure, refusalText, presentDesignActionFailure, readDesignHandoff, type DesignHandoff } from './designMessages.js';
 import { DESIGN_REFINEMENT_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
 import { observeDesignMarkupApproval, sendDesignMarkup, type WaitForDesignMarkupApproval } from './editor/designMarkupHandoff.js';
@@ -444,6 +444,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     keepDraftHistory?: () => void;
     deviceSaved?: Promise<boolean>;
     waitingText?: () => readonly string[];
+    recoverUnplacedText?: (snapshot: DesignWorkV1) => boolean;
   };
   type SaveRetry = {
     offline: boolean;
@@ -455,7 +456,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let offlineRetry: SaveRetry | undefined;
   type RefuseSave = (cause: unknown) => void;
   let pending = Promise.resolve<SaveRefusal | undefined>(undefined);
-  let showUnplacedText: (() => void) | undefined;
+  // Copies can share layer ids. Give back the last text typed for each frame and layer.
+  const unplacedText = new Map<string, Readonly<{ text: string; ids: readonly string[] }>>();
   let backgroundRemoval: Promise<SaveRefusal | undefined> | undefined;
   const storeCopy = 'artifactId' in opened ? opened.storeCopy : undefined;
   async function readStoreSaved() {
@@ -3754,7 +3756,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       { retrying: !retry.offline, retryMessage: retry.message }));
     const replay = pending;
     await Promise.all(sends);
-    if (!await replay && replay === pending && !stopped()) showUnplacedText?.();
+    if (!await replay && replay === pending && !stopped()) showUnplacedText();
   }
 
   function retryWhenReachable() {
@@ -3850,6 +3852,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           }
         }
         if (!root || input.signal.aborted) return;
+        if (retrying && !offline && canEdit && committed && write?.recoverUnplacedText?.(committed)) return;
         if (write && (offline || isPluginError(error) || !committed)) {
           const retry: SaveRetry = { offline, message, writes: [{ write, savesRestoredDraft }] };
           if (offline) offlineRetry = retry;
@@ -4137,9 +4140,22 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (saved) advanceWaitingFrame(frameId, local?.work.frames[frameId]);
         if (entry) repo?.pendingEdits.delete(entry);
       };
-      const write = keepWaitingSave(send, kept, local && !repo
-        ? () => operations.flatMap(operation => operation.op === 'set_text' && operation.text.trim() ? [operation.text] : [])
-        : undefined);
+      const typed = local && !repo ? designWaitingText(operations) : undefined;
+      const write = keepWaitingSave(send, kept, typed ? () => typed.map(operation => operation.text) : undefined);
+      if (typed?.length) {
+        write.recoverUnplacedText = snapshot => {
+          const unavailable = typed.some(operation => {
+            try {
+              editLinkedDesignLayers(snapshot, repoTokenModes, frameId, [operation], draftVersion);
+              return false;
+            } catch { return true; }
+          });
+          if (!unavailable) return false;
+          keepUnplacedText(frameId, typed, kept?.id);
+          showUnplacedText();
+          return true;
+        };
+      }
       if (entry && artifact) {
         write.keepDraftHistory = () => {
           if (recordedDraftHistory) return;
@@ -4164,9 +4180,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   /** Send again what an earlier visit left without an answer. A frame changed since then asks through Retry, like any late edit. */
   function restoreWaitingEdits(edits: readonly DesignWaitingEdit[]) {
     const continued = new Set<string>();
-    /** Text that has no place to go back to, by frame and layer (copies of one template share layer ids): the last one typed is the one to give back. */
-    const homeless = new Map<string, string>();
-    const homelessEdits: string[] = [];
     for (const waiting of edits) {
       if ('title' in waiting) {
         if (waiting.title === (draftTitle?.value ?? title)) waitingEdits.drop(waiting.id);
@@ -4189,31 +4202,48 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           changes = !sameDesignContent(editLinkedDesignLayers(work, repoTokenModes, frameId, operations, frameRevision + 1).work, work);
         } catch {
           // Its layers are already here, or are gone or locked. Typed text isn't thrown away with them.
-          const typed = operations.flatMap(operation => operation.op === 'set_text' && operation.text.trim() ? [operation] : []);
-          for (const { nodeId, text } of typed) homeless.set(JSON.stringify([frameId, nodeId]), text);
-          if (typed.length) { homelessEdits.push(id); continue; }
+          const typed = designWaitingText(operations);
+          if (typed.length) {
+            keepUnplacedText(frameId, typed, id);
+            continue;
+          }
         }
         if (!changes) { waitingEdits.drop(id); continue; }
       }
       edit(frameId, operations, undefined, { id, asks: !followsRead });
       continued.add(frameId);
     }
-    if (!homelessEdits.length) return;
-    const text = [...homeless.values()].join('\n\n');
-    const offerCopy = () => input.onStatus(say('plugins.design.ui.textWithoutLayer', 'The layer was deleted or locked, so this text wasn’t saved: “{text}”', { text }), {
+    showUnplacedText();
+  }
+
+  function keepUnplacedText(frameId: string, operations: ReturnType<typeof designWaitingText>, id?: string) {
+    for (const { nodeId, text } of operations) {
+      const key = JSON.stringify([frameId, nodeId]);
+      const ids = unplacedText.get(key)?.ids ?? [];
+      unplacedText.set(key, { text, ids: id === undefined ? ids : [...ids, id] });
+    }
+  }
+
+  function showUnplacedText() {
+    if (!unplacedText.size) return;
+    const offered = [...unplacedText];
+    const text = offered.map(([, entry]) => entry.text).join('\n\n');
+    input.onStatus(say('plugins.design.ui.textWithoutLayer', 'The layer was deleted or locked, so this text wasn’t saved: “{text}”', { text }), {
       label: say('plugins.design.ui.copy', 'Copy'),
       run: async () => {
-        if (showUnplacedText !== offerCopy) return;
-        // Where the clipboard is blocked the message stays, and the next visit offers the text again.
+        if (stopped() || offered.some(([key, entry]) => unplacedText.get(key) !== entry)) return;
+        // A blocked clipboard leaves the text available on this visit and the next.
         const current = pending;
         if (!await copyWaitingText(text)) return;
-        homelessEdits.forEach(waitingEdits.drop);
-        showUnplacedText = undefined;
-        if (current === pending && !stopped()) input.onStatus('');
+        for (const [key, entry] of offered) {
+          entry.ids.forEach(waitingEdits.drop);
+          if (unplacedText.get(key) === entry) unplacedText.delete(key);
+        }
+        if (current !== pending || stopped()) return;
+        if (unplacedText.size) showUnplacedText();
+        else input.onStatus('');
       },
     });
-    showUnplacedText = offerCopy;
-    offerCopy();
   }
 
   function replay(direction: DesignHistoryDirection, requested?: DesignLayerHistoryEntry | RestoreStep) {

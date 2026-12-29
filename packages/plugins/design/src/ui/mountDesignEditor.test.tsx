@@ -5983,6 +5983,51 @@ describe('Studio editing commands', () => {
         expect(f.nodes()[textId]).toMatchObject({ text: 'Typed offline' });
     });
 
+    it.each(['close', 'retry after deletion', 'retry while present'] as const)(
+        'settles a text conflict when the person chooses to %s', async choice => {
+            const f = await studio({ device: true, observeSaves: 'plain' });
+            const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+            const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+                .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+            await f.editFromAnotherStudio([{ op: 'set_text', nodeId: textId, text: 'Collaborator' }]);
+            await act(async () => {
+                layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+                layer().textContent = 'Text still waiting';
+                layer().dispatchEvent(new FocusEvent('blur'));
+            });
+            const run = () => act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
+            const retry = { label: 'Retry', run: expect.any(Function) };
+            const copy = [expect.stringContaining('Text still waiting'), { label: 'Copy', run: expect.any(Function) }] as const;
+            expect(f.status).toHaveBeenLastCalledWith(expect.any(String), retry);
+            if (choice !== 'retry while present') {
+                await f.editFromAnotherStudio([{ op: 'delete', nodeId: f.layerId }]);
+                await act(async () => f.publishRevision());
+            }
+
+            if (choice !== 'close') await run();
+            if (choice === 'retry while present') {
+                expect(f.nodes()[textId]).toMatchObject({ text: 'Text still waiting' });
+                expect(f.waitingEditCount()).toBe(0);
+                return;
+            }
+
+            const writeText = vi.fn(async (_text: string) => {}).mockRejectedValueOnce(new Error('blocked'));
+            vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+            if (choice === 'retry after deletion') {
+                expect(f.status).toHaveBeenLastCalledWith(...copy);
+                await run();
+            }
+            f.status.mockClear();
+            await f.reload();
+            expect(f.status).toHaveBeenLastCalledWith(...copy);
+            if (choice === 'close') await run();
+            expect(f.waitingEditCount()).toBe(1);
+            await run();
+            expect(writeText).toHaveBeenLastCalledWith('Text still waiting');
+            expect(f.waitingEditCount()).toBe(0);
+        },
+    );
+
     it.each(['deleted', 'locked'] as const)('gives text back when its layer was %s before it was saved', async state => {
         const f = await studio({ device: true });
         const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
