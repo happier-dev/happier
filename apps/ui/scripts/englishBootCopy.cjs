@@ -119,4 +119,7 @@ module.exports = function englishBootCopy({ types: t }) {
 module.exports.otherLocaleKeys = OTHER_LOCALES;
 
 /** The translation modules Metro bundles at the English root (either path separator). */
-module.exports.appliesTo = (filename) => /[\\/]sources[\\/]text[\\/]translations[\\/][^\\/]+\.ts$/.test(filename);
+// The launch failure panel has to work when app and locale chunks cannot load.
+module.exports.appliesTo = (filename) => !filename.endsWith('/launchShellLoadFailureTranslations.ts')
+  && !filename.endsWith('\\launchShellLoadFailureTranslations.ts')
+  && /[\\/]sources[\\/]text[\\/]translations[\\/][^\\/]+\.ts$/.test(filename);
