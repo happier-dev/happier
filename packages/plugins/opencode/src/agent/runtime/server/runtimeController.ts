@@ -247,6 +247,23 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   const liveMessageProjectionById = new Map<string, 'assistant' | 'suppressed'>();
   const livePartTypes = new Map<string, string>();
   const liveMessagesWithText = new Set<string>();
+  const openV1StepBySession = new Map<string, string>();
+  const v1RetryPublications = new Map<string, number>();
+  const transcriptPublicationId = (sessionId: string, messageId: string): string =>
+    buildOpenCodeRuntimeTranscriptLocalId(sessionId, messageId, v1RetryPublications.get(messageId));
+
+  const observeV1Step = (sessionId: string, part: Record<string, unknown> | null): void => {
+    const messageId = readNonBlankOpaqueIdentifier(part?.messageID);
+    if (!messageId) return;
+    if (part?.type === 'step-start') openV1StepBySession.set(sessionId, messageId);
+    if (part?.type === 'step-finish' && openV1StepBySession.get(sessionId) === messageId) openV1StepBySession.delete(sessionId);
+  };
+
+  const takeOpenV1Step = (sessionId: string): string | undefined => {
+    const messageId = openV1StepBySession.get(sessionId);
+    openV1StepBySession.delete(sessionId);
+    return messageId;
+  };
   const livePartTexts = new Map<string, { text: string; finished: boolean }>();
   let lastLiveReasoningPartId: string | null = null;
   let nextAssistantHistoryRefreshAtMs = 0;
@@ -1021,7 +1038,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           ? { turnId: hostTurnId } : {}),
         emittedAtMs: Date.now(),
         agentId: 'opencode',
-        localId: buildOpenCodeRuntimeTranscriptLocalId(state.providerSessionId, messageId),
+        localId: transcriptPublicationId(state.providerSessionId, messageId),
         body: {
           type: 'message',
           message: text,
@@ -1385,7 +1402,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             ...projectOpenCodeRuntimeScope(params.scope),
             emittedAtMs: Date.now(),
             agentId: 'opencode',
-            localId: buildOpenCodeRuntimeTranscriptLocalId(projectionSessionId, messageId),
+            localId: transcriptPublicationId(projectionSessionId, messageId),
             body: {
               type: 'message',
               message: text,
@@ -2095,6 +2112,11 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       return;
     }
     if (child.status !== 'running') return;
+    if (dialect === 'v1' && type === 'session.status' && readStatusType(properties.status) === 'retry') {
+      const messageId = takeOpenV1Step(childSessionId);
+      if (messageId) childTranscriptText.discardPendingText(childSessionId, messageId);
+      return;
+    }
     if (type === 'question.asked') { await handleQuestionAsked(properties); return; }
     if (type === 'permission.asked') { await handlePermissionAsked(properties); return; }
     const outcome = properties.executionOutcome;
@@ -2126,6 +2148,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     }
     if (type === 'message.part.updated' || type === 'message.part.created') {
       const part = asRecord(properties.part);
+      if (dialect === 'v1') observeV1Step(childSessionId, part);
       const tool = readOpenCodeToolPart(part);
       if (tool) {
         // Pending tool parts precede the input and title of the permanent transcript call.
@@ -2218,7 +2241,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     const attentionAbortController = !previous || (options?.resume && previous.status !== 'running')
       ? new AbortController()
       : previous.attentionAbortController;
-    if (status !== 'running') attentionAbortController.abort('OpenCode child ended');
+    if (status !== 'running') {
+      openV1StepBySession.delete(childSessionId);
+      attentionAbortController.abort('OpenCode child ended');
+    }
     providerNativeChildSessions.set(childSessionId, { info, status, attentionAbortController });
     const title = normalizeString(info.title);
     const agentKind = readNonBlankOpaqueIdentifier(info?.agent);
@@ -2379,6 +2405,13 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       });
   };
 
+  const retractAssistantText = (sessionId: string, messageId: string, turnId: string): void => {
+    publishRuntimeEvent({
+      kind: 'transcript-message-retracted', ...projectOpenCodeRuntimeScope(params.scope),
+      emittedAtMs: Date.now(), turnId, messageIds: [transcriptPublicationId(sessionId, messageId)],
+    });
+  };
+
   const handleProviderEvent = async (event: unknown, initialConnection = false): Promise<void> => {
     const { type, properties, directory: eventDirectory, sessionId: eventSessionId } = readProviderEvent(event);
     if (!type || (eventDirectory && eventDirectory !== params.directory)) return;
@@ -2455,11 +2488,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           if (liveMessagesWithText.has(messageId) || state.currentTurnPublishedAssistantMessageIds.has(providerMessageKey)) {
             // The failed row stays in provider history even after its live text is retracted.
             state.emittedAssistantMessageIds.add(providerMessageKey);
-            publishRuntimeEvent({
-              kind: 'transcript-message-retracted', ...projectOpenCodeRuntimeScope(params.scope),
-              emittedAtMs: Date.now(), turnId: state.activeTurnId,
-              messageIds: [buildOpenCodeRuntimeTranscriptLocalId(eventSessionId, messageId)],
-            });
+            retractAssistantText(eventSessionId, messageId, state.activeTurnId);
           }
         }
         const retryStatus = asRecord(properties.status);
@@ -2588,6 +2617,21 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     }
 
     if (type === 'session.status') {
+      if (dialect === 'v1' && eventSessionId && eventSessionId === state.providerSessionId
+        && readStatusType(properties.status) === 'retry') {
+        const messageId = takeOpenV1Step(eventSessionId);
+        if (messageId && state.activeTurnId && state.turnInFlight && state.currentTurnObservedMessageIds.has(messageId)) {
+          const providerMessageKey = buildOpenCodeProviderSessionMessageKey(eventSessionId, messageId);
+          const hadLiveText = liveMessagesWithText.delete(messageId);
+          const hadCommittedText = state.currentTurnPublishedAssistantMessageIds.delete(providerMessageKey);
+          if (hadLiveText || hadCommittedText) {
+            retractAssistantText(eventSessionId, messageId, state.activeTurnId);
+            // V1 retries the step on the same native message; only the App row changes identity.
+            v1RetryPublications.set(messageId, (v1RetryPublications.get(messageId) ?? 0) + 1);
+            state.emittedAssistantMessageIds.delete(providerMessageKey);
+          }
+        }
+      }
       // V1 persists every user part before reporting busy. The earlier message.updated
       // announces the identity, but the row may still be missing its later parts.
       if (eventSessionId && eventSessionId === state.providerSessionId && readStatusType(properties.status) === 'busy') {
@@ -2605,6 +2649,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     }
 
     if (type === 'session.idle') {
+      if (eventSessionId) openV1StepBySession.delete(eventSessionId);
       await handleStatus({ type: 'idle' }, {
         observePromptAcceptance: eventSessionId === state.providerSessionId,
         forceHistoryRefresh: true,
@@ -2616,6 +2661,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
 
     if (type === 'message.part.updated' || type === 'message.part.created') {
       const rawPart = asRecord(properties.part);
+      if (dialect === 'v1' && eventSessionId && eventSessionId === state.providerSessionId) observeV1Step(eventSessionId, rawPart);
       const partId = readNonBlankOpaqueIdentifier(rawPart?.id);
       if (partId) livePartTypes.set(partId, normalizeString(rawPart?.type));
       const messageId = readNonBlankOpaqueIdentifier(rawPart?.messageID) ?? '';
@@ -3045,7 +3091,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   const publishLiveText = (messageId: string, partId: string, partType: string, text: string,
     frame: string, frameLength: number, finished: boolean): void => {
     if (!state.activeTurnId || !state.providerSessionId) return;
-    const publicationId = partType === 'text' ? buildOpenCodeRuntimeTranscriptLocalId(state.providerSessionId, messageId) : undefined;
+    const publicationId = partType === 'text' ? transcriptPublicationId(state.providerSessionId, messageId) : undefined;
     params.ctx.logger.debug('[OpenCodeServer] native text frame', { ...projectOpenCodeRuntimeScope(params.scope),
       providerSessionId: state.providerSessionId, turnId: state.activeTurnId, messageId, partId, partType, frame,
       frameLength, publishedLength: text.length, finished, ...(publicationId ? { publicationId } : {}),
@@ -3217,6 +3263,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       livePartTypes.clear();
       livePartTexts.clear();
       liveMessagesWithText.clear();
+      openV1StepBySession.clear();
+      v1RetryPublications.clear();
       state.emittedAssistantMessageIds.clear();
       observedExternalUserMessageIds.clear();
       deliveredNativePromptProjected = false;
@@ -3840,6 +3888,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       livePartTypes.clear();
       livePartTexts.clear();
       liveMessagesWithText.clear();
+      openV1StepBySession.clear();
+      v1RetryPublications.clear();
       promptModel = null;
       promptAgent = null;
       selectedNativeVariant = undefined;

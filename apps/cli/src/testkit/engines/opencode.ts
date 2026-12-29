@@ -779,12 +779,16 @@ export const withOpenCodeEngine = (
         const path = new URL(pathAndQuery, 'http://127.0.0.1:4096').pathname;
         if (path === '/api/info') return answer(null, 404);
         if (path === '/global/health') return answer({ healthy: true, version: '1.2.20' });
+        const sessionInfo = (id: string, messages: Message[]) => ({ id, directory: cwd,
+          time: { created: 1, updated: Math.max(1, ...messages.map(message => Number((message.info.time as Row).completed ?? 1))) } });
         if (path === '/experimental/session' || path === '/session') {
-          return answer([...conversations].map(([id, messages]) => ({ id, directory: cwd,
-            time: { created: 1, updated: Math.max(1, ...messages.map(message => Number((message.info.time as Row).completed ?? 1))) } })));
+          return answer([...conversations].map(([id, messages]) => sessionInfo(id, messages)));
         }
         const [, area, id, action] = path.split('/');
-        return area === 'session' && action === 'message' ? answer(conversations.get(id!)) : answer([]);
+        const messages = id && area === 'session' ? conversations.get(id) : undefined;
+        if (!id || !messages) return answer(null, 404);
+        return action === 'message' ? answer(messages)
+          : action === undefined ? answer(sessionInfo(id, messages)) : answer(null, 404);
       },
       async finishTurn(steeredAnswer) {
         const running = readTurn();

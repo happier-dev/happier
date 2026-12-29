@@ -8,6 +8,7 @@ import { applyReducedMessages, type OrderedTranscript } from '@happier-dev/sessi
 import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
 import { resolveToolStatusIndicatorKind } from '@happier-dev/session-core/tools';
+import { pageOpenCodeTranscript } from '../../../../../packages/plugins/opencode/src/agent/surfaces/sessions/external/pageTranscript';
 import { resolveToolTranscriptSidechainId } from '../../../../ui/sources/components/tools/shell/views/resolveToolTranscriptSidechainId';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -18,6 +19,7 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { createRunParentSession, ENGINE_MACHINE_ID, openSession, startRun, withRuntimeObserver } from './host';
 import { withOpenCodeEngine } from './opencode';
+import v1Retry from './recordings/opencode-v1-retry.json';
 import twoThoughts from './recordings/opencode-two-thoughts.json';
 import type { SimulatedEngine } from './types';
 
@@ -724,6 +726,132 @@ it.each([
     }
     expect(rows()).toContain('P7-WHOLE-V1');
     expect(rows()).not.toContain('P7-PARTIAL-V1');
+  } finally { await conversation.dispose(); }
+}));
+
+function v1RetryPlayback(recording: keyof typeof v1Retry.cases) {
+  const capture = v1Retry.cases[recording];
+  const shift = Date.now() - capture.start;
+  // Move the capture's wall clock into this turn, keeping the vendor clock order.
+  const adaptTimes = (frames: readonly unknown[]) => JSON.parse(JSON.stringify(frames), (_key, value: unknown) =>
+    typeof value === 'number' && value >= 1798500000000 ? value + shift : value) as unknown[];
+  return { frames: capture.output, idle: adaptTimes(capture.idle), adaptTimes };
+}
+
+it.each([
+  { surface: 'Session', recording: '1.19.6 answer', expected: ['WHOLE'] },
+  { surface: 'kept Run', recording: '1.19.0 answer', expected: ['WHOLE'] },
+  { surface: 'one-time Run', recording: '1.19.6 answer', expected: ['WHOLE'] },
+  { surface: 'Session', recording: '1.19.6 tool', expected: ['BEFORE_TOOL', 'WHOLE'] },
+  { surface: 'Session', recording: '1.19.6 thinking', expected: ['WHOLE'] },
+  { surface: 'Session', recording: '1.19.6 helper', expected: ['PARENT_BEFORE', 'WHOLE', 'PARENT_WHOLE'] },
+] as const)('streams OpenCode V1 drafts and withdraws cut answers in a $surface ($recording)', ({ surface, recording, expected }) => withOpenCodeEngine(async engine => {
+  const liveRunText: string[] = [];
+  const conversation = surface === 'Session'
+    ? await openSession(engine, 'V1CUT prompt')
+    : await startRun(engine, 'V1CUT prompt', {
+      ...(surface === 'one-time Run' ? { bounded: true as const, ioMode: 'streaming' as const } : {}),
+      attached: createRunParentSession(engine),
+      exposeDrafts: true,
+      observeMessage(message) {
+        if (message.type === 'model-output' && message.textDelta !== undefined) liveRunText.push(message.textDelta);
+      },
+    });
+  type Row = ReturnType<typeof conversation.readAppTranscriptSources>['rows'][number];
+  const appRows = () => conversation.readAppTranscriptSources().rows;
+  const checkNoCuts = (value: unknown) => expect(JSON.stringify(value)).not.toMatch(/CUT[12]/);
+  const checkRows = (rows: readonly Row[]) => {
+    checkNoCuts(rows);
+    const parts = rows.flatMap(row => row.role === 'agent' ? row.content : []);
+    expect(parts.flatMap(part => part.type === 'text' && part.text.length > 0 ? [part.text] : [])).toEqual(expected);
+    if (recording === '1.19.6 thinking') {
+      expect(parts.flatMap(part => part.type === 'thinking' ? [part.thinking] : []).join('')).toMatch(/THINK1.*THINK2.*THINK3/s);
+    }
+    if (recording === '1.19.6 tool') expect(JSON.stringify(rows)).toContain('V1CUT_SAMPLE');
+  };
+  const { frames, idle, adaptTimes } = v1RetryPlayback(recording);
+  const helper = recording === '1.19.6 helper';
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    let offset = 0;
+    for (const [index, frame] of frames.entries()) {
+      if (frame.type !== 'session.status' || !('status' in frame.properties) || frame.properties.status?.type !== 'retry') continue;
+      await engine.vendor.replay!(adaptTimes(frames.slice(offset, index)));
+      const cut = 'CUT' + ('attempt' in frame.properties.status ? frame.properties.status.attempt : '');
+      if (helper) {
+        // V1 text is pending in the helper until its transcript settles.
+        await vi.waitFor(() => expect(JSON.stringify(appRows())).toContain('PARENT_BEFORE'));
+        checkNoCuts(appRows());
+      } else if (surface === 'one-time Run') {
+        await vi.waitFor(() => expect(liveRunText.join('')).toContain(cut));
+      } else {
+        await vi.waitFor(() => expect(JSON.stringify(appRows())).toContain(cut));
+        if (recording === '1.19.6 thinking') {
+          expect(JSON.stringify(appRows())).toContain(cut.replace('CUT', 'THINK'));
+        }
+      }
+      await engine.vendor.replay!(adaptTimes([frame]));
+      await vi.waitFor(() => checkNoCuts(appRows()));
+      offset = index + 1;
+    }
+    const finalDelta = frames.findIndex((frame, index) => index >= offset
+      && frame.type === 'message.part.delta' && 'delta' in frame.properties
+      && frame.properties.delta === (helper ? 'PARENT_WHOLE' : 'WHOLE'));
+    expect(finalDelta).toBeGreaterThan(offset);
+    await engine.vendor.replay!(adaptTimes(frames.slice(offset, finalDelta + 1)));
+    await vi.waitFor(() => expect(surface === 'one-time Run' ? liveRunText.join('') : JSON.stringify(appRows()))
+      .toContain(helper ? 'PARENT_WHOLE' : 'WHOLE'));
+    await engine.vendor.replay!(adaptTimes(frames.slice(finalDelta + 1)));
+    await engine.vendor.replay!(idle);
+    expect(await conversation.outcome()).toEqual(COMPLETED);
+    if ('readRunResponse' in conversation) {
+      if (surface === 'one-time Run') {
+        await conversation.waitForRunTerminal();
+        expect(liveRunText.join('')).toMatch(/CUT1.*CUT2.*WHOLE/s);
+      }
+      expect(await conversation.readRunResponse()).toMatchObject({ latestToolResult: 'WHOLE' });
+    }
+    checkRows(appRows());
+    const page = await pageOpenCodeTranscript({
+      source: { kind: 'opencodeServer', managedEndpoint: true, directory: engine.cwd },
+      dialect: 'v1',
+      providerSessionId: engine.vendor.prompts[0]!.conversation,
+      managedEndpointRead: engine.vendor.readHistory,
+      direction: 'older',
+      maxBytes: 100_000,
+      maxItems: 20,
+    });
+    checkNoCuts(page.items);
+    const historyText = page.items.flatMap(({ raw }) => {
+      if (raw.role !== 'agent' || raw.content.type !== 'acp') return [];
+      const data = raw.content.data;
+      return data && typeof data === 'object' && 'type' in data && data.type === 'message' && 'message' in data
+        ? [data.message] : [];
+    });
+    expect(historyText).toEqual(expected.filter(text => !helper || text !== 'WHOLE'));
+    const reopened = await conversation.reopen(null);
+    try {
+      checkRows(reopened.readAppTranscriptSources().rows);
+    } finally { await reopened.dispose(); }
+  } finally { await conversation.dispose(); }
+}));
+
+it('keeps the OpenCode V1 answer the person saw before stopping an unfinished step', () => withOpenCodeEngine(async engine => {
+  const conversation = await openSession(engine, 'V1CUT prompt');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const { frames, adaptTimes } = v1RetryPlayback('1.19.6 answer');
+    const beforeRetry = frames.findIndex(frame => frame.type === 'session.status'
+      && 'status' in frame.properties && frame.properties.status?.type === 'retry');
+    await engine.vendor.replay!(adaptTimes(frames.slice(0, beforeRetry)));
+    await vi.waitFor(() => expect(JSON.stringify(conversation.readAppTranscriptSources().rows)).toContain('CUT1'));
+    await conversation.stop();
+    expect(await conversation.outcome()).toMatchObject({ status: 'cancelled' });
+    expect(JSON.stringify(conversation.readAppTranscriptSources().rows)).toContain('CUT1');
+    const reopened = await conversation.reopen(null);
+    try {
+      expect(JSON.stringify(reopened.readAppTranscriptSources().rows)).toContain('CUT1');
+    } finally { await reopened.dispose(); }
   } finally { await conversation.dispose(); }
 }));
 

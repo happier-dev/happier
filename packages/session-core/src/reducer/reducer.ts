@@ -820,6 +820,8 @@ export function reducer(
         let message = convertReducerMessageToMessage(existing, state, undefined, changed);
         if (message) {
             newMessages.push(message);
+        } else {
+            removedRootMessageIds.add(id);
         }
     }
 
