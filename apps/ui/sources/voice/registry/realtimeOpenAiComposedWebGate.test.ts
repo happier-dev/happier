@@ -15,6 +15,7 @@ import { type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machi
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { log } from '@/log';
+import { t } from '@/text';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -3442,7 +3443,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         expect(call.replyRequests()).toBe(beforeSettlement + 1);
         return;
       }
-      await vi.waitFor(() => expect(call.forcedWords()).toEqual(['Sent to Cedar Plan']));
+      const cedarQueued = t('voiceSurface.sessionSendQueued', { title: 'Cedar Plan' });
+      await vi.waitFor(() => expect(call.forcedWords()).toEqual([cedarQueued]));
       // Sync reports the first Agent's answer before the app finishes speaking its receipt.
       const address = { serverId, sessionId: 'cedar-plan' };
       useVoiceTargetStore.getState().setPrimaryActionSessionAddress(address);
@@ -3455,7 +3457,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       finish('continued_turn', [tool('second', second)]);
       await vi.waitFor(() => expect(result('second'), JSON.stringify(result('second')))
         .toMatchObject({ ok: true, status: 'accepted', title: 'Willow Plan' }));
-      await vi.waitFor(() => expect(call.forcedWords()).toEqual(['Sent to Cedar Plan', 'Sent to Willow Plan']));
+      await vi.waitFor(() => expect(call.forcedWords()).toEqual([cedarQueued, t('voiceSurface.sessionSendQueued', { title: 'Willow Plan' })]));
       await call.playForcedWords();
       await vi.waitFor(() => expect(call.replyRequests()).toBe(replyRequests + 3));
       call.beginReply('final_reply');

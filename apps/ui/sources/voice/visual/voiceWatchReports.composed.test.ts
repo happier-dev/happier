@@ -1214,7 +1214,7 @@ describe('a Session watched by speaking', () => {
                 expect(await tool).toMatchObject({ status: 'accepted', title: 'Harbour' });
             }
             if (reply === 'none') {
-                const confirmation = `${t('session.askRecord.sentTo')} Harbour`;
+                const confirmation = t('voiceSurface.sessionSendQueued', { title: 'Harbour' });
                 await vi.waitFor(() => expect(call.forcedWords()).toEqual([confirmation]));
                 const before = call.replyRequests();
                 await call.playForcedWords();

@@ -71,7 +71,7 @@ export function announceVoiceReplyAwaited(
   signal?: AbortSignal,
 ): void {
   const text = presentation.waitingBehindBlockedMessage
-    ? t('voiceSurface.sessionSendBehindBlockedMessage')
+    ? t('voiceSurface.sessionReplyBlocked')
     : t('voiceSurface.sessionReplyAwaited', { title: presentation.title });
   announceWhileToolWaits(text, playHostText, signal);
 }

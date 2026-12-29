@@ -789,7 +789,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
         expect([received, sentences()]).toEqual([[], []]);
         return;
       }
-      const waiting = blocked ? t('voiceSurface.sessionSendBehindBlockedMessage') : t('voiceSurface.sessionReplyAwaited', {});
+      const waiting = blocked ? t('voiceSurface.sessionReplyBlocked') : t('voiceSurface.sessionReplyAwaited', {});
       await waitForTestEvent(FakeWebSocket.subscribe, () => expect(sentences()).toHaveLength(1));
       expect(sentences()).toEqual([waiting]);
       await waitForTestEvent(environment.subscribeNetwork, () => expect(received).toHaveLength(1));

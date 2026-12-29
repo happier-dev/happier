@@ -14,6 +14,7 @@ import {
   VOICE_TOOL_RESULTS_JSON_PREFIX,
   renderPromptPlanV1,
 } from '@happier-dev/protocol';
+import { VOICE_SEND_BOUND_SESSION_GUIDANCE } from '@happier-dev/protocol/actions/actionInputVoiceGuidance';
 
 import {
   GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_ID,
@@ -267,14 +268,14 @@ describe('voiceAgentPrompt', () => {
       digest: createHash('sha256').update(rendered, 'utf8').digest('hex'),
     }).toEqual({
       id: 'happier.global_voice_agent',
-      revision: 27,
+      revision: 28,
       blockIds: [
         'voice.global_agent.identity',
         'voice.global_agent.authority',
         'voice.global_agent.custody',
         'voice.global_agent.results',
       ],
-      digest: '5dbc7ce4cddac938c28db6dd1aa90e68c154094fba2a2bbdbf9a7555780e8c6b',
+      digest: 'd838d2f355d3eff32c5b1621fffff694ce192771d96ac0fb38fd9b03692216a9',
     });
 
     expect(rendered).toContain("Happier's global Voice agent");
@@ -498,7 +499,7 @@ describe('voiceAgentPrompt', () => {
     expect(codingToolkitPrompt).toContain('For coding follow-ups, send with session_message_send. Copy a spoken Session name into sessionTitle.');
     expect(codingToolkitPrompt).not.toContain('Preserve exact identifiers for other targets.');
 
-    expect(localPrompt).toContain('Use null only when no name was spoken and the person means the open Session');
+    expect(localPrompt).toContain(VOICE_SEND_BOUND_SESSION_GUIDANCE);
     expect(localPrompt).toContain('Only include arguments you know from the active session');
     expect(localPrompt).toContain('Speak about session titles, machine labels, workspace names, backend names, model labels, and other human-readable labels instead of raw ids');
     expect(localPrompt).toContain('for the already selected Session, say "the session" without repeating its full title');

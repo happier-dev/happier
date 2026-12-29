@@ -1526,7 +1526,8 @@ describe('voice tool handlers', () => {
     { outcome: 'held and refused', sharing: false },
   ])('reads the native fanout send result as $outcome with sharing $sharing', async ({ outcome, sharing }) => {
     const { redactVoiceToolResultForProvider } = await import('@/voice/context/redactVoiceToolResult');
-    const { readActionReadoutDisposition, resolveSpokenActionOutcome } = await import('@/voice/context/spokenActionOutcome');
+    const { readActionReadoutDisposition } = await import('@/voice/context/spokenActionOutcome');
+    const { resolveVoiceToolResultHumanSummary } = await import('@/voice/context/resolveVoiceToolResultHumanSummary');
     const { t } = await import('@/text');
     const previous = account.request.getMockImplementation();
     if (!previous) throw new Error('Voice Home boundary is missing');
@@ -1562,9 +1563,13 @@ describe('voice tool handlers', () => {
         shareFilePaths: sharing, shareSessionSummary: sharing, shareRecentMessages: sharing,
         sharePermissionRequests: sharing, shareDeviceInventory: sharing,
       });
-      expect(resolveSpokenActionOutcome({ t: 'sendSessionMessage', args, result })).toBe(accepted
-        ? t('session.askRecord.sent') : `${t('session.askRecord.unsure')}. ${t('session.askRecord.unsureHint')}`);
-      expect(readActionReadoutDisposition(result)).toBe(accepted ? undefined : 'end');
+      const names = sharing ? ['S1 summary', 'S2 summary']
+        : [1, 2].map(number => t('voiceSurface.sessionSendBatchRecipient', { number }));
+      expect(resolveVoiceToolResultHumanSummary({ toolName: 'sendSessionMessage', toolInput: args, toolResult: result,
+        shareSessionSummary: sharing, shareFilePaths: sharing })).toBe(accepted
+        ? names.map(title => t('voiceSurface.sessionSendQueued', { title })).join('\n')
+        : `${names[0]}: ${t('errors.sessionHeldByPerson')}\n${names[1]}: ${t('session.askRecord.notSent')}. ${t('errors.permissionDenied')}`);
+      expect(readActionReadoutDisposition(result)).toBe(accepted ? 'told' : 'end');
       expect(result).toMatchObject({ ok: true, kind: 'fanout', results: expected });
     } finally {
       account.request.mockImplementation(previous);
@@ -3130,11 +3135,12 @@ describe('voice tool handlers', () => {
     expectVoicePendingInput('s2', 'Send the notes.');
     const { resolveSpokenActionOutcome } = await import('@/voice/context/spokenActionOutcome');
     const { t } = await import('@/text');
+    const queued = t('voiceSurface.sessionSendQueued', { title: reference.sessionTitle });
     expect(resolveSpokenActionOutcome({ t: 'sendSessionMessage', args: input, result: send }), JSON.stringify({
       send, storedBlockedCount: storage.getState().sessions[session.id]?.pendingBlockedCount,
     })).toBe(pendingBlockedCount > 0
-      ? t('voiceSurface.sessionSendBehindBlockedMessage')
-      : `${t('session.askRecord.sentTo')} ${reference.sessionTitle}`);
+      ? `${queued}. ${t('voiceSurface.sessionSendBehindBlockedMessage')}`
+      : queued);
   });
 
   it('finds a Session by its name beside the hidden Session that keeps Voice’s own history, not while the rest of the list can’t be read', async () => {

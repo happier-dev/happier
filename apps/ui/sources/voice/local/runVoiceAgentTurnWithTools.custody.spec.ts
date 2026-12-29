@@ -479,7 +479,7 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     expect(replay.toolResultBatches[0]).toEqual(result.toolResultBatches[0]);
   });
 
-  it('acknowledges delegated delivery without predicting approval', async () => {
+  it('acknowledges a queued message without predicting approval', async () => {
     await prepareSession();
     queueSend('delegated-write', 'Write the requested file.', { reply: 'none' });
     queueFinal('The session needs your approval before running a terminal command.');
@@ -494,7 +494,7 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     expect(targetPendingRequests()).toHaveLength(1);
     expect(result.toolResultBatches[0]?.[0]?.result).toMatchObject({ ok: true, status: 'accepted' });
     expect(spoken).toHaveLength(1);
-    expect(spoken[0]).toMatch(/sent/i);
+    expect(spoken[0]).toBe(t('voiceSurface.sessionSendQueued', {}));
     expect([...spoken, ...streamed].join(' ')).not.toMatch(/approv|permission|terminal command/i);
     expect(result.assistantTurns).toEqual(spoken);
   });
@@ -653,7 +653,7 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
       expect(targetPendingRequests()).toHaveLength(firstAccepted ? 1 : 0);
       expect(nativeSpeech).toEqual([]);
       const question = `${t('session.askRecord.notSent')}. ${t('errors.sessionNotSelected')}`;
-      const readout = firstAccepted ? `${t('session.askRecord.sentTo')} Cedar. ${question}` : question;
+      const readout = firstAccepted ? `${t('voiceSurface.sessionSendQueued', { title: 'Cedar' })}. ${question}` : question;
       expect(result.assistantTurns).toEqual([readout]);
       expect(presented).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ assistantText: readout }));
 

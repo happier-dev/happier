@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { t } from '@/text';
+
 import { createRealtimeToolBarrierForVoiceHandlers } from './defaultRealtimeToolBarrier';
 import { resolveVoiceToolEffectClass } from './handlers';
 
@@ -122,8 +124,8 @@ describe('default realtime tool barrier integration', () => {
     { told: 'a discard with nothing more to say', toolName: 'action_execute', actionId: 'approval.request.decide',
       result: { ok: true, result: { status: 'executed', artifactId: 'request-1', execution: { ok: true, result: { success: true, entries: [],
         outcome: { v: 1, kind: 'succeeded', nextActions: [] } } } } }, says: undefined },
-    { told: 'a message that was sent without sharing the title', result: { ok: true, status: 'accepted', localId: 'message-1' },
-      says: 'Sent', continuesAfterReadout: true },
+    { told: 'a queued message without sharing the title', result: { ok: true, status: 'accepted', localId: 'message-1' },
+      says: t('voiceSurface.sessionSendQueued', {}), continuesAfterReadout: true },
     { told: 'a call the model can correct', result: { ok: false, errorCode: 'invalid_parameters' }, says: undefined },
   ])('reports the Action outcome and settles its readout: $told', async ({ toolName = 'sendSessionMessage', actionId = 'session.message.send', result, says, continuesAfterReadout }) => {
     const readouts: unknown[] = [];
@@ -143,8 +145,8 @@ describe('default realtime tool barrier integration', () => {
   });
 
   it.each([
-    { status: 'accepted', finalText: 'Sent to Canal', continues: true },
-    { status: 'rejected', finalText: 'Not sent', continues: undefined },
+    { status: 'accepted', finalText: t('voiceSurface.sessionSendQueued', { title: 'Canal' }), continues: true },
+    { status: 'rejected', finalText: t('session.askRecord.notSent'), continues: undefined },
   ])('reads an accepted send and then a $status send in call order', async ({ status, finalText, continues }) => {
     const continueResponse = vi.fn(async () => {});
     const barrier = createRealtimeToolBarrierForVoiceHandlers({
@@ -162,10 +164,10 @@ describe('default realtime tool barrier integration', () => {
         call({ callId: 'second', order: 1, toolName: 'sendSessionMessage', arguments: { sessionTitle: 'Canal', message: 'Test' } }),
         call({ callId: 'first', toolName: 'sendSessionMessage', arguments: { sessionTitle: 'Ridge', message: 'Test' } }),
       ] });
-      expect(continueResponse.mock.calls).toEqual([[
-        'response-1', expect.any(AbortSignal), expect.anything(), undefined, `Sent to Ridge\n${finalText}`,
-        ...(continues ? [continues] : []),
-      ]]);
+      const ridgeQueued = t('voiceSurface.sessionSendQueued', { title: 'Ridge' });
+      expect(continueResponse).toHaveBeenCalledExactlyOnceWith(
+        'response-1', expect.any(AbortSignal), expect.anything(), undefined, `${ridgeQueued}\n${finalText}`, continues, false,
+      );
     } finally { barrier.dispose(); }
   });
 

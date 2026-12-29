@@ -215,7 +215,8 @@ export function resolveVoiceToolResultHumanSummary(params: VoiceToolResultSummar
     // Keep the runtime boundary fail-closed for untyped, legacy, or malformed callers too.
     const shareFilePaths = params.shareFilePaths === true;
     const shareSessionSummary = params.shareSessionSummary === true;
-    const outcome = resolveSpokenActionOutcome({ t: params.toolName, args: params.toolInput, result: params.toolResult });
+    const outcome = resolveSpokenActionOutcome({ t: params.toolName, args: params.toolInput, result: params.toolResult },
+        { voiceShareSessionSummary: shareSessionSummary, voiceShareFilePaths: shareFilePaths });
     if (outcome) return typeof outcome === 'string' ? maybeRedact(outcome, shareFilePaths)
         : params.outcomeOnly ? outcome : null;
     // The Local carrier reads Browser reviews from the same presenter as the handback readout.

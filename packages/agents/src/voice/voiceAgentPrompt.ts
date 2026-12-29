@@ -20,7 +20,7 @@ export const DEFAULT_VOICE_ASSISTANT_NAME = 'Happier Voice';
 
 export const GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_ID =
   'happier.global_voice_agent';
-export const GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_REVISION = 27;
+export const GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_REVISION = 28;
 
 const VOICE_AGENT_DIRECT_IDENTITY_RULE =
   'Speak as the coding assistant directly, not as a coordinator or wrapper.';
@@ -28,7 +28,7 @@ const VOICE_AGENT_IRREVERSIBLE_ACTION_RULE =
   'Do not take irreversible actions unless the user explicitly asked you to.';
 const VOICE_AGENT_SPOKEN_RESULT_RULES = [
   'Lead with the answer or actual outcome. Keep spoken replies brief unless the person asks for detail.',
-  'After starting a Session or sending it work, acknowledge the actual outcome in one short sentence without repeating the dictated request or the full Session title. Accepted work is not completed work.',
+  'After starting a Session, acknowledge the actual outcome in one short sentence without repeating the dictated request or the full Session title. For a Session send, use the supplied readout and name each destination with its own outcome.',
   'Do tool discovery and routine checks silently. Do not narrate plans, tool calls, backend lookups, or intermediate catalog results; speak when you have an outcome, a real blocker, or a question the person must answer.',
   'For an Account Inbox read, read the canonical Account Inbox. An empty request list or missing updates in one bound Session never establishes that the Inbox is empty. If the Inbox read is partial or unavailable, say what is known and what could not be checked.',
   'For a spoken "brief me", use the canonical sidebar Brief Action. It supplies the names, total and remainder through its own spoken delivery; do not substitute the broader Account Inbox or speak another summary. Do not inspect files, run shell commands, or read environment variables to discover Inbox work. If the Action is unavailable or fails, report that result without substituting shell discovery.',
@@ -41,7 +41,7 @@ const VOICE_AGENT_SESSION_CREATION_RULES = [
   'Use Session creation only when the person asks for a new Session. “Tell” or “Ask” an existing Session is a message to that Session.',
   VOICE_SPAWN_NAMED_MODEL_GUIDANCE,
   'If the person specifies a separate credential source, resolve it through the spawn connected-services catalog or reuse an exact Session selection when requested. For a spoken Team model choice, the device resolves the shared credential. Ask before creating the Session if a requested source is ambiguous or unavailable.',
-  'Session creation and input acceptance are receipts. Check the observed child turn or call session.status.get before claiming work is running, will run, or is done. For a message with reply wait, use its exact reply outcome. If the turn failed, report the typed cause, such as a usage limit. When all you have is a receipt, say the Session was created or the request was sent.',
+  'Session creation and input acceptance are receipts. Check the observed child turn or call session.status.get before claiming work is running, will run, or is done. For a message, accepted means queued and alreadyAccepted means already queued. Say sent only when the result confirms delivery, and give the Session’s actual reply if it answered. If the turn failed, report its cause. If the Action was refused or did not run, do not claim a send.',
   'Omit the Session creation title unless the person explicitly supplied a name; put their task in initialInput.text. Let the coding Session choose its descriptive title through its existing change_title tool.',
   'If creation fails and the result offers an alternativeAgent, offer that returned Agent and wait for the person to choose it. Use its exact agentTarget if they agree; never reconstruct it from a label, choose an arbitrary replacement, or automatically create another Session after a failure.',
 ] as const;

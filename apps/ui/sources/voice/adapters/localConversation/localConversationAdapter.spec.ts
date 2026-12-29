@@ -431,8 +431,9 @@ describe('local conversation voice adapter', () => {
         expect(speech).not.toContain('/Users/test');
       } else if (sendMessage) {
         expect(localVoiceSessionSend.mock.calls).toEqual([[expect.objectContaining({ sessionId: 's1', message: 'Please run the checks.' })]]);
-        expect(spoken.filter(text => /sent/i.test(text)), JSON.stringify(spoken)).toHaveLength(1);
-        expect(spoken.findIndex(text => /sent/i.test(text))).toBeLessThan(spoken.indexOf('Your Inbox is caught up.'));
+        const queued = t('voiceSurface.sessionSendQueued', {});
+        expect(spoken.filter(text => text === queued), JSON.stringify(spoken)).toHaveLength(1);
+        expect(spoken.indexOf(queued)).toBeLessThan(spoken.indexOf('Your Inbox is caught up.'));
         const results = providerInputs.map(parseVoiceToolResultsFollowUp).filter(result => result !== null);
         expect(results).toHaveLength(1);
         expect(results[0]).toMatchObject({ toolResults: [{ t: 'sendSessionMessage' }, { t: 'requestVoiceBrief' }] });
@@ -480,7 +481,7 @@ describe('local conversation voice adapter', () => {
         providers: { ...state.settings.voice.providers, local_conversation: { schemaVersion: 1,
           config: { ...config, tts: { ...config.tts, provider: 'device', autoSpeakReplies: true } } } } } } });
     const checkMessage = 'Please run the checks.';
-    const sent = titlesAllowed ? `${t('session.askRecord.sentTo')} Marigold` : t('session.askRecord.sent');
+    const sent = t('voiceSurface.sessionSendQueued', titlesAllowed ? { title: 'Marigold' } : {});
     const sendAction = { t: 'sendSessionMessage', args: { sessionTitle: null, message: checkMessage } };
     const lookupAction = { t: 'listMachines', args: {} };
     const approvalId = '8743107f-75d2-47a3-847c-39959b805e29';
