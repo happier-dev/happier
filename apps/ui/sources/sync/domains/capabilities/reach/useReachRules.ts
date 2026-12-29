@@ -4,7 +4,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { useReachRulesState, type ExecuteReachRules } from './useReachRulesState';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { publishPromptLibrarySkillRulesDraft } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
-import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { ReachRulesChangeV1 } from '@happier-dev/protocol/reach/reachRulesChangeV1';
 import type { ReachRulesV1 } from '@happier-dev/protocol/reach/reachRuleV1';
 import { t } from '@/text';
@@ -24,22 +24,30 @@ export function useReachRules(kind: 'skill' | 'mcp_server', itemId: string, requ
     const publish = React.useCallback((rules: ReachRulesV1 | null) => {
         if (kind === 'skill' && catalog.scope) publishPromptLibrarySkillRulesDraft(catalog.scope, itemId, rules);
     }, [kind, catalog.scope, itemId]);
-    const state = useReachRulesState({ key, kind, itemId, rules: catalog.acknowledgedRules,
+    const { isActive, ...state } = useReachRulesState({ key, kind, itemId, rules: catalog.acknowledgedRules,
         status: catalog.status, revision: catalog.revision, valueAvailable: catalog.valueAvailable }, execute, publish);
+    const noticeKey = `reach:${key}`;
+    const { binding, isCurrent } = execution;
+    React.useLayoutEffect(() => {
+        const retirement = binding?.onRetire(() => retirePresentationNotice(noticeKey));
+        return () => { retirement?.dispose(); retirePresentationNotice(noticeKey); };
+    }, [binding, noticeKey]);
     const change = React.useCallback((input: ReachRulesChangeV1, options?: Readonly<{ message?: string }>) => {
         const pending = state.change(input);
-        const noticeKey = `reach:${key}`;
         void pending.then(result => {
-            if (!result.ok) return;
+            if (!result.ok || !isActive() || !isCurrent()) return;
             publishPresentationNotice({ key: noticeKey, message: options?.message ?? t('capabilities.control.title'), severity: 'info',
                 undo: { label: t('bots.undo'), run: () => {
+                    if (!isActive() || !isCurrent()) return;
                     void state.undoLast().then(result => {
-                        if (!result.ok) publishPresentationNotice({ key: noticeKey, message: t('capabilities.control.changeFailed'), severity: 'error' });
+                        if (!result.ok && isActive() && isCurrent()) {
+                            publishPresentationNotice({ key: noticeKey, message: t('capabilities.control.changeFailed'), severity: 'error' });
+                        }
                     });
                 } } });
         });
         return pending;
-    }, [state.change, state.undoLast, key]);
+    }, [state.change, state.undoLast, isActive, isCurrent, noticeKey]);
     const newerReceipt = state.revision !== 'absent' && (catalog.revision === 'absent' || state.revision > catalog.revision);
     return { ...state, rules: kind === 'skill' && !newerReceipt ? catalog.rules : state.rules, change, resolveReach };
 }

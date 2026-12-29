@@ -115,6 +115,31 @@ describe.each(['mcp_server', 'skill'] as const)('%s reach rules authoring', kind
             items: [{ [kind === 'skill' ? 'skillId' : 'serverId']: 'server' }],
             change: { kind: 'write', write: { place: initial.target, state: 'off' } } });
     });
+    it('retires Undo when the editor closes and ignores a later acknowledgement', async () => {
+        const hook = await renderHook(() => useReachRules(kind, 'server'));
+        const off = { ...initial, enabled: false, updatedAt: 2 };
+        const change = (state: 'on' | 'off') => hook.getCurrent().change({
+            kind: 'write', write: { place: initial.target, state },
+        });
+        boundary.execute.mockResolvedValueOnce({ ok: true, result: { ok: true, revision: 2,
+            items: [item([off], [initial])] } });
+        await act(async () => { await change('off'); });
+        expect(readPresentationNotice()?.undo).toBeDefined();
+
+        const reply = createDeferred<unknown>();
+        boundary.execute.mockReturnValueOnce(reply.promise);
+        let write!: Promise<unknown>;
+        act(() => { write = change('on'); });
+        expect(boundary.execute).toHaveBeenCalledTimes(2);
+        await hook.unmount();
+        expect.soft(readPresentationNotice()).toBeNull();
+
+        await act(async () => {
+            reply.resolve({ ok: true, result: { ok: true, revision: 3, items: [item([initial], [off])] } });
+            expect(await write).toEqual({ ok: true });
+        });
+        expect(readPresentationNotice()).toBeNull();
+    });
     it('writes the first rule of an Account that has none saved yet', async () => {
         const fresh = { serverId: 'reach-home', accountId: 'fresh-account' };
         if (kind === 'mcp_server') applyMcpServerCatalogSnapshot(fresh, { status: 'ready', revision: 'absent', authority: 'active', diagnostics: [],
