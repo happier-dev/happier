@@ -300,9 +300,10 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                         .filter(view => view.events.some(event => event.kind === 'adapterUnavailable')) ?? [];
                     const endingViews = [...(adapter?.listViews?.(sessionId) ?? []), ...lostViews];
                     const retained = session.retainedPage;
-                    // If CDP closed first, its last navigation fact is the only address left.
+                    // A headless engine can destroy its target before CDP closes.
+                    const headlessEngineExited = session.presentation === 'headless' && result?.ok && result.isProcessAlive?.() === false;
                     const leftPage = retained && (readOpenPage(sessionId, retained.commandId, retained.viewId)
-                        ?? (lostViews.some(view => view.viewId === retained.viewId) ? retained : null));
+                        ?? (headlessEngineExited || lostViews.some(view => view.viewId === retained.viewId) ? retained : null));
                     const retire = () => {
                         session.terminalViews = [...terminalViewsForSession(sessionId).filter(view => view.viewId !== leftPage?.viewId),
                             ...(leftPage ? [reopenableView(leftPage)] : [])];

@@ -306,6 +306,99 @@ describe('browser sidecar product source owner', () => {
         }
     });
 
+    it.each(['daemon stop', 'engine exit before daemon stop', 'closeView', 'logout'] as const)(
+        'offers the page last visited after restart when appropriate: %s', async mode => {
+            const view = { browserSessionId: 'session', viewId: 'view' };
+            const firstUrl = 'https://example.test/';
+            const lastUrl = 'https://example.test/sign-in';
+            const createStore = () => createBrowserProfileStore({
+                storageRootDirectory: profileRoot,
+                partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: profileRoot }),
+            });
+            const profiles = createStore();
+            const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
+            const emit: BrowserSidecarCdpEventSubscriber = event => {
+                for (const listener of [...listeners]) listener(event);
+            };
+            const disconnected = Promise.withResolvers<BrowserSidecarCdpTransportError>();
+            const stderr = new PassThrough();
+            const child = Object.assign(new EventEmitter(), { pid: 42, stderr,
+                stdio: [null, null, stderr, new PassThrough(), new PassThrough()],
+                kill() { child.emit('exit', null, 'SIGTERM'); return true; } });
+            const endEngine = () => {
+                emit({ method: 'Target.targetDestroyed', params: { targetId: 'target' } });
+                disconnected.resolve(new BrowserSidecarCdpTransportError('cdp_transport_closed', 'closed'));
+                child.emit('exit', null, 'SIGTERM');
+            };
+            const createRuntime = (profileStore: ReturnType<typeof createStore>) =>
+                productSource.createProductBrowserSidecarControlAdapterFactory({
+                    platform: 'linux', profileStore,
+                    resolveManagedCandidate: async () => managedCandidate(),
+                    createLaunchOwnerFactory: input => createBrowserSidecarLaunchOwnerControlAdapterFactory({
+                        ...input,
+                        spawnProcess: () => child,
+                        connectTransport: async () => ({ transport: {
+                            closed: disconnected.promise,
+                            openPage: async () => ({ targetId: 'target', sessionId: 'cdp' }),
+                            dispatchPageCommand: async () => ({}),
+                            dispatchBrowserCommand: async command => {
+                                if (command.method === 'Browser.close') endEngine();
+                                if (command.method === 'Target.closeTarget') {
+                                    emit({ method: 'Target.targetDestroyed', params: { targetId: 'target' } });
+                                }
+                                return { success: true };
+                            },
+                            subscribeCdpEvents: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+                        } }),
+                    }),
+                })({ machineId: 'machine' });
+            const runtime = await createRuntime(profiles);
+            if (!runtime.ok || !runtime.contextCapture) throw new Error('Browser fixture unavailable');
+            try {
+                const navigation = Promise.withResolvers<void>();
+                runtime.contextCapture.subscribeBrowserEvents?.(event => {
+                    if (event.kind === 'navigationStateChanged' && event.viewId === view.viewId && event.currentUrl === lastUrl) {
+                        navigation.resolve();
+                    }
+                });
+                expect(await runtime.adapter.dispatchCommand({
+                    ...view, kind: 'openView', commandId: 'open', platform: 'web', focus: true,
+                    target: { kind: 'externalUrl', targetId: 'site', url: firstUrl },
+                })).toMatchObject({ status: 'dispatched' });
+                emit({ method: 'Page.frameNavigated', sessionId: 'cdp',
+                    params: { frame: { id: 'main', loaderId: 'signed-in', url: lastUrl } } });
+                await navigation.promise;
+                expect(await profiles.readRetainedSessionPages()).toMatchObject([{ target: { url: firstUrl } }]);
+
+                if (mode === 'engine exit before daemon stop') {
+                    endEngine();
+                } else if (mode === 'closeView') {
+                    expect(await runtime.adapter.dispatchCommand({ ...view, kind: 'closeView', commandId: 'close' }))
+                        .toMatchObject({ status: 'dispatched' });
+                } else if (mode === 'logout') {
+                    expect(await profiles.purgeForLogout()).toMatchObject({ failedProfileIds: [] });
+                }
+                await runtime.dispose?.();
+
+                const restarted = await createRuntime(createStore());
+                if (!restarted.ok) throw new Error(restarted.errorCode);
+                try {
+                    const offered = restarted.adapter.listTerminalViews?.(view.browserSessionId);
+                    if (mode === 'closeView' || mode === 'logout') {
+                        expect(offered).toEqual([]);
+                        expect(await createStore().readRetainedSessionPages()).toEqual([]);
+                    } else {
+                        expect(offered).toMatchObject([{ ...view, closedAfterRestart: { target: { url: lastUrl } } }]);
+                    }
+                } finally {
+                    await restarted.dispose?.();
+                }
+            } finally {
+                await runtime.dispose?.();
+            }
+        },
+    );
+
     it('qualifies native observation only for the exact owned headless Session view', async () => {
         class OwnedProcess extends EventEmitter {
             pid = 42;
