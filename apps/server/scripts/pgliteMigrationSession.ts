@@ -1,6 +1,7 @@
 import type { PGlite } from '@electric-sql/pglite';
 import { FramedPgliteSocketServer } from '../sources/storage/pgliteFramedSocketServer.mjs';
 import { openPgliteDatabase } from '../sources/storage/openPgliteDatabase';
+import type { AdmitPglitePg17 } from '../sources/storage/restorePglitePg17';
 
 import { applyLightDefaultEnv } from '../sources/flavors/light/env';
 import { acquirePgliteDirLock } from '../sources/storage/locks/pgliteLock';
@@ -12,7 +13,11 @@ export interface PgliteMigrationSession {
 
 export async function openPgliteMigrationSession(
     env: NodeJS.ProcessEnv,
-    { purpose, admitDatabase }: Readonly<{ purpose: string; admitDatabase?: (databaseDir: string) => Promise<void> }>,
+    { purpose, admitDatabase, admitPg17 }: Readonly<{
+        purpose: string;
+        admitDatabase?: (databaseDir: string) => Promise<void>;
+        admitPg17?: AdmitPglitePg17;
+    }>,
 ): Promise<PgliteMigrationSession> {
     applyLightDefaultEnv(env);
     const dbDir = String(env.HAPPIER_SERVER_LIGHT_DB_DIR ?? env.HAPPY_SERVER_LIGHT_DB_DIR ?? '').trim();
@@ -24,7 +29,7 @@ export async function openPgliteMigrationSession(
         // Opening creates a missing database and converts one in the old format. Who may do neither refuses here,
         // while the directory is locked.
         await admitDatabase?.(releaseLock.databaseDir);
-        pglite = await openPgliteDatabase(releaseLock.databaseDir);
+        pglite = await openPgliteDatabase(releaseLock.databaseDir, admitPg17);
         server = new FramedPgliteSocketServer({ db: pglite, host: '127.0.0.1', port: 0 });
         await server.start();
 

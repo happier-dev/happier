@@ -2,6 +2,9 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
 import { pgDump } from '@electric-sql/pglite-tools/pg_dump';
 import { PGlite as LegacyPglite, type PGliteOptions } from 'pglite-pg17';
+import type { CreatePrismaMigrationLedgerClient } from '../migrations/readPrismaMigrationLedger';
+
+export type AdmitPglitePg17 = (createClient: CreatePrismaMigrationLedgerClient) => Promise<void>;
 
 declare const __HAPPIER_EMBED_LEGACY_PGLITE_ASSETS__: boolean;
 
@@ -25,10 +28,15 @@ async function loadEmbeddedLegacyAssets(): Promise<PGliteOptions> {
     return { wasmModule: await WebAssembly.compile(wasm), fsBundle: new Blob([data]) };
 }
 
-export async function restorePglitePg17(sourceCopy: string, restored: string): Promise<void> {
+export async function restorePglitePg17(sourceCopy: string, restored: string, admit?: AdmitPglitePg17): Promise<void> {
     const legacy = await LegacyPglite.create(sourceCopy, await loadEmbeddedLegacyAssets());
     let dump: File;
     try {
+        await admit?.(async () => ({
+            $connect: async () => {},
+            $disconnect: async () => {},
+            $queryRawUnsafe: async (sql, ...values) => (await legacy.query<Record<string, unknown>>(sql, values)).rows,
+        }));
         dump = await dumpPg17({ pg: legacy });
     } finally {
         await legacy.close();

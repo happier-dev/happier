@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -36,6 +36,24 @@ describe('PGlite format publication on restart', () => {
             }
             await expect(stat(stage)).rejects.toMatchObject({ code: 'ENOENT' });
             expect(await recoverPgliteFormatPublication(database)).toBe(expected);
+        } finally {
+            await rm(parent, { recursive: true, force: true });
+        }
+    });
+
+    it('leaves a refused database as it was, with nothing beside it', async () => {
+        const parent = await mkdtemp(join(tmpdir(), 'happier-pglite-publish-'));
+        const database = join(parent, 'database');
+        try {
+            await writeDatabase(database, '17', 'original data');
+            const refusal = new Error('refused');
+            expect(await publishPgliteFormatUpgrade(database, async (source) => {
+                await writeFile(join(source, 'retained'), 'modified by the old engine');
+                return refusal;
+            })).toBe(refusal);
+            expect(await readFile(join(database, 'retained'), 'utf8')).toBe('original data');
+            expect(await recoverPgliteFormatPublication(database)).toBe('17');
+            expect(await readdir(parent)).toEqual(['database']);
         } finally {
             await rm(parent, { recursive: true, force: true });
         }

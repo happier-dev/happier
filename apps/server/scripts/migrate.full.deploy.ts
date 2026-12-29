@@ -1,4 +1,5 @@
 import { deployServerMigrations } from "../sources/migrations/deployServerMigrations";
+import { readServerMigrationPredecessorMessage } from "../sources/migrations/unsupportedServerMigrationPredecessorError";
 import { resolveServerWorkspaceRoot } from "./prismaCli";
 import { runPrismaMigrateCli } from "./prismaMigrateCli";
 import { join } from "node:path";
@@ -20,7 +21,7 @@ export async function runPostgresMigrationDeploy(environment: NodeJS.ProcessEnv 
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     runPostgresMigrationDeploy().catch((err) => {
-        console.error(err);
+        console.error(readServerMigrationPredecessorMessage(err) ?? err);
         process.exit(1);
     });
 }

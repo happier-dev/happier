@@ -73,7 +73,7 @@ run `happier auth login` there. It keeps its sessions and schedules.
 The server doesn't answer while the database is being upgraded, so the app on
 your other devices says that the Home can't be reached. The log shows each step. A small Home takes seconds to a few minutes. A SQLite Home of 2 GB
 takes several minutes. A very large one, of about 20 GB, can take hours on a busy
-computer. Let it finish: a step that is stopped starts again from its beginning.
+computer. Keep the server running until the upgrade finishes.
 For SQLite, keep free disk space of at least three times the size of the database.
 
 A big SQLite file on a slow disk upgrades much faster when it is in memory already.
@@ -87,15 +87,17 @@ smaller, stop Happier afterwards and run `sqlite3 <database file> 'VACUUM;'`.
   2. Make a backup of the database.
   3. Let Happier's database user create triggers. MySQL 8 refuses this by default
      unless the user is an administrator: set `log_bin_trust_function_creators=ON`
-     on the database server. Without it, 0.3 stops before it changes anything and
-     names this setting.
+     on the database server. Also grant `TRIGGER` on the Happier database to
+     Happier's database user. If either requirement is missing, 0.3 stops before
+     it changes the database and reports the missing setting or privilege.
   4. Update and start one 0.3 server. Allow 15 minutes or more for the upgrade.
      Don't stop the server or the database before it finishes.
   5. If Happier says a migration was interrupted, restore the backup and start 0.3 again.
 
   If the interrupted migration is `20261229030000_share_reserved_plugin_declaration_bodies`,
-  you don't need the backup. Keep every server stopped, run this command with the new image,
-  then start 0.3 again:
+  you don't need the backup. For the source-built Compose service shown below,
+  keep every server stopped and run this command with the new `server` image.
+  Replace `server` if your Compose service has a different name. Then start 0.3 again:
 
   ```bash
   docker compose run --rm \

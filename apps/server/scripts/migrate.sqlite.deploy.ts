@@ -1,4 +1,5 @@
 import { deployServerMigrations } from "../sources/migrations/deployServerMigrations";
+import { readServerMigrationPredecessorMessage } from "../sources/migrations/unsupportedServerMigrationPredecessorError";
 import { mkdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -79,7 +80,7 @@ export async function runSqliteMigrationDeploy(
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
     void runSqliteMigrationDeploy().catch((err) => {
-        console.error(err);
+        console.error(readServerMigrationPredecessorMessage(err) ?? err);
         process.exit(1);
     });
 }

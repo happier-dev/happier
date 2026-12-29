@@ -1,4 +1,5 @@
-import { deployServerMigrations } from "../sources/migrations/deployServerMigrations";
+import { assertSupportedMigrationPredecessor, deployServerMigrations } from "../sources/migrations/deployServerMigrations";
+import { readServerMigrationPredecessorMessage } from "../sources/migrations/unsupportedServerMigrationPredecessorError";
 import { mkdir } from 'node:fs/promises';
 import { applyLightDefaultEnv } from '../sources/flavors/light/env';
 import { requireLightDataDir } from './migrate.light.deployPlan';
@@ -28,7 +29,9 @@ export async function runPgliteMigrationDeploy(): Promise<void> {
     let server: FramedPgliteSocketServer | undefined;
     try {
         releaseLock = await acquirePgliteDirLock(dbDir, { purpose: 'script:migrate.light.deploy' });
-        pglite = await openPgliteDatabase(releaseLock.databaseDir);
+        const migrationsDir = join(serverRoot, 'prisma', 'migrations');
+        pglite = await openPgliteDatabase(releaseLock.databaseDir, createClient =>
+            assertSupportedMigrationPredecessor({ provider: 'pglite', migrationsDir, createClient }));
         server = new FramedPgliteSocketServer({ db: pglite, host: '127.0.0.1', port: 0 });
         await server.start();
 
@@ -43,7 +46,6 @@ export async function runPgliteMigrationDeploy(): Promise<void> {
         url.searchParams.set('connection_limit', '1');
         env.DATABASE_URL = url.toString();
 
-        const migrationsDir = join(serverRoot, 'prisma', 'migrations');
         await deployServerMigrations({
             migrationsDir,
             provider: "pglite",
@@ -60,7 +62,7 @@ export async function runPgliteMigrationDeploy(): Promise<void> {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     runPgliteMigrationDeploy().catch((err) => {
-        console.error(err);
+        console.error(readServerMigrationPredecessorMessage(err) ?? err);
         process.exit(1);
     });
 }
