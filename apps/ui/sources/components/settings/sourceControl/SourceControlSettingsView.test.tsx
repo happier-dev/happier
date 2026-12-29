@@ -277,7 +277,7 @@ describe('SourceControlSettingsView', () => {
         rpc.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, async () => {
             if (projectionPending) return new Promise<never>(() => {});
             if (projectionFailure) throw new Error('Projection read failed');
-            if (!projection) throw new RpcError('Unsupported projection', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
+            if (!projection) throw new RpcError('Unsupported projection', RPC_ERROR_CODES.METHOD_NOT_FOUND);
             return { protocolVersion: 1, projection };
         });
     });
