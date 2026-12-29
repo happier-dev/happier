@@ -463,7 +463,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
       }
     };
     await assertCurrent();
-    const catalog = await refreshActiveAcpCatalog({ credentials, signal, operationContext: operation });
+    const catalog = await refreshActiveAcpCatalog({ credentials, signal, operationContext: operation ?? undefined });
     observedCatalog = catalog;
     await assertCurrent();
     const account = snapshot();
