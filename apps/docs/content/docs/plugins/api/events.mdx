@@ -74,7 +74,10 @@ If the daemon restarts or a provider delivery arrives before durable push is
 available, the source must be able to observe the same occurrence again. For a
 GitHub-style webhook, parse the redelivered provider delivery into the same
 stable `occurrenceId`; do not use the webhook attempt id as the Automation
-dedupe key. The host owns Event admission, trigger/run persistence, source
+dedupe key. A durable delivery missed because a Workflow has no computer
+appears in Trigger History as skipped. Source status continues to show that
+the webhook is observing, and replay leaves the skipped History entry in place.
+The host owns Event admission, trigger/run persistence, source
 status, and catalog reconciliation; the plugin owns only upstream observation
 and its provider cursor. Declaring the Event itself stays inside the
 `automation.v: 1` declaration — generic webhook ingress is a delivery

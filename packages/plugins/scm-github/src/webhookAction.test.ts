@@ -917,8 +917,37 @@ describe('GitHub webhook Action', () => {
     await expect(createGithubWebhookActionHandlerV1()(input, contextWithActions(execute))).resolves.toMatchObject({ kind });
   });
 
+  it('reports one missed event when the same delivery is replayed', async () => {
+    const reports: unknown[] = [];
+    let attempt = 0;
+    const context = contextWithActions(vi.fn(async (actionId: string, value: unknown) => {
+      if (actionId === 'automation.event.sources.list') {
+        return { kind: 'page', revision: '7', definitions: [sourceDefinition('automation-1', 'github:repository:77')], nextCursor: null };
+      }
+      if (actionId === 'automation.event.admit') {
+        return { results: [++attempt === 1
+          ? { kind: 'blocked', reason: 'noEnabledAssignment', checkpointSafe: false }
+          : { kind: 'skipped', reason: 'occurrenceRejected', checkpointSafe: true }] };
+      }
+      if (actionId === 'automation.event.source.status.report') {
+        if ((value as { kind: string }).kind === 'source') reports.push(value);
+        return {};
+      }
+      throw new Error(`unexpected Action ${actionId}`);
+    }));
+    const handler = createGithubWebhookActionHandlerV1();
+    await expect(handler(input, context)).resolves.toMatchObject({ kind: 'settled', disposition: 'accepted' });
+    await expect(handler({ ...input, delivery: { ...input.delivery, replay: 1 } }, context))
+      .resolves.toMatchObject({ kind: 'settled', disposition: 'accepted' });
+    expect(reports).toEqual([1, 0].map(delta => expect.objectContaining({
+      kind: 'source', state: 'observing', code: 'none', lastDispositionAt: input.delivery.receivedAtMs,
+      observedDelta: delta, admittedDelta: 0, skippedDelta: delta,
+    })));
+  });
+
   it('uses the canonical attention status when the admission the delivery needs is unavailable', async () => {
     const reports: unknown[] = [];
+    let attempt = 0;
     const execute = vi.fn(async (actionId: string, actionInput: unknown) => {
       if (actionId === 'automation.event.sources.list') {
         return {
@@ -930,11 +959,9 @@ describe('GitHub webhook Action', () => {
       }
       if (actionId === 'automation.event.admit') {
         return {
-          results: [{
-            kind: 'blocked' as const,
-            reason: 'temporarilyUnavailable' as const,
-            checkpointSafe: false as const,
-          }],
+          results: [++attempt === 1
+            ? { kind: 'blocked', reason: 'temporarilyUnavailable', checkpointSafe: false }
+            : { kind: 'admitted', runId: 'run-1', checkpointSafe: true }],
         };
       }
       if (actionId === 'automation.event.source.status.report') {
@@ -945,7 +972,8 @@ describe('GitHub webhook Action', () => {
     });
     const handler = createGithubWebhookActionHandlerV1();
 
-    await expect(handler(input, contextWithActions(execute))).resolves.toEqual({
+    const context = contextWithActions(execute);
+    await expect(handler(input, context)).resolves.toEqual({
       kind: 'retry',
       code: 'github.automation-unavailable',
     });
@@ -959,6 +987,12 @@ describe('GitHub webhook Action', () => {
       observedDelta: 0,
       admittedDelta: 0,
       skippedDelta: 0,
+    }));
+
+    await expect(handler({ ...input, delivery: { ...input.delivery, attempt: 2 } }, context))
+      .resolves.toMatchObject({ kind: 'settled', disposition: 'accepted' });
+    expect(reports).toContainEqual(expect.objectContaining({
+      kind: 'source', state: 'observing', code: 'none', observedDelta: 1, admittedDelta: 1,
     }));
   });
 
