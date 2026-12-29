@@ -144,16 +144,20 @@ export function HappierChoiceField<Value = string>(
       return;
     }
     if (Platform.OS !== 'web' || typeof HTMLElement === 'undefined') return;
-    const scope: unknown = (focusScopeRef ?? localFocusScopeRef).current;
-    if (!(scope instanceof HTMLElement)) return;
-    const onBlur = (event: FocusEvent) => {
-      const next = event.relatedTarget;
-      if (next instanceof Node && next !== scope.ownerDocument.body && !scope.contains(next)) {
+    const localScope: unknown = localFocusScopeRef.current;
+    const scope: unknown = focusScopeRef?.current ?? localScope;
+    if (!(scope instanceof HTMLElement) || !(localScope instanceof HTMLElement)) return;
+    const document = scope.ownerDocument;
+    // The disabled trigger cannot take focus. Hold it in the field while its choices load.
+    if (!scope.contains(document.activeElement)) localScope.focus();
+    const onFocus = (event: FocusEvent) => {
+      const next = event.target;
+      if (next instanceof Node && next !== document.body && !scope.contains(next)) {
         handledOpenRequest.current = openRequest;
       }
     };
-    scope.addEventListener('focusout', onBlur);
-    return () => scope.removeEventListener('focusout', onBlur);
+    document.addEventListener('focusin', onFocus);
+    return () => document.removeEventListener('focusin', onFocus);
   }, [disabled, openRequest, focusScopeRef]);
   const palette =
     useOptionalHappierUiPalette(theme) ?? resolveHappierUiPalette(theme);
@@ -355,7 +359,8 @@ export function HappierChoiceField<Value = string>(
   const render = ({ onOpenChange, onQueryChange }: Readonly<{
     onOpenChange: (open: boolean) => void; onQueryChange: (query: string) => void;
   }>) => (
-    <View ref={localFocusScopeRef} style={{ gap: theme.spacing.small, alignSelf: 'stretch' }}>
+    <View ref={localFocusScopeRef} tabIndex={Platform.OS === 'web' && disabled && openRequest ? -1 : undefined}
+      style={{ gap: theme.spacing.small, alignSelf: 'stretch' }}>
       <HappierPressable
         testID={props.testID === undefined || props.onOpen
           ? props.testID ?? props.triggerTestID
