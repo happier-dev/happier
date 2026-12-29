@@ -20,6 +20,9 @@ import { CardGridSheet, type CardGridSheetCell } from '@/components/ui/cardGrid/
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
+import { machineAgentInventoryStore } from '@/agents/machineAgents/machineAgentInventoryStore';
+import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { resetAcpCatalogEngineForTests } from '@/sync/engine/settings/acpCatalogEngine';
 import { resetAcpCatalogSnapshotsForTests } from '@/sync/store/settings/acpCatalogSnapshot';
 import { clearActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
@@ -269,12 +272,23 @@ describe('PluginAgentSettingsIndexScreen', () => {
         await vi.waitFor(() => expect(sessionSettingsEntryState.routerPushSpy).toHaveBeenCalledWith('/settings/machines/add'));
     });
     it("groups a phone's installed Agents by Machine and places the count beside the title", async () => {
+        const { serverId } = account;
+        await select(serverId, 'machine-1');
         const screen = await renderSettingsView(<Screen />);
+        // Before the Machine has answered, the page doesn't say where the Agent is.
         await vi.waitFor(() => expect(findCell(screen, 'Acme Review Provider')).toBeTruthy());
-        const installed = screen.findAllByType(ItemGroup).flatMap(group => group.findAll(node =>
-            node.props.testID === 'settings-agents-collection.grid.onMachine' && Array.isArray(node.props.cells)));
-        expect(installed.flatMap(grid => grid.props.cells as readonly CardGridSheetCell[]).map(cell => cell.title))
-            .toContain('Acme Review Provider');
+        const installedTitles = () => screen.findAllByType(ItemGroup).flatMap(group => group.findAll(node =>
+            node.props.testID === 'settings-agents-collection.grid.onMachine' && Array.isArray(node.props.cells)))
+            .flatMap(grid => grid.props.cells as readonly CardGridSheetCell[]).map(cell => cell.title);
+        expect(installedTitles()).not.toContain('Acme Review Provider');
+        await act(async () => machineAgentInventoryStore.publish(serverAccountScopedResourceKey({
+            serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'account-a',
+        }, 'machine-agents', 'machine-1'), { status: 'ready', lastCheckedAt: 2, items: [{
+            agentId: 'acme.review/provider', title: 'Acme Review Provider', installed: true, version: '1.0.0', latestVersion: null,
+            update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'login_terminal' },
+            platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [],
+        }] }));
+        await vi.waitFor(() => expect(installedTitles()).toContain('Acme Review Provider'));
         const header = screen.findAll(node => node.props?.testID === 'settings.agents.index.header' && node.props.titleAccessory !== undefined)[0];
         expect(header?.props.titleAccessory).toBeTruthy();
     });
