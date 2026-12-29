@@ -2,11 +2,12 @@ import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import {
     DESIGN_PREVIEW_ARTIFACT_KIND_V1,
+    DESIGN_SYSTEM_ARTIFACT_KIND_V1,
     DESIGN_WORK_ARTIFACT_KIND_V1,
     WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { WorkflowDefinitionArtifactBodyV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
-import { freezePublishedDesignTemplateV1 } from '@happier-dev/plugins-design/published-content';
+import { freezePublishedDesignSystemV1, freezePublishedDesignTemplateV1 } from '@happier-dev/plugins-design/published-content';
 import { renderScreen, flushHookEffects } from '@/dev/testkit';
 import { Text } from '@/components/ui/text/Text';
 
@@ -120,6 +121,33 @@ describe('ArtifactReadOnlyPreview (native)', () => {
         const frame = screen.findByTestId('artifact:designReadOnlyPreview');
         expect(frame).not.toBeNull();
         expect(String(frame?.props.html ?? '')).toContain('Starter Plan');
+    });
+
+    it('opens a frozen Design System and shows its saved guidance', async () => {
+        const bytes = freezePublishedDesignSystemV1({
+            v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: 'Keep one primary action per view.',
+            tokenModes: [], provenance: [], specimens: [], assets: [],
+        } as never, undefined);
+        const open = (body: string) => renderScreen(
+            <ArtifactReadOnlyPreview artifact={{
+                id: 'store-preview:designSystem:1', title: 'Northstar', headerVersion: 1, bodyVersion: 1,
+                rawHeader: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1 }, body,
+            }}>
+                <Text testID="fallback">Fallback unavailable</Text>
+            </ArtifactReadOnlyPreview>,
+        );
+        const screen = await open(new TextDecoder().decode(bytes));
+        await vi.waitFor(async () => {
+            await flushHookEffects({ cycles: 2 });
+            expect(screen.getTextContent()).toContain('Keep one primary action per view.');
+        });
+        expect(screen.findByTestId('fallback')).toBeNull();
+
+        const unreadable = await open('{}');
+        await vi.waitFor(async () => {
+            await flushHookEffects({ cycles: 2 });
+            expect(unreadable.findByTestId('fallback')).not.toBeNull();
+        });
     });
 
     it('falls back to children for unrecognized kinds and unreadable payloads', async () => {
