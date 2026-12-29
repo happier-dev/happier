@@ -433,18 +433,22 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
 
     return React.useMemo<BrowserStreamedSurfaceRuntime | null>(() => {
         // Before any view exists the empty Session Browser still explains what keeps the agent's
-        // browser from opening: the typed first-use state of its open, or the one prerequisite
+        // browser from opening: the typed first-use state of its open, or an actionable prerequisite
         // discovery names. Any other discovery failure stays quiet.
         if (!discoveredView && closedAfterRestart) return { machineName, playerState: null, closedAfterRestart,
             // Whoever only watches is told the page is closed; opening it is not theirs.
             ...(interactionEnabled ? { onReopen: reopen } : {}),
             // A page still on screen says that it ended, with the same way back.
             ...(view ? { terminal: true, ...(interactionEnabled ? { onRetry: () => { void reopen(); } } : {}) } : {}) };
-        if (!view) return firstUse || unavailableReason === 'managed_package_missing'
-            ? { machineName, playerState: null, ...(unavailableReason === 'managed_package_missing' ? { unavailableReason } : {}),
-                ...(firstUse ? { firstUse } : {}), ...(firstUseTargetUrl ? { firstUseTargetUrl } : {}),
-                ...(firstUseFailure ? { firstUseFailure } : {}), onRetry: retry }
-            : null;
+        if (!view) {
+            const prerequisite = unavailableReason === 'managed_package_missing' || unavailableReason === 'session_not_running'
+                ? unavailableReason : undefined;
+            return firstUse || prerequisite
+                ? { machineName, playerState: null, ...(prerequisite ? { unavailableReason: prerequisite } : {}),
+                    ...(firstUse ? { firstUse } : {}), ...(firstUseTargetUrl ? { firstUseTargetUrl } : {}),
+                    ...(firstUseFailure ? { firstUseFailure } : {}), onRetry: retry }
+                : null;
+        }
         const discoveryFailure = readActionFailureEnvelope(failedDiscovery);
         const connecting = !discoveryFailure && (discoveryStatus === 'discovering'
             || (Boolean(sourceId) && !socketFailure && (!socket || !playerState)));

@@ -39,15 +39,17 @@ export type BrowserDaemonControlDispatchClientResult =
 type BrowserDaemonControlFailure = Readonly<{ ok: false; reason: BrowserDaemonControlFailureReason }>
     & Omit<MachineDaemonRpcFailure, 'reason'> & Readonly<{ error?: string }>;
 
-type BrowserDaemonControlFailureReason = 'managed_package_missing' | 'unavailable' | 'invalid_response' | 'request_failed';
+type BrowserDaemonControlFailureReason = 'managed_package_missing' | 'session_not_running' | 'unavailable' | 'invalid_response' | 'request_failed';
 
 function readControlFailure(value: unknown): BrowserDaemonControlFailure | null {
     const failure = projectMachineActionRpcFailure(value);
     if (isRpcMethodNotFoundError(value) || isRpcMethodNotFoundResult(value)) {
         return { ok: false, ...failure, reason: 'unavailable' };
     }
-    return failure && { ...failure, reason: failure.errorCode === 'managed_package_missing'
-        ? 'managed_package_missing' : 'request_failed' };
+    if (!failure) return null;
+    const { errorCode } = failure;
+    return { ...failure, reason: errorCode === 'managed_package_missing' || errorCode === 'session_not_running'
+        ? errorCode : 'request_failed' };
 }
 
 /** The caller supplies its admitted transport scope; a discovered Machine id grants no Machine authority. */

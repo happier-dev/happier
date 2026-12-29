@@ -175,6 +175,8 @@ import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/prot
 import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1, readManagedWorkflowProjectFilesPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { prepareAcquiredFileDownload } from '@/machines/transfer/prepareWorkspaceFileExport';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
+import type { SessionRpcEncryption } from '@/daemon/sessionEncryption/withTrackedSessionRpc';
+import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { resolveSessionRpcContent } from '@/session/transport/rpc/sessionRpc';
 import { isV2ChangesSyncEnabled } from '@/api/session/sessionChangesSyncOnConnect';
 import { createMachineSkillHostService, resolveMachineSkillInstallTarget } from '@/prompts/skills/machineInstall/machineSkillHost';
@@ -192,7 +194,7 @@ import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMachineMutati
 import { recoverSessionMessageRepliesForMachine } from '@/session/services/sessionMessageReply';
 
 import { MachineMetadata, DaemonState, Machine, Update, UpdateMachineBody } from './types';
-import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, callSocketRpc, isAccountModeDowngradeUnverifiedError, isSocketIoAckTimeoutError, markRpcRequestDisposition, type RpcRequestDisposition, type SocketRpcContent } from '@happier-dev/sync-client';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, AccountModeDowngradeUnverifiedError, callSocketRpc, isAccountModeDowngradeUnverifiedError, isSocketIoAckTimeoutError, markRpcRequestDisposition, type RpcRequestDisposition, type SocketRpcContent } from '@happier-dev/sync-client';
 import type { SessionActionRpcTransport } from '@/session/actions/createCliActionDeps';
 import { readRpcErrorCode, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -649,6 +651,11 @@ export type ApiMachineClientLifecycleDependencies = Readonly<{
     agentIsolation?: MachineRpcHandlerDeps['agentIsolation'];
     readMachineEffectiveCores?: MachineRpcHandlerDeps['readMachineEffectiveCores'];
     requesterSessionRuntime?: MachineRpcHandlerDeps['requesterSessionRuntime'];
+    readLiveSessionRpcEncryption?: (input: Readonly<{
+        sessionId: string;
+        requesterBootstrap?: AdmittedRequesterSessionBootstrap;
+        signal: AbortSignal;
+    }>) => Promise<SessionRpcEncryption | 'not_local' | null>;
     /** Machine core's requester custody: a guest Session's reads run as that Session's own Account. */
     withSessionAccountContext?: RequesterSessionAccountContextCustody['withSessionAccountContext'];
     requesterBootstrapBoundary?: MachineRpcHandlerDeps['requesterBootstrapBoundary'];
@@ -2190,6 +2197,40 @@ export class ApiMachineClient {
                 }, onFailure);
             },
         };
+        const resolveMachineSessionRpcEncryption = async (input: Readonly<{
+            sessionId: string;
+            credentials: StoredCredentials;
+            serverHttpBaseUrl: string;
+            signal: AbortSignal;
+            allowStoppedDecision: boolean;
+            birth?: AdmittedRequesterSessionBootstrap;
+        }>): Promise<SessionRpcEncryption | 'session_not_running' | null> => {
+            const { sessionId, credentials, serverHttpBaseUrl, signal, birth } = input;
+            const readLive = () => this.lifecycleDependencies.readLiveSessionRpcEncryption?.({
+                sessionId, signal, ...(birth ? { requesterBootstrap: birth } : {}),
+            });
+            const isCurrent = () => !signal.aborted && !this.projectionSchedulingClosed
+                && configuration.activeServerId === machineRuntimeServerId;
+            let transport;
+            try {
+                transport = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveSessionTransportContext({
+                    reason: 'session-control', credentials, idOrPrefix: sessionId, exact: true, signal,
+                }));
+            } catch (error) {
+                if (!(error instanceof AccountModeDowngradeUnverifiedError) || error.details?.resourceKind !== 'session') throw error;
+                const live = await readLive();
+                return live && live !== 'not_local' && live.mode === 'e2ee' && isCurrent() ? live : null;
+            }
+            if (!transport.ok || transport.sessionId !== sessionId || !isCurrent()) return null;
+            if (transport.mode === 'e2ee' || (birth?.accountEncryptionMode ?? transport.accountEncryptionCurrentness?.mode) === 'plain') {
+                return transport;
+            }
+            const live = await readLive();
+            if (!isCurrent()) return null;
+            // A committed approval can be answered after the requesting runner has stopped.
+            if (live === 'not_local') return input.allowStoppedDecision ? transport : 'session_not_running';
+            return live ?? null;
+        };
         // Socket and signed direct ingress share the same installed Machine boundary.
         this.rpcHandlerManager = new RpcHandlerManager({
             scopePrefix: this.machine.id,
@@ -2207,12 +2248,12 @@ export class ApiMachineClient {
                 // the authenticated Machine socket; the daemon keeps only its own binding facts here.
                 const isCurrent = async () => !signal.aborted && !this.projectionSchedulingClosed
                     && configuration.activeServerId === machineRuntimeServerId;
-                const transport = await runWithServerHttpBaseUrl(readMachineRuntimeServerHttpBaseUrl(), () => resolveSessionTransportContext({
-                    reason: 'session-control',
-                    credentials, idOrPrefix: authorization.sessionId, signal,
-                }));
-                if (!transport.ok || transport.sessionId !== authorization.sessionId || !await isCurrent()) return null;
-                return { content: resolveSessionRpcContent(transport), isCurrent };
+                const encryption = await resolveMachineSessionRpcEncryption({
+                    sessionId: authorization.sessionId, credentials, serverHttpBaseUrl: readMachineRuntimeServerHttpBaseUrl(),
+                    signal, allowStoppedDecision: true,
+                });
+                return encryption && encryption !== 'session_not_running'
+                    ? { content: resolveSessionRpcContent(encryption), isCurrent } : null;
             },
             resolveSessionBrowserContent: async ({ authorization, signal }) => {
                 if (signal.aborted || this.projectionSchedulingClosed) return null;
@@ -2228,11 +2269,13 @@ export class ApiMachineClient {
                         || birth.serverHttpBaseUrl !== readMachineRuntimeServerHttpBaseUrl())) return null;
                     const credentials = birth?.credentials ?? await readStoredCredentialsForServerId(machineRuntimeServerId).catch(() => null);
                     if (!credentials || !birth && credentials.token !== this.token) return null;
-                    const transport = await runWithServerHttpBaseUrl(birth?.serverHttpBaseUrl ?? readMachineRuntimeServerHttpBaseUrl(), () => resolveSessionTransportContext({
-                        reason: 'session-control', credentials, idOrPrefix: authorization.sessionId, exact: true, signal,
-                    }));
-                    return !transport.ok ? null : createMachineContentCodec(transport.mode === 'plain'
-                        ? { encryptionMode: 'plain' } : transport.ctx);
+                    const encryption = await resolveMachineSessionRpcEncryption({
+                        sessionId: authorization.sessionId, credentials,
+                        serverHttpBaseUrl: birth?.serverHttpBaseUrl ?? readMachineRuntimeServerHttpBaseUrl(),
+                        signal, allowStoppedDecision: false, ...(birth ? { birth } : {}),
+                    });
+                    if (encryption === 'session_not_running') return { errorCode: encryption };
+                    return encryption && createMachineContentCodec(encryption.mode === 'plain' ? { encryptionMode: 'plain' } : encryption.ctx);
                 } finally {
                     if (requester) await requesterOwner!.release(requester);
                 }

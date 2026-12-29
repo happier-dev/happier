@@ -1039,6 +1039,9 @@ export class RpcHandlerManager {
                 const content = await this.resolveSessionBrowserContent({ authorization: sessionDecisionAuthorization, signal: controller.signal });
                 if (!content) return await deny('session_authorization', { error: 'Session encryption material is unavailable',
                     errorCode: RPC_ERROR_CODES.UPDATE_REQUIRED });
+                if ('errorCode' in content) return await deny('session_authorization', {
+                    error: 'Resume the Session to use its Browser.', errorCode: content.errorCode,
+                });
                 sessionBrowserContent = content;
                 rpcContent = content.mode === 'plain' ? { mode: 'plain' } : { mode: 'e2ee', cipher: {
                     encryptRaw: async value => content.encodeRpc(value), decryptRaw: async value => content.decodeRpc(value),

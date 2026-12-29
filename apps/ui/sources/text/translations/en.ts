@@ -9231,6 +9231,7 @@ const enErrors = {
   custodianOnly: "Only this machine’s owner can do this here.",
   actionTargetUnavailable: 'The selected target is unavailable.',
   sessionNotSelected: 'Choose a Session first.',
+  sessionNotRunning: 'This Session isn’t running. Resume it to continue.',
   sessionRunnerUnavailable: 'This Session isn’t ready right now, so nothing was changed. Try again in a moment.',
   unreadableReply: 'Happier couldn’t read the reply it got back. Try again.',
   workspaceUnavailableOnMachine: 'The project’s folder isn’t available on that Machine. Check that the folder is still there, then try again.',

@@ -7700,6 +7700,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         custodianOnly: "只有這台機器的擁有者才能在這裡執行此操作。",
         actionTargetUnavailable: '所選目標無法使用。',
         sessionNotSelected: '請先選擇一個工作階段。',
+        sessionNotRunning: '此工作階段未執行。請繼續工作階段後再試。',
         sessionRunnerUnavailable: '此對話目前尚未就緒，因此未做任何變更。請稍後再試。',
         workspaceUnavailableOnMachine: '那台機器上沒有可用的專案資料夾。請確認資料夾仍然存在，然後再試。',
         serverError: "Home 暫時無法完成此操作。請稍後重試。",

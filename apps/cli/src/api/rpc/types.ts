@@ -280,7 +280,8 @@ type RpcHandlerCommonConfig = {
     resolveSessionBrowserContent?: (input: Readonly<{
         authorization: import('@happier-dev/protocol/socketRpc').SocketRpcSessionBrowserAuthorizationContext;
         signal: AbortSignal;
-    }>) => Promise<import('@/api/machine/machineStoredContent').MachineContentCodec | null>;
+    }>) => Promise<import('@/api/machine/machineStoredContent').MachineContentCodec
+        | Readonly<{ errorCode: 'session_not_running' }> | null>;
     authorizeRequest?: (request: Readonly<{
         method: string;
         params: unknown;

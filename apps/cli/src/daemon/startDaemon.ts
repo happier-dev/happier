@@ -348,7 +348,7 @@ import { createMachinePluginDaemonDatabaseLimitsPolicy } from '@/plugins/runtime
 import { createDaemonPluginAvailabilityReporter } from '@/plugins/availability/daemonReporter';
 import { createDaemonPluginRegistryProjectionInvalidation } from './pluginRegistryProjectionInvalidation';
 import { readTrackedSessionRequester } from './sessionEncryption/requesterSessionAccountContextCustody';
-import { withTrackedSessionRpc, withTrackedSessionRpcContext } from './sessionEncryption/withTrackedSessionRpc';
+import { readLiveTrackedSessionRpcContext, withTrackedSessionRpc, withTrackedSessionRpcContext } from './sessionEncryption/withTrackedSessionRpc';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createExternalSessionHostOperationOwner } from '@/session/external/hostOperationOwner';
 import { createDaemonConnectedAccountPurposeBindingRuntime } from './connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
@@ -4498,6 +4498,17 @@ export async function startDaemon(
         resolveCurrentServerIdentityId: resolveBoundHomeServerIdentityId,
         homeApplicationUrl: homeTarget.applicationUrl,
         resolveRequesterSessionRuntimeContext,
+        readLiveSessionRpcEncryption: async ({ sessionId, requesterBootstrap, signal }) => {
+          const tracked = findTrackedSessionByHappySessionId(trackedSessionsByKey.values(), sessionId);
+          if (!tracked || tracked.hostedSession?.hasReportedCommandEnd()) return 'not_local';
+          return await readLiveTrackedSessionRpcContext({
+            tracked, credentials, custodianAccountId: externalActionAccountId,
+            serverId: requesterRuntimeServerId, machineId, serverHttpBaseUrl: readRequesterRuntimeServerHttpBaseUrl(),
+            ...(requesterBootstrap ? { requesterBootstrap } : {}), signal,
+            isTrackedCurrent: () => configuration.activeServerId === requesterRuntimeServerId && !isDaemonQuiescing()
+              && isCurrentTrackedSession(trackedSessionsByKey, tracked) && !tracked.hostedSession?.hasReportedCommandEnd(),
+          });
+        },
         resolveExecutionRunLiveBrokerAuthority,
         readRequesterNativeOfferedModel,
         multiProviderPoolLaunch,

@@ -207,6 +207,7 @@ export function createDaemonMachineBootstrapRuntime(
     resolveCurrentServerIdentityId?: ApiMachineClientLifecycleDependencies['resolveCurrentServerIdentityId'];
     homeApplicationUrl?: ApiMachineClientLifecycleDependencies['homeApplicationUrl'];
     resolveRequesterSessionRuntimeContext?: BootstrapRuntime['resolveRequesterSessionRuntimeContext'];
+    readLiveSessionRpcEncryption?: ApiMachineClientLifecycleDependencies['readLiveSessionRpcEncryption'];
     readRequesterNativeOfferedModel?: ApiMachineClientLifecycleDependencies['readRequesterNativeOfferedModel'];
     multiProviderPoolLaunch?: ApiMachineClientLifecycleDependencies['multiProviderPoolLaunch'];
     readRequesterSessionCredentialBindings?: BootstrapRuntime['readRequesterSessionCredentialBindings'];
@@ -676,6 +677,7 @@ export function createDaemonMachineBootstrapRuntime(
                 ...(params.readSessionRequester ? { readSessionRequester: params.readSessionRequester } : {}),
                 ...(params.stopRequesterSessionForHandoff ? { stopForHandoff: params.stopRequesterSessionForHandoff } : {}) },
             } : {}),
+            ...(params.readLiveSessionRpcEncryption ? { readLiveSessionRpcEncryption: params.readLiveSessionRpcEncryption } : {}),
             ...(params.managedActivity ? { managedActivity: params.managedActivity } : {}),
             ...(params.machineReboot ? { machineReboot: params.machineReboot } : {}),
             ...(params.onMachineMetadataChanged ? { onMachineMetadataChanged: params.onMachineMetadataChanged } : {}),

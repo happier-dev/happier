@@ -9189,6 +9189,7 @@ localTailscale: {
     custodianOnly: "ここでこれを行えるのはこのマシンの所有者だけです。",
     actionTargetUnavailable: '選択した対象は利用できません。',
     sessionNotSelected: '先にセッションを選んでください。',
+    sessionNotRunning: 'このセッションは実行されていません。再開して続けてください。',
     sessionRunnerUnavailable: 'このセッションは現在準備ができていないため、何も変更されていません。しばらくしてからもう一度お試しください。',
     unreadableReply: 'Happier は受け取った応答を読み取れませんでした。もう一度お試しください。',
     workspaceUnavailableOnMachine: 'そのマシンではプロジェクトのフォルダを利用できません。フォルダがまだあるか確認してから、もう一度お試しください。',

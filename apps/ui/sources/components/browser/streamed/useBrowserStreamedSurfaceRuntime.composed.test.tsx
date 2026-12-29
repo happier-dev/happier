@@ -972,6 +972,34 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         await hook.unmount();
     });
 
+    it('retries discovery after the person resumes the Session from an empty Browser', async () => {
+        const refusal = { ok: false, errorCode: 'session_not_running', error: 'Session is not running' } as const;
+        boundary.discoveryRefusal = refusal;
+        boundary.watchViews = async () => refusal;
+        const { useBrowserStreamedSurfaceRuntime } = await import('./useBrowserStreamedSurfaceRuntime');
+        const { BrowserLaunchpad, resolveAgentBrowserPrerequisite } = await import('../launchpad/BrowserLaunchpad');
+        function EmptyBrowser() {
+            const runtime = useBrowserStreamedSurfaceRuntime({
+                view: null, browserSessionId: 'browser_session_1', machineId: 'machine_1', serverId,
+            });
+            return <BrowserLaunchpad rows={[]} platform="web" refreshStatus="idle"
+                agentBrowser={resolveAgentBrowserPrerequisite(runtime, null, undefined)} />;
+        }
+        const screen = await renderScreen(<EmptyBrowser />);
+        try {
+            await flushHookEffects({ cycles: 4, turns: 4 });
+            expect(screen.getTextContent()).toMatch(/Resume (?:the Session|it)/i);
+            const { t } = await import('@/text');
+            const retry = screen.findByType(SurfaceStateCard).props.action;
+            expect(retry).toMatchObject({ label: t('common.retry') });
+            boundary.discoveryRefusal = null;
+            boundary.watchViews = null;
+            await act(async () => { retry.onPress(); });
+            await flushHookEffects({ cycles: 4, turns: 4 });
+            expect(screen.getTextContent()).not.toMatch(/Resume (?:the Session|it)/i);
+        } finally { await screen.unmount(); }
+    });
+
     it('reports the managed-browser prerequisite before any view exists, so an empty Session Browser can explain it', async () => {
         boundary.discoveryError = 'managed_package_missing';
         boundary.watchViews = async () => ({ error: 'Unknown method', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });

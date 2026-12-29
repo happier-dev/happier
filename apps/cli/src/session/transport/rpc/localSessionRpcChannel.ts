@@ -1,3 +1,4 @@
+import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { RENEWED_ACCESS_TOKEN_AUTH_GENERATION } from '@/session/runtime/control/credentialRenewal';
 import { ProtectedSessionLiveSettingsSchema, type SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import type { FeaturesResponse } from '@happier-dev/protocol';
@@ -29,6 +30,8 @@ import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import type { SocketRpcSocket } from '@happier-dev/sync-client';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
+import { decodeBase64, encodeBase64 } from '@/api/encryption';
+import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { logger } from '@/ui/logger';
 import { createOwnerOnlyLocalEndpoint, isOwnerOnlyPath, resolveOwnerOnlySocketRoot, type OwnerOnlyLocalEndpoint } from '@/utils/ipc/ownerOnlyLocalEndpoint';
 import { observeLocalIpcPeerIdentity, resolveProcessCustodyPeerIdentityExecutable,
@@ -69,6 +72,11 @@ const TRANSCRIPT_SECRETS_PATH = '/v1/session-rpc/transcript-secrets';
 const CAPABILITY_NOTICE_PATH = '/v1/session-rpc/capability-notice';
 /** The daemon reads the live work a Session's own runner already reports to it, without any sign-in for that Session. */
 const LIVE_WORK_PATH = '/v1/session-rpc/live-work';
+const CONTENT_CONTEXT_PATH = '/v1/session-rpc/content-context';
+const LocalSessionContentContextSchema = z.discriminatedUnion('mode', [
+  z.strictObject({ mode: z.literal('plain') }),
+  z.strictObject({ mode: z.literal('e2ee'), key: z.string(), variant: z.enum(['legacy', 'dataKey']) }),
+]);
 /** Why the daemon is about to stop this Session's own runner process: a signal can't carry it. */
 const STOP_REASON_PATH = '/v1/session-rpc/stop-reason';
 const IDLE_SESSION_STOP_NOTICE_PATH = '/v1/session-rpc/idle-stop-notice';
@@ -125,6 +133,7 @@ export type LocalSessionRpcTarget = Readonly<{
   publishCapabilityNotice?: (notice: SessionCapabilityNoticeV1) => Promise<boolean>;
   /** This Session's current live work: the same non-content facts its runner pushes to the daemon. */
   readLiveWork?: () => Promise<SessionInputLiveWork | null>;
+  readContentContext?: () => SessionStoredContentCryptoContext | null;
   /** Keeps why the daemon's following signal ends this Session; it starts nothing. */
   keepStopReason?: (reason: SessionLifecycleStateReason | null, stoppedByPerson: boolean) => void;
   publishIdleStopNotice?: (request: SessionGuardNoticeRequestV1) => Promise<boolean>;
@@ -365,7 +374,7 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
   }
   if (request.method !== 'POST' || (request.url !== CALL_PATH && request.url !== CANCEL_PATH
     && request.url !== TRANSCRIPT_SECRETS_PATH && request.url !== CAPABILITY_NOTICE_PATH && request.url !== LIVE_WORK_PATH
-    && request.url !== STOP_REASON_PATH && request.url !== IDLE_SESSION_STOP_NOTICE_PATH)) {
+    && request.url !== CONTENT_CONTEXT_PATH && request.url !== STOP_REASON_PATH && request.url !== IDLE_SESSION_STOP_NOTICE_PATH)) {
     reply(response, 404, { error: 'Not found', errorCode: 'local_session_unavailable' });
     return;
   }
@@ -429,6 +438,27 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
       return;
     }
     reply(response, 200, { liveWork: await registered.target.readLiveWork().catch(() => null) });
+    return;
+  }
+  if (request.url === CONTENT_CONTEXT_PATH) {
+    const { sessionId, accountId } = readRecord(body);
+    const registered = typeof sessionId === 'string' ? current.targets.get(sessionId) : undefined;
+    if (!registered?.target.readContentContext || !registered.accountId || registered.accountId !== accountId) {
+      reply(response, 404, { error: 'Session is not hosted on this local channel', errorCode: 'local_session_unavailable' });
+      return;
+    }
+    if (!await isTrustedCaller(registered.target, request)) {
+      reply(response, 403, { error: 'Only the daemon of this host may call it', errorCode: LOCAL_SESSION_PEER_REFUSED });
+      return;
+    }
+    const content = registered.target.readContentContext();
+    if (!content) {
+      reply(response, 404, { error: 'Session is not hosted on this local channel', errorCode: 'local_session_unavailable' });
+      return;
+    }
+    reply(response, 200, content.mode === 'plain' ? { mode: 'plain' } : {
+      mode: 'e2ee', key: encodeBase64(content.ctx.encryptionKey), variant: content.ctx.encryptionVariant,
+    });
     return;
   }
   if (request.url === STOP_REASON_PATH) {
@@ -877,6 +907,26 @@ export async function readLocalSessionLiveWork(input: Readonly<{
   const response = await postJson(descriptor, LIVE_WORK_PATH, { sessionId: input.sessionId }, input.signal).catch(() => null);
   const parsed = SessionInputLiveWorkSchema.safeParse((response?.body as { liveWork?: unknown } | null | undefined)?.liveWork);
   return response?.status === 200 && parsed.success ? parsed.data : null;
+}
+
+/** Ask the adopted runner for its codec over the same Account's owner-only daemon channel. */
+export async function readLocalSessionContentContext(input: Readonly<{
+  sessionId: string;
+  accountId: string;
+  expectedHostPid: number;
+  signal?: AbortSignal;
+}>): Promise<SessionStoredContentCryptoContext | null> {
+  const descriptor = readDescriptor(input.sessionId);
+  if (!descriptor || descriptor.accountId !== input.accountId || descriptor.pid !== input.expectedHostPid) return null;
+  const response = await postJson(descriptor, CONTENT_CONTEXT_PATH, { sessionId: input.sessionId, accountId: input.accountId },
+    input.signal).catch(() => null);
+  if (response?.status !== 200) return null;
+  const parsed = LocalSessionContentContextSchema.safeParse(response.body);
+  if (!parsed.success) return null;
+  if (parsed.data.mode === 'plain') return { mode: 'plain', ctx: null };
+  const encryptionKey = decodeBase64(parsed.data.key);
+  return encryptionKey.length === ENCRYPTED_DATA_KEY_V1_BYTES
+    ? { mode: 'e2ee', ctx: { encryptionKey, encryptionVariant: parsed.data.variant } } : null;
 }
 
 /** Tell a Session's own runner process why it is about to be stopped; false when that runner didn't take it. */

@@ -95,7 +95,7 @@ type ResolvedBrowserLaunchpadRow = BrowserLaunchpadRow & Readonly<{
  * in-app browser below still works, so this explains the agent's side and never blocks the page.
  */
 export type BrowserLaunchpadAgentBrowser = Readonly<{
-    reasonCode: 'managed_package_missing' | 'browser_runtime_provisioning_failed' | 'sandbox_unavailable' | 'daemon_restarted';
+    reasonCode: 'managed_package_missing' | 'browser_runtime_provisioning_failed' | 'sandbox_unavailable' | 'daemon_restarted' | 'session_not_running';
     agent: BrowserShellAgentPresence | null;
     onRetry?: () => void;
     actionFailure?: BrowserStreamedSurfaceRuntime['firstUseFailure'];
@@ -120,6 +120,7 @@ export function resolveAgentBrowserPrerequisite(
     if (runtime.firstUse === 'installFailed') return { reasonCode: 'browser_runtime_provisioning_failed', agent,
             ...(runtime.firstUseFailure ? { actionFailure: runtime.firstUseFailure } : {}) };
     if (runtime.firstUse === 'sandboxUnavailable') return { reasonCode: 'sandbox_unavailable', agent, onAllowSandbox, onRetry: runtime.onRetry };
+    if (runtime.unavailableReason === 'session_not_running') return { reasonCode: runtime.unavailableReason, agent, onRetry: runtime.onRetry };
     return runtime.unavailableReason === 'managed_package_missing'
         ? { reasonCode: runtime.unavailableReason, agent, onRetry: runtime.onRetry }
         : undefined;
@@ -607,6 +608,13 @@ function AgentBrowserPrerequisite(props: BrowserLaunchpadAgentBrowser & Readonly
         if (props.reasonCode === 'browser_runtime_provisioning_failed') acknowledgeFailure?.('installFailed');
         if (props.reasonCode === 'sandbox_unavailable') acknowledgeFailure?.('sandboxUnavailable');
     }, [acknowledgeFailure, presented, props.reasonCode]);
+    if (props.reasonCode === 'session_not_running') {
+        return <SurfaceStateCard testID={props.testID} kind="unavailable" iconName="browsers"
+            title={t('browserPresence.stream.unavailableTitleAgentless')}
+            reason={t('errors.sessionNotRunning')}
+            action={props.onRetry ? { label: t('common.retry'), onPress: props.onRetry } : undefined}
+            accessibilitySemantics="status" />;
+    }
     const reason = resolveReasonCopy({ reasonCode: props.reasonCode, kind: 'browserLaunchpad' });
     if (props.reasonCode === 'daemon_restarted') {
         return <SurfaceStateCard testID={props.testID} kind="empty" iconName="browsers"

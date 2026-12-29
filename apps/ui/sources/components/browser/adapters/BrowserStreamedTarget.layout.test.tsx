@@ -78,6 +78,18 @@ describe('BrowserStreamedTarget of a Chrome tab that ended', () => {
   });
 });
 
+it('asks the person to resume a stopped Session before using its Browser', async () => {
+  const screen = await renderScreen(<BrowserStreamedTarget agentName="Agent" testID="stream" runtime={{
+    machineName: 'NLDW4',
+    playerState: null,
+    discoveryFailure: { ok: false, errorCode: 'session_not_running', error: 'Session is not running' },
+  }} />);
+  try {
+    expect(screen.findByTestId('stream-unavailable')).not.toBeNull();
+    expect(screen.getTextContent()).toMatch(/Resume (?:the Session|it)/i);
+  } finally { await screen.unmount(); }
+});
+
 describe('BrowserStreamedTarget page placement', () => {
   it.each([undefined, 'phone'] as const)('offers a soft keyboard only on phone surfaces (size=%s)', async size => {
     pointer.coarse = true;

@@ -117,3 +117,71 @@ it.each(['plain', 'e2ee'] as const)('uses retained guest custody for shared Brow
     expect(sessionReaders).toEqual(['guest']);
     expect(releases).toBe(1);
 });
+
+it.each([
+    { local: 'not_local', browser: undefined, decision: 'plain', dataEncryptionKey: null },
+    { local: 'unavailable', browser: undefined, decision: undefined, dataEncryptionKey: null },
+    { local: 'plain', browser: 'plain', decision: 'plain', dataEncryptionKey: null },
+    { local: 'e2ee', browser: 'e2ee', decision: 'e2ee', dataEncryptionKey: null },
+    { local: 'e2ee', browser: 'e2ee', decision: 'e2ee', dataEncryptionKey: 'fixture-envelope' },
+    { local: 'plain', browser: undefined, decision: undefined, dataEncryptionKey: 'fixture-envelope' },
+] as const)('uses the admitted local content mode for Browser and decisions ($local, envelope $dataEncryptionKey)', async scenario => {
+    const pair = tweetnacl.sign.keyPair();
+    boundary.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
+        publicKey: Buffer.from(pair.publicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
+    boundary.credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.fixture`,
+        encryption: { type: 'legacy', secret: new Uint8Array(32).fill(8) } };
+    const sessionId = 'c' + '8'.repeat(24), machineId = 'machine';
+    const homeReads: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ features: {},
+        capabilities: { serverIdentity: { serverIdentityId: 'srv_browser_home' } } }), { status: 200 })));
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const path = new URL(String(url)).pathname;
+        homeReads.push(path);
+        if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: createSessionRecordFixture({
+            id: sessionId, active: false, encryptionMode: 'plain', metadata: JSON.stringify({ machineId, path: '/repo' }), dataEncryptionKey: scenario.dataEncryptionKey,
+        }) } };
+        if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+            mode: 'e2ee', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+        throw new Error(`Unexpected Home read ${path}`);
+    });
+    const runnerReads: string[] = [];
+    const client = new ApiMachineClient(boundary.credentials.token, { id: machineId, encryptionMode: 'e2ee',
+        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+        encryptionKey: new Uint8Array(32).fill(8), encryptionVariant: 'legacy',
+    }, undefined, {
+        readLiveSessionRpcEncryption: async ({ sessionId: id }) => {
+            runnerReads.push(id);
+            expect(id).toBe(sessionId);
+            if (scenario.local === 'not_local') return 'not_local';
+            if (scenario.local === 'unavailable') return null;
+            if (scenario.local === 'plain') return { mode: 'plain' };
+            return { mode: 'e2ee', ctx: { encryptionKey: new Uint8Array(32).fill(5), encryptionVariant: 'legacy' } };
+        },
+    });
+    onTestFinished(() => client.shutdown());
+    const manager = Reflect.get(client, 'rpcHandlerManager') as RpcHandlerManager;
+    const resolveBrowser = Reflect.get(manager, 'resolveSessionBrowserContent');
+    const resolveDecision = Reflect.get(manager, 'resolveSessionDecisionContext');
+    const authorization = { sessionId, authentication: {} };
+    const signal = new AbortController().signal;
+    const browser = await resolveBrowser({ authorization, signal });
+    const decision = await resolveDecision({ authorization, signal });
+    expect(homeReads).toContain(`/v2/sessions/${sessionId}`);
+    expect(runnerReads).toEqual([sessionId, sessionId]);
+    if (scenario.local === 'not_local' || scenario.local === 'unavailable') {
+        const method = RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT;
+        manager.registerHandler(method, () => { throw new Error('Browser without live context must not reach the handler'); });
+        const callId = '72'.repeat(16);
+        const params = await socketRpcCodec.encodeParams({ mode: 'plain' }, {}, { method: `${sessionId}:${method}`, callId });
+        const refusal = await manager.handleRequest({ method: `${machineId}:${method}`, params, callerAuthority: 'present_user',
+            authorization: { kind: 'session.browser', sessionId, actorAccountId: 'custodian', custodianAccountId: 'custodian',
+                machineId, installationId: boundary.identity.installationId, effectiveAccess: { v: 1, level: 'owner',
+                    sources: [{ kind: 'owner' }], capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) } },
+        }, undefined, 'authenticated_home_socket');
+        expect(refusal).toMatchObject({ errorCode: scenario.local === 'not_local' ? 'session_not_running' : 'RPC_UPDATE_REQUIRED' });
+    } else {
+        expect(browser?.mode).toBe(scenario.browser);
+    }
+    expect(decision?.content.mode).toBe(scenario.decision);
+});

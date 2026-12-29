@@ -2336,6 +2336,9 @@ export class ApiSessionClient extends EventEmitter {
                 for (const value of values) this.servedSecretReleases.push(registerSessionTranscriptSecret(value));
             }),
             readLiveWork: bindToHostedSessionScope(async () => await readHostedSessionScope()?.readLiveWork?.() ?? null),
+            ...(this.metadataAuthorityKind === 'owner' ? {
+                readContentContext: () => this.closed ? null : this.getStoredContentEncryptionContext(),
+            } : {}),
             keepStopReason: (reason, stoppedByPerson) => { this.stopReason = reason; this.stoppedByPerson = stoppedByPerson; },
             publishIdleStopNotice: bindToHostedSessionScope(async notice => {
                 if (this.closed) return false;

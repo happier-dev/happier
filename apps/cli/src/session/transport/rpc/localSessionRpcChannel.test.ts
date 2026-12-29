@@ -13,6 +13,8 @@ import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { projectSocketRpcTargetAcknowledgementV1, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { createRequestOrigin, encodeRequestOrigin } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { readLiveTrackedSessionRpcContext } from '@/daemon/sessionEncryption/withTrackedSessionRpc';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { createSocketIoManagerStub } from '@/testkit/backends/apiSessionSocketHarness';
 
 // Isolated Happier home: descriptors are written under the active server directory.
@@ -84,7 +86,7 @@ import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { registerSessionProviderInputAdmissionRpc, requestSessionProviderInputAdmission } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import { callSessionRpc } from './sessionRpc';
-import { enableLocalSessionRpcCalls, handOverLocalSessionStopReason, readLocalSessionLiveWork, registerLocalSessionRpcTarget, registerLocalSessionTranscriptSecrets, retireGoneLocalSessionRpcHost } from './localSessionRpcChannel';
+import { enableLocalSessionRpcCalls, handOverLocalSessionStopReason, readLocalSessionContentContext, readLocalSessionLiveWork, registerLocalSessionRpcTarget, registerLocalSessionTranscriptSecrets, retireGoneLocalSessionRpcHost } from './localSessionRpcChannel';
 import { bindToHostedSessionScope, runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { redactTranscriptSecrets, registerSessionTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
@@ -183,6 +185,34 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
     trusted.birth = ownBirth;
   }, 600_000);
   afterEach(() => { trusted.birth = ownBirth; });
+
+  it.each([{ mode: 'plain', ctx: null }, { mode: 'e2ee', ctx }] as const)(
+    'reads the live runner content mode after adopting its Session without retained context ($mode)', async crypto => {
+      const created = createHost();
+      const retire = await registerLocalSessionRpcTarget({
+        sessionId: SESSION, credentialToken: OWNER,
+        handleRequest: request => created.manager.handleRequest(request),
+        cancelRequest: requestId => created.manager.cancelTransportRequest(requestId),
+        readTrustedCaller: async () => trusted.birth,
+        readContentContext: () => crypto,
+      });
+      const read = { sessionId: SESSION, accountId: 'acct-owner', expectedHostPid: process.pid };
+      const adopted = {
+        tracked: { trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, happySessionId: SESSION,
+          startedBy: 'daemon' as const },
+        credentials: { token: OWNER, encryption: null },
+        custodianAccountId: 'acct-owner', machineId: 'machine-1', serverId: 'home',
+        serverHttpBaseUrl: 'http://127.0.0.1:65530', isTrackedCurrent: () => true,
+      };
+      try {
+        expect(await readLiveTrackedSessionRpcContext(adopted)).toEqual(crypto);
+        expect(await readLocalSessionContentContext({ ...read, expectedHostPid: process.pid + 1 })).toBeNull();
+      } finally {
+        await retire();
+      }
+      expect(await readLiveTrackedSessionRpcContext(adopted)).toBeNull();
+    },
+  );
 
   it.each(['Workflow leaf', 'present-person Review'] as const)(
     'retains admitted execution-run facts only on the daemon-authenticated local Session hop (%s)', async caller => {

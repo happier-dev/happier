@@ -750,6 +750,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // A typed Session id that opens no Session for this Account (unknown, or not this Account's).
     if (code === 'session_not_found') return t('errors.sessionNotFound');
     if (code === 'workspace_managed_missing') return presentSessionStartupFailureCause(code);
+    if (code === 'session_not_running') return t('errors.sessionNotRunning');
     if (code === 'session_runner_unavailable') return t('errors.sessionRunnerUnavailable');
     const runStartupUnavailable = presentExecutionRunStartupUnavailable(code);
     if (runStartupUnavailable) return runStartupUnavailable;
