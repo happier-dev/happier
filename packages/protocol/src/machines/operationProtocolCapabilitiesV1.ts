@@ -89,6 +89,7 @@ const MachineOperationProtocolCapabilitiesV1ObjectSchema = lazyZodSchema(() => z
     scmComparisonIndexPaging: z.optional(MachineOperationProtocolCapabilityV1Schema),
     // Live status projections accept the caller's viewport-derived page limit.
     scmStatusSnapshotPaging: z.optional(MachineOperationProtocolCapabilityV1Schema),
+    filesystemDirectoryPaging: z.optional(MachineOperationProtocolCapabilityV1Schema),
     guardActivityViewerDay: z.optional(MachineOperationProtocolCapabilityV1Schema),
     // Host-owned optional context composition. Wake is deliberately absent
     // until the centralized context-only producer exists.

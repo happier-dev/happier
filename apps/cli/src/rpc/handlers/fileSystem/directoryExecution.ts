@@ -2,6 +2,7 @@ import { basename, join } from 'path';
 
 import { logger } from '@/ui/logger';
 import type { ActionId } from '@happier-dev/protocol';
+import type { FilesystemDirectoryContinuation } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
 import { listDirectoryEntries } from './directoryListing/listDirectoryEntries';
@@ -12,7 +13,7 @@ import type { RpcActionExecutor } from '../_actionDispatchAdapter';
 import { assertFilesystemEffectCurrent } from './accessPolicy/filesystemEffectAdmission';
 import { currentWorkspaceSource, type WorkspaceDirent } from '@/workspaces/source/workspaceSource';
 
-type ListDirectoryRequest = Readonly<{ rootPath?: string; path: string; includeGitIgnore?: boolean }>;
+type ListDirectoryRequest = Readonly<{ rootPath?: string; path: string; includeGitIgnore?: boolean; continuation?: FilesystemDirectoryContinuation | null }>;
 
 type DirectoryEntry = Readonly<{
   name: string;
@@ -23,7 +24,7 @@ type DirectoryEntry = Readonly<{
 }>;
 
 type ListDirectoryResponse =
-  | Readonly<{ success: true; entries: DirectoryEntry[]; truncated?: boolean; gitIgnoreAvailable?: boolean }>
+  | Readonly<{ success: true; entries: DirectoryEntry[]; truncated?: boolean; gitIgnoreAvailable?: boolean; nextContinuation?: FilesystemDirectoryContinuation }>
   | Readonly<{ success: false; error: string; errorCode?: string }>;
 
 type GetDirectoryTreeRequest = Readonly<{ rootPath?: string; path: string; maxDepth: number }>;
@@ -91,6 +92,7 @@ async function listDirectoryForRpc(
       includeFiles: true,
       maxEntries: normalizePositiveInt(deps.limits.listMaxEntries, 500),
       statConcurrency: 16,
+      continuation: data?.continuation,
       includeGitIgnore: data?.includeGitIgnore === true,
     });
     await deps.assertCurrentAuthority?.();
@@ -105,6 +107,7 @@ async function listDirectoryForRpc(
     return {
       success: true,
       entries: directoryEntries,
+      ...(listed.nextContinuation ? { nextContinuation: listed.nextContinuation } : {}),
       ...(listed.truncated ? { truncated: true } : {}),
       ...(listed.gitIgnoreAvailable !== undefined ? { gitIgnoreAvailable: listed.gitIgnoreAvailable } : {}),
     };

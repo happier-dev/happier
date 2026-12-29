@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { renderHook } from '@/dev/testkit';
+import { tryBuildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
+import { clearCachedWorkspaceRepositoryDirectoryEntries } from './workspaceRepositoryDirectory';
 import { useWorkspaceFileQuery } from './useWorkspaceFileQuery';
 
 const transport = vi.hoisted(() => ({ list: vi.fn(), directory: vi.fn() }));
@@ -91,6 +93,30 @@ describe('useWorkspaceFileQuery', () => {
         await hook.rerender('new-query');
 
         expect(renders.find((render) => render.inputQuery === 'new-query' && render.resultQuery === 'no-results')?.isSearching).toBe(true);
+    });
+
+    it('refreshes an open query only when its workspace directory changes', async () => {
+        const revisionScope = { ...scope, rootPath: '/query-revision' };
+        transport.list.mockResolvedValueOnce({ ok: true, paths: ['deleted.ts'], truncated: false });
+        transport.list.mockResolvedValueOnce({ ok: true, paths: [], truncated: false });
+        const hook = await renderHook(() => useWorkspaceFileQuery({
+            scope: revisionScope, query: 'deleted*', mode: 'glob', accountLifetime,
+        }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+        expect(hook.getCurrent().items.map(item => item.fullPath)).toEqual(['deleted.ts']);
+
+        await act(async () => {
+            clearCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey: tryBuildWorkspaceCacheKey(scope)! });
+            await vi.advanceTimersByTimeAsync(200);
+        });
+        expect(transport.list).toHaveBeenCalledTimes(1);
+
+        await act(async () => {
+            clearCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey: tryBuildWorkspaceCacheKey(revisionScope)! });
+        });
+        await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+        expect(hook.getCurrent().items).toEqual([]);
+        expect(transport.list).toHaveBeenCalledTimes(2);
     });
 
     it('does no work for a closed query and clears results at a scope change', async () => {

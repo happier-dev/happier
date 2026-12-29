@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, unlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -105,6 +105,27 @@ describe('listDirectoryEntries', () => {
     expect(unavailable.entries.map((entry) => entry.name)).toEqual(['keep.log']);
   });
 
+  it('continues past a deleted boundary and retains files tied under the name collation', async () => {
+    const root = createTempDirectory();
+    mkdirSync(join(root, 'z-folder'));
+    for (const name of ['a.txt', 'á.txt', 'c.txt']) writeFileSync(join(root, name), name);
+
+    const list = (continuation: { type: 'directory' | 'file' | 'other'; name: string } | null) =>
+      listDirectoryEntries({ directoryPath: root, includeFiles: true, maxEntries: 2, statConcurrency: 4, continuation });
+    const first = await list(null);
+    expect(first.entries.map(entry => entry.name)).toEqual(['z-folder', 'a.txt']);
+    expect(first.nextContinuation).toEqual({ type: 'file', name: 'a.txt' });
+
+    unlinkSync(join(root, 'a.txt'));
+    mkdirSync(join(root, 'y-new-folder'));
+    writeFileSync(join(root, 'b.txt'), 'b');
+    const second = await list(first.nextContinuation!);
+    expect(second.entries.map(entry => entry.name)).toEqual(['á.txt', 'b.txt']);
+    const third = await list(second.nextContinuation!);
+    expect(third.entries.map(entry => entry.name)).toEqual(['c.txt']);
+    expect(third.nextContinuation).toBeUndefined();
+  });
+
   it('can hide files and report truncation when maxEntries is applied', async () => {
     const root = createTempDirectory();
     mkdirSync(join(root, 'alpha'));
@@ -129,5 +150,6 @@ describe('listDirectoryEntries', () => {
 
     expect(truncated.entries).toHaveLength(2);
     expect(truncated.truncated).toBe(true);
+    expect(truncated).not.toHaveProperty('nextContinuation');
   });
 });

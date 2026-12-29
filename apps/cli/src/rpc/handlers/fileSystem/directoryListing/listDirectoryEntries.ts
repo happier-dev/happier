@@ -4,7 +4,9 @@ import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency'
 import type { ScmBackendRegistry } from '@/scm/registry'
 
 import type { DirectoryListingEntry, DirectoryListingEntryType, DirectoryListingResult } from './directoryListingTypes'
-import { sortDirectoryEntries } from './sortDirectoryEntries'
+import type { FilesystemDirectoryContinuation } from '@happier-dev/protocol/actions/filesystemActionFamily'
+
+import { compareDirectoryEntries, sortDirectoryEntries } from './sortDirectoryEntries'
 import { currentWorkspaceSource, workspacePathApi, type WorkspaceDirent } from '@/workspaces/source/workspaceSource'
 
 type ListDirectoryEntriesInput = Readonly<{
@@ -12,6 +14,7 @@ type ListDirectoryEntriesInput = Readonly<{
   includeFiles: boolean
   maxEntries: number | null
   statConcurrency: number
+  continuation?: FilesystemDirectoryContinuation | null
   includeGitIgnore?: boolean
   scmRegistry?: ScmBackendRegistry
 }>
@@ -49,6 +52,7 @@ export async function listDirectoryEntries(input: ListDirectoryEntriesInput): Pr
   const joinEntry = source.kind === 'target' ? workspacePathApi(input.directoryPath).join : join
   const dirents = await source.readdir(input.directoryPath)
 
+  const continuation = input.continuation
   const listedEntries = dirents
     .map((dirent) => {
       const type = resolveEntryType(dirent)
@@ -60,8 +64,8 @@ export async function listDirectoryEntries(input: ListDirectoryEntriesInput): Pr
       }
     })
     .filter((entry) => {
-      if (input.includeFiles) return true
-      return entry.type === 'directory'
+      return (input.includeFiles || entry.type === 'directory')
+        && (!continuation || compareDirectoryEntries(entry, continuation) > 0)
     })
 
   const sortedEntries = sortDirectoryEntries(listedEntries)
@@ -71,6 +75,9 @@ export async function listDirectoryEntries(input: ListDirectoryEntriesInput): Pr
       : null
   const truncated = normalizedMaxEntries != null && sortedEntries.length > normalizedMaxEntries
   const visibleEntries = truncated ? sortedEntries.slice(0, normalizedMaxEntries) : sortedEntries
+
+  const boundary = truncated && continuation !== undefined ? visibleEntries.at(-1) : undefined
+  const page = { truncated, ...(boundary ? { nextContinuation: { type: boundary.type, name: boundary.name } } : {}) }
 
   const statPromise = mapWithConcurrency(visibleEntries, input.statConcurrency, async ({ stats: listedStats, ...entry }) => {
     if (listedStats === null) return entry
@@ -98,13 +105,13 @@ export async function listDirectoryEntries(input: ListDirectoryEntriesInput): Pr
     if (ignored !== null) {
       return {
         entries: entries.map((entry) => ({ ...entry, gitIgnored: ignored.has(entry.name) })),
-        truncated,
+        ...page,
         gitIgnoreAvailable: true,
       }
     }
-    return { entries, truncated, gitIgnoreAvailable: false }
+    return { entries, ...page, gitIgnoreAvailable: false }
   }
 
   const entries = await statPromise
-  return { entries, truncated }
+  return { entries, ...page }
 }

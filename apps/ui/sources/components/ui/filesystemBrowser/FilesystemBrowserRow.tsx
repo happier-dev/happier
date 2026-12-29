@@ -142,7 +142,8 @@ export function FilesystemBrowserRow(props: FilesystemBrowserRowProps): React.Re
                 {...props.treeItemProps}
                     title={props.title}
                     subtitle={props.subtitle}
-                    icon={<Icon name="info" size={16} color={theme.colors.text.secondary} />}
+                    onPress={props.node.infoKind === 'more' ? props.onPress : undefined}
+                    icon={props.node.infoKind === 'more' ? props.icon : <Icon name="info" size={16} color={theme.colors.text.secondary} />}
                     density={props.density}
                     showChevron={false}
                     showDivider={showDivider}

@@ -302,7 +302,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
                 : paths;
         }) ?? []),
     ], [props.pathMapping, props.revealedPaths, props.scmSnapshot]);
-    const { rootLoading: treeRootLoading, rootError: treeRootError, rootErrorCode: treeRootErrorCode, rootLoaded, nodes: treeNodes, toggleDirectory: toggleTreeDirectory, retryRoot, retryDirectory, gitIgnoreAvailable, liveFileWrites, arrivedPaths, recoveryInFlight } = useWorkspaceRepositoryTreeBrowser({
+    const { rootLoading: treeRootLoading, rootError: treeRootError, rootErrorCode: treeRootErrorCode, rootLoaded, nodes: treeNodes, toggleDirectory: toggleTreeDirectory, retryRoot, retryDirectory, loadMoreDirectory, gitIgnoreAvailable, liveFileWrites, arrivedPaths, recoveryInFlight } = useWorkspaceRepositoryTreeBrowser({
         scope: props.scope,
         enabled: props.directoryListing !== false,
         expandedPaths,
@@ -432,11 +432,14 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         rowProposal: props.rowProposal ?? null,
         changeRows: changedOnly && props.rowStyle === 'changes',
         retryDirectory,
+        retryRoot,
+        loadMoreDirectory,
         scmSnapshot: props.scmSnapshot,
         theme,
         toggleDirectory,
         webDropHoverPath: props.webDropHoverPath,
         folderPage: props.folderPage ?? null,
+        rootDirectoryPath: props.rootDirectoryPath,
     }), [
         accountScope,
         props.scope.serverId,
@@ -466,11 +469,14 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         props.rowProposal,
         props.rowStyle,
         retryDirectory,
+        retryRoot,
+        loadMoreDirectory,
         props.scmSnapshot,
         theme,
         toggleDirectory,
         props.webDropHoverPath,
         props.folderPage,
+        props.rootDirectoryPath,
     ]);
     const rowRenderStateRef = React.useRef(rowRenderState);
     rowRenderStateRef.current = rowRenderState;
@@ -540,6 +546,33 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
 
     const renderRow = React.useCallback(({ node, showDivider }: FilesystemBrowserRowRenderInput) => {
         const rowState = rowRenderStateRef.current;
+        if (node.infoKind === 'more' && node.continuation && node.parentDirectoryPath !== undefined) {
+            const { parentDirectoryPath, continuation } = node;
+            const onPress = () => {
+                if (node.errorMessage) {
+                    void (parentDirectoryPath === (rowState.rootDirectoryPath ?? '')
+                        ? rowState.retryRoot() : rowState.retryDirectory(parentDirectoryPath));
+                } else {
+                    void rowState.loadMoreDirectory(parentDirectoryPath, continuation);
+                }
+            };
+            return (
+                <FilesystemTreeRowActive source={rowState.treeKeyboard.activePath} path={node.path}>
+                    {active => (
+                        <FilesystemBrowserRow
+                            testID={`repository-tree-more-${parentDirectoryPath}`}
+                            node={node}
+                            treeItemProps={rowState.treeKeyboard.getRowProps(node, active)}
+                            title={node.isLoadingChildren ? t('common.loading') : node.errorMessage ? t('common.retry') : t('common.loadMore')}
+                            subtitle={node.errorMessage ? t('files.repositoryFolderLoadFailed') : undefined}
+                            icon={<Icon name="chevron-down" size={16} color={rowState.theme.colors.text.secondary} />}
+                            onPress={onPress}
+                            showDivider={showDivider}
+                        />
+                    )}
+                </FilesystemTreeRowActive>
+            );
+        }
         const rowTestId = `repository-tree-row-${toTestIdSafeValue(node.path)}`;
         const repositoryPath = !rowState.changedOnly && rowState.pathMapping
             ? rowState.pathMapping.toRepositoryPath(node.path)

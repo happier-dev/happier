@@ -1,3 +1,5 @@
+import type { FilesystemDirectoryContinuation } from '@happier-dev/protocol/actions/filesystemActionFamily';
+
 export type LazyDirectoryTreeEntry = Readonly<{
     name: string;
     path: string;
@@ -7,8 +9,14 @@ export type LazyDirectoryTreeEntry = Readonly<{
     source?: 'preview' | 'remote';
 }>;
 
+export type LazyDirectoryTreeMetadata = Readonly<{
+    truncated?: boolean;
+    nextContinuation?: FilesystemDirectoryContinuation;
+    continuationError?: string;
+}>;
+
 export type LazyDirectoryTreeLoadResult =
-    | { ok: true; entries: LazyDirectoryTreeEntry[]; truncated?: boolean }
+    | ({ ok: true; entries: LazyDirectoryTreeEntry[] } & LazyDirectoryTreeMetadata)
     | { ok: false; error: string; errorCode?: string; directoryMissing?: true };
 
 export type LazyDirectoryTreeNode = Readonly<{
@@ -23,6 +31,7 @@ export type LazyDirectoryTreeNode = Readonly<{
     source?: 'preview' | 'remote';
     parentDirectoryPath?: string;
     errorMessage?: string;
-    infoKind?: 'truncated';
+    infoKind?: 'truncated' | 'more';
+    continuation?: FilesystemDirectoryContinuation;
     entryCount?: number;
 }>;

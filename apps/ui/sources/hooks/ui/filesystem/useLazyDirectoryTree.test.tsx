@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { FilesystemDirectoryContinuation } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { renderHook, renderScreen } from '@/dev/testkit';
@@ -11,6 +12,31 @@ import type { LazyDirectoryTreeEntry, LazyDirectoryTreeLoadResult } from './lazy
 describe('useLazyDirectoryTree', () => {
     const directory = (path: string): LazyDirectoryTreeEntry => ({ path, name: path.split('/').at(-1)!, type: 'directory' });
     const file = (path: string): LazyDirectoryTreeEntry => ({ path, name: path.split('/').at(-1)!, type: 'file' });
+
+    it('appends a continued page under its expanded folder', async () => {
+        const continuation = { type: 'file', name: 'first.ts' } as const;
+        const loadDirectoryEntries = async (
+            path: string, _signal: AbortSignal, _context?: unknown, cursor?: FilesystemDirectoryContinuation,
+        ): Promise<LazyDirectoryTreeLoadResult> => {
+            if (!path) return { ok: true, entries: [directory('src'), file('sibling.ts')] };
+            if (cursor) return { ok: true, entries: [file('src/first.ts'), file('src/last.ts')] };
+            return { ok: true, entries: [file('src/first.ts')], truncated: true, nextContinuation: continuation };
+        };
+        const getCachedEntries = () => null;
+        const hook = await renderHook(() => useLazyDirectoryTree({
+            scopeKey: 'workspace', enabled: true, rootDirectoryPath: '',
+            getCachedEntries, loadDirectoryEntries,
+        }));
+        await act(async () => { await hook.getCurrent().toggleDirectory('src'); });
+        expect(hook.getCurrent().nodes.map(node => node.path)).toEqual([
+            'src', 'src/first.ts', 'src\u0000more', 'sibling.ts',
+        ]);
+        await act(async () => { await hook.getCurrent().loadMoreDirectory('src', continuation); });
+        expect(hook.getCurrent().nodes.map(node => node.path)).toEqual([
+            'src', 'src/first.ts', 'src/last.ts', 'sibling.ts',
+        ]);
+        await hook.unmount();
+    });
 
     it('does not list preview ancestors while the selected identity roots are pending', async () => {
         const home = '/var/lib/happier/members/member';

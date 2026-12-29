@@ -1,8 +1,9 @@
+import type { FilesystemDirectoryContinuation } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import type { RepositoryDirectoryEntry } from '@/sync/domains/input/repositoryDirectoryEntries';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { markMountedWorkspaceRepositoryDirectoriesChanged } from './workspaceRepositoryDirectoryRevision';
 
-type DirectoryCacheEntry = Readonly<{ entries: RepositoryDirectoryEntry[]; gitIgnoreAvailable?: boolean; truncated?: boolean }>;
+type DirectoryCacheEntry = Readonly<{ entries: RepositoryDirectoryEntry[]; gitIgnoreAvailable?: boolean; truncated?: boolean; nextContinuation?: FilesystemDirectoryContinuation }>;
 const directoryCache = new Map<string, DirectoryCacheEntry>();
 
 /** A workspace key names no Account: a tree read belongs to the Account that read it. */
@@ -38,9 +39,9 @@ export function getCachedWorkspaceRepositoryGitIgnoreAvailable(input: Readonly<{
 export function getCachedWorkspaceRepositoryDirectoryMetadata(input: Readonly<{
     workspaceCacheKey: string;
     directoryPath: string;
-}>): Readonly<{ truncated?: boolean }> | null {
+}>): Pick<DirectoryCacheEntry, 'truncated' | 'nextContinuation'> | null {
     const cached = directoryCache.get(cacheKey(input.workspaceCacheKey, input.directoryPath));
-    return cached ? { truncated: cached.truncated } : null;
+    return cached ? { truncated: cached.truncated, nextContinuation: cached.nextContinuation } : null;
 }
 
 export function setCachedWorkspaceRepositoryDirectoryEntries(input: Readonly<{
@@ -49,6 +50,7 @@ export function setCachedWorkspaceRepositoryDirectoryEntries(input: Readonly<{
     entries: RepositoryDirectoryEntry[];
     gitIgnoreAvailable?: boolean;
     truncated?: boolean;
+    nextContinuation?: FilesystemDirectoryContinuation;
 }>): void {
     evictOnHomeAccountRetirement();
     const key = cacheKey(input.workspaceCacheKey, input.directoryPath);
@@ -64,6 +66,7 @@ export function setCachedWorkspaceRepositoryDirectoryEntries(input: Readonly<{
     }
     directoryCache.set(key, {
         entries: input.entries.slice(), gitIgnoreAvailable: input.gitIgnoreAvailable, truncated: input.truncated,
+        nextContinuation: input.nextContinuation,
     });
 }
 

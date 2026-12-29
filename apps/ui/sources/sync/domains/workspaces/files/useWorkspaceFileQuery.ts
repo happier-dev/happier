@@ -1,5 +1,7 @@
 import * as React from 'react';
 
+import { useWorkspaceRepositoryDirectoryRevision } from '@/hooks/workspaces/files/useWorkspaceRepositoryDirectoryRevision';
+import { tryBuildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
 import type { FileSearchItem } from '@/sync/domains/fileSystem/fileSearchItem';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import {
@@ -35,6 +37,8 @@ export function useWorkspaceFileQuery(input: Omit<WorkspaceFileSearchInput, 'sco
         workspace: input.scope.workspace,
     } : null, [input.scope?.serverId, input.scope?.machineId, input.scope?.rootPath, input.scope?.workspace, input.contextKey,
         input.mode, input.includeHidden, input.resultType, input.maxDepth]);
+    const workspaceCacheKey = React.useMemo(() => enabled && scope ? tryBuildWorkspaceCacheKey(scope) : null, [enabled, scope]);
+    const directoryRevision = useWorkspaceRepositoryDirectoryRevision(workspaceCacheKey);
     const [retryToken, setRetryToken] = React.useState(0);
     const [paging, setPaging] = React.useState<WorkspaceFileQueryPaging | null>(null);
     const requestedLimit = resolveWorkspaceFileQueryLimit({ scope, query, pageSize: input.pageSize, limit: input.limit, paging });
@@ -90,7 +94,7 @@ export function useWorkspaceFileQuery(input: Omit<WorkspaceFileSearchInput, 'sco
         }, input.mode === 'glob' ? 200 : 120);
         return () => { controller.abort(); clearTimeout(handle); retirement?.dispose(); };
     }, [scope, query, enabled, accountLifetime, credentialsResolving, requestedLimit, input.resultType, input.mode,
-        input.includeHidden, input.maxDepth, input.reloadToken, input.callerContext, retryToken]);
+        input.includeHidden, input.maxDepth, input.reloadToken, input.callerContext, retryToken, directoryRevision]);
 
     const current = enabled && state?.scope === scope && state.lifetime === accountLifetime ? state : null;
     const items = React.useMemo(() => current?.page ? [...current.page.items] : EMPTY_ITEMS, [current?.page]);

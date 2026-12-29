@@ -1,18 +1,18 @@
 import type { DirectoryListingEntry } from './directoryListingTypes'
 
-function normalizeName(name: string): string {
-  return name.normalize('NFKC')
+const compareNames = new Intl.Collator(undefined, { sensitivity: 'base' }).compare
+
+export function compareDirectoryEntries(
+  left: Pick<DirectoryListingEntry, 'type' | 'name'>,
+  right: Pick<DirectoryListingEntry, 'type' | 'name'>,
+): number {
+  const folderFirst = Number(right.type === 'directory') - Number(left.type === 'directory')
+  if (folderFirst) return folderFirst
+  const byName = compareNames(left.name.normalize('NFKC'), right.name.normalize('NFKC'))
+  // ICU may collate distinct filenames equally. Raw names give the cursor a strict position.
+  return byName || (left.name < right.name ? -1 : Number(left.name > right.name))
 }
 
-export function sortDirectoryEntries<T extends DirectoryListingEntry>(entries: readonly T[]): T[] {
-  // Reuse ICU comparison state for this listing rather than rebuilding it for
-  // every comparison in a large directory's sort.
-  const compareNames = new Intl.Collator(undefined, { sensitivity: 'base' }).compare
-  return [...entries].sort((left, right) => {
-    if (left.type !== right.type) {
-      if (left.type === 'directory') return -1
-      if (right.type === 'directory') return 1
-    }
-    return compareNames(normalizeName(left.name), normalizeName(right.name))
-  })
+export function sortDirectoryEntries<T extends Pick<DirectoryListingEntry, 'type' | 'name'>>(entries: readonly T[]): T[] {
+  return [...entries].sort(compareDirectoryEntries)
 }

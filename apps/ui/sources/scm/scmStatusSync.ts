@@ -94,12 +94,13 @@ export class ScmStatusSync {
         const managedWorkspace = workspace?.workspace;
         const read = async (trigger?: PresentedAutoRefreshReadSource) => {
             const workspaceRecovered = managedWorkspace != null && (trigger === 'reconnected' || trigger === 'watch_ready');
-            const source = workspaceRecovered ? 'workspace_recovery' : trigger ? 'filesystem' : undefined;
+            const source = workspaceRecovered ? 'workspace_recovery'
+                : trigger === 'filesystem' || trigger === 'reconnected' ? 'filesystem' : undefined;
             if (workspaceRecovered || !this.projectAutoRefreshSuspended.has(projectKey)) {
                 if (source) recordProjectInvalidationSource(this.projectLastInvalidationSource, projectKey, source);
                 const sync = 'sessionId' in demand ? this.getSync(demand.sessionId, demand.serverId)
                     : this.getWorkspaceSync(demand.scope);
-                sync.invalidateCoalesced({ rerunIfStarted: source !== undefined });
+                sync.invalidateCoalesced({ rerunIfStarted: trigger !== undefined });
                 await sync.awaitQueue();
             }
             return 'scope' in demand ? storage.getState().getWorkspaceScmSnapshot(demand.scope)
@@ -557,7 +558,8 @@ export class ScmStatusSync {
             if (recovered && scope.workspace) {
                 // Files and same-HEAD Code history resume once the shared recovery read succeeds.
                 await clearSearchCacheForProject([...refs.values()], canonicalScope, 'recovery');
-            } else if (signatureChanged && !recovering) {
+            } else if ((source === 'filesystem' || signatureChanged) && !recovering) {
+                // A filesystem change can alter Files while the SCM summary stays the same.
                 await clearSearchCacheForProject([...refs.values()], canonicalScope);
             }
             if (replaceWatch) this.autoRefresh.reconcile(activeKey, { reattachUnavailable: true });

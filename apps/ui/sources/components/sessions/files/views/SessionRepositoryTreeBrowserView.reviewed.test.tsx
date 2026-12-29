@@ -161,6 +161,36 @@ it.each(['session', 'project'] as const)('checks current marked files on the %s 
     } finally { releaseWatch(); }
 });
 
+it('updates an open Session Files list on a watch event without the composer', async () => {
+    const rootPath = '/session-files-watch';
+    const snapshot = fileViewSnapshot({ rootPath });
+    let files = ['keep.txt', 'remove.txt'];
+    let publishChange: ((value: { status: 'changed'; revision: number }) => void) | undefined;
+    fixture = await createSessionFilesViewFixture({ rootPath, rpc: request => {
+        if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot };
+        if (request.method === RPC_METHODS.SCM_WORKSPACE_WATCH) {
+            const watch = request.payload as ScmWorkspaceWatchRequest;
+            if (!watch.observationOnly && watch.sinceRevision === undefined) return { status: 'ready', revision: 1 };
+            return new Promise(resolve => {
+                if (!watch.observationOnly) publishChange = resolve;
+            });
+        }
+        if (request.method === RPC_METHODS.LIST_DIRECTORY) return { success: true, gitIgnoreAvailable: true, truncated: false,
+            entries: files.map(name => ({ name, type: 'file' })) };
+        return undefined;
+    } });
+    const { SessionRepositoryTreeBrowserView } = await import('./SessionRepositoryTreeBrowserView');
+    const screen = await fixture.render(<SessionRepositoryTreeBrowserView sessionId={fixture.session.id}
+        serverId={fixture.scope.serverId} onOpenFile={() => {}} />);
+    await vi.waitFor(() => expect(screen.findByTestId('repository-tree-row-remove.txt')).toBeTruthy());
+
+    files = ['keep.txt'];
+    await vi.waitFor(() => expect(publishChange).toBeDefined());
+    await React.act(async () => publishChange?.({ status: 'changed', revision: 2 }));
+    await vi.waitFor(() => expect(screen.findAllByTestId('repository-tree-row-remove.txt')).toHaveLength(0));
+    expect(screen.findByTestId('repository-tree-row-keep.txt')).toBeTruthy();
+});
+
 it('uses the open comparison on Keep and removes the badge on un-Keep and Reset', async () => {
     vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1024, height: 900, fontScale: 1, scale: 1 });
     const rootPath = '/open-review';

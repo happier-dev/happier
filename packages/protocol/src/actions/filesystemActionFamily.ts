@@ -52,16 +52,25 @@ export const FilesystemWriteFileOutputSchema = lazyZodSchema(() => z.union([
   z.strictObject({ success: z.literal(true), hash: z.string().check(z.minLength(1)) }),
   FilesystemFailureSchema,
 ]));
+const filesystemDirectoryEntryType = () => z.enum(['file', 'directory', 'other']);
+const FilesystemDirectoryContinuationSchema = lazyZodSchema(() => z.strictObject({
+  type: filesystemDirectoryEntryType(), name: z.string().check(z.minLength(1)),
+}));
+export type FilesystemDirectoryContinuation = ReturnType<typeof FilesystemDirectoryContinuationSchema.parse>;
+
 export const FilesystemDirectoryEntrySchema = lazyZodSchema(() => z.strictObject({
-  name: z.string(), type: z.enum(['file', 'directory', 'other']), size: z.optional(z.number()),
+  name: z.string(), type: filesystemDirectoryEntryType(), size: z.optional(z.number()),
   modified: z.optional(z.number()), gitIgnored: z.optional(z.boolean()),
 }));
 export const FilesystemListDirectoryInputSchema = lazyZodSchema(() => z.strictObject({
   ...filesystemRoot(), path: z.string().check(z.minLength(1)), includeGitIgnore: z.optional(z.boolean()),
+  // Omission is the legacy wire shape. Null opts into continuation on the first page.
+  continuation: z.optional(z.nullable(FilesystemDirectoryContinuationSchema)),
 }));
 export const FilesystemListDirectoryOutputSchema = lazyZodSchema(() => z.union([
   z.strictObject({ success: z.literal(true), entries: z.array(FilesystemDirectoryEntrySchema),
-    truncated: z.optional(z.boolean()), gitIgnoreAvailable: z.optional(z.boolean()) }),
+    truncated: z.optional(z.boolean()), gitIgnoreAvailable: z.optional(z.boolean()),
+    nextContinuation: z.optional(FilesystemDirectoryContinuationSchema) }),
   FilesystemFailureSchema,
 ]));
 export interface FilesystemTreeNode {

@@ -1,9 +1,12 @@
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 
 import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { storage } from '@/sync/domains/state/storage';
 import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
-import { FilesystemGetDirectoryTreeOutputSchema, FilesystemListDirectoryOutputSchema, type FilesystemTreeNode } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { FilesystemGetDirectoryTreeOutputSchema, FilesystemListDirectoryOutputSchema, type FilesystemTreeNode, type FilesystemDirectoryContinuation } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { invokeWorkspaceFileSystemAction, invokeWorkspaceFileSystemMutation, projectWorkspaceFileSystemActionFailure, type WorkspaceFileSystemFailure, type WorkspaceFileSystemMutationResponse } from './actionInvocation';
 import { projectWorkspaceFileSystemRoute, type WorkspaceFileSystemTarget } from './workspaceTarget';
 
@@ -51,11 +54,22 @@ export type WorkspaceListDirectoryResponse =
 export async function workspaceListDirectory(
     target: WorkspaceFileSystemTarget,
     path: string,
-    options?: Readonly<{ signal?: AbortSignal; callerContext?: ActionExecutorContext; accountId?: string; includeGitIgnore?: boolean }>,
+    options?: Readonly<{ signal?: AbortSignal; callerContext?: ActionExecutorContext; accountId?: string; includeGitIgnore?: boolean; continuation?: FilesystemDirectoryContinuation | null }>,
 ): Promise<WorkspaceListDirectoryResponse> {
     try {
         const route = projectWorkspaceFileSystemRoute(target);
+        let continuation = options?.continuation;
+        if (continuation !== undefined) {
+            const machine = resolveServerScopedMachine(storage.getState(), route.serverId, route.machineId);
+            if (!supportsMachineOperationProtocolCapabilityV1(machine?.operationProtocolCapabilities, 'filesystemDirectoryPaging')) {
+                if (continuation) {
+                    return { success: false, error: 'The computer cannot continue the directory listing.', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
+                }
+                continuation = undefined;
+            }
+        }
         const result = await invokeWorkspaceFileSystemAction(target, 'daemon.filesystem.listDirectory', {
+            ...(continuation !== undefined ? { continuation } : {}),
             rootPath: route.rootPath,
             path: resolveAbsoluteWorkspacePath({ ...route, requestPath: path }),
             ...(options?.includeGitIgnore === undefined ? {} : { includeGitIgnore: options.includeGitIgnore }),

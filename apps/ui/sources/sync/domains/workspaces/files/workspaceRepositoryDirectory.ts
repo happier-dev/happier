@@ -1,3 +1,5 @@
+import type { FilesystemDirectoryContinuation } from '@happier-dev/protocol/actions/filesystemActionFamily';
+
 import { workspaceListDirectory } from '@/sync/ops/workspaceFileSystem/directoryBrowsing';
 import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
 import { readHomeAccountDepartures, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -88,7 +90,7 @@ export async function warmWorkspaceRepositoryDirectoryCache(input: Readonly<{
     });
     if (cached) {
         return { ok: true, entries: cached,
-            truncated: getCachedWorkspaceRepositoryDirectoryMetadata({ workspaceCacheKey, directoryPath: input.directoryPath })?.truncated,
+            ...getCachedWorkspaceRepositoryDirectoryMetadata({ workspaceCacheKey, directoryPath: input.directoryPath }),
             gitIgnoreAvailable: getCachedWorkspaceRepositoryGitIgnoreAvailable({ workspaceCacheKey, directoryPath: input.directoryPath }) };
     }
 
@@ -102,9 +104,11 @@ export async function listWorkspaceRepositoryDirectoryEntries(input: Readonly<{
     scope: WorkspaceScopeBase;
     directoryPath: string;
     signal?: AbortSignal;
+    continuation?: FilesystemDirectoryContinuation;
 }>): Promise<ListRepositoryDirectoryEntriesResult> {
     const workspaceCacheKey = tryBuildWorkspaceCacheKey(input.scope);
     if (!workspaceCacheKey) return { ok: false, error: 'unknown_error' };
+    if (input.continuation) return fetchWorkspaceRepositoryDirectoryEntries({ ...input, workspaceCacheKey });
     const key = getCacheKey(workspaceCacheKey, input.directoryPath);
     return await warmInFlight(workspaceRepositoryDirectoryWarmInFlight, key, signal => (
         fetchWorkspaceRepositoryDirectoryEntries({ ...input, workspaceCacheKey, signal })
@@ -116,12 +120,13 @@ async function fetchWorkspaceRepositoryDirectoryEntries(input: Readonly<{
     workspaceCacheKey: string;
     directoryPath: string;
     signal?: AbortSignal;
+    continuation?: FilesystemDirectoryContinuation;
 }>): Promise<ListRepositoryDirectoryEntriesResult> {
     const { workspaceCacheKey } = input;
 
     const departures = captureDirectoryReadDepartures(input.scope.serverId);
     const response = await workspaceListDirectory(workspaceFileSystemTargetFromScope(input.scope), input.directoryPath,
-        { signal: input.signal, includeGitIgnore: true });
+        { signal: input.signal, includeGitIgnore: true, continuation: input.continuation ?? null });
     input.signal?.throwIfAborted();
     if (departures !== readHomeAccountDepartures(input.scope.serverId)) return { ok: false, error: 'unknown_error' };
     if (!response.success) {
@@ -153,13 +158,20 @@ async function fetchWorkspaceRepositoryDirectoryEntries(input: Readonly<{
         });
     }
 
-    const sorted = sortRepositoryDirectoryEntries(entries);
-    setCachedWorkspaceRepositoryDirectoryEntries({
-        workspaceCacheKey,
-        directoryPath: input.directoryPath,
-        entries: sorted,
-        gitIgnoreAvailable: response.gitIgnoreAvailable === true,
-        truncated: response.truncated,
-    });
-    return { ok: true, entries: sorted, gitIgnoreAvailable: response.gitIgnoreAvailable === true, truncated: response.truncated };
+    const cacheAddress = { workspaceCacheKey, directoryPath: input.directoryPath };
+    let listing = response.nextContinuation ? entries : sortRepositoryDirectoryEntries(entries);
+    if (input.continuation) {
+        const previous = getCachedWorkspaceRepositoryDirectoryMetadata(cacheAddress)?.nextContinuation;
+        if (previous?.type !== input.continuation.type || previous.name !== input.continuation.name) {
+            // A refresh in another view may have replaced the listing during this read.
+            return { ok: false, error: 'The directory listing changed. Refresh Files to continue.' };
+        }
+        const accumulated = getCachedWorkspaceRepositoryDirectoryEntries(cacheAddress) ?? [];
+        const seen = new Set(accumulated.map(entry => entry.name));
+        listing = [...accumulated, ...entries.filter(entry => !seen.has(entry.name))];
+    }
+    const result = { ok: true as const, entries: listing, gitIgnoreAvailable: response.gitIgnoreAvailable === true,
+        truncated: response.truncated, nextContinuation: response.nextContinuation };
+    setCachedWorkspaceRepositoryDirectoryEntries({ ...cacheAddress, ...result });
+    return result;
 }

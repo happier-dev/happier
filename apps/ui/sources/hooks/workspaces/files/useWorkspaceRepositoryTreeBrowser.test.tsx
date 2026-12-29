@@ -46,6 +46,7 @@ describe('useWorkspaceRepositoryTreeBrowser', () => {
         };
         const hook = await renderHook(() => useWorkspaceRepositoryTreeBrowser({ scope, enabled: true }));
         await waitForHomeGovernance(() => expectListing(hook.getCurrent().nodes));
+        expect(directoryRpc.mock.calls[0]?.[0].payload).not.toHaveProperty('continuation');
         await hook.unmount();
         const { warmWorkspaceRepositoryDirectoryCache } = await import('@/sync/domains/workspaces/files/workspaceRepositoryDirectory');
         expect(await warmWorkspaceRepositoryDirectoryCache({ scope, directoryPath: '' }))
@@ -54,6 +55,32 @@ describe('useWorkspaceRepositoryTreeBrowser', () => {
         expectListing(offline.getCurrent().nodes);
         await offline.unmount();
         clearCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey });
+    });
+
+    it('appends a negotiated page through the rooted Files Action', async () => {
+        const scope = { serverId: 'srv_reload_home', machineId: 'listing-machine', rootPath: '/paged-listing' };
+        const machine = createMachineFixture({ id: scope.machineId, active: true,
+            operationProtocolCapabilities: { filesystemDirectoryPaging: { protocolVersions: [1] } } });
+        storage.setState({
+            machines: { [scope.machineId]: machine },
+            machineListByServerId: { [scope.serverId]: [machine] },
+            machineRecordsByServerId: { [scope.serverId]: { [scope.machineId]: machine } },
+        });
+        const nextContinuation = { type: 'file', name: 'first.ts' } as const;
+        directoryRpc.mockImplementation(async ({ payload }) => payload.continuation === null
+            ? { success: true, entries: [{ type: 'file', name: 'first.ts' }], truncated: true, nextContinuation }
+            : { success: true, entries: [{ type: 'file', name: 'last.ts' }], truncated: false });
+        const hook = await renderHook(() => useWorkspaceRepositoryTreeBrowser({ scope, enabled: true }));
+        try {
+            await waitForHomeGovernance(() => expect(hook.getCurrent().nodes.at(-1)).toMatchObject({
+                infoKind: 'more', continuation: nextContinuation,
+            }));
+            await act(async () => hook.getCurrent().loadMoreDirectory('', nextContinuation));
+            expect(directoryRpc.mock.calls.map(([request]) => request.payload.continuation)).toEqual([null, nextContinuation]);
+            expect(hook.getCurrent().nodes.map(node => node.path)).toEqual(['first.ts', 'last.ts']);
+        } finally {
+            await hook.unmount();
+        }
     });
 
     it('keeps known Files and Media through an offline open and a refused background read', async () => {

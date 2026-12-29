@@ -6720,6 +6720,10 @@ export class ApiMachineClient {
             && snapshot.features.capabilities.machines.scmStatusSnapshotPaging?.protocolVersions.includes(1) === true) {
             capabilities = { ...capabilities, scmStatusSnapshotPaging: { protocolVersions: [1] } };
         }
+        if (snapshot?.status === 'ready'
+            && snapshot.features.capabilities.machines.filesystemDirectoryPaging?.protocolVersions.includes(1) === true) {
+            capabilities = { ...capabilities, filesystemDirectoryPaging: { protocolVersions: [1] } };
+        }
         if (this.machineGuardLocalAction && snapshot?.status === 'ready'
             && snapshot.features.capabilities.machines.guardActivityViewerDay?.protocolVersions.includes(1) === true) {
             capabilities = { ...capabilities, guardActivityViewerDay: { protocolVersions: [1] } };

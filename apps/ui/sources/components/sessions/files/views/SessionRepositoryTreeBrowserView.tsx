@@ -13,6 +13,7 @@ import { useSessionFileUploadAvailability } from '@/components/sessions/files/us
 import { storage, useSessionDirectoryKind, useSessionProjectScmSnapshot, useSessionRepositoryTreeExpandedPaths, useSessionServerId, useSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { scmStatusSync } from '@/scm/scmStatusSync';
+import { useScmSessionAutoRefresh } from '@/scm/refresh/useScmSessionAutoRefresh';
 import { useRepositoryTreePaneChrome } from '@/components/workspaces/files/repositoryTree/useRepositoryTreePaneChrome';
 import { useSessionWorkspaceTarget } from '@/hooks/session/useSessionWorkspaceTarget';
 import { RepositoryTreeRootErrorState } from '@/components/workspaces/files/repositoryTree/RepositoryTreeRootErrorState';
@@ -122,9 +123,8 @@ function SessionRepositoryTreeBrowserContent(props: SessionRepositoryTreeBrowser
     const machineName = useSessionMachineName(props.sessionId, serverId);
     const uploadAvailable = useSessionFileUploadAvailability(props.sessionId, serverId);
     const refreshScm = React.useCallback(() => scmStatusSync.invalidateFromUser(props.sessionId, serverId), [props.sessionId, serverId]);
-    React.useEffect(() => {
-        if (scope && machineRpcTargetAvailable) refreshScm();
-    }, [scope, machineRpcTargetAvailable, refreshScm]);
+    useScmSessionAutoRefresh({ sessionId: props.sessionId, serverId, intervalMs: 0,
+        enabled: scope !== null && machineRpcTargetAvailable });
     const fileHref = React.useCallback((path: string) => hrefForDestinationRef([], {
         kind: 'sessionDetails', params: { id: props.sessionId, ...(serverId ? { serverId } : {}),
             ...serializeSessionPaneUrlState({ details: { kind: 'file', path } }) },

@@ -21,7 +21,9 @@ function canReuseLazyDirectoryTreeNode(
         && previousNode.parentDirectoryPath === nextNode.parentDirectoryPath
         && previousNode.errorMessage === nextNode.errorMessage
         && previousNode.infoKind === nextNode.infoKind
-        && previousNode.entryCount === nextNode.entryCount;
+        && previousNode.entryCount === nextNode.entryCount
+        && previousNode.continuation?.type === nextNode.continuation?.type
+        && previousNode.continuation?.name === nextNode.continuation?.name;
 }
 
 export function reuseLazyDirectoryTreeNodes(

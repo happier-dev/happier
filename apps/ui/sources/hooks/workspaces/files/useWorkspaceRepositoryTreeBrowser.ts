@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { FilesystemDirectoryContinuation } from '@happier-dev/protocol/actions/filesystemActionFamily';
 
 import { workspaceGetDirectoryTree } from '@/sync/ops/workspaceFileSystem/directoryBrowsing';
 import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
@@ -58,6 +59,7 @@ function toLazyLoadResult(directoryPath: string, result: ListRepositoryDirectory
         ok: true,
         entries: toLazyEntries(directoryPath, result.entries),
         truncated: result.truncated,
+        nextContinuation: result.nextContinuation,
     };
 }
 
@@ -106,9 +108,9 @@ export function useWorkspaceRepositoryTreeBrowser(input: Readonly<{
         return cached ? toLazyEntries(directoryPath, cached) : null;
     }, [workspaceCacheKey]);
 
-    const loadDirectoryEntries = React.useCallback(async (directoryPath: string, signal: AbortSignal, context?: 'expand-gallery') => {
+    const loadDirectoryEntries = React.useCallback(async (directoryPath: string, signal: AbortSignal, context?: 'expand-gallery', continuation?: FilesystemDirectoryContinuation) => {
         if (context === 'expand-gallery') {
-            // The existing depth-one walk has the larger tree budget. Both APIs are bounded and have no cursor.
+            // Gallery keeps the budget of its explicit depth-one walk.
             const result = await workspaceGetDirectoryTree(workspaceFileSystemTargetFromScope(scope), directoryPath, 1, { signal });
             if (!result.success) return { ok: false as const, error: result.error, errorCode: result.errorCode };
             if (!signal.aborted) setExpandedListing({ treeKey, token: effectiveReloadToken });
@@ -127,15 +129,18 @@ export function useWorkspaceRepositoryTreeBrowser(input: Readonly<{
         const read = recovering ? { treeKey } : null;
         if (read) setRecoveryRead(read);
         try {
-            return toLazyLoadResult(directoryPath, await listWorkspaceRepositoryDirectoryEntries({ scope, directoryPath, signal }));
+            const result = await listWorkspaceRepositoryDirectoryEntries({ scope, directoryPath, signal,
+                ...(continuation ? { continuation } : {}) });
+            return toLazyLoadResult(directoryPath, input.gallery && result.ok ? { ...result, nextContinuation: undefined } : result);
         } finally {
             if (read) setRecoveryRead(current => current === read ? null : current);
         }
     }, [scope, treeKey, rootDirectoryPath, workspaceCacheKey, effectiveReloadToken, input.gallery]);
 
-    const getCachedDirectoryMetadata = React.useCallback((directoryPath: string) => (
-        getCachedWorkspaceRepositoryDirectoryMetadata({ workspaceCacheKey, directoryPath })
-    ), [workspaceCacheKey]);
+    const getCachedDirectoryMetadata = React.useCallback((directoryPath: string) => {
+        const metadata = getCachedWorkspaceRepositoryDirectoryMetadata({ workspaceCacheKey, directoryPath });
+        return input.gallery && metadata ? { truncated: metadata.truncated } : metadata;
+    }, [workspaceCacheKey, input.gallery]);
 
     const warmDirectoryEntries = React.useCallback(async (directoryPath: string, signal: AbortSignal) => {
         const result = await warmWorkspaceRepositoryDirectoryCache({ scope, directoryPath, signal });
