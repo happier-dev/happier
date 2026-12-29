@@ -6310,6 +6310,11 @@ and detached Runs enter the existing Connected Account recovery pipeline before
 terminal Run projection. Session and Run scope share classification, policy,
 result disposition, temporary-throttle waiting and continuation admission;
 scope adapters supply the exact target, account materialization and cancellation.
+When a provider limit reaches a surviving Session-hosted Run during daemon
+replacement, the report uses the Session reconnect signal. The replacement
+daemon reattaches the existing account registration using the live runner and
+its retained activation receipt, then the ordinary recovery pipeline selects
+an available account or schedules the wait.
 Provider-native failure facts without a member identity are qualified against
 the current registered binding, never an invented account selection. A Run
 disposes its failed native runtime before rematerializing, resumes the same native

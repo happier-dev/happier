@@ -124,6 +124,7 @@ export type ConnectedServiceRunRuntimeAuthRefreshHandler = (
 ) => Promise<ConnectedServiceDaemonAuthBridgeRefreshResult>;
 
 export const ConnectedServiceRunRuntimeFailureRecoveryRequestSchema = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ConnectedServiceRunReleaseRequestSchema, {
+    registration: z.optional(ExecutionRunConnectedServicesRegistrationV1Schema),
     nativeResumeId: z.string().check(z.trim(), z.minLength(1)),
     interruptedOriginId: z.string().check(z.trim(), z.minLength(1)),
     classification: z.optional(z.pipe(z.unknown(), z.transform((value, ctx) => {

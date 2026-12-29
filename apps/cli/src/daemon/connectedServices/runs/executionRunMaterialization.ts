@@ -41,6 +41,7 @@ import { applyConnectedServiceRuntimeAuthFailureSourceBinding, readConnectedServ
 import type { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import type { RequesterSessionRuntimeContext } from '../../sessionEncryption/requesterSessionCredentials';
 import { readRetainedRunStateForConnectedServices, type RetainedRunStateReadFailure } from './runnerIdentity';
+import { reattestRunningExecutionRunConnectedServices } from './rehydrateExecutionRunTargets';
 import { LentConnectedAccountsRefusedError, type ReadLentConnectedAccounts } from '../sessionGrants/lentConnectedAccounts';
 import { parseConnectedServiceBindingSelections } from '../parseConnectedServicesBindings';
 import { readRequesterHomeWithinActionLifetime } from '../../sessionEncryption/requesterCurrentness';
@@ -195,6 +196,7 @@ export async function registerExecutionRunConnectedServicesTarget(input: Readonl
 }
 
 export type CreateExecutionRunConnectedServicesBridgeDeps = Readonly<{
+    liveRunReattestation?: Pick<Parameters<typeof reattestRunningExecutionRunConnectedServices>[0], 'markers' | 'proveRunnerLive'>;
     recordRuntimeTurnCompleted?: (input: Readonly<{ runId: string }>) => Promise<void>;
     classifyRuntimeFailure?: (input: Readonly<{ target: ConnectedServiceRuntimeTarget; diagnostic: unknown }>) => Promise<ConnectedServiceRuntimeFailureClassification | null>;
     recoverRuntimeFailure?: (input: Readonly<{
@@ -288,6 +290,7 @@ export type ExecutionRunConnectedServicesBridge = Readonly<{
     refreshRuntimeAuth: ConnectedServiceRunRuntimeAuthRefreshHandler;
     recoverRuntimeFailure: ConnectedServiceRunRuntimeFailureRecoveryHandler;
     completeRuntimeTurn: ConnectedServiceRunRuntimeTurnCompletedHandler;
+    reattestLiveMaterialization: (input: Pick<Parameters<typeof reattestRunningExecutionRunConnectedServices>[0], 'runId' | 'runnerPid' | 'registration'>) => Promise<boolean>;
     adoptLiveMaterialization: (input: Readonly<{
         runId: string;
         runnerPid: number;
@@ -1461,10 +1464,22 @@ export function createExecutionRunConnectedServicesBridge(
         });
     };
 
+    const reattestLiveMaterialization: ExecutionRunConnectedServicesBridge['reattestLiveMaterialization'] = async (input) => {
+        if (!deps.liveRunReattestation) return false;
+        return await reattestRunningExecutionRunConnectedServices({
+            ...deps.liveRunReattestation,
+            ...input,
+            adopt: adoptLiveMaterialization,
+        }).catch(() => false);
+    };
+
     const recoverRuntimeFailure: ConnectedServiceRunRuntimeFailureRecoveryHandler = async (raw, signal, onRecoveryWaiting) => {
         const parsed = ConnectedServiceRunRuntimeFailureRecoveryRequestSchema.safeParse(raw);
         if (!parsed.success || signal.aborted) return { status: 'failed', reason: 'runtime_recovery_invalid' };
         const input = parsed.data;
+        if (!retainedCleanupByRunKey.get(input.runId)?.authorityActive && input.registration?.activationId === input.activationId) {
+            await reattestLiveMaterialization({ runId: input.runId, runnerPid: input.runnerPid, registration: input.registration });
+        }
         const entry = retainedCleanupByRunKey.get(input.runId);
         const runner = await deps.captureRunnerIdentity({ runnerPid: input.runnerPid, runId: input.runId });
         if (runner && 'failureCause' in runner) return { status: 'failed', reason: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable };
@@ -1708,6 +1723,7 @@ export function createExecutionRunConnectedServicesBridge(
         recoverRuntimeFailure,
         completeRuntimeTurn,
         refreshRuntimeAuth,
+        reattestLiveMaterialization,
         adoptLiveMaterialization,
         cleanupTerminalMaterialization,
         releaseForRunnerExit,

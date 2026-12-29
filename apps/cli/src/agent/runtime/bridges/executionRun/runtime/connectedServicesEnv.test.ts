@@ -241,7 +241,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
         expect(decision).toEqual({ status: 'continue', input: 'Continue where you left off', rematerialize: true });
         expect(recoverRuntimeFailure).toHaveBeenCalledWith({
             runId: 'run_1', runnerPid: 777, activationId: ACTIVATION_ID,
-            nativeResumeId: 'native-original', interruptedOriginId: 'run-turn-1', diagnostic,
+            nativeResumeId: 'native-original', interruptedOriginId: 'run-turn-1', diagnostic, registration: REGISTRATION,
         }, { signal });
         await resolved?.rematerializeForRecovery('native-original');
         expect(deps.requestMaterialization).toHaveBeenLastCalledWith(expect.objectContaining({

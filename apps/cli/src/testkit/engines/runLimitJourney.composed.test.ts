@@ -1,6 +1,7 @@
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
+import { channel } from 'node:diagnostics_channel';
 import axios from 'axios';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -10,7 +11,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite
 import { AGENT_STATE_SHARING_DESCRIPTOR } from '../../../../../packages/plugins/claude/src/agent/definition';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import type { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
-import { claudeModelPoolBindings, startClaudeModelPoolDaemon } from '@/agent/runtime/bridges/executionRun/testkit/claudeQuotaPool.testkit';
+import { claudeModelPoolBindings, claudeSingleAccountBindings, startClaudeModelPoolDaemon } from '@/agent/runtime/bridges/executionRun/testkit/claudeQuotaPool.testkit';
+import { createAgentRuntimeDaemonServiceAuthorityFixture } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthority.testkit';
+import { publishAgentRuntimeDaemonServiceAuthority, HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
+import { CONNECTED_SERVICE_RUN_RECOVER_RUNTIME_FAILURE_PATH } from '@/daemon/connectedServices/runs/materializeContract';
+import * as processIdentity from '@/daemon/processIdentity';
+import { hashProcessCommand } from '@/daemon/sessionRegistry';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { createEncryptedRpcTestClient } from '@/rpc/handlers/encryptedRpc.testkit';
@@ -22,7 +28,7 @@ import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionE
 import { encodeRequesterCredentials } from '@/persistence';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createAccountEncryptionCurrentnessFixture, createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
-import { reloadConfiguration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { registerExecutionRunRpcHandlers } from '@/rpc/handlers/executionRuns/registerExecutionRunRpcHandlers';
@@ -103,7 +109,7 @@ afterEach(() => {
 });
 
 /** The computer as other devices reach it: the Run requests of its daemon, each with the person Home admitted. */
-async function withComputer(engine: SimulatedEngine, act: (computer: Computer) => Promise<void>, signedGuest?: { custody: 'current' | 'retired' | 'briefly_unavailable' }, sessionId: string | null = null, useSetupTokens = false, afterRecoveryMaterialize?: (activationId: string) => Promise<void>, encryptionMode: 'plain' | 'e2ee' = 'plain', delayedQuota?: Parameters<typeof startClaudeModelPoolDaemon>[0]['delayedQuota']) {
+async function withComputer(engine: SimulatedEngine, act: (computer: Computer) => Promise<void>, signedGuest?: { custody: 'current' | 'retired' | 'briefly_unavailable' }, sessionId: string | null = null, useSetupTokens = false, afterRecoveryMaterialize?: (activationId: string) => Promise<void>, encryptionMode: 'plain' | 'e2ee' = 'plain', delayedQuota?: Parameters<typeof startClaudeModelPoolDaemon>[0]['delayedQuota'], daemonPublication?: Pick<Parameters<typeof startClaudeModelPoolDaemon>[0], 'beforeReady' | 'singleAccount'>) {
   // The login each vendor process was started with.
   const logins: (string | undefined)[] = [];
   const exec = engine.services.exec as ExecService;
@@ -121,7 +127,7 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
   let host: ExecutionRunHostBridge | null = null;
   const bootDaemon = () => startClaudeModelPoolDaemon({ directory: engine.cwd, machineId: MACHINE, serverId: SERVER,
     accountIds: [OWNER, GUEST], readRunHost: () => host, useSetupTokens, ...(sessionId ? { sessionId } : {}),
-    afterRecoveryMaterialize, delayedQuota,
+    afterRecoveryMaterialize, delayedQuota, ...daemonPublication,
     beforeMaterialize: async materialize => {
       if (signedGuest?.custody === 'retired') custodyCurrent = false;
       if (signedGuest?.custody !== 'briefly_unavailable' || checkedTransientRefusal) return;
@@ -226,6 +232,8 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
       },
       async restart() { await shutDown(); boot(); },
       async replaceDaemon() { await daemon.dispose(); daemon = await bootDaemon(); },
+      async loseDaemon() { await daemon.dispose(); },
+      async startDaemon() { daemon = await bootDaemon(); },
     });
   } finally {
     await shutDown();
@@ -239,11 +247,13 @@ type Computer = Readonly<{
   startAsGuest: Ask;
   restart(): Promise<void>;
   replaceDaemon(): Promise<void>;
+  loseDaemon(): Promise<void>;
+  startDaemon(): Promise<void>;
   logins: readonly (string | undefined)[];
   daemon: Awaited<ReturnType<typeof startClaudeModelPoolDaemon>>;
 }>;
 
-async function startRun(ask: Ask, engine: SimulatedEngine, connectedServices?: typeof claudeModelPoolBindings, runClass: 'bounded' | 'long_lived' = 'bounded', sessionId: string | null = null, ioMode: 'request_response' | 'streaming' = 'request_response') {
+async function startRun(ask: Ask, engine: SimulatedEngine, connectedServices?: typeof claudeModelPoolBindings | typeof claudeSingleAccountBindings, runClass: 'bounded' | 'long_lived' = 'bounded', sessionId: string | null = null, ioMode: 'request_response' | 'streaming' = 'request_response') {
   const started = await ask('execution.run.start', { sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: engine.agentId },
     modelId: engine.model, instructions: 'Repair the build', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass,
     ioMode, ...(sessionId ? { notifyParentOnCompletion: false } : {}), ...(connectedServices ? { connectedServices } : {}) });
@@ -391,6 +401,63 @@ async function waitForHostedRunRetry(computer: Computer, engine: SimulatedEngine
   }));
   return { ask, runId, nextRetryAtMs };
 }
+
+it.each(['single account', 'pool'] as const)('recovers a Run on a %s when its provider limit arrives during daemon downtime', kind =>
+  withClaudeEngine(async engine => {
+    const observed = await processIdentity.readProcessIdentityByPid(process.pid);
+    if (observed?.processStartTimeMs === undefined) throw new Error('Cannot observe the surviving Session process');
+    const command = 'node /fixture/.runner-snapshots/run-limit/index.mjs';
+    const runner = { pid: process.pid, processStartTimeMs: observed.processStartTimeMs,
+      processCommandHash: hashProcessCommand(command), snapshotIdentity: 'snapshot:run-limit' };
+    const authority = { ...await createAgentRuntimeDaemonServiceAuthorityFixture({ happyHomeDir: home, runner }),
+      sessionId: RUNNER_SESSION };
+    expect(configuration.publicReleaseRing).toBe(authority.publicReleaseRing);
+    // The test process stands in for the independently surviving Session host.
+    const identity = vi.spyOn(processIdentity, 'readProcessIdentityByPid').mockResolvedValue({ ...observed, command });
+    vi.stubEnv(HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY, authority.path);
+    const singleAccount = kind === 'single account';
+    try {
+      await withComputer(engine, async computer => {
+        const ask = computer.as(OWNER);
+        const runId = await startRun(ask, engine, singleAccount ? claudeSingleAccountBindings : claudeModelPoolBindings,
+          'bounded', RUNNER_SESSION);
+        await prompted(ask, engine, runId, 1);
+        const disconnected = Promise.withResolvers<void>();
+        const errors = channel('undici:request:error');
+        const onError = (event: unknown) => {
+          const failure = event as { request?: { path?: string } };
+          if (failure.request?.path === CONNECTED_SERVICE_RUN_RECOVER_RUNTIME_FAILURE_PATH) disconnected.resolve();
+        };
+        errors.subscribe(onError);
+        try {
+          await computer.loseDaemon();
+          await engine.vendor.replay!(recording.cases['the five-hour limit is used up'].frames);
+          await disconnected.promise;
+        } finally { errors.unsubscribe(onError); }
+        await computer.startDaemon();
+        if (singleAccount) {
+          await vi.waitFor(async () => expect((await readRun(ask, runId)).run).toMatchObject({
+            status: 'running', usageLimitRecovery: { status: 'waiting' },
+          }));
+          expect(computer.daemon.readRetry(OWNER, runId)).toMatchObject({ profileId: 'primary', groupId: null });
+          expect(computer.logins).toHaveLength(1);
+          await ask('execution.run.stop', { runId });
+        } else {
+          await prompted(ask, engine, runId, 2);
+          expect(computer.daemon.readChanges(OWNER)).toEqual(['backup']);
+          expect(engine.vendor.prompts[1]?.resumed).toBe(engine.vendor.prompts[0]?.conversation);
+          await engine.vendor.say('The build is repaired');
+          await engine.vendor.finishTurn();
+          expect(await ask('execution.run.wait', { runId })).toMatchObject({ ok: true, status: 'succeeded' });
+          expect((await readRun(ask, runId)).latestToolResult).toBe('The build is repaired');
+          expect(engine.vendor.prompts).toHaveLength(2);
+        }
+        expect(computer.daemon.recoveryRequestsAtMs).toHaveLength(1);
+      }, undefined, RUNNER_SESSION, false, undefined, 'e2ee', undefined, {
+        singleAccount, beforeReady: async httpPort => { await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort }); },
+      });
+    } finally { identity.mockRestore(); }
+  }), 60_000);
 
 it('continues a waiting Run after its daemon is replaced', () =>
   withClaudeEngine(engine => withComputer(engine, async computer => {

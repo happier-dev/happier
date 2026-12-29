@@ -39,7 +39,7 @@ import { ConnectedServiceTemporaryThrottleRetryScheduler, type ConnectedServiceT
 import { readContinuationCustomResumePrompt, resolveContinuationResumePromptMode } from '@/daemon/connectedServices/continuation/switchRecovery';
 import { configuration } from '@/configuration';
 import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
-import { checkExecutionRunConnectedServicesGenerationCurrent, readExecutionRunBroughtAgents } from '@/daemon/controlClient';
+import { readExecutionRunBroughtAgents } from '@/daemon/controlClient';
 import { isSignedInOnAnotherAccountsMachine } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
 import { REQUESTER_SESSION_CREDENTIAL_FILE_ENV } from '@/daemon/sessionEncryption/requesterSessionCustody';
 import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
@@ -696,11 +696,6 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                         }, input.signal);
                         input.signal.throwIfAborted();
                         if (due.status === 'resumed') {
-                            // Let the current daemon reattest the surviving Run through its existing entry point.
-                            await checkExecutionRunConnectedServicesGenerationCurrent({
-                                runId: connectedServicesRunKey, runnerPid: process.pid, registration: incumbent.registration,
-                            }, { signal: input.signal });
-                            input.signal.throwIfAborted();
                             result = await incumbent.recoverRuntimeFailure(input);
                         }
                     } finally {

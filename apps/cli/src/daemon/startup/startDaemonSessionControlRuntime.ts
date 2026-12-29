@@ -427,7 +427,6 @@ import { acknowledgeConnectedServiceLaunchGeneration, resolveConnectedServiceAut
 import { readExecutionRunConnectedServiceGenerationCurrent } from '../connectedServices/runs/executionRunGenerationAdmission';
 import { createSpawnBindingAccountApi } from '../connectedServices/spawnBindingAccountApi';
 import {
-  reattestRunningExecutionRunConnectedServices,
   rehydrateLiveExecutionRunTargets,
 } from '../connectedServices/runs/rehydrateExecutionRunTargets';
 import { createExecutionRunRequesterHomePreparer } from '../connectedServices/runs/requesterHome';
@@ -11168,8 +11167,22 @@ export async function startDaemonSessionControlRuntime(
     trackedSessionsByKey: params.trackedSessionsByKey, getApiMachineForSessions: params.getApiMachineForSessions,
     isCurrent: () => !controlRuntimeResourcesDisposed && !isRuntimePublicationQuiescing(),
   });
+  const proveExecutionRunSessionRunnerLive: Parameters<typeof rehydrateLiveExecutionRunTargets>[0]['proveRunnerLive'] = async (marker) => {
+    if (marker.happySessionId === null) return false;
+    const tracked = trackedSessionsForProcess(params.trackedSessionsByKey, marker.pid)
+      .find(candidate => candidate.happySessionId === marker.happySessionId);
+    if (!tracked) return false;
+    return await isSessionRunnerActiveInDaemon({
+      sessionId: marker.happySessionId,
+      trackedSessions: [tracked],
+    });
+  };
   const executionRunConnectedServicesBridge =
     createExecutionRunConnectedServicesBridge({
+      liveRunReattestation: {
+        markers: listExecutionRunMarkersForRehydration,
+        proveRunnerLive: proveExecutionRunSessionRunnerLive,
+      },
       classifyRuntimeFailure: classifyConnectedServiceRuntimeFailureForTarget,
       recoverRuntimeFailure: recoverExecutionRunRuntimeFailure,
       recordRuntimeTurnCompleted: async ({ runId }) => {
@@ -18592,24 +18605,7 @@ export async function startDaemonSessionControlRuntime(
         let target =
           connectedServiceRuntimeRegistry.getRunTargetByRunKey(runId);
         if (!target && registration) {
-          await reattestRunningExecutionRunConnectedServices({
-            markers: listExecutionRunMarkersForRehydration,
-            runId,
-            runnerPid,
-            registration,
-            adopt: executionRunConnectedServicesBridge.adoptLiveMaterialization,
-            proveRunnerLive: async (marker) => {
-              if (marker.happySessionId === null) return false;
-              const tracked = trackedSessionsForProcess(params.trackedSessionsByKey, marker.pid)
-                .find(candidate => candidate.happySessionId === marker.happySessionId);
-              if (!tracked)
-                return false;
-              return await isSessionRunnerActiveInDaemon({
-                sessionId: marker.happySessionId,
-                trackedSessions: [tracked],
-              });
-            },
-          }).catch(() => false);
+          await executionRunConnectedServicesBridge.reattestLiveMaterialization({ runId, runnerPid, registration });
           const readopted = executionRunConnectedServicesBridge.readLentRunCurrent({ runId, runnerPid });
           if (readopted !== null) return { ok: true as const, current: readopted };
           target = connectedServiceRuntimeRegistry.getRunTargetByRunKey(runId);
@@ -18699,17 +18695,7 @@ export async function startDaemonSessionControlRuntime(
       executionRunConnectedServicesBridge.cleanupTerminalMaterialization,
     clearTerminalCleanupReceipt:
       clearExecutionRunConnectedServicesCleanupReceipt,
-    proveRunnerLive: async (marker) => {
-      if (marker.happySessionId === null) return false;
-      const tracked = trackedSessionsForProcess(params.trackedSessionsByKey, marker.pid)
-        .find(candidate => candidate.happySessionId === marker.happySessionId);
-      if (!tracked)
-        return false;
-      return await isSessionRunnerActiveInDaemon({
-        sessionId: marker.happySessionId,
-        trackedSessions: [tracked],
-      });
-    },
+    proveRunnerLive: proveExecutionRunSessionRunnerLive,
   }).catch((error) => {
     logger.debug(
       '[DAEMON RUN] Passive execution-run target re-registration failed (non-fatal)',

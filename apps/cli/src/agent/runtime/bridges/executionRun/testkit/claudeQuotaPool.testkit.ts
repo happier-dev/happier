@@ -21,7 +21,6 @@ import { createExecutionRunRequesterHomePreparer } from '@/daemon/connectedServi
 import { createExecutionRunConnectedServicesBridge } from '@/daemon/connectedServices/runs/executionRunMaterialization';
 import { isExecutionRunConnectedServiceGenerationCurrent } from '@/daemon/connectedServices/runs/executionRunGenerationAdmission';
 import { createExecutionRunConnectedServicesRunnerIdentityCapture } from '@/daemon/connectedServices/runs/runnerIdentity';
-import { reattestRunningExecutionRunConnectedServices } from '@/daemon/connectedServices/runs/rehydrateExecutionRunTargets';
 import { isValidConnectedServiceRunMaterializeToken } from '@/daemon/connectedServices/runs/capabilityToken';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
@@ -193,6 +192,7 @@ export function createClaudeModelPoolRecoveryFixture({ runId, cwd }: Readonly<{ 
 
 /** What a person picks at the start: the pool, not one login. */
 export const claudeModelPoolBindings = { v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'group', groupId } } } as const;
+export const claudeSingleAccountBindings = { v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'profile', profileId: primary } } } as const;
 
 /**
  * The daemon's account side of a background Run, over its real HTTP routes: custody of the Run, materialization,
@@ -205,6 +205,8 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
     sessionId?: string;
     useSetupTokens?: boolean;
     delayedQuota?: DelayedBackupQuota;
+    singleAccount?: boolean;
+    beforeReady?(httpPort: number): Promise<void>;
     readRunHost(): ExecutionRunHostBridge | null;
     beforeMaterialize?(materialize: () => ReturnType<ReturnType<typeof createExecutionRunConnectedServicesBridge>['materialize']>): void | Promise<void>;
     afterRecoveryMaterialize?(activationId: string): Promise<void>;
@@ -249,6 +251,15 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
     });
     const bridge = createExecutionRunConnectedServicesBridge({
         captureRunnerIdentity,
+        liveRunReattestation: {
+            markers: listExecutionRunMarkersForRehydration,
+            proveRunnerLive: async marker => {
+                const runner = await captureRunnerIdentity({
+                    runnerPid: marker.pid, runId: marker.runId, expectedParentSessionId: marker.happySessionId ?? undefined,
+                });
+                return Boolean(runner && !('failureCause' in runner) && runner.isCurrent());
+            },
+        },
         acquireAgentPurposeContributions: async () => ({
             contributions: getResolvedContributionRegistry(), isCurrent: () => true, release: async () => {},
         }),
@@ -271,6 +282,9 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
             if (!group) throw new Error('Expected pool admission before writing the login');
             const { activeProfileId, generation } = group;
             const credentialRevision = api ? admitted?.credentialRevisionsByServiceId.get(serviceId) ?? null : selection.credentialRevision;
+            const selectedAccount = input.singleAccount
+                ? { kind: 'profile' as const, serviceId, profileId: activeProfileId, credentialRevision: selection.credentialRevision }
+                : selection;
             const login = pool.accountEnvironment(activeProfileId);
             const env = input.useSetupTokens ? { ...login, ANTHROPIC_OAUTH_TOKEN: `setup-${activeProfileId}` } : login;
             await mkdir(login.CLAUDE_CONFIG_DIR, { recursive: true });
@@ -279,14 +293,15 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
                 await writeFile(join(login.CLAUDE_CONFIG_DIR, '.credentials.json'), JSON.stringify(credentials));
                 await writeFile(join(login.CLAUDE_CONFIG_DIR, CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME), JSON.stringify(
                     buildClaudeCodeNativeAuthProvenance({ record: { profileId: activeProfileId, createdAt: 1 },
-                        payload: credentials, groupId, generation, credentialRevision: credentialRevision ?? undefined })));
+                        payload: credentials, ...(input.singleAccount ? {} : { groupId, generation }),
+                        credentialRevision: credentialRevision ?? undefined })));
             }
             return { env: { ...env,
                 [HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY]: serializeConnectedServiceMaterializedEnvKeys(Object.keys(env))!,
                 [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: (admitted
                     ? serializeAdmittedConnectedServiceSelections(admitted)
-                    : serializeConnectedServiceChildSelectionValues([selection]))! },
-                producedConnectedAccountPurposes: [], connectedServicesBindings: claudeModelPoolBindings,
+                    : serializeConnectedServiceChildSelectionValues([selectedAccount]))! },
+                producedConnectedAccountPurposes: [], connectedServicesBindings: input.singleAccount ? claudeSingleAccountBindings : claudeModelPoolBindings,
                 qualifiedPurposeBindingSnapshot: null, cleanupOnFailure: null, cleanupOnExit: null };
         },
         prepareRequesterHome: createExecutionRunRequesterHomePreparer({ activeServerDir: configuration.activeServerDir,
@@ -331,16 +346,7 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
         completeConnectedServiceRuntimeTurnForExecutionRun: bridge.completeRuntimeTurn,
         checkConnectedServicesGenerationForExecutionRun: async ({ runId, runnerPid, registration }) => {
             if (!registry.getRunTargetByRunKey(runId) && registration) {
-                await reattestRunningExecutionRunConnectedServices({
-                    markers: listExecutionRunMarkersForRehydration, runId, runnerPid, registration,
-                    adopt: bridge.adoptLiveMaterialization,
-                    proveRunnerLive: async marker => {
-                        const runner = await captureRunnerIdentity({
-                            runnerPid: marker.pid, runId, expectedParentSessionId: marker.happySessionId ?? undefined,
-                        });
-                        return Boolean(runner && !('failureCause' in runner) && runner.isCurrent());
-                    },
-                });
+                await bridge.reattestLiveMaterialization({ runId, runnerPid, registration });
             }
             const target = registry.getRunTargetByRunKey(runId);
             if (!target || target.pid !== runnerPid) return { ok: true, current: false };
@@ -360,6 +366,8 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
     await app.listen({ host: '127.0.0.1', port: 0 });
     const address = app.server.address();
     if (!address || typeof address === 'string') throw new Error('The daemon has no port');
+    try { await input.beforeReady?.(address.port); }
+    catch (error) { await app.close(); throw error; }
     writeDaemonState({ pid: process.pid, httpPort: address.port, startedAt: Date.now(), startedWithCliVersion: 'test', controlToken });
     return {
         recoveryRequestsAtMs, exhaustedAdmissionsAtMs,

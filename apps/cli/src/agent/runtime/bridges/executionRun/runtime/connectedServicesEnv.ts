@@ -429,6 +429,7 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
                 nativeResumeId: providerSessionId,
                 interruptedOriginId,
                 diagnostic,
+                registration: response.result.registration,
             }, { signal, onRecoveryWaiting });
         },
         async rematerializeForRecovery(nativeResumeId) {
