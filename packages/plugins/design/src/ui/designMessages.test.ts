@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { presentDesignActionFailure, readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
+import { errorMessage, failureText, presentDesignActionFailure, readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
 
 it('keeps sentences for a person and drops codes and the browser\'s own words for a lost connection', () => {
     expect(readableDesignMessage('Your Home cannot be reached.')).toBe('Your Home cannot be reached.');
@@ -29,4 +29,15 @@ it('tells the host that the Home never answered, so its words are about the conn
     await presentDesignActionFailure(host, new PluginError({ code: 'action_failed', message: 'Failed to fetch' }), signal);
     await presentDesignActionFailure(host, new PluginError({ code: 'action_failed', message: 'The picture is too large.' }), signal);
     expect(asked).toEqual(['network_error', 'action_failed']);
+});
+
+it('uses the Home connection sentence for an unreachable Account KV transport without a host', async () => {
+    const error = new PluginError({ code: 'plugin_account_storage_unavailable',
+        retryable: true, message: 'Plugin Account KV transport is unavailable' });
+    const sentence = 'This Home didn’t answer. Check that it’s running and reachable from this device.';
+    expect(errorMessage(error, 'Could not load preferences.')).toBe(sentence);
+    expect(await refusalText(error, 'Could not load preferences.')).toBe(sentence);
+    expect(await failureText(error, 'Could not load preferences.', undefined, new AbortController().signal)).toBe(sentence);
+    expect(errorMessage(new PluginError({ code: error.code, message: 'Preferences are unavailable for this Account.' }), '')).
+        toBe('Preferences are unavailable for this Account.');
 });

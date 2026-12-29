@@ -876,6 +876,32 @@ it('opens an available Work while breakpoint preferences are pending', async () 
     expect(openedWhilePending).toBe(true);
 });
 
+it('keeps the Work open and explains the lost Home connection when breakpoint preferences fail', async () => {
+    const { root, context, artifact, discussions, retry } = studioFixture(1440);
+    const sentence = 'This Home didn’t answer. Check that it’s running and reachable from this device.';
+    const raw = 'Plugin Account KV transport is unavailable';
+    await act(async () => {
+        await mountDesignPageFixture({ ...context, hostApi: {
+            async executeAction(id: string) {
+                if (id === 'artifact.get') return { artifact };
+                if (id === DESIGN_ACTION_IDS.settings) throw new PluginError({
+                    code: 'plugin_account_storage_unavailable', retryable: true, message: raw,
+                });
+                if (id === 'discussion.list') return discussions;
+                throw new Error(id);
+            },
+            version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['presentActionFailure'] }),
+            async presentActionFailure(failure) {
+                return { reason: failure.errorCode === 'network_error' ? sentence : failure.message ?? raw,
+                    nextStep: null, technicalDetails: [] };
+            },
+        } });
+    });
+    expect(root.querySelector('[aria-label="Design canvas"]')).toBeTruthy();
+    expect(retry.hidden).toBe(false);
+    expect(root.querySelector('#status')?.textContent).toBe(sentence);
+});
+
 it('reads preferences during a packaged Work transfer and reads its Project and comments once', async () => {
     const { root, context, work, artifact, discussions } = studioFixture(1440);
     const bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [], fontFaces: [] });

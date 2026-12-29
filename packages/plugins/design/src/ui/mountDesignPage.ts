@@ -148,14 +148,14 @@ export async function mountDesignPage(context: RenderContext) {
     function unavailable(error: unknown, recovery = retryOpen, fallback = say('plugins.design.ui.designWorkCouldNotBe', 'Design work could not be opened.')) {
         if (signal.aborted) return;
         const cause = isPluginError(error) ? error : undefined;
-        const message = readableDesignMessage(cause?.data.message ?? (typeof error === 'string' ? error : errorMessage(error, '')));
-        showStatus(message ?? fallback, recovery);
+        const message = (typeof error === 'string' ? readableDesignMessage(error) : errorMessage(error, fallback)) ?? fallback;
+        showStatus(message, recovery);
         if (!cause) return;
         const current = new AbortController();
         presentation = current;
         const failureSignal = AbortSignal.any([signal, current.signal]);
         void presentDesignActionFailure(hostApi, cause, failureSignal)?.then(result => {
-            if (!failureSignal.aborted) status.textContent = readableDesignMessage(result.reason) ?? message ?? fallback;
+            if (!failureSignal.aborted) status.textContent = readableDesignMessage(result.reason) ?? message;
         }, () => {});
         return failureSignal;
     }

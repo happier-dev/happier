@@ -10,6 +10,11 @@ const BROWSER_NETWORK_FAILURE = /^(?:TypeError: )?(?:Failed to fetch|Load failed
 
 /** The request got no answer from the Home, or the host knew that it wouldn't (the browser is offline) and sent nothing. */
 const HOME_NOT_REACHED = new Set<unknown>(['network_error', 'server_unreachable', 'home_unreachable', 'endpoint_offline', 'transport_unavailable']);
+const HOME_UNAVAILABLE_MESSAGE = 'This Home didn’t answer. Check that it’s running and reachable from this device.';
+
+function isUnreachableAccountStorage(cause: PluginError): boolean {
+    return cause.code === 'plugin_account_storage_unavailable' && cause.data.retryable === true;
+}
 
 /** The repository action preserves the Machine's reason when its source becomes unavailable. */
 export function isDesignCheckoutOffline(cause: unknown): boolean {
@@ -40,6 +45,7 @@ const askHost = new WeakMap<Error, () => Promise<string | undefined>>();
 
 /** Design's own sentences are plain Errors; a runtime or schema error (TypeError, ZodError) has no words for a person. */
 export function errorMessage(error: unknown, fallback: string) {
+    if (isPluginError(error) && isUnreachableAccountStorage(error)) return HOME_UNAVAILABLE_MESSAGE;
     return (error instanceof Error && (error.name === 'Error' || isPluginError(error)) ? readableDesignMessage(error.message) : undefined) ?? fallback;
 }
 
@@ -57,12 +63,12 @@ export function presentDesignActionFailure(
     if (typeof hostApi.presentActionFailure !== 'function' || typeof hostApi.version !== 'function') return;
     let failure: Parameters<typeof presentActionFailure>[1];
     if (isPluginError(cause)) {
-        const message = readableDesignMessage(cause.data.message);
+        const accountStorageUnreachable = isUnreachableAccountStorage(cause);
+        const message = accountStorageUnreachable ? undefined : readableDesignMessage(cause.data.message);
         const requestId = readPluginErrorRequestIdV1(cause);
         failure = {
             ok: false,
-            // Only infer a connection failure when the host gave us a generic Action error.
-            errorCode: cause.code === 'action_failed' && isDesignNetworkFailure(cause) ? 'network_error' : cause.code,
+            errorCode: accountStorageUnreachable || (cause.code === 'action_failed' && isDesignNetworkFailure(cause)) ? 'network_error' : cause.code,
             ...(message === undefined ? {} : { message }),
             ...(requestId === undefined ? {} : { requestId }),
             ...(cause.details === undefined ? {} : { details: cause.details }),
