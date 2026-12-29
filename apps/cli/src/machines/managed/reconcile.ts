@@ -992,7 +992,7 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
                     const pairingApproval = ManagedScheduledPairingApprovalPayloadV1Schema.parse({
                         publicKey: request.publicKey, machineId: request.machineId, installationId: request.installationId, pairing: request.pairing,
                     });
-                    return await params.client.post('/v1/machines/managed/controller/enrollment-context',
+                    await params.client.post('/v1/machines/managed/controller/enrollment-context',
                         { ...homeCorrelation, pairingApproval }, TerminalApprovalSuccessSchema, request.signal);
                 },
             } : {}),

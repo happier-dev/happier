@@ -450,7 +450,7 @@ function readScheduledCreationRefusal(error: unknown, nativeResourceAbsent: bool
             return nativeResourceAbsent ? error.code : undefined;
         case 'ssh_command_failed':
             // OpenSSH uses this code for both a failed command and a lost connection.
-            return error.details?.kind === 'managedService' && error.details.cause ? error.code : undefined;
+            return error.details?.kind === 'managedService' && 'cause' in error.details && error.details.cause ? error.code : undefined;
         default:
             return error.code;
     }
