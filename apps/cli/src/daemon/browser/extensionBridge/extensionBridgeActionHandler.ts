@@ -294,12 +294,10 @@ export function createExtensionBridgeActionHandler(
             policy = await readSessionPolicy(scope, input.browserSessionId);
             return policy?.userBrowserExtension;
           });
-          if (!admission.allowed) {
-            if ('error' in admission) {
-              return { ok: false, errorCode: admission.errorCode, error: admission.error } satisfies ActionExecuteFailure;
-            }
-            return { status: 'failed', errorCode: 'permission_denied', message: admission.message };
+          if (!('policy' in admission)) {
+            return { ok: false, errorCode: admission.errorCode, error: admission.error } satisfies ActionExecuteFailure;
           }
+          if (!admission.allowed) return { status: 'failed', errorCode: 'permission_denied', message: admission.message };
           const handle = await options.bridge.attachTab({
             ...scope,
             ...(policy ? { sessionBrowserPolicy: policy } : {}),

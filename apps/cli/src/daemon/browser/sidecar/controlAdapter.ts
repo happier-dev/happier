@@ -759,7 +759,7 @@ export function createBrowserSidecarCdpControlAdapter(
                 if (event.kind === 'adapterUnavailable' && boundViews.get(key) !== view) {
                     finish(failed(command, 'adapter_unavailable', `Browser disconnected before the page loaded (${event.reasonCode}).`, true, 'known'));
                 } else if (event.kind === 'navigationStateChanged') {
-                    if ('previousGeneration' in capture && event.navigationGeneration <= capture.previousGeneration) return;
+                    if ('previousGeneration' in capture && (event.navigationGeneration ?? 0) <= capture.previousGeneration) return;
                     if (event.loadingState === 'failed') {
                         finish(failed(command, 'adapter_unavailable', 'Chromium could not load the requested website.', true, 'known'));
                     } else if (event.loadingState === 'ready') {
