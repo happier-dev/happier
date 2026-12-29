@@ -13,6 +13,7 @@ import { createPromptCompositionScope, type PromptCompositionScope } from '@/age
 import { logger } from '@/ui/logger';
 import { projectNativeAgentSessionHostServiceError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { renderRunFollowNotice } from '@/agent/runtime/session/follow/sessionFollowNotice';
+import { claimedPendingInputOriginal } from '@/api/types';
 import { normalizePermissionModeQueuedPromptLocalIds, type PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
 import { SessionInputDispatchAdmissionError } from '@/api/session/sessionInputDispatchAdmissionError';
 import type { SessionClientInteractionApi } from '@/api/session/client/transport/sessionClientInteractionApi';
@@ -276,8 +277,13 @@ export async function prepareSessionInputForProviderDispatch(input: Readonly<{
       for (const localId of localIds) {
         let status: Awaited<ReturnType<typeof reconcile>>;
         try {
-          status = await reconcile({ localId, ...(input.prompt.discussionAddressing
-            ? { discussionAddressing: input.prompt.discussionAddressing } : {}), signal: input.signal });
+          const claimedOriginal = input.prompt[claimedPendingInputOriginal]?.find(original => original.localId === localId);
+          status = await reconcile({
+            localId,
+            ...(claimedOriginal ? { claimedOriginal } : {}),
+            ...(input.prompt.discussionAddressing ? { discussionAddressing: input.prompt.discussionAddressing } : {}),
+            signal: input.signal,
+          });
         } catch (error) {
           if (error instanceof SessionInputDispatchAdmissionError || isAbortLikeError(error)) throw error;
           throw new SessionInputDispatchAdmissionError('outcomeUnknown', { cause: error });

@@ -1,5 +1,5 @@
 import type { SessionReviewInput } from '@/agent/reviews/normalize/sessionReviewAnswer';
-import { nativePendingVerifiedPresentOwner, type NativePendingPresentOwner, type PermissionMode } from '@/api/types';
+import { claimedPendingInputOriginal, nativePendingVerifiedPresentOwner, type ClaimedPendingInputOriginal, type NativePendingPresentOwner, type PermissionMode } from '@/api/types';
 import { readSessionFollowWakeCoalescingSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type {
   SessionModelRef,
@@ -57,6 +57,7 @@ export type PermissionModeQueuedPromptMode = Readonly<{
 }>;
 
 export type PermissionModeQueuedPrompt = Readonly<{
+  [claimedPendingInputOriginal]?: readonly ClaimedPendingInputOriginal[];
   /** Validated descriptive note backed by the original informational admission receipt. */
   fileReviewNote?: FileReviewNoteV1;
   fileReviewNoteContext?: readonly Readonly<{ note: FileReviewNoteV1; localId: string | null; userMessageSeq: number | null }>[];
@@ -171,10 +172,12 @@ export function combinePermissionModeQueuedPrompts(
       appendUniqueSeq(userMessageSeqs, seq);
     }
   }
+  const claimedOriginals = prompts.flatMap(prompt => prompt[claimedPendingInputOriginal] ?? []);
   const maxUserMessageSeq = userMessageSeqs.length === 0 ? null : Math.max(...userMessageSeqs);
   return {
     ...(first?.discussionAddressing ? { discussionAddressing: first.discussionAddressing } : {}),
     text: prompts.map((prompt) => prompt.text).join('\n'),
+    ...(claimedOriginals.length ? { [claimedPendingInputOriginal]: claimedOriginals } : {}),
     ...(prompts.some(prompt => prompt.displayText !== undefined)
       ? { displayText: prompts.map(prompt => prompt.displayText ?? prompt.text).join('\n') } : {}),
     localId: first?.localId ?? null,

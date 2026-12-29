@@ -21,7 +21,7 @@ import type {
 import { projectNativePendingPresentOwner } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import type { PendingClaimCustody } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
-import { UserMessageSchema } from '../../../types';
+import { claimedPendingInputOriginal, type ClaimedPendingInputOriginal, UserMessageSchema } from '../../../types';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT, SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, SessionHumanPresenceSnapshotV1Schema, SessionHumanPresenceVisibleReplaceResultV1Schema } from '@happier-dev/protocol/sessions/presence/sessionHumanPresenceV1';
 import { buildSessionRunnerUnavailableRefusal } from '@happier-dev/protocol/rpcErrors';
@@ -77,6 +77,7 @@ import type { DiscussionAddressingV1, DiscussionAddressV1 } from '@happier-dev/p
 
 export type SessionInputProviderDispatchReconciliation = Readonly<{
     localId: string;
+    claimedOriginal?: ClaimedPendingInputOriginal;
     discussionAddressing?: DiscussionAddressingV1;
     signal: AbortSignal;
 }>;
@@ -909,6 +910,7 @@ export function createSessionClientInteractionApi(
                 ? { ...materializeResult.message, localId: materializedLocalId }
                 : materializeResult.message;
         let materializedMessage: PendingQueueMaterializedMessage | null | undefined = materializedMessageWithLocalId;
+        let claimedOriginal: ClaimedPendingInputOriginal | undefined;
         if (materializedMessage) {
             // Home rearms a refused input after saving the mode. Its metadata push may arrive after the claim.
             if (!target && materializedMessage.sentAgainAfterRefusal && materializedMessage.inputAdmissionReceipt
@@ -978,6 +980,14 @@ export function createSessionClientInteractionApi(
                 return { didMaterialize: false, result: { type: 'no_pending' } };
             }
             materializedMessage = reconciled.message;
+            const localId = materializedMessage.localId;
+            if (!target && reconciled.status === 'admitted' && localId && localId === materializedLocalId) {
+                const original = materializedMessage;
+                claimedOriginal = {
+                    localId,
+                    readOriginal: (currentSocket) => currentSocket === socket && hasCurrentContractAuthority() ? original : undefined,
+                };
+            }
         }
         if (!hasCurrentContractAuthority()) {
             return { didMaterialize: false, result: { type: 'retryable_transport' } };
@@ -1026,6 +1036,7 @@ export function createSessionClientInteractionApi(
             ? (deps.deliverMaterializedUserMessageToAgentQueue?.(
                 {
                     ...materializedUserMessage, sentAgainAfterRefusal: materializedMessage?.sentAgainAfterRefusal,
+                    ...(claimedOriginal ? { [claimedPendingInputOriginal]: claimedOriginal } : {}),
                     ...(togetherTurn && materializedMessage?.providerAction === 'steer'
                         && materializedMessage.requestedAction.kind === 'enqueue'
                         ? { pendingTogetherTurnSignal: togetherTurn.signal } : {}),
@@ -1527,22 +1538,27 @@ export function createSessionClientInteractionApi(
             const connectionLost = () => deps.getSocket() !== socket || !socket.connected
                 || deps.getSessionConnectionEpoch() !== epoch;
             if (!socket.connected) throw SessionInputDispatchAdmissionError.homeUnreachable();
-            const original = await findTranscriptEncryptedMessageByLocalIdV2({ token: deps.token,
-                serverUrl, sessionId: deps.sessionId, localId: input.localId, includeClaimedInput: true, signal: input.signal });
-            if (original.type !== 'found') {
-                input.signal.throwIfAborted();
-                // A Home that can't be reached refused nothing: the input waits for it.
-                if (original.type === 'unhealthy') throw SessionInputDispatchAdmissionError.homeUnreachable(original.error);
-                if ('error' in original) throw new SessionInputDispatchAdmissionError('outcomeUnknown', { cause: original.error });
-                return 'outcomeUnknown';
+            let message = input.claimedOriginal?.localId === input.localId
+                ? input.claimedOriginal.readOriginal(socket) : undefined;
+            if (!message) {
+                const original = await findTranscriptEncryptedMessageByLocalIdV2({ token: deps.token,
+                    serverUrl, sessionId: deps.sessionId, localId: input.localId, includeClaimedInput: true, signal: input.signal });
+                if (original.type !== 'found') {
+                    input.signal.throwIfAborted();
+                    // A Home that can't be reached refused nothing: the input waits for it.
+                    if (original.type === 'unhealthy') throw SessionInputDispatchAdmissionError.homeUnreachable(original.error);
+                    if ('error' in original) throw new SessionInputDispatchAdmissionError('outcomeUnknown', { cause: original.error });
+                    return 'outcomeUnknown';
+                }
+                message = { ...original.message,
+                    messageRole: original.message.messageRole ?? null,
+                    inputAdmissionReceipt: original.message.inputAdmissionReceipt ?? null,
+                    providerAction: null, requestedAction: { v: 1, kind: 'enqueue' } };
             }
-            const message: PendingQueueMaterializedMessage = { ...original.message,
-                messageRole: original.message.messageRole ?? null,
-                inputAdmissionReceipt: original.message.inputAdmissionReceipt ?? null,
-                providerAction: null, requestedAction: { v: 1, kind: 'enqueue' } };
+            const original = message;
             const crypto = deps.getStoredContentCryptoContext();
             const result = await runWithServerHttpBaseUrl(serverUrl, () => reconcileProtectedPendingInput({
-                socket, serverId: deps.serverId, sessionId: deps.sessionId, token: deps.token, message, metadata: deps.getMetadata(), crypto,
+                socket, serverId: deps.serverId, sessionId: deps.sessionId, token: deps.token, message: original, metadata: deps.getMetadata(), crypto,
                 signal: input.signal, expectedDiscussionAddressing: input.discussionAddressing,
                 ...(deps.readCurrentAutonomousCheckIn
                     ? { readCurrentAutonomousCheckIn: deps.readCurrentAutonomousCheckIn } : {}),

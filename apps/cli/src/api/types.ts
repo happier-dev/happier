@@ -599,7 +599,15 @@ export const UserMessageSchema = lazyZodSchema(() => z.looseObject({
 }))
 
 export { nativePendingVerifiedPresentOwner, type NativePendingPresentOwner } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+// The Home original from this live Pending claim, carried only inside this host.
+export const claimedPendingInputOriginal = Symbol('claimedPendingInputOriginal');
+export type ClaimedPendingInputOriginal = Readonly<{
+  localId: string;
+  readOriginal: (socket: unknown) => import('./session/pendingQueueV2Transport').PendingQueueMaterializedMessage | undefined;
+}>;
+
 export type UserMessage = z.infer<typeof UserMessageSchema> & NativePendingPresentOwner & Readonly<{
+  [claimedPendingInputOriginal]?: ClaimedPendingInputOriginal;
   pendingTogetherTurnSignal?: AbortSignal;
 }>;
 

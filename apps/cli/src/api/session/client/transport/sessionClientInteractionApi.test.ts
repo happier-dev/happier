@@ -1888,6 +1888,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     { state: 'discarded-during-steer-commit', mode: 'plain' },
     { state: 'missing-service', mode: 'plain' },
     { state: 'wrong-binding', mode: 'plain' },
+    { state: 'publisher-changed', mode: 'plain' },
   ] as const)('rechecks materialized Workflow input custody after host preparation ($state, $mode)', async ({ state, mode }) => {
     const socket = createSocketStub();
     const steering = state === 'discarded-during-steer-commit';
@@ -1907,18 +1908,25 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     let peerMessage: UserMessage | undefined;
     let discarded = false;
     let finalAdmissionRead = false;
+    const questions: string[] = [];
     socketAckMock.mockImplementation(async (event: string, input: unknown) => {
       if (event === 'session-pending-admission-settlement-v1') {
         const settlement = SessionPendingAdmissionSettlementRequestV1Schema.parse(input);
         if (settlement.decision.kind !== 'admit') throw new Error('Expected real receiver admission');
+        questions.push(finalContent ? `settle:${settlement.localId}` : 'admit');
         if (!finalContent) {
           finalContent = settlement.decision.finalContent;
           return { v: 1, result: { status: 'accepted', localId } };
         }
         finalAdmissionRead = true;
+        if (settlement.localId === localId) expect(settlement.decision.finalContent).toEqual(finalContent);
+        if (state === 'publisher-changed') {
+          return { v: 1, result: { status: 'rejected', code: 'session_input_unauthorized' } };
+        }
         return { v: 1, result: discarded && settlement.localId === localId ? { status: 'rejected', code: 'session_input_cancelled' }
           : { status: 'alreadyAccepted', localId: state === 'wrong-binding' ? 'foreign-input' : settlement.localId } };
       }
+      questions.push('claim');
       return { ok: true, didMaterialize: true, localId, didWrite: false,
         pendingCount: 1, pendingVersion: 2, message: { id: null, seq: null, localId, messageRole: 'user',
           content, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
@@ -1929,6 +1937,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     axiosGetMock.mockImplementation(async (url: string) => {
       if (!url.includes('/messages/by-local-id/') || !finalContent) throw new Error(`Unexpected transport URL: ${url}`);
       const requestedLocalId = decodeURIComponent(url.slice(url.lastIndexOf('/') + 1));
+      questions.push(`lookup:${requestedLocalId}`);
       return { status: 200, data: { message: { id: 'committed-original', seq: 9, localId: requestedLocalId,
         messageRole: 'user', content: requestedLocalId === peerMessage?.localId ? { t: 'plain', v: {
           role: peerMessage.role, content: peerMessage.content, meta: peerMessage.meta,
@@ -1988,6 +1997,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       await vi.waitFor(() => expect(discarded).toBe(true));
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(finalAdmissionRead).toBe(true);
+      expect(questions).toEqual(['claim', 'admit', `settle:${localId}`]);
       expect(nativeSteer).not.toHaveBeenCalled();
       expect(rejectSteer).not.toHaveBeenCalled();
       expect(queue.size()).toBe(0);
@@ -2002,7 +2012,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       expect(queue.size()).toBe(2);
       expect(queue.queue[0].message).toBe(original);
     }
-    const nativeSend = vi.fn(async () => {});
+    const nativeSend = vi.fn(async () => { questions.push('agent'); });
     const runtime = { beginTurnLifecycle() {}, sendTurnPrompt: nativeSend, waitForTurnCompletion: async () => {},
       subscribeRuntimeEvents: () => () => {}, respondToPermission: async () => {}, cancelTurn: async () => {},
       readSessionIdentity: () => ({ sessionId: 'native' }), updateSessionRuntimeConfig: async () => {},
@@ -2014,6 +2024,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       keepAlive() {}, setThinking() {}, sendReady() { shouldExit = queue.size() === 0; }, currentPermissionModeUpdatedAt: 0,
       setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {}, formatPromptErrorMessage: String,
       registerProviderAcceptedEffect() {}, checkpointLifecycle: { onBeforePromptDispatch: async () => {
+        questions.push('prepared');
         discarded = state === 'discarded' || state === 'discarded-with-peer';
       } },
       prepareHostContext: async () => state === 'discarded-during-host-commit'
@@ -2023,7 +2034,13 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     if (state === 'discarded-with-peer') expect(nativeSend).toHaveBeenCalledWith(expect.stringContaining('Preserve this peer'),
       expect.objectContaining({ localId: 'valid-peer', localIds: ['valid-peer'] }));
     expect(finalAdmissionRead).toBe(state !== 'missing-service');
-    if (state === 'missing-service' || state === 'wrong-binding') expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
+    expect(questions).toEqual([
+      'claim', 'admit', 'prepared',
+      ...(state === 'missing-service' ? [] : [`settle:${localId}`]),
+      ...(state === 'discarded-with-peer' ? ['prepared', 'lookup:valid-peer', 'settle:valid-peer'] : []),
+      ...(state === 'valid' || state === 'discarded-with-peer' ? ['agent'] : []),
+    ]);
+    if (state === 'missing-service' || state === 'wrong-binding' || state === 'publisher-changed') expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'rejected_before_effect', localId, retryable: state === 'missing-service' || state === 'wrong-binding',
     }));
     else {
