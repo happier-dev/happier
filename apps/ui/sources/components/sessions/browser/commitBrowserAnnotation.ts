@@ -1,5 +1,6 @@
 import { BrowserScreenshotMediaReferenceV1Schema, type BrowserScreenshotMediaReferenceV1 } from '@happier-dev/protocol/browser/context/v1';
 import type { ImageMarksDocumentV1 } from '@happier-dev/protocol';
+import { isRpcError } from '@happier-dev/protocol/rpcErrors';
 import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
 import type { AttachmentsUploadConfig, sessionAttachmentsUploadFile } from '@/sync/domains/transfers/ops/uploadSessionAttachment';
 import type { AttachmentDraft } from '../attachments/attachmentDraftModel';
@@ -8,13 +9,14 @@ import { admitComposerDraftItems } from '../composer/admitComposerDraftItems';
 import { appendToSessionDraft } from '../composer/appendToSessionDraft';
 import { decodeBase64 } from '@/encryption/base64';
 import type { ImageAnnotationSource } from '@/components/ui/media/annotation/types';
+import type { BrowserContextUnavailableReason } from '@/sync/domains/browser/context/types';
 
 export type BrowserAnnotationCommitInput = Readonly<{
     png: Uint8Array; width: number; height: number; original: ImageAnnotationSource;
     document: ImageMarksDocumentV1; comment: string; annotationId: string;
 }>;
 export type BrowserAnnotationCommitResult = Readonly<{ ok: true; imageRef: BrowserScreenshotMediaReferenceV1; imageNumber?: number }>
-    | Readonly<{ ok: false; reason: string }>;
+    | Readonly<{ ok: false; reason: BrowserContextUnavailableReason | string }>;
 
 /** Browser Attach hands only flattened pixels to the normal picked-image and transfer owners. */
 export async function commitBrowserAnnotation(params: Readonly<{
@@ -50,7 +52,15 @@ export async function commitBrowserAnnotation(params: Readonly<{
         ] });
         return appended.status === 'applied' ? { ok: true, imageRef: reference.data, imageNumber: appended.imageNumbers[0] }
             : { ok: false, reason: appended.status === 'invalidOperation' ? appended.reason : appended.status };
-    } catch {
+    } catch (error) {
+        if (draft.status === 'error' && isRpcError(error)) {
+            return { ok: false, reason: {
+                lifecycleState: 'adapterUnavailable', reasonCode: 'browser_context_annotation_capture_failed', message: error.message,
+                failure: { ok: false, errorCode: error.rpcErrorCode, error: error.rpcErrorCode,
+                    ...(error.failureCause ? { failureCause: error.failureCause } : {}),
+                    details: { reason: 'attachment_upload' } },
+            } };
+        }
         return { ok: false, reason: 'browser_context_annotation_capture_failed' };
     }
 }

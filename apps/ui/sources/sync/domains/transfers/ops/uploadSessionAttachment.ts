@@ -4,6 +4,8 @@ import { resolveUploadRelativePath } from '@/sync/domains/transfers/uploadRelati
 import { randomUUID } from '@/platform/randomUUID';
 import { openLocalUploadSourceReader, resolveLocalUploadSourceSizeBytes } from '@/sync/runtime/files/localUploadSourceReader';
 import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
+import { isRpcError } from '@happier-dev/protocol/rpcErrors';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
 import {
     isTransferFinalizeRecoveryFailure,
@@ -34,7 +36,7 @@ export type AttachmentsUploadProgress = Readonly<{
 
 export type SessionAttachmentsUploadFileResult =
     | Readonly<{ success: true; path: string; sizeBytes: number; sha256: string; attachmentHandle?: SessionAttachmentHandleV1 }>
-    | Readonly<{ success: false; error: string; errorCode?: string }>
+    | Readonly<{ success: false; error: string; errorCode?: string; failureCause?: ActionFailureCauseV1 }>
     | TransferFinalizeRecoveryFailure<SessionAttachmentsUploadFinalizeResponse>;
 
 type SessionAttachmentUploadArgs = Readonly<{
@@ -254,10 +256,12 @@ export async function sessionAttachmentsUploadFile(args: SessionAttachmentUpload
             }
         }
     } catch (error) {
+        const cause = isRpcError(error) ? error.failureCause : undefined;
         return {
             success: false,
             error: error instanceof Error ? error.message : 'Unknown error',
             errorCode: readRpcErrorCode(error),
+            ...(cause ? { failureCause: cause } : {}),
         };
     }
 }

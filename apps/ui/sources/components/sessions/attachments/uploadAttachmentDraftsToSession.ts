@@ -3,6 +3,8 @@ import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/cr
 import type { RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { buildUploadedAttachment, type UploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isRpcError } from '@happier-dev/protocol/rpcErrors';
 
 import { omitCoveredWords } from '@/components/ui/media/annotation/imageMarkDisclosure';
 import type { AttachmentsUploadConfig } from '@/sync/domains/transfers/ops/uploadSessionAttachment';
@@ -110,13 +112,15 @@ export function describeAttachmentUploadSource(source: AttachmentUploadSource): 
 
 function createAttachmentUploadFailureError(input: Readonly<{
     errorCode?: string | null;
+    failureCause?: ActionFailureCauseV1;
     thrown?: unknown;
 }>): Error {
     const normalizedCode = typeof input.errorCode === 'string' ? input.errorCode.trim() : '';
     const message = describeUploadFailure(classifyTransferFailure({
         ...(normalizedCode ? { errorCode: normalizedCode } : {}), thrown: input.thrown,
     }), t('common.machine'));
-    return normalizedCode ? new RpcError(message, normalizedCode) : new Error(message);
+    const cause = input.failureCause ?? (isRpcError(input.thrown) ? input.thrown.failureCause : undefined);
+    return normalizedCode ? new RpcError(message, normalizedCode, cause) : new Error(message);
 }
 
 type DraftUploadArguments = Parameters<typeof uploadAttachmentDraftsToSession>[0];

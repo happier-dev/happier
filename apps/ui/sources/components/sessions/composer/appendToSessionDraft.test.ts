@@ -11,6 +11,7 @@ import { COMPUTER_RECORDING_ACTION_IDS_V1 as recordingIds } from '@happier-dev/p
 import { COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/computer';
 import { ComputerRecordingCapturePreparedV1Schema } from '@happier-dev/protocol/computer/recording';
 import { PreparedTransferRpcRequestV1Schema } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
+import { buildSessionRunnerUnavailableRefusal, createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { t } from '@/text';
@@ -292,20 +293,30 @@ describe('appendToSessionDraft', () => {
             imageRef: { mediaId: uploaded[0]!.attachmentHandle.id, file: { path: uploaded[0]!.path } } });
         expect(uploadFile).toHaveBeenCalledTimes(2);
     });
-    it('leaves the composer unchanged when the flattened browser PNG cannot upload', async () => {
+    it('keeps the composer unchanged and carries the upload refusal when the Session attachment connection is unavailable', async () => {
         const { commitBrowserAnnotation } = await import('../browser/commitBrowserAnnotation');
+        const { sessionAttachmentsUploadFile } = await import('@/sync/domains/transfers/ops/uploadSessionAttachment');
         const before = readComposerPresentationSnapshot(ref)!;
-        const uploadFile = vi.fn(async () => ({ success: false as const, error: 'offline' }));
+        const refusal = buildSessionRunnerUnavailableRefusal();
+        const call = vi.fn(async () => { throw createRpcCallError(refusal); });
+        const uploadFile: typeof sessionAttachmentsUploadFile = args => sessionAttachmentsUploadFile({ ...args,
+            transferContext: { kind: 'sessionBound', sessionId: sessionTarget.sessionId, call } });
         const result = await commitBrowserAnnotation({ sessionTarget, config: {
             uploadLocation: 'workspace', workspaceRelativeDir: '.happier/uploads', vcsIgnoreStrategy: 'none',
             vcsIgnoreWritesEnabled: false, maxFileBytes: 1024,
         }, uploadFile }, { png: new Uint8Array([137, 80, 78, 71]), width: 40, height: 30,
             original: { uri: 'data:image/png;base64,AQIDBA==', width: 40, height: 30, scale: 1 },
             annotationId: 'annotation_1', document: { v: 1, image: { width: 40, height: 30, scale: 1 }, marks: [] }, comment: 'Keep my marks' });
-        expect(result.ok).toBe(false);
+        expect(result).toMatchObject({ ok: false, reason: { failure: { ok: false, errorCode: refusal.errorCode,
+            failureCause: refusal.failureCause } } });
+        if (result.ok || typeof result.reason === 'string') throw new Error('Expected the typed Browser refusal');
+        const { Modal } = await import('@/modal');
+        const { alertBrowserContextUnavailable } = await import('../browser/alertBrowserContextUnavailable');
+        alertBrowserContextUnavailable(result.reason);
+        expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toBe(t('errors.sessionRunnerUnavailable'));
         expect(readSessionAttachmentDrafts(attachmentScope)).toHaveLength(0);
         expect(readComposerPresentationSnapshot(ref)).toEqual(before);
-        expect(uploadFile).toHaveBeenCalledTimes(1);
+        expect(call).toHaveBeenCalledTimes(1);
     });
     it('copies a stage picture through one flatten and the shared append owner while leaving its source untouched', async () => {
         const { useMediaStageAnnotation } = await import('@/components/ui/media/stage/useMediaStageAnnotation');
