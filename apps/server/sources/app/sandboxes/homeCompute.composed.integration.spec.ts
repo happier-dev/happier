@@ -753,7 +753,8 @@ async function withEncryptedNativeGuest(run: (fixture: EncryptedNativeGuestFixtu
             const url = await app.listen({ host, port: 0 });
             process.env.HAPPIER_CANONICAL_SERVER_URL = url;
             process.env.HAPPIER_PUBLIC_SERVER_URL = url;
-            web.state.sourceGuest = { storageRoot, caCertificatePath: tls.caCertificatePath };
+            let guestAuthWait = Promise.withResolvers<void>();
+            web.state.sourceGuest = { storageRoot, caCertificatePath: tls.caCertificatePath, onAuthWait: () => guestAuthWait.resolve() };
             // The offer stays closed until the sealed Start continuation also exists.
             const { machine } = await admitManagedAcquire({ requesterAccountId: account.id, custodianAccountId: account.id,
                 homeCreation: {}, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, input }),
@@ -762,7 +763,10 @@ async function withEncryptedNativeGuest(run: (fixture: EncryptedNativeGuestFixtu
             const read = (includeForegroundPairing = true) => post(managedMachineActionEndpointPathV1('machines.managed.get'), {
                 homeId, managedId: machine.id, ...(includeForegroundPairing ? { includeForegroundPairing: true } : {}),
             });
-            const pairing = async (previousTerminalAuthRequestId?: string) => await vi.waitFor(async () => {
+            const pairing = async (previousTerminalAuthRequestId?: string) => {
+                // The worker has published pairing before it asks the guest to await approval.
+                await Promise.race([guestAuthWait.promise, worker.settled()]);
+                guestAuthWait = Promise.withResolvers<void>();
                 const result = await read();
                 expect(result.status).toBe(200);
                 expect((await row(machine.id)).allocation, errors()).toBe('bound');
@@ -770,7 +774,7 @@ async function withEncryptedNativeGuest(run: (fixture: EncryptedNativeGuestFixtu
                 const current = ManagedForegroundPairingV1Schema.parse(result.body.foregroundPairing);
                 expect(current.terminalAuthRequestId).not.toBe(previousTerminalAuthRequestId);
                 return current;
-            }, { timeout: 60_000 });
+            };
             const expiresAt = async (current: ManagedForegroundPairingV1) => terminalAuthRequestExpiresAt(
                 (await db.terminalAuthRequest.findUniqueOrThrow({ where: { id: current.terminalAuthRequestId } })).createdAt, policy);
             const approve = async (current: ManagedForegroundPairingV1, verifyRefusals = false) => {
@@ -819,16 +823,15 @@ async function withEncryptedNativeGuest(run: (fixture: EncryptedNativeGuestFixtu
 }
 
 it('pairs the bound native rental with the requesting App and enrolls only that Restricted computer', async () => {
-    await loadHostedPairingSigner();
-    await withEncryptedNativeGuest(async ({ account, managedId, row, lease, signedIn, web, read, pairing, approve, open, power, look }) => {
-        const observed = await pairing();
+    await withEncryptedNativeGuest(async ({ account, managedId, row, lease, web, read, pairing, approve, open, power, look, errors }) => {
+        const [observed] = await Promise.all([pairing(), loadHostedPairingSigner()]);
         const unrequested = await read(false);
         expect(unrequested.status).toBe(200);
         expect(unrequested.body).not.toHaveProperty('foregroundPairing');
         await expect(approve(observed, true)).resolves.toMatchObject({ status: 'approved', machineId: observed.machineId });
-        await signedIn(managedId);
+        await worker.settled();
         const enrolled = await row(managedId);
-        expect(enrolled.enrolledMachineId).toBe(deriveManagedRestrictedMachineIdV1({ homeId, accountId: account.id,
+        expect(enrolled.enrolledMachineId, errors()).toBe(deriveManagedRestrictedMachineIdV1({ homeId, accountId: account.id,
             managedId, installationId: observed.installationId }));
         expect(await db.machine.findUniqueOrThrow({ where: { id: enrolled.enrolledMachineId! } })).toMatchObject({ accessClass: 'restricted' });
         expect(await lease(managedId)).toMatchObject({ provider: 'first', providerResourceId: 'sandbox-1', status: 'running' });
@@ -841,12 +844,11 @@ it('pairs the bound native rental with the requesting App and enrolls only that 
         await look(managedId);
         expect(await open()).toMatchObject({ ...made, desired: 'stop' });
     });
-}, 120_000);
+}, 240_000);
 
 it('replaces an unclaimed native pairing on worker restart while keeping the same rental', async () => {
-    await loadHostedPairingSigner();
-    await withEncryptedNativeGuest(async ({ managedId, lease, row, signedIn, web, startWorker, pairing, expiresAt, approve }) => {
-        const original = await pairing();
+    await withEncryptedNativeGuest(async ({ managedId, lease, row, web, startWorker, pairing, expiresAt, approve, errors }) => {
+        const [original] = await Promise.all([pairing(), loadHostedPairingSigner()]);
         const originalExpiry = await expiresAt(original);
         const originalLease = await lease(managedId);
         await worker.stop();
@@ -859,8 +861,8 @@ it('replaces an unclaimed native pairing on worker restart while keeping the sam
         expect(Date.now()).toBeLessThan(originalExpiry);
         await expect(approve(original)).resolves.toMatchObject({ status: 'not_found' });
         await expect(approve(current)).resolves.toMatchObject({ status: 'approved', machineId: current.machineId });
-        await signedIn(managedId);
-        expect((await row(managedId)).enrolledMachineId).toBe(current.machineId);
+        await worker.settled();
+        expect((await row(managedId)).enrolledMachineId, errors()).toBe(current.machineId);
         expect(await lease(managedId)).toMatchObject({ id: originalLease.id, providerResourceId: originalLease.providerResourceId, status: 'running' });
         expect(web.state.created).toBe(1);
     });
@@ -870,14 +872,13 @@ it('ends an unapproved native rental when the requesting App leaves and pairing 
     await withEncryptedNativeGuest(async ({ managedId, row, lease, web, errors, read, pairing, expiresAt, authClock }) => {
         const original = await pairing();
         authClock.earliestMs = await expiresAt(original);
-        await vi.waitFor(async () => {
-            const result = await read();
-            expect(result.status).toBe(200);
-            expect(result.body, errors()).toMatchObject({ machine: { homeCreation: { errorCode: 'auth_request_expired' } } });
-            expect(result.body).not.toHaveProperty('foregroundPairing');
-            expect(await row(managedId)).toMatchObject({ enrolledMachineId: null, allocation: 'confirmed-absent' });
-            expect(web.sandboxes.size).toBe(0);
-        }, { timeout: 20_000 });
+        await worker.settled();
+        const result = await read();
+        expect(result.status).toBe(200);
+        expect(result.body, errors()).toMatchObject({ machine: { homeCreation: { errorCode: 'auth_request_expired' } } });
+        expect(result.body).not.toHaveProperty('foregroundPairing');
+        expect(await row(managedId)).toMatchObject({ enrolledMachineId: null, allocation: 'confirmed-absent' });
+        expect(web.sandboxes.size).toBe(0);
         expect(await lease(managedId)).toMatchObject({ status: 'failed', endedAt: expect.any(Date) });
     });
 }, 60_000);

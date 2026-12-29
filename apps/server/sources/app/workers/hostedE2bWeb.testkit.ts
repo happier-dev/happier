@@ -18,6 +18,7 @@ type SourceGuestDaemon = Readonly<{
 type SourceGuest = Readonly<{
     storageRoot: string;
     caCertificatePath: string;
+    onAuthWait?: () => void;
     startDaemon?: (home: string) => Promise<SourceGuestDaemon>;
 }>;
 const workspaceRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
@@ -43,8 +44,14 @@ async function runSourceGuest(args: readonly string[], stdin: string | undefined
     return await new Promise((resolve, reject) => {
         child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });
         child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
-        child.once('error', reject);
-        child.once('close', code => code === null ? reject(new Error('Source guest exited without a status')) : resolve({ stdout, stderr, exitCode: code }));
+        let processError: Error | undefined;
+        // Abort emits an error before the guest has exited and finished writing to its Home.
+        child.once('error', error => { processError = error; });
+        child.once('close', code => {
+            if (processError) reject(processError);
+            else if (code === null) reject(new Error('Source guest exited without a status'));
+            else resolve({ stdout, stderr, exitCode: code });
+        });
         // Early CLI exit can end the pipe before its input is read. Keep its process status.
         child.stdin.on('error', () => {});
         child.stdin.end(stdin === undefined ? undefined : Buffer.from(stdin, 'base64'));
@@ -128,6 +135,7 @@ export function createE2bWeb(homeId: string) {
         if (state.sourceGuest && cliCommand) {
             sandbox.sourceGuestHome ??= await mkdtemp(join(state.sourceGuest.storageRoot, 'source-guest-'));
             const args = [...cliCommand.matchAll(/'([^']*)'/g)].map(([, value]) => value!);
+            if (args[0] === 'auth' && args[1] === 'wait') state.sourceGuest.onAuthWait?.();
             result = await runSourceGuest(args, command.envs?.HAPPIER_E2B_STDIN_B64, sandbox.sourceGuestHome, state.sourceGuest, init?.signal);
             if (result.exitCode === 0 && args[1] === 'wait') {
                 const completion = JSON.parse(result.stdout);
