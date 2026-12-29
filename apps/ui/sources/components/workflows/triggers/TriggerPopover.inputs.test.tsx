@@ -890,7 +890,7 @@ describe('Run a workflow trigger inputs', () => {
         });
     });
 
-    it.each(['attached', 'popover'] as const)('shows the cron field error on blur in the %s editor', async surface => {
+    it.each(['attached', 'popover'] as const)('shows the cron field error and valid next occurrence on blur in the %s editor', async surface => {
         const { WorkflowTriggerBlock } = await import('./WorkflowTriggerBlock');
         const { AutomationSchedulePreviewRequestSchema, AutomationSchedulePreviewResultSchema } =
             await import('@happier-dev/protocol/automations/automationSchedule');
@@ -933,6 +933,7 @@ describe('Run a workflow trigger inputs', () => {
         await waitForHomeGovernance(() => expect(checked).toContain('0 10 * * 1-5'));
         expect(isInvalid('0 10 * * 1-5')).toBe(false);
         expect(screen.getTextContent()).not.toContain(invalid);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('workflows.triggers.popover.nextOccurrence'));
     });
 
     it('stops promising the saved occurrence when the schedule draft changes', async () => {

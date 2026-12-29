@@ -975,14 +975,17 @@ function ScheduleTrackRows(
           label={t('workflows.triggers.popover.expression')}
           trackKey={`${props.testID}-expression`}
         >
-          <TrackTextField
-            testID={`${props.testID}-expression`}
-            label={t('workflows.triggers.popover.expression')}
-            value={when.expression}
-            monospace
-            error={scheduleError}
-            onCommit={commands.commitExpression}
-          />
+          <View style={styles.valueLine}>
+            <TrackTextField
+              testID={`${props.testID}-expression`}
+              label={t('workflows.triggers.popover.expression')}
+              value={when.expression}
+              monospace
+              error={scheduleError}
+              onCommit={commands.commitExpression}
+            />
+            {scheduleError === null && next !== null ? <Text style={styles.note}>{next}</Text> : null}
+          </View>
         </TrackRow>
       ) : (
         <TrackRow
