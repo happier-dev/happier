@@ -44,7 +44,11 @@ export type SessionTurnLifecycleParams = Readonly<{
     readStartingInput?: (turnId: string) => Readonly<{ inputId: string; turnId: string }> | null;
     /** The native owner's current admitted source, including accepted steers and continuations. */
     readCurrentTurnInput?: () => Readonly<{ inputId: string; turnId: string }> | null;
-    onTurnFactsChanged?: (input: Readonly<{ turnId: string; facts: SessionTurnFactsV1 | null }>) => void;
+    onTurnFactsChanged?: (input: Readonly<{
+        turnId: string;
+        facts: SessionTurnFactsV1 | null;
+        beginEnqueued?: Promise<void>;
+    }>) => void;
     onTurnProgressChanged?: (input: Readonly<{ progress: SessionTurnProgressV1 | null; observedAt: number }>) => void;
     prepareTurnFailure?: (event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, issue: SessionRuntimeIssueV1) => Readonly<{
         accepted: (issue: SessionRuntimeIssueV1) => void | Promise<void>;
@@ -204,7 +208,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
         }>,
         failedEvent?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>,
         transcriptPreview?: string,
-    ): void {
+    ): Promise<void> | undefined {
         if (mutation.action === 'begin' || mutation.action === 'complete' || mutation.action === 'fail' || mutation.action === 'cancel') {
             const facts = readAutomationLifecycleFacts(mutation.action !== 'begin');
             if (facts) mutation = { ...mutation, automationLifecycleFacts: facts };
@@ -300,6 +304,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 }
             }
         });
+        return homeLifecycleTail;
     }
 
     const lifecycle: SessionTurnLifecycle = {
@@ -445,8 +450,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 authorityInputId = currentInput?.turnId === event.turnId ? currentInput.inputId : null;
                 // Home already has this turn; only what the Agent's start adds is worth another write.
                 if (announcesHandedOverTurn && !event.agentTurnId && startingInputId === undefined) return;
-                if (facts) params.onTurnFactsChanged?.({ turnId: event.turnId, facts });
-                publish(
+                const beginEnqueued = publish(
                     {
                         ...buildMutationBase({ session: params.session, agentId: params.agentId, action: 'begin', event, startingInputId }),
                         action: 'begin',
@@ -460,6 +464,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     } satisfies RuntimeSessionTurnMutationV1,
                     announcesHandedOverTurn ? undefined : { event: 'task_started', turnId: event.turnId },
                 );
+                if (facts) params.onTurnFactsChanged?.({ turnId: event.turnId, facts, beginEnqueued });
                 return;
             }
 

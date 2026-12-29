@@ -71,6 +71,7 @@ export type OpenCodeVendor = SimulatedVendor & {
   holdNextCommandCatalog(until: () => Promise<void>): void;
   holdNextHistoryRead(): { requested: Promise<void>; release(): void };
   finishTurnAndDrainEvents(): Promise<void>;
+  startNativePromptAfterTurn(text: string): Promise<void>;
   finishV2AtOutputLimit(): void;
   readHistory: AgentExternalSessionsManagedEndpointRead;
   startManagedBrowse(): Promise<ReturnType<ManagedServiceHandle['snapshot']>>;
@@ -805,6 +806,11 @@ export const withOpenCodeEngine = (
         const running = readTurn();
         await this.finishTurn();
         await drainEvents(running);
+      },
+      async startNativePromptAfterTurn(text) {
+        const { server, sessionID } = readTurn();
+        await this.finishTurnAndDrainEvents();
+        void prompt(server, sessionID, { parts: [{ type: 'text', text }] });
       },
       async askForTool({ name, input }, runAllowedTool) {
         const running = readTurn();

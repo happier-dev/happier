@@ -308,8 +308,9 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         witness: NativeAgentNewTurnAdmissionWitness,
         options: NativeAgentNewTurnAdmissionOptions,
     ) => Promise<Readonly<{ status: 'admitted' }>>;
-    bindActiveTurnAdmissionWitnessReader?: (
-        reader: () => NativeAgentNewTurnAdmissionWitness | null,
+    bindActiveTurnReaders?: (
+        readAdmissionWitness: () => NativeAgentNewTurnAdmissionWitness | null,
+        readObservedActiveTurnId: () => string | null,
     ) => void;
     toolExecutionLifecycle?: NativeAgentToolExecutionLifecycleObserver;
     runtimeIncarnationId?: string;
@@ -317,7 +318,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     const {
         host, session, expectedSessionId, disposeRuntimeScope, expectedProviderSessionId, usagePublisher,
         initialConfiguration, abortSessionScope, directFacets, keepPartialTurnResult, conversation, publications, initialRollbackTurns = [],
-        interactionLifecycle, sanitizeDisposeError, authorizeNewTurn, bindActiveTurnAdmissionWitnessReader,
+        interactionLifecycle, sanitizeDisposeError, authorizeNewTurn, bindActiveTurnReaders,
         toolExecutionLifecycle, runtimeIncarnationId = randomUUID(),
     } = params;
     const controls = directFacets ? {
@@ -532,7 +533,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             ...(source.causalPermissionAuthority ? { causalPermissionAuthority: source.causalPermissionAuthority } : {}),
         });
     };
-    bindActiveTurnAdmissionWitnessReader?.(readActiveTurnAdmissionWitness);
+    bindActiveTurnReaders?.(readActiveTurnAdmissionWitness, () => invariant.read().activeTurnId);
     const prepareInputCorrelation = (inputId: string): void => {
         // Definitive refusal ends this provider attempt. The durable Pending
         // owner may retry the same user input; uncertain custody stays fenced.

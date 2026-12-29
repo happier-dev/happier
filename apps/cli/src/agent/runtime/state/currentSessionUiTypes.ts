@@ -114,6 +114,7 @@ export interface HostCurrentSessionPresentationService {
 export type HostCurrentSessionUiServices = Readonly<{
     interactions: HostCurrentSessionInteractionsService;
     presentation?: HostCurrentSessionPresentationService;
+    readObservedActiveTurnId?(): string | null;
 }>;
 
 /** Host-local name for the exact public service bag carried into Agent code. */

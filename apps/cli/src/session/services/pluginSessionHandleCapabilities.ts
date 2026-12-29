@@ -39,6 +39,7 @@ export type PluginSessionLiveCapabilities = Readonly<{
   signal?: AbortSignal;
   isCurrent?: () => boolean;
   readActiveTurnAdmissionWitness?(): AgentInvocationTurnAdmissionWitness | null;
+  readObservedActiveTurnId?(): string | null;
 }>;
 
 export type PluginSessionCapabilityCaller = Readonly<{
@@ -314,7 +315,7 @@ export function createPluginSessionHandleCapabilitiesFactory(
         }
         const result = await requestNativePermissionDecision({
           permissionHandler: live.permissionHandler, owner, request,
-          permissionContext: readActiveTurnPermissionContext(live),
+          permissionContext: readActiveTurnPermissionContext(live, live.readObservedActiveTurnId),
           signal: operationSignal(live, options?.signal),
           acknowledgeDecisionApplication: options?.acknowledgeDecisionApplication,
           buildNativeChoices: options?.buildNativeChoices,

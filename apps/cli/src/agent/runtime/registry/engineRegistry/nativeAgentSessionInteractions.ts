@@ -120,6 +120,7 @@ export type NativeAgentSessionInteractionParams = Readonly<{
     currentSessionUi?: HostCurrentSessionUiServices;
     resolveCallerMaterialization?(): PluginMachineMaterializationRefV1 | null;
     readActiveTurnAdmissionWitness?(): AgentInvocationTurnAdmissionWitness | null;
+    readObservedActiveTurnId?(): string | null;
     onUnavailable?(): void;
 }>;
 
@@ -432,6 +433,7 @@ export function createNativeAgentCurrentSessionUiServices(
     return Object.freeze({
         interactions: Object.freeze(new NativeAgentCurrentInteractionAdapter(params)),
         ...(params.presentation ? { presentation: params.presentation } : {}),
+        readObservedActiveTurnId: params.readObservedActiveTurnId,
     });
 }
 
@@ -607,6 +609,7 @@ export function createNativeAgentSessionServices(params: NativeAgentSessionInter
                                         ...(params.readActiveTurnAdmissionWitness
                                             ? { readActiveTurnAdmissionWitness: params.readActiveTurnAdmissionWitness }
                                             : {}),
+                                        readObservedActiveTurnId: params.readObservedActiveTurnId,
                                         ...(params.media ? { media: params.media } : {}),
                                         ...(params.signal ? { signal: params.signal } : {}),
                                         isCurrent: params.isCurrent!,

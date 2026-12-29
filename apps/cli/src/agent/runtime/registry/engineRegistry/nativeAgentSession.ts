@@ -1822,9 +1822,7 @@ export function createNativeAgentSessionOperations(
         witness: NativeAgentNewTurnAdmissionWitness,
         options: NativeAgentNewTurnAdmissionOptions,
     ) => Promise<Readonly<{ status: 'admitted' }>>,
-    bindActiveTurnAdmissionWitnessReader?: (
-        reader: () => NativeAgentNewTurnAdmissionWitness | null,
-    ) => void,
+    bindActiveTurnReaders?: Parameters<typeof createPortableOperations>[0]['bindActiveTurnReaders'],
     toolExecutionLifecycle?: NativeAgentToolExecutionLifecycleObserver,
     runtimeIncarnationId = randomUUID(),
 ): PluginRuntimeHookOperations {
@@ -1881,7 +1879,7 @@ export function createNativeAgentSessionOperations(
         },
         sanitizeDisposeError,
         authorizeNewTurn,
-        bindActiveTurnAdmissionWitnessReader,
+        bindActiveTurnReaders,
         toolExecutionLifecycle,
         runtimeIncarnationId,
         keepPartialTurnResult: directFacets?.keepPartialTurnResult,
@@ -2912,6 +2910,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             };
             let readActiveTurnAdmissionWitness = ():
                 NativeAgentNewTurnAdmissionWitness | null => null;
+            let readObservedActiveTurnId = (): string | null => null;
             // Owner facts a Session runner sends to its daemon once this Open is recorded
             // (permission mode, terminal binding, work state, rollback ranges).
             let deferredForkAttestation: ReturnType<typeof Promise.withResolvers<boolean>> | undefined;
@@ -2973,6 +2972,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 signal,
                 readActiveTurnAdmissionWitness: () =>
                     readActiveTurnAdmissionWitness(),
+                readObservedActiveTurnId: () => readObservedActiveTurnId(),
                 ...(mediaAdapter ? {
                     media: mediaAdapter.forAuthorizedSession(sessionId, authorizeNativeMediaRoot),
                 } : {}),
@@ -4256,9 +4256,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 },
                 sanitizeBoundaryError,
                 params.authorizeNewTurn,
-                (reader) => {
+                (readAdmissionWitness, readObservedTurnId) => {
+                    readObservedActiveTurnId = readObservedTurnId;
                     readActiveTurnAdmissionWitness = () => {
-                        const witness = reader();
+                        const witness = readAdmissionWitness();
                         return witness
                             ? {
                                 ...witness,

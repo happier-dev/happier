@@ -689,7 +689,8 @@ export class ApiSessionClient extends EventEmitter {
     private transcriptKeptOutsideHome: boolean;
     private ownConversationAddress: OwnConversationAddress | null = null;
     private rolePromptOrganization: Pick<import('@happier-dev/protocol').V2SessionByIdResponse['session'], 'manager' | 'origin'>;
-    private hostCurrentTurnFacts: Readonly<{ turnId: string; facts: import('@happier-dev/protocol').SessionTurnFactsV1 }> | null = null;
+    private hostCurrentTurnFacts: Readonly<{ turnId: string; facts: import('@happier-dev/protocol').SessionTurnFactsV1;
+        beginEnqueued?: Promise<void> }> | null = null;
     /** Describes the current turn's own answer. Kept past the turn's end: its last answer row can follow. */
     private hostTurnAnswer: Readonly<{ turnId: string; describe?: DescribeTurnAnswer; workflowInvocation?: SessionTurnFactsV1['workflowInvocation'] }> | null = null;
     private questionWaitTurnId: string | null = null;
@@ -4941,14 +4942,14 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     /** Projection of the host lifecycle's exact begin facts for Action/MCP callers. */
-    observeHostTurnFacts(input: Readonly<{ turnId: string; facts: SessionTurnFactsV1 | null;
+    observeHostTurnFacts(input: Readonly<{ turnId: string; facts: SessionTurnFactsV1 | null; beginEnqueued?: Promise<void>;
         describeAnswer?: DescribeTurnAnswer }>): void {
         if (input.facts) {
             const { workflowInvocation } = input.facts;
             this.hostTurnAnswer = input.describeAnswer || workflowInvocation ? { turnId: input.turnId,
                 ...(input.describeAnswer ? { describe: input.describeAnswer } : {}), ...(workflowInvocation ? { workflowInvocation } : {}) } : null;
             this.questionWaitTurnId = null;
-            this.hostCurrentTurnFacts = { turnId: input.turnId, facts: input.facts };
+            this.hostCurrentTurnFacts = { turnId: input.turnId, facts: input.facts, beginEnqueued: input.beginEnqueued };
         }
         else if (this.hostCurrentTurnFacts?.turnId === input.turnId) this.hostCurrentTurnFacts = null;
     }
@@ -5760,7 +5761,9 @@ export class ApiSessionClient extends EventEmitter {
 
     /** Settles once the Home answered this Turn's begin. Undefined for a Turn this runner didn't begin. */
     readTurnStartPublication(turnId: string): Promise<void> | undefined {
-        return this.ownTurnBegins.read(turnId);
+        const enqueuing = this.hostCurrentTurnFacts?.turnId === turnId ? this.hostCurrentTurnFacts.beginEnqueued : undefined;
+        // A provider can ask before its observed begin reaches the outbox.
+        return this.ownTurnBegins.read(turnId) ?? enqueuing?.then(() => this.ownTurnBegins.read(turnId));
     }
 
     private async waitForOwnTurnBeginPublication(turnId: string, signal: AbortSignal): Promise<void> {
