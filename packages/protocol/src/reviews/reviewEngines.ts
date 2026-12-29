@@ -74,11 +74,15 @@ export const ReviewEngineProfileSelectionSchema = lazyZodSchema(() => z.strictOb
 }));
 export type ReviewEngineProfileSelection = z.infer<typeof ReviewEngineProfileSelectionSchema>;
 
+/** One key for the saved and current names of the same backend target. */
+export function reviewEngineInventoryKeyV1(engineId: string): string {
+  return tryNormalizeExecutionBackendOptionValue(engineId) ?? engineId;
+}
+
 /** Match inventory rows across saved and current names for the same backend target. */
 export function matchReviewEngineInventoryIdV1(engineId: string) {
-  const target = tryNormalizeExecutionBackendOptionValue(engineId);
-  const matches = (id: string | undefined) => id !== undefined && (id === engineId
-    || (target !== null && tryNormalizeExecutionBackendOptionValue(id) === target));
+  const key = reviewEngineInventoryKeyV1(engineId);
+  const matches = (id: string | undefined) => id !== undefined && reviewEngineInventoryKeyV1(id) === key;
   return (row: Readonly<{ engineId?: string; value?: string }>) => matches(row.value) || matches(row.engineId);
 }
 

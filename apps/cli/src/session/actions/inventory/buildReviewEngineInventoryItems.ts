@@ -1,6 +1,6 @@
 import { isBackendTargetDisabledByAccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { AccountSettings } from '@happier-dev/protocol';
-import { matchReviewEngineInventoryIdV1, ReviewEngineListItemSchema, ReviewEngineScopeSchema, REVIEW_ENGINE_SCOPE_UNSUPPORTED, type ReviewEngineListItem, type ReviewEngineProfileSelection, type ReviewEngineScope } from '@happier-dev/protocol/reviews/reviewEngines';
+import { matchReviewEngineInventoryIdV1, reviewEngineInventoryKeyV1, ReviewEngineListItemSchema, ReviewEngineScopeSchema, REVIEW_ENGINE_SCOPE_UNSUPPORTED, type ReviewEngineListItem, type ReviewEngineProfileSelection, type ReviewEngineScope } from '@happier-dev/protocol/reviews/reviewEngines';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -220,8 +220,10 @@ export async function buildReviewEngineInventory(
     return params.includeDisabled ? [{ ...item, enabled: false, available: false, unavailableCode: REVIEW_ENGINE_SCOPE_UNSUPPORTED }] : [];
   };
   const items = roster.flatMap(forScope);
+  // The first row wins when two rows carry the same name.
+  const rosterByKey = new Map([...roster].reverse().flatMap(item => [item.engineId, item.value].map(id => [reviewEngineInventoryKeyV1(id), item] as const)));
   const selectionItems = params.profileSelections.flatMap(selection => {
-    const item = roster.find(matchReviewEngineInventoryIdV1(selection.engineId));
+    const item = rosterByKey.get(reviewEngineInventoryKeyV1(selection.engineId));
     if (!item) return [];
     const { costConsent: _defaultCostConsent, ...selectionItem } = item;
     try {
