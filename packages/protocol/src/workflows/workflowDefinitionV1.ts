@@ -32,6 +32,7 @@ import {
 import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionIdV1Schema, WorkflowRunIdV1Schema, WorkflowRunSeedAddressV1Schema, type WorkflowArtifactRevisionV1 } from './workflowIdsV1.js';
 export { WorkflowArtifactRevisionV1Schema, type WorkflowArtifactRevisionV1 } from './workflowIdsV1.js';
 import { WorkflowInvocationPathV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema } from './workflowProgressV1.js';
+import { WorkflowAcceptedTestSelectionV1Schema } from './workflowTestSelectionV1.js';
 import { DiscussionAddressV1Schema, DiscussionMessageRefV1Schema } from '../discussions/references.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { StrictJsonValueSchema, sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -296,6 +297,7 @@ export type WorkflowRunExecutionSeedV1 = z.infer<typeof WorkflowRunExecutionSeed
 const workflowRunSealedTeam = () => z.optional(z.string().check(z.minLength(1)));
 
 const workflowMaterializationFields = () => ({
+  testSelection: z.optional(WorkflowAcceptedTestSelectionV1Schema),
   triggerEventValues: z.optional(WorkflowTriggerEventValuesV1Schema),
   approvedOperation: z.optional(WorkflowApprovedOperationV1Schema),
   targetSessionIds: WorkflowAcceptedTargetSessionIdsV1Schema,

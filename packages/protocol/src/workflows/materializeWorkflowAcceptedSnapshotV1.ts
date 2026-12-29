@@ -70,6 +70,7 @@ export type WorkflowMaterializationContextV1 = Readonly<{
   actionCaller?: ActionCaller;
   source: WorkflowAcceptedSnapshotV1['source']; inputs: WorkflowResolvedInputsV1;
   subject?: WorkflowAcceptedSnapshotV1['subject'];
+  testSelection?: WorkflowAcceptedSnapshotV1['testSelection'];
   /** The saved trigger target used when previewing a Run before it has a source. */
   triggerWorkflowRef?: string;
   machineId: string; executionTarget: WorkflowRunExecutionTargetV1; workspaceTarget: WorkflowAcceptedWorkspaceTargetV1;
@@ -647,6 +648,7 @@ export function freezeWorkflowLoopLimitsV1(
 
 type WorkflowDefinitionForestInput = Readonly<{
   root: WorkflowDefinitionV1;
+  includeRootLeaf?: (leaf: WorkflowLeafV1) => boolean;
   sourceRef?: string;
   ingressContext?: MaterializeWorkflowAcceptedSnapshotV1Input['ingressContext'];
   readChild?: (ref: WorkflowDefinitionRefV1) => Promise<Readonly<{ definition: unknown; savedBy?: WorkflowDefinitionSavedByV1 | null }> | null>;
@@ -678,7 +680,7 @@ export async function readArmedWorkflowCopyV1(input: Readonly<{
   return { ok: true, copy: { ...(input.target ? { target: { ...input.target, definition: input.definition } } : {}), children } };
 }
 
-async function readWorkflowDefinitionForest({ root, sourceRef, ingressContext, readChild }: WorkflowDefinitionForestInput):
+async function readWorkflowDefinitionForest({ root, sourceRef, ingressContext, readChild, includeRootLeaf }: WorkflowDefinitionForestInput):
   Promise<Readonly<{ ok: true; definitions: ReadonlyMap<string, WorkflowDefinitionV1>;
     /** Who saved each child that anyone with write access can change, null when unknown. Builtin and plugin children have none. */
     childSavedBy: ReadonlyMap<string, WorkflowDefinitionSavedByV1 | null> }> | WorkflowMaterializationFailure> {
@@ -688,6 +690,7 @@ async function readWorkflowDefinitionForest({ root, sourceRef, ingressContext, r
   type ResolveTask = { kind: 'enter'; leaf: Extract<WorkflowLeafV1, { kind: 'workflow' }> }
     | { kind: 'exit'; ref: string };
   const pending: ResolveTask[] = leavesOf(root).filter((leaf) => leaf.kind === 'workflow')
+    .filter((leaf) => includeRootLeaf?.(leaf) ?? true)
     .reverse().map((leaf) => ({ kind: 'enter', leaf }));
   while (pending.length > 0) {
     const task = pending.pop()!;
@@ -725,7 +728,8 @@ export function workflowInputDefaults(definition: WorkflowDefinitionV1): Workflo
 }
 
 async function collectWorkflowSourceInputsV1(definitions: ReadonlyMap<string, WorkflowDefinitionV1>, context: WorkflowBindingContext,
-  purpose: 'run' | 'definition', resolveSessionTarget?: ResolveWorkflowSessionTargetV1) {
+  purpose: 'run' | 'definition', resolveSessionTarget?: ResolveWorkflowSessionTargetV1,
+  includeRootLeaf?: (leaf: WorkflowLeafV1) => boolean) {
   // Reused child definitions may bind different immutable inputs at each parent use.
   // Enumerate those admitted values, while invocation identity stays with its ordinary frame.
   const sourceInputs = new Map<string, WorkflowResolvedInputsV1[]>([['$root', [context.inputs]]]);
@@ -735,7 +739,7 @@ async function collectWorkflowSourceInputsV1(definitions: ReadonlyMap<string, Wo
     const frame = inputFrames.pop()!;
     const authored = definitions.get(frame.sourceKey)!;
     for (const leaf of leavesOf(authored)) {
-      if (leaf.kind !== 'workflow') continue;
+      if (leaf.kind !== 'workflow' || (frame.sourceKey === '$root' && includeRootLeaf && !includeRootLeaf(leaf))) continue;
       const child = definitions.get(leaf.workflowRef);
       if (!child) continue;
       const frameContext = { inputs: frame.inputs, origin };
@@ -872,7 +876,12 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     : input.context.source.kind === 'catalog' ? input.context.source.ref
       : input.context.source.kind === 'repo' ? input.context.source.workflow
       : input.context.source.kind === 'automation' ? input.context.source.definitionId : undefined;
-  const forest = await readWorkflowDefinitionForest({ root, sourceRef, ingressContext: input.ingressContext,
+  const selection = input.context.testSelection;
+  const testBlockIds = new Set(selection?.testBlockIds);
+  const selectedIds = selection ? new Set(selection.tests.map(test => test.blockId)) : undefined;
+  const includeRootLeaf = selectedIds ? (leaf: WorkflowLeafV1) =>
+    selectedIds.size > 0 && (!testBlockIds.has(leaf.id) || selectedIds.has(leaf.id)) : undefined;
+  const forest = await readWorkflowDefinitionForest({ root, sourceRef, ingressContext: input.ingressContext, includeRootLeaf,
     readChild: replay ? async ref => {
       const key = formatWorkflowDefinitionRefV1(ref);
       const definition = replay.snapshot.frozenChildren[key];
@@ -884,7 +893,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   const concrete = new Map<string, WorkflowDefinitionV1>();
   let sourceInputs: Awaited<ReturnType<typeof collectWorkflowSourceInputsV1>>;
   try {
-    sourceInputs = await collectWorkflowSourceInputsV1(definitions, input.context, purpose, resolveSessionTarget);
+    sourceInputs = await collectWorkflowSourceInputsV1(definitions, input.context, purpose, resolveSessionTarget, includeRootLeaf);
   } catch (error) {
     if (error instanceof WorkflowMaterializationFailureV1) return { ok: false, error: error.error };
     throw error;
@@ -1149,7 +1158,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         return { ...declared, required: false, default: defaults[field.name]! };
       }) };
     }
-    const leaves = leavesOf(definition);
+    const leaves = sourceKey === '$root' && includeRootLeaf ? leavesOf(definition).filter(includeRootLeaf) : leavesOf(definition);
     const authorityBindings: Array<{ inputName: string; targets: NonNullable<WorkflowMaterializedLeafV1['sessionAuthorityBindings']>[number]['targets'] }> = [];
     if (purpose === 'run' || input.effects.admitSessionAuthority) {
       for (const field of authored.inputs.filter(field => field.valueType === 'json' && field.inputType

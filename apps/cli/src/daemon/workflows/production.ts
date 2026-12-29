@@ -3535,7 +3535,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       : await checkResumeSourceCurrentness(claim.signal);
 
     const placement = accepted.workspaceTarget.sessionPlacement;
-    if (!recoveryFailure && placement?.kind === 'in_place' && !workspaceSource) {
+    if (!recoveryFailure && accepted.testSelection?.tests.length !== 0 && placement?.kind === 'in_place' && !workspaceSource) {
       workspaceSource = await selectManagedWorkflowWorkspaceSource({ workspace: placement.workspace,
         accountId: params.accountId, restore: params.restoreManagedWorkspaceSource, signal: claim.signal }) ?? undefined;
       if (!workspaceSource) recoveryFailure = 'workspace_unavailable';
@@ -4231,6 +4231,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const releaseActivity = claim.registerLiveWorkProducer?.(coordinator.liveWorkProducer);
       try {
         const dispatch = () => withSharedUserScopedSocket(() => coordinator.run({ runId: claim.runId, definition: accepted.definition, inputs,
+          testSelection: accepted.testSelection,
           ...(accepted.triggerEventValues ? { triggerEventValues: accepted.triggerEventValues } : {}),
           ...('executionSeed' in accepted && accepted.executionSeed ? { executionSeed: accepted.executionSeed } : {}),
           authoredDefinition: accepted.authoredDefinition,

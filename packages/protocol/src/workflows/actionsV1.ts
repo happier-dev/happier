@@ -3,6 +3,7 @@ export { WorkflowValidationIssueV1Schema } from './workflowValidationIssueV1.js'
 export { WorkflowDefinitionCaptureRequestV1Schema, WorkflowDefinitionCaptureResultV1Schema } from './workflowDiscussionCaptureV1.js';
 export { WorkflowDefinitionEditRequestV1Schema, WorkflowDefinitionEditResultV1Schema } from './workflowDefinitionEditV1.js';
 export { WorkflowRunLastStartedSummaryV1Schema, type WorkflowRunLastStartedSummaryV1 } from './workflowProgressV1.js';
+import { WorkflowAcceptedTestSelectionV1Schema, WorkflowTestSelectionRequestV1Schema } from './workflowTestSelectionV1.js';
 export type { WorkflowStoreUpdateCheckResultV1 } from './workflowStoreActionsV1.js';
 import { WorkflowStoreAdoptInputV1Schema, WorkflowStoreAdoptResultV1Schema, WorkflowStoreVersionInputV1Schema, WorkflowStoreVersionResultV1Schema, WorkflowStoreCheckInputV1Schema, WorkflowStoreCheckResultV1Schema, WorkflowStoreUpdateCheckResultV1Schema, WorkflowStoreApplyInputV1Schema } from './workflowStoreActionsV1.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
@@ -240,6 +241,7 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
 ]));
 export const WorkflowRunStartRequestV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowDirectRunAdmissionIdV1Schema,
+  testSelection: z.optional(WorkflowTestSelectionRequestV1Schema),
   /** Exact Triage observation address. The Triage admission owner validates the source-owned locator. */
   subject: z.optional(z.strictObject({
     entryRef: asProtocolZod(TriageEntryRefV1Schema),
@@ -629,6 +631,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
         source: typeof WorkflowAcceptedAutomationSourceV1Schema;
         metadata: zMini.ZodMiniOptional<typeof WorkflowDefinitionMetadataV1Schema>;
         inputs: typeof WorkflowInputsV1Schema;
+        testSelection: zMini.ZodMiniOptional<typeof WorkflowAcceptedTestSelectionV1Schema>;
         subject: typeof WorkflowRunAcceptedSubjectV1Schema;
         machineId: typeof WorkflowMachineIdV1Schema;
         executionTarget: typeof WorkflowRunExecutionTargetV1Schema;
@@ -642,6 +645,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
         source: z.ZodMiniUnion<readonly [typeof WorkflowAcceptedAutomationSourceV1Schema, typeof WorkflowAcceptedDirectSourceV1Schema]>;
         metadata: zMini.ZodMiniOptional<typeof WorkflowDefinitionMetadataV1Schema>;
         inputs: typeof WorkflowInputsV1Schema;
+        testSelection: zMini.ZodMiniOptional<typeof WorkflowAcceptedTestSelectionV1Schema>;
         subject: typeof WorkflowRunAcceptedSubjectV1Schema;
         machineId: typeof WorkflowMachineIdV1Schema;
         executionTarget: typeof WorkflowRunExecutionTargetV1Schema;
@@ -662,6 +666,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
     source: WorkflowAcceptedAutomationSourceV1Schema,
     metadata: zMini.optional(WorkflowDefinitionMetadataV1Schema),
     inputs: WorkflowInputsV1Schema,
+    testSelection: z.optional(WorkflowAcceptedTestSelectionV1Schema),
     subject: WorkflowRunAcceptedSubjectV1Schema,
     machineId: WorkflowMachineIdV1Schema,
     executionTarget: WorkflowRunExecutionTargetV1Schema,
@@ -678,6 +683,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
     ]),
     metadata: zMini.optional(WorkflowDefinitionMetadataV1Schema),
     inputs: WorkflowInputsV1Schema,
+    testSelection: z.optional(WorkflowAcceptedTestSelectionV1Schema),
     subject: WorkflowRunAcceptedSubjectV1Schema,
     machineId: WorkflowMachineIdV1Schema,
     executionTarget: WorkflowRunExecutionTargetV1Schema,

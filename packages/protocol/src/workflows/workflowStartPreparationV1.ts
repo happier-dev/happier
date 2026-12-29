@@ -7,7 +7,11 @@ import type { WorkflowBlock, WorkflowDefinitionV1, WorkflowLeafExecutionTargetV1
 import type { WorkflowAcceptedSnapshotV1 } from './workflowDefinitionV1.js';
 import type { ActionSessionAddressV1 } from '../actions/sessionTargetV1.js';
 import { validateInputFieldSchema } from '../inputs/inputTypeRuntime.js';
-import { workflowInputToFieldHint, type WorkflowValidationIssue } from './workflowV1.js';
+import { workflowChildLists, workflowInputToFieldHint, type WorkflowValidationIssue } from './workflowV1.js';
+import { createWorkflowAuthoredOccurrenceLocatorV1 } from './workflowInvocationStructureV1.js';
+import { parseWorkflowDefinitionRefV1, type WorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
+import type { WorkflowAcceptedTestSelectionV1, WorkflowTestSelectionRequestV1 } from './workflowTestSelectionV1.js';
+import type { WorkflowIngressContextV1 } from './workflowV1.js';
 import { findWorkflowStepRefusingSessionV1 } from './workflowInputSessionV1.js';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import { readReviewEngineOptionsV1, ReviewStartInputSchema, reviewReviewerIdForSelectionV1, type ReviewReviewerSelectionV1 } from '../reviews/reviewStart.js';
@@ -15,6 +19,56 @@ import { resolveWorkflowAcceptedStepSelectionV1 } from './workflowStepSelectionV
 
 export type WorkflowResolvedSessionTargetV1 = Readonly<{ address: ActionSessionAddressV1; machineId: string }>;
 export type ResolveWorkflowSessionTargetV1 = (value: JsonValue) => Promise<WorkflowResolvedSessionTargetV1 | null>;
+
+/** Freeze the selection against the same source reads used by Run materialization. */
+export async function resolveWorkflowRunTestSelectionV1(params: Readonly<{
+  definition: WorkflowDefinitionV1;
+  request: WorkflowTestSelectionRequestV1;
+  ingressContext?: WorkflowIngressContextV1;
+  readDefinition: (ref: WorkflowDefinitionRefV1) => Promise<Readonly<{ definition: unknown }> | null>;
+  matchesChangedPaths: (patterns: readonly string[], paths: readonly string[]) => boolean;
+}>): Promise<WorkflowAcceptedTestSelectionV1> {
+  const { definition, request } = params;
+  if (definition.purpose !== 'suite') throw new WorkflowInputErrorV1('testSelection', 'invalid_input');
+  const tests: Extract<WorkflowBlock, { kind: 'workflow' }>[] = [];
+  const visit = (blocks: readonly WorkflowBlock[]) => {
+    for (const block of blocks) {
+      if (block.runWhen === 'always' || block.runWhen === 'failure'
+        || (block.kind === 'group' && block.purpose === 'setup')) continue;
+      if (block.kind === 'workflow') tests.push(block);
+      for (const list of workflowChildLists(block)) {
+        if (list.path[0] !== 'always' && list.path[0] !== 'onFailure') visit(list.blocks);
+      }
+    }
+  };
+  visit(definition.blocks);
+  const testBlockIds = tests.map(test => test.id);
+  if (request.kind === 'exact') {
+    const ids = new Set(testBlockIds);
+    const locate = createWorkflowAuthoredOccurrenceLocatorV1(definition, {});
+    const missing = request.tests.find(test => !ids.has(test.blockId) || (test.scope !== undefined && !locate({
+      blockId: test.blockId, scope: test.scope,
+    })));
+    if (missing) throw new WorkflowInputErrorV1('testSelection', 'invalid_input', {
+      blockId: missing.blockId, message: `The suite has no test at the selected location for "${missing.blockId}".`,
+    });
+    return { request, testBlockIds, tests: request.tests };
+  }
+  if (!request.complete || request.paths === undefined) {
+    return { request, testBlockIds, tests: tests.map(({ id }) => ({ blockId: id })), changedFilesIncomplete: true };
+  }
+  const { validateWorkflowDefinition } = await import('./workflowValidationV1.js');
+  const selected: WorkflowAcceptedTestSelectionV1['tests'] = [];
+  for (const test of tests) {
+    const ref = parseWorkflowDefinitionRefV1(test.workflowRef);
+    const source = ref ? await params.readDefinition(ref) : null;
+    const child = source ? validateWorkflowDefinition(source.definition, { context: params.ingressContext }) : null;
+    // Let ordinary materialization carry a missing or invalid source's typed refusal.
+    const patterns = child?.normalizedDefinition?.pathPatterns;
+    if (!patterns?.length || params.matchesChangedPaths(patterns, request.paths)) selected.push({ blockId: test.id });
+  }
+  return { request, testBlockIds, tests: selected };
+}
 
 export const WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 = 'previousRoundContext';
 
@@ -348,7 +402,7 @@ export function prepareWorkflowRunStartV1(params: Readonly<{
   const discussion = accepted && 'origin' in accepted ? accepted.origin?.discussion : undefined;
   const reviewReviewers = accepted && params.replay?.intent === 'another_round'
     ? projectWorkflowReviewNewRoundReviewersV1(accepted) : undefined;
-  const { onRunFailure, alwaysAtEnd, ...inlineDefinitionRest } = definition;
+  const { onRunFailure, alwaysAtEnd, pathPatterns, ...inlineDefinitionRest } = definition;
   return {
     definition,
     inputs: params.inputs ?? accepted?.inputs,
@@ -356,6 +410,7 @@ export function prepareWorkflowRunStartV1(params: Readonly<{
       kind: 'inline',
       definition: {
         ...inlineDefinitionRest,
+        ...(pathPatterns === undefined ? {} : { pathPatterns: [...pathPatterns] }),
         inputs: [...definition.inputs],
         blocks: [...definition.blocks],
         ...(onRunFailure === undefined ? {} : { onRunFailure: [...onRunFailure] }),

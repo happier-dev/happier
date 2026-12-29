@@ -5523,6 +5523,93 @@ it.each(['shared', 'private', 'withdrawn'] as const)('starts a Workflow Run with
 });
 
 it.each([
+  ['explicit', { kind: 'exact', tests: [{ blockId: 'second' }] }, ['setup-step', 'second', 'cleanup']],
+  ['loop row', { kind: 'exact', tests: [{ blockId: 'second', scope: [{ kind: 'iteration', blockId: 'matrix', index: 1 }] }] },
+    ['setup-step', 'second', 'cleanup']],
+  ['changed', { kind: 'changed_files', complete: true, paths: ['src/second/file.ts'] }, ['setup-step', 'second', 'cleanup']],
+  ['unpatterned', { kind: 'changed_files', complete: true, paths: ['other/file.ts'] }, ['setup-step', 'third', 'cleanup']],
+  ['none', { kind: 'changed_files', complete: true, paths: ['other/file.ts'] }, []],
+  ['incomplete', { kind: 'changed_files', complete: false, paths: ['other/file.ts'] }, ['setup-step', 'first', 'second', 'third', 'cleanup']],
+  ['unavailable', { kind: 'changed_files', complete: true }, ['setup-step', 'first', 'second', 'third', 'cleanup']],
+] as const)('starts a saved suite with %s test selection', async (scenario, testSelection, expected) => {
+  const directory = await projectDirectory();
+  const runId = randomUUID();
+  const definitionId = randomUUID();
+  const revision = { headerVersion: 1, bodyVersion: 1 };
+  const tests = new Map<string, { revision: typeof revision; definition: WorkflowDefinitionV1 }>();
+  const blocks = ['first', 'second', 'third'].map(id => {
+    const artifactId = randomUUID();
+    tests.set(artifactId, { revision, definition: { version: 1, purpose: 'test',
+      ...(scenario === 'unpatterned' && id === 'third' ? {} : { pathPatterns: [`src/${id}/**`] }),
+      inputs: [], defaults: retainedConversationDefaults(), blocks: [step(id)] } });
+    return { kind: 'workflow' as const, id, workflowRef: artifactId, input: {}, onFailure: { then: 'continue' as const } };
+  });
+  const testBlocks: WorkflowDefinitionV1['blocks'] = scenario === 'loop row' ? [blocks[0]!, {
+    kind: 'loop', id: 'matrix', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [blocks[1]!],
+  }, blocks[2]!] : blocks;
+  const definition: WorkflowDefinitionV1 = { version: 1, purpose: 'suite', inputs: [], defaults: retainedConversationDefaults(),
+    blocks: [{ kind: 'group', id: 'setup', purpose: 'setup', body: [step('setup-step')] }, ...testBlocks], alwaysAtEnd: [step('cleanup')] };
+  const saved = structuredClone(definition);
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
+  const prepareWorkspace = vi.fn(async () => ({ ok: true as const,
+    workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }));
+  const admitProjectWorkspace = vi.fn(async () => ({ ok: true as const, prepareWorkspace }));
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId, storage,
+    definitions: { get: async () => ({ definitionId, revision, definition, metadata: { title: 'Suite selection' } }) },
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async () => ({ effects: {
+      resolveTargetAvailability: async () => true,
+      readWorkflowDefinition: async ref => ref.kind === 'artifact'
+        ? { sourceKey: ref.artifactId, definitionId: ref.artifactId, ...tests.get(ref.artifactId)! } : null,
+    } }),
+    admitProjectWorkspace,
+  });
+  const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
+  await owner.execute({
+    actionId: 'workflow.run.start',
+    input: WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'saved', definitionId, revision }, testSelection }),
+    context,
+  });
+  const sessionInput = sessionInputBoundary();
+  const result = await workflowDaemonProcess({ directory, storage, sessionInput })({
+    runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: currentness,
+    acceptedEnvelope: storage.acceptedEnvelope()!,
+  });
+  expect(result).toMatchObject(scenario === 'none' ? { state: 'skipped', reason: 'no_matching_tests' } : { state: 'succeeded' });
+  expect(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(expected);
+  if (scenario === 'none') {
+    expect(admitProjectWorkspace).not.toHaveBeenCalled();
+    expect(prepareWorkspace).not.toHaveBeenCalled();
+  }
+  if (scenario === 'explicit' || scenario === 'changed' || scenario === 'loop row') {
+    for (const id of ['first', 'third']) {
+      const row = rowFor(storage, id)!;
+      expect(row.lifecycle).toBe('skipped');
+      expect(openRowProgress(storage, row).reason?.code).toBe('not_selected');
+    }
+  }
+  if (scenario === 'loop row') {
+    const occurrences = storage.rows().flatMap(({ index }) => {
+      const progress = openRowProgress(storage, index);
+      return progress.invocationPath.blockId === 'second' && progress.invocationPath.scope.length === 1 ? [{
+        scope: progress.invocationPath.scope, lifecycle: index.lifecycle, reason: progress.reason?.code,
+      }] : [];
+    });
+    expect(occurrences).toEqual([
+      { scope: [{ kind: 'iteration', blockId: 'matrix', index: 0 }], lifecycle: 'skipped', reason: 'not_selected' },
+      { scope: [{ kind: 'iteration', blockId: 'matrix', index: 1 }], lifecycle: 'completed', reason: undefined },
+    ]);
+  }
+  if (scenario === 'incomplete' || scenario === 'unavailable') {
+    const reopened = await owner.execute({ actionId: 'workflow.run.get', input: { runId }, context });
+    expect(reopened).toMatchObject({ acceptedContext: { testSelection: { changedFilesIncomplete: true } } });
+  }
+  expect(definition).toEqual(saved);
+});
+
+it.each([
   ['test', false, 'failed'],
   ['test', true, 'succeeded'],
   [undefined, false, 'succeeded'],

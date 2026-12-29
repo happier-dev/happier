@@ -1263,6 +1263,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
     inputs: Readonly<Record<string, WorkflowJsonValue>>;
     triggerEventValues?: readonly WorkflowTriggerEventValueV1[];
     executionSeed?: WorkflowRunExecutionSeedV1;
+    testSelection?: WorkflowAcceptedSnapshotV1['testSelection'];
     executionTarget: WorkflowRunExecutionTargetV1;
     materializedLeaves: readonly WorkflowMaterializedLeafV1[];
     frozenChildren: Readonly<Record<string, WorkflowDefinitionV1>>;
@@ -1304,7 +1305,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
   return {
     liveWorkProducer,
     refreshReviewHolds: async () => { await activeHolds?.refresh(); },
-    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy, workDepth, authorization, originSessionId, heldOrigin, origin, automationCause, approvedOperation, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, reserveObservation, workflowRevision, bypassObservationDedupe, observesRunFromStart, signal }) => {
+    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, testSelection, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy, workDepth, authorization, originSessionId, heldOrigin, origin, automationCause, approvedOperation, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, reserveObservation, workflowRevision, bypassObservationDedupe, observesRunFromStart, signal }) => {
       const rootOwnerKey = deps.rootInvocationRecordId ?? workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
       const holds = new WorkflowReviewHolds(runId, publishActivity);
       activeHolds = holds;
@@ -1333,9 +1334,17 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           scope: [],
           collectedFailures: false,
         };
+        let selectedTestScopes: Map<string, WorkflowInvocationPath['scope'][] | null> | undefined;
+        if (testSelection) {
+          selectedTestScopes = new Map(testSelection.testBlockIds.map(id => [id, []]));
+          for (const test of testSelection.tests) {
+            if (test.scope === undefined) selectedTestScopes.set(test.blockId, null);
+            else selectedTestScopes.get(test.blockId)?.push(test.scope);
+          }
+        }
         const context = withAbortSignal({
           runId, source, definition, authoredDefinition, inputs, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy,
-          seed,
+          seed, selectedTestScopes,
           workDepth, sourceKey: '$root', authorization, originSessionId, heldOrigin, origin, automationCause,
           startReviewedProfiles: readWorkflowStartReviewedProfiles({ source, origin, authoredDefinition, approvedOperation }),
           reviewStartCostDecision: source?.kind === 'inline' && origin?.actionPolicy?.surface === 'ui'
@@ -1388,6 +1397,11 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         if (cancelCleanup) {
           const reason = await unwindCancelledWorkflow(root, context);
           return { state: 'cancelled', ...(reason === undefined ? {} : { reason }) };
+        }
+        if (testSelection?.tests.length === 0) {
+          assertWorkflowAbortSignal(context);
+          const reason = await readWorkflowPurposeNoWork(context, root);
+          if (reason) return { state: 'skipped', reason, skippedReason: reason };
         }
         await reserveOwnedNativeInputs(context, root.resultContext);
         const initialRoot = deps.rootInvocationRecordId === undefined
@@ -1459,9 +1473,8 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         if (definition.purpose) {
           const failure = await readWorkflowPurposeFailure(context, root);
           if (failure) return { state: 'failed', reason: failure };
-          if (!await hasCompletedWorkflowTest(context, root)) {
-            return { state: 'skipped', reason: 'no_matching_tests', skippedReason: 'no_matching_tests', ...observedTurns() };
-          }
+          const reason = await readWorkflowPurposeNoWork(context, root);
+          if (reason) return { state: 'skipped', reason, skippedReason: reason, ...observedTurns() };
         }
         const finalOutputRef = seed?.kind === 'test_step' ? undefined : definition.finalOutput;
         const finalRuntime = createResolutionRuntime(inputs, root, deps.store, deps.sessionContext);
@@ -1531,6 +1544,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
 
 type ExecutionContext = Readonly<{
   runId: string;
+  selectedTestScopes?: ReadonlyMap<string, readonly WorkflowInvocationPath['scope'][] | null>;
   seed?: Awaited<ReturnType<typeof prepareWorkflowExecutionSeed>>;
   source?: WorkflowAcceptedSnapshotV1['source'];
   definition: WorkflowDefinitionV1;
@@ -1664,6 +1678,10 @@ async function hasCompletedWorkflowTest(context: ExecutionContext, frame: Frame)
     }
   }
   return false;
+}
+
+async function readWorkflowPurposeNoWork(context: ExecutionContext, frame: Frame) {
+  return await hasCompletedWorkflowTest(context, frame) ? undefined : 'no_matching_tests' as const;
 }
 
 const CAPACITY_OCCUPYING_LIFECYCLES = [
@@ -2030,7 +2048,7 @@ async function skipWorkflowBlock(
   context: ExecutionContext,
   parentKey: string | undefined,
   memberOrdinal: string,
-  reason: typeof FALSE_CONDITION_SKIP_REASONS[number],
+  reason: typeof FALSE_CONDITION_SKIP_REASONS[number] | 'not_selected',
 ): Promise<void> {
   assertWorkflowAbortSignal(context);
   const key = workflowInvocationKey({ runId: context.runId, blockId: block.id, scope, attempt: 0 });
@@ -2406,6 +2424,11 @@ async function executeSequenceBlock(
   const isSelectedTest = context.seed?.kind === 'test_step' && context.seed.classify(path) === 'selected';
   const coordinate = { runId: context.runId, scope, ...(parentKey ? { parentKey } : {}) };
   const current = await context.deps.store.readCurrent({ ...coordinate, blockId: block.id, memberOrdinal: String(index) });
+  const selectedScopes = context.sourceKey === '$root' ? context.selectedTestScopes?.get(block.id) : undefined;
+  if (selectedScopes && !selectedScopes.some(selected => sameStrictJsonValue(selected, scope))) {
+    if (isWorkflowBlockUnstarted(current)) await skipWorkflowBlock(block, scope, context, parentKey, String(index), 'not_selected');
+    return;
+  }
   if (context.inCancelCleanup && current && isWorkflowCancellationBoundary(persistedFailure(current, context.automationCause))) {
     assertWorkflowAbortSignal(context);
     return;
@@ -4526,8 +4549,9 @@ async function executeWorkflowBlock(
       const failure = await readWorkflowPurposeFailure(childContext, childFrame);
       if (failure) throw new WorkflowLeafFailure('failed', failure, true);
     }
-    if (childPurpose && !await hasCompletedWorkflowTest(childContext, childFrame)) {
-      throw new WorkflowFinishNoWorkTermination('no_matching_tests');
+    if (childPurpose) {
+      const reason = await readWorkflowPurposeNoWork(childContext, childFrame);
+      if (reason) throw new WorkflowFinishNoWorkTermination(reason);
     }
     if (childFrame.collectedFailures) frame.collectedFailures = true;
     if (child.finalOutput && (context.seed?.kind !== 'test_step' || context.seed.classify({ blockId: leaf.id, scope }) !== 'enclosing')) await resolveWorkflowValueReference(child.finalOutput,

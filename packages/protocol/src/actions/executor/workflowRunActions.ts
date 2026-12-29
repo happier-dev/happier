@@ -111,7 +111,7 @@ import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1,
   WorkflowOperationErrorCodeV1Schema, type WorkflowOperationErrorCodeV1,
   projectWorkflowFinalResultProducerV1 } from '../../workflows/workflowProgressV1.js';
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
-import { prepareWorkflowRunStartV1, resolveWorkflowContextInputsV1, resolveWorkflowRunStartInputsV1 as resolveInputs,
+import { prepareWorkflowRunStartV1, resolveWorkflowContextInputsV1, resolveWorkflowRunStartInputsV1 as resolveInputs, resolveWorkflowRunTestSelectionV1,
   supportsWorkflowAnotherRoundV1, WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '../../workflows/workflowStartPreparationV1.js';
 import { readOtherPersonRecordRefusal, resolveActionCurrentSessionScopeFailure } from './sessionListAccess.js';
 import { readActionCallerLedSubtreeSessionIds } from './sessionLedSubtree.js';
@@ -620,6 +620,7 @@ function projectAcceptedContext(accepted: WorkflowRunAcceptedContentV1, runOwner
     source: accepted.source,
     ...(accepted.metadata ? { metadata: accepted.metadata } : {}),
     inputs: accepted.inputs,
+    ...('testSelection' in accepted && accepted.testSelection ? { testSelection: accepted.testSelection } : {}),
     machineId: accepted.machineId,
     executionTarget: accepted.executionTarget,
     workspaceTarget: accepted.workspaceTarget,
@@ -846,6 +847,7 @@ export type WorkflowAccountRunActionDeps = Readonly<{
   }>, readAgentStartContext: () => ReturnType<typeof resolveActionAgentStartContextV1>) => Promise<
     Pick<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0], 'roleSelection' | 'effects'> & Readonly<{ missingAgents?: WorkflowMissingAgentsV1 }>>;
   assertCurrent?: () => void;
+  matchesChangedPaths?: (patterns: readonly string[], paths: readonly string[]) => boolean;
   /** Resolve the exact requester checkout once, before repository source reads. */
   admitProjectWorkspace?: (input: Readonly<{
     projectTarget: WorkflowProjectTargetV1;
@@ -1930,6 +1932,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           && value.sessionId === existing.accepted.origin?.originSessionId) expectedInputs[field.name] = value;
       }
       if (!sameSource || !sameSeed
+        || !sameStrictJsonValue(existing.accepted.testSelection?.request, replayAccepted?.testSelection?.request ?? input.testSelection)
         || !sameStrictJsonValue(existing.accepted.subject, replaySource ? replayAccepted?.subject : input.subject?.entryRef)
         || (combined !== undefined && !sameStrictJsonValue(existing.accepted.approvedOperation?.parent, combined.parent))
         || existing.snapshot.managedCreationId !== (input.managedCreation?.managedId ?? null)
@@ -2169,11 +2172,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const readController = () => controller ??= currentControllerAuthorization(args, combined !== undefined);
     let missingAgents: WorkflowMissingAgentsV1 | undefined;
     const materialize = async () => {
-      const prepared = managedWorkspace && !replaySource ? await managedWorkspace.prepare() : { project: admittedTarget, withoutFolder: false };
-      const projectTarget = prepared.project;
-      const needsWorkspaceAdmission = !replaySource && Boolean(deps.admitProjectWorkspace || projectTarget.sessionPlacement?.kind === 'in_place');
-      const workspaceAdmissionPromise = needsWorkspaceAdmission
-        ? measureActionStartPhaseV1(args.context, 'workflow_workspace', async () => {
+      const requestSelection = input.testSelection;
+      let prepared: Readonly<{ project: WorkflowProjectTargetV1; withoutFolder?: boolean }> = { project: admittedTarget };
+      const prepareProject = async () => {
+        if (managedWorkspace && !replaySource) prepared = await managedWorkspace.prepare();
+        return prepared.project;
+      };
+      const admitWorkspace = async (projectTarget: WorkflowProjectTargetV1) => {
+        if (replaySource || (!deps.admitProjectWorkspace && projectTarget.sessionPlacement?.kind !== 'in_place')) return null;
+        const admission = await measureActionStartPhaseV1(args.context, 'workflow_workspace', async () => {
           deps.assertCurrent?.();
           const admitted = await deps.admitProjectWorkspace?.({ projectTarget, executionTargetKind: executionTarget.kind, accountId,
             ...(prepared.withoutFolder ? { withoutFolder: true } : {}),
@@ -2181,20 +2188,30 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           deps.assertCurrent?.();
           args.context.signal?.throwIfAborted();
           return admitted ?? { ok: false as const, code: 'workspace_unavailable' as const };
-        })
-        : Promise.resolve(null);
+        });
+        if (!admission.ok) throw workflowError('target_unavailable', {
+          ...actionStartTargetUnavailableV1(args.context, 'workflow_workspace', 'workspace_unavailable').details,
+          errorCode: admission.code,
+        });
+        return admission;
+      };
+      let projectTarget = requestSelection ? admittedTarget : await prepareProject();
+      let workspaceAdmissionPromise: ReturnType<typeof admitWorkspace> | undefined;
+      const readWorkspaceAdmission = () => workspaceAdmissionPromise ??= admitWorkspace(projectTarget);
+      if (!requestSelection) readWorkspaceAdmission().catch(() => {});
       let agentStartContext: ReturnType<typeof resolveActionAgentStartContextV1> | undefined;
       const readAgentStartContext = () => agentStartContext ??= resolveActionAgentStartContextV1(deps, args.context);
-      const materializationPromise = deps.resolveMaterializationContext
+      const resolveMaterialization = () => deps.resolveMaterializationContext
         ? measureActionStartPhaseV1(args.context, 'workflow_materialization_context',
           () => deps.resolveMaterializationContext!(args, projectTarget, readAgentStartContext))
         : null;
+      let materializationPromise = !requestSelection ? resolveMaterialization() : null;
       const repositoryFiles = new Map<string, Promise<WorkflowRepositoryDefinitionGetResultV1>>();
       let repository: Promise<WorkflowRepositoryRunSourceV1 | undefined> | undefined;
       const readRepository = async (workflow: string): Promise<WorkflowResolvedRepositoryDefinitionV1> => {
         if (!repositoryFiles.has(workflow)) {
           repositoryFiles.set(workflow, (async () => {
-            repository ??= workspaceAdmissionPromise.then(admitted => admitted?.ok ? admitted.openRepository?.(ingressContext) : undefined);
+            repository ??= readWorkspaceAdmission().then(admitted => admitted?.openRepository?.(ingressContext));
             const checkout = await repository;
             if (!checkout) throw workflowError('source_unavailable');
             return await checkout.get(workflow);
@@ -2207,16 +2224,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       };
       const resolvedDefinitionPromise = readStartDefinition(args, inputSource, ingressContext, replaySource, checkedInline, projectExisting, readRepository);
       // Attach rejection handlers so parallel failures never surface as unhandledRejection before ordered awaits.
-      workspaceAdmissionPromise.catch(() => {});
       materializationPromise?.catch(() => {});
       resolvedDefinitionPromise.catch(() => {});
 
-      const workspaceAdmission = await workspaceAdmissionPromise;
-      if (workspaceAdmission?.ok === false) throw workflowError('target_unavailable', {
-        ...actionStartTargetUnavailableV1(args.context, 'workflow_workspace', 'workspace_unavailable').details,
-        errorCode: workspaceAdmission.code,
-      });
-      if (!replaySource && inputSource.kind === 'catalog' && !materializationPromise) {
+      let workspaceAdmission = await workspaceAdmissionPromise;
+      if (!replaySource && inputSource.kind === 'catalog' && !deps.resolveMaterializationContext) {
         throw workflowError('source_unavailable');
       }
       const resolvedDefinition = (await resolvedDefinitionPromise)!;
@@ -2225,6 +2237,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (revisionlessSavedReplaySource && sameStrictJsonValue(revisionlessSavedReplaySource, definition)) {
         throw workflowError('currentness_conflict');
       }
+      materializationPromise ??= resolveMaterialization();
       if (!materializationPromise) {
         throw workflowError('target_unavailable', actionStartTargetUnavailableV1(args.context,
           'workflow_materialization_context', 'materialization_owner_unavailable').details);
@@ -2233,6 +2246,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       missingAgents = materialization.missingAgents;
       const readArtifactDefinition = materialization.effects.readWorkflowDefinition;
       const resolveSessionTarget = materialization.effects.resolveSessionTarget;
+      const readChild = (ref: Parameters<NonNullable<typeof readArtifactDefinition>>[0]) =>
+        resolveWorkflowDefinitionRefV1(formatWorkflowDefinitionRefV1(ref), {
+          readRepository,
+          readPluginWorkflows: deps.readPluginWorkflows,
+          readArtifact: async (artifactId) => await readArtifactDefinition?.({ kind: 'artifact', artifactId }) ?? null,
+          ...(args.context.signal ? { signal: args.context.signal } : {}),
+        });
+      const childDefinitions = requestSelection?.kind === 'changed_files' ? new Map<string, ReturnType<typeof readChild>>() : undefined;
       materialization = { ...materialization, effects: { ...materialization.effects,
         ...(testStepSource && resolveSessionTarget ? {
           resolveSessionTarget: async (value: JsonValue) => {
@@ -2244,13 +2265,31 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             return target;
           },
         } : {}),
-        readWorkflowDefinition: (ref) => resolveWorkflowDefinitionRefV1(formatWorkflowDefinitionRefV1(ref), {
-          readRepository,
-          readPluginWorkflows: deps.readPluginWorkflows,
-          readArtifact: async (artifactId) => await readArtifactDefinition?.({ kind: 'artifact', artifactId }) ?? null,
-          ...(args.context.signal ? { signal: args.context.signal } : {}),
-        }),
+        readWorkflowDefinition: childDefinitions ? ref => {
+          const key = formatWorkflowDefinitionRefV1(ref);
+          let pending = childDefinitions.get(key);
+          if (!pending) {
+            pending = readChild(ref);
+            childDefinitions.set(key, pending);
+          }
+          return pending;
+        } : readChild,
       } };
+      if (requestSelection && replaySource) throw workflowError('invalid_input');
+      const testSelection = reviewedSources?.accepted.testSelection ?? replaySource?.accepted.testSelection ?? (requestSelection
+        ? await resolveWorkflowRunTestSelectionV1({
+          definition, request: requestSelection, ingressContext,
+          readDefinition: materialization.effects.readWorkflowDefinition!,
+          matchesChangedPaths: (patterns, paths) => {
+            if (!deps.matchesChangedPaths) throw workflowError('target_unavailable');
+            return deps.matchesChangedPaths(patterns, paths);
+          },
+        }) : undefined);
+      const noMatchingTests = testSelection?.tests.length === 0;
+      if (requestSelection && !noMatchingTests) {
+        projectTarget = await prepareProject();
+        workspaceAdmission = await readWorkspaceAdmission();
+      }
       const preparedStart = prepareWorkflowRunStartV1({ definition, inputs: startInputs });
       const resolvedInputs = await resolveWorkflowContextInputsV1({ definition, inputs: preparedStart.inputs,
         originSessionId, resolveSessionTarget: materialization.effects.resolveSessionTarget });
@@ -2285,9 +2324,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       const prepare = workspaceAdmission?.prepareWorkspace
         ?? (deps.prepareWorkspace ? (definition: WorkflowDefinitionV1) => deps.prepareWorkspace!({ projectTarget, definition }) : undefined);
-      if (!replaySource && !prepare) throw workflowError('target_unavailable', actionStartTargetUnavailableV1(args.context,
+      if (!replaySource && !noMatchingTests && !prepare) throw workflowError('target_unavailable', actionStartTargetUnavailableV1(args.context,
         'workflow_workspace', 'workspace_unavailable').details);
       const preparedWorkspace = replaySource ? { ok: true as const, workspaceTarget: replaySource.accepted.workspaceTarget }
+        : noMatchingTests ? { ok: true as const, workspaceTarget: {
+          project: { machineId: projectTarget.machineId, directory: projectTarget.directory, checkoutRootPath: projectTarget.directory,
+            ...(projectTarget.workspaceRefId ? { workspaceRefId: projectTarget.workspaceRefId } : {}) },
+          ...(projectTarget.sessionPlacement ? { sessionPlacement: projectTarget.sessionPlacement } : {}),
+        } }
         : await measureActionStartPhaseV1(args.context, 'workflow_workspace', async () => {
           const result = await prepare!(definition);
           if (workspaceAdmission) deps.assertCurrent?.();
@@ -2451,6 +2495,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         context: {
         actionCaller: args.context.actionCaller ?? { kind: 'host' },
         ...(metadata ? { metadata } : {}), source, inputs: resolvedInputs, machineId: projectTarget.machineId,
+        ...(testSelection ? { testSelection } : {}),
         ...(subject === undefined ? {} : { subject }),
         executionTarget,
         workspaceTarget: preparedWorkspace.workspaceTarget,

@@ -1003,9 +1003,11 @@ export const WorkflowDraftBlockSchema = lazyZodSchema(() => createWorkflowBlockS
 export const WorkflowInsertBlockV1Schema = lazyZodSchema(() => createWorkflowBlockSchema<WorkflowInsertBlockV1>('insert'));
 
 export const WorkflowDefinitionPurposeV1Schema = lazyZodSchema(() => z.enum(['test', 'suite']));
+export const WorkflowTestPathPatternsV1Schema = lazyZodSchema(() => z.array(z.string().check(z.minLength(1))));
 
 export const WorkflowDefinitionBaseSchema = lazyZodSchema(() => z.strictObject({
   version: z.literal(1),
+  pathPatterns: z.optional(WorkflowTestPathPatternsV1Schema),
   purpose: z.optional(WorkflowDefinitionPurposeV1Schema),
   inputs: z._default(z.array(WorkflowInputDefinitionSchema), []),
   defaults: z._default(WorkflowStepSelectionV1Schema, {}),
@@ -1020,6 +1022,7 @@ export const WorkflowDefinitionBaseSchema = lazyZodSchema(() => z.strictObject({
 
 export type WorkflowDefinitionV1 = Readonly<{
   version: 1;
+  pathPatterns?: readonly string[];
   purpose?: z.infer<typeof WorkflowDefinitionPurposeV1Schema>;
   inputs: readonly WorkflowInputDefinition[];
   defaults: WorkflowStepSelectionV1;
@@ -1101,6 +1104,7 @@ export const WorkflowIngressBlockSchema = lazyZodSchema(() => createWorkflowBloc
 
 export const WorkflowIngressSchema = lazyZodSchema(() => z.strictObject({
   version: z.optional(z.literal(1)),
+  pathPatterns: z.optional(WorkflowTestPathPatternsV1Schema),
   purpose: z.optional(WorkflowDefinitionPurposeV1Schema),
   inputs: z.optional(z.array(WorkflowInputDefinitionSchema)),
   // The normalization owner treats null defaults as omitted authoring input.
