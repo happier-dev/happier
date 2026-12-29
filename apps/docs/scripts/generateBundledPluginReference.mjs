@@ -139,7 +139,7 @@ const CATEGORIES = [
 const STANDALONE = {
   title: 'Everything else',
   blurb: 'Single-purpose plugins that do not belong to a family.',
-  ids: ['happier.analytics-views', 'happier.app-context', 'happier.bot.templates', 'happier.channels', 'happier.triage', 'happier.inspector', 'happier.posthog', 'happier.sentry', 'happier.linear', 'happier.jira', 'happier.outbound-notify', 'happier.telemetry'],
+  ids: ['happier.analytics-views', 'happier.app-context', 'happier.asciinema', 'happier.bot.templates', 'happier.channels', 'happier.triage', 'happier.inspector', 'happier.posthog', 'happier.sentry', 'happier.linear', 'happier.jira', 'happier.outbound-notify', 'happier.telemetry'],
 };
 
 export async function readBundledPluginRegistry() {
