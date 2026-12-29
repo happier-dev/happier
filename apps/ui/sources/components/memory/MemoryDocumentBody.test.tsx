@@ -71,7 +71,7 @@ import {
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { HappierDisclosure } from '@happier-dev/plugin-ui/presentation';
-import { readPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import type { MemoryDocumentSource } from './useMemoryDocument';
@@ -3274,6 +3274,119 @@ describe('MemoryDocumentBody', () => {
       ]).toEqual([original]);
     },
   );
+
+  describe('Undo after leaving the Memory page', () => {
+    afterEach(() => retirePresentationNotice());
+    const original: MemoryFactV1 = {
+      ...fact('left', 'Send map corrections to the blue inbox.'),
+      sourceSessionRef: { serverId: 'source-home', sessionId: 'source-session' },
+    };
+    async function openPage(ref: PromptDocArtifactRefV1) {
+      if (!connection) throw new Error('Missing admitted Account fixture');
+      const screen = await renderScreen(
+        <InjectedAuthProvider credentials={connection.credentials}>
+          <MemoryDocumentScreen artifactId={ref.artifactId} serverId={serverId} topic="Field notes" />
+        </InjectedAuthProvider>,
+      );
+      await settled(() => expect(screen.findByType(MemoryDocumentBody).props.source.status).toBe('ready'));
+      return screen;
+    }
+    async function forgetOnPage() {
+      const ref = await seedDocument({ v: 1, index: [],
+        topics: [{ title: 'Field notes', summary: 'Notes', facts: [original] }] });
+      const screen = await openPage(ref);
+      const actions: readonly ItemAction[] = screen.findByType(ItemRowActions).props.actions;
+      await React.act(async () => { actions.find((action) => action.id === 'forget')!.onPress!(); });
+      await settled(() => {
+        expect(readPresentationNotice()?.undo).toBeTruthy();
+        expect(screen.findByType(MemoryDocumentBody).props.source.status).toBe('ready');
+      });
+      return { ref, screen };
+    }
+    const place = (ref: PromptDocArtifactRefV1, title: string) =>
+      storedBody(ref).topics.find((section) => section.title === title)?.facts ?? [];
+    const pressUndo = () => React.act(async () => { readPresentationNotice()!.undo!.run(); });
+
+    it('restores the exact fact from the page opened again', async () => {
+      const { ref, screen } = await forgetOnPage();
+      await screen.unmount();
+      const again = await openPage(ref);
+      expect(again.findByTestId('memory-document.fact.left')).toBeNull();
+      await pressUndo();
+      await settled(() => expect(place(ref, 'Field notes')).toEqual([original]));
+      expect(place(ref, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toEqual([]);
+      expect(readPresentationNotice()).toBeNull();
+      await deliverMemoryBodyUpdate(ref);
+      await settled(() => expect(again.findByTestId('memory-document.fact.left')).toBeTruthy());
+    });
+
+    it('restores the exact fact while away, beside a similar fact saved since', async () => {
+      const { ref, screen } = await forgetOnPage();
+      await screen.unmount();
+      const { revision } = await readMemory(ref);
+      expect(await createDefaultActionExecutor().execute('memory.remember', {
+        ref, topic: 'Field notes', expectedRevision: revision, text: 'Send map corrections to the green inbox.',
+      }, { serverId, surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+      await pressUndo();
+      await settled(() => expect(place(ref, 'Field notes')).toHaveLength(2));
+      expect(place(ref, 'Field notes')).toEqual(expect.arrayContaining([
+        original, expect.objectContaining({ text: 'Send map corrections to the green inbox.' }),
+      ]));
+      expect(place(ref, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toEqual([]);
+    });
+
+    it.each(['before', 'after'] as const)('says a refused restore and keeps Undo when the page is left %s the press', async (left) => {
+      const { ref, screen } = await forgetOnPage();
+      const boundary = homes.artifacts(serverId);
+      const path = '/v1/artifacts/' + ref.artifactId;
+      const reached = createDeferred<void>();
+      const answer = createDeferred<void>();
+      let refuse = true;
+      homes.answer(serverId, 'POST ' + path, { select: async (_input, request) => {
+        if (refuse) {
+          reached.resolve();
+          await answer.promise;
+          return { status: 403, body: { error: 'forbidden' } };
+        }
+        const response = await boundary.handle(path, request.init);
+        return { status: response!.status, body: await response!.json() };
+      } });
+      if (left === 'before') await screen.unmount();
+      await pressUndo();
+      await reached.promise;
+      if (left === 'after') await screen.unmount();
+      answer.resolve();
+      await settled(() => expect(readPresentationNotice()).toMatchObject({
+        severity: 'error', message: 'memoryContext.memory.refused' }));
+      expect(place(ref, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toEqual([original]);
+      refuse = false;
+      await pressUndo();
+      await settled(() => expect(place(ref, 'Field notes')).toEqual([original]));
+      expect(readPresentationNotice()).toBeNull();
+    });
+
+    it('changes nothing for a replacement Account that can edit the same memory, and says so', async () => {
+      const { ref, screen } = await forgetOnPage();
+      await screen.unmount();
+      await connection?.dispose();
+      connection = null;
+      await homes.switchAccount(serverId, 'account-b');
+      homes.artifacts(serverId).seedAccountGrant(ref.artifactId, 'account-b', 'edit');
+      connection = await restoreServerAccountForTest({
+        serverUrl: 'https://memory-body.test', serverIdentityId: homeIdentity, accountId: 'account-b', request: homes.request,
+      });
+      installHomeGovernanceBoundaries(homes);
+      await React.act(async () => {
+        storage.getState().activateProfileScope(accountScope('account-b'));
+      });
+      const requestIndex = homes.requests.length;
+      await pressUndo();
+      expect(readPresentationNotice()).toMatchObject({ severity: 'error', message: 'memoryContext.memory.refused' });
+      expect(readPresentationNotice()?.undo).toBeUndefined();
+      expect(homes.requests.slice(requestIndex).filter((request) => request.path.startsWith('/v1/artifacts'))).toEqual([]);
+      expect(place(ref, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toEqual([original]);
+    });
+  });
 
   it('recovers Undo after the read following a committed Forget fails', async () => {
     const topic = 'Build';

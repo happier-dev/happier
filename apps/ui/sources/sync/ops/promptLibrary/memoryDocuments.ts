@@ -8,7 +8,7 @@ import { selectMemoryTargetV1 } from '@happier-dev/protocol/prompts/library/memo
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { MemoryScopeTargetV1 } from '@happier-dev/protocol/actions/executor/types';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
-import { MemoryMutationResultV1Schema, MemoryDuplicateChoiceRequiredV1Schema,
+import { MemoryMutationResultV1Schema, MemoryDocReadResultV1Schema, MemoryDuplicateChoiceRequiredV1Schema,
   type MemoryDuplicateChoiceV1, type MemoryAttachmentFailureV1 } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 
 export type MemoryCreationReceipt = Readonly<{
@@ -84,6 +84,7 @@ export function readMemoryDuplicateReview(result: ActionExecuteResult) {
 
 async function execute(
   actionId:
+    | 'memory.read'
     | 'memory.remember'
     | 'memory.decision.save'
     | 'memory.update'
@@ -263,6 +264,23 @@ export const memoryDocumentActions = {
       signal,
       target.accountId,
     ),
+  /**
+   * Undo with the document's page closed: nobody is there to compare versions or similar facts, so the exact
+   * archived fact returns to the current version beside whatever was saved since.
+   */
+  restoreToCurrent: async (
+    target: MemoryDocumentTarget,
+    factId: string,
+    restoreTopic?: string,
+  ): Promise<ActionExecuteResult> => {
+    const read = await execute('memory.read', {
+      ref: documentInput(target).ref, topic: MEMORY_ARCHIVE_TOPIC_TITLE_V1,
+    }, target.serverId, undefined, target.accountId);
+    if (!read.ok) return read;
+    const { revision: expectedRevision } = MemoryDocReadResultV1Schema.parse(read.result);
+    return memoryDocumentActions.restore({ ...target, expectedRevision }, factId, restoreTopic, undefined,
+      { kind: 'keep_both', expectedRevision });
+  },
   forget: (
     target: MemoryDocumentTarget,
     factId: string,

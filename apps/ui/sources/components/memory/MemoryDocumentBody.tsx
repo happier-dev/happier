@@ -59,7 +59,9 @@ import {
   type MemoryDocumentTarget,
   type MemorySessionTarget,
 } from '@/sync/ops/promptLibrary/memoryDocuments';
+import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { t } from '@/text';
+import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { memoryDocumentHref } from './memoryDocumentRoutes';
@@ -265,6 +267,13 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
   }> | null>(null);
   const draftCustodyRef = React.useRef(source.draftCustody);
   draftCustodyRef.current = source.draftCustody;
+  // Undo outlives this page: once the page is left, its result is said on the notice instead.
+  const screenFocused = useOptionalScreenIsFocused();
+  const onScreenRef = React.useRef(false);
+  React.useEffect(() => {
+    onScreenRef.current = screenFocused;
+    return () => { onScreenRef.current = false; };
+  }, [screenFocused]);
   const draftCurrent = draftCustody !== null && draftCustody.isCurrent()
     && draftCustody.key === source.draftCustody?.key;
   const editingId = draftCurrent ? storedEditingId : null;
@@ -455,6 +464,8 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
   const forget = React.useCallback(
     (fact: MemoryFactV1) => {
       if (!target) return;
+      const account = captureActiveServerAccountScopeCurrentness();
+      const documentKey = draftCustodyRef.current?.key;
       fireAndForget(
         (async () => {
           const { applied, target: refreshedTarget, result } = await settle(async () => {
@@ -482,33 +493,47 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
           // (its lifetime, its place) and restores this exact fact to where it was.
           const key = `memory-forget:${fact.id}`;
           const restoreTopic = topic?.title;
-          publishPresentationNotice({
-            key,
-            severity: 'info',
-            message: t('memoryContext.memory.forgot'),
-            undo: {
-              label: t('memoryContext.memory.undo'),
-              run: () => {
-                retirePresentationNotice(key);
-                if (!restoreTarget.isCurrent()) {
-                  setNotice('refused');
-                  return;
-                }
-                // Undo puts the row back in place: it stops leaving and returns with the restored view.
-                setCollapsing((list) => list.filter((entry) => entry.fact.id !== fact.id));
-                // Retry and duplicate choice use the same archived fact under this document's custody.
-                setDraftCustody(draftCustodyRef.current);
-                setRestoring({ fact, target: restoreTarget, ...(restoreTopic === undefined ? {} : { topic: restoreTopic }) });
-                fireAndForget(
-                  (async () => {
-                    const { outcome } = await settle(() => memoryDocumentActions.restore(restoreTarget, fact.id, restoreTopic));
-                    if (outcome !== 'review' && outcome !== 'refused') setRestoring(null);
-                  })(),
-                  { tag: 'MemoryDocumentBody.undoForget' },
-                );
-              },
-            },
+          const onItsPage = () => onScreenRef.current && restoreTarget.isCurrent()
+            && draftCustodyRef.current?.key === documentKey && Boolean(draftCustodyRef.current?.isCurrent());
+          const offerUndo = (message: string, severity: 'info' | 'error') => publishPresentationNotice({
+            key, severity, message, undo: { label: t('memoryContext.memory.undo'), run: undo },
           });
+          const undo = () => {
+            retirePresentationNotice(key);
+            if (!account.isCurrent()) {
+              if (onScreenRef.current) setNotice('refused');
+              else publishPresentationNotice({ key, severity: 'error', message: t('memoryContext.memory.refused') });
+              return;
+            }
+            // Undo puts the row back in place: it stops leaving and returns with the restored view.
+            setCollapsing((list) => list.filter((entry) => entry.fact.id !== fact.id));
+            if (!onItsPage()) {
+              fireAndForget(
+                (async () => {
+                  const outcome = await memoryDocumentActions.restoreToCurrent(restoreTarget, fact.id, restoreTopic)
+                    .then(readMemoryActionOutcome, () => 'refused' as const);
+                  if (outcome === 'pending') {
+                    publishPresentationNotice({ key, severity: 'info', message: t('memoryContext.memory.pending') });
+                  } else if (outcome !== 'applied') offerUndo(t('memoryContext.memory.refused'), 'error');
+                })(),
+                { tag: 'MemoryDocumentBody.undoForgetAway' },
+              );
+              return;
+            }
+            // Retry and duplicate choice use the same archived fact under this document's custody.
+            setDraftCustody(draftCustodyRef.current);
+            setRestoring({ fact, target: restoreTarget, ...(restoreTopic === undefined ? {} : { topic: restoreTopic }) });
+            fireAndForget(
+              (async () => {
+                const { outcome } = await settle(() => memoryDocumentActions.restore(restoreTarget, fact.id, restoreTopic));
+                if (outcome !== 'review' && outcome !== 'refused') setRestoring(null);
+                // Left before the answer: the page can no longer say it.
+                if (outcome !== 'applied' && outcome !== 'pending' && !onItsPage()) offerUndo(t('memoryContext.memory.refused'), 'error');
+              })(),
+              { tag: 'MemoryDocumentBody.undoForget' },
+            );
+          };
+          offerUndo(t('memoryContext.memory.forgot'), 'info');
         })(),
         { tag: 'MemoryDocumentBody.forget' },
       );
