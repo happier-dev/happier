@@ -304,7 +304,7 @@ type ActiveTurn = {
   submissionSettled: boolean;
   /** Settles once a host prompt's submission is settled, after its pre-acknowledgement output is admitted. */
   submissionSettlement?: Promise<void>;
-  assistantSegment: { text: string; hasNativeMessageId?: true };
+  assistantSegment: { text: string; nativeMessageId?: string; interrupted?: true };
   assistantMessageId?: string;
   outputFailureNotice?: Readonly<{ message: ProjectedBackendMessage; text: string; diagnostic: PluginDiagnosticData }>;
   /** The whole turn's assistant output, across steers and tool calls, for the output-diagnostic projector. */
@@ -1158,8 +1158,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
 
   const sessionUpdates = options.definition?.sessionUpdates;
   const outputFailureCodec = sessionUpdates?.projectOutputFailureNotice ? sessionUpdates : undefined;
+  const canInterruptOutput = sessionUpdates?.isInterruptedOutputNotice;
   const publishAssistantDelta = (turn: ActiveTurn, text: string, message: ProjectedBackendMessage) => {
-    const messageId = isRunInteraction ? (turn.assistantMessageId ??= randomUUID()) : undefined;
+    const nativeMessageId = canInterruptOutput && message.type === 'model-output' ? message.messageId : undefined;
+    const messageId = nativeMessageId ?? (isRunInteraction ? (turn.assistantMessageId ??= randomUUID()) : undefined);
     publish({ kind: 'message-delta', turnId: turn.turnId, channel: 'assistant', text,
       ...(messageId === undefined ? {} : { messageId }),
     }, message);
@@ -1178,7 +1180,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     if (outcome && outcome.kind !== 'completed' && outcome.kind !== 'refused') return null;
     const failure = outcome?.diagnostic ?? projectAcpOutputDiagnostic(sessionUpdates, turn.assistantSegment.text, {
       providerSessionId, turnText: turn.assistantTurnText,
-      ...turn.assistantSegment.hasNativeMessageId && { hasNativeMessageId: true },
+      ...turn.assistantSegment.nativeMessageId && { hasNativeMessageId: true },
       ...turn.hasCompletedTool && { hasCompletedTool: true },
       ...(isRunInteraction ? { isExecutionRun: true } : {}),
       ...(outcome?.stopReason ? { stopReason: outcome.stopReason } : {}),
@@ -1543,6 +1545,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       case 'model-output': {
         const text = message.textDelta ?? message.fullText ?? '';
         if (!message.messageId && sessionUpdates?.isOutputNotice?.(text)) {
+          if (turn.assistantSegment.nativeMessageId && canInterruptOutput?.(text)) {
+            turn.assistantSegment.interrupted = true;
+          }
           if (!isRunInteraction) {
             await dependencies.transcripts?.publishSessionEvent({ type: 'message', message: redactBugReportSensitiveText(text.trim()) });
           }
@@ -1554,9 +1559,17 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             providerSessionId, hasNativeMessageId: Boolean(message.messageId),
             startsAssistantSegment: !turn.assistantSegment.text,
           }) : null;
-        if (outputFailureCodec || sessionUpdates?.projectOutputDiagnostic) {
+        if (canInterruptOutput && text && message.messageId && message.messageId !== turn.assistantSegment.nativeMessageId) {
+          const { nativeMessageId, interrupted, text: draft } = turn.assistantSegment;
+          if (nativeMessageId && interrupted) {
+            publish({ kind: 'transcript-message-retracted', turnId, messageIds: [nativeMessageId] }, message);
+            turn.assistantTurnText = turn.assistantTurnText.slice(0, turn.assistantTurnText.length - draft.length);
+          }
+          turn.assistantSegment = { text: '', nativeMessageId: message.messageId };
+        }
+        if (canInterruptOutput || outputFailureCodec || sessionUpdates?.projectOutputDiagnostic) {
           turn.assistantSegment.text += text;
-          if (message.messageId) turn.assistantSegment.hasNativeMessageId = true;
+          if (message.messageId) turn.assistantSegment.nativeMessageId = message.messageId;
           turn.assistantTurnText += text;
         }
         // Only the native end_turn can confirm that this was a standalone failure notice.

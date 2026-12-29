@@ -467,6 +467,11 @@ export type AgentAcpRuntimeDefinition = Readonly<{
      * The host keeps it out of the answer and shows it as a separate message in a Session.
      */
     isOutputNotice?(text: string): boolean;
+    /**
+     * Recognize an output notice that interrupts the current tagged assistant message.
+     * The host withdraws that draft only when a different tagged message begins in the same segment.
+     */
+    isInterruptedOutputNotice?(text: string): boolean;
     /** Recognize one native error chunk that the host consumes as a failure when it is the final chunk of an end_turn answer. */
     projectOutputFailureNotice?(text: string, chunk?: Readonly<{
       providerSessionId: string | null;

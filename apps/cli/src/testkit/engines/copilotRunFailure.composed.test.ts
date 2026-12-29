@@ -164,16 +164,24 @@ describe('Copilot terminal provider notices', () => {
   });
 
   describe('after a truncated model stream', () => {
-    // Copilot 1.0.129 tags each partial reply and leaves its terminal EOF notice untagged.
-    const partial = 'SAYHALF an ans';
+    // Copilot 1.0.129 tags each attempt and leaves the retry and EOF notices untagged.
+    const partial = 'Walk29 retained partial';
     const interrupted = 'Info: Response was interrupted due to a server error. Retrying...';
     const reason = 'unexpected EOF during chunk size line';
     const eof = 'Error: Failed to get response from the AI model; retried 5 times (total retry wait time: 5.00 seconds) Last error: Failed native model HTTP request: error decoding response body: error reading a body from connection: unexpected EOF during chunk size line';
     const attempts = Array.from({ length: 5 }, (_, i) => [chunk(partial, `attempt-${i}`), chunk(interrupted)]).flat();
 
+    const surfaces = [
+      { surface: 'Session', open: openSession },
+      { surface: 'kept Run', open: (engine: Parameters<typeof startRun>[0], text: string) => startRun(engine, text) },
+    ];
+    const answerText = (conversation: Awaited<ReturnType<typeof openSession>>) =>
+      conversation.readAppTranscriptSources().rows.flatMap(row =>
+        row.role === 'agent' && !readRuntimeIssueMessageMeta(row.meta)
+          ? row.content.flatMap(item => item.type === 'text' ? [item.text] : []) : []).join('');
+
     it.each([
-      { surface: 'Session', open: openSession, workflow: false },
-      { surface: 'kept Run', open: (engine: Parameters<typeof startRun>[0], text: string) => startRun(engine, text), workflow: false },
+      ...surfaces.map(surface => ({ ...surface, workflow: false })),
       { surface: 'Workflow step', open: (engine: Parameters<typeof startRun>[0], text: string) =>
         startRun(engine, text, { bounded: true, workflowRunId: 'workflow-copilot-eof' }), workflow: true },
     ])('keeps the partial answer and reports the EOF in a $surface', ({ open, workflow }) =>
@@ -185,7 +193,7 @@ describe('Copilot terminal provider notices', () => {
             const response = await conversation.readAppRun();
             expect(response).toMatchObject({ run: { inputTurns: { last: {
               state: 'failed', error: { code: 'acp_turn_failed', message: expect.stringContaining(reason) },
-              result: { kind: 'text', value: expect.stringContaining(partial) },
+              result: { kind: 'text', value: partial },
             } } } });
             expect(response).not.toHaveProperty('run.inputTurns.last.result.value', expect.stringContaining(reason));
             if (workflow) {
@@ -197,23 +205,58 @@ describe('Copilot terminal provider notices', () => {
               expect(observation).not.toHaveProperty('result');
             }
           } else {
-            const rows = conversation.readAppTranscriptSources().rows;
-            const text = (includeIssue: boolean) => rows.flatMap(row =>
-              row.role === 'agent' && Boolean(readRuntimeIssueMessageMeta(row.meta)) === includeIssue
+            expect(answerText(conversation)).toBe(partial);
+            const issues = conversation.readAppTranscriptSources().rows.flatMap(row =>
+              row.role === 'agent' && readRuntimeIssueMessageMeta(row.meta)
                 ? row.content.flatMap(item => item.type === 'text' ? [item.text] : []) : []);
-            expect(text(false).join('')).toContain(partial);
-            expect(text(false).join('')).not.toContain(reason);
-            expect(text(true).filter(line => line.includes(reason))).toHaveLength(1);
+            expect(issues.filter(line => line.includes(reason))).toHaveLength(1);
           }
         } finally { await conversation.dispose(); }
       }));
 
-    it('keeps a recovered retry successful', () =>
-      withRecordedCopilotEngine(() => [...attempts.slice(0, 2), chunk('SAYBACK.', 'recovered'), { stopReason: 'end_turn' }])(async engine => {
-        const conversation = await openSession(engine, 'Report what happened.');
+    it.each(surfaces)('keeps only the recovered answer in a $surface', ({ open }) =>
+      withRecordedCopilotEngine(() => [
+        ...attempts.slice(0, 2),
+        chunk('Walk29 whole ', 'recovered'), chunk('answer after recovery.', 'recovered'),
+        { stopReason: 'end_turn' },
+      ])(async engine => {
+        const conversation = await open(engine, 'Report what happened.');
         try {
           expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
-          expect(conversation.shown()).toContain('SAYBACK.');
+          const answer = 'Walk29 whole answer after recovery.';
+          expect(answerText(conversation)).toBe(answer);
+          if ('readAppRun' in conversation) {
+            expect(await conversation.readAppRun()).toMatchObject({ run: { inputTurns: { last: {
+              state: 'completed', result: { kind: 'text', value: answer },
+            } } } });
+          }
+        } finally { await conversation.dispose(); }
+      }));
+
+    it('streams the draft and keeps it when stopped before the replacement arrives', () =>
+      withRecordedCopilotEngine(() => attempts.slice(0, 2))(async engine => {
+        const conversation = await openSession(engine, 'Report what happened.');
+        try {
+          await vi.waitFor(() => {
+            expect(answerText(conversation)).toBe(partial);
+            expect(conversation.shown()).toContain(interrupted);
+          });
+          expect(conversation.working).toBe(true);
+          await conversation.stop();
+          expect(await conversation.outcome()).toMatchObject({ status: 'cancelled' });
+          expect(answerText(conversation)).toBe(partial);
+        } finally { await conversation.dispose(); }
+      }));
+
+    it('keeps tagged model text that quotes the retry notice', () =>
+      withRecordedCopilotEngine(() => [
+        chunk(interrupted, 'quoted-retry'), chunk(' The text above is a quote.', 'follow-up'),
+        { stopReason: 'end_turn' },
+      ])(async engine => {
+        const conversation = await openSession(engine, 'Quote the notice.');
+        try {
+          expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+          expect(answerText(conversation)).toBe(interrupted + ' The text above is a quote.');
         } finally { await conversation.dispose(); }
       }));
   });
