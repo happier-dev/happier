@@ -1123,10 +1123,11 @@ describe('TeamMemberDetailScreen seats, where the Home sells plans', () => {
             expect(harness.requestsFor(DECIDE_PATH)).toEqual([]);
         });
 
-        it.each(cases.filter((entry) => entry.press !== 'team-member-role:owner'))('leaves an admin’s press waiting for an owner ($press)', async (entry) => {
+        it.each(cases.filter((entry) => entry.press !== 'team-member-role:owner'))('shows an admin that their change is waiting for a seat ($press)', async (entry) => {
             const screen = await open(entry, { manageOwners: false });
             await screen.pressByTestIdAsync(entry.press);
             await waitForTestId(screen, 'team-member-seat-pending');
+            expect(screen.getTextContent()).toContain('teams.billing.waitsOnSeats');
             expect(modalShow).not.toHaveBeenCalled();
             expect(harness.requestsFor(DECIDE_PATH)).toHaveLength(0);
         });

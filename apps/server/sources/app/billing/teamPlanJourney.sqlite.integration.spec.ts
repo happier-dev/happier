@@ -1973,6 +1973,38 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         expect(polar.charges(teamId)).toHaveLength(3);
     });
 
+    it.each([
+        { role: "guest", status: "active", cardRefused: false, path: "/v1/teams/members/role/set", change: { role: "member" } },
+        { role: "guest", status: "active", cardRefused: true, path: "/v1/teams/members/role/set", change: { role: "member" } },
+        { role: "member", status: "suspended", cardRefused: false, path: "/v1/teams/members/reactivate", change: {} },
+        { role: "member", status: "suspended", cardRefused: true, path: "/v1/teams/members/reactivate", change: {} },
+    ] as const)("returns a pending seat to the admin for $path when card refusal is $cardRefused", async ({ role, status, cardRefused, path, change }) => {
+        const [owner, admin, accountId] = await Promise.all([createAccount(), createAccount(), createAccount()]);
+        const teamId = await createTeam("Automatic seat for an administrator's change", owner, [admin]);
+        await db.teamMembership.update({ where: { teamId_accountId: { teamId, accountId: admin } }, data: { role: "admin" } });
+        const membership = await db.teamMembership.create({ data: { teamId, accountId, role, status } });
+        await buy(teamId, owner);
+        const policy = await post("/v1/teams/policy/set", owner, { v: 1, teamId, autoApproveSeats: true });
+        expect(policy.statusCode, policy.body).toBe(200);
+        polar.state.cardRefused = cardRefused;
+
+        const response = await post(path, admin, { v: 1, teamId, membershipId: membership.id, ...change });
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json()).toMatchObject({ outcome: "seat_pending", requestId: expect.any(String) });
+        const read = () => post("/v1/teams/members/get", admin, { v: 1, teamId, membershipId: membership.id });
+        if (cardRefused) {
+            await vi.waitFor(async () => expect((await readSeats(teamId, owner)).pendingRequests)
+                .toMatchObject([{ accountId, status: "pending_approval" }]), { timeout: 10_000 });
+            expect((await read()).json()).toMatchObject({ role, status });
+            expect(polar.charges(teamId).map(charge => charge.reason)).toEqual(["subscription_create"]);
+        } else {
+            await vi.waitFor(async () => expect((await read()).json())
+                .toMatchObject({ role: "member", status: "active" }), { timeout: 10_000 });
+            expect((await readSeats(teamId, owner)).pendingRequests).toEqual([]);
+            expect(polar.charges(teamId).map(charge => charge.reason)).toEqual(["subscription_create", "subscription_update"]);
+        }
+    });
+
     it.each([4, 5])("refuses another paid Team guest with %i guests and all guest places taken", async (activeGuests) => {
         const owner = await createAccount();
         const teamId = await createTeam("Paid Team at its guest limit", owner, []);

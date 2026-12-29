@@ -734,7 +734,7 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                     <Item
                         testID="team-member-seat-pending"
                         title={t('teams.billing.requestedTitle')}
-                        subtitle={t('teams.billing.requestedChange')}
+                        subtitle={t('teams.billing.waitsOnSeats')}
                         subtitleLines={0}
                         mode="info"
                         showChevron={false}
