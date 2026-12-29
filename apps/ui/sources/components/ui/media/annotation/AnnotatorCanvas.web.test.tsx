@@ -306,6 +306,24 @@ describe('AnnotatorCanvas (web)', () => {
     expect(history.undo).toHaveLength(1);
   });
 
+  it('resizes a crop by pointer travel from wherever its handle was grabbed', () => {
+    const { annotator, svg } = mounted;
+    const initial = { x: 100, y: 100, width: 400, height: 200 };
+    act(() => annotator.setTool('crop'));
+    const resizeFrom = (x: number, y: number, dx: number, dy: number) => {
+      act(() => annotator.previewCrop(initial));
+      const handle = svg.querySelector('[data-crop-handle="se"]')!;
+      act(() => { handle.dispatchEvent(pointer('pointerdown', x, y)); });
+      svg.dispatchEvent(pointer('pointermove', x + dx, y + dy));
+      act(() => { svg.dispatchEvent(pointer('pointerup', x + dx, y + dy)); });
+      return annotator.store.getState().cropDraft;
+    };
+    expect(resizeFrom(508, 306, 0, 0)).toEqual(initial);
+    const resized = { ...initial, width: 430, height: 220 };
+    expect(resizeFrom(508, 306, 30, 20)).toEqual(resized);
+    expect(resizeFrom(493, 294, 30, 20)).toEqual(resized);
+  });
+
   it('resizes a crop by its handle in the DOM alone, shows thirds only while dragging, and flips past the far edge', () => {
     const { annotator, publishes, svg } = mounted;
     act(() => annotator.setTool('crop'));

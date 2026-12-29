@@ -19,7 +19,7 @@ import { annotationAnnouncementText } from './annotationAnnouncement';
 import type { ImageAnnotator, PickedElement } from './annotatorStore';
 import { NativeAnnotationScene } from './NativeAnnotationScene';
 import { annotationImageDataSource, decodeAnnotationImage } from './decodeAnnotationImage.native';
-import { dragHandle, framedSelectionHandles, resizeRect, SELECTION_HALO, selectionFrame, selectionHandles, translateMark, type MarkHandle } from './markEditing';
+import { boxHandlePoint, dragHandle, framedSelectionHandles, resizeCropFromHandleTravel, SELECTION_HALO, selectionFrame, selectionHandles, translateMark, type MarkHandle } from './markEditing';
 import {
   ANNOTATOR_GEOMETRY,
   BOX_HANDLES,
@@ -137,8 +137,7 @@ export function AnnotatorCanvas(props: import('./types').AnnotatorCanvasProps) {
     const reach = TOUCH_HANDLE_REACH * unit;
     if (state.tool === 'crop' && state.cropDraft) {
       const handle = BOX_HANDLES.find((candidate) => {
-        const { x: left, y: top, width: wide, height: tall } = state.cropDraft!;
-        const at = { x: left + (candidate.includes('w') ? 0 : candidate.includes('e') ? wide : wide / 2), y: top + (candidate.includes('n') ? 0 : candidate.includes('s') ? tall : tall / 2) };
+        const at = boxHandlePoint(state.cropDraft!, candidate);
         return Math.abs(at.x - point.x) <= reach && Math.abs(at.y - point.y) <= reach;
       });
       touch.current = { kind: 'crop', handle: handle ?? null, start: state.cropDraft, from: point };
@@ -200,7 +199,7 @@ export function AnnotatorCanvas(props: import('./types').AnnotatorCanvasProps) {
     if (current.kind === 'element') annotator.tools?.element?.hover(point);
     else if (current.kind === 'move') moved.value = { x: point.x - current.from.x, y: point.y - current.from.y };
     else if (current.kind === 'crop') {
-      const rect = current.handle ? resizeRect(current.start, current.handle, point) : rectFromPoints(current.from, point);
+      const rect = current.handle ? resizeCropFromHandleTravel(current.start, current.handle, current.from, point) : rectFromPoints(current.from, point);
       writeShape(rectanglePath(rect));
     } else if (current.kind === 'resize') {
       writeShape(getMarkGeometry(dragHandle(current.mark, current.handle, current.from, point, { scale, measureText: measureMarkText }), scale, 1, measureMarkText).paths.map((path) => path.d).join(''));
@@ -224,7 +223,7 @@ export function AnnotatorCanvas(props: import('./types').AnnotatorCanvasProps) {
       const dx = point.x - current.from.x, dy = point.y - current.from.y;
       if (dx || dy) annotator.apply([{ kind: 'mark.update', mark: translateMark(current.mark, dx, dy) }]);
     } else if (current.kind === 'crop') {
-      const rect = current.handle ? resizeRect(current.start, current.handle, point) : rectFromPoints(current.from, point);
+      const rect = current.handle ? resizeCropFromHandleTravel(current.start, current.handle, current.from, point) : rectFromPoints(current.from, point);
       if (rect.width && rect.height) annotator.previewCrop({ x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) });
     } else if (current.kind === 'resize') {
       const resized = dragHandle(current.mark, current.handle, current.from, point, { scale, measureText: measureMarkText });
