@@ -5,6 +5,7 @@ import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, type Des
 import { isStoredContentPublicShareActiveV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import type { StorePublishedAsV1 } from '@happier-dev/protocol/registries';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { t } from '@/text';
@@ -96,19 +97,17 @@ function useDocumentStorePublication({ scope, name, artifactId, design, enabled 
                     Modal.alert(t('common.error'), fallback);
                     return;
                 }
+                const recordPublishedAs = ('recordPublishedAs' in frozen ? frozen.recordPublishedAs : undefined)
+                    ?? (artifactId ? (receipt: StorePublishedAsV1) => recordArtifactPublishedAs(scope, artifactId, receipt) : undefined);
+                const onPublished = frozen.publishedAs || !recordPublishedAs ? undefined
+                    : ({ indexUrl, slug }: { indexUrl: string; slug: string }) => recordPublishedAs({ indexUrl, listingId: slug });
                 showStorePublishSheet({
                     scope,
                     name: name ?? frozen.name,
                     publication: frozen.publication,
                     destinations: publishDestinations,
-                    ...(typeof design === 'object' ? { matchOwnListingBySlug: true } : {}),
-                    ...(frozen.publishedAs ? { publishedAs: frozen.publishedAs } : {}),
-                    onPublished: frozen.publishedAs || !artifactId
-                        ? undefined
-                        : (receipt) => recordArtifactPublishedAs(scope, artifactId, {
-                            indexUrl: receipt.indexUrl,
-                            listingId: receipt.slug,
-                        }),
+                    publishedAs: frozen.publishedAs,
+                    onPublished,
                 });
             } catch (error) {
                 if (!signal.aborted) Modal.alert(t('common.error'),

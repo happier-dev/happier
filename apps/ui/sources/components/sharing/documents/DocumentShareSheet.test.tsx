@@ -13,6 +13,10 @@ import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+import {
+    PluginAccountStorageMutationRequestV1Schema,
+    type PluginAccountStorageMutationRequestV1,
+} from '@happier-dev/protocol/plugins/data/accountKvV1';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -170,6 +174,7 @@ const host = vi.hoisted(() => ({
     previewAssociationReads: null as number | null,
     previewAssociationWrites: [] as unknown[],
     designStorePosts: null as { path: string; body: unknown }[] | null,
+    repositoryStoreRoute: null as ((request: import('@/dev/testkit/harness/actionHomesHttpHarness').ServedHomeRequest) => Response | undefined) | null,
     previewAssociationReadGate: null as Promise<void> | null,
     documentUpdates: [] as Array<Readonly<Record<string, unknown>>>,
     documentUpdateGate: null as Promise<void> | null,
@@ -359,6 +364,8 @@ async function serveHome(): Promise<void> {
                     return Response.json({ access: 'writable', contract });
                 }
             }
+            const repositoryStoreResponse = host.repositoryStoreRoute?.(request);
+            if (repositoryStoreResponse) return repositoryStoreResponse;
             if (host.designStorePosts) {
                 if (request.path === '/v1/community-index/publisher-preview') {
                     return host.designStorePosts.length === 0 ? Response.json({ publicByline: 'Public Designer' })
@@ -1855,6 +1862,111 @@ describe('DocumentShareSheet', () => {
         await screen.update(<DocumentShareSheet artifactId={LINKED_WORKFLOW_ID} kind={MEMORY_DOC_ARTIFACT_KIND_V1} />);
         await flushHookEffects();
         expect(screen.findByTestId('document-share-publish-to-store')).toBeNull();
+    });
+
+    it('republishes a checkout Design to its original listing when two listings have the same title', async () => {
+        const { DESIGN_ACTION_IDS } = await import('@happier-dev/plugins-design');
+        const services = await import('@/components/plugins/surfaces/pluginSurfaceAccountActionServices');
+        const createServices = services.createPluginSurfaceAccountActionServices;
+        const ref = { kind: 'repo', machineId: 'desktop', workspaceId: 'pricing', path: '.happier/designs/pricing/work.json' } as const;
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const work = { v: 1, kind: 'design_work.v1', roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [], assets: [] };
+        let basis = { files: {}, manifestHash: 'a'.repeat(64) };
+        let breakpoints: number[] = [720];
+        // Leave the real Account Action and sheet in place. Only the checkout Machine is remote here.
+        const daemon = vi.spyOn(services, 'createPluginSurfaceAccountActionServices').mockImplementation(input => createServices({
+            ...input,
+            async execute(action, value, options) {
+                if (typeof action === 'string' || action.localId !== DESIGN_ACTION_IDS.repoRead) return input.execute(action, value, options);
+                expect(options.machineId).toBe(ref.machineId);
+                expect(value).toMatchObject({ ref, repoSaveBasis: basis });
+                return { ref, title: 'Checkout pricing', work: { ...work, breakpoints }, diagnostics: [], repoSaveBasis: basis };
+            },
+        }));
+        const posts: { path: string; body: unknown }[] = [];
+        const createdSlug = 'pricing-for-retail';
+        const otherSlug = 'checkout-pricing';
+        const listing = (slug: string) => ({
+            id: `row-${slug}`, slug, kind: 'designTemplate', title: 'Public Launch', summary: '',
+            markdownDescription: '', galleryKeys: [], tags: [], status: 'live', restrictionReason: null,
+            cover: null, category: null, license: 'CC0', publisherByline: 'Public Designer',
+            versions: [{ version: '1', createdAt: 1, changelog: null }], reportCount: 0,
+        });
+        let accountKv: { revision: number; content: NonNullable<PluginAccountStorageMutationRequestV1['content']> } | undefined;
+        host.repositoryStoreRoute = request => {
+            if (request.path === '/v1/account/plugin-storage/happier.design') {
+                if (request.method === 'GET') return Response.json(accountKv ? { status: 'present', ...accountKv } : { status: 'absent' });
+                if (request.method === 'POST') {
+                    const { expectedRevision, content } = PluginAccountStorageMutationRequestV1Schema.parse(request.body);
+                    const revision = accountKv?.revision ?? 'absent';
+                    if (expectedRevision !== revision) return Response.json({ status: 'conflict', revision });
+                    if (!content) throw new Error('Expected the publication receipt');
+                    accountKv = { revision: (accountKv?.revision ?? 0) + 1, content };
+                    return Response.json({ status: 'updated', revision: accountKv.revision });
+                }
+                return undefined;
+            }
+            if (request.path === '/v1/community-index/mine') {
+                return Response.json({ listings: posts.length ? [listing(otherSlug), listing(createdSlug)] : [] });
+            }
+            if (request.path === '/v1/community-index/publisher-preview') {
+                const slug = request.url.searchParams.get('slug');
+                return posts.length && (slug === createdSlug || slug === otherSlug)
+                    ? Response.json({ listing: { title: 'Public Launch', summary: '', license: 'CC0',
+                        publisherByline: 'Public Designer', status: 'live', expectedWorkflowVersion: '1' } })
+                    : Response.json({ publicByline: 'Public Designer' });
+            }
+            if (request.method !== 'POST' || !request.path.startsWith('/v1/community-index/listings')) return undefined;
+            posts.push({ path: request.path, body: request.body });
+            if (request.path === '/v1/community-index/listings') {
+                return Response.json({ slug: createdSlug, version: '1' }, { status: 201 });
+            }
+            const slug = request.path.split('/')[4];
+            return Response.json({ slug, version: '2', status: 'live' }, { status: 201 });
+        };
+        const features = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(features, 'sharing.public', false)).toBe(true);
+        expect(tryWriteServerEnabledBitInPlace(features, 'communityIndex', true)).toBe(true);
+        primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features } });
+        await activateWidgetHome();
+        vi.useRealTimers();
+        const disposeDesign = await installDesignForShare();
+        const open = () => renderScreen(<ModalProvider>
+            <DocumentShareSheet scope={scope} repo={{ kind: 'design_repo_work', presentation: 'share', name: 'Checkout pricing', ref, repoSaveBasis: basis }} />
+        </ModalProvider>);
+        let screen = await open();
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-publish-to-store')).not.toBeNull());
+            await screen.pressByTestIdAsync('document-share-publish-to-store');
+            await waitForHomeGovernance(() => expect(
+                screen.findByTestId('store.publish.cancel') ?? modal.alert.mock.lastCall,
+            ).toBeDefined());
+            expect(modal.alert.mock.lastCall?.[1]).toBeUndefined();
+            expect(screen.findByTestId('store.publish.title')).not.toBeNull();
+            await act(async () => screen.changeTextByTestId('store.publish.title', 'Pricing for retail'));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync('store.publish.primary');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('store.publish.done')).not.toBeNull());
+            expect(posts).toMatchObject([{ path: '/v1/community-index/listings', body: { slug: createdSlug } }]);
+            await screen.pressByTestIdAsync('store.publish.done');
+            await screen.unmount();
+
+            basis = { files: {}, manifestHash: 'b'.repeat(64) };
+            breakpoints = [360];
+            screen = await open();
+            await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-publish-to-store')).not.toBeNull());
+            await screen.pressByTestIdAsync('document-share-publish-to-store');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync('store.publish.primary');
+            await waitForHomeGovernance(() => expect(posts).toHaveLength(2));
+            expect(posts[1]?.path).toBe(`/v1/community-index/listings/${createdSlug}/versions`);
+        } finally {
+            await screen.unmount();
+            await disposeDesign();
+            daemon.mockRestore();
+            host.repositoryStoreRoute = null;
+            recordAccountStoredContentServerRequirements({ serverUrl: HOME_ENDPOINT, requirements: undefined });
+        }
     });
 
     it('opens Store review without writing and publishes edited Design Work to its original listing', async () => {

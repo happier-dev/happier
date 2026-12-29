@@ -155,12 +155,6 @@ describe('Publish to Store', () => {
     served = await serveActionHomes({
       homes: [{ key: 'home', serverUrl: indexUrl, accountId, currentAccount: true }],
       route: request => {
-        if (request.path === '/v1/community-index/mine') return Response.json({ listings: [{
-          id: 'existing', slug, kind: payload.kind, title: 'Line Icons', summary: 'Updated palette',
-          markdownDescription: '', galleryKeys: [], tags: [], status: 'live', restrictionReason: null,
-          cover: null, category: null, license: 'CC0', publisherByline: 'Public Creator',
-          versions: [{ version: '6', createdAt: 1, changelog: null }], reportCount: 0,
-        }] });
         if (request.path === '/v1/community-index/publisher-preview') return Response.json(request.url.searchParams.get('slug') === slug
           ? { listing: { title: 'Line Icons', summary: 'Updated palette', license: 'CC0',
             publisherByline: 'Public Creator', expectedWorkflowVersion: '6', status: 'live' } }
@@ -172,9 +166,8 @@ describe('Publish to Store', () => {
         if (request.path === '/v1/community-index/listings') return Response.json({ error: 'slug_taken' }, { status: 409 });
       },
     });
-    const repositorySource = { matchOwnListingBySlug: true };
     showStorePublishSheet({
-      ...repositorySource,
+      publishedAs: { indexUrl: served.homes.home!.id, listingId: slug },
       scope: { serverId: served.homes.home!.id, accountId },
       name: 'Line icons',
       publication: { registryKind: payload.kind, payload, removed: [] },
