@@ -1,10 +1,20 @@
+import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
-import { describe, expect, it, vi } from "vitest";
+
+import { SavedSecretResourceStoredContentV1Schema } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
+
+import { pendingAccountErasureKeys } from "@/app/account/erasure/accountErasureIntent";
+import { createServiceAccountTokenIdentityFields } from "@/app/api/routes/connect/qualifiedConnectedAccounts/identity";
+import { encodeSensitiveContentForAtRestStorage } from "@/app/encryption/sensitiveContentAtRestStorage";
 import * as blobFiles from "@/storage/blob/files";
 import { db, initDbPostgres, shutdownDbClient } from "@/storage/db";
 import { createLightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { deleteAccountForErasure } from "./accountDataErase";
 import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prisma";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+
+import { describe, expect, it, vi } from "vitest";
+
+import { deleteAccountForErasure } from "./accountDataErase";
 
 const require = createRequire(import.meta.url);
 // Generated SQLite is the real database boundary with the shared Prisma contract.
@@ -19,7 +29,118 @@ interface QueryPlan {
     Plans?: QueryPlan[];
 }
 
+const retainedHomeId = "srv_hosted_cleanup_test_home_001";
+
+async function seedRetainedComputers(accountId: string, count: number) {
+    await db.account.create({ data: { id: accountId, encryptionMode: "plain", status: "disabled" } });
+    await db.simpleCache.create({ data: { key: pendingAccountErasureKeys(accountId)[0], value: "[]" } });
+    const fixtures = Array.from({ length: count + 1 }, (_, index) => {
+        const retained = index < count;
+        const id = randomUUID();
+        const resourceId = randomUUID();
+        const machineId = randomUUID();
+        const tokenId = randomUUID();
+        const ref = { service: { pluginId: "happier.machine.e2b", localId: "e2b-account" }, accountId: `e2b-login-${index}` };
+        const provision = { errorCode: `Computer ${index}` };
+        const hasAgentStart = index % 2 === 0;
+        const admittedInput = hasAgentStart
+            ? { v: 1, homeCreation: { ...provision, agentStart: { prompt: `private instruction ${index}` } } }
+            : { v: 1 };
+        return {
+            retained,
+            expected: { id, machineId, resourceId, tokenId, admittedInput: hasAgentStart ? { v: 1, homeCreation: provision } : { v: 1 } },
+            machine: { id: machineId, accountId, metadata: "private metadata" },
+            managed: {
+                id, custodianAccountId: accountId, homeId: retainedHomeId, enrolledMachineId: machineId,
+                admittedActionRequestId: randomUUID(), admittedInput, presetId: retained ? randomUUID() : null,
+                launch: {}, machineSetup: { setup: "private setup" }, retention: { kind: "until-delete" },
+                wakeOnAcceptedMessage: true, allocation: retained ? "bound" : "confirmed-absent",
+                bootstrapCredentialRef: { kind: "shared_resource", resourceId, resourceRevision: 1 },
+            },
+            secret: {
+                id: resourceId, ownerAccountId: accountId, displayName: "Provider key",
+                kind: "token", encryptionMode: "plain" as const, revision: 1,
+                storedContent: encodeSensitiveContentForAtRestStorage({
+                    contentMode: "plain",
+                    keyPath: ["storage", "saved_secret_resource", resourceId, "v1"],
+                    contentSchema: SavedSecretResourceStoredContentV1Schema,
+                    content: { t: "plain", v: { v: 3, source: { kind: "qualified-connected-account", ref },
+                        name: "Provider key", kind: "token", hostedWorkerConsents: [] } },
+                }),
+            },
+            token: {
+                id: tokenId, accountId, ...createServiceAccountTokenIdentityFields({ ref, authenticationModeId: "api-key" }),
+                token: new Uint8Array([0]),
+            },
+            lease: { accountId, managedMachineId: id, provider: "e2b", resourceTier: "default",
+                reservedCredits: 0, includedReservedCredits: 0, expiresAt: new Date(), fenceToken: randomUUID(), status: "ended" },
+        };
+    });
+    for (const chunk of portableQueryChunks({ values: fixtures, bindingsPerValue: 20 })) {
+        await db.machine.createMany({ data: chunk.map(row => row.machine) });
+        await db.managedMachine.createMany({ data: chunk.map(row => row.managed) });
+        await db.savedSecretResource.createMany({ data: chunk.map(row => row.secret) });
+        await db.serviceAccountToken.createMany({ data: chunk.map(row => row.token) });
+        await db.hostedSandboxLease.createMany({ data: chunk.map(row => row.lease) });
+    }
+    return fixtures.filter(row => row.retained).map(row => row.expected);
+}
+
 describe("Account erasure resource census cost", () => {
+    async function checkRetainedErasure(sizes: readonly number[]) {
+        const harness = await createLightSqliteHarness({ tempDirPrefix: "account-erase-retained-", initAuth: false, initEncrypt: true,
+            env: { HAPPIER_SERVER_IDENTITY_ID: retainedHomeId } });
+        const client = await createDbMaintenanceClient("sqlite", undefined, { log: [{ emit: "event", level: "query" }] });
+        const statements: Array<{ query: string; params: string }> = [];
+        onDbClientQuery(client, event => statements.push(event));
+        const originalTransaction = db.$transaction;
+        db.$transaction = new Proxy(originalTransaction, { apply(_target, _receiver, args) {
+            return Reflect.apply(client.$transaction, client, args);
+        } });
+        try {
+            const counts = [];
+            for (const size of sizes) {
+                const accountId = randomUUID();
+                const retained = await seedRetainedComputers(accountId, size);
+                statements.length = 0;
+                const result = await deleteAccountForErasure({ accountId });
+                expect(result.status).toBe("disabled_pending_completion");
+                const maxBindings = Math.max(...statements.map(({ params }) => JSON.parse(params).length));
+                console.info(`retained erasure computers=${size} statements=${statements.length} maxBindings=${maxBindings}`);
+                counts.push(statements.length);
+                expect(maxBindings).toBeLessThanOrEqual(999);
+                const managed = await db.managedMachine.findMany({ where: { custodianAccountId: accountId },
+                    select: { id: true, admittedInput: true, machineSetup: true } });
+                expect(managed.sort((a, b) => a.id.localeCompare(b.id))).toEqual(retained
+                    .map(({ id, admittedInput }) => ({ id, admittedInput, machineSetup: null }))
+                    .sort((a, b) => a.id.localeCompare(b.id)));
+                const machines = await db.machine.findMany({ where: { accountId }, select: { id: true, metadata: true } });
+                expect(machines.sort((a, b) => a.id.localeCompare(b.id))).toEqual(retained
+                    .map(({ machineId: id }) => ({ id, metadata: "" })).sort((a, b) => a.id.localeCompare(b.id)));
+                const secrets = await db.savedSecretResource.findMany({ where: { ownerAccountId: accountId }, select: { id: true } });
+                expect(secrets.map(row => row.id).sort()).toEqual(retained.map(row => row.resourceId).sort());
+                const tokens = await db.serviceAccountToken.findMany({ where: { accountId }, select: { id: true } });
+                expect(tokens.map(row => row.id).sort()).toEqual(retained.map(row => row.tokenId).sort());
+                const leases = await db.hostedSandboxLease.findMany({ where: { accountId }, select: { managedMachineId: true } });
+                expect(leases.map(row => row.managedMachineId).sort()).toEqual(retained.map(row => row.id).sort());
+            }
+            return counts;
+        } finally {
+            db.$transaction = originalTransaction;
+            await client.$disconnect();
+            await harness.close();
+        }
+    }
+
+    it.skipIf(postgres)("erases content for 2 and 20 retained computers in the same number of statements", async () => {
+        const [two, twenty] = await checkRetainedErasure([2, 20]);
+        expect(twenty).toBe(two);
+    });
+
+    it.skipIf(postgres)("erases content with over 999 retained computers, preserving exactly their cleanup rows", async () => {
+        await checkRetainedErasure([1001]);
+    });
+
     it.skipIf(postgres)("clears every direct Account reference while a file keeps erasure pending", async () => {
         const harness = await createLightSqliteHarness({ tempDirPrefix: "account-erase-pending-coverage-", initAuth: false,
             env: { HAPPIER_FEATURE_TEAMS__ENABLED: "1" } });

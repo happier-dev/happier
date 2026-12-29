@@ -1266,27 +1266,35 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         await tx.accountPushToken.deleteMany({ where: { accountId: input.accountId } });
         const brokerOperations = await readAccountErasureBrokerOperationsInTx(tx, input.accountId);
         // The Broker's existing outside marker can take its request only when the Account is deleted.
-        const retainedManagedIds = pending ? [...pendingManagedIds, ...brokerOperations.map(({ managedId }) => managedId)] : [];
-        const managedMachineWhere = { custodianAccountId: input.accountId, id: { notIn: retainedManagedIds } };
+        const retainedManagedIds = new Set(pending ? [...pendingManagedIds, ...brokerOperations.map(({ managedId }) => managedId)] : []);
+        const managedOwner = { custodianAccountId: input.accountId };
+        const managed = await tx.managedMachine.findMany({ where: managedOwner, select: { id: true } });
+        const removedManagedIds = managed.map(({ id }) => id).filter(id => !retainedManagedIds.has(id));
         // Any machine still needed by provider cleanup keeps its enrollment and operation.
-        const managedMachines = await tx.managedMachine.findMany({ where: managedMachineWhere, select: { id: true } });
-        await tx.managedMachine.deleteMany({ where: managedMachineWhere });
-        const machines = await tx.machine.findMany({ where: {
-            accountId: input.accountId,
-            ...(retainedManagedIds.length ? { OR: [
-                { managedResource: null },
-                { managedResource: { id: { notIn: retainedManagedIds } } },
-            ] } : {}),
-        }, select: { id: true } });
-        const retainedMachines = retainedManagedIds.length ? await tx.managedMachine.findMany({
-            where: { custodianAccountId: input.accountId, id: { in: retainedManagedIds } },
-            select: { id: true, bootstrapCredentialRef: true, launch: true, admittedInput: true },
-        }) : [];
+        const retainedMachines: Array<
+            Parameters<typeof eraseRetainedAccountContentInTx>[2][number] & { enrolledMachineId: string | null }
+        > = [];
+        for (const ids of portableQueryChunks({ values: [...retainedManagedIds], bindingsPerValue: 1, fixedBindings: 2 })) {
+            retainedMachines.push(...await tx.managedMachine.findMany({
+                where: { ...managedOwner, id: { in: [...ids] } },
+                select: { id: true, enrolledMachineId: true, bootstrapCredentialRef: true, launch: true, admittedInput: true },
+            }));
+        }
+        if (retainedManagedIds.size === 0) {
+            await tx.managedMachine.deleteMany({ where: managedOwner });
+        } else {
+            for (const ids of portableQueryChunks({ values: removedManagedIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                await tx.managedMachine.deleteMany({ where: { ...managedOwner, id: { in: [...ids] } } });
+            }
+        }
+        const retainedEnrollmentIds = new Set(retainedMachines.map(({ enrolledMachineId }) => enrolledMachineId));
+        const machines = await tx.machine.findMany({ where: { accountId: input.accountId }, select: { id: true } });
+        const removedMachineIds = machines.map(({ id }) => id).filter(id => !retainedEnrollmentIds.has(id));
         const outside = makeInitialOutsideAccountErasure(brokerOperations.map(({ request }) => request), process.env);
         const marker = { key: pendingKey, value: JSON.stringify(outside) };
         await eraseMachineMaintenancePoliciesForAccountInTx(tx, input.accountId);
         await deleteErasedAccountMachinesInTx(tx, { accountId: input.accountId,
-            machineIds: machines.map(machine => machine.id), machineAccountIds: erasureScope.machineAccountIds });
+            machineIds: removedMachineIds, machineAccountIds: erasureScope.machineAccountIds });
         await cleanupPluginWebhooksForAccountDeletionTxV1(tx, {
             accountId: input.accountId,
             ...(input.now ? { now: input.now } : {}),
@@ -1327,7 +1335,6 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             await eraseSessionRetentionNoticeInTx(publicationTx, deletedAccountId);
             const catalogChanged = await eraseCommunityIndexAccountInTx(publicationTx, deletedAccountId);
             await deleteDiscussionMessageReactionsInTx(publicationTx, { ownerAccountId: deletedAccountId });
-            const machineAuditTargetIds = managedMachines.map(machine => machine.id);
             await publicationTx.homeAdministrationEvent.deleteMany({ where: { OR: [
                 { actorAccountId: deletedAccountId },
                 {
@@ -1335,8 +1342,12 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
                     // The existing retirement audit remains visible until final deletion.
                     ...(pending ? { action: { not: "account.delete" } } : {}),
                 },
-                ...(machineAuditTargetIds.length ? [{ targetKind: "machine", targetId: { in: machineAuditTargetIds } }] : []),
             ] } });
+            for (const ids of portableQueryChunks({ values: removedManagedIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                await publicationTx.homeAdministrationEvent.deleteMany({
+                    where: { targetKind: "machine", targetId: { in: [...ids] } },
+                });
+            }
             // Team grants retain their authority and anonymize their author through the FK.
             // Account-owned grants keep the original author-erasure withdrawal.
             await publicationTx.artifactGrant.deleteMany({

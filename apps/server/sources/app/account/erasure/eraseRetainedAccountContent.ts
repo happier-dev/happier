@@ -1,8 +1,10 @@
 import { listOwnedSavedSecretConnectedAccountRefsInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
-import { readQualifiedConnectedAccountCredentialCustodyInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { readQualifiedConnectedAccountCredentialCustodiesInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { readHostedCredentialRef, readManagedAdmissionState } from '@/app/machines/managed/managedMachineProjection';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getActivePrismaRuntime } from '@/storage/prisma';
+import { updateRowsFromValuesInTx } from '@/storage/updateRowsFromValues';
 
 type RetainedMachine = Parameters<typeof readHostedCredentialRef>[0] & Readonly<{ id: string }>;
 
@@ -18,23 +20,25 @@ export async function eraseRetainedAccountContentInTx(
         return ref?.kind === 'saved_secret' ? [ref.resourceId] : [];
     });
 
-    if (managedIds.length > 0) {
+    for (const ids of portableQueryChunks({ values: managedIds, bindingsPerValue: 1, fixedBindings: 8 })) {
         await tx.machine.updateMany({
-            where: { ...owned, managedResource: { id: { in: managedIds } } },
+            where: { ...owned, managedResource: { id: { in: [...ids] } } },
             data: { metadata: '', metadataBytes: null, daemonState: null, daemonStateBytes: null, dataEncryptionKey: null },
         });
-        for (const machine of machines) {
-            const admitted = readManagedAdmissionState(machine.admittedInput);
-            const { agentStart, ...homeCreation } = admitted.homeCreation ?? {};
-            await tx.managedMachine.update({
-                where: { id: machine.id },
-                data: {
-                    machineSetup: DbNull,
-                    ...(agentStart !== undefined ? { admittedInput: { ...admitted, homeCreation } } : {}),
-                },
-                select: { id: true },
-            });
-        }
+        await tx.managedMachine.updateMany({ where: { id: { in: [...ids] } }, data: { machineSetup: DbNull } });
+    }
+    const admissions = machines.flatMap(machine => {
+        const admitted = readManagedAdmissionState(machine.admittedInput);
+        const { agentStart, ...homeCreation } = admitted.homeCreation ?? {};
+        return agentStart === undefined ? [] : [{
+            where: { id: machine.id },
+            set: { admittedInput: JSON.stringify({ ...admitted, homeCreation }) },
+        }];
+    });
+    if (admissions.length && !await updateRowsFromValuesInTx(tx, {
+        table: 'ManagedMachine', rows: admissions, setTypes: { admittedInput: 'jsonb' },
+    })) {
+        throw new Error('Retained Managed Machine admission changed during Account erasure');
     }
 
     // The erasure fence still reads the Account's encryption mode and public key binding.
@@ -171,20 +175,47 @@ export async function eraseRetainedAccountContentInTx(
     const connectedRefs = await listOwnedSavedSecretConnectedAccountRefsInTx(tx, {
         ownerAccountId: accountId, resourceIds: savedSecretIds,
     });
-    const connected = (await Promise.all(connectedRefs.map(ref =>
-        readQualifiedConnectedAccountCredentialCustodyInTx(tx, { accountId, ref }),
-    ))).flatMap(rows => rows ? [rows] : []);
-    await tx.serviceAccountToken.deleteMany({ where: { ...owned, id: { notIn: connected.map(row => row.id) } } });
-    await tx.savedSecretResource.deleteMany({ where: { ownerAccountId: accountId, id: {
-        notIn: [...savedSecretIds, ...connected.flatMap(row => row.savedSecretResourceIds)],
-    } } });
+    const connected = await readQualifiedConnectedAccountCredentialCustodiesInTx(
+        tx, connectedRefs.map(ref => ({ accountId, ref })),
+    );
+    const retainedTokens = new Set(connected.flatMap(row => row ? [row.id] : []));
+    if (retainedTokens.size === 0) {
+        await tx.serviceAccountToken.deleteMany({ where: owned });
+    } else {
+        const tokens = await tx.serviceAccountToken.findMany({ where: owned, select: { id: true } });
+        const removed = tokens.map(({ id }) => id).filter(id => !retainedTokens.has(id));
+        for (const ids of portableQueryChunks({ values: removed, bindingsPerValue: 1, fixedBindings: 1 })) {
+            await tx.serviceAccountToken.deleteMany({ where: { ...owned, id: { in: [...ids] } } });
+        }
+    }
+
+    const retainedSecrets = new Set([...savedSecretIds, ...connected.flatMap(row => row?.savedSecretResourceIds ?? [])]);
+    const ownedSecrets = { ownerAccountId: accountId };
+    if (retainedSecrets.size === 0) {
+        await tx.savedSecretResource.deleteMany({ where: ownedSecrets });
+    } else {
+        const secrets = await tx.savedSecretResource.findMany({ where: ownedSecrets, select: { id: true } });
+        const removed = secrets.map(({ id }) => id).filter(id => !retainedSecrets.has(id));
+        for (const ids of portableQueryChunks({ values: removed, bindingsPerValue: 1, fixedBindings: 1 })) {
+            await tx.savedSecretResource.deleteMany({ where: { ...ownedSecrets, id: { in: [...ids] } } });
+        }
+    }
     await tx.connectedServiceAuthGroup.deleteMany({ where: owned });
     await tx.providerAccountUsageRecord.deleteMany({ where: owned });
     await tx.serviceAccountQuotaSnapshot.deleteMany({ where: owned });
     await tx.qualifiedConnectedAccountUsageRefusal.deleteMany({ where: owned });
     await tx.managedMachinePreset.deleteMany({ where: { custodianAccountId: accountId } });
     await tx.machinePool.deleteMany({ where: owned });
-    await tx.hostedSandboxLease.deleteMany({ where: { ...owned, managedMachineId: { notIn: managedIds } } });
+    const retainedManaged = new Set(managedIds);
+    if (retainedManaged.size === 0) {
+        await tx.hostedSandboxLease.deleteMany({ where: owned });
+    } else {
+        const leases = await tx.hostedSandboxLease.findMany({ where: owned, select: { id: true, managedMachineId: true } });
+        const removed = leases.filter(({ managedMachineId }) => !retainedManaged.has(managedMachineId)).map(({ id }) => id);
+        for (const ids of portableQueryChunks({ values: removed, bindingsPerValue: 1, fixedBindings: 1 })) {
+            await tx.hostedSandboxLease.deleteMany({ where: { ...owned, id: { in: [...ids] } } });
+        }
+    }
     await tx.sandboxCreditEntry.deleteMany({ where: owned });
 
     await tx.voiceSessionLease.deleteMany({ where: owned });

@@ -578,7 +578,7 @@ type TeamProviderMemberUsage = Readonly<{
 }>;
 
 async function readMeasuredProviderUsageInTx(tx: Tx, now: Date,
-    scope: ({ accountId: string; retainedManagedIds?: readonly string[] } | { providers: readonly string[] }) & UsageOptions,
+    scope: ({ accountId: string; retainedManagedIds?: ReadonlySet<string> } | { providers: readonly string[] }) & UsageOptions,
     member?: TeamProviderMemberUsage) {
     const dayStart = scope.includeDailySpend ? utcDayStart(now) : undefined;
     const dayEnd = dayStart && nextUtcDay(dayStart);
@@ -591,8 +591,9 @@ async function readMeasuredProviderUsageInTx(tx: Tx, now: Date,
     const includeUnusedHolds = scope.includeUnusedHolds === true;
     const retainedManagedIds = 'retainedManagedIds' in scope ? scope.retainedManagedIds : undefined;
     const active = await tx.hostedSandboxLease.findMany({ where: { ...account, provider: providerIds,
-        status: { in: [...activeStatuses] }, ...(retainedManagedIds?.length ? { managedMachineId: { notIn: [...retainedManagedIds] } } : {}) },
+        status: { in: [...activeStatuses] } },
         select: { provider: true, resourceTier: true, startedAt: true, reservedCredits: includeUnusedHolds,
+            managedMachineId: Boolean(retainedManagedIds?.size),
             expiresAt: includeUnusedHolds && scope.suppliedByTeam === true,
             accountId: member !== undefined, teamId: member !== undefined } });
     const usage = new Map<string, ProviderUsage>();
@@ -607,6 +608,7 @@ async function readMeasuredProviderUsageInTx(tx: Tx, now: Date,
     }
     const since = utcMonthStart(now);
     for (const lease of active) {
+        if (retainedManagedIds?.size && retainedManagedIds.has(lease.managedMachineId)) continue;
         const own = usage.get(lease.provider) ?? emptyProviderUsage(scope.includeDailySpend);
         const used = runningUsage(lease, since, now);
         own.on += 1;
@@ -701,7 +703,7 @@ export async function readHomeComputeSpendInTx(tx: Tx, providers: readonly strin
 
 /** Preserve spend from the entries and leases this erasure pass removes. */
 export async function anonymizeAccountProviderSpendInTx(
-    tx: Tx, accountId: string, now: Date, retainedManagedIds: readonly string[] = [],
+    tx: Tx, accountId: string, now: Date, retainedManagedIds?: ReadonlySet<string>,
 ): Promise<void> {
     const usage = await readMeasuredProviderUsageInTx(tx, now, { accountId, retainedManagedIds, includeDailySpend: true });
     const month = monthOfProviderSpend(now);

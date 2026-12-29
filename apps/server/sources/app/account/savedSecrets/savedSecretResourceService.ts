@@ -1303,15 +1303,18 @@ function readSavedSecretConnectedAccountRef({ id, storedContent }: Pick<StoredRe
 export async function listOwnedSavedSecretConnectedAccountRefsInTx(tx: Tx, input: Readonly<{
     ownerAccountId: string; resourceIds: readonly string[];
 }>): Promise<QualifiedConnectedAccountRef[]> {
-    if (!input.resourceIds.length) return [];
-    const rows = await tx.savedSecretResource.findMany({
-        where: { ownerAccountId: input.ownerAccountId, encryptionMode: 'plain', id: { in: [...input.resourceIds] } },
-        select: { id: true, storedContent: true },
-    });
-    return rows.flatMap(row => {
-        const ref = readSavedSecretConnectedAccountRef(row);
-        return ref ? [ref] : [];
-    });
+    const refs: QualifiedConnectedAccountRef[] = [];
+    for (const ids of portableQueryChunks({ values: [...new Set(input.resourceIds)], bindingsPerValue: 1, fixedBindings: 3 })) {
+        const rows = await tx.savedSecretResource.findMany({
+            where: { ownerAccountId: input.ownerAccountId, encryptionMode: 'plain', id: { in: [...ids] } },
+            select: { id: true, storedContent: true },
+        });
+        for (const row of rows) {
+            const ref = readSavedSecretConnectedAccountRef(row);
+            if (ref) refs.push(ref);
+        }
+    }
+    return refs;
 }
 
 /** The person's own Saved Secrets that only link this Connected Account. An encrypted person's links are plain, because a Home uses them. */
