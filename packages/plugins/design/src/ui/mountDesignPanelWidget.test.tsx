@@ -2556,6 +2556,70 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(picking(reopened)).toBe(false);
     });
 
+    it.each([
+        ['Explore', false], ['Explore', true], ['Apply', false], ['Apply', true],
+    ] as const)('recovers a failed %s cleanup read (later Details picks: %s)', async (use, laterPicks) => {
+        let refuseRead = false;
+        const { hostApi, native, openSurface } = await mixedDesigns(async () => { refuseRead = true; });
+        native.rows.get('destination')!.frames[frameId]!.layerTree = importDesignHtml('<header>A plan</header><main>More of the plan</main>');
+        native.rows.get('first')!.frames[frameId]!.layerTree = importDesignHtml('<section>First alternate part</section><aside>Second alternate part</aside>');
+        let refusePick = false;
+        const snapshot: ComposerSnapshotV1 = {
+            revision: 1, text: '', ref: { kind: 'session', sessionId: targetSession.sessionId },
+            references: [], attachments: [], layout: 'wrap',
+            capabilities: { text: true, references: true, attachments: true, submit: true },
+            state: { focused: false, editable: true, submittable: true, submitting: false, running: false },
+        };
+        const host = {
+            ...hostApi,
+            async deviceState(request, options) {
+                if (request.key.startsWith('panelMix:')) {
+                    if (refuseRead && request.operation === 'read') {
+                        refuseRead = false;
+                        return { status: 'unavailable', reason: 'storage_unavailable' } as const;
+                    }
+                    if (refusePick && request.operation === 'update' && request.set.parts) {
+                        refusePick = false;
+                        return { status: 'unavailable', reason: 'storage_unavailable' } as const;
+                    }
+                }
+                return hostApi.deviceState!(request, options);
+            },
+            async applyComposer() { refuseRead = true; return { status: 'applied', revision: 2 } as const; },
+            readComposer: async () => ({ status: 'ready', snapshot } as const),
+            focusComposer: async () => ({ status: 'focused' } as const),
+        } satisfies typeof hostApi;
+        const card = await mountJourney(runId, host);
+        await card.click('Select parts');
+        await card.pick(['ArrowDown', ' ']);
+        await card.click('Open in Details');
+        const details = await mountJourney(runId, host, openSurface.mock.lastCall![1]);
+        await act(async () => findVariantTab(card.element, 2)!.click());
+        refusePick = true;
+        await card.pick(['ArrowDown', ' ']);
+        if (use === 'Apply') {
+            await card.click('Mix');
+            await card.click('Apply to Pricing');
+            expect(native.revisions.get('destination')?.bodyVersion).toBe(2);
+        } else await card.click('Explore again');
+        if (laterPicks) {
+            await act(async () => findVariantTab(details.element, 2)!.click());
+            await details.pick(['ArrowDown', 'ArrowRight', ' ']);
+            expect(selectedIn(details, 2)).toContain('1 selected');
+        }
+        const retry = card.element.querySelector<HTMLButtonElement>('[role="alert"] button');
+        expect(retry).not.toBeNull();
+        await act(async () => retry!.click());
+        const reopened = await mountJourney(runId, host);
+        expect(picking(reopened)).toBe(laterPicks);
+        if (laterPicks) {
+            expect(selectedIn(reopened, 1)).toContain('1 selected');
+            expect(selectedIn(reopened, 2)).toContain('1 selected');
+        } else {
+            expect(selectedIn(reopened, 1) + selectedIn(reopened, 2)).not.toContain('selected');
+        }
+    });
+
     it('keeps new Details picks when retrying a refused cancellation on the card', async () => {
         const { native, hostApi, openSurface } = await mixedDesigns();
         native.rows.get('destination')!.frames[frameId]!.layerTree = importDesignHtml('<header>A plan</header><main>More of the plan</main>');

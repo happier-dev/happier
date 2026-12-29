@@ -425,6 +425,12 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     const selectionEnded = !mixOpen && !mixPreview;
     useEffect(() => { if (selectionEnded) inDetails?.onDone(); }, [selectionEnded, inDetails]);
 
+    function showDraftRetry(retry: () => Promise<void>) {
+        setDraftNotice({ tone: 'failed', text: designMixDraftSaveFailure(), action: {
+            label: say('plugins.design.ui.retry', 'Retry'), onPress: () => { void retry(); },
+        } });
+    }
+
     async function saveDraft(change: Parameters<DesignPanelMixDraft['update']>[0], {
         onSaved, onRetry, baseParts,
     }: { onSaved?: () => void; onRetry?: () => Promise<void>; baseParts?: readonly DesignMixPart[] } = {}) {
@@ -442,9 +448,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
             if (result.status === 'unavailable') {
                 // Cancel can retry a refused clear. A refused part edit has its own Retry button.
                 if (!change.selecting) write.onRetry = onRetry;
-                setDraftNotice({ tone: 'failed', text: designMixDraftSaveFailure(), action: {
-                    label: say('plugins.design.ui.retry', 'Retry'), onPress: () => { void (onRetry ? onRetry() : saveDraft(change, { onSaved })); },
-                } });
+                showDraftRetry(onRetry ?? (() => saveDraft(change, { onSaved })));
                 return;
             }
             write.unsettled = false;
@@ -516,10 +520,16 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         await written.pending;
         if (signal.aborted || written !== draftWrites.current || !sameMixParts(latestMixParts.current, parts)) return;
         const current = await draft.read();
-        if (signal.aborted || !current || written !== draftWrites.current || !sameMixParts(latestMixParts.current, parts)) return;
+        if (signal.aborted || written !== draftWrites.current || !sameMixParts(latestMixParts.current, parts)) return;
         const base = failedBase ?? written.baseParts;
+        const retry = () => clearCurrentSelection(parts, onSaved, base);
+        if (!current) {
+            draftWrites.current = { unsettled: true, onRetry: retry };
+            showDraftRetry(retry);
+            return;
+        }
         if (current.selecting && (sameMixParts(current.parts, parts) || (base && sameMixParts(current.parts, base)))) {
-            await clearSelection(onSaved, () => clearCurrentSelection(parts, onSaved, base));
+            await clearSelection(onSaved, retry);
         } else {
             draftWrites.current = { unsettled: false };
             setDraftNotice(undefined);
