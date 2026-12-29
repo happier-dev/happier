@@ -205,7 +205,8 @@ it('rereads an open Crew after its own or a coarse wake, and skips a different C
     await vi.waitFor(() => {
         expect(name()).toBeUndefined();
         expect(screen.findByTestId('settings.crews.detail.state')).toBeTruthy();
-        expect(screen.getTextContent()).toContain(t('common.retry'));
+        expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.goneTitle'));
+        expect(screen.getTextContent()).not.toContain(t('common.retry'));
     });
 });
 
