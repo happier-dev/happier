@@ -585,7 +585,7 @@ export function formatReadyAnswer(
     prefs?: VoiceContextFormatterPrefs,
 ): string {
     const sessionReference = formatSessionReference(sessionId, resolvePrefs(prefs));
-    return `Coding assistant finished working in ${sessionReference}. Its latest answer: ${JSON.stringify(answer)}\nTell the human now what it answered, and nothing it doesn't say. If it leaves their question open, say so. It says nothing about any other request.`;
+    return `Coding assistant finished working in ${sessionReference}. Its latest answer: ${JSON.stringify(answer)}\nTell the human now what it answered, and nothing it doesn't say. If it leaves their question open, say so. This update only reports the assistant’s work. Carry out any next action the person already asked you to take.`;
 }
 
 export function formatReadyEvent(
@@ -599,5 +599,5 @@ export function formatReadyEvent(
         : null;
     if (summary) return formatReadyAnswer(sessionId, summary, resolved);
     const sessionReference = formatSessionReference(sessionId, resolved);
-    return `Coding assistant finished working in ${sessionReference}. You don't have its answer.\nTell the human now that it finished and that the answer is in the Session. Don't say or guess what it answered. It says nothing about any other request.`;
+    return `Coding assistant finished working in ${sessionReference}. You don't have its answer.\nTell the human now that it finished and that the answer is in the Session. Don't say or guess what it answered. This update only reports the assistant’s work. Carry out any next action the person already asked you to take.`;
 }
