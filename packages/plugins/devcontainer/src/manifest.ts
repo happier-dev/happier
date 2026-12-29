@@ -14,7 +14,7 @@ import {
 import type { MachineProvisionerAuthorDefinitionV1, MachineProvisionerCheckResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { createDevcontainerProvider, DEVCONTAINER_PLUGIN_ID, DEVCONTAINER_PROVISIONER_ID } from './machine/provider.js';
 import { DevcontainerResourceSchema, DevcontainerReviewQuerySchema, DevcontainerNativeOperationSchema, DevcontainerRuntimeSchema, DEVCONTAINER_EFFECT_REVIEW_REQUIREMENT } from './machine/schemas.js';
-import { DevcontainerConfigUnreadable } from './machine/configuration.js';
+import { DevcontainerConfigUnreadable, DevcontainerReviewRefusal } from './machine/configuration.js';
 import { readDevcontainerEffectReview, readDevcontainerNativeEnvironment } from './machine/effectReview.js';
 import { RuntimeRepairInputSchema, runtimeRepairSources, installContainerRuntime, type RuntimeRepairInput } from './machine/runtimeRepair.js';
 import { createDevcontainerPreparation, devcontainerPreparationOperation, resolveDevcontainerPreparationInput, DevcontainerPreparationInputSchema, DevcontainerPreparedImageSchema, DevcontainerPreparationOperationSchema } from './machine/preparation.js';
@@ -218,10 +218,11 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
             ...(image ? { nativeFacts: { image: { id: image, title: image },
               ...('preparationGuest' in reviewed && reviewed.preparationGuest ? { preparationGuest: reviewed.preparationGuest } : {}) } } : {}) }, dimensions };
         } catch (error) {
-          if (error instanceof DevcontainerConfigUnreadable) {
+          if (error instanceof DevcontainerConfigUnreadable || error instanceof DevcontainerReviewRefusal) {
+            const fieldPath = error instanceof DevcontainerConfigUnreadable
+              ? (input.configuration?.kind === 'inline' ? 'configuration.config' : 'configPath') : error.fieldPath;
             return { base: { launch: input, available: false, prerequisites: [], guestPlatform: 'linux' as const,
-              unavailableReason: { code: error.code, status: error.message,
-                fieldPath: input.configuration?.kind === 'inline' ? 'configuration.config' : 'configPath' } }, dimensions };
+              unavailableReason: { code: error.code, status: error.message, ...(fieldPath ? { fieldPath } : {}) } }, dimensions };
           }
           if (code(error) === 'image_unavailable' && input.configuration?.kind === 'image') {
             return { base: { launch: input, available: false, prerequisites: [], guestPlatform: 'linux' as const,
