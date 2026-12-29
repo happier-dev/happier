@@ -55,7 +55,8 @@ export function createSyncBackedSubmitPort(syncRuntime: SyncSubmitRuntime = defa
                 serverId,
                 machineId,
                 getServerFeaturesSnapshot,
-                getMachine: (targetMachineId) => storage.getState().machines[targetMachineId],
+                getMachine: (targetMachineId, targetServerId) =>
+                    resolveServerScopedMachine(storage.getState(), targetServerId, targetMachineId),
             }),
         isMachineReachable: isSessionSubmitMachineReachable,
         canOwnerStartSession,

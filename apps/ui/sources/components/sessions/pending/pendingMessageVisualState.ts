@@ -415,13 +415,16 @@ export function getPendingDeliveryBlockedReasonPresentation(
         && (reason === 'provider_unavailable_before_acceptance' || conversationGoneIssue || neverTaken) && session
         ? resolveSessionStartFailureNotice({ issue: session.lastRuntimeIssue, sessionActive: session.active === true, session,
             queuedInputDeliverable: true, conversationGoneIssue }) : null;
-    const refusedStart = !cause && reason === 'session_input_target_unavailable'
-        ? presentSessionActivationFailure(readOwnStartFailure(message, session)) : null;
+    const refusedStart = !cause && !message.recipient
+        && (reason === 'session_input_target_unavailable' || reason === 'runtime_config_blocked')
+        ? presentSessionActivationFailure(readOwnStartFailure(message, session),
+            reason === 'runtime_config_blocked' ? message.pendingDeliveryRuntimeIssue : undefined) : null;
     // The Run this message waited for ended for a reason of its own; the message says it as that Run's row does.
     const endedRun = !cause && reason === 'session_input_target_unavailable' && message.pendingDeliveryRuntimeIssue
         ? presentExecutionRunFailureSummary({ code: message.pendingDeliveryRuntimeIssue.code,
             runtimeIssueV1: message.pendingDeliveryRuntimeIssue }) : null;
     const startNotPossible = !startFailure && refusedStart?.recovery === 'new_session' ? refusedStart : null;
+    const startNeedsModel = !startFailure && refusedStart?.recovery === 'choose_model' ? refusedStart : null;
     const lostInitialCloudReceipt = reason === 'delivery_outcome_uncertain'
         && message.pendingDeliveryRuntimeIssue?.code === 'cloud_initial_receipt_unknown';
     return {
@@ -451,8 +454,9 @@ export function getPendingDeliveryBlockedReasonPresentation(
             ...(startFailure ? { message: startFailure.message, statedByStartFailure: true as const } : {}),
             ...(endedRun ? { message: [endedRun.summary, endedRun.reset].filter(Boolean).join(' · ') } : {}),
             ...(startNotPossible ? { message: startNotPossible.message } : {}),
-            ...(continuation || startNotPossible ? { recovery: 'new_session' as const }
-                : reason === 'runtime_config_blocked' && !machineAccessRemoved ? { recovery: 'choose_account' as const } : {}),
+            ...(startNeedsModel ? { message: startNeedsModel.message, chooseModel: true as const }
+                : continuation || startNotPossible ? { recovery: 'new_session' as const }
+                    : reason === 'runtime_config_blocked' && !machineAccessRemoved ? { recovery: 'choose_account' as const } : {}),
         }),
         isUnknown:
             reason === 'unknown'

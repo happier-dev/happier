@@ -13,6 +13,7 @@ import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/
 import { createPendingMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
@@ -149,8 +150,9 @@ describe('Send now on an inactive shared Session', () => {
             storage.getState().upsertPendingMessage(sessionId, { ...original, pendingOutboxScope: lifetime.scope });
 
             const machine = storage.getState().machines[machineId];
-            if (startsByItself && machine) storage.setState({ machines: { ...storage.getState().machines,
-                [machineId]: { ...machine, daemonState: { ...machine.daemonState, daemonPendingSessionActivationSupported: true } } } });
+            if (startsByItself && machine) await publishMachineInventoryForTest(lifetime.scope, [
+                { ...machine, daemonState: { ...machine.daemonState, daemonPendingSessionActivationSupported: true } },
+            ]);
             if (startsByItself && owner) expect(await createSyncBackedSubmitPort().shouldDelegatePendingActivationToDaemon?.(
                 storage.getState().sessions[sessionId]!, lifetime.scope.serverId, machineId)).toBe(true);
 

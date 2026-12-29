@@ -339,11 +339,12 @@ describe('activatePendingInactiveSession', () => {
     expect(result.errorMessage).toMatch(/pool.*deleted/i);
   });
 
-  it('tells the person whose message waits that a saved secret is gone, without its name', () => {
-    expect(classifyPendingActivationSpawnResult(projectSpawnValidationFailure('saved_secret_unavailable', 'private'), 'session-1'))
-      .toEqual({ status: 'rejected', failureDetails: { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED',
-        runtimeReason: 'saved_secret_unavailable' } });
-  });
+  it.each(['saved_secret_unavailable', 'team_credential_provider_binding_unavailable'] as const)(
+    'reports a refused Session start as %s without private diagnostics', runtimeReason => {
+      expect(classifyPendingActivationSpawnResult(projectSpawnValidationFailure(runtimeReason, 'private'), 'session-1'))
+        .toEqual({ status: 'rejected', failureDetails: { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED',
+          runtimeReason } });
+    });
 
   it('settles an unavailable connected account pool with a closed cause and no private profile data', async () => {
     vi.mocked(fetchSessionByIdCompat).mockResolvedValue(createSession(false));

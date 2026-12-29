@@ -895,6 +895,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 requestedAt: request.body.requestedAt,
                 failureCode: request.body.failureCode,
                 failureDetails: request.query.failureDetails,
+                scopedReopen: request.restrictedMachineSessionAdmission?.kind === 'runtime-call',
                 diagnosticContext: { route: `${basePath}/activation/fail`,
                     callerMachineId: request.externalActionExecutionMachineId ?? null,
                     callerInstallationId: request.externalActionExecutionAuthorizationBinding?.installationId ?? null },

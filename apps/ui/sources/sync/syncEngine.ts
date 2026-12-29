@@ -6497,7 +6497,8 @@ class Sync {
                     serverId,
                     machineId,
                     getServerFeaturesSnapshot,
-                    getMachine: (targetMachineId) => storage.getState().machines[targetMachineId],
+                    getMachine: (targetMachineId, targetServerId) =>
+                        resolveServerScopedMachine(storage.getState(), targetServerId, targetMachineId),
                 });
             },
             isMachineReachable: (machineId, options) => {

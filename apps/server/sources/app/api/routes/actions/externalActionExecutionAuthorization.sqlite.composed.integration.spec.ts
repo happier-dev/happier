@@ -28708,6 +28708,52 @@ describe("external Action execution authorization", () => {
             } finally { await app.close(); }
         });
 
+        it.each([null, 'host_retired_before_dispatch'] as const)(
+            'records a refused scoped model reopen against existing input (%s) before any dispatch',
+            async (priorBlock) => {
+                const { app, fixture, guestBearer, sessionId, sibling, installedBearer, runtimeProof } = await startGuestSession();
+                try {
+                    await db.machine.update({ where: { id: fixture.machine.id }, data: { operationProtocolCapabilitiesRevision: 2,
+                        operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] },
+                            sessionInputAdmission: { protocolVersions: [1, 2] } } } });
+                    const localId = crypto.randomUUID();
+                    const headers = { authorization: `Bearer ${guestBearer}`, ...currentAccountStoredContentCompatibilityHeaders };
+                    const written = await app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/pending`, headers,
+                        payload: { localId, resumeWhenAvailable: false,
+                            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'still waiting' } } } } });
+                    expect(written.statusCode, written.body).toBe(200);
+                    const row = await db.sessionPendingMessage.update({ where: { sessionId_localId: { sessionId, localId } },
+                        data: { deliveryState: priorBlock ? 'blocked' : null, deliveryBlockedReason: priorBlock } });
+                    await db.session.update({ where: { id: sessionId }, data: { active: false, pendingBlockedCount: priorBlock ? 1 : 0 } });
+                    const code = 'team_credential_provider_binding_unavailable';
+                    const details = encodeURIComponent(JSON.stringify({ reason: 'spawn-rejected', runtimeReason: code }));
+                    const report = (requestedAt: number, bearer: string, proof: Record<string, string> = {}) => app.inject({
+                        method: 'POST', url: `/v2/sessions/${sessionId}/pending/activation/fail?failureDetails=${details}`,
+                        headers: { authorization: `Bearer ${bearer}`, ...proof },
+                        payload: { requestId: localId, requestedAt, failureCode: 'runtime_start_failed' },
+                    });
+                    const createdAt = row.createdAt.getTime();
+                    const denied = await report(createdAt, installedBearer, runtimeProof(sibling.id));
+                    expect(denied.statusCode, denied.body).toBeGreaterThanOrEqual(400);
+                    const wrongTime = await report(createdAt + 1, installedBearer, runtimeProof(sessionId));
+                    expect(wrongTime.statusCode, wrongTime.body).toBe(200);
+                    expect(wrongTime.json()).toMatchObject({ didFail: false });
+                    const account = await report(createdAt, guestBearer);
+                    expect(account.statusCode, account.body).toBe(200);
+                    expect(account.json()).toMatchObject({ didFail: false });
+                    const signed = await report(createdAt, installedBearer, runtimeProof(sessionId));
+                    expect(signed.statusCode, signed.body).toBe(200);
+                    expect(signed.json()).toMatchObject({ didFail: true });
+                    const read = await app.inject({ method: 'GET', url: `/v2/sessions/${sessionId}/pending`, headers });
+                    expect(read.statusCode, read.body).toBe(200);
+                    expect(read.json().pending).toEqual(expect.arrayContaining([expect.objectContaining({ localId,
+                        deliveryStatus: { status: 'blocked', reason: 'runtime_config_blocked', runtimeIssueV1: expect.objectContaining({ code }) },
+                    })]));
+                    expect(await db.session.findUniqueOrThrow({ where: { id: sessionId } })).toMatchObject({ pendingCount: 1, pendingBlockedCount: 1 });
+                } finally { await app.close(); }
+            },
+        );
+
         it('tells the guest\'s computer, when it comes back, which request waits for their Session, and nobody else', async () => {
             const { app, fixture, guest, guestBearer, sessionId, sibling, installedBearer, detailProof } = await startGuestSession();
             const machineId = fixture.machine.id;

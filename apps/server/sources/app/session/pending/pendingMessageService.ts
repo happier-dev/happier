@@ -4568,25 +4568,38 @@ export type MarkPendingActivationFailedResult =
 
 /** A failed resume proves no provider effect only while this input remains unclaimed. */
 async function blockUnclaimedPendingInputInTx(tx: Tx, sessionId: string, localId: string, reason: PendingDeliveryBlockedReason,
-    recipient: 'foreground' | 'activation' = 'foreground') {
+    recipient: 'foreground' | 'activation' = 'foreground',
+    scopedReopen?: Readonly<{ requestedAt: number; issue: SessionRuntimeIssueV1 }>) {
     const existing = await tx.sessionPendingMessage.findUnique({
         where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId },
-            ...(recipient === 'foreground' ? { targetExecutionRunId: null } : {}) },
-        select: { status: true, deliveryState: true, deliveryBlockedReason: true, providerAction: true, updatedAt: true, targetExecutionRunId: true },
+            ...(recipient === 'foreground' ? { targetExecutionRunId: null } : {}),
+            ...(scopedReopen ? { createdAt: new Date(scopedReopen.requestedAt), messageRole: 'user' } : {}) },
+        select: { status: true, deliveryState: true, deliveryBlockedReason: true, providerAction: true,
+            requestedAction: true, updatedAt: true, targetExecutionRunId: true },
     });
     if (!existing) return 'not-found' as const;
     if (existing.status === 'queued' && existing.deliveryState === 'blocked'
         && existing.deliveryBlockedReason === reason) return 'unchanged' as const;
-    if (existing.status !== 'queued' || existing.deliveryState !== null || existing.providerAction !== null) return 'conflict' as const;
+    if (scopedReopen) {
+        const action = normalizePendingRequestedActionV1(existing.requestedAction, 'stored');
+        if (action.kind === 'reset_start' || action.kind === 'recover_execution_run') return 'conflict' as const;
+    }
+    const returnedBeforeDispatch = scopedReopen && existing.deliveryState === 'blocked'
+        && existing.deliveryBlockedReason === 'host_retired_before_dispatch';
+    if (existing.status !== 'queued' || existing.providerAction !== null
+        || (existing.deliveryState !== null && !returnedBeforeDispatch)) return 'conflict' as const;
     const updated = await tx.sessionPendingMessage.updateMany({
-        where: { sessionId, localId, targetExecutionRunId: existing.targetExecutionRunId, status: 'queued', deliveryState: null,
-            providerAction: null, updatedAt: existing.updatedAt },
-        data: { deliveryState: 'blocked', deliveryBlockedReason: reason, deliveryFailure: getActivePrismaRuntime().DbNull },
+        where: { sessionId, localId, targetExecutionRunId: existing.targetExecutionRunId, status: 'queued', deliveryState: existing.deliveryState,
+            deliveryBlockedReason: existing.deliveryBlockedReason, providerAction: null, updatedAt: existing.updatedAt },
+        data: { deliveryState: 'blocked', deliveryBlockedReason: reason, deliveryFailure: scopedReopen
+            ? projectSessionRuntimeIssueMetadataV1(scopedReopen.issue) : getActivePrismaRuntime().DbNull },
     });
-    return updated.count === 1 ? existing.targetExecutionRunId === null ? 'blocked' as const : 'blocked-run' as const : 'conflict' as const;
+    if (updated.count !== 1) return 'conflict' as const;
+    if (returnedBeforeDispatch) return 'updated' as const;
+    return existing.targetExecutionRunId === null ? 'blocked' as const : 'blocked-run' as const;
 }
 
-/** Marks only the exact current waiting activation terminal-failed; stale reports are no-ops. */
+/** Applies a refusal to its exact waiting activation or to the exact undispatched input of a scoped reopen. */
 export async function markPendingActivationFailed(params: Readonly<{
     actorUserId: string;
     sessionId: string;
@@ -4602,6 +4615,8 @@ export async function markPendingActivationFailed(params: Readonly<{
     }>;
     /** Only the machine socket supplies this, from what it proved: the computer a guest's start waits for. */
     guestStartComputer?: ProvenMachineInstallation;
+    /** Only the authenticated Session runtime call can report a reopen without a waiting activation. */
+    scopedReopen?: boolean;
     /** Authenticated route facts only; an Account bearer has no Machine identity. */
     diagnosticContext?: Readonly<{ route: string; callerMachineId: string | null; callerInstallationId: string | null }>;
 }>): Promise<MarkPendingActivationFailedResult> {
@@ -4689,8 +4704,24 @@ export async function markPendingActivationFailed(params: Readonly<{
             }
             const session = await tx.session.findUniqueOrThrow({
                 where: { id: params.sessionId },
-                select: { pendingCount: true, pendingBlockedCount: true, pendingVersion: true },
+                select: { active: true, pendingActivationStatus: true, pendingCount: true, pendingBlockedCount: true, pendingVersion: true },
             });
+            const runtimeReason = params.failureDetails?.runtimeReason;
+            if (!didFail && params.scopedReopen && !session.active && session.pendingActivationStatus !== 'waiting'
+                && blockedReason === 'runtime_config_blocked' && runtimeReason === 'team_credential_provider_binding_unavailable') {
+                // A scoped runner can reopen for input that arrived while its predecessor was active. Its report
+                // names that input's creation time because no Home activation was armed for it.
+                const block = await blockUnclaimedPendingInputInTx(tx, params.sessionId, params.requestId, blockedReason, 'foreground', {
+                    requestedAt: params.requestedAt,
+                    issue: { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', code: runtimeReason,
+                        occurredAt: Date.now() },
+                });
+                if (block === 'blocked' || block === 'updated') {
+                    const state = await applyPendingSessionStateChange({ tx, sessionId: params.sessionId,
+                        pendingBlockedCountDelta: block === 'blocked' ? 1 : 0 });
+                    return { ok: true, didFail: true, ...state } as const;
+                }
+            }
             const recipientCursors = didFail
                 ? await markPendingStateChangedRecipients({
                     tx,
@@ -4700,7 +4731,8 @@ export async function markPendingActivationFailed(params: Readonly<{
                     pendingVersion: session.pendingVersion,
                 })
                 : [];
-            return { ok: true, didFail, ...session, recipientCursors } as const;
+            return { ok: true, didFail, pendingCount: session.pendingCount, pendingBlockedCount: session.pendingBlockedCount,
+                pendingVersion: session.pendingVersion, recipientCursors } as const;
         }));
     } catch (error) {
         if (params.managedController && error instanceof ManagedMachineError) throw error;

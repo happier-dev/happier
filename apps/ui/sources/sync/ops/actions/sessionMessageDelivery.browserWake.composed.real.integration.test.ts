@@ -57,11 +57,12 @@ beforeAll(async () => {
 afterAll(async () => { if (database) await database.close(); });
 
 it.each([
+    { entry: 'Send now', policy: 'when_available', starts: true },
     { entry: 'composer', policy: 'when_available', starts: true },
     { entry: 'composer', policy: 'online_only', starts: false },
     { entry: 'composer', policy: 'manual', starts: false },
     { entry: 'another sign-in', policy: 'when_available', starts: true },
-] as const)('handles $entry after Stop and offline reconnect ($policy)', async ({ entry, policy, starts }) => {
+] as const)('handles $entry with an offline reconnect ($policy)', async ({ entry, policy, starts }) => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const firstToken = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, active: false,
@@ -69,7 +70,8 @@ it.each([
             host: 'browser-wake', platform: 'linux', happyCliVersion: 'test', homeDir: tmpdir(), happyHomeDir: tmpdir(),
         }), dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
         operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } } } });
-    const metadata = writeSessionExplicitStopV1ToMetadata(createTestMetadata({ machineId: machine.id, path: tmpdir() }),
+    const initialMetadata = createTestMetadata({ machineId: machine.id, path: tmpdir() });
+    const metadata = entry === 'Send now' ? initialMetadata : writeSessionExplicitStopV1ToMetadata(initialMetadata,
         { v: 1, cause: 'explicit_stop', requestId: 'stopped-before-send', requestedAtMs: Date.now() - 1 });
     const stored = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
         credentials: { token: 'unused', encryption: null }, accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata, agentState: null });
@@ -108,9 +110,31 @@ it.each([
     try {
         const serverId = homes.homes.home!.id;
         await publishMachineInventoryForTest({ serverId, accountId: account.id }, [createMachineFixture({ id: machine.id,
-            active: false, activeAt: Date.now(), presenceProtocolVersion: 1, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER })]);
+            active: false, activeAt: Date.now(), presenceProtocolVersion: 1, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+            ...(entry === 'Send now' ? { access: { custodian: { accountId: account.id, displayName: 'Machine owner' },
+                role: 'manage', resourceMode: 'plain', accessState: 'ready', effectiveAccessClass: 'restricted', sessionStart: 'scoped' } } : {}) })]);
         const { sync } = await import('@/sync/sync');
-        await sync.submitMessage(session.id, 'Go on', undefined, undefined, { serverId, localId: 'after-stop' });
+        if (entry === 'Send now') {
+            const queued = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending`,
+                headers: { authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
+                payload: { localId: 'after-stop', content: { t: 'plain', v: { role: 'user',
+                    content: { type: 'text', text: 'Go on' } } }, requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: false } });
+            expect(queued.statusCode, queued.body).toBe(200);
+            const blocked = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending/after-stop/delivery/block`,
+                headers: { authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
+                payload: { reason: 'session_input_target_unavailable' } });
+            expect(blocked.statusCode, blocked.body).toBe(200);
+            await sync.ensureSessionVisibleForMessageRoute(session.id, { serverId, forceRefresh: true, hydrateMessages: false });
+            // The child cannot start until this one press has finished. The Home's waiting input must survive the gap.
+            await expect.soft(sync.sendPendingMessageNow(session.id, {
+                localId: 'after-stop', createdAt: queued.json().pending.createdAt, text: 'Go on', rawRecord: {},
+            }, { serverId })).resolves.toEqual({ type: 'retry_scheduled' });
+            await expect(db.session.findUnique({ where: { id: session.id } })).resolves.toMatchObject({
+                pendingActivationStatus: 'waiting', pendingActivationRequestId: 'after-stop', pendingBlockedCount: 0,
+            });
+        } else {
+            await sync.submitMessage(session.id, 'Go on', undefined, undefined, { serverId, localId: 'after-stop' });
+        }
     } finally {
         await homes.dispose();
     }
@@ -136,6 +160,23 @@ it.each([
             },
         }));
         expect(resumed).toEqual(starts ? [{ sessionId: session.id, personMessageAt: queued[0]!.createdAt.getTime() }] : []);
+        if (entry === 'Send now') {
+            const { createSessionPublisherPresence } = await import('../../../../../server/sources/app/presence/sessionPublisherPresence');
+            const { materializeNextPendingMessage } = await import('../../../../../server/sources/app/session/pending/materializeNextPendingMessage');
+            const { resolveAcceptedPendingDelivery } = await import('../../../../../server/sources/app/session/pending/pendingMessageService');
+            const binding = { accountId: account.id, machineId: machine.id, sessionId: session.id };
+            const publisher = await createSessionPublisherPresence().registerPublisher({ socket: {}, binding,
+                completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+            if (publisher.status !== 'registered') throw new Error('Expected the started runner');
+            const publisherAuthority = { ...binding, committedFence: publisher.committedFence };
+            const take = () => materializeNextPendingMessage({ actorUserId: account.id, sessionId: session.id, publisherAuthority,
+                deliveryTiming: 'after_foreground_ready', deliveryState: 'provider', foregroundState: 'ready' });
+            expect(await take()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'after-stop' } });
+            expect(await resolveAcceptedPendingDelivery({ actorUserId: account.id, sessionId: session.id, localId: 'after-stop',
+                publisherAuthority })).toMatchObject({ ok: true });
+            expect(await take()).toMatchObject({ ok: true, didMaterialize: false });
+            expect(await db.sessionMessage.count({ where: { sessionId: session.id, localId: 'after-stop' } })).toBe(1);
+        }
     } finally {
         restoreTransport();
     }

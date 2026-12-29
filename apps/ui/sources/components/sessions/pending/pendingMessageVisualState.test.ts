@@ -515,6 +515,26 @@ describe('getPendingMessageVisualState', () => {
         });
     });
 
+    it('offers the model picker on the message whose reopen was refused by the shared model', () => {
+        const code = 'team_credential_provider_binding_unavailable';
+        const message = pendingMessage({ pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'runtime_config_blocked' });
+        const fromActivation = getPendingMessageVisualState(message, { session: {
+            active: false, activeAt: 1,
+            pendingActivationAuthorization: { status: 'failed', failureCode: 'runtime_start_failed',
+                requestId: message.localId ?? message.id, requestedAt: 2 },
+            pendingActivationFailureDetails: { reason: 'spawn-rejected', runtimeReason: code },
+        } });
+        const fromReturnedInput = getPendingMessageVisualState({ ...message, pendingDeliveryRuntimeIssue: {
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', code, occurredAt: 2,
+        } });
+        for (const visual of [fromActivation, fromReturnedInput]) {
+            expect(visual.deliveryBlockedPresentation).toMatchObject({
+                message: t('session.startFailure.cause.teamCredential'), chooseModel: true,
+            });
+            expect(pendingMessageStatesBlockedReason(visual)).toBe(true);
+        }
+    });
+
     it('gives an untyped runtime-config block one Session-level message without inventing account recovery', () => {
         const blocked = pendingMessage({ pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'runtime_config_blocked' });
         // The row defers: its reason belongs to the Session's account, said once with its next action.

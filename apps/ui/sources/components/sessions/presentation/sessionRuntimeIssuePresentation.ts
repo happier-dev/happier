@@ -642,6 +642,7 @@ const PROVIDER_REFUSAL_RECOVERIES: Readonly<Partial<Record<string, 'review_conne
     provider_account_grant_stale: 'review_connection',
     provider_not_enabled_on_machine: 'review_connection',
     provider_machine_grant_stale: 'review_connection',
+    team_credential_provider_binding_unavailable: 'choose_model',
     provider_connection_not_found: 'choose_model',
     provider_model_not_found: 'choose_model',
 } satisfies Partial<Record<ProviderErrorCodeV1, 'review_connection' | 'choose_model'>>;
