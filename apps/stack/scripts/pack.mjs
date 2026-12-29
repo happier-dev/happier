@@ -416,12 +416,17 @@ async function resolvePackSandboxSourceRelDirsFromWorkspaceStaging({
       }
     }
   }
-  // The CLI prepack publisher is a build owner, not a migration-tree utility.
-  // Retain its entrypoint and canonical publisher module whenever a package
-  // prepack reaches that owner from the temporary sandbox.
+  // Workspace prepack loads these build owners through the shared compiler
+  // and dependency builder, including when the candidate is only an SDK.
   const canonicalBuildOwnerRelDirs = [
     'apps/cli/scripts/buildSharedDeps.mjs',
     'apps/cli/scripts/build-owned',
+    'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs',
+    'apps/stack/scripts/build',
+    'apps/ui/scripts/localeAssetPaths.cjs',
+    'apps/ui/scripts/sourcePluginUiGraph.mjs',
+    'apps/ui/scripts/sourceUiAssetPaths.mjs',
+    'scripts/plugins/publishable.mjs',
   ];
   const canonicalBuildOwnerSourceRelDirs = [];
   for (const relativePath of canonicalBuildOwnerRelDirs) {
@@ -1339,11 +1344,11 @@ async function applyPublicationPackSandboxTransform({
       `${JSON.stringify({ ...workspaceManifest, version: dependencyVersion }, null, 2)}\n`,
     );
   }
-  await rewritePublishedExampleInputs({ sandboxPackDir, config });
+  await rewritePublishedExampleInputs({ sandboxPackDir, config, packageVersion });
   await removePackSandboxTestFiles(sandboxPackDir);
 }
 
-async function rewritePublishedExampleInputs({ sandboxPackDir, config }) {
+async function rewritePublishedExampleInputs({ sandboxPackDir, config, packageVersion }) {
   const exampleRoot = join(sandboxPackDir, 'examples');
   if (!(await pathExists(exampleRoot))) return;
   for (const entry of await readdir(exampleRoot, { withFileTypes: true })) {
@@ -1365,7 +1370,9 @@ async function rewritePublishedExampleInputs({ sandboxPackDir, config }) {
         for (const [dependencyName, dependencyVersion] of Object.entries(entries)) {
           if (!dependencyName.startsWith(INTERNAL_PACKAGE_PREFIX)) continue;
           if (dependencyVersion !== WORKSPACE_SOURCE_DEPENDENCY_VERSION) continue;
-          const publishedVersion = config.exampleDependencyVersions[dependencyName];
+          const publishedVersion = dependencyName === config.expectedPackageName
+            ? packageVersion
+            : config.exampleDependencyVersions[dependencyName];
           if (publishedVersion === undefined) {
             // The reader installs this example from the published tarball, so
             // the release owner must either supply the exact published version

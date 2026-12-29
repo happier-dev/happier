@@ -547,7 +547,6 @@ test('exportPackSandboxTarball publishes shipped examples with the exact publish
     await writeFile(join(sandboxExampleDir, 'README.md'), sourceExampleReadme);
 
     const exampleDependencyVersions = {
-      '@happier-dev/plugin-sdk': candidateVersion,
       '@happier-dev/plugin-ui': candidateVersion,
     };
     await exportPackSandboxTarball({
@@ -2398,10 +2397,31 @@ test('exportPackSandboxTarball reaches a canonical CLI prepack owner without the
     );
     const cliBuildOwnerDir = join(monorepoRoot, 'apps', 'cli', 'scripts', 'build-owned');
     await mkdir(cliBuildOwnerDir, { recursive: true });
+    await cp(
+      new URL('../../cli/scripts/build-owned/bundledPluginMembership.ts', import.meta.url),
+      join(cliBuildOwnerDir, 'bundledPluginMembership.ts'),
+    );
+    const pluginPolicyDir = join(monorepoRoot, 'scripts', 'plugins');
+    await mkdir(pluginPolicyDir, { recursive: true });
+    await cp(new URL('../../../scripts/plugins/publishable.mjs', import.meta.url),
+      join(pluginPolicyDir, 'publishable.mjs'));
+    for (const relativePath of [
+      'build/source_author_inputs.mjs',
+      'utils/fs/cached_file_digest.mjs',
+    ]) {
+      const target = join(monorepoRoot, 'apps', 'stack', 'scripts', relativePath);
+      await mkdir(dirname(target), { recursive: true });
+      await cp(new URL(relativePath, import.meta.url), target);
+    }
     await writeFile(
       join(monorepoRoot, 'apps', 'cli', 'scripts', 'buildSharedDeps.mjs'),
       [
+        "import { fileURLToPath } from 'node:url';",
+        "import { readSourceRuntimeDependencyIdentity } from '../../stack/scripts/build/source_author_inputs.mjs';",
+        "import { readBundledPluginPackageNames } from './build-owned/bundledPluginMembership.ts';",
         "import { publishCanonicalPrepackProof } from './build-owned/prepackPublisher.mjs';",
+        "readBundledPluginPackageNames(fileURLToPath(new URL('../../../', import.meta.url)));",
+        "readSourceRuntimeDependencyIdentity({ imports: [] });",
         "await publishCanonicalPrepackProof({ packageRoot: process.cwd() });",
         '',
       ].join('\n'),
