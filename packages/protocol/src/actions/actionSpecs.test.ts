@@ -169,6 +169,20 @@ it('advertises a Session name for a named Voice send and allows the bound Sessio
   expect(accepts({ message: 'Run the tests.' })).toBe(true);
 });
 
+it('advertises the distinction between returning an answer later and waiting in Voice on the reply parameter', () => {
+  const parameters = projectVoiceActionToolParameters(getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1));
+  expect(parameters.properties).toMatchObject({
+    reply: {
+      enum: ['none', 'wait', 'return'],
+      description: expect.stringMatching(/return.+later.+wait.+Voice/s),
+    },
+  });
+  const accepts = new Ajv2020({ strict: false, validateFormats: false }).compile(parameters);
+  for (const reply of ['none', 'wait', 'return']) {
+    expect(accepts({ sessionTitle: 'Release notes', message: 'What did the checks find?', reply })).toBe(true);
+  }
+});
+
 it('routes a cold prepared preview Create through its canonical Machine approval owner', () => {
   const spec = getActionSpec('deployments.environments.create');
   const input = spec.inputSchema.parse({ serverId: 'home', projectSourceId: 'source', requestKey: 'preview-head-a',
