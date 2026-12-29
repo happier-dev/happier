@@ -28,7 +28,7 @@ import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
 import { readExternalActionRequesterAccountContentDemandV1 } from '../actions/actionSpecs.js';
 import { isAgentStartActionV1 } from '../actions/agentStartActions.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
-import { MachineSetupApplyInputV1Schema, machineSetupTargetHasApps, readMachineSetupNativeTarget } from '../machines/managed/actionsV1.js';
+import { MachineSetupApplyInputV1Schema, machineSetupTargetHasApps, readMachineSetupNativeTarget, type MachineSetupApplyTargetV1 } from '../machines/managed/actionsV1.js';
 import type { MachineAccessRoleV1 } from '../machines/machineAccessV1.js';
 import { hasOnlyLocalSetupSources } from '../machines/setup/machineSetupSourcesV1.js';
 import { readHeldWorkflowSetupRefusalV1 } from './workflowSessionContentPlacementV1.js';
@@ -248,6 +248,13 @@ function visitWorkflowDefinitionStartChoicesV1({ root, inputs, read }: WorkflowD
   visit(root, supplied, new Set(), []);
 }
 
+/** Whether a computer can apply this Setup for another person from the request alone, without anything from their Account. */
+export function isMachineSetupIndependentOfRequesterAccountV1(setup: MachineSetupApplyTargetV1): boolean {
+  return !setup.candidatePreset && !setup.preset && !setup.repair
+    && !machineSetupTargetHasApps(setup) && hasOnlyLocalSetupSources(setup.sources)
+    && !setup.sources.some(source => readHeldWorkflowSetupRefusalV1(source.setup));
+}
+
 /** Someone who may manage the computer can apply reviewed, install-only Setup on it without Account content. */
 export function doesRestrictedWorkflowStepNeedRequesterAccountV1(
   request: Parameters<typeof readExternalActionRequesterAccountContentDemandV1>[0]
@@ -257,10 +264,8 @@ export function doesRestrictedWorkflowStepNeedRequesterAccountV1(
     const input = MachineSetupApplyInputV1Schema.safeParse(request.input);
     const setup = input.success ? readMachineSetupNativeTarget(input.data) : undefined;
     // Without exclusions, or with removals, the computer would first need another review.
-    if (setup?.machineId === request.machineId && !setup.candidatePreset && !setup.preset && !setup.repair
-      && setup.exclusions !== undefined && setup.removeItemKeys === undefined
-      && !machineSetupTargetHasApps(setup) && hasOnlyLocalSetupSources(setup.sources)
-      && !setup.sources.some(source => readHeldWorkflowSetupRefusalV1(source.setup))) return false;
+    if (setup?.machineId === request.machineId && setup.exclusions !== undefined && setup.removeItemKeys === undefined
+      && isMachineSetupIndependentOfRequesterAccountV1(setup)) return false;
   }
   return Boolean(readExternalActionRequesterAccountContentDemandV1(request));
 }

@@ -2,6 +2,7 @@ import { isPressedMachineSetupStepV1, isReviewedMachineSetupCodecV1 } from '@hap
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1, isMachineSetupOperationActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MachineSetupApplyInputV1Schema, MachineSetupCombinedPlanInputV1Schema, MachineSetupCombinedPlanResultV1Schema, MachineSetupPlanResultV1Schema, buildMachineSetupTargetApplyInput, machineSetupPlanInputFromApplyTargetV1, machineSetupTargetHasApps, readMachineSetupNativeTarget, type MachineSetupApplyInputV1, type MachineSetupApplyTargetV1, type MachineSetupCombinedPlanResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { isMachineSetupIndependentOfRequesterAccountV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { resolveCombinedActionWorkflowHostV1, prepareWorkflowRunStartV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { deriveBackupReceiverSetupRunIdV1, deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import type { ActionApprovedOperationAdmissionV1, ActionExecutorContext, ActionExecutorDeps, WorkflowActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
@@ -118,6 +119,20 @@ async function isNativeMachineSetupApply(input: MachineSetupApplyInputV1, contex
     && parent.data.targets.some(reviewed => sameStrictJsonValue(buildMachineSetupTargetApplyInput(reviewed), input)));
 }
 
+/** Another person who may manage this computer asked it for their own Setup, which preparation has just reviewed. Starting a Run
+ * for them takes their Account keys, which never come to somebody else's computer, so a Setup that needs nothing of their Account
+ * is applied here. Any other one still goes to that Run and is refused there. */
+function isOtherPersonsLocalSetupApply(input: MachineSetupApplyInputV1, context: ActionExecutorContext): boolean {
+  const target = readMachineSetupNativeTarget(input);
+  const binding = context.externalActionExecutionAuthorization?.binding;
+  return target !== undefined && binding !== undefined && 'authentication' in binding && binding.accountId !== binding.custodianAccountId
+    && binding.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 && binding.requestId === context.actionRequestId
+    && !binding.workflowActionOrigin && context.actionCaller?.kind !== 'workflowRun'
+    && binding.admittedMachineRole === 'manage'
+    && binding.machineId === target.machineId && binding.serverIdentityId === target.homeId
+    && isMachineSetupIndependentOfRequesterAccountV1(target);
+}
+
 /** Forward the source host's reviewed Backup receiver Setup Apply over Machine RPC
  * so the named receiver composes and owns its combined Setup Workflow Run. */
 function isBackupReceiverSetupApplyRemoteForward(
@@ -142,16 +157,24 @@ function isBackupReceiverSetupApplyRemoteForward(
     });
 }
 
-/** Only a freshly opened exact reviewed leaf, issued creation continuation, or remote Backup receiver child dispatches via native. */
+/** Only a freshly opened exact reviewed leaf, issued creation continuation, remote Backup receiver child, or another person's local Setup dispatches via native. */
 export function createMachineSetupApplyDispatcher(params: Readonly<{
   readDeps(): ActionExecutorDeps;
   localMachineId?: string;
   native: NonNullable<ActionExecutorDeps['machineSetupApply']>;
   compose: NonNullable<ActionExecutorDeps['machineSetupApply']>;
 }>): NonNullable<ActionExecutorDeps['machineSetupApply']> {
-  return async request => isBackupReceiverSetupApplyRemoteForward(request.input, request.context, params.localMachineId)
-    || await isNativeMachineSetupApply(request.input, request.context, params.readDeps, request.approvedOperation)
-    ? params.native(request) : params.compose(request);
+  return async request => {
+    if (isOtherPersonsLocalSetupApply(request.input, request.context)) {
+      // They get the operation at once, as from a started Run, and read its outcome there.
+      const acceptance = request.context.operationAcceptance;
+      acceptance?.accept({ operationId: acceptance.operationId });
+      return params.native(request);
+    }
+    return isBackupReceiverSetupApplyRemoteForward(request.input, request.context, params.localMachineId)
+      || await isNativeMachineSetupApply(request.input, request.context, params.readDeps, request.approvedOperation)
+      ? params.native(request) : params.compose(request);
+  };
 }
 
 /** Setup leaves release their native custody before independently admitted app leaves. */
