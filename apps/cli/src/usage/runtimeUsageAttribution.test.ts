@@ -121,7 +121,8 @@ describe('runtime usage attribution producer → host → ingest', () => {
             sessionInput: { ...binding, bootstrap: { ...binding.bootstrap, runtimeDescriptorV1: descriptor } },
             createSessionHostServiceOwners,
             createInvocationServices: async () => ({ ...unavailable, http,
-                connectedAccounts: { ...unavailable.connectedAccounts, getBinding: async () => null },
+                connectedAccounts: { ...unavailable.connectedAccounts, getBinding: async () => null,
+                    materialize: async () => ({ kind: 'httpHeaders', headers: { authorization: 'Basic fixture' } }) },
                 logger: { ...unavailable.logger, warn() {} },
             }),
         });
