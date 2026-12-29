@@ -109,6 +109,8 @@ Remote mode has **three runtimes**:
 
 Selection order is: unified terminal when enabled, otherwise Agent SDK, otherwise legacy. Happier chooses the runtime when the Claude session starts and keeps it for the life of that session, so changing the setting affects the next Claude session you start rather than one already running.
 
+In unreleased 0.3 development builds, when a prompt hook blocks a message in Agent SDK remote mode, Happier marks the turn as failed and shows the hook’s reason. You can send another message in the same Session. A blocked prompt also fails the background Run turn or Workflow step that submitted it.
+
 The unified terminal runtime is a **remote** mode, not local mode: Happier drives it from the app, while still giving you a real Claude Code TUI to attach to and type in. Happier reads the composer before every write so an app message never lands on top of what you are typing.
 
 ## Start in Happier, continue in the terminal

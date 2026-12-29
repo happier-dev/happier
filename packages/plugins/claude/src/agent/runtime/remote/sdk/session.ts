@@ -2706,9 +2706,20 @@ export function createClaudeAgentSdkTurnOperations(
                 // This synthetic diagnostic precedes the authoritative result. A helper has no such result here.
                 if (isSdkAssistantMessage(message) && message.error === 'max_output_tokens'
                     && isClaudePrimaryNativeActivity(message)) continue;
-                const nextProviderFailure: ClaudeProviderFailureEvidence | null = providerRetryAuthFailure
-                    ? { ...providerRetryAuthFailure, preview: providerRetryAuthFailure.sanitizedPreview ?? null }
-                    : readProviderFailureEvidence(message, rejectedAllowance, usesConfiguredProvider);
+                const blockedPrompt = isSdkSystemMessage(message) && systemSubtype === 'informational'
+                    && isRecord(message.prompt_submit_outcome) && message.prompt_submit_outcome.kind === 'blocked_by_hook'
+                    ? message.prompt_submit_outcome : null;
+                // The hook notice is authoritative. Claude's later successful result echoes the rejected input.
+                const hookRefusal = blockedPrompt && readForegroundTurnId() && isClaudePrimaryNativeActivity(message)
+                    ? sanitizeProviderErrorPreview(blockedPrompt.reason) ?? 'UserPromptSubmit operation blocked by hook'
+                    : null;
+                const nextProviderFailure: ClaudeProviderFailureEvidence | null = hookRefusal
+                    ? { code: 'blocked_by_hook', source: 'agent_session_error', preview: hookRefusal,
+                        failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error',
+                            providerErrorMessage: hookRefusal } }
+                    : providerRetryAuthFailure
+                        ? { ...providerRetryAuthFailure, preview: providerRetryAuthFailure.sanitizedPreview ?? null }
+                        : readProviderFailureEvidence(message, rejectedAllowance, usesConfiguredProvider);
                 observeSessionWorkStateMessage(message);
                 if (isSdkSystemMessage(message) && message.subtype === 'model_refusal_fallback'
                     && isClaudePrimaryNativeActivity(message)) {
@@ -2729,9 +2740,6 @@ export function createClaudeAgentSdkTurnOperations(
                     && isSdkSystemMessage(message);
                 if (isSessionNotice && !isReplayClaudeAgentSdkMessage(message)) {
                     let warning: string | null = null;
-                    // The result carries a blocked prompt's explanation on both surfaces.
-                    const blockedPrompt = isRecord(message.prompt_submit_outcome)
-                        && message.prompt_submit_outcome.kind === 'blocked_by_hook';
                     if (message.subtype === 'model_refusal_fallback'
                         || (message.subtype === 'informational' && message.level === 'warning' && !blockedPrompt)) {
                         warning = sanitizeProviderErrorPreview(message.content);
@@ -2945,7 +2953,7 @@ export function createClaudeAgentSdkTurnOperations(
                     publishSteerAvailability();
                     reconcileProviderTaskRuntimeActivityForCurrentQuery('provider-error');
                     publishProviderFailureTerminal(nextProviderFailure);
-                    const providerError = createProviderFailureError(nextProviderFailure);
+                    const providerError = hookRefusal ? new Error(hookRefusal) : createProviderFailureError(nextProviderFailure);
                     lastTurnCompletionFailure = providerError;
                     completion.reject(providerError);
                     if (waitingTurn?.query !== turnQuery) return;
