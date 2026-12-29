@@ -61,7 +61,7 @@ import { enforceMemoryDiskBudgets } from './enforceMemoryDiskBudgets';
 import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
 import type { EmbeddingsProviderResolution } from './deepIndex/embeddings/embeddingsProviderTypes';
 import { fetchMemorySemanticTranscriptPage } from './transcript/fetchSemanticPage';
-import { storedTranscriptRolesForPolicy } from './transcript/contentPolicy';
+import { resolveDeepMemoryContentPolicy, storedTranscriptRolesForPolicy } from './transcript/contentPolicy';
 import type { MemoryIndexableTranscriptItem } from './transcript/indexableItem';
 import { AccountEncryptionMaterialUnavailableError } from '@/api/client/encryptionKey';
 import { ensureProtectedLocalStateDirectory } from '@/utils/fs/protectedLocalState';
@@ -404,9 +404,7 @@ export async function createMemoryIndexer(params: Readonly<{
   const resolveTier1IndexPolicy = (value: MemorySettingsV1) => resolveMemoryIndexPolicy(value);
   const resolveDeepIndexPolicy = (value: MemorySettingsV1) => resolveMemoryIndexPolicy({
     ...value,
-    contentPolicy: value.deep.includeToolOutput
-      ? { ...value.contentPolicy, includeToolOutputs: true }
-      : value.contentPolicy,
+    contentPolicy: resolveDeepMemoryContentPolicy(value),
   });
 
   const observeSessions = async (sessionIds: readonly string[], signal?: AbortSignal): Promise<void> => {

@@ -206,6 +206,59 @@ describe('rpcHandlers.memory (window retrieval)', () => {
     expect(fetchSessionByIdMock).toHaveBeenCalledWith(expect.objectContaining({ signal: controller.signal }));
   });
 
+  it('uses the Deep tool-output setting for Session citation windows', async () => {
+    const sessionId = 'sess-deep-citation';
+    const output = 'distinctive inline result';
+    readStoredCredentialsMock.mockResolvedValue({ token: 'token-memory-window', encryption: null });
+    fetchSessionByIdMock.mockResolvedValue(createSessionRecordFixture({
+      id: sessionId, active: true, activeAt: 1, metadata: '{}', encryptionMode: 'plain',
+    }));
+    fetchEncryptedTranscriptMessagesPageMock.mockResolvedValue({
+      hasMore: false,
+      nextBeforeSeq: null,
+      nextAfterSeq: null,
+      messages: [
+        {
+          seq: 1, createdAt: 1_000, messageRole: 'user',
+          content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'ordinary context' } } },
+        },
+        {
+          seq: 2, createdAt: 2_000, messageRole: 'agent',
+          content: { t: 'plain', v: {
+            role: 'agent',
+            content: { type: 'acp', agentId: 'codex', data: { type: 'tool-result', callId: 'call-1', output } },
+          } },
+        },
+      ],
+    });
+
+    const worker = createMemoryWorker();
+    const settings = worker.getSettings();
+    let indexMode: 'hints' | 'deep' = 'hints';
+    const manager = new RpcHandlerManager({ scopePrefix: 'machine_1', encryptionMode: 'plain', logger: () => {} });
+    registerMachineMemoryRpcHandlers({
+      rpcHandlerManager: manager,
+      memoryWorker: {
+        ...worker,
+        getSettings: () => ({
+          ...settings, indexMode, deep: { ...settings.deep, includeToolOutput: true },
+        }),
+      },
+    });
+    const readWindow = async () => MemoryWindowV1Schema.parse(await manager.handleRequest({
+      method: `machine_1:${RPC_METHODS.DAEMON_MEMORY_GET_WINDOW}`,
+      params: { v: 1, sessionId, seqFrom: 1, seqTo: 2 },
+    })).snippets[0]?.text;
+
+    const hints = await readWindow();
+    expect(hints).toContain('ordinary context');
+    expect(hints).not.toContain(output);
+
+    indexMode = 'deep';
+    const deep = await readWindow();
+    expect(deep).toContain(output);
+  });
+
   it.each(['implicit', 'explicit'] as const)('retains newer messages across short native pages when the open is %s', async (opening) => {
     const source = { type: 'external_transcript', agentId: 'pi', sourceKey: 'local', nativeSessionId: 'native' } as const;
     const item = (createdAtMs: number) => ({

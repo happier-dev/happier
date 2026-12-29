@@ -1,3 +1,4 @@
+import type { MemorySettingsV1 } from '@happier-dev/protocol';
 import { SESSION_MEMORY_TRANSCRIPT_ROLES } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 
 import type { StoredTranscriptRole } from '@/session/services/transcript/semanticTranscriptItem';
@@ -26,6 +27,12 @@ export function normalizeMemoryContentPolicy(policy?: MemoryContentPolicy | null
     includeToolSummaries: policy?.includeToolSummaries === true,
     includeToolOutputs: policy?.includeToolOutputs === true,
   };
+}
+
+export function resolveDeepMemoryContentPolicy(settings: MemorySettingsV1): MemorySettingsV1['contentPolicy'] {
+  return settings.deep.includeToolOutput
+    ? { ...settings.contentPolicy, includeToolOutputs: true }
+    : settings.contentPolicy;
 }
 
 export function transcriptRolesForPolicy(policy: Required<MemoryContentPolicy>): Array<'user' | 'assistant'> {
