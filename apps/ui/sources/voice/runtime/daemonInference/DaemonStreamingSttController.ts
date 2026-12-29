@@ -39,7 +39,7 @@ export type DaemonStreamingSttControllerDeps = Readonly<{
     endpointController?: TurnEndpointController;
     webVad?: Readonly<{
         controller: WebVadController;
-        getPolicy: (sessionId: string) => TurnEndpointPolicy | null;
+        getPolicy: () => TurnEndpointPolicy | null;
     }>;
     recordStartFailure?: (error: unknown, context: Readonly<{ step: DaemonSpeechStreamStartStep }>) => void;
 }>;
@@ -374,7 +374,7 @@ export function createDaemonStreamingSttController(
                 },
             });
             const vadPolicy = sessionId && capturePurpose === 'conversation'
-                ? deps.webVad?.getPolicy(sessionId)
+                ? deps.webVad?.getPolicy()
                 : null;
             const vad = deps.webVad?.controller;
             // The acoustic detector follows this turn's PCM capture while its

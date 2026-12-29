@@ -670,10 +670,9 @@ export function createLocalVoiceCaptureOwner(
                 endpointController: createEndpointController(),
                 getSettings: getCaptureSettings,
                 webVad: {
-                    getPolicy: sessionId => (
-                        runtimeTurnPolicyController.isHandsFreeCaptureSession({ provider: 'local_neural', sessionId })
-                        && isVoiceBargeInEnabled(getCaptureSettings())
-                    ) ? resolveHandsFreeTurnEndpointPolicy() : null,
+                    getPolicy: () => isVoiceBargeInEnabled(getCaptureSettings())
+                        ? resolveHandsFreeTurnEndpointPolicy()
+                        : null,
                     controller: createWebVadController({
                         reuseDuringCapture: true,
                         // The daemon recognizer owns the endpoint for this capture.

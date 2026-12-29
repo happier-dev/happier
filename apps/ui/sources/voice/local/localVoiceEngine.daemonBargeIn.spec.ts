@@ -183,8 +183,8 @@ describe('browser playback interrupted by daemon recognition', () => {
         }, { timeout: 5000 });
         const source = context.sources.find(source => source.start.mock.calls[0]?.length === 2)!;
         expect(source).toBeDefined();
+        await vi.waitFor(() => expect(vad.options?.onSpeechStart).toBeTypeOf('function'));
         if (handsFree) {
-            await vi.waitFor(() => expect(vad.options?.onSpeechStart).toBeTypeOf('function'));
             expect(vad.options).toMatchObject({
                 minSpeechMs: VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.minSpeechMs,
                 redemptionMs: VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.silenceMs,
@@ -215,6 +215,8 @@ describe('browser playback interrupted by daemon recognition', () => {
     it('sends only Yes after speech interrupts the readout and a typed turn takes over', async () => {
         const reply = await startReply(false);
         await reply.setTime(1_000);
+        vad.options?.onSpeechStart?.();
+        expect(reply.source.stop).toHaveBeenCalledTimes(1);
         await reply.frame(seq => ({ type: 'partial', seq, text: 'Wait a moment', isEndpoint: false, confidence: null }));
         await reply.setTime(3_100);
         await reply.frame(seq => ({ type: 'endpoint', seq, transcript: 'Wait a moment', reason: 'vad' }));
