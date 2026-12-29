@@ -476,6 +476,25 @@ describe('TranscriptEventRow', () => {
         expect(JSON.stringify(executeDefaultAction.mock.calls)).toContain('links.openExternal');
     });
 
+    it('opens a web address in a retained transcript notice', async () => {
+        executeDefaultAction.mockReset().mockResolvedValue({ ok: true, result: { status: 'opened' } });
+        const url = 'https://example.com/build/123';
+        const raw = RawRecordSchema.parse({ role: 'agent', content: { id: 'notice', type: 'event',
+            data: { type: 'message', message: `Notice: Build results at ${url}.` } } });
+        const normalized = normalizeRawMessage('notice', null, 1000, raw);
+        if (normalized?.role !== 'event') throw new Error('Expected the retained notice event');
+        const screen = await renderScreen(<TranscriptEventRow event={normalized.content} />);
+
+        expect(screen.getTextContent()).toContain('Notice: Build results at');
+        expect(screen.getTextContent()).toContain(url);
+        const link = screen.findAll((node) => typeof node.type === 'string' && node.props.href === url)[0];
+        expect(link).toBeDefined();
+        await act(async () => { link.props.onPress({ preventDefault() {} }); });
+        await vi.waitFor(() => expect(executeDefaultAction).toHaveBeenCalledWith(
+            'links.openExternal', { url }, expect.objectContaining({ surface: 'ui' }),
+        ));
+    });
+
     it('does not offer terminal composer clearing when the transcript row has no session id', async () => {
         const screen = await renderScreen(
             <TranscriptEventRow

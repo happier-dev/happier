@@ -17,6 +17,8 @@ import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/
 
 import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
 import { AgentTransitionDividerRow } from '@/components/sessions/transcript/agentTransition/AgentTransitionDividerRow';
+import { MarkdownSpansView } from '@/components/markdown/MarkdownSpansView';
+import { splitPlainTextWithAutoLinks } from '@/components/markdown/parseMarkdownSpans';
 import { Text } from '@/components/ui/text/Text';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
@@ -819,6 +821,9 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
         text = t('message.agentStateSharingDegraded');
     }
 
+    const messageSpans = props.event.type === 'message' && !openUrlAction && !capabilityNotice && props.navigationEnabled !== false
+        ? splitPlainTextWithAutoLinks(text) : null;
+
     // The guard's stop marker is a boundary in the conversation, so it is drawn by the transcript's one
     // separator (rule · glyph · words · rule), quiet, rather than as an ordinary event line.
     const content = (
@@ -829,7 +834,13 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
                 </View>
                 <View style={styles.textColumn} testID={testID ? `${testID}-body` : undefined}>
                     <Text selectable style={[styles.text, deemphasized || quiet ? styles.deemphasizedText : null]}>
-                        {props.findSourceRanges?.length ? <FindHighlightedText text={text} ranges={props.findSourceRanges} selectable /> : text}
+                        {messageSpans?.some((span) => span.url) ? (
+                            <MarkdownSpansView spans={messageSpans} findRanges={props.findSourceRanges}
+                                linkStyle={{ color: theme.colors.text.link }} onLinkPress={(url) => {
+                                    void requestOpenExternalUrl(url, { serverId: props.serverId });
+                                    return true;
+                                }} />
+                        ) : props.findSourceRanges?.length ? <FindHighlightedText text={text} ranges={props.findSourceRanges} selectable /> : text}
                         {props.noticeCount && props.noticeCount > 1
                             ? <Text style={styles.noticeCount}>{` · ${t('sessionWork.workerUpdate.updateCount', { count: props.noticeCount })}`}</Text> : null}
                     </Text>
