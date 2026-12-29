@@ -12,6 +12,7 @@ import type { CapabilityStatus } from '@/components/capabilities/status/capabili
 
 import type { ManagedInventoryRow as InstalledRow } from '../inventory/useManagedInventory';
 import type { BrowserExtensionActionIntent } from '../catalog/storeBrowserExtensions';
+import type { InstalledPluginRow } from '../catalog/storeInstalled';
 import type { StorePluginUpdateEntry } from './useStorePluginUpdates';
 import type { InstalledThemeRow } from '../catalog/storeThemes';
 
@@ -26,6 +27,11 @@ export const STORE_UPDATE_KINDS = [
   'plugin',
 ] as const;
 export type StoreUpdateKind = typeof STORE_UPDATE_KINDS[number];
+
+/** Plugins that ship with Happier update with it and never take part in the check. */
+export function readStorePluginUpdateInstallations(installations: InstalledPluginRow['installations']) {
+  return installations.filter(({ materialization }) => materialization.sourceClass !== 'bundledFirstParty');
+}
 
 export type StoreUpdateEntry = Readonly<{
   key: string;
@@ -227,8 +233,7 @@ export function buildStoreUpdates(
       continue;
     }
     if (row.kind === 'plugin') {
-      // Plugins that ship with Happier update with it and never take part in the check.
-      const installations = row.installations.filter(({ materialization }) => materialization.sourceClass !== 'bundledFirstParty');
+      const installations = readStorePluginUpdateInstallations(row.installations);
       if (row.installations.length > 0 && installations.length === 0) continue;
       tracked += 1;
       const updates = pluginUpdates.get(row.key);
