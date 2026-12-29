@@ -3046,6 +3046,7 @@ export function createCodexAppServerRuntime(
     let selection = resolveCodexAppServerCollaborationModeSelection({
       modesResponse,
       modeId,
+      currentModeId: modesSnapshot.currentModeId,
       currentModelId,
       currentReasoningEffort,
     });

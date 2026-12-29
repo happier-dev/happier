@@ -1784,46 +1784,59 @@ it.each([
   } finally { await session.dispose(); }
 }, undefined, undefined, false, { ...nativeCodexThread, configuredModel: nativeCodexThreadModel, ...catalogue }));
 
-it.each([false, true])('offers native Codex modes and leaves Plan on the next turn (reopen: %s)', reopen => withCodexEngine(async engine => {
-  let session = await openSession({ ...engine, model: '', effort: null }, 'Inspect the workspace');
-  try {
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
-    await engine.vendor.finishTurn();
-    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+it.each([
+  { reopen: false, loseCatalog: false },
+  { reopen: true, loseCatalog: false },
+  { reopen: false, loseCatalog: true },
+])('offers native Codex modes and leaves Plan on the next turn (reopen: $reopen, catalog unavailable: $loseCatalog)', ({ reopen, loseCatalog }) => {
+  let catalogUnavailable = false;
+  return withCodexEngine(async engine => {
+    let session = await openSession({ ...engine, model: '', effort: null }, 'Inspect the workspace');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
 
-    const readModes = () => session.readMetadata()?.sessionModesV2;
-    await vi.waitFor(() => expect(readModes()).toMatchObject({
-      currentModeId: 'default',
-      availableModes: [{ id: 'plan', name: 'Plan' }, { id: 'default', name: 'Default' }],
-    }));
+      const readModes = () => session.readMetadata()?.sessionModesV2;
+      await vi.waitFor(() => expect(readModes()).toMatchObject({
+        currentModeId: 'default',
+        availableModes: [{ id: 'plan', name: 'Plan' }, { id: 'default', name: 'Default' }],
+      }));
 
-    await session.chooseMode('plan');
-    await session.send(planRecording.input);
-    await vi.waitFor(() => expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({
-      collaborationMode: { mode: 'plan', settings: { model: nativeCodexThreadModel, reasoning_effort: 'low' } },
-    }));
-    await engine.vendor.replay!(planRecording.steps[0]!.frames.filter(frame =>
-      frame.method.startsWith('item/plan/') || ('item' in frame.params && frame.params.item?.type === 'plan')));
-    await engine.vendor.finishTurn();
-    expect(await session.outcome()).toMatchObject({ status: 'completed' });
-    expect(session.shown()).toContain('Inspect the sample and report the result.');
-    expect(readModes()?.currentModeId).toBe('plan');
+      await session.chooseMode('plan');
+      await session.send(planRecording.input);
+      await vi.waitFor(() => expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({
+        collaborationMode: { mode: 'plan', settings: { model: nativeCodexThreadModel, reasoning_effort: 'low' } },
+      }));
+      await engine.vendor.replay!(planRecording.steps[0]!.frames.filter(frame =>
+        frame.method.startsWith('item/plan/') || ('item' in frame.params && frame.params.item?.type === 'plan')));
+      await engine.vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      expect(session.shown()).toContain('Inspect the sample and report the result.');
+      expect(readModes()?.currentModeId).toBe('plan');
 
-    const nativeThread = engine.vendor.prompts.at(-1)?.conversation;
-    if (reopen) session = await session.reopen(null);
-    await session.chooseMode('default');
-    await session.send('Continue in Default');
-    await vi.waitFor(() => expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({
-      threadId: nativeThread,
-      model: nativeCodexThreadModel,
-      collaborationMode: { mode: 'default', settings: { model: nativeCodexThreadModel, reasoning_effort: 'low' } },
-    }));
-    if (reopen) expect(engine.vendor.prompts.at(-1)?.resumed).toBe(nativeThread);
-    await engine.vendor.finishTurn();
-    expect(await session.outcome()).toMatchObject({ status: 'completed' });
-    expect(readModes()?.currentModeId).toBe('default');
-  } finally { await session.dispose(); }
-}, undefined, undefined, false, nativeCodexThread));
+      const nativeThread = engine.vendor.prompts.at(-1)?.conversation;
+      if (reopen) session = await session.reopen(null);
+      catalogUnavailable = loseCatalog;
+      await session.chooseMode('default');
+      await session.send('Continue in Default');
+      await vi.waitFor(() => expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({
+        threadId: nativeThread,
+        model: nativeCodexThreadModel,
+        collaborationMode: { mode: 'default', settings: { model: nativeCodexThreadModel, reasoning_effort: 'low' } },
+      }));
+      if (reopen) expect(engine.vendor.prompts.at(-1)?.resumed).toBe(nativeThread);
+      await engine.vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      expect(readModes()?.currentModeId).toBe('default');
+    } finally { await session.dispose(); }
+  }, undefined, undefined, false, {
+    ...nativeCodexThread,
+    get collaborationModeListFailure() {
+      return catalogUnavailable ? { code: -32601, message: 'Method not found' } : undefined;
+    },
+  });
+});
 
 it.each([
   ['read-only', 'on'], ['read-only', 'off'], ['plan', 'on'], ['plan', 'off'],

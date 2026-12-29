@@ -350,13 +350,16 @@ export function resolveCodexAppServerCollaborationModeSelection(params: Readonly
     modesResponse: unknown;
     modelsResponse?: unknown;
     modeId: string;
+    currentModeId?: string | null;
     currentModelId: string | null;
     currentReasoningEffort?: string | null;
 }>): CollaborationModeSelection | null {
     const requestedModeId = normalizeString(params.modeId);
     if (!requestedModeId) return null;
     const match = normalizeCollaborationModeMasks(params.modesResponse).find((entry) => entry.id === requestedModeId);
-    if (!match) return null;
+    // A turn acknowledged in Plan proves this thread supports switching back to Default.
+    const mode = match?.mode ?? (requestedModeId === 'default' && params.currentModeId === 'plan' ? 'default' : null);
+    if (!mode) return null;
     const modelMasks = normalizeSessionModelMasks({
         value: params.modelsResponse,
         currentModelId: params.currentModelId,
@@ -364,15 +367,15 @@ export function resolveCodexAppServerCollaborationModeSelection(params: Readonly
     });
     const fallbackModelId = modelMasks.find((entry) => entry.isDefault)?.id
         ?? resolveCurrentId(params.modelsResponse, modelMasks);
-    const model = match.model ?? params.currentModelId ?? fallbackModelId;
+    const model = match?.model ?? params.currentModelId ?? fallbackModelId;
     if (!model) return null;
     return {
-        modeId: match.id,
+        modeId: requestedModeId,
         payload: {
-            mode: match.mode,
+            mode,
             settings: {
                 model,
-                reasoning_effort: params.currentReasoningEffort ?? match.reasoningEffort,
+                reasoning_effort: params.currentReasoningEffort ?? match?.reasoningEffort ?? null,
                 developer_instructions: null,
             },
         },

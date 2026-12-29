@@ -292,6 +292,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
       { name: 'Default', mode: 'default', model: null, reasoning_effort: null },
     ] },
     ...fixtureOptions,
+    get collaborationModeListFailure() { return fixtureOptions?.collaborationModeListFailure; },
     get threadStartFailure() { return fixtureOptions?.threadStartFailure ?? (refusal === null ? undefined : { code: -32000, message: refusal }); },
     get disconnectBeforeTurnStartResponse() { const lost = answerLost; answerLost = false; return lost; },
     async beforeTurnStartResponse() {
