@@ -792,6 +792,20 @@ describe('resolveSessionListInstruction', () => {
         expect(result.visual).toEqual({ kind: 'outline', targetId: treeRowId.folder('server-a', 'folder-a') });
     });
 
+    it('marks the Project, not a slot, when a Session leaves its folder between the Project’s own rows', () => {
+        const tree = buildTree();
+        const over = (sourceRowId: string, y: number) => resolveSessionListInstruction({ tree, pointer: pointer(y),
+            foldersFeatureEnabled: true, source: buildSessionListDragSource({ tree, sourceRowId }) });
+        const project = { kind: 'outline', targetId: treeRowId.workspaceRoot('project-a') };
+        const session = treeRowId.session('server-a', 'inside-a');
+        expect(over(session, 202)).toMatchObject({ instruction: { kind: 'reorder-before' }, visual: project });
+        expect(over(session, 238)).toMatchObject({ instruction: { kind: 'reorder-after' }, visual: project });
+        expect(over(treeRowId.folder('server-a', 'child-a'), 162)).toMatchObject({
+            instruction: { kind: 'reorder-before' }, visual: project });
+        // A folder already at that level keeps the slot, because its order is saved.
+        expect(over(treeRowId.folder('server-a', 'folder-b'), 42).visual).toMatchObject({ kind: 'line' });
+    });
+
     it('keeps imported folders nested and refuses a move into their descendants', () => {
         const tree = buildTree();
 
