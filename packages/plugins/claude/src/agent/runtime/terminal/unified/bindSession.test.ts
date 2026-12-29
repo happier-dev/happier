@@ -251,7 +251,10 @@ describe('bindClaudeUnifiedTerminalSession', () => {
       }));
       expect(envelope.operations.readSessionIdentity()).toEqual({ sessionId: 'claude-known-resume' });
       const launchRequest = vi.mocked(terminalHost.service.createOrAttachHost).mock.calls[0]?.[0];
-      expect(launchRequest?.launch.args).not.toContain('--resume');
+      const launchArgs = launchRequest?.launch.args ?? [];
+      expect(launchArgs.filter((arg) => arg === '--resume')).toHaveLength(1);
+      const resumeFlag = launchArgs.indexOf('--resume');
+      expect(launchArgs.slice(resumeFlag, resumeFlag + 2)).toEqual(['--resume', 'claude-known-resume']);
     } finally {
       await envelope.operations.resetOrDisposeRuntime().catch(() => undefined);
       await rm(tempDir, { recursive: true, force: true });
