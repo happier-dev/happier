@@ -47,6 +47,7 @@ const SCOPE_CAUSE_KIND: Readonly<Record<ScopeCause, 'outside' | 'unverified'>> =
 
 function resolveCauseSummary(cause: string | null): string | null {
     if (cause === null) return null;
+    if (cause === 'unsupported_surface') return t('voice.readiness.short.unavailableHere');
     if (cause === 'machine_manage_required') return t('toolView.actionOutcome.cause.machineManageRequired');
     const withdrawal = resolveMachineAccessWithdrawalCopy(cause);
     if (withdrawal) return withdrawal;
