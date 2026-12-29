@@ -23,7 +23,7 @@ export const TaskResourceContentV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type TaskResourceContentV1 = z.infer<typeof TaskResourceContentV1Schema>;
 const ownerDisplayName = z.optional(z.nullable(z.string()));
-export const TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 = 'resource_encryption_material_unavailable';
+export const TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 = 'resource_encryption_material_unavailable' as const;
 export const TaskResourceV1Schema = lazyZodSchema(() => z.extend(TaskResourceAddressV1Schema, {
   version: z.number().check(z.int(), z.nonnegative()),
   content: TaskResourceContentV1Schema,
