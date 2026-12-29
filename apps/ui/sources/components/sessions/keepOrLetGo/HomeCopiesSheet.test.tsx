@@ -15,10 +15,13 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
 import { createMachineFixture, createPlainAccountEncryptionCurrentnessFixture, createPlainV2SessionRecordFixture, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createMachineReadBatchResponseFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest, setSocketInitialCurrentnessBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createCompactSessionListFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { encodeBase64 } from '@/encryption/base64';
 import { Modal } from '@/modal';
 import { ModalProvider } from '@/modal/ModalProvider';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -26,6 +29,8 @@ import { PlanHistorySection } from '@/components/settings/plans/PlanHistorySecti
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { findDirectOriginals, readDirectHomeCopies } from '@/sync/domains/session/retention/directHomeCopies';
 import { storage } from '@/sync/domains/state/storage';
+import { SecretBoxEncryption } from '@/sync/encryption/encryptor';
+import { t } from '@/text';
 
 import { pageClaudeExternalSessionTranscript } from '../../../../../../packages/plugins/claude/src/agent/surfaces/sessions/external/transcript';
 
@@ -66,8 +71,8 @@ let onHome: Record<string, readonly unknown[]>;
 let onHomeAgentPage: (beforeSeq: number) => Response | undefined;
 const ASKED = ['Please answer ONE', 'And again TWO'];
 type HomeRow = Readonly<{ messageRole: string | null; content: unknown }>;
-const asked = (text: unknown): HomeRow => ({ messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text }, meta: { sentFrom: 'cli', source: 'ui' } } } });
-const answered = (messageRole: 'agent' | null = 'agent'): HomeRow => ({ messageRole, content: { t: 'plain', v: { role: 'agent',
+const asked = (text: unknown) => ({ messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text }, meta: { sentFrom: 'cli', source: 'ui' } } } });
+const answered = (messageRole: 'agent' | null = 'agent') => ({ messageRole, content: { t: 'plain', v: { role: 'agent',
     content: { type: 'acp', provider: 'claude', data: { type: 'message', message: 'Done.' } } } } });
 const homeTool = (): HomeRow => ({ messageRole: 'agent', content: { t: 'plain', v: { role: 'agent',
     content: { type: 'acp', provider: 'claude', data: { type: 'tool-call', callId: 'call-1', name: 'Read', input: { file_path: '/note' } } } } } });
@@ -103,18 +108,31 @@ beforeEach(async () => {
                 ? onComputer(call.params) : { ok: false, errorCode: 'agent_unavailable', error: 'not asked here' } };
         });
     });
-    const now = Date.now();
-    const published = MachinePublishedRowV1Schema.parse({ id: 'laptop-1', storageMode: 'plain', seq: 0, createdAt: now, updatedAt: now,
-        active: true, activeAt: now, revokedAt: null, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
-        dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
     restoreActionLoader = await installRealActionExecutorModuleLoader();
+    await connectHome();
+});
+
+async function connectHome(secret?: Uint8Array) {
+    const now = Date.now();
+    const machine = createMachineFixture({ id: 'laptop-1', activeAt: now, updatedAt: now });
+    // An encrypted Account can open a plain Machine shared by a different custodian.
+    const published = secret ? createPlainSharedMachineRowFixture({ id: machine.id, custodianAccountId: 'other-account', machine })
+        : MachinePublishedRowV1Schema.parse({ id: machine.id, storageMode: 'plain', seq: 0, createdAt: now, updatedAt: now,
+            active: true, activeAt: now, revokedAt: null, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+            dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
+    const serverUrl = `https://copies-${++homeNumber}.example.test`;
+    const currentness = secret
+        ? createLegacyAccountEncryptionCurrentnessFixture({ secret }) : createPlainAccountEncryptionCurrentnessFixture();
+    setSocketInitialCurrentnessBoundary(url => url === serverUrl && secret ? currentness : null);
     connection = await restoreServerAccountForTest({
-        serverUrl: `https://copies-${++homeNumber}.example.test`, accountId: 'account-a',
+        serverUrl, accountId: 'account-a',
+        ...(secret ? { credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }),
+            secret: encodeBase64(secret, 'base64url') } } : {}),
         request: createCompactSessionListFetchBoundary(async (input, init) => {
             const url = new URL(String(input), 'https://copies.example.test');
             const path = url.pathname;
-            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(currentness);
+            if (path === '/v1/account/encryption') return Response.json({ mode: secret ? 'e2ee' : 'plain', updatedAt: 1 });
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
                 return createMachineReadBatchResponseFixture(init.body, id => id === published.id ? published : null);
@@ -146,10 +164,8 @@ beforeEach(async () => {
             return held ? Response.json({ session: held }) : null;
         }),
     });
-    storage.setState({ machineListByServerId: { [getActiveServerSnapshot().serverId]: [createMachineFixture({
-        id: 'laptop-1', activeAt: now, updatedAt: now,
-    })] } });
-});
+    storage.setState({ machineListByServerId: { [getActiveServerSnapshot().serverId]: [machine] } });
+}
 
 afterEach(async () => {
     await standardCleanup();
@@ -252,6 +268,82 @@ it('offers nothing to delete while the computer cannot be asked, and stays away 
     expect(again.findByTestId('home-copies-foot')).toBeNull();
 });
 
+it('keeps the only copy reviewable when a Home read fails, including just before removal', async () => {
+    listed = [direct02('there')];
+    archived = [];
+    onHome = { there: [asked(ASKED[0]), homeTool(), answered(), homeTool()] };
+    onHomeAgentPage = () => new Response(null, { status: 503 });
+    const screen = await renderFoot();
+    const retry = () => screen.findAll(node => typeof node.type === 'string'
+        && node.props.accessibilityLabel === t('common.retry')
+        && typeof (node.props.onPress ?? node.props.onClick) === 'function').at(-1);
+
+    await vi.waitFor(() => expect(screen.findByTestId('home-copies-foot-review')).not.toBeNull());
+    await screen.pressByTestIdAsync('home-copies-foot-review');
+    await vi.waitFor(() => expect(retry()).toBeDefined());
+    expect(screen.findByTestId('home-copies-done')).toBeNull();
+    expect(screen.findByTestId('home-copies-delete-there')).toBeNull();
+    await screen.pressByTestIdAsync('modal-card-close');
+    await vi.waitFor(() => expect(screen.findAllByType(BaseModal).some(modal => modal.props.visible)).toBe(false));
+
+    await screen.pressByTestIdAsync('home-copies-foot-review');
+    await vi.waitFor(() => expect(retry()).toBeDefined());
+    onHomeAgentPage = () => undefined;
+    const retryButton = retry()!;
+    await act(async () => { await (retryButton.props.onPress ?? retryButton.props.onClick)(); });
+    await vi.waitFor(() => expect(screen.findByTestId('home-copies-delete-there')).not.toBeNull());
+
+    // A later answer page can fail even after the first page was read successfully.
+    onHomeAgentPage = beforeSeq => beforeSeq === 4 ? new Response(null, { status: 503 }) : undefined;
+    await screen.pressByTestIdAsync('home-copies-delete-there');
+    await vi.waitFor(() => {
+        expect(screen.findByTestId('home-copies-row-there')).not.toBeNull();
+        expect(screen.findByTestId('home-copies-delete-there')).not.toBeNull();
+        expect(screen.findByTestId('home-copies-done')).toBeNull();
+    });
+    expect(deleted).toEqual([]);
+});
+
+it('protects a copy encrypted under a lost key and lets the other copy be deleted', async () => {
+    const secret = new Uint8Array(32).fill(17);
+    const currentKey = new SecretBoxEncryption(secret);
+    const lostKey = new SecretBoxEncryption(new Uint8Array(32).fill(19));
+    const seal = async (value: unknown, key: SecretBoxEncryption) => encodeBase64((await key.encrypt([value]))[0]!);
+    const encryptCopy = async (id: string, key: SecretBoxEncryption) => {
+        const session = direct02(id);
+        const rows = [asked(ASKED[0]), answered()];
+        onHome[id] = await Promise.all(rows.map(async row => ({
+            messageRole: row.messageRole,
+            content: { t: 'encrypted', c: await seal(row.content.v, key) },
+        })));
+        return { ...session, encryptionMode: 'e2ee' as const,
+            metadata: await seal(JSON.parse(session.metadata!), currentKey) };
+    };
+
+    await connection?.dispose();
+    listed = [await encryptCopy('locked', lostKey), await encryptCopy('there', currentKey)];
+    archived = [];
+    await connectHome(secret);
+
+    const screen = await renderFoot();
+    await vi.waitFor(() => expect(screen.findByTestId('home-copies-foot-review')).not.toBeNull());
+    await screen.pressByTestIdAsync('home-copies-foot-review');
+    await vi.waitFor(() => {
+        expect(screen.getTextContent()).not.toContain(t('keepOrLetGo.homeCopies.loadFailed'));
+        expect(screen.findByTestId('home-copies-delete-there')).not.toBeNull();
+    });
+    expect(screen.findByTestId('home-copies-row-locked')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('Couldn’t find all of it on');
+    expect(screen.findByTestId('home-copies-delete-locked')).toBeNull();
+
+    await screen.pressByTestIdAsync('home-copies-delete-there');
+    await vi.waitFor(() => expect(screen.findByTestId('home-copies-done')).not.toBeNull());
+    expect(screen.findByTestId('home-copies-row-locked')).not.toBeNull();
+    expect(screen.findByTestId('home-copies-delete-locked')).toBeNull();
+    expect(screen.findByTestId('home-copies-retry')).toBeNull();
+    expect(deleted).toEqual(['there']);
+});
+
 it('offers a copy only where everything the person wrote is in the conversation the Session is linked to', async () => {
     const [ONE, TWO] = ASKED as [string, string];
     const cases: Record<string, Readonly<{ home?: readonly unknown[]; computer: readonly (string | ReturnType<typeof item> | ReturnType<typeof toolResult>)[]; deletable: boolean }>> = {
@@ -326,12 +418,11 @@ it('offers a copy only where everything the person wrote is in the conversation 
 });
 
 it.each([
-    { name: 'tool work on every page', older: homeTool(), computerAnswered: false, failLaterPage: false, expected: 'found' },
-    { name: 'a real answer on a later page missing from the computer', older: answered(), computerAnswered: false, failLaterPage: false, expected: 'missing' },
-    { name: 'a real answer on a later page present on the computer', older: answered(), computerAnswered: true, failLaterPage: false, expected: 'found' },
-    { name: 'a failed later page even when the computer answered', older: answered(), computerAnswered: true, failLaterPage: true, expected: 'missing' },
-    { name: 'an unreadable later row', older: { messageRole: 'agent', content: { t: 'plain', v: null } }, computerAnswered: false, failLaterPage: false, expected: 'missing' },
-])('checks Home history with $name', async ({ older, computerAnswered, failLaterPage, expected }) => {
+    { name: 'tool work on every page', older: homeTool(), computerAnswered: false, expected: 'found' },
+    { name: 'a real answer on a later page missing from the computer', older: answered(), computerAnswered: false, expected: 'missing' },
+    { name: 'a real answer on a later page present on the computer', older: answered(), computerAnswered: true, expected: 'found' },
+    { name: 'an unreadable later row', older: { messageRole: 'agent', content: { t: 'plain', v: null } }, computerAnswered: false, expected: 'missing' },
+])('checks Home history with $name', async ({ older, computerAnswered, expected }) => {
     const question = ASKED[0]!;
     // Pages hold one row. The real answer (if any) is behind the newest tool, with another tool on an older page.
     listed = [direct02('paged')];
@@ -341,7 +432,7 @@ it.each([
     const cursors: number[] = [];
     onHomeAgentPage = beforeSeq => {
         cursors.push(beforeSeq);
-        return failLaterPage && beforeSeq === 4 ? new Response(null, { status: 503 }) : undefined;
+        return undefined;
     };
     const account = captureActiveServerAccountScopeLifetime()!;
     const onResult = vi.fn();

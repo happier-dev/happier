@@ -2,7 +2,8 @@ import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/message
 import { readUnsupportedContentMeta } from '@happier-dev/session-core/messages';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 
-import { serverFetch } from '@/sync/http/client';
+import { isAbortError } from '@/sync/http/abortError';
+import { readHomeTransportFailure, serverFetch } from '@/sync/http/client';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -13,9 +14,10 @@ import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/s
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { storage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { runSessionMessagesPagePipeline } from '@/sync/engine/sessions/sessionMessagesPagePipeline';
+import { runSessionMessagesPagePipeline, SessionMessagePageResponseError } from '@/sync/engine/sessions/sessionMessagesPagePipeline';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { machineExternalSessionTranscriptPage } from '@/sync/ops/machineExternalSessions';
+import { isExplicitlyRetryableError, isServerFetchReadSupersededError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { normalizeExternalSessionTranscriptMessages } from '@/sync/runtime/external/normalizeExternalSessionTranscriptMessages';
 import { runWithServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { readSessionSnapshotsForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
@@ -220,7 +222,19 @@ async function readOriginal(account: ServerAccountScopeLifetime, authority: Serv
     link: ExternalSessionLink, signal: AbortSignal): Promise<DirectOriginal> {
     const machine = resolveServerScopedMachine(storage.getState(), account.scope.serverId, link.machineId);
     if (machine && resolveMachineReachability(account.scope, machine) === 'unreachable') return 'unreachable';
-    const home = await readHomeConversation(authority, session, () => !signal.aborted && account.isCurrent()).catch(() => null);
+    const home = await readHomeConversation(authority, session, () => !signal.aborted && account.isCurrent()).catch((error: unknown) => {
+        if (error instanceof SessionMessagePageResponseError && error.code === 'http_error') {
+            const { status } = error;
+            if (status === 408 || status === 429 || (status !== undefined && status >= 500 && status < 600)) throw error;
+            return null;
+        }
+        // Reading the body can fail after Home has sent the headers.
+        const requestError = error instanceof SessionMessagePageResponseError && error.stage === 'response_json' ? error.cause : error;
+        if (isAbortError(requestError) || isServerFetchReadSupersededError(requestError)
+            || readHomeTransportFailure(requestError) || isExplicitlyRetryableError(requestError)) throw error;
+        // An unopened copy (including one whose key no longer works) stays protected.
+        return null;
+    });
     if (!home?.length) return 'missing';
     try {
         const computer = await readComputerConversation(account, session, link, signal);
