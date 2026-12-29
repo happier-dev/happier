@@ -6938,6 +6938,7 @@ const embedSettingsTranslations = { ca: translated({
                 e2eeTrust: "Aquesta clau pot llegir els xats xifrats d’aquest compte. Fes servir un compte dedicat per a la teva aplicació.",
                 keyReach: "La clau es queda al teu servidor i pot arribar a tots els xats d’aquest compte. Els navegadors no la veuen mai: reben claus de curta durada limitades als xats que el teu servidor permet.",
                 keyReachScoped: "La clau es queda al teu servidor i només pot arribar als xats que has triat. Els navegadors no la veuen mai: reben claus de curta durada limitades als xats que el teu servidor permet.",
+                keyMissing: "La clau d’aquesta inserció va deixar de funcionar quan vas substituir la clau de recuperació. La configuració es conserva. Crea una clau nova, posa-la al teu servidor i després elimina aquesta inserció.",
                 keyReplacement: "La clau d’aquesta inserció no pot obrir xats xifrats nous. Crea una clau nova, posa-la al teu servidor i després elimina aquesta inserció.",
                 createReplacement: "Crea una clau nova",
                 recoveryReach: "Aquesta clau obre els teus xats actuals. Els xats d’abans de substituir la clau de recuperació només s’obren a Happier, amb la sessió iniciada.",

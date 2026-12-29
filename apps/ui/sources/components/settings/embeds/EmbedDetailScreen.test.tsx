@@ -647,6 +647,36 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
         if (mode !== 'plain') expect(backend).toContain('Keep the ids of the Sessions it starts.');
     }, 180_000);
 
+    it('reveals a replacement key from the saved Embed in one press', async () => {
+        const tokenId = '11111111-1111-4111-8111-111111111111';
+        const { DEFAULT_EMBED_DRAFT, buildEmbedGrant } = await import('./embedDraft');
+        const row = await embedRow(tokenId, 'Leads dashboard');
+        const expiresAt = new Date(Date.now() + 8 * DAY_MS).toISOString();
+        const embedConfig = { ...DEFAULT_EMBED_DRAFT.config, organization: { folderId: 'leads', tagIds: ['internal'] } };
+        const grant = buildEmbedGrant({ ...DEFAULT_EMBED_DRAFT, config: embedConfig, access: {
+            ...DEFAULT_EMBED_DRAFT.access, sites: ['https://dashboard.example.test'], targets: { sessions: ['leads-chat'], machines: [] },
+        } });
+        const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain', rows: [{
+            ...row, keyMissing: true, expiresAt, embedConfig, grant,
+        }] });
+        const { InjectedAuthProvider, getCurrentAuth } = await import('@/auth/context/AuthContext');
+        const { ApiTokenSettingsScope } = await import('../apiTokens/collection/ApiTokenSettingsScope');
+        const { EmbedEditScreen } = await import('./EmbedDetailScreen');
+        runtime.routeParams = { tokenId };
+        const screen = await renderScreen(
+            <InjectedAuthProvider credentials={getCurrentAuth()!.credentials!}>
+                <ApiTokenSettingsScope controller={harness.controller}><EmbedEditScreen /></ApiTokenSettingsScope>
+            </InjectedAuthProvider>,
+        );
+        await until(() => expect(screen.findByTestId('settings-embed-create-replacement')).toBeTruthy());
+        await screen.pressByTestIdAsync('settings-embed-create-replacement');
+        await until(() => expect(harness.controller.getState().reveal?.apiToken.label).toBe('Leads dashboard'));
+        expect(createRequests(harness.requests).map(({ body }) => body)).toEqual([
+            expect.objectContaining({ expiresAt, embedConfig, grant }),
+        ]);
+        expect(harness.controller.getState().reveal?.apiToken.tokenId).not.toBe(tokenId);
+    }, 180_000);
+
     it('saves Change model off from a fresh Plain Account Embed edit', async () => {
         const tokenId = '11111111-1111-4111-8111-111111111111';
         const { DEFAULT_EMBED_DRAFT, buildEmbedGrant } = await import('./embedDraft');

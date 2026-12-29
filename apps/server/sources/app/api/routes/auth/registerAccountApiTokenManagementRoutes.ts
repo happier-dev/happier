@@ -56,6 +56,7 @@ function serializeApiTokenSummary(token: ApiTokenSummary) {
         parentTokenId: token.parentTokenId,
         activeChildCount: token.activeChildCount,
         embedConfig: token.embedConfig,
+        ...(token.keyMissing ? { keyMissing: token.keyMissing } : {}),
         ...(token.embedSessionRecipient ? { embedSessionRecipient: token.embedSessionRecipient } : {}),
     };
 }

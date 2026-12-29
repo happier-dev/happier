@@ -6932,6 +6932,7 @@ const embedSettingsTranslations = { pt: translated({
                 e2eeTrust: "Esta chave pode ler os chats criptografados desta conta. Use uma conta dedicada para o seu app.",
                 keyReach: "A chave fica no seu servidor e alcança todos os chats desta conta. Os navegadores nunca a veem: recebem chaves de curta duração limitadas aos chats que o seu servidor permite.",
                 keyReachScoped: "A chave fica no seu servidor e alcança só os chats que você escolheu. Os navegadores nunca a veem: recebem chaves de curta duração limitadas aos chats que seu servidor permite.",
+                keyMissing: "A chave desta incorporação deixou de funcionar quando você substituiu sua chave de recuperação. As configurações foram mantidas. Crie uma nova chave, coloque-a no seu servidor e depois exclua esta incorporação.",
                 keyReplacement: "A chave desta incorporação não consegue abrir novos chats criptografados. Crie uma nova chave, coloque-a no seu servidor e depois exclua esta incorporação.",
                 createReplacement: "Criar uma nova chave",
                 recoveryReach: "Esta chave abre seus chats atuais. Os chats de antes da troca da sua chave de recuperação só abrem no Happier, com você conectado.",

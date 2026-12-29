@@ -6973,6 +6973,7 @@ const embedSettingsTranslations = { fr: translated({
                 e2eeTrust: "Cette clé peut lire les discussions chiffrées de ce compte. Utilise un compte dédié pour ton app.",
                 keyReach: "La clé reste sur ton serveur et peut atteindre toutes les discussions de ce compte. Les navigateurs ne la voient jamais : ils reçoivent des clés de courte durée limitées aux discussions que ton serveur autorise.",
                 keyReachScoped: "La clé reste sur ton serveur et n’atteint que les discussions choisies. Les navigateurs ne la voient jamais : ils reçoivent des clés de courte durée limitées aux discussions que ton serveur autorise.",
+                keyMissing: "La clé de cette intégration ne fonctionne plus depuis que tu as remplacé ta clé de récupération. Ses réglages sont conservés. Crée une nouvelle clé, place-la sur ton serveur, puis supprime cette intégration.",
                 keyReplacement: "La clé de cette intégration ne peut pas ouvrir de nouvelles discussions chiffrées. Crée une nouvelle clé, place-la sur ton serveur, puis supprime cette intégration.",
                 createReplacement: "Créer une nouvelle clé",
                 recoveryReach: "Cette clé ouvre tes discussions actuelles. Les discussions d’avant le remplacement de ta clé de récupération ne s’ouvrent que dans Happier, quand tu es connecté.",

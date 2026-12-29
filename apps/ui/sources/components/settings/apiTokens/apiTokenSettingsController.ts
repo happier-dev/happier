@@ -172,7 +172,7 @@ export type ApiTokenSettingsController = Readonly<{
     refreshEncryptionAvailability(): Promise<void>;
     setCreateDraft(draft: ApiTokenSettingsState['createDraft']): void;
     resetCreateDraft(): void;
-    createToken(): Promise<void>;
+    createToken(input?: Readonly<{ draft: ApiTokenSettingsState['createDraft']; expiresAt: string | null }>): Promise<void>;
     /** Adopts a human approval's show-once result for its captured Home, without another mint. */
     adoptCreatedToken(input: Readonly<{
         result: unknown;
@@ -751,9 +751,9 @@ export function createApiTokenSettingsController(
         resetCreateDraft() {
             publish({ ...state, createDraft: DEFAULT_DRAFT, createError: null });
         },
-        async createToken() {
+        async createToken(input) {
             if (retired || activeRequest || creation || state.recoveryTokenId) return;
-            const draft = state.createDraft;
+            const draft = input?.draft ?? state.createDraft;
             const label = draft.label.trim();
             if (!label) { publish({ ...state, createError: 'label_required' }); return; }
             // A limited token sends exactly the grant chosen, and only one the protocol accepts.
@@ -769,7 +769,7 @@ export function createApiTokenSettingsController(
             // Account's list without adopting a server-returned row.
             const limited = grant !== null && isApiTokenGrantRestrictedV1(grant) && draft.embedConfig === undefined ? grant : null;
             const stated = grant && draft.embedConfig ? withApiTokenApprovalSettingsV1(grant) : limited;
-            const expiresAt = resolveApiTokenExpiryInstant(draft.expiryPreset, dependencies.now());
+            const expiresAt = input ? input.expiresAt : resolveApiTokenExpiryInstant(draft.expiryPreset, dependencies.now());
             let finish!: () => void;
             const settled = new Promise<void>(resolve => { finish = resolve; });
             const attempt = {

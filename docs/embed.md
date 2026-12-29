@@ -156,10 +156,16 @@ record names the Session being delivered. A Session without that binding can
 still be selected by its Session ID. Switching through plaintext drops the
 binding and keeps the rest of the owner record.
 
-An Embed key made before the owner replaced their recovery key keeps the Session
-keys it already received. Its settings page asks for a new key to receive any
-further delivery. Changing an Embed's targets needs the App or a computer that
-holds the Account's keys. Other clients receive `embed_session_binding_required`.
+Replacing the Account recovery key withdraws each Embed key and its visitor
+credentials in the same transaction. The saved Embed settings remain visible to
+the owner. Visitors see the existing unavailable state until the host updates its
+key. In the Embed settings, choose **Create a new key** to issue a fresh key for
+the saved setup. Keep the existing snippets, update `HAPPIER_EMBED_KEY` on the
+host backend, and reload that backend. The old key cannot make new requests.
+Keys and content already delivered cannot be recalled.
+
+Changing an Embed's targets needs the App or a computer that holds the Account's
+keys. Other clients receive `embed_session_binding_required`.
 
 The frame generates an X-Wing key pair in memory and sends its public key to the
 host. The backend SDK opens the Session key with the Embed's recipient, then seals

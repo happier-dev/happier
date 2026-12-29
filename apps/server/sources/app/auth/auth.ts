@@ -357,6 +357,7 @@ export type ApiTokenSummary = Readonly<{
     parentTokenId: string | null;
     activeChildCount: number;
     embedConfig: EmbedConfigV1 | null;
+    keyMissing?: true;
     embedSessionRecipient?: EmbedSessionRecipientStateV1;
 }>;
 
@@ -473,8 +474,11 @@ type VerifiedApiToken = Readonly<{
     authenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
 }>;
 
+const MISSING_API_TOKEN_SECRET_DIGEST = "";
+
 type CurrentApiTokenRow = Readonly<{
     id: string;
+    secretDigest: string;
     accountId: string;
     expiresAt: Date | null;
     lastUsedAt: Date | null;
@@ -487,7 +491,7 @@ type CurrentApiTokenRow = Readonly<{
 }>;
 
 const API_TOKEN_CURRENT_FIELDS = {
-    id: true, accountId: true, expiresAt: true, lastUsedAt: true,
+    id: true, accountId: true, expiresAt: true, lastUsedAt: true, secretDigest: true,
     authenticationEvidence: true, accessGrant: true, embedConfig: true, parentTokenId: true,
     parent: { select: { accountId: true, parentTokenId: true, expiresAt: true, embedConfig: true } },
     Account: { select: { status: true } },
@@ -614,6 +618,7 @@ function selectApiTokenSummary(now: Date) {
         createdAt: true,
         lastUsedAt: true,
         expiresAt: true,
+        secretDigest: true,
         encryptionAccess: true,
         authenticationEvidence: true,
         accessGrant: true,
@@ -683,6 +688,7 @@ function projectApiTokenSummary(
         parentTokenId: row.parentTokenId,
         activeChildCount: row._count.children,
         embedConfig,
+        ...(embedConfig && row.secretDigest === MISSING_API_TOKEN_SECRET_DIGEST ? { keyMissing: true as const } : {}),
         ...(embedSessionRecipient ? { embedSessionRecipient } : {}),
     };
 }
@@ -2263,7 +2269,7 @@ class AuthModule {
                 // Holding the root makes one of the two wait, so no child outlives the rules it was cut from.
                 await holdApiTokenRootInTx(tx, child.parentTokenId);
                 const parent = await tx.accountApiToken.findFirst({
-                    where: { id: child.parentTokenId, accountId },
+                    where: { id: child.parentTokenId, accountId, secretDigest: { not: MISSING_API_TOKEN_SECRET_DIGEST } },
                     select: { parentTokenId: true, expiresAt: true, accessGrant: true, embedConfig: true },
                 });
                 if (!parent || (parent.expiresAt && parent.expiresAt <= now)) throw new ApiTokenOperationError("invalid_token");
@@ -2790,15 +2796,26 @@ class AuthModule {
         return inTx((tx) => this.revokeAllApiTokensInTx(tx, accountId));
     }
 
-    /** Deletes complete PAT rows in the caller's Account transition. */
-    async revokeAllApiTokensInTx(tx: Tx, accountId: string): Promise<ApiTokenRevokeAllResult> {
+    /** Retires PAT authority in the caller's Account transition. */
+    async revokeAllApiTokensInTx(tx: Tx, accountId: string, options?: { preserveEmbedSetup: true }): Promise<ApiTokenRevokeAllResult> {
         await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "exclusive");
-        const rows = await tx.accountApiToken.findMany({ where: { accountId: accountId.trim() }, select: { id: true } });
-        const result = await tx.accountApiToken.deleteMany({
-            where: { accountId: accountId.trim() },
-        });
-        if (result.count > 0) await markApiTokensChangedInTx(tx, accountId.trim());
-        return { revokedCount: result.count, revokedTokenIds: rows.map((row) => row.id) };
+        const owner = { accountId: accountId.trim() };
+        const rows = await tx.accountApiToken.findMany({ where: owner, select: { id: true } });
+        if (options?.preserveEmbedSetup && rows.length > 0) {
+            const { AnyNull, DbNull } = getActivePrismaRuntime();
+            // Root Embed rows also hold the person's settings. Child credentials and Session key delivery are retired.
+            await tx.accountApiToken.deleteMany({ where: { ...owner, OR: [
+                { parentTokenId: { not: null } }, { embedConfig: { equals: AnyNull } },
+            ] } });
+            await tx.sessionEmbedDataKeyEnvelope.deleteMany({ where: { token: owner } });
+            await tx.accountApiToken.updateMany({ where: owner, data: {
+                secretDigest: MISSING_API_TOKEN_SECRET_DIGEST, encryptionAccess: DbNull, authenticationEvidence: DbNull,
+            } });
+        } else {
+            await tx.accountApiToken.deleteMany({ where: owner });
+        }
+        if (rows.length > 0) await markApiTokensChangedInTx(tx, owner.accountId);
+        return { revokedCount: rows.length, revokedTokenIds: rows.map((row) => row.id) };
     }
 
     /**
@@ -3174,9 +3191,9 @@ class AuthModule {
     }
 
     /** Lifecycle retirement composes both credential owners without opening a nested transaction. */
-    async revokeAllAccountCredentialsInTx(tx: Tx, accountId: string): Promise<void> {
+    async revokeAllAccountCredentialsInTx(tx: Tx, accountId: string, options?: { preserveEmbedSetup: true }): Promise<void> {
         await this.signOutEverywhereInTx(tx, accountId);
-        await this.revokeAllApiTokensInTx(tx, accountId);
+        await this.revokeAllApiTokensInTx(tx, accountId, options);
     }
 
     private async verifyParsedApiToken(
@@ -3186,10 +3203,7 @@ class AuthModule {
         signal?.throwIfAborted();
         const row = await db.accountApiToken.findUnique({
             where: { id: parsed.tokenId },
-            select: {
-                ...API_TOKEN_CURRENT_FIELDS,
-                secretDigest: true,
-            },
+            select: API_TOKEN_CURRENT_FIELDS,
         });
         signal?.throwIfAborted();
         if (!row || !apiTokenSecretDigestMatches(row.secretDigest, parsed.secret)) {
@@ -3205,7 +3219,7 @@ class AuthModule {
         reader: Pick<Tx, "accountApiToken"> = db,
     ): Promise<VerifiedApiToken | null> {
         signal?.throwIfAborted();
-        if (!row || !isActiveHomeAccountStatus(row.Account.status)) return null;
+        if (!row || row.secretDigest === MISSING_API_TOKEN_SECRET_DIGEST || !isActiveHomeAccountStatus(row.Account.status)) return null;
         const now = new Date();
         if (row.expiresAt && row.expiresAt <= now) {
             return null;

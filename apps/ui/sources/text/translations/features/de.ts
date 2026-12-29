@@ -6949,6 +6949,7 @@ const embedSettingsTranslations = { de: translated({
                 e2eeTrust: "Dieser Schlüssel kann die verschlüsselten Chats dieses Kontos lesen. Verwende ein eigenes Konto für deine App.",
                 keyReach: "Der Schlüssel bleibt auf deinem Server und erreicht jeden Chat in diesem Konto. Browser sehen ihn nie: Sie erhalten kurzlebige Schlüssel, beschränkt auf die Chats, die dein Server erlaubt.",
                 keyReachScoped: "Der Schlüssel bleibt auf deinem Server und erreicht nur die gewählten Chats. Browser sehen ihn nie: Sie erhalten kurzlebige Schlüssel, beschränkt auf die Chats, die dein Server erlaubt.",
+                keyMissing: "Der Schlüssel dieser Einbettung funktioniert nicht mehr, seit du deinen Wiederherstellungsschlüssel ersetzt hast. Die Einstellungen sind noch da. Erstelle einen neuen Schlüssel, hinterlege ihn auf deinem Server und lösche dann diese Einbettung.",
                 keyReplacement: "Der Schlüssel dieser Einbettung kann keine neuen verschlüsselten Chats öffnen. Erstelle einen neuen Schlüssel, hinterlege ihn auf deinem Server und lösche dann diese Einbettung.",
                 createReplacement: "Neuen Schlüssel erstellen",
                 recoveryReach: "Dieser Schlüssel öffnet deine aktuellen Chats. Chats von vor dem Ersetzen deines Wiederherstellungsschlüssels öffnen sich nur in Happier, solange du angemeldet bist.",

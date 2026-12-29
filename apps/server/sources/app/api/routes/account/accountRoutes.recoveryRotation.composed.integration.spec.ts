@@ -58,6 +58,10 @@ import {
 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, AccountApiTokensListActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { withApiTokenApprovalSettingsV1 } from '@happier-dev/protocol/auth/apiTokenChildStatementV1';
+import { buildEmbedParentGrantV1, EmbedConfigV1Schema } from '@happier-dev/protocol/embed';
+import { signEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -95,6 +99,7 @@ import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { registerTerminalAuthRequestRoutes } from '../auth/registerTerminalAuthRequestRoutes';
 import { resolveTerminalAuthRequestPolicyFromEnv } from '../auth/terminalAuthRequestPolicy';
 import { registerNativeEmailPasswordRoutes } from '../auth/registerNativeEmailPasswordRoutes';
+import { registerAccountApiTokenManagementRoutes } from '../auth/registerAccountApiTokenManagementRoutes';
 import { registerKeyChallengeAuthRoute } from '../auth/registerKeyChallengeAuthRoute';
 import { machinesRoutes } from '../machines/machinesRoutes';
 import { registerExternalActionRoutes } from '../actions/registerExternalActionRoutes';
@@ -926,6 +931,7 @@ describe('Account recovery key rotation', () => {
         await withAuthenticatedTestApp(app => {
             registerAccountEncryptionRoutes(app);
             registerAccountDirectoryRoutes(app);
+            registerAccountApiTokenManagementRoutes(app);
             registerKeyChallengeAuthRoute(app);
             machinesRoutes(app);
             registerTerminalAuthRequestRoutes(app, {
@@ -1200,6 +1206,51 @@ describe('Account recovery key rotation', () => {
                 label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, apiTokenId, 'Automated deployment'),
             });
             expect((await auth.verifyPat(apiToken.token)).ok).toBe(true);
+            const embedConfig = EmbedConfigV1Schema.parse({
+                v: 1, ui: { attachments: true }, newChat: null,
+                organization: { folderId: 'projects', tagIds: ['internal'] }, style: null,
+            });
+            const embedGrant = withApiTokenApprovalSettingsV1(buildEmbedParentGrantV1({
+                send: true, approve: false, changeModel: false, models: null, permissionModes: ['default'],
+                sites: ['https://dashboard.example.test'], create: null, targets: { sessions: [randomUUID()], machines: [] },
+            }, embedConfig));
+            const embedExpiry = new Date(Date.now() + 86_400_000);
+            const issueEmbed = async (root: Uint8Array) => {
+                const tokenId = randomUUID();
+                const recipient = await createXWingDraft11Recipient(randomBytes(32));
+                const proof = tweetnacl.sign.keyPair();
+                try {
+                    const recipientPublicKey = toWire(recipient.publicKey);
+                    return await auth.createApiToken({
+                        accountId, tokenId, expiresAt: embedExpiry, grant: embedGrant, embedConfig,
+                        label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, 'Project dashboard'),
+                        encryption: { access: {
+                            v: 3, serverIdentityId: homeId,
+                            contentPublicKey: encodeBase64(tweetnacl.box.keyPair.fromSecretKey(legacySecret).publicKey),
+                            embedSessionRecipientPublicKey: recipientPublicKey,
+                            embedSessionRecipientBinding: signEmbedSessionRecipientBindingV2({ contentRoot: root, payload: {
+                                v: 2, homeId, accountId, tokenId, recipientPublicKey,
+                                proofPublicKey: toWire(proof.publicKey), grant: embedGrant, expiresAt: embedExpiry.toISOString(), computers: [],
+                            } }),
+                        } },
+                    });
+                } finally {
+                    recipient.secretKey.fill(0);
+                    proof.secretKey.fill(0);
+                }
+            };
+            const embed = await issueEmbed(contentRoot);
+            const parent = await auth.verifyPat(embed.token);
+            if (!parent.ok) throw new Error('Expected the Embed key to be admitted before rotation');
+            const childId = randomUUID();
+            const child = await auth.createChildApiToken({
+                principal: parent, tokenId: childId, expiresAt: new Date(Date.now() + 60_000), grant: embedGrant,
+                label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, childId, 'Dashboard visitor'),
+            });
+            const self = (token: string) => app.inject({ method: 'GET', url: ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, headers: headers(token) });
+            expect((await self(embed.token)).statusCode).toBe(200);
+            expect((await self(child.token)).statusCode).toBe(200);
+
             const pendingBeforeRotation = await issue();
             // Machine key conversions prepared for the pre-rotation key, one Machine per attempt so that
             // each credential class gets its own verdict.
@@ -1260,6 +1311,28 @@ describe('Account recovery key rotation', () => {
             const loginAfterFirst = await signIn(await issue(), nextSecret);
             expect(loginAfterFirst.statusCode, loginAfterFirst.body).toBe(200);
             const activeAfterFirst = loginAfterFirst.json().token;
+            expect((await self(embed.token)).statusCode).toBe(401);
+            expect((await self(child.token)).statusCode).toBe(401);
+            await expect(auth.verifyCurrentApiTokenPrincipal(parent)).resolves.toBeNull();
+            const listed = await app.inject({
+                method: 'POST', url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, headers: headers(activeAfterFirst), payload: {},
+            });
+            expect(listed.statusCode, listed.body).toBe(200);
+            const retained = AccountApiTokensListActionOutputV1Schema.parse(listed.json()).tokens;
+            expect(retained).toHaveLength(1);
+            expect(retained[0]).toMatchObject({ tokenId: embed.tokenId, embedConfig, grant: embedGrant,
+                expiresAt: embedExpiry.toISOString(), keyMissing: true, hasEncryptionAccess: false, activeChildCount: 0 });
+            expect(retained[0]?.label.content).toEqual(embed.label.content);
+            expect(retained[0]).not.toHaveProperty('embedSessionRecipient');
+            await expect(auth.createChildApiToken({
+                principal: parent, tokenId: childId, expiresAt: new Date(Date.now() + 60_000), grant: embedGrant,
+                label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, childId, 'Dashboard visitor'),
+            })).rejects.toMatchObject({ code: 'invalid_token' });
+            const replacementEmbed = await issueEmbed(first.newRoot);
+            expect(replacementEmbed.tokenId).not.toBe(embed.tokenId);
+            expect((await self(replacementEmbed.token)).statusCode).toBe(200);
+            expect((await self(embed.token)).statusCode).toBe(401);
+
             // After the commit, no credential may have a write accepted that was prepared for the retired key.
             const terminalAfterFirst = await signIn(await issue(), nextSecret, 'terminal');
             expect(terminalAfterFirst.statusCode, terminalAfterFirst.body).toBe(200);

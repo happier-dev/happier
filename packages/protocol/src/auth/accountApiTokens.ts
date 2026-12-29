@@ -87,6 +87,8 @@ export const AccountApiTokenSummaryV1Schema = lazyZodSchema(() => z.strictObject
   parentTokenId: z.nullable(AccountApiTokenIdV1Schema),
   activeChildCount: z.number().check(z.int(), z.nonnegative()),
   embedConfig: z.nullable(EmbedConfigV1Schema),
+  /** The saved Embed has no bearer credential after Account recovery. */
+  keyMissing: z.optional(z.literal(true)),
   /** An Embed's or limited token's own key for current encrypted Sessions; absent when it has none. */
   embedSessionRecipient: z.optional(EmbedSessionRecipientStateV1Schema),
 }));

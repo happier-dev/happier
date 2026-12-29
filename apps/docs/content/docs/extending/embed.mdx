@@ -169,8 +169,10 @@ Conversation text and approval prompts can still mention these details.
 In an encrypted Session, a visitor's browser holds the chat's key, so an error message
 written into the chat can be read there, although the frame shows only a short sentence.
 
-Replacing your recovery key ends all your embeds and API tokens. Create a new embed
-afterwards.
+Replacing your recovery key revokes API tokens, Embed keys and visitor credentials.
+Your Embed settings are saved. Open the Embed in Happier and choose **Create a new key**.
+Update `HAPPIER_EMBED_KEY` on your site's backend and reload it. The existing snippets
+still work with the new key.
 
 Sessions encrypted directly with the Account secret or stored with layout-0
 metadata return `session_key_not_transferable`. A new chat returns the same result
