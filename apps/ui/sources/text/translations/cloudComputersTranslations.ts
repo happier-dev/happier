@@ -73,8 +73,8 @@ const en = {
   staysAfterRun: 'Stays on after the Run',
   runComputerGone: 'This Run’s computer is gone. A new Run makes a new one.',
   runComputerGoneOnly: 'This Run’s computer is gone.',
-  runComputerLeft: ({ computer }: { computer: string }) => `The computer ${computer} didn’t start. It may still be there and cost money until you delete it.`,
-  runComputerEnding: ({ computer }: { computer: string }) => `${computer} is being deleted.`,
+  runComputerLeft: ({ computer }: { computer: string }) => `The computer “${computer}” didn’t start. It may still be there and cost money until you delete it.`,
+  runComputerEnding: ({ computer }: { computer: string }) => `“${computer}” is being deleted.`,
 };
 
 type Copy = { [K in keyof typeof en]: (typeof en)[K] };
@@ -151,8 +151,8 @@ export const cloudComputersTranslations = {
     staysAfterRun: 'Continua en marxa després de l’execució',
     runComputerGone: 'L’ordinador d’aquesta execució ja no existeix. Una execució nova en crea un de nou.',
     runComputerGoneOnly: 'L’ordinador d’aquesta execució ja no existeix.',
-    runComputerLeft: ({ computer }: { computer: string }) => `L’ordinador ${computer} no s’ha iniciat. Pot ser que encara existeixi i costi diners fins que l’eliminis.`,
-    runComputerEnding: ({ computer }: { computer: string }) => `S’està eliminant ${computer}.`,
+    runComputerLeft: ({ computer }: { computer: string }) => `L’ordinador «${computer}» no s’ha iniciat. Pot ser que encara existeixi i costi diners fins que l’eliminis.`,
+    runComputerEnding: ({ computer }: { computer: string }) => `S’està eliminant «${computer}».`,
   } satisfies Copy,
   de: {
     title: 'Cloud-Computer',
@@ -224,8 +224,8 @@ export const cloudComputersTranslations = {
     staysAfterRun: 'Bleibt nach der Ausführung an',
     runComputerGone: 'Den Computer dieser Ausführung gibt es nicht mehr. Eine neue Ausführung erstellt einen neuen.',
     runComputerGoneOnly: 'Den Computer dieser Ausführung gibt es nicht mehr.',
-    runComputerLeft: ({ computer }: { computer: string }) => `Der Computer ${computer} ist nicht gestartet. Er kann noch da sein und Geld kosten, bis du ihn löschst.`,
-    runComputerEnding: ({ computer }: { computer: string }) => `${computer} wird gelöscht.`,
+    runComputerLeft: ({ computer }: { computer: string }) => `Der Computer „${computer}“ ist nicht gestartet. Er kann noch da sein und Geld kosten, bis du ihn löschst.`,
+    runComputerEnding: ({ computer }: { computer: string }) => `„${computer}“ wird gelöscht.`,
   } satisfies Copy,
   es: {
     title: 'Ordenador en la nube',
@@ -297,8 +297,8 @@ export const cloudComputersTranslations = {
     staysAfterRun: 'Sigue encendido después de la ejecución',
     runComputerGone: 'El ordenador de esta ejecución ya no existe. Una ejecución nueva crea otro.',
     runComputerGoneOnly: 'El ordenador de esta ejecución ya no existe.',
-    runComputerLeft: ({ computer }: { computer: string }) => `El ordenador ${computer} no se inició. Puede que siga ahí y cueste dinero hasta que lo elimines.`,
-    runComputerEnding: ({ computer }: { computer: string }) => `Se está eliminando ${computer}.`,
+    runComputerLeft: ({ computer }: { computer: string }) => `El ordenador «${computer}» no se inició. Puede que siga ahí y cueste dinero hasta que lo elimines.`,
+    runComputerEnding: ({ computer }: { computer: string }) => `Se está eliminando «${computer}».`,
   } satisfies Copy,
   fr: {
     title: 'Ordinateur cloud',
@@ -370,8 +370,8 @@ export const cloudComputersTranslations = {
     staysAfterRun: 'Reste allumé après l’exécution',
     runComputerGone: 'L’ordinateur de cette exécution n’existe plus. Une nouvelle exécution en crée un autre.',
     runComputerGoneOnly: 'L’ordinateur de cette exécution n’existe plus.',
-    runComputerLeft: ({ computer }: { computer: string }) => `L’ordinateur ${computer} n’a pas démarré. Il existe peut-être encore et peut coûter de l’argent jusqu’à ce que vous le supprimiez.`,
-    runComputerEnding: ({ computer }: { computer: string }) => `Suppression de ${computer} en cours.`,
+    runComputerLeft: ({ computer }: { computer: string }) => `L’ordinateur « ${computer} » n’a pas démarré. Il existe peut-être encore et peut coûter de l’argent jusqu’à ce que vous le supprimiez.`,
+    runComputerEnding: ({ computer }: { computer: string }) => `Suppression de « ${computer} » en cours.`,
   } satisfies Copy,
   it: {
     title: 'Computer cloud',
@@ -443,8 +443,8 @@ export const cloudComputersTranslations = {
     staysAfterRun: 'Resta acceso dopo l’esecuzione',
     runComputerGone: 'Il computer di questa esecuzione non esiste più. Una nuova esecuzione ne crea un altro.',
     runComputerGoneOnly: 'Il computer di questa esecuzione non esiste più.',
-    runComputerLeft: ({ computer }: { computer: string }) => `Il computer ${computer} non si è avviato. Potrebbe esserci ancora e costare denaro finché non lo elimini.`,
-    runComputerEnding: ({ computer }: { computer: string }) => `Eliminazione di ${computer} in corso.`,
+    runComputerLeft: ({ computer }: { computer: string }) => `Il computer «${computer}» non si è avviato. Potrebbe esserci ancora e costare denaro finché non lo elimini.`,
+    runComputerEnding: ({ computer }: { computer: string }) => `Eliminazione di «${computer}» in corso.`,
   } satisfies Copy,
   ja: {
     title: 'クラウドコンピューター',
@@ -517,7 +517,7 @@ export const cloudComputersTranslations = {
     runComputerGone: 'この実行のコンピューターはもうありません。新しく実行すると、新しいコンピューターが作成されます。',
     runComputerGoneOnly: 'この実行のコンピューターはもうありません。',
     runComputerLeft: ({ computer }: { computer: string }) => `コンピューター「${computer}」は起動しませんでした。まだ残っていて、削除するまで料金がかかる可能性があります。`,
-    runComputerEnding: ({ computer }: { computer: string }) => `${computer}を削除しています。`,
+    runComputerEnding: ({ computer }: { computer: string }) => `「${computer}」を削除しています。`,
   } satisfies Copy,
   pl: {
     title: 'Komputer w chmurze',
@@ -589,8 +589,8 @@ export const cloudComputersTranslations = {
     staysAfterRun: 'Pozostaje włączony po uruchomieniu',
     runComputerGone: 'Komputera tego uruchomienia już nie ma. Nowe uruchomienie utworzy nowy.',
     runComputerGoneOnly: 'Komputera tego uruchomienia już nie ma.',
-    runComputerLeft: ({ computer }: { computer: string }) => `Komputer ${computer} się nie uruchomił. Może nadal istnieć i kosztować, dopóki go nie usuniesz.`,
-    runComputerEnding: ({ computer }: { computer: string }) => `Trwa usuwanie: ${computer}.`,
+    runComputerLeft: ({ computer }: { computer: string }) => `Komputer „${computer}” się nie uruchomił. Może nadal istnieć i kosztować, dopóki go nie usuniesz.`,
+    runComputerEnding: ({ computer }: { computer: string }) => `Trwa usuwanie: „${computer}”.`,
   } satisfies Copy,
   pt: {
     title: 'Computador na nuvem',
@@ -662,8 +662,8 @@ export const cloudComputersTranslations = {
     staysAfterRun: 'Continua ligado depois da execução',
     runComputerGone: 'O computador desta execução não existe mais. Uma nova execução cria outro.',
     runComputerGoneOnly: 'O computador desta execução não existe mais.',
-    runComputerLeft: ({ computer }: { computer: string }) => `O computador ${computer} não iniciou. Ele pode ainda existir e custar dinheiro até você excluí-lo.`,
-    runComputerEnding: ({ computer }: { computer: string }) => `Excluindo ${computer}.`,
+    runComputerLeft: ({ computer }: { computer: string }) => `O computador “${computer}” não iniciou. Ele pode ainda existir e custar dinheiro até você excluí-lo.`,
+    runComputerEnding: ({ computer }: { computer: string }) => `Excluindo “${computer}”.`,
   } satisfies Copy,
   ru: {
     title: 'Облачный компьютер',
@@ -735,8 +735,8 @@ export const cloudComputersTranslations = {
     staysAfterRun: 'Остаётся включённым после запуска',
     runComputerGone: 'Компьютера этого запуска больше нет. Новый запуск создаст новый.',
     runComputerGoneOnly: 'Компьютера этого запуска больше нет.',
-    runComputerLeft: ({ computer }: { computer: string }) => `Компьютер ${computer} не запустился. Возможно, он ещё существует и стоит денег, пока вы его не удалите.`,
-    runComputerEnding: ({ computer }: { computer: string }) => `${computer} удаляется.`,
+    runComputerLeft: ({ computer }: { computer: string }) => `Компьютер «${computer}» не запустился. Возможно, он ещё существует и стоит денег, пока вы его не удалите.`,
+    runComputerEnding: ({ computer }: { computer: string }) => `«${computer}» удаляется.`,
   } satisfies Copy,
   'zh-Hans': {
     title: '云电脑',
@@ -808,8 +808,8 @@ export const cloudComputersTranslations = {
     staysAfterRun: '运行结束后保持开启',
     runComputerGone: '这次运行的电脑已不存在。新的运行会创建一台新电脑。',
     runComputerGoneOnly: '这次运行的电脑已不存在。',
-    runComputerLeft: ({ computer }: { computer: string }) => `电脑 ${computer} 没有启动。它可能仍然存在，在你删除之前会继续产生费用。`,
-    runComputerEnding: ({ computer }: { computer: string }) => `正在删除 ${computer}。`,
+    runComputerLeft: ({ computer }: { computer: string }) => `电脑“${computer}”没有启动。它可能仍然存在，在你删除之前会继续产生费用。`,
+    runComputerEnding: ({ computer }: { computer: string }) => `正在删除“${computer}”。`,
   } satisfies Copy,
   'zh-Hant': {
     title: '雲端電腦',
@@ -881,7 +881,7 @@ export const cloudComputersTranslations = {
     staysAfterRun: '執行結束後保持開啟',
     runComputerGone: '這次執行的電腦已不存在。新的執行會建立一部新電腦。',
     runComputerGoneOnly: '這次執行的電腦已不存在。',
-    runComputerLeft: ({ computer }: { computer: string }) => `電腦 ${computer} 沒有啟動。它可能仍然存在，在你刪除之前會繼續產生費用。`,
-    runComputerEnding: ({ computer }: { computer: string }) => `正在刪除 ${computer}。`,
+    runComputerLeft: ({ computer }: { computer: string }) => `電腦「${computer}」沒有啟動。它可能仍然存在，在你刪除之前會繼續產生費用。`,
+    runComputerEnding: ({ computer }: { computer: string }) => `正在刪除「${computer}」。`,
   } satisfies Copy,
 };
