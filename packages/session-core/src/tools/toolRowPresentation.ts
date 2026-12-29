@@ -30,7 +30,7 @@ export function resolveToolRowPresentation(tool: ToolCall, declinedApproval: Dec
  */
 export function firstToolFailureLine(text: string): string {
     const [, first = '', next = ''] = /^\s*(\S[^\r\n]*)(?:\s*[\r\n]\s*(\S[^\r\n]*))?/u.exec(text) ?? [];
-    const line = (/[:：]\s*$/u.test(first) ? `${first} ${next.replace(/^[-*•]\s+/u, '')}` : first).replace(/\s*[:：]\s*$/u, '').trimEnd();
+    const line = (/[:\uff1a]\s*$/u.test(first) ? `${first} ${next.replace(/^[-*\u2022]\s+/u, '')}` : first).replace(/\s*[:\uff1a]\s*$/u, '').trimEnd();
     if (line.length <= SessionTurnReasonMaxLengthV1) return line;
     return line.slice(0, SessionTurnReasonMaxLengthV1).replace(/[\uD800-\uDBFF]$/u, '').trimEnd();
 }
