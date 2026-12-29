@@ -3490,7 +3490,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         }
         if (hasAgentPickerOptions && selectedModelLabel) return withEffort(selectedModelLabel);
         if (hasAgentPickerOptions && effectiveModelPolicy.selectedModelId === 'default' && appliedModelPresentation?.status === 'running') {
-            return appliedModelPresentation.label;
+            return withEffort(appliedModelPresentation.label);
         }
         return resolvedAgentLabel;
         // A named model carries its effort step ("Muse 1 · high", D23); the Agent's own name never does.

@@ -113,6 +113,38 @@ describe('AgentInput engine chip model name', () => {
             currentRunnerProcessIdentity: { pid: 43, processStartTimeMs: 13 } }, 'Codex');
     });
 
+    it.each([
+        [undefined, 'Model A'],
+        ['low', 'Model A · High'],
+    ])('names the running effort beside a running CLI-default model (chosen=%s)', async (chosenEffort, label) => {
+        const runner = { pid: 42, processStartTimeMs: 10 };
+        expect(await chipName({
+            sessionId: 'running-session', modelMode: 'default', sessionActive: true, currentRunnerProcessIdentity: runner,
+            modelOptionsOverride: [...defaultOnly, { value: 'model-a', label: 'Model A', description: '' }],
+            onAcpConfigOptionChange: () => undefined,
+            metadata: {
+                flavor: 'codex',
+                sessionModelsV1: {
+                    v: 1, agentId: 'codex', updatedAt: 11, currentModelId: 'model-a',
+                    activeSelectionV1: {
+                        v: 1, source: 'runtime_readback',
+                        selection: { agentTargetKey, providerConnectionId: null, modelId: 'model-a' },
+                        runner,
+                    },
+                    availableModels: [{ id: 'model-a', name: 'Model A' }],
+                },
+                sessionConfigOptionsV1: {
+                    v: 1, agentId: 'codex', updatedAt: 11,
+                    configOptions: [{ id: 'reasoning_effort', name: 'Reasoning effort', type: 'select', currentValue: 'high',
+                        options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] }],
+                },
+                ...(chosenEffort === undefined ? {} : {
+                    sessionConfigOptionOverridesV1: { v: 1, updatedAt: 12, overrides: { reasoning_effort: { value: chosenEffort, updatedAt: 12 } } },
+                }),
+            },
+        })).toBe(label);
+    });
+
     it('uses a retained row before the current catalog has answered', async () => {
         expect(await chipName({
             modelOptionsOverrideProbe: { phase: 'loading', namesPending: true, retainedModelName: () => 'GPT-6-Luna' },
