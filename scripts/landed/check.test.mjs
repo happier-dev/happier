@@ -822,6 +822,14 @@ test('a case that needs a built package did not run, and an older failure of it 
   file('two', "it('uses a helper program', () => { throw new Error('tests require native preparation of the target artifacts (missing)'); }); it('is one', () => expect(value).toBe(1));");
   commit('test: use a helper program', 'FOUR');
   assert.deepEqual((await tests()).failures, {});
+  // The same when no case of the file is left that ran.
+  const only = path => imports + start(path).replace(/ it\('is one'.*$/u, '');
+  file('three', only('/src/gone.js'));
+  commit('test: add three', 'FIVE');
+  assert.equal(Object.keys((await tests()).failures).length, 1);
+  file('three', only('/a/dist/index.js'));
+  commit('test: start the built one', 'SIX');
+  assert.deepEqual((await tests()).failures, {});
 });
 
 test('what goes wrong outside a test is named at its file, and hides neither a failed test nor a good file', async t => {

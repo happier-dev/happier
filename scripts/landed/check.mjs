@@ -717,7 +717,7 @@ export async function tests({ entry, sha, tell, only, patience = 30 }) {
         if (lost && !red.length) continue;
         if (!suite) { leftOut.push(file); continue; }
         for (const { status, fullName } of suite.assertionResults) if (!['passed', 'failed', 'unbuilt'].includes(status)) skipped.add(`${file} ${fullName}`);
-        if (suite.status !== 'failed' && noneRan(suite.assertionResults.map(({ status }) => status))) { leave([file], 'skipped, no test of it ran', 'change'); continue; }
+        if (suite.status !== 'failed' && !suite.assertionResults.some(({ status }) => status === 'unbuilt') && noneRan(suite.assertionResults.map(({ status }) => status))) { leave([file], 'skipped, no test of it ran', 'change'); continue; }
         const from = entry.ran[file] ?? entry.open[file]?.from ?? null;
         if (!lost) {
           seen.add(file);
