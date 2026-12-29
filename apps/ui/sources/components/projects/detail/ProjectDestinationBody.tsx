@@ -5,6 +5,7 @@ import { AppPaneContext } from '@/components/appShell/panes/AppPaneContext';
 import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { ProjectDetailScreen } from '@/components/projects/ProjectDetailScreen';
+import { acceptProjectWorktreeCheckout } from './acceptProjectWorktreeCheckout';
 import { buildProjectPaneScopeId } from './projectPaneScope';
 import { useProjectInitialResource } from './useProjectInitialResource';
 import { useProjectRouteActions } from './useProjectRouteActions';
@@ -90,10 +91,11 @@ export const ProjectDestinationBody = React.memo(() => {
             showWorktrees: nextShowWorktrees,
         });
     }, [page, pageSelection, paneContext, scopeId, params, resourcePending, routerRef, showWorktrees, surface, workspaceRef, workspaceRefId]);
-    const selectRootPath = React.useCallback((path: string) => {
-        const worktreeId = path === fallbackRootPath ? null : findVisibleRepoWorktreeByPath(availableWorktrees, path)?.id ?? null;
-        return replaceSelection(path, worktreeId);
-    }, [availableWorktrees, fallbackRootPath, replaceSelection]);
+    const selectRootPath = React.useCallback(async (path: string) => {
+        const worktree = path === fallbackRootPath ? null : findVisibleRepoWorktreeByPath(availableWorktrees, path);
+        if (workspaceRef && worktree && !await acceptProjectWorktreeCheckout(workspaceRef, worktree)) return false;
+        return replaceSelection(path, worktree?.id ?? null) ?? false;
+    }, [availableWorktrees, fallbackRootPath, replaceSelection, workspaceRef]);
     React.useEffect(() => {
         if (!isFocused || !workspaceRef || !preferenceKeys || waitingForCheckout) return;
         const worktreeId = activeWorktreeId ?? PROJECT_ROUTE_ROOT_SENTINEL;

@@ -1,11 +1,12 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { buildProjectAccountRowPhysicalKeyV1, PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { buildProjectAccountRowPhysicalKeyV1, PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowMutationRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ScmWorkingSnapshotSchema } from '@happier-dev/protocol/scm';
 
 import { createMachineFixture, renderScreen } from '@/dev/testkit';
+import { getSessionDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture, createProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -56,7 +57,10 @@ const { router: nativeRouter } = await import('expo-router');
 const { ProjectRightPanel } = await import('./detail/ProjectRightPanel');
 const { ProjectCockpitShell } = await import('@/components/workspaceCockpit/project/ProjectCockpitShell');
 const { ProjectShellHeaderHost } = await import('./shell/ProjectShellHeaderHost');
+const { ProjectCheckoutChip } = await import('./shell/ProjectShellHeader');
 const { PageBottomBarSeatProvider } = await import('@/components/ui/layout/useFloatingChromeClearance');
+const { Modal } = await import('@/modal');
+const { WidgetArea } = await import('@/components/widgets/area/WidgetArea');
 const { ProjectOverviewWidgets } = await import('./detail/ProjectOverviewWidgets');
 const { useProjectNewSessionAction } = await import('./useProjectNewSessionAction');
 const { useProjectRouteActions } = await import('./detail/useProjectRouteActions');
@@ -68,12 +72,28 @@ afterAll(disposeActionLoader);
 const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
 const otherHomeUrl = 'https://other-project-home.test';
 const otherHome = createHomeGovernanceHarness();
+let projectRows: ReturnType<typeof createPlainProjectAccountRowListFixture> | undefined;
 const runtime = installSessionPaneRuntimeTestHarness({
     scopeId: ({ serverId }) => buildProjectPaneScopeId('wr_1', serverId),
     additionalRequestOrigins: [otherHomeUrl],
     request: async (url, init) => {
         const target = new URL(String(url));
-        return target.origin === otherHomeUrl ? otherHome.request(url, init) : artifacts.handle(target.pathname, init);
+        if (target.origin === otherHomeUrl) return otherHome.request(url, init);
+        if (projectRows && target.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json(projectRows);
+        if (projectRows && target.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`) {
+            const { mutations } = ProjectAccountRowMutationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+            const rows = new Map(projectRows.rows.map(row => [buildProjectAccountRowPhysicalKeyV1(row.key), row]));
+            const updated = mutations.map(({ key, content, expectedRevision }) => {
+                const physicalKey = buildProjectAccountRowPhysicalKeyV1(key);
+                expect(rows.get(physicalKey)?.revision ?? 'absent').toBe(expectedRevision);
+                const row = { key, content, revision: expectedRevision === 'absent' ? 0 : expectedRevision + 1 };
+                rows.set(physicalKey, row);
+                return row;
+            });
+            projectRows = { ...projectRows, rows: [...rows.values()] };
+            return Response.json({ status: 'updated', rows: updated, cursor: 1 });
+        }
+        return artifacts.handle(target.pathname, init);
     },
 });
 const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
@@ -113,6 +133,7 @@ beforeEach(async () => {
     viewport.width = 1440;
     viewport.height = 900;
     artifacts.clear();
+    projectRows = undefined;
     daemon.mockReset();
     daemon.mockImplementation(async (request: { method: string }) =>
         request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT ? { success: true, snapshot }
@@ -481,6 +502,67 @@ describe('ProjectDetailScreen active worktree selection', () => {
         } finally { settingsWrite.mockRestore(); }
     });
 
+    it('binds Overview and Open elsewhere to a newly discovered Git worktree selected in Projects', async () => {
+        const scope = storage.getState().projectAccountRows!.scope;
+        const worktreePath = '/repo-sibling';
+        const sibling = { id: 'gitwt_sibling', path: worktreePath, branch: 'feature/sibling', isCurrent: false };
+        const scm = { ...snapshot, repo: { ...snapshot.repo, worktrees: [worktrees[0], sibling] } };
+        daemon.mockImplementation(async ({ method, payload }: { method: string; payload?: { cwd?: string } }) =>
+            method === RPC_METHODS.SCM_STATUS_SNAPSHOT ? { success: true, snapshot: {
+                ...scm, branch: { ...scm.branch, head: payload?.cwd === worktreePath ? sibling.branch : 'main' },
+            } } : { success: false, errorCode: 'FEATURE_UNSUPPORTED' });
+        storage.getState().updateWorkspaceScmSnapshot({ serverId: runtime.serverId, machineId: workspaceRef.machineId, rootPath: '/repo' }, scm);
+        projectRows = createPlainProjectAccountRowListFixture({ workspaceRefs: [workspaceRef] });
+        const oldCheckouts = storage.getState().projectAccountRows?.workspaceRefs ?? [];
+        storage.getState().applyProjectAccountRowsForScope(scope, createProjectAccountRowsFixture(scope, { workspaceRefs: [workspaceRef] }), 'census', {
+            refreshSucceeded: true,
+            absentPhysicalKeys: oldCheckouts.filter(ref => ref.id !== workspaceRef.id).map(ref =>
+                buildProjectAccountRowPhysicalKeyV1({ kind: 'workspace-ref', serverId: ref.serverId, id: ref.id })),
+        });
+        expect(storage.getState().projectAccountRows?.workspaceRefs).toEqual([workspaceRef]);
+
+        const pathname = '/projects/wr_1/overview';
+        const destination = (worktreeId?: string) => <runtime.Wrapper>
+            <DestinationInstanceHost tabId="project" ref={{ kind: 'project', params: {
+                workspaceRefId: workspaceRef.id, serverId: runtime.serverId, worktreeId,
+            } }} pathname={pathname} visible focused stackOwned navigation={nativeRouter}>
+                <ProjectDestinationBody />
+            </DestinationInstanceHost>
+        </runtime.Wrapper>;
+        initializeWorkspaceNavigation(`${pathname}?serverId=${runtime.serverId}`);
+        const screen = await renderScreen(destination());
+        const chip = () => screen.findAllByType(ProjectCheckoutChip)
+            .find(node => node.props.testID === 'project-shell-header.checkout')!.props.checkout;
+        const choice = chip().choices.find((item: { subtitle?: string }) => item.subtitle === worktreePath);
+        expect(choice).toBeDefined();
+        await act(async () => chip().onSelect(choice!.id));
+        const href = commitWorkspaceUrl.mock.lastCall?.[0];
+        expect(href).toBeDefined();
+        const selectedRoute = new URL(href!, 'https://app.test');
+        expect(selectedRoute.pathname).toBe(pathname);
+        expect(selectedRoute.searchParams.get('worktreeId')).toBe(sibling.id);
+        await screen.update(destination(selectedRoute.searchParams.get('worktreeId')!));
+        await vi.waitFor(() => expect(screen.findByType(ProjectCockpitShell).props.activeRootPath).toBe(worktreePath));
+        const acceptedCheckout = storage.getState().projectAccountRows?.workspaceRefs.find(ref => ref.rootPath === worktreePath);
+        expect.soft(acceptedCheckout).toMatchObject({ projectKey: workspaceRef.projectKey ?? workspaceRef.id });
+        expect.soft(projectRows.rows).toContainEqual(expect.objectContaining({ key: expect.objectContaining({ id: acceptedCheckout?.id }) }));
+        expect.soft(screen.findAllByType(WidgetArea).map(area => area.props.context.projectContext?.providedContext.checkout[0]))
+            .toContainEqual(expect.objectContaining({ rootPath: worktreePath }));
+
+        vi.mocked(Modal.show).mockClear();
+        await act(async () => chip().onSelect(chip().choices.find((item: { category?: string }) => item.category === 'open')!.id));
+        await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
+            chrome: expect.objectContaining({ testID: 'projects.open.dialog' }),
+        })));
+        const modal = vi.mocked(Modal.show).mock.lastCall?.[0];
+        const draftId = String(typeof modal === 'object' && 'props' in modal ? (modal.props as { routeParams: { draftId: string } }).routeParams.draftId : '');
+        const draft = getSessionDraftSnapshot(scope, { kind: 'projectOpen', draftId });
+        expect(draft).toMatchObject({ document: { selection: { value: {
+            source: { kind: 'workspace', workspaceId: acceptedCheckout?.id, checkout: { rootPath: worktreePath, workspaceId: acceptedCheckout?.id } },
+        } } } });
+        await screen.unmount();
+    });
+
     it.each([true, false])('opens New Session at the selected checkout (saved: %s)', async (saved) => {
         if (!saved) {
             const scope = storage.getState().projectAccountRows!.scope;
@@ -491,9 +573,8 @@ describe('ProjectDetailScreen active worktree selection', () => {
             });
             expect(storage.getState().projectAccountRows?.workspaceRefs).toEqual([workspaceRef]);
         }
-        const screen = await mount();
         const worktreePath = worktrees[1].path;
-        await act(async () => screen.findByType(ProjectRightPanel).props.onSelectRootPath(worktreePath));
+        const screen = await mount({ activeRootPath: worktreePath });
         expect(rootPath(screen)).toBe(worktreePath);
         const navigate = vi.spyOn(nativeRouter, 'push');
         onTestFinished(() => { navigate.mockRestore(); });

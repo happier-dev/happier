@@ -31,6 +31,7 @@ import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceSc
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { findVisibleRepoWorktreeByPath } from '@/components/workspaces/scm/worktrees/repoWorktreeIdentity';
+import { acceptProjectWorktreeCheckout } from './detail/acceptProjectWorktreeCheckout';
 import { buildProjectPaneScopeId } from './detail/projectPaneScope';
 import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { PROJECT_ROUTE_ROOT_SENTINEL, type ProjectPageV1, type ProjectMobileSurface, type ProjectAttachedDashboardSelection } from './detail/projectRouteState';
@@ -239,9 +240,9 @@ function ResolvedProjectDetailScreen(props: ProjectDetailProps & Readonly<{ work
             await props.onSelectRootPath?.(selectedPath);
             return;
         }
-        const nextWorktreeId = selectedPath === workspaceRef.rootPath
-            ? null
-            : (findVisibleRepoWorktreeByPath(availableWorktrees, selectedPath)?.id ?? null);
+        const worktree = selectedPath === workspaceRef.rootPath ? null : findVisibleRepoWorktreeByPath(availableWorktrees, selectedPath);
+        if (worktree && !await acceptProjectWorktreeCheckout(workspaceRef, worktree)) return;
+        const nextWorktreeId = worktree?.id ?? null;
         const accepted = props.onSelectRootPath
             ? await props.onSelectRootPath(selectedPath)
             : await navigateToSegment({ activeRootPath: selectedPath, activeWorktreeId: nextWorktreeId, method: 'replace' });

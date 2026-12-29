@@ -8,6 +8,7 @@ import type { WorkspaceAddressV2, WorkspaceRefV1 } from '@happier-dev/protocol/w
 
 import { useLocalSearchParams, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useDestinationPaneScopeId, useDestinationVisibility } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { acceptProjectWorktreeCheckout } from '@/components/projects/detail/acceptProjectWorktreeCheckout';
 import { buildProjectPaneScopeId } from '@/components/projects/detail/projectPaneScope';
 import { buildProjectCheckoutOpenRoute } from '@/components/projects/activation/projectOpenRoute.mjs';
 import { useNavigateToProjectOpen } from '@/components/projects/activation/projectOpenPresentation';
@@ -286,7 +287,11 @@ function CheckoutsBody(props: Props): React.ReactElement {
     const rows = [
         ...worktrees.map(worktree => ({ rank: needsYou(refAt(worktree.path)), row: <WidgetGlanceRow key={worktree.path} testID={`${props.testID}.worktree:${worktree.id ?? worktree.path}`} mark="desktop"
             title={labels[1 + worktrees.indexOf(worktree)]!} {...fact(scope.machineId, refAt(worktree.path))}
-            onPress={() => navigation.router.push(navigation.href('overview', undefined, worktree.path, worktree.id) as Parameters<typeof navigation.router.push>[0])} /> })),
+            onPress={async () => {
+                if (await acceptProjectWorktreeCheckout(checkout, worktree)) {
+                    navigation.router.push(navigation.href('overview', undefined, worktree.path, worktree.id) as Parameters<typeof navigation.router.push>[0]);
+                }
+            }} /> })),
         ...others.map(ref => ({ rank: needsYou(ref), row: <WidgetGlanceRow key={projectsTreeCheckoutKey({ refId: ref.id, workspaceAddress: workspaceAddressFromRefV2(ref) })} testID={`${props.testID}.checkout:${ref.id}`} mark="desktop"
             title={labels[1 + worktrees.length + others.indexOf(ref)]!} {...fact(workspaceScopeFromProject(ref, ref.rootPath).machineId, ref)}
             onPress={() => fireAndForget(openProject(ref.id, { serverId: ref.serverId }), { tag: 'ProjectWidget.openCheckout' })} /> })),

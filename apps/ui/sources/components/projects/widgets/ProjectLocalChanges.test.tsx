@@ -508,7 +508,8 @@ describe('Project Local Changes', () => {
             ...(relation === 'foreign-project' ? { projectKey: 'other' } : { serverId: 'another-home' }) };
         storage.getState().activateProjectAccountRowsScope(accountScope);
         storage.getState().applyProjectAccountRowsForScope(accountScope, { scope: accountScope, status: 'ready', coverage: 'complete',
-            workspaceRefs: relation === 'same-project' ? [checkout] : [checkout, current],
+            workspaceRefs: [checkout, { ...checkout, id: 'feature-checkout', rootPath: '/repo/feature' },
+                ...(relation === 'same-project' ? [] : [current])],
             relationships: [], organizations: [], revisionsByPhysicalKey: {} });
         boundary.pathname = `/projects/${current.id}/overview`;
         boundary.routeParams = { workspaceRefId: current.id, serverId: current.serverId, layoutId: 'named-dashboard',
