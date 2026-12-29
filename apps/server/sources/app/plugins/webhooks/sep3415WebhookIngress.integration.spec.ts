@@ -225,7 +225,7 @@ async function setupShortGrant(
 }
 
 async function useRealWebhookOutboundPolicy(
-    network: Pick<outboundIdentityFetch.CreateOutboundFetchInput, "resolveAddresses" | "fetchAtBoundary">,
+    network: Pick<outboundIdentityFetch.CreateOutboundFetchInput, "resolveAddresses"> & { fetchAtBoundary?: typeof globalThis.fetch },
 ) {
     const actual = await vi.importActual<typeof outboundIdentityFetch>("@/app/net/outboundIdentityFetch");
     return vi.spyOn(outboundIdentityFetch, "createOutboundFetch")
