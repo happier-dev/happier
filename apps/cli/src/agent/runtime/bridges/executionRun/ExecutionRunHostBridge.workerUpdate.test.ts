@@ -485,6 +485,46 @@ describe('Session-owned Run completion and transcript custody', () => {
 
 describe('execution-run retained WorkerUpdate inbox custody', () => {
 
+  it.each([
+    {
+      source: 'team_credential', code: 'session_team_credential_binding_rejected',
+      teamCredential: { v: 1, resourceId: 'selected-credential', reasonCode: 'model_not_allowed' },
+    },
+    {
+      source: 'agent_session_error', code: 'project_setup_step_failed',
+      failureCause: {
+        code: 'project_setup_step_failed', phase: 'client_start', failureReason: 'unknown',
+        finiteCommandFailure: { exitCode: 23, signal: null },
+      },
+    },
+    {
+      source: 'agent_session_error', code: 'agent_startup_rpc_rejected',
+      failureCause: {
+        phase: 'client_start', failureReason: 'unclassified_provider_error',
+        actionCause: { phase: 'capabilities.preflight.models', errorClass: 'TypeError', errorCode: 'ECONNRESET',
+          httpStatus: null },
+      },
+    },
+  ] as const)('retains the $code diagnostics in the parent transcript report', async diagnostics => {
+    const sessionId = 'parent_session';
+    const failure: NonNullable<ExecutionRunState['error']> = {
+      code: diagnostics.code, message: diagnostics.code,
+      runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', occurredAt: 2, ...diagnostics },
+    };
+    const fixture = createFinishingRun(sessionId, { launch: { launchOrigin: { kind: 'session', sessionId } } });
+    await finishExecutionRun({ ...fixture, next: { status: 'failed', finishedAtMs: 2, error: failure },
+      toolResult: { output: { status: 'failed', error: failure } }, sendAcp: async () => {} });
+
+    const bridge = await createBridge();
+    try {
+      const report = await bridge.takeWorkerUpdate(sessionId, new AbortController().signal);
+      expect(report?.update.runtimeIssueV1).toMatchObject(diagnostics);
+      report?.acknowledgeAccepted();
+    } finally {
+      await bridge.dispose();
+    }
+  });
+
   it('preserves the required Codex MCP server cause in the parent transcript report', async () => {
     const sessionId = 'parent_session';
     const actionCause = {

@@ -17,18 +17,19 @@ export function deriveExecutionRunWorkerUpdateLocalId(terminalEventId: string): 
 /** Recovery facts and the diagnostics already shown in the Run's record. */
 function projectWorkerRuntimeIssue(issue: SessionRuntimeIssueV1): SessionRuntimeIssueV1 {
   const metadata = projectSessionRuntimeIssueMetadataV1(issue);
-  if (!metadata.failureCause) return metadata;
-  const cause = issue.failureCause?.actionCause;
-  const requiredMcpCause = cause?.phase === 'codex.required_mcp_server_startup' ? cause : undefined;
-  const reason = readNativeFailureReason(issue, projectRuntimeIssueForServer(issue))?.reason;
-  if (!reason && !requiredMcpCause) return metadata;
+  const published = projectRuntimeIssueForServer(issue);
+  const { teamCredential } = published;
+  const { actionCause, finiteCommandFailure } = published.failureCause ?? {};
+  const reason = readNativeFailureReason(issue, published)?.reason;
   return {
     ...metadata,
-    failureCause: {
+    ...(teamCredential ? { teamCredential } : {}),
+    ...(metadata.failureCause ? { failureCause: {
       ...metadata.failureCause,
-      ...(requiredMcpCause ? { actionCause: requiredMcpCause } : {}),
+      ...(actionCause ? { actionCause } : {}),
+      ...(finiteCommandFailure ? { finiteCommandFailure } : {}),
       ...(reason ? { providerErrorMessage: reason } : {}),
-    },
+    } } : {}),
   };
 }
 
