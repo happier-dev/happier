@@ -11,6 +11,52 @@ installPopoverCommonModuleMocks({ reactNative: async () => await vi.importActual
 const { createImageAnnotator } = await import('./annotatorStore');
 const { AnnotatorCanvas } = await import('./AnnotatorCanvas.web');
 
+describe('numbered comment Escape in a media stage scope', () => {
+  it.each([false, true])('cancels the focused note before the stage handles Escape (other changes: %s)', async (dirty) => {
+    const { AnnotatorSteps } = await import('./AnnotatorSteps');
+    const { ESCAPE_LAYER_PRIORITIES, EscapeLayerProvider, useEscapeLayer } = await import('@/keyboard/escape');
+    const source = { uri: 'blob:note-picture', width: 1000, height: 500, scale: 1 };
+    const mark = { id: 'step', kind: 'step', at: { x: 20, y: 30 }, color: 'red', size: 'm', note: 'Original' } as const;
+    const annotator = createImageAnnotator({ source, initial: { v: 1, image: source, marks: [mark] } });
+    if (dirty) annotator.apply([{ kind: 'mark.add', mark: { ...mark, id: 'another-step' } }]);
+    const dismiss = vi.fn();
+    const askToDiscard = vi.fn();
+    function Stage() {
+      const layer = useEscapeLayer({
+        priority: ESCAPE_LAYER_PRIORITIES.modal,
+        allowEditableTarget: true,
+        onEscape: () => (annotator.store.getState().history.undo.length > 0 ? askToDiscard() : dismiss()),
+      });
+      return <EscapeLayerProvider layer={layer}><AnnotatorSteps annotator={annotator} presentation="panel" /></EscapeLayerProvider>;
+    }
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const escape = (target: EventTarget) => act(() => { target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+    try {
+      act(() => root.render(<Stage />));
+      const field = host.querySelector<HTMLTextAreaElement>('[data-testid="annotator-step-note-1"]')!;
+      act(() => field.focus());
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Uncommitted');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(field.value).toBe('Uncommitted');
+      escape(field);
+      expect(dismiss).not.toHaveBeenCalled();
+      expect(askToDiscard).not.toHaveBeenCalled();
+      expect(document.activeElement).not.toBe(field);
+      expect(field.value).toBe('Original');
+      escape(document.body);
+      expect(dismiss).toHaveBeenCalledTimes(dirty ? 0 : 1);
+      expect(askToDiscard).toHaveBeenCalledTimes(dirty ? 1 : 0);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+});
+
 /** jsdom has no PointerEvent; the canvas reads the fields a browser's pointer event carries. */
 function pointer(type: string, x: number, y: number, shiftKey = false, pointerType = 'mouse') {
   const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y, shiftKey });

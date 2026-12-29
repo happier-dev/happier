@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, View, type StyleProp, type TextInput, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
@@ -11,6 +11,7 @@ import type {
 import { InlineTextField } from '@/components/ui/text/InlineTextField';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
 
@@ -137,6 +138,14 @@ const AnnotatorStepItem = React.memo(function AnnotatorStepItem(
   const { annotator, row } = props;
   const [draft, setDraft] = React.useState(row.note);
   const [focused, setFocused] = React.useState(false);
+  const noteInput = React.useRef<TextInput | null>(null);
+  useEscapeLayer({
+    enabled: Platform.OS === 'web' && focused,
+    priority: ESCAPE_LAYER_PRIORITIES.inputEditing,
+    allowEditableTarget: true,
+    onEscape: (event) => noteInput.current !== null
+      && (event as { target?: unknown }).target === noteInput.current ? 'defer-to-target' : false,
+  });
   // Typing in a note must not reach the canvas: tool letters and Delete belong to the field while it has focus.
   const canvasFocusBefore = React.useRef(false);
   React.useEffect(() => {
@@ -208,6 +217,7 @@ const AnnotatorStepItem = React.memo(function AnnotatorStepItem(
         <InlineTextField
           editor={{
             value: draft,
+            controlRef: noteInput,
             placeholder: t('files.annotate.stepNotePlaceholder'),
             accessibilityLabel: t('files.annotate.stepNote', {
               number: row.number,
