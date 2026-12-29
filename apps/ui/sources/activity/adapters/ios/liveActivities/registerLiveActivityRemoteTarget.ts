@@ -240,12 +240,14 @@ export type LiveActivityRemoteTargetRegistry = Readonly<{
         mode: LiveActivityRemoteTransportMode;
         serverId?: string | null;
         activityId?: string;
+        expoPushToken?: string;
         previewCeiling?: AttentionPreviewBehavior;
     }>) => void;
     getTarget: (activityInstanceKey: string) => Readonly<{
         targetId: string;
         mode: LiveActivityRemoteTransportMode;
         activityId?: string;
+        expoPushToken?: string;
         previewCeiling?: AttentionPreviewBehavior;
     }> | null;
     getTargetId: (activityInstanceKey: string) => string | null;
@@ -281,6 +283,7 @@ export function createLiveActivityRemoteTargetRegistry(): LiveActivityRemoteTarg
         mode: LiveActivityRemoteTransportMode;
         serverId: string | null;
         activityId?: string;
+        expoPushToken?: string;
         previewCeiling?: AttentionPreviewBehavior;
     }>;
     const targetsByActivityKey = new Map<string, RegisteredTarget>();
@@ -309,6 +312,7 @@ export function createLiveActivityRemoteTargetRegistry(): LiveActivityRemoteTarg
                 mode: target.mode,
                 serverId: normalizeNonEmpty(target.serverId),
                 ...(target.activityId && { activityId: target.activityId }),
+                ...(target.expoPushToken && { expoPushToken: target.expoPushToken }),
                 ...(target.previewCeiling && { previewCeiling: target.previewCeiling }),
             };
             const pendingForKey = pendingEndsByActivityKey.get(activityInstanceKey);
@@ -331,6 +335,7 @@ export function createLiveActivityRemoteTargetRegistry(): LiveActivityRemoteTarg
                 targetId: target.targetId,
                 mode: target.mode,
                 ...(target.activityId && { activityId: target.activityId }),
+                ...(target.expoPushToken && { expoPushToken: target.expoPushToken }),
                 ...(target.previewCeiling && { previewCeiling: target.previewCeiling }),
             } : null;
         },
@@ -346,7 +351,7 @@ export function createLiveActivityRemoteTargetRegistry(): LiveActivityRemoteTarg
             }));
             for (const [activityInstanceKey, pending] of pendingEndsByActivityKey) {
                 for (const target of pending.values()) {
-                    targets.push({ activityInstanceKey, ...target });
+                    targets.push({ activityInstanceKey, targetId: target.targetId, mode: target.mode, serverId: target.serverId });
                 }
             }
             return targets;

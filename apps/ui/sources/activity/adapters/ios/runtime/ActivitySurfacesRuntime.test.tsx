@@ -235,6 +235,7 @@ const widgetInteractionsState = vi.hoisted(() => ({
 
 const liveActivityAuthorizationState = vi.hoisted(() => ({
     module: null as null | {
+        readLiveActivitySessionTarget?: () => string | null;
         getLiveActivityAuthorizationDiagnostics: () => Promise<{
             areActivitiesEnabled?: boolean;
             frequentPushesEnabled?: boolean;
@@ -253,6 +254,7 @@ const liveActivityHandleTokenApiState = vi.hoisted(() => ({
     throwOnAddPushTokenListener: false,
 }));
 const liveActivityInstances = vi.hoisted(() => [] as Array<{
+    sessionTarget?: string;
     update: (props: unknown) => Promise<void>;
     end: (dismissalPolicy?: unknown, props?: unknown, contentDate?: Date) => Promise<void>;
     addPushTokenListener?: (listener: (event: { activityId: string; pushToken: string }) => void) => { remove: () => void };
@@ -262,7 +264,12 @@ const liveActivityStart = vi.hoisted(() =>
     vi.fn((_props: LiveActivitySnapshot, _url?: string, _staleDate?: Date) => {
         const instance = {
             update: liveActivityUpdate,
-            end: liveActivityEnd,
+            sessionTarget: _props.sessionTarget,
+            end: async (dismissalPolicy?: unknown, props?: unknown, contentDate?: Date) => {
+                const index = liveActivityInstances.indexOf(instance);
+                if (index >= 0) liveActivityInstances.splice(index, 1);
+                await liveActivityEnd(dismissalPolicy, props, contentDate);
+            },
             ...(liveActivityHandleTokenApiState.enabled
                 ? {
                     getPushToken: async () => liveActivityHandleTokenApiState.currentPushToken,
@@ -286,7 +293,7 @@ const liveActivityStart = vi.hoisted(() =>
     }),
 );
 const liveActivityUpdate = vi.hoisted(() => vi.fn(async (_props: unknown, _staleDate?: Date) => {}));
-const liveActivityEnd = vi.hoisted(() => vi.fn(async () => {}));
+const liveActivityEnd = vi.hoisted(() => vi.fn(async (_dismissalPolicy?: unknown, _props?: unknown, _contentDate?: Date) => {}));
 const liveActivityGetInstances = vi.hoisted(() => vi.fn(() => liveActivityInstances));
 // Recorded HTTP response ports, not replacements for the registration API.
 // The real adapter serializes the input and validates each response below.
@@ -552,6 +559,11 @@ async function configureHostedRelayRemoteUpdatesForServer(serverId: string): Pro
 }
 
 async function configureBackgroundWakeRemoteUpdatesForServer(serverId: string): Promise<void> {
+    liveActivityAuthorizationState.module = {
+        getLiveActivityAuthorizationDiagnostics: async () => ({ areActivitiesEnabled: true }),
+        readLiveActivitySessionTarget: () =>
+            liveActivityInstances.length === 1 ? liveActivityInstances[0]?.sessionTarget ?? null : null,
+    };
     settingsState.value = {
         experiments: true,
         featureToggles: {
@@ -1960,6 +1972,41 @@ describe('ActivitySurfacesRuntime', () => {
         });
     });
 
+    it('withdraws background wake while two local cards are visible and restores it when one remains', async () => {
+        await configureBackgroundWakeRemoteUpdatesForServer('server-a');
+        constantsState.expoConfig.extra = { app: { iosBackgroundWakeNotificationsEnabled: true } };
+        localSettingsState.value = createLocalSettingsState({
+            liveActivitiesMode: 'attention',
+            liveActivitiesStrategy: 'session_specific',
+            liveActivitiesMaxConcurrent: 2,
+        });
+        const first = createSessionFixture({ id: 'first', active: true, presence: 'online', pendingPermissionRequestCount: 1 });
+        const second = createSessionFixture({ id: 'second', active: true, presence: 'online', pendingPermissionRequestCount: 1 });
+        sessionsState.value = [first];
+        registerLiveActivityTarget
+            .mockResolvedValueOnce({ targetId: 'target-first' })
+            .mockResolvedValueOnce({ targetId: 'target-restored' });
+
+        const { ActivitySurfacesRuntime } = await import('./ActivitySurfacesRuntime');
+        const screen = await renderScreen(<ActivitySurfacesRuntime />);
+        try {
+            await act(async () => {});
+            expect(registerLiveActivityTarget).toHaveBeenCalledTimes(1);
+
+            await act(async () => { sessionsState.value = [first, second]; });
+            expect(liveActivityInstances).toHaveLength(2);
+            expect(markLiveActivityTargetEnded).toHaveBeenCalledWith('target-first', { serverId: 'server-a' });
+            expect(registerLiveActivityTarget).toHaveBeenCalledTimes(1);
+
+            await act(async () => { sessionsState.value = [second]; });
+            expect(liveActivityInstances).toHaveLength(1);
+            expect(registerLiveActivityTarget).toHaveBeenCalledTimes(2);
+            expect(registerLiveActivityTarget).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'second' }));
+        } finally {
+            await act(async () => { screen.tree.unmount(); });
+        }
+    });
+
     it('does not register background-wake targets when the static background task config is disabled', async () => {
         await configureBackgroundWakeRemoteUpdatesForServer('server-a');
         constantsState.expoConfig.extra = {
@@ -1995,6 +2042,29 @@ describe('ActivitySurfacesRuntime', () => {
         await act(async () => {
             screen.tree.unmount();
         });
+    });
+
+    it('refreshes background wake once after the device push token changes', async () => {
+        await configureBackgroundWakeRemoteUpdatesForServer('server-a');
+        constantsState.expoConfig.extra = { app: { iosBackgroundWakeNotificationsEnabled: true } };
+        const session = createSessionFixture({ id: 'first', active: true, presence: 'online', pendingPermissionRequestCount: 1 });
+        sessionsState.value = [session];
+
+        const { ActivitySurfacesRuntime } = await import('./ActivitySurfacesRuntime');
+        const screen = await renderScreen(<ActivitySurfacesRuntime />);
+        try {
+            await act(async () => {});
+            expect(registerLiveActivityTarget).toHaveBeenCalledTimes(1);
+
+            const token = 'ExponentPushToken[rotated-fixture]';
+            saveLastRegisteredExpoPushToken(token);
+            await act(async () => { sessionsState.value = [{ ...session, updatedAt: session.updatedAt + 1 }]; });
+            expect(registerLiveActivityTarget.mock.calls[1]?.[0].expoPushToken === token).toBe(true);
+            await act(async () => { sessionsState.value = [{ ...session, updatedAt: session.updatedAt + 2 }]; });
+            expect(registerLiveActivityTarget).toHaveBeenCalledTimes(2);
+        } finally {
+            await act(async () => { screen.tree.unmount(); });
+        }
     });
 
     it('uses the configured APNs production environment for ActivityKit target registration', async () => {
