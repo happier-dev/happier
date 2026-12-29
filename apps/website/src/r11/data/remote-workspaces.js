@@ -217,7 +217,7 @@ export default {
       lede: 'You and your agent edit locally. Tests, typechecks, builds and searches go to your other machines, and every result comes straight back.',
       ...scene(tug, [
         ['Everybody has the same code', 'Your repo stays in sync with every worker, so a job runs on what you just typed.'],
-        ['The best one gets the job', 'Each job lands on the best online worker, in the order you set. If one drops off, the next takes over.'],
+        ['The best one gets the job', 'Each job lands on the best online worker, in the order you set. If one drops off, the next takes over. All asleep? A cloud computer wakes up for it.'],
         ['Your laptop stays cool', 'And quiet. The heavy lifting happens somewhere with more fans.'],
       ]),
     },
