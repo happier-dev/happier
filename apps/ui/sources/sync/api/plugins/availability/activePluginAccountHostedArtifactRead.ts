@@ -1,7 +1,7 @@
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1, resolveArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -9,7 +9,7 @@ import { decodeBase64 } from '@/encryption/base64';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { needsPairingContentRelink, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { randomUUID } from '@/platform/randomUUID';
 import { fetchAccountEncryptionCurrentness, fetchAccountEncryptionIdentity } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -324,17 +324,10 @@ async function resolveCurrentE2eeArtifactEnvelopeKeySealer(input: Readonly<{
         // Both archive kinds are sealed for the same purpose.
         const purpose = resolveArtifactDataKeyPurposeV1(PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1);
         return {
-            encryptDataEncryptionKey: async dataKey => {
-                if (input.sealAsOwner) {
-                    try {
-                        return await encryption.sealOwnResourceDataKey(dataKey, { custody: 'content-root', purpose });
-                    } catch (error) {
-                        if (!(error instanceof PairingContentRelinkRequiredError)) throw error;
-                    }
-                }
-                return decodeBase64((await sealAccountRecipientDataKey({ dataKey, purpose,
-                    randomBytes: getRandomBytes, recipient })).encryptedDataKey, 'base64');
-            },
+            encryptDataEncryptionKey: input.sealAsOwner
+                ? dataKey => encryption.sealOwnResourceDataKey(dataKey, { custody: 'content-root', purpose })
+                : async dataKey => decodeBase64((await sealAccountRecipientDataKey({ dataKey, purpose,
+                    randomBytes: getRandomBytes, recipient })).encryptedDataKey, 'base64'),
             expectedOwnerContentPublicKeyFingerprint: recipient.recipient.bindingFingerprint,
         };
     } catch {
@@ -725,6 +718,11 @@ export function createActivePluginAccountHostedArtifactPublisher(
             if (currentnessAfterAccountRead) return unavailable(currentnessAfterAccountRead);
             if (controller.signal.aborted) {
                 return unavailable(input.signal?.aborted ? 'operation_cancelled' : 'account_scope_changed');
+            }
+
+            if (accountCurrentness.mode === 'e2ee' && !('archive' in input)
+                && needsPairingContentRelink(authority.credentials ?? null)) {
+                return unavailable(PAIRING_CONTENT_RELINK_REQUIRED);
             }
 
             const keySealer = accountCurrentness.mode === 'e2ee'

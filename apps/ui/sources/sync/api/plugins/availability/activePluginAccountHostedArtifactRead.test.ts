@@ -9,6 +9,8 @@ import {
 } from '@happier-dev/protocol/crypto/base64';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import {
@@ -22,6 +24,7 @@ import {
     createPluginUiArtifactArchiveV1,
 } from '@happier-dev/protocol/plugins/ui';
 
+import type { DataKeyAuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
@@ -135,7 +138,7 @@ function createLifetime(accountScope = scope) {
     });
 }
 
-it('publishes the Account holder’s hosted plugin archive with their own seal', async () => {
+it('requires a paired device to link again before its hosted plugin archive can be published and read', async () => {
     const serverUrl = 'https://plugin-publication.example';
     const homeId = 'srv_hosted_plugin_publication';
     const profile = await upsertServerProfile({ serverUrl, name: 'Plugin publication' });
@@ -149,29 +152,71 @@ it('publishes the Account holder’s hosted plugin archive with their own seal',
     });
     const content = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
         material: { type: 'legacy', secret: recoverySecret } });
-    const envelopes: string[] = [];
-    const publisher = createActivePluginAccountHostedArtifactPublisher({
+    const pairedCredentials: DataKeyAuthCredentials = {
+        token: 'test-token',
+        encryption: {
+            publicKey: encodeBase64(new Uint8Array(32).fill(13), 'base64'),
+            machineKey: encodeBase64(new Uint8Array(32).fill(17), 'base64'),
+        },
+    };
+    let credentials = pairedCredentials;
+    let stored: ReturnType<typeof PluginAvailabilityUiArtifactReadActionOutputV1Schema.parse> | undefined;
+    const encryption = await Encryption.create(recoverySecret);
+    const dependencies: Partial<ActivePluginAccountHostedArtifactReaderDependencies> = {
         captureLifetime: () => lifetime,
         getServerSnapshot: () => ({ serverId: accountScope.serverId, serverUrl, generation: 1 }),
-        captureRequestAuthority: async () => ({ scope: accountScope,
-            credentials: { token: 'test-token', secret: encodeBase64(recoverySecret, 'base64url') },
-            request: async (_path, init) => {
+        captureRequestAuthority: async () => ({
+            credentials,
+            decryptDataEncryptionKey: (value, dataKeyPurpose) => encryption.decryptEncryptionKey(value, { dataKeyPurpose }),
+            request: async (path, init) => {
+                if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.read']) {
+                    return stored ? Response.json(stored) : new Response(null, { status: 404 });
+                }
+                expect(path).toBe(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.publish']);
                 const write = PluginAvailabilityUiArtifactPublishActionInputV1Schema.parse(JSON.parse(String(init?.body)));
-                envelopes.push(write.artifact.dataEncryptionKey);
-                return Response.json({ outcome: 'created', link: { release: write.release, ...write.slot,
-                    accountArtifactId: write.accountArtifactId } });
+                const link = { release: write.release, ...write.slot, accountArtifactId: write.accountArtifactId };
+                const { header, body, dataEncryptionKey } = write.artifact;
+                stored = {
+                    link,
+                    artifact: { header, body, dataEncryptionKey, seq: 0, headerVersion: 1, bodyVersion: 1 },
+                };
+                return Response.json({ outcome: 'created', link });
             },
         }),
         readAccountCurrentness: async () => ({ mode: 'e2ee', version: 1, updatedAt: 1,
             signingKeyFingerprint: null, signedXWingRecipient, recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk,
             contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(content.contentPublicKeyFingerprint) }),
+        readAccountIdentity: async () => ({ mode: 'e2ee', version: 1, updatedAt: 1, signingKeyFingerprint: null,
+            contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(content.contentPublicKeyFingerprint),
+            recipientEnvelopeReadiness: { status: 'available' } }),
         resolveStoredContentCompatibility: headers => ({ status: 'available',
             declaration: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, headers: new Headers(headers) }),
-    });
-    await expect(publisher.publish({ accountLifetime: lifetime, release, artifactGraph,
+    };
+    const publisher = createActivePluginAccountHostedArtifactPublisher(dependencies);
+    const reader = createActivePluginAccountHostedArtifactReader(dependencies);
+    const publication = { accountLifetime: lifetime, release, artifactGraph,
         slot: { ...slot, artifactDigest, hostUiApiRange: artifactGraph.hostUiApiRange },
-        files: [{ relativePath: entryPath, bytes: entryBytes }] })).resolves.toMatchObject({ kind: 'published' });
-    expect(envelopes.map(readEncryptedDataKeyEnvelopeV1Base64Tag)).toEqual([ENCRYPTED_DATA_KEY_SELF_TAG]);
+        files: [{ relativePath: entryPath, bytes: entryBytes }] };
+
+    await expect(publisher.publish(publication)).resolves.toEqual({ kind: 'unavailable', code: PAIRING_CONTENT_RELINK_REQUIRED });
+    expect(stored).toBeUndefined();
+
+    credentials = {
+        ...pairedCredentials,
+        encryption: { ...pairedCredentials.encryption, contentRoot: encodeBase64(deriveAccountContentRootV2(recoverySecret), 'base64') },
+    };
+    const published = await publisher.publish(publication);
+    expect(published.kind).toBe('published');
+    if (published.kind !== 'published') throw new Error('Expected the relinked device to publish');
+    const written = PluginAvailabilityUiArtifactReadActionOutputV1Schema.parse(stored);
+    expect(readEncryptedDataKeyEnvelopeV1Base64Tag(written.artifact.dataEncryptionKey)).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
+    const candidate = createActivePluginAccountHostedArtifactSourceCandidate({ accountLifetime: lifetime, reader });
+    const fetched = await candidate.fetch({
+        artifact: { ...slot, pluginId: release.pluginId, digest: artifactDigest,
+            hostUiApiRange: artifactGraph.hostUiApiRange, releaseVersion: release.version },
+        accountHostedArtifactId: published.value.link.accountArtifactId,
+    });
+    expect(openedFile(fetched, entryPath)).toEqual(entryBytes);
 });
 
 function createReader(params: Readonly<{

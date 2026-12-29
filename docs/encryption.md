@@ -62,8 +62,9 @@ Writers holding the content root can use SELF when saving personal Workflows,
 Prompts, Skills and Memory documents, when publishing Reviews, and when
 publishing new hosted plugin UI archives. Turning encryption on also uses SELF for the owner’s existing
 personal Workflows, Machine Presets and Deployment Environments. A paired
-device without the content root continues to use its existing seal. Plain
-Accounts and starts initiated by a person retain their
+device without the content root must link again before publishing a hosted
+plugin UI archive. Other supported writes from that device use their existing
+seals. Plain Accounts and starts initiated by a person retain their
 existing admission paths, with one exception: an encrypted Account's start on a
 computer its Home provides runs without the person reviewing the content on that
 computer, so the App requires the SELF envelope before the Home is asked for the
