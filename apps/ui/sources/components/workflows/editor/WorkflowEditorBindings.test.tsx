@@ -1028,6 +1028,30 @@ describe('workflow editor declared bindings', () => {
         expect(text).toContain('Custom key');
         expect(text).not.toContain('customKey');
     });
+    it('reads Review workflow input titles in German in read-only settings', async () => {
+        const previousLanguage = getPreferredLanguage();
+        onTestFinished(() => setPreferredLanguageFromSettings(previousLanguage));
+        await preloadTranslations('de');
+        setPreferredLanguageFromSettings('de');
+
+        const { resolveBuiltinWorkflowDefinitionV1 } = await import('@happier-dev/protocol/workflows/builtins/catalog');
+        const { localizeWorkflowBuiltinDefinition } = await import('../presentation/workflowBuiltinInputPresentation');
+        const builtin = resolveBuiltinWorkflowDefinitionV1('review-and-converge')!;
+        const definition = localizeWorkflowBuiltinDefinition('builtin:review-and-converge', builtin.definition);
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'review', name: 'Review', definition });
+        const screen = await renderScreen(<WorkflowHowAndWhereCard draftStore={createWorkflowEditorReadable(draft)} onChange={() => {}}
+            documentEditable={false} showsWorkflowAgent={false} accountLifetime={null} whereRef={React.createRef()}
+            projectTarget={null} machineName={null} projectMachines={undefined} onChangeProjectTarget={undefined}
+            executionTarget={undefined} runAsTargets={undefined} onChangeExecutionTarget={undefined} authoringFacts={undefined}
+            expanded onExpandedChange={() => {}} testIDPrefix="review" />);
+        try {
+            expect(screen.getTextContent()).toContain('Prüfende Agenten');
+            expect(screen.getTextContent()).toContain('Schritte');
+            expect(screen.getTextContent()).not.toContain('Steps');
+        } finally {
+            await screen.unmount();
+        }
+    });
     it('reads a builtin Action with human execution values, not its wire fields', async () => {
         const block = { kind: 'action' as const, id: 'panel', actionId: 'subagents.plan.start', input: {
             target: { kind: 'literal' as const, value: { kind: 'detached' } },

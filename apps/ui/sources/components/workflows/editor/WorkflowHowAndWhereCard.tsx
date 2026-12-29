@@ -4,7 +4,6 @@ import { StyleSheet } from 'react-native-unistyles';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { setWorkflowDefaultField, setWorkflowInputs } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowWorkspaceSelection } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
-import { workflowInputToFieldHint } from '@happier-dev/protocol/workflows/workflowV1';
 
 import {
   SessionAuthoringControls,
@@ -53,6 +52,7 @@ import type { WorkflowSessionDrop } from './useWorkflowSessionBinding';
 import { workflowEditorStyles } from './workflowEditorStyles';
 import { useUnsetWorkflowApproval } from './useInheritedWorkflowStepApproval';
 import type { WorkflowApprovalStarts } from '../presentation/workflowApprovalStarts';
+import { resolveWorkflowInputTitle } from '../presentation/workflowBuiltinInputPresentation';
 import { formatWorkflowFieldLabel } from '../presentation/workflowValuePresentation';
 
 /**
@@ -402,7 +402,7 @@ export function WorkflowHowAndWhereCard(
               {/* Read-only, the declared inputs read by their titles, never their wire keys. */}
               {inputs.map((input) => (
                 <Text key={input.name} style={workflowEditorStyles.metaText}>
-                  {formatWorkflowFieldLabel(input.name, workflowInputToFieldHint(input).title)}
+                  {formatWorkflowFieldLabel(input.name, resolveWorkflowInputTitle(input))}
                 </Text>
               ))}
               <Text style={styles.note}>{t('workflows.page.sections.asksNote')}</Text>
