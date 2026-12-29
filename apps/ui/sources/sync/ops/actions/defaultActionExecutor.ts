@@ -7724,6 +7724,11 @@ export type DefaultActionExecutorOptions = Parameters<typeof buildDefaultActionE
 /** UI-only projection qualifier; the captured Account owner enforces it before admission. */
 export type UiActionExecutorContext = import('@/components/plugins/surfaces/pluginSurfaceActionDispatch').PluginSurfaceActionExecutorContext & NativeAnswerDeliveryContext & Readonly<{
   expectedAccountId?: string;
+  /** Composer Delete operands stay with this native invocation and never enter its Action input. */
+  newSessionDraftDeletion?: Readonly<{
+    scope: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope;
+    snapshot: import('@/sync/ops/sessionDrafts/sessionDraftRepository').SessionDraftDeletionSnapshot;
+  }>;
   /** Subsequent keystrokes may defer an uncached Open VSX HTTP read inline with Universal Search. */
   registryListRead?: RegistryListReadGroup;
   /** Exact-read transport for one inventory refresh. Never serialized. */

@@ -27,6 +27,7 @@ export function useNewSessionProfileEditPersistence(params: Readonly<{
     draftText?: NewSessionDraftTextSource;
     draftChangeKey: string;
 }>): Readonly<{
+    flushPendingDraft: () => void;
     openProfileEdit: (args: Readonly<{ profileId?: string; cloneFromProfileId?: string }>) => void;
     handleAddProfile: () => void;
     saveSetupAsPreset: () => void;
@@ -95,7 +96,7 @@ export function useNewSessionProfileEditPersistence(params: Readonly<{
     // while an unfocused route instance must not overwrite the live draft.
     const isFocused = useNewSessionHostFocused();
 
-    useNewSessionDraftAutoPersist({
+    const { flushPendingDraft } = useNewSessionDraftAutoPersist({
         persistDraftNow,
         persistenceEnabled: params.draftPersistenceEnabled,
         draftText: params.draftText,
@@ -104,6 +105,7 @@ export function useNewSessionProfileEditPersistence(params: Readonly<{
     });
 
     return {
+        flushPendingDraft,
         openProfileEdit,
         handleAddProfile,
         saveSetupAsPreset,

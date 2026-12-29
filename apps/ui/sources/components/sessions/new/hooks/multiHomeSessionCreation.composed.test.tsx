@@ -3300,7 +3300,7 @@ describe('multi-Home Session creation composition', () => {
         }
     });
 
-    it.each(['disabled', 'waived', 'defaultApproved', 'defaultRejected', 'retargeted', 'pointerChanged'] as const)('routes the composer delete through the %s Action policy', async policy => {
+    it.each(['disabled', 'waived', 'defaultApproved', 'defaultRejected', 'retargeted', 'pointerChanged', 'presetChanged', 'instructionsChanged', 'automaticPlacement', 'typedWhileReading', 'fileDropped'] as const)('routes the composer delete through the %s Action policy', async policy => {
         const { normalizeActionsSettingsV1} = await import('@happier-dev/protocol/actions/actionSettings');
         const { SessionDraftMutateRequestV2Schema, SessionDraftMutateResponseV2Schema } = await import('@happier-dev/protocol/drafts/sessionDraftsV2');
         const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
@@ -3310,7 +3310,11 @@ describe('multi-Home Session creation composition', () => {
         const address = { kind: 'newSession' as const, draftId };
         const replacementDraftId = '00000000-0000-4000-8000-000000000932';
         const heldDelete = createDeferred<void>();
-        const holdDeletion = policy === 'retargeted' || policy === 'pointerChanged';
+        const heldRead = createDeferred<void>();
+        const readStarted = createDeferred<void>();
+        let holdRead = false;
+        const holdDeletion = policy === 'retargeted' || policy === 'pointerChanged' || policy === 'presetChanged'
+            || policy === 'instructionsChanged' || policy === 'automaticPlacement' || policy === 'fileDropped';
         const mutations: unknown[] = [];
         const records = new Map<string, import('@happier-dev/protocol/drafts/sessionDraftsV2').SessionDraftRecordV2>();
         sessionHttpBoundary = async (url, init) => {
@@ -3321,6 +3325,10 @@ describe('multi-Home Session creation composition', () => {
             if (path === '/v2/account/session-drafts/list') return Response.json({ items: [] });
             if (path === '/v2/account/session-drafts/read') {
                 const { address: requestedAddress } = JSON.parse(String(init?.body));
+                if (holdRead && requestedAddress.draftId === draftId) {
+                    readStarted.resolve();
+                    await heldRead.promise;
+                }
                 const record = records.get(requestedAddress.draftId);
                 return Response.json(record ? { status: record.content === null ? 'deleted' : 'present', record } : { status: 'absent' });
             }
@@ -3345,21 +3353,53 @@ describe('multi-Home Session creation composition', () => {
         };
         accountHttpSettings = { actionsSettingsV1: normalizeActionsSettingsV1(policy === 'disabled'
             ? { v: 1, actions: { 'session.draft.delete': { enabled: false } } }
-            : policy === 'waived' || holdDeletion ? { v: 1, approvalWaivedSurfaces: { 'session.draft.delete': ['ui'] } }
+            : policy === 'waived' || holdDeletion || policy === 'typedWhileReading' ? { v: 1, approvalWaivedSurfaces: { 'session.draft.delete': ['ui'] } }
                 : { v: 1 }) };
+        if (policy === 'fileDropped') {
+            accountHttpSettings = { ...accountHttpSettings, experiments: true, featureToggles: { 'attachments.uploads': true } };
+        }
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA(`composer-delete-${policy}`, { applyConnectionManager: true }));
         const { storage } = await import('@/sync/domains/state/storage');
         await storage.getState().activateSettingsScope({ serverId: homeAScopeId, accountId: 'account-a' });
-        routeBoundary.params = { draftId, draftOrigin: 'ordinary' };
+        if (policy === 'fileDropped') {
+            storage.getState().applySettingsLocal({ experiments: true, featureToggles: { 'attachments.uploads': true } });
+        }
+        if (policy === 'automaticPlacement') {
+            storage.getState().applySettingsLocal({ favoriteDirectories: ['/checkout/deletion'] });
+        }
+        routeBoundary.params = { draftId, draftOrigin: 'ordinary',
+            ...(policy === 'automaticPlacement' ? { directory: '/checkout/deletion' } : {}),
+        };
         const { NewSessionScreen } = await import('../NewSessionScreen');
         const { NewSessionDraftComposerActions } = await import('@/components/sessions/drafts/NewSessionDraftComposerActions');
         const { AgentInput } = await import('@/components/sessions/agentInput');
         const { getSessionDraftSnapshot, writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
         const element = () => React.createElement(InjectedAuthProvider, { credentials: { token: homeAToken },
             children: React.createElement(NewSessionScreen, { presentation: 'embedded' }) });
-        const screen = await renderScreen(element());
-        modalBoundary.show.mockClear();
+        const { resolveNewSessionDraftAutoPersistDelayMs } = await import('./useNewSessionDraftAutoPersist');
+        const delay = resolveNewSessionDraftAutoPersistDelayMs({ platformOS: 'web' });
+        const scheduled = new Map<ReturnType<typeof setTimeout>, () => void>();
+        const setClock = globalThis.setTimeout;
+        const clearClock = globalThis.clearTimeout;
+        const timer = policy === 'retargeted' || policy === 'presetChanged' || policy === 'automaticPlacement' ? vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, ms, ...args) => {
+            const handle = setClock(callback, ms, ...args);
+            if (ms === delay) {
+                clearClock(handle);
+                scheduled.set(handle, () => callback(...args));
+            }
+            return handle;
+        }) : undefined;
+        const cancel = timer && vi.spyOn(globalThis, 'clearTimeout').mockImplementation(handle => {
+            if (handle) scheduled.delete(handle as ReturnType<typeof setTimeout>);
+            return clearClock(handle);
+        });
+        const screen = await renderScreen(element()).catch((error: unknown) => {
+            timer?.mockRestore();
+            cancel?.mockRestore();
+            throw error;
+        });
         try {
+            modalBoundary.show.mockClear();
             await vi.waitFor(() => expect(screen.root.findAllByType(AgentInput)).toHaveLength(1));
             const scope = { serverId: homeAScopeId, accountId: 'account-a' };
             let interactionSettingsPublications = 0;
@@ -3368,7 +3408,17 @@ describe('multi-Home Session creation composition', () => {
                     interactionSettingsPublications++;
                 }
             });
-            await act(async () => { writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit', patch: { text: 'Keep exact composer scope' } }); });
+            const typePrompt = async (text: string) => {
+                const editor = screen.findAllByTestId('new-session-composer-input').find(node =>
+                    typeof node.props.onStateChange === 'function' && typeof node.props.onChangeText === 'function');
+                if (!editor) throw new Error('Expected the mounted composer editor');
+                await act(async () => {
+                    editor.props.onChangeText(text);
+                    editor.props.onStateChange({ text, selection: { start: text.length, end: text.length } });
+                });
+            };
+            if (policy === 'automaticPlacement') await typePrompt('Keep exact composer scope');
+            else await act(async () => { writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit', patch: { text: 'Keep exact composer scope' } }); });
             await vi.waitFor(() => expect(screen.findAllByType(NewSessionDraftComposerActions)).toHaveLength(1));
             stopSettingsCount();
             expect(interactionSettingsPublications).toBe(0);
@@ -3376,10 +3426,79 @@ describe('multi-Home Session creation composition', () => {
             // drafts can disappear without a tombstone; a Settings echo is not a flush.
             await act(async () => { await saveForegroundDraft(scope, address); });
             expect(records.has(draftId)).toBe(true);
+            if (policy === 'typedWhileReading') {
+                holdRead = true;
+                let deletion!: Promise<void>;
+                await act(async () => { deletion = screen.findByType(NewSessionDraftComposerActions).props.onDelete(); });
+                await readStarted.promise;
+                await typePrompt('Typed while Home was reading');
+                await act(async () => { heldRead.resolve(); await deletion; });
+                expect(composerText(screen.root.findByType(AgentInput))).toBe('Typed while Home was reading');
+                expect(records.get(draftId)?.content).not.toBeNull();
+                expect(routeBoundary.replace).not.toHaveBeenCalled();
+                return;
+            }
             if (holdDeletion) {
+                const pendingAutosaves = [...scheduled.values()];
+                if (policy === 'retargeted' || policy === 'automaticPlacement') expect(pendingAutosaves.length).toBeGreaterThan(0);
                 let deletion!: Promise<void>;
                 await act(async () => { deletion = screen.findByType(NewSessionDraftComposerActions).props.onDelete(); });
                 await vi.waitFor(() => expect(mutations).toMatchObject([{ address, content: null }]));
+                if (policy === 'retargeted' || policy === 'automaticPlacement') {
+                    // Simulate a callback already dispatched by the clock when Delete cancelled it.
+                    expect(scheduled.size).toBe(0);
+                    const beforeSave = getSessionDraftSnapshot(scope, address)?.document;
+                    await act(async () => { for (const callback of pendingAutosaves) callback(); });
+                    expect(getSessionDraftSnapshot(scope, address)?.document).toEqual(beforeSave);
+                    expect(composerText(screen.root.findByType(AgentInput))).toBe('Keep exact composer scope');
+                }
+                if (policy === 'fileDropped') {
+                    // The tray admits the drop through this callback without inserting an inline mention.
+                    const composer = screen.root.findByType(AgentInput);
+                    expect(composer.props.onAttachmentsAdded).toBeTypeOf('function');
+                    await act(async () => {
+                        composer.props.onAttachmentsAdded([new File(['keep this'], 'notes.txt', { type: 'text/plain' })]);
+                    });
+                    expect(composer.props.attachmentRowItems).toHaveLength(1);
+                    await act(async () => { heldDelete.resolve(); await deletion; });
+                    expect(screen.root.findByType(AgentInput).props.attachmentRowItems).toHaveLength(1);
+                    expect(getSessionDraftSnapshot(scope, address)?.document).toBeDefined();
+                    expect(routeBoundary.replace).not.toHaveBeenCalled();
+                    await act(async () => { await saveForegroundDraft(scope, address); });
+                    expect(records.get(draftId)?.content).not.toBeNull();
+                    return;
+                }
+                if (policy === 'instructionsChanged') {
+                    const { readNewSessionDraftFromRepository, writeNewSessionInstructionsToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+                    const instructionsDraft = { title: 'After Delete', markdown: 'Keep these Instructions.' };
+                    await act(async () => { writeNewSessionInstructionsToRepository({ scope, draftId, instructionsDraft }); });
+                    await act(async () => { heldDelete.resolve(); await deletion; });
+                    expect(readNewSessionDraftFromRepository({ scope, draftId })?.instructionsDraft).toEqual(instructionsDraft);
+                    expect(routeBoundary.replace).not.toHaveBeenCalled();
+                    return;
+                }
+                if (policy === 'automaticPlacement') {
+                    const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+                    expect(readNewSessionDraftFromRepository({ scope, draftId })?.selectedPath).toBe('/checkout/deletion');
+                    await act(async () => { heldDelete.resolve(); await deletion; });
+                    expect(records.get(draftId)?.content).toBeNull();
+                    expect(getSessionDraftSnapshot(scope, address)).toBeNull();
+                    return;
+                }
+                if (policy === 'presetChanged') {
+                    const { writeNewSessionPresetToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+                    await act(async () => { writeNewSessionPresetToRepository({ scope, draftId, profileId: 'builtin:work' }); });
+                    await act(async () => { heldDelete.resolve(); await deletion; });
+                    expect(records.get(draftId)?.content).toMatchObject({
+                        t: 'plain',
+                        v: { document: {
+                            target: { authoring: { profileId: { value: 'builtin:work' } } },
+                            composer: { text: { value: 'Keep exact composer scope' } },
+                        } },
+                    });
+                    expect(routeBoundary.replace).not.toHaveBeenCalled();
+                    return;
+                }
                 await act(async () => {
                     rememberOrdinaryNewSessionDraftId(scope, replacementDraftId);
                     if (policy === 'retargeted') {
@@ -3420,7 +3539,13 @@ describe('multi-Home Session creation composition', () => {
                 expect(mutations).toMatchObject([{ address, content: null }]);
                 expect(routeBoundary.replace).toHaveBeenCalledTimes(1);
             }
-        } finally { heldDelete.resolve(); await screen.unmount(); }
+        } finally {
+            timer?.mockRestore();
+            cancel?.mockRestore();
+            heldDelete.resolve();
+            heldRead.resolve();
+            await screen.unmount();
+        }
     });
 
     async function primeMachinePoolsFeature(serverIds: readonly string[], enabled: boolean) {
@@ -5543,6 +5668,11 @@ describe('multi-Home Session creation composition', () => {
                 await act(async () => { connectionStatus!.action!.onPress(); });
                 await flushHookEffects({ cycles: 8, turns: 4 });
             }
+            // ChatGPT starts require a model. Choose one through the composer before exercising continuation.
+            const model = hook.getCurrent();
+            const selectModel = (model.variant === 'simple' ? model.simpleProps : model.wizardProps.agent).setModelMode;
+            if (!selectModel) throw new Error('Missing model selection action');
+            await act(async () => { selectModel('gpt-6-luna'); });
             await act(async () => { await readProductionCreateAction(hook.getCurrent())(); });
             expect(SessionSpawnNewInputV2Schema.parse(sessionSpawnCalls()[0]?.input)).toMatchObject({ sourceContext: { sourceSessionId: 'earlier' },
                 connectedServices: { bindingsByServiceId: { [serviceKey]: { source: 'connected', selection: 'profile', profileId: sent } } } });
@@ -7024,6 +7154,10 @@ describe('multi-Home Session creation composition', () => {
                         { profileId: 'needs-sign-in', reason: 'auth_invalid' }, { profileId: 'empty', reason: 'quota_exhausted' },
                     ] } },
             });
+            // The pool supplies the account, and the composer supplies the required model.
+            const selectModel = agentControls().setModelMode;
+            if (!selectModel) throw new Error('Missing model selection action');
+            await act(async () => { selectModel('gpt-6-luna'); });
             socketBoundary.emits.mockClear();
             modalBoundary.alert.mockClear();
             await act(async () => { await readProductionCreateAction(createHook.getCurrent())({ initialMessage: 'skip' }); });

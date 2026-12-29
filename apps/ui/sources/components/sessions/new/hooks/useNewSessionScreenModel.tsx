@@ -354,7 +354,8 @@ import type { SessionInstructionsAuthoringDraft } from '@/sync/domains/state/ses
 import { buildSessionInstructionsContextIntentV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { admitSessionContextIntentV1, SessionPromptStackV1Schema, writeSessionContextIntentV1ToMetadata } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { PromptDocArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
-import { moveNewSessionDraftToScope, subscribeSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { deleteNewSessionDraft } from '@/components/sessions/drafts/deleteNewSessionDraft';
+import { captureSessionDraftDeletionSnapshot, moveNewSessionDraftToScope, subscribeSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { createApiSessionDraftsTransport } from '@/sync/api/account/apiSessionDrafts';
 import { createSessionDraftCipher } from '@/sync/encryption/sessionDraftEncryption';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
@@ -595,7 +596,7 @@ export type TemporaryComputerCreatorDependencies = Readonly<{
 export type NewSessionStatusTrailingActions = (state: Readonly<{
     isCreating: boolean;
     shouldBottomAnchor: boolean;
-    draftAction: Pick<ReturnType<typeof useMountedActionExecution>, 'execute' | 'isCurrent'>;
+    draftAction: Readonly<{ deleteDraft: () => Promise<boolean>; isCurrent: () => boolean }>;
 }>) => React.ReactNode;
 
 export function useNewSessionScreenModel(input?: Readonly<{
@@ -781,8 +782,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const instructionsTitleStore = useComposerTextStore(() => instructionsDraftRef.current?.title ?? '');
     const instructionsMarkdownStore = useComposerTextStore(() => instructionsDraftRef.current?.markdown ?? '');
     const authoringExecution = useMountedActionExecution(embeddedHost?.documentActive === false ? null : draftScope);
-    const draftAction = React.useMemo(() => ({ execute: authoringExecution.execute, isCurrent: authoringExecution.isCurrent }),
-        [authoringExecution.execute, authoringExecution.isCurrent]);
     const instructionsApprovalPendingRef = React.useRef(false);
     instructionsApprovalPendingRef.current = authoringExecution.approval.approvalPending;
     // The Instructions leaf subscribes here: attaching or authoring re-renders it, never this model.
@@ -2986,11 +2985,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         state: temporaryComputerDestinationProjectionState,
         rowCount: temporaryComputerDestinationRowCount,
     }), [temporaryComputerDestinationProjectionState, temporaryComputerDestinationRowCount]);
-    const renderStatusTrailingActions = input?.renderStatusTrailingActions;
-    const statusTrailingActions = React.useMemo(
-        () => renderStatusTrailingActions?.({ isCreating, shouldBottomAnchor, draftAction }),
-        [draftAction, isCreating, renderStatusTrailingActions, shouldBottomAnchor],
-    );
     // On Home or a new session the atmosphere dissolves with the send (plan R-10); typing moves nothing.
     useAtmosphereSendSignal(isCreating);
     // Home's idle resettle waits for an empty composer; the prompt store tells it without rendering this model.
@@ -5680,6 +5674,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const automationDraftChangeKey = React.useMemo(() => stableJsonStringify(automationDraft), [automationDraft]);
 
     const {
+        flushPendingDraft,
         openProfileEdit,
         handleAddProfile,
         handleDuplicateProfile,
@@ -5703,6 +5698,33 @@ export function useNewSessionScreenModel(input?: Readonly<{
         // A computer made for this draft joins without changing what a Send asks for, yet the draft must remember it.
         draftChangeKey: `${launchIntentSignature}\u0000${automationDraftChangeKey}\u0000${placementForPersistence.selectedMachineId ?? ''}`,
     });
+
+    const deleteComposerDraft = useEventCallback(async () => {
+        if (!draftScope || !authoringExecution.isCurrent()) return false;
+        newSessionComposerDocument.flushComposerInput();
+        flushPendingDraft();
+        const snapshot = captureSessionDraftDeletionSnapshot(draftScope, { kind: 'newSession', draftId });
+        if (!snapshot) return false;
+        pauseDraftPersistence(draftScope);
+        let deleted = false;
+        try {
+            deleted = await deleteNewSessionDraft({
+                execute: authoringExecution.execute,
+                draftId,
+                newSessionDraftDeletion: { scope: draftScope, snapshot },
+            });
+            return deleted;
+        } finally {
+            if (!deleted && authoringExecution.isCurrent()) resumeDraftPersistence(draftScope);
+        }
+    });
+    const draftAction = React.useMemo(() => ({ deleteDraft: deleteComposerDraft, isCurrent: authoringExecution.isCurrent }),
+        [deleteComposerDraft, authoringExecution.isCurrent]);
+    const renderStatusTrailingActions = input?.renderStatusTrailingActions;
+    const statusTrailingActions = React.useMemo(
+        () => renderStatusTrailingActions?.({ isCreating, shouldBottomAnchor, draftAction }),
+        [draftAction, isCreating, renderStatusTrailingActions, shouldBottomAnchor],
+    );
 
     const failedProgram = profileLaunchFailure?.missingProgram;
     const failedPresetId = failedProgram ? profileLaunchFailure?.profileId : undefined;

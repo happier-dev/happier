@@ -47,7 +47,8 @@ import {
     serializeSessionDraftReplica,
     sessionDraftRowKey,
 } from './sessionDraftSerializedScope';
-import { clearNewSessionAttachmentDrafts } from '@/components/sessions/new/attachments/newSessionAttachmentDraftStore';
+import { clearNewSessionAttachmentDrafts, readNewSessionAttachmentDrafts } from '@/components/sessions/new/attachments/newSessionAttachmentDraftStore';
+import { readAttachmentDraftSourceId } from '@/components/sessions/attachments/attachmentDraftModel';
 import { resolveNewSessionDraftAttachmentFlowId } from '@/components/sessions/new/attachments/newSessionDraftAttachmentFlowId';
 import { normalizeComposerDraftReferenceTokens } from '@/components/sessions/composer/composerScopeAdapters';
 import { joinSubmittedComposerDocument } from '@/components/sessions/composer/composerDocumentOwner';
@@ -226,6 +227,12 @@ export type SessionDraftSnapshot = Readonly<{
     updatedAt: number;
     materialized: boolean;
     localSupplement: SessionDraftLocalSupplement;
+}>;
+
+/** Press-time content kept by a local Delete invocation. */
+export type SessionDraftDeletionSnapshot = Pick<SessionDraftSnapshot, 'address' | 'localSupplement'> & Readonly<{
+    document: SessionDraftDocumentV2 | null;
+    newSessionAttachmentSources?: readonly (readonly [string, string])[];
 }>;
 
 export type SessionComposerDraftSnapshot = Omit<SessionDraftSnapshot, 'document'> & Readonly<{
@@ -882,6 +889,17 @@ function listFieldPaths(document: SessionDraftDocumentV2): DraftFieldPathV1[] {
     return paths;
 }
 
+/** Deleting a draft compares its content, independent of write and mutation identities. */
+function areDraftDocumentsSemanticallyEqual(left: SessionDraftDocumentV2 | null, right: SessionDraftDocumentV2 | null): boolean {
+    if (left === right) return true;
+    if (!left || !right || left.target.kind !== right.target.kind) return false;
+    const paths = new Map([...listFieldPaths(left), ...listFieldPaths(right)].map(path => [pathKey(path), path]));
+    for (const path of paths.values()) {
+        if (!areDraftFieldsSemanticallyEqual(path, getField(left, path), getField(right, path))) return false;
+    }
+    return true;
+}
+
 function isNonEmptyArray(value: unknown): boolean {
     return Array.isArray(value) && value.length > 0;
 }
@@ -913,6 +931,23 @@ function hasNewSessionAuthoredContent(document: unknown): boolean {
     if (value('temporaryComputerActivationRef') != null) return true;
     // An Automation definition is authored content, not a resolved default.
     return value('automation') != null;
+}
+
+function readDraftDeletionAttachmentSources(scope: SessionDraftRepositoryScope, address: SessionDraftAddressV2) {
+    if (address.kind !== 'newSession') return undefined;
+    // Tray drops can live only in the file store. Use its occurrence and source identities.
+    return readNewSessionAttachmentDrafts(resolveNewSessionDraftAttachmentFlowId(address.draftId), scope)
+        .map(draft => [draft.id, readAttachmentDraftSourceId(draft)] as const);
+}
+
+function matchesDraftDeletionSnapshot(scope: SessionDraftRepositoryScope, expected: SessionDraftDeletionSnapshot, current: PersistedReplica): boolean {
+    const before = expected.localSupplement.newSessionLocalState;
+    const after = current.localSupplement.newSessionLocalState;
+    return areDraftDocumentsSemanticallyEqual(expected.document, current.localRawDocument)
+        && areJsonValuesEqual(before?.instructionsDraft ?? null, after?.instructionsDraft ?? null)
+        && areJsonValuesEqual(before?.actionDefault ?? null, after?.actionDefault ?? null)
+        && (expected.newSessionAttachmentSources === undefined
+            || areJsonValuesEqual(expected.newSessionAttachmentSources, readDraftDeletionAttachmentSources(scope, current.address)));
 }
 
 function hasLocalInstructionsAuthoring(localSupplement?: SessionDraftLocalSupplement): boolean {
@@ -2623,10 +2658,20 @@ export class SessionDraftRepository {
         return true;
     }
 
-    async deleteSessionDraft(params: Readonly<{ scope: SessionDraftRepositoryScope; address: SessionDraftAddressV2 }>): Promise<boolean> {
+    async deleteSessionDraft(params: Readonly<{
+        scope: SessionDraftRepositoryScope;
+        address: SessionDraftAddressV2;
+        expectedSnapshot?: SessionDraftDeletionSnapshot | null;
+    }>): Promise<boolean> {
         if (this.storage.prepare) await this.storage.prepare();
         const replica = this.readReplica(params.scope, params.address);
         if (!replica) return false;
+        const expectedSnapshot = params.expectedSnapshot === undefined
+            ? { address: replica.address, document: replica.localRawDocument, localSupplement: replica.localSupplement,
+                newSessionAttachmentSources: readDraftDeletionAttachmentSources(params.scope, params.address) }
+            : params.expectedSnapshot;
+        if (!expectedSnapshot || !addressesEqual(expectedSnapshot.address, params.address)
+            || !matchesDraftDeletionSnapshot(params.scope, expectedSnapshot, replica)) return false;
         const runtime = this.syncRuntime(params.scope);
         if (!runtime) {
             if (this.runtime.syncEnabled) return false;
@@ -2637,6 +2682,7 @@ export class SessionDraftRepository {
         }
         return this.deleteSessionDraftWithScopedRuntime({
             ...params,
+            expectedSnapshot,
             runtime,
             isCurrent: () => this.isCurrentRuntime(runtime),
         });
@@ -2646,45 +2692,104 @@ export class SessionDraftRepository {
     async deleteSessionDraftWithScopedRuntime(params: Readonly<{
         scope: SessionDraftRepositoryScope;
         address: SessionDraftAddressV2;
+        expectedSnapshot?: SessionDraftDeletionSnapshot | null;
         runtime: SessionDraftRepositoryScopedRuntime;
         isCurrent: () => boolean;
     }>): Promise<boolean> {
         if (this.storage.prepare) await this.storage.prepare();
-        // The outbox may already have committed a newer remote revision while
-        // its acknowledgement is still in flight. Delete follows that same
-        // owner's save before capturing the revision for its tombstone.
-        await this.flushInFlight.get(this.replicaListenerKey(params.scope, params.address));
-        const replica = this.readReplica(params.scope, params.address);
-        if (!replica || !params.isCurrent()) return false;
+        const { scope, address } = params;
+        const atRequest = this.readReplica(scope, address);
+        if (!atRequest) return false;
+        const expectedSnapshot = params.expectedSnapshot === undefined
+            ? { address: atRequest.address, document: atRequest.localRawDocument, localSupplement: atRequest.localSupplement,
+                newSessionAttachmentSources: readDraftDeletionAttachmentSources(scope, address) }
+            : params.expectedSnapshot;
+        if (!expectedSnapshot || !addressesEqual(expectedSnapshot.address, address)) return false;
+        const key = this.replicaListenerKey(scope, address);
+        // Wait for the acknowledged Home revision while keeping the content that Delete targeted.
+        for (let active = this.flushInFlight.get(key); active; active = this.flushInFlight.get(key)) await active;
+        const replica = this.readReplica(scope, address);
+        if (!replica || !params.isCurrent() || !matchesDraftDeletionSnapshot(scope, expectedSnapshot, replica)) return false;
+        // A Home wake or a save must see the acknowledged tombstone and its
+        // local successor together, even if the wake arrives before the reply.
+        const deletion = this.commitDraftDeletion(params, replica, expectedSnapshot);
+        const flush = this.flushUntilRequestsSaved(params, params, deletion.then(({ status }) => ({ status })));
+        this.flushInFlight.set(key, flush);
+        const [outcome] = await Promise.all([deletion, flush]);
+        if (outcome.status === 'offline') throw outcome.error;
+        if (outcome.status === 'conflict' && params.isCurrent()) {
+            await this.materializeExactWithScopedRuntime({
+                ...params,
+                flushRebasedLocalMutations: () => this.flushSessionDraftWithScopedRuntime(params).then(() => undefined),
+            });
+        }
+        return outcome.deleted === true && params.isCurrent();
+    }
+
+    private async commitDraftDeletion(
+        params: Parameters<SessionDraftRepository['deleteSessionDraftWithScopedRuntime']>[0],
+        replica: PersistedReplica,
+        expectedSnapshot: SessionDraftDeletionSnapshot,
+    ): Promise<{ status: 'clean' | 'pending' | 'conflict'; deleted?: true } | { status: 'offline'; error: unknown }> {
+        const { scope, address } = params;
         let result: SessionDraftMutateResponseV2;
         try {
             result = await params.runtime.transport.mutate({
-                address: params.address,
+                address,
                 expectedRevision: replica.baseRevision,
                 content: null,
             });
         } catch (error) {
-            if (!params.isCurrent()) return false;
-            this.writeLatestReplicaStatus(params.scope, params.address, { status: 'offline' });
-            throw error;
+            if (!params.isCurrent()) return { status: 'pending' };
+            this.writeLatestReplicaStatus(scope, address, { status: 'offline' });
+            // The delete caller still receives this error. The outbox may have a
+            // different write queued behind the failed tombstone.
+            return { status: 'offline', error };
         }
-        if (!params.isCurrent()) return false;
-        if (result.status === 'updated') {
-            this.updateObservedTombstoneRevision(params.scope, result.record);
-            this.deleteReplica(params.scope, params.address, { authoritativeRemoval: true });
-        } else {
-            await this.materializeExactWithScopedRuntime({
-                scope: params.scope,
-                address: params.address,
-                runtime: params.runtime,
-                isCurrent: params.isCurrent,
-                flushRebasedLocalMutations: () => this.flushSessionDraftWithScopedRuntime(params).then(() => undefined),
-            });
+        if (!params.isCurrent()) return { status: 'pending' };
+        if (result.status === 'conflict') return { status: 'conflict' };
+        this.updateObservedTombstoneRevision(scope, result.record);
+        const latest = this.readReplica(scope, address);
+        const successor = latest && !matchesDraftDeletionSnapshot(scope, expectedSnapshot, latest) ? latest : undefined;
+        const pending: DraftFieldMutationV1[] = [];
+        if (successor?.localRawDocument) {
+            for (const path of listFieldPaths(successor.localRawDocument)) {
+                const field = getField(successor.localRawDocument, path);
+                if (field) pending.push({ path, field, mutationId: field.mutationId, intent: 'edit', baseMutationId: null });
+            }
         }
-        await this.awaitDraftRemovalCleanup(params.scope, params.address);
-        if (!params.isCurrent()) return false;
-        if (this.storage.flush) await this.flushStorage(params.scope, params.address);
-        return result.status === 'updated';
+        const status = this.applyAcknowledgedTombstone(params, result.record, successor, pending);
+        await this.awaitDraftRemovalCleanup(scope, address);
+        if (!params.isCurrent()) return { status: 'pending' };
+        if (this.storage.flush) await this.flushStorage(scope, address);
+        return latest && !successor ? { status, deleted: true } : { status };
+    }
+
+    private applyAcknowledgedTombstone(
+        { scope, address }: Readonly<{ scope: SessionDraftRepositoryScope; address: SessionDraftAddressV2 }>,
+        record: SessionDraftRecordV2,
+        latest: PersistedReplica | undefined,
+        pending: DraftFieldMutationV1[],
+    ): 'clean' | 'pending' {
+        if (!latest?.localRawDocument || !hasMeaningfulContent(latest.localRawDocument, address,
+            { localSupplement: latest.localSupplement })) {
+            this.deleteReplica(scope, address, { authoritativeRemoval: true });
+            return 'clean';
+        }
+        const status = pending.length > 0 ? 'pending' : 'clean';
+        this.writeReplica(scope, {
+            ...latest,
+            baseRevision: record.revision,
+            baseRawDocument: null,
+            pendingFieldMutations: pending,
+            unansweredFieldIds: undefined,
+            status,
+            conflict: null,
+            createdAt: record.createdAt,
+            materialized: true,
+            deleteWhenEmpty: false,
+        });
+        return status;
     }
 
     /**
@@ -2915,16 +3020,30 @@ export class SessionDraftRepository {
     }
 
     /** One flush in flight. A flush asked for after its last save, while it stored locally, saves again. */
-    private async flushUntilRequestsSaved(...args: Parameters<SessionDraftRepository['flushLoop']>): Promise<SessionDraftFlushResult> {
-        const [{ scope, address }, scoped] = args;
+    private async flushUntilRequestsSaved(
+        params: Parameters<SessionDraftRepository['flushLoop']>[0],
+        scoped?: Parameters<SessionDraftRepository['flushLoop']>[1],
+        firstWrite?: Promise<SessionDraftFlushResult>,
+    ): Promise<SessionDraftFlushResult> {
+        const { scope, address } = params;
         const key = this.replicaListenerKey(scope, address);
         try {
             for (;;) {
-                const result = await this.flushLoop(...args);
-                await this.awaitDraftRemovalCleanup(scope, address);
-                if (this.storage.flush) await (result.status === 'local-only' && !scoped
-                    ? this.flushStorage(scope, address) : this.flushStorageForHomeSave(scope, address));
-                if (!this.flushRequestedDuringFlight.delete(key) || this.readReplica(scope, address)?.status !== 'pending') return result;
+                let result: SessionDraftFlushResult;
+                const settlingDeletion = firstWrite !== undefined;
+                if (firstWrite) {
+                    result = await firstWrite;
+                    firstWrite = undefined;
+                    if (result.status === 'conflict' || !scoped?.isCurrent()) return result;
+                } else {
+                    result = await this.flushLoop(params, scoped);
+                    await this.awaitDraftRemovalCleanup(scope, address);
+                    if (this.storage.flush) await (result.status === 'local-only' && !scoped
+                        ? this.flushStorage(scope, address) : this.flushStorageForHomeSave(scope, address));
+                }
+                if (!this.flushRequestedDuringFlight.delete(key)) return result;
+                const status = this.readReplica(scope, address)?.status;
+                if (status !== 'pending' && !(settlingDeletion && status === 'offline')) return result;
             }
         } finally {
             this.flushInFlight.delete(key);
@@ -3030,24 +3149,8 @@ export class SessionDraftRepository {
                     const remaining = latest.pendingFieldMutations
                         .filter((mutation) => acknowledged.get(pathKey(mutation.path)) !== mutation.mutationId)
                         .map((mutation) => ({ ...mutation, baseMutationId: null }));
-                    if (!latest.localRawDocument || !hasMeaningfulContent(latest.localRawDocument, params.address,
-                        { localSupplement: latest.localSupplement })) {
-                        this.deleteReplica(params.scope, params.address, { authoritativeRemoval: true });
-                        return { status: 'clean' };
-                    }
-                    this.writeReplica(params.scope, {
-                        ...latest,
-                        baseRevision: response.record.revision,
-                        baseRawDocument: null,
-                        pendingFieldMutations: remaining,
-                        unansweredFieldIds: undefined,
-                        status: remaining.length > 0 ? 'pending' : 'clean',
-                        conflict: null,
-                        createdAt: response.record.createdAt,
-                        materialized: true,
-                        deleteWhenEmpty: false,
-                    });
-                    if (remaining.length === 0) return { status: 'clean' };
+                    const status = this.applyAcknowledgedTombstone(params, response.record, latest, remaining);
+                    if (status === 'clean') return { status };
                     if (!this.flushRequestedDuringFlight.delete(this.replicaListenerKey(params.scope, params.address))) return { status: 'pending' };
                     continue;
                 }
@@ -3956,6 +4059,16 @@ export async function forgetSessionDrafts(matches: (key: string) => boolean): Pr
 }
 
 export const getSessionDraftSnapshot = singleton.getSessionDraftSnapshot.bind(singleton);
+
+export function captureSessionDraftDeletionSnapshot(
+    scope: SessionDraftRepositoryScope,
+    address: SessionDraftAddressV2,
+): SessionDraftDeletionSnapshot | null {
+    const snapshot = getSessionDraftSnapshot(scope, address);
+    if (!snapshot) return null;
+    const { document, localSupplement } = snapshot;
+    return { address, document, localSupplement, newSessionAttachmentSources: readDraftDeletionAttachmentSources(scope, address) };
+}
 export const getSessionComposerDraftSnapshot = singleton.getSessionComposerDraftSnapshot.bind(singleton);
 export const subscribeSessionDraft = singleton.subscribeSessionDraft.bind(singleton);
 export const subscribeSessionDraftList = singleton.subscribeSessionDraftList.bind(singleton);

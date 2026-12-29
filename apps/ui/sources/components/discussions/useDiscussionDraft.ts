@@ -459,7 +459,7 @@ export function useDiscussionDraft(params: DiscussionDraftViewParams): Discussio
             return typeof text === 'string' ? text.length : 0;
         },
     }), [scope, address]);
-    const scheduleDraftSave = useNewSessionDraftAutoPersist({
+    const { armDebouncedPersist: scheduleDraftSave } = useNewSessionDraftAutoPersist({
         persistDraftNow, draftText, draftIdentity: JSON.stringify([serverAccountScopeKeySuffix(scope), addressKey]),
     });
     const writeDraftEdit = React.useCallback((patch: DiscussionSessionDraftPatch) => {

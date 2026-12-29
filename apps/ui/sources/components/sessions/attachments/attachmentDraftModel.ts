@@ -32,9 +32,13 @@ export function readAttachmentDraftSourceId(draft: AttachmentDraft): string {
     return draft.sourceRevision ?? draft.id;
 }
 
+export function findMissingAttachmentDraftSource(drafts: readonly AttachmentDraft[]): AttachmentDraft | undefined {
+    return drafts.find(draft => draft.errorCode === 'attachment_source_missing');
+}
+
 /** Recovery keeps missing occurrences visible, but no submission may turn them into empty files. */
 export function assertAttachmentDraftSourcesAvailable(drafts: readonly AttachmentDraft[]): void {
-    const missing = drafts.find(draft => draft.errorCode === 'attachment_source_missing');
+    const missing = findMissingAttachmentDraftSource(drafts);
     if (missing) throw Object.assign(new Error(missing.error ?? 'Re-attach the missing source file.'), {
         rpcErrorCode: 'attachment_source_missing',
     });

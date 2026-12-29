@@ -34,6 +34,7 @@ import type { SessionComposerDocumentBinding } from '@/components/sessions/compo
 import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
 import { isSideChatActionId } from '@happier-dev/protocol/actions/sideChatActionIds';
+import type { UiActionExecutorContext } from './defaultActionExecutor';
 import { invokeSideChatAction } from '@/components/sessions/sideChat/sideChatActionOwner';
 
 export async function openMaterializedNewSessionDraft(
@@ -245,6 +246,12 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
                 account.assertCurrent();
                 return await openMaterializedNewSessionDraft(draftId, account.accountLifetime, context.signal);
             }
+            const captured = (context as UiActionExecutorContext).newSessionDraftDeletion;
+            if (captured && (!areServerAccountScopesEqual(scope, captured.scope)
+                || captured.snapshot.address.kind !== 'newSession' || captured.snapshot.address.draftId !== draftId)) {
+                return unavailable();
+            }
+            const expectedSnapshot = captured?.snapshot;
             const disposition = () => {
                 account.assertCurrent();
                 const draft = getSessionDraftSnapshot(scope, address);
@@ -259,7 +266,7 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
             if (synchronization.state !== 'enabled' && areServerAccountScopesEqual(getActiveServerAccountScope(), scope)) {
                 const status = disposition();
                 if (status !== 'deletable') return { status };
-                const deleted = await deleteSessionDraft({ scope, address });
+                const deleted = await deleteSessionDraft({ scope, address, expectedSnapshot });
                 account.assertCurrent();
                 return deleted ? { status: 'deleted' } : unavailable();
             }
@@ -273,7 +280,7 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
                         const status = disposition();
                         if (status !== 'deletable') return { status };
                         deletionStarted = true;
-                        const deleted = await deleteSessionDraftWithScopedRuntime({ scope, address, runtime, isCurrent });
+                        const deleted = await deleteSessionDraftWithScopedRuntime({ scope, address, runtime, isCurrent, expectedSnapshot });
                         account.assertCurrent();
                         return deleted ? { status: 'deleted' as const }
                             : { ok: false as const, errorCode: 'session_draft_conflict', error: 'session_draft_conflict' };

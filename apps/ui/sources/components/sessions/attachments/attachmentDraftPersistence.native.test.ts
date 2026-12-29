@@ -73,4 +73,22 @@ describe.skipIf(!process.env.HAPPIER_UI_TEST_NATIVE_PLATFORM)('native attachment
         await owner.writeAttachmentDraftRecord('native-cold-test', scope, []);
         expect(records.getAllKeys().filter(k => k.includes('native-cold-test'))).toHaveLength(0);
     });
+
+    it('can persist the same file after native removal fails partway through', async () => {
+        const key = 'native-partial-removal';
+        const owner = await import('./attachmentDraftPersistence');
+        const { getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
+        const records = getPersistenceStorage();
+        await owner.writeAttachmentDraftRecord(key, scope, [draft]);
+        const deleteRecord = records.delete.bind(records);
+        const failSourceRemoval = vi.spyOn(records, 'delete').mockImplementation((recordKey) => {
+            if (recordKey.includes(key) && recordKey.includes(':source:')) throw new Error('Native source removal failed');
+            deleteRecord(recordKey);
+        });
+        await expect(owner.writeAttachmentDraftRecord(key, scope, [])).rejects.toThrow('Native source removal failed');
+        failSourceRemoval.mockRestore();
+
+        await owner.writeAttachmentDraftRecord(key, scope, [draft]);
+        expect(await owner.readAttachmentDraftRecord(key, scope)).toMatchObject([{ id: draft.id, source: draft.source }]);
+    });
 });

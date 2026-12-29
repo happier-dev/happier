@@ -203,8 +203,9 @@ export async function writeAttachmentDraftRecord(key: string, scope: ServerAccou
     const hasWarmProjection = persistedSources.has(storageKey);
     const previous = persistedSources.get(storageKey) ?? new Map<string, AttachmentUploadSource>();
     if (drafts.length === 0) {
-        await deleteDraftRecords(storageKey);
+        // Native removal can lose the manifest before a source deletion fails.
         persistedSources.delete(storageKey);
+        await deleteDraftRecords(storageKey);
         return;
     }
     // Queued writes can reach the same final draft after an earlier write finishes.

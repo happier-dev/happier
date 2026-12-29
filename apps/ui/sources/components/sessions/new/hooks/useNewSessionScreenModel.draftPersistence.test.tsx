@@ -790,7 +790,8 @@ vi.mock('@/components/sessions/new/hooks/useNewSessionDraftAutoPersist', async (
         ...actual,
         useNewSessionDraftAutoPersist: (params: Parameters<typeof actual.useNewSessionDraftAutoPersist>[0]) => {
             persistDraftNowRef.current = params.persistDraftNow;
-            if (useRealDraftAutoPersist.value) actual.useNewSessionDraftAutoPersist(params);
+            return useRealDraftAutoPersist.value ? actual.useNewSessionDraftAutoPersist(params)
+                : { armDebouncedPersist: () => {}, flushPendingDraft: () => {} };
         },
     };
 });

@@ -205,7 +205,8 @@ export function preserveAttachmentDraftsForKey(
     const destination = entryFor(toKey);
     const previousSave = destination.saving;
     const moving = (async () => {
-        const [carried] = await Promise.all([drafts, load(toKey, destination), previousSave]);
+        // Persist the full merged snapshot even if an earlier destination write failed.
+        const [carried] = await Promise.all([drafts, load(toKey, destination), previousSave?.catch(() => {})]);
         if (destination.loadError) throw destination.loadError;
         const destinationIds = new Set(destination.drafts.map(draft => draft.id));
         destination.drafts = [...carried.filter(draft => !destinationIds.has(draft.id)), ...destination.drafts];
