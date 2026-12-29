@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { MouseEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTheme } from '../islands/themeStore';
 
@@ -166,6 +166,11 @@ export function DownloadBadges({ webApp = false }: { webApp?: boolean } = {}) {
     const popoverRef = useRef<HTMLDivElement | null>(null);
     const [popoverPos, setPopoverPos] = useState<{ left: number; top: number } | null>(null);
     const popoverPositioned = popoverPos !== null;
+
+    function selectDesktopOption(event: MouseEvent<HTMLAnchorElement>) {
+        setPopoverOpen(false);
+        if (event.detail === 0) desktopOpenerRef.current?.focus();
+    }
 
     useLayoutEffect(() => {
         if (popoverPositioned) popoverRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
@@ -483,7 +488,7 @@ export function DownloadBadges({ webApp = false }: { webApp?: boolean } = {}) {
                                     key={p.id}
                                     href={p.href}
                                     rel="noreferrer"
-                                    onClick={() => setPopoverOpen(false)}
+                                    onClick={selectDesktopOption}
                                     role="menuitem"
                                     className="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5"
                                     style={
@@ -525,7 +530,7 @@ export function DownloadBadges({ webApp = false }: { webApp?: boolean } = {}) {
                         <a
                             href={LINUX_APPIMAGE_REQUIREMENTS_URL}
                             role="menuitem"
-                            onClick={() => setPopoverOpen(false)}
+                            onClick={selectDesktopOption}
                             className="block rounded-xl px-3 py-2 text-[11.5px] underline underline-offset-2"
                             style={{ color: 'var(--muted)' }}
                         >
