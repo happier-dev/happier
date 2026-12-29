@@ -13,6 +13,7 @@ import { describeWorkflowRunProgress } from '../presentation/workflowRunProgress
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { refreshWorkflowRunInvocationHistory } from '@/sync/domains/workflows/workflowInvocationReads';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useWorkflowRunControlSubmit } from './useWorkflowRunControlSubmit';
 import { useWorkflowRunNowController } from './useWorkflowRunNowController';
 import { projectAcceptedWorkflowRunTarget } from '@/sync/domains/workflows/projectAcceptedWorkflowRunTarget';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
@@ -45,44 +46,10 @@ export function useWorkflowInlineRunControls(params: Readonly<{
     // The same Another round intent as the Run page's, so either surface rejoins one pending request.
     const start = useWorkflowRunNowController(accountLifetime, `another-round:${run.id}`);
     const mounted = useMountedRef();
-    const [pendingControl, setPendingControl] = React.useState<'pause' | 'resume' | 'cancel' | null>(null);
-    const [controlError, setControlError] = React.useState<WorkflowProblemPresentation | null>(null);
-    const [cancelRequestReceipt, setCancelRequestReceipt] = React.useState(false);
-    const pendingControlRef = React.useRef<object | null>(null);
+    const { submitControl, pendingControl, controlError, cancelRequestReceipt } = useWorkflowRunControlSubmit({
+        runId: run.id, revision: run.revision, accountLifetime, canEdit,
+    });
     const cancelRequested = isWorkflowRunStopPending({ ...run, cancelRequested: params.cancelRequested || cancelRequestReceipt });
-    React.useEffect(() => {
-        pendingControlRef.current = null;
-        setPendingControl(null);
-        setControlError(null);
-        setCancelRequestReceipt(false);
-        return () => { pendingControlRef.current = null; };
-    }, [accountLifetime, run.id]);
-    const submitControl = React.useCallback(async (kind: 'pause' | 'resume' | 'cancel') => {
-        if (!canEdit || !accountLifetime.isCurrent() || pendingControlRef.current !== null) return;
-        const token = {};
-        pendingControlRef.current = token;
-        setPendingControl(kind);
-        setControlError(null);
-        const owns = () => mounted.current && pendingControlRef.current === token && accountLifetime.isCurrent();
-        try {
-            const current = getStorage().getState().workflowRunsById[workflowRunStoreKey(run.id, accountLifetime.scope)]?.summary ?? run;
-            const input = { runId: run.id, expectedRevision: current.revision };
-            const result = await (kind === 'pause' ? actions.pauseRun(input)
-                : kind === 'resume' ? actions.resumeRun({ ...input, mode: 'boundary' }) : actions.cancelRun(input));
-            if (!owns()) return;
-            getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(result.run)], accountLifetime.scope);
-            // Acceptance can precede cancellation: present the canonical receipt until the Run settles.
-            if (result.intent === 'cancel_requested') setCancelRequestReceipt(true);
-        } catch (error) {
-            if (error instanceof WorkflowActionError && isActionApprovalDeclinedErrorCode(error.rawCode)) return;
-            if (owns()) setControlError(resolveWorkflowProblemPresentation(error, 'run'));
-        } finally {
-            if (pendingControlRef.current === token) {
-                pendingControlRef.current = null;
-                if (mounted.current) setPendingControl(null);
-            }
-        }
-    }, [accountLifetime, actions, canEdit, mounted, run]);
     const onStartedRef = React.useRef(params.onStarted);
     onStartedRef.current = params.onStarted;
     const hasAcceptedContext = acceptedContext !== null || supportsAnotherRound !== undefined;

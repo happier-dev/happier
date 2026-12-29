@@ -45,6 +45,15 @@ import { t } from '@/text';
 export type WorkBucket = WorkStatusBucket;
 export type WorkStatus = WorkStatusPresentation;
 
+export type WorkWorkflowPause = Readonly<{
+    action: 'pause' | 'resume';
+    runId: string;
+    expectedRevision: number;
+    /** Observed live work. A boundary pause holds further starts while these workers can continue. */
+    workingWithinCount: number;
+    workingBesideCount: number;
+}>;
+
 /**
  * Unknown or stale source content is never evidence that this Session started nothing.
  *
@@ -162,6 +171,8 @@ export type WorkItem = Readonly<{
     operation?: ActionOperationProjection;
     /** A represented Workflow owns its command leaves; they add no top-level Work count. */
     projectCommands?: readonly WorkItem[];
+    /** Managed boundary control and its observed scope, when the caller can use it. */
+    workflowPause?: WorkWorkflowPause;
 }>;
 
 /**
@@ -225,6 +236,8 @@ export type WorkProjection = Readonly<{
 /** A Session in the store, reduced to what the projection reads. */
 export type WorkReportSessionSource = Readonly<{
     sessionId: string;
+    /** The run that started this Session as a Workflow step, when the owner supplied it. */
+    workflowRunId?: string | null;
     /** The Session it reports to (`manager.sessionId`), or null for a root. */
     managerSessionId: string | null;
     title: string;
@@ -243,7 +256,8 @@ export type WorkReportSessionSource = Readonly<{
 }>;
 
 export type WorkManagedRunSource = Readonly<{
-    run: WorkflowRunWorkStatusSummary & Pick<WorkflowRunSummaryV1, 'id'>;
+    run: WorkflowRunWorkStatusSummary & Pick<WorkflowRunSummaryV1, 'id'> & Partial<Pick<WorkflowRunSummaryV1, 'revision' | 'availability'>>;
+    canEdit?: boolean;
     title: string;
     /** The run's state word (`describeWorkflowRunState`). */
     word: string;
@@ -323,7 +337,7 @@ function isOutstandingSession(bucket: WorkBucket, stalled: boolean): boolean {
  * own reports are classified first, so a report whose subtree still has work going is never finished
  * (R-10): this projection counts that subtree and hands the count to the Session facts owner.
  */
-function projectReportSessions(input: WorkProjectionInput): Readonly<{
+function projectReportSessions(input: WorkProjectionInput, recordWorking: (runId: string | null) => void): Readonly<{
     items: readonly WorkItem[]; archived: readonly WorkItem[]; stalledKeys: ReadonlySet<string>;
 }> {
     const childrenByLead = new Map<string, WorkReportSessionSource[]>();
@@ -368,6 +382,9 @@ function projectReportSessions(input: WorkProjectionInput): Readonly<{
                 kind: 'session',
                 facts: withOutstandingReports(source.statusFacts, subtreeOutstanding),
             });
+            if (reportedStatus.state === 'thinking' || reportedStatus.state === 'background_active') {
+                recordWorking(source.workflowRunId ?? null);
+            }
             const usageLimit = source.statusFacts.usageLimit;
             const status: WorkStatus = reportedStatus.state !== 'usage_limited' || usageLimit?.state !== 'waiting' ? reportedStatus : {
                 state: 'waiting', bucket: 'working', tone: 'neutral', attentionType: null,
@@ -421,7 +438,13 @@ function progressFacts(
 }
 
 export function projectWork(input: WorkProjectionInput, previous?: WorkProjection | null): WorkProjection {
-    const { items: sessions, archived: archivedSessions, stalledKeys } = projectReportSessions(input);
+    let workingCount = 0;
+    const workingCountByRun = new Map<string, number>();
+    const recordWorking = (runId: string | null) => {
+        workingCount += 1;
+        if (runId) workingCountByRun.set(runId, (workingCountByRun.get(runId) ?? 0) + 1);
+    };
+    const { items: sessions, archived: archivedSessions, stalledKeys } = projectReportSessions(input, recordWorking);
 
     const headlineByRunId = new Map<string, SessionWorkflowRunHeadlineV1>();
     for (const run of input.workflowHeadlineRuns) {
@@ -434,11 +457,17 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
     };
 
     const workflows: WorkItem[] = [];
+    const workflowPauseByIndex = new Map<number, Pick<WorkWorkflowPause, 'action' | 'runId' | 'expectedRevision'>>();
     const seenRunIds = new Set<string>();
     for (const source of input.managedRuns) {
         const runId = normalizeId(source.run.id);
         if (!runId || seenRunIds.has(runId) || input.ownTriggerRunIds.has(runId)) continue;
         seenRunIds.add(runId);
+        const { availability, revision } = source.run;
+        if (source.canEdit && availability && revision !== undefined) {
+            const action = availability.pause ? 'pause' : availability.resumeBoundary ? 'resume' : null;
+            if (action) workflowPauseByIndex.set(workflows.length, { action, runId, expectedRevision: revision });
+        }
         const progress = progressFor(runId);
         workflows.push({
             key: `run:${runId}`,
@@ -457,10 +486,13 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
     const backgroundRuns: WorkItem[] = [];
     const agents: WorkItem[] = [];
     for (const entry of input.agentEntries) {
-        // A workflow's members are the run's own detail; the run is the unit of work.
-        if (entry.kind === 'workflow_agent') continue;
         const runId = normalizeId(entry.runId);
         if (runId && input.ownTriggerRunIds.has(runId)) continue;
+        // Native members remain the Workflow's own detail and do not become top-level rows.
+        if (entry.kind === 'workflow_agent') {
+            if (runId && entry.status === 'running' && entry.isActive !== false) recordWorking(runId);
+            continue;
+        }
         const status = classifyAgentActivity(entry, input.describeAgentStatus(entry));
         if (entry.kind === 'workflow_run') {
             const workflowRunId = runId ?? entry.id;
@@ -485,6 +517,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
             if (seenRunIds.has(runId)) continue;
             seenRunIds.add(runId);
         }
+        if (status.state === 'running' && status.bucket === 'working') recordWorking(null);
         const item: WorkItem = {
             key: `agent:${entry.id}`,
             kind: entry.kind === 'execution_run' ? 'background_run' : 'agent',
@@ -532,10 +565,18 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
             } }),
             progress: null, open: { kind: 'action_operation', serverId, operationId: snapshot.operationId }, operation,
         };
+        if (item.status.state === 'running' && item.status.bucket === 'working') recordWorking(originRunId);
         if (workflowIndex >= 0) {
             const workflow = workflows[workflowIndex];
             workflows[workflowIndex] = { ...workflow, projectCommands: [...(workflow.projectCommands ?? []), item] };
         } else projectCommands.push(item);
+    }
+
+    for (const [index, control] of workflowPauseByIndex) {
+        const workingWithinCount = workingCountByRun.get(control.runId) ?? 0;
+        workflows[index] = { ...workflows[index], workflowPause: {
+            ...control, workingWithinCount, workingBesideCount: workingCount - workingWithinCount,
+        } };
     }
 
     // A Run's start operation carries its setup steps under the Run's own id: one piece of work, already counted by the Run's row.
@@ -596,6 +637,7 @@ function retainWorkItems(next: readonly WorkItem[], previous: readonly WorkItem[
         const old = byKey.get(item.key);
         if (!old) return item;
         const projectCommands = item.projectCommands && old.projectCommands
+            && shallow(item.workflowPause, old.workflowPause)
             ? retainWorkItems(item.projectCommands, old.projectCommands) : item.projectCommands;
         if (item.kind === old.kind && item.title === old.title && item.agentId === old.agentId
             && item.parentKey === old.parentKey && item.level === old.level && item.operation === old.operation

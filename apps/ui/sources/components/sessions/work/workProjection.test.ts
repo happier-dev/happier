@@ -139,6 +139,40 @@ function input(overrides: Partial<WorkProjectionInput>): WorkProjectionInput {
 }
 
 describe('projectWork', () => {
+    it('shows the named Workflow boundary alongside work that will continue', () => {
+        const runId = 'repository-sweep';
+        const run = createWorkflowRunSummaryFixture({ id: runId, revision: 7 });
+        const reportSessions = [
+            report({ sessionId: 'running-step', managerSessionId: 'lead', workflowRunId: runId }),
+            report({ sessionId: 'outside-helper', managerSessionId: 'lead' }),
+        ];
+        const agentEntries = [
+            agentEntry({ id: 'outside-scout', kind: 'subagent', status: 'running' }),
+            agentEntry({ id: 'waiting-scout', kind: 'subagent', status: 'queued' }),
+            agentEntry({ id: 'retained-scout', kind: 'execution_run', status: 'running', isActive: false }),
+            agentEntry({ id: 'observed-run', kind: 'workflow_run', status: 'running' }),
+        ];
+        const read = (summaries: readonly WorkManagedRunSource[], previous?: ReturnType<typeof projectWork>) =>
+            projectWork(input({ managedRuns: summaries, reportSessions, agentEntries }), previous);
+        const source = { run, title: 'Repository sweep', word: 'Running', canEdit: true };
+        const before = read([source]);
+        expect(before.workflows[0]).toMatchObject({ title: source.title, workflowPause: {
+            action: 'pause', runId, expectedRevision: 7, workingWithinCount: 1, workingBesideCount: 2,
+        } });
+        expect(before.workflows[1]?.workflowPause).toBeUndefined();
+        expect(read([{ ...source, run: { ...run } }], before)).toBe(before);
+
+        const paused = read([{ ...source, run: { ...run, state: 'paused', revision: 8,
+            availability: { ...run.availability, pause: false, resumeBoundary: true } } }], before);
+        expect(paused.workflows[0]?.workflowPause).toMatchObject({
+            action: 'resume', runId, expectedRevision: 8, workingWithinCount: 1, workingBesideCount: 2,
+        });
+        expect(paused.sessions).toBe(before.sessions);
+        expect(paused.agents).toBe(before.agents);
+        expect(paused.workflows[1]).toBe(before.workflows[1]);
+        expect(read([{ ...source, canEdit: false }]).workflows[0]?.workflowPause).toBeUndefined();
+    });
+
     it('says what each report is doing and who it reports to, never the lead\'s own machine (lab convo-W8full)', () => {
         const projection = projectWork(input({
             describeReportsTo: (lead) => `reports to ${lead}`,

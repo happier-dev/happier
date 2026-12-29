@@ -58,6 +58,7 @@ import { registerMountedWorkReadOwner } from '@/sync/ops/actions/mountedWorkRead
 export { sessionInstructionsActions } from '@/sync/ops/promptLibrary/sessionInstructions';
 
 import { readSessionRelationRecord, selectSessionAncestorIds, selectSessionReports } from './reportSubtree';
+import { readSessionWorkflowStepRunId } from './readSessionWorkflowStepRunId';
 import { readOwnTriggerRunIds } from './workflowRunTriggerScope';
 import { SessionWorkPresentationContext, type SessionWorkPresentationBinding } from './sessionWorkPresentation';
 import { WorkerQuestionChoiceProvider } from './workerQuestionChoice';
@@ -175,6 +176,7 @@ export function toWorkReportSessionSource(
     const update = context.workerUpdate;
     return {
         sessionId: session.id,
+        workflowRunId: readSessionWorkflowStepRunId(session),
         managerSessionId: normalizeId(readSessionManagerSessionIdV1(presentationSource?.relations ?? session)),
         // The one display-title owner: a row whose content is still undecided names itself like the sidebar does
         // ("Session"), not "Untitled session", until hydration settles it.
@@ -192,6 +194,7 @@ export function toWorkReportSessionSource(
 function toManagedRunSources(state: SessionManagedWorkflowRunsState): readonly WorkManagedRunSource[] {
     return state.runs.map((run) => ({
         run,
+        canEdit: !state.refreshFailed && state.callerAccessByRunId?.[run.id]?.canEdit === true,
         title: formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(state.metadataByRunId?.[run.id])),
         word: readWorkflowRunWorkStatusFacts(run).word,
         time: formatAsOfTime(Date.parse(run.finishedAt ?? run.updatedAt)),

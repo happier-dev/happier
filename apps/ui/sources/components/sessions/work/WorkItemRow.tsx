@@ -19,6 +19,8 @@ import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { useSessionWorkSources } from './sessionWorkSources';
 import { endsWithQuietTime, resolveWorkItemContextActions, type WorkItem } from './workProjection';
 import { describeWorkKind, WORKER_KIND_GLYPHS } from './workerKindGlyphs';
+import { WorkRowEnd } from './WorkRowEnd';
+import { useWorkflowPauseControl } from './WorkflowPauseLine';
 
 /**
  * One Work row: the item's mark, its title, one quiet line of facts and its state word at the trailing
@@ -353,6 +355,8 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
         return facts ? { ...own, facts } : own;
     }, [facts, hasOperation, item, quietTime]);
     const onPress = React.useCallback(() => onOpen(item), [item, onOpen]);
+    const pause = useWorkflowPauseControl(item);
+    const end = props.trailingAccessory ?? (pause.actions.length > 0 ? <WorkRowEnd item={item} onOpen={onPress} actions={pause.actions} /> : undefined);
     const localRowRef = React.useRef<View>(null);
     const rowRef = props.anchorRef ?? localRowRef;
     const liveMapRunId = readLiveMapRunId(item);
@@ -365,7 +369,7 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
                 accessibilityLabel={presentation.accessibilityLabel}
                 selected={props.selected}
                 level={item.level}
-                trailingAccessory={props.trailingAccessory}
+                trailingAccessory={end}
                 onPress={onPress}
                 onLongPress={props.onLongPress}
                 onContextMenu={props.onContextMenu}
@@ -375,9 +379,10 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
                     presentation={presentation}
                     titleTailStart={props.titleTailStart}
                     showTime={quietTime}
-                    trailingState={hasOperation || quietTime ? undefined : { word: item.status.word, tone: item.status.tone }}
+                    trailingState={hasOperation || quietTime ? undefined : pause.state ?? { word: item.status.word, tone: item.status.tone }}
                 />
             </WorkRowShell>
+            {pause.line}
             {liveMapRunId === null ? null : (
                 <WorkRunMiniMapSlot rowRef={rowRef} runId={liveMapRunId} itemKey={item.key} onOpen={onPress} />
             )}
