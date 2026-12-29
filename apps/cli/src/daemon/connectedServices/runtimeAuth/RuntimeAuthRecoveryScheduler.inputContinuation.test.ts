@@ -43,7 +43,8 @@ async function fixture(onRecover?: (attemptId: string) => Promise<unknown>) {
   let scheduler = open();
   onTestFinished(async () => {
     scheduler.dispose();
-    await rm(activeServerDir, { recursive: true, force: true });
+    // The store can still be finishing its last write.
+    await rm(activeServerDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
   return {
     get scheduler() { return scheduler; },

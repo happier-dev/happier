@@ -78,7 +78,7 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
       expect(scheduler.read('never-throttled')).toBeNull();
     } finally {
       scheduler.dispose();
-      await rm(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   });
 
@@ -213,13 +213,13 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
       expect(changes).toEqual([expect.objectContaining({ status: 'cancelled' })]);
     } finally {
       scheduler.dispose();
-      await rm(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   });
   it('routes Stop retrying to the temporary recovery owner without quota mutation', async () => {
     let nowMs = 1_000;
     const directory = await mkdtemp(join(tmpdir(), 'throttle-cancel-'));
-    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    onTestFinished(() => rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
     let entered!: () => void;
     let finish!: () => void;
     const enteredResume = new Promise<void>(resolve => { entered = resolve; });
@@ -694,7 +694,7 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
       await vi.waitFor(() => expect(resume).toHaveBeenCalledOnce(), { timeout: 3_000 });
       second.dispose();
     } finally {
-      await rm(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   });
 
@@ -704,7 +704,7 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
     { recoveryKind: 'temporary_throttle', interruptedDispatch: false },
   ] as const)('leaves a restored $recoveryKind retry manual-only (dispatch interrupted: $interruptedDispatch)', async ({ recoveryKind, interruptedDispatch }) => {
     const directory = await mkdtemp(join(tmpdir(), 'temporary-throttle-restored-'));
-    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    onTestFinished(() => rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
     const createStore = () => createRecoveryIntentFileStore<ConnectedServiceTemporaryThrottleRetryIntent>(join(directory, 'intents.json'));
     let nowMs = 1_000;
     let metadata: Record<string, unknown> = {};
