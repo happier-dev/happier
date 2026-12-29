@@ -1,5 +1,7 @@
 // First: it replaces this computer's key storage for every module loaded after it.
 import { exercisePublicPackagePlanApply, withNativeConfirmation } from '@/testkit/machines/nativeSoftwareInstallFlow';
+import '../../../../ui/sources/dev/vitestSetup';
+import { prepareMachineSetupSourcesAdditionApplyInput } from '../../../../ui/sources/components/settings/machines/managed/machineSetupApply';
 import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import axios from 'axios';
@@ -152,7 +154,22 @@ const onSharedComputer = (mode: 'plain' | 'e2ee', role: 'use' | 'manage',
 describe.runIf(process.platform === 'linux')('Setup a guest applies on a computer shared with them', () => {
   it.each(['e2ee', 'plain'] as const)('runs the reviewed script once for a guest who may manage it (%s)', async mode => {
     await onSharedComputer(mode, 'manage', async (shared, fixture) => {
-      const input = await shared.review('guest-plan');
+      let planRequest = 0;
+      const prepared = await prepareMachineSetupSourcesAdditionApplyInput({
+        executeAction: async (actionId, input) => {
+          if (actionId !== 'machines.setup.plan' || typeof input !== 'object' || input === null)
+            throw new Error('Expected the App to ask the same computer for its Setup Plan');
+          const response = await shared.execute(actionId, input, `app-plan-${++planRequest}`);
+          if (!response) throw new Error('The receiving computer did not reply');
+          return response;
+        },
+        context: { surface: 'ui', serverId: homeId, expectedAccountId: guest },
+        homeId, machineId: shared.machineId, isCurrent: () => true,
+        sources: [{ kind: 'direct', setup: { scripts: [{ body: reviewedScript, affects: 'none' }] } }],
+      });
+      expect(prepared).toMatchObject({ ok: true, sourcePresentations: [{ scripts: [{ body: reviewedScript }] }] });
+      if (!prepared?.ok) throw new Error('The App could not prepare the Apply');
+      const input = prepared.input;
       const applied = await shared.execute('machines.setup.apply', input, 'guest-apply');
       expect(applied, JSON.stringify(applied)).toMatchObject({ ok: true, result: { operationId: expect.any(String) } });
       if (!applied?.ok) return;
@@ -167,6 +184,10 @@ describe.runIf(process.platform === 'linux')('Setup a guest applies on a compute
       const outdated = await shared.execute('machines.setup.apply', input, 'guest-apply-again');
       expect(JSON.stringify(outdated?.ok ? await shared.readOperation(outdated.result) : outdated)).toContain('plan_changed');
       expect(shared.readLaunchedScripts()).toEqual([reviewedScript]);
+      const reopened = await fixture.client.getMachineSetupDesiredSnapshot();
+      expect(reopened).toMatchObject({ status: 'ready', policy: { sources: [
+        { kind: 'direct', setup: { scripts: [{ body: reviewedScript }] } },
+      ] } });
       expect(fixture.rootLaunches).toEqual([]);
     });
   }, 120_000);
