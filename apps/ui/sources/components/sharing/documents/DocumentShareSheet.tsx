@@ -90,14 +90,15 @@ function useDocumentStorePublication({ scope, name, artifactId, design, enabled 
                     import('@/components/store/publish/showStorePublishSheet'),
                 ]);
                 if (signal.aborted || (!design && !artifactId)) return;
-                const frozen = design ? await prepareDesignStorePreview(scope, design, signal)
-                    : artifactId ? await freezeArtifactForStore(scope, artifactId, signal) : null;
+                const designPreview = design ? await prepareDesignStorePreview(scope, design, signal) : null;
+                const frozen = designPreview
+                    ?? (!design && artifactId ? await freezeArtifactForStore(scope, artifactId, signal) : null);
                 if (signal.aborted) return;
                 if (!frozen) {
                     Modal.alert(t('common.error'), fallback);
                     return;
                 }
-                const recordPublishedAs = ('recordPublishedAs' in frozen ? frozen.recordPublishedAs : undefined)
+                const recordPublishedAs = designPreview?.recordPublishedAs
                     ?? (artifactId ? (receipt: StorePublishedAsV1) => recordArtifactPublishedAs(scope, artifactId, receipt) : undefined);
                 const onPublished = frozen.publishedAs || !recordPublishedAs ? undefined
                     : ({ indexUrl, slug }: { indexUrl: string; slug: string }) => recordPublishedAs({ indexUrl, listingId: slug });
