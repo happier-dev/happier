@@ -1387,6 +1387,55 @@ describe('a launched Details tab settling its mount', () => {
         expect(closeTab).toHaveBeenCalledExactlyOnceWith(details.tab.key);
     });
 
+    it('delivers a message action launch to the phone Details scene across the Chat pane host', async () => {
+        const { AppPaneScopeHost } = await import('@/components/appShell/panes/AppPaneScopeHost');
+        const { PanePresentationProvider } = await import('@/components/appShell/panes/panePresentation');
+        const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+        type OpenSurface = import('@/components/plugins/surfaces/openPluginSurface').PluginSurfaceOpenHandler;
+        const { placement, projection } = createDetailsTabProjection();
+        const scopeId = 'session:session-1';
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        const outerScope = { scopeId, accountLifetime };
+        let open: OpenSurface | undefined;
+        const publishOpen = (next: OpenSurface | undefined) => { open = next; };
+        const renderer = createPluginDetailsDestinationSurfaceRenderer({
+            targetKind: 'session', projection,
+            mount: { machineId: 'machine-1', serverId: runtime.serverId, sessionId: 'session-1', platform: 'web',
+                projectionPhase: 'current', projectionInteractionEnabled: true },
+            renderFallback: () => null,
+        });
+
+        function PhoneScenes() {
+            const [showDetails, setShowDetails] = React.useState(false);
+            const { scopeState } = useAppPaneScope(scopeId);
+            const details = scopeState?.details;
+            const selectedTab = details?.tabs.find(tab => tab.key === details.activeTabKey);
+            return React.createElement(PanePresentationProvider, {
+                value: intent => { if (intent.pane === 'details') setShowDetails(true); },
+                children: showDetails
+                    ? selectedTab && renderer.render({ ...createDetailsRenderInput(), tab: selectedTab })
+                    : React.createElement(AppPaneScopeHost, {
+                        scopeId, main: null, onPluginSurfaceOpenChange: publishOpen,
+                        surfaceScope: { targetKind: 'session', sessionId: 'session-1', serverId: runtime.serverId,
+                            machineId: 'machine-1', platform: 'web', accountLifetime, pluginUiProjection: projection,
+                            projectionPhase: 'current', interactionEnabled: true },
+                    }),
+            });
+        }
+
+        const screen = await renderScreen(React.createElement(PluginDetailsDestinationLaunchScope, outerScope,
+            React.createElement(PhoneScenes)));
+        if (!open) throw new Error('Chat pane did not publish its destination opener');
+        const launchInput = { draftId: 'draft-from-message' };
+        const openFromChat = open;
+        await act(async () => {
+            expect(await openFromChat({ destination: placement.binding.destination,
+                instanceKey: 'file-instance-1', input: launchInput })).toEqual({ ok: true });
+        });
+
+        expect(screen.root.findByType(PluginSurfacePlacementHost).props.launchInput).toEqual(launchInput);
+    });
+
     it('offers no settlement to a tab that was not opened with a one-shot launch', () => {
         expect(bindPluginDetailsDestinationOpenSurface({})).toBeUndefined();
     });

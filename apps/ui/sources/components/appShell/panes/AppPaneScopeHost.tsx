@@ -887,7 +887,7 @@ export const AppPaneScopeHost = React.memo((props: AppPaneScopeHostProps) => {
         resourceNavigationRef.current = binding;
         props.onPluginSurfaceNavigationBindingChange?.(binding);
     }, [props.onPluginSurfaceNavigationBindingChange]);
-    return <PluginDetailsDestinationLaunchScope accountLifetime={surfaceScope !== undefined
+    return <PluginDetailsDestinationLaunchScope scopeId={props.scopeId} accountLifetime={surfaceScope !== undefined
         ? surfaceScope.accountLifetime ?? null
         : undefined}>
         <AppPaneScopeHostContent {...props} paneAdapter={paneAdapter}

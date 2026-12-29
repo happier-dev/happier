@@ -165,7 +165,7 @@ export const SessionCockpitSurfaceScreen = React.memo((props: SessionCockpitSurf
             </PluginSurfacePaneLaunchScope>
         );
     return <SessionWorkspaceStartScope sessionId={props.sessionId} serverId={props.routeHydrationState?.serverId ?? props.routeServerId}>
-        {inheritedDetailsLaunchScope ? content : <PluginDetailsDestinationLaunchScope>{content}</PluginDetailsDestinationLaunchScope>}
+        {inheritedDetailsLaunchScope ? content : <PluginDetailsDestinationLaunchScope scopeId={props.scopeId}>{content}</PluginDetailsDestinationLaunchScope>}
     </SessionWorkspaceStartScope>;
 });
 

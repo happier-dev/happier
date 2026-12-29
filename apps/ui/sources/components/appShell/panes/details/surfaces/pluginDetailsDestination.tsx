@@ -487,21 +487,33 @@ export function resolvePluginDetailsPaneLaunch(input: Readonly<{
 }
 
 type PluginDetailsDestinationLaunchScopeValue = Readonly<{
+    scopeId: string | undefined;
     accountLifetime: ActiveServerAccountScopeLifetime | null;
     store: PluginDetailsDestinationLaunchStore;
 }>;
 
 const PluginDetailsDestinationLaunchScopeContext = React.createContext<PluginDetailsDestinationLaunchScopeValue | null>(null);
 
+type PluginDetailsDestinationLaunchScopeProps = Readonly<{
+    children: React.ReactNode;
+    scopeId?: string;
+    accountLifetime?: ActiveServerAccountScopeLifetime | null;
+}>;
+
 /**
  * The AppPane-scope lifecycle owner for private details handoffs. Its cleanup
  * releases opaque bindings on scope disposal; Account retirement clears them
  * synchronously before a successor projection can mount.
  */
-export function PluginDetailsDestinationLaunchScope(props: Readonly<{
-    children: React.ReactNode;
-    accountLifetime?: ActiveServerAccountScopeLifetime | null;
-}>): React.ReactElement {
+export function PluginDetailsDestinationLaunchScope(props: PluginDetailsDestinationLaunchScopeProps): React.ReactElement {
+    const enclosing = React.useContext(PluginDetailsDestinationLaunchScopeContext);
+    // Chat and Details can be sibling scenes of one pane scope on a phone.
+    return props.scopeId !== undefined && enclosing?.scopeId === props.scopeId
+        ? <>{props.children}</>
+        : <PluginDetailsDestinationLaunchScopeOwner {...props} />;
+}
+
+function PluginDetailsDestinationLaunchScopeOwner(props: PluginDetailsDestinationLaunchScopeProps): React.ReactElement {
     const [store] = React.useState(createPluginDetailsDestinationLaunchStore);
     const accountLifetime = props.accountLifetime === undefined
         ? captureActiveServerAccountScopeLifetime()
@@ -517,7 +529,8 @@ export function PluginDetailsDestinationLaunchScope(props: Readonly<{
     }, [accountLifetime, store]);
     React.useEffect(() => () => { store.retire(); }, [store]);
 
-    const value = React.useMemo(() => Object.freeze({ accountLifetime, store }), [accountLifetime, store]);
+    const { scopeId } = props;
+    const value = React.useMemo(() => Object.freeze({ scopeId, accountLifetime, store }), [scopeId, accountLifetime, store]);
     return (
         <PluginDetailsDestinationLaunchScopeContext.Provider value={value}>
             {props.children}

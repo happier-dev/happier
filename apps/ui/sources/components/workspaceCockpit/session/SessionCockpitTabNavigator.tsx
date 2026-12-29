@@ -302,7 +302,7 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
             <PhoneAskSheetProvider value={phoneAsk}>
             <SessionCockpitNavigationTree onStateChange={handleNavigatorStateChange}>
                     <PluginSurfacePaneLaunchScope accountLifetime={boardPluginRuntime.accountLifetime}>
-                    <PluginDetailsDestinationLaunchScope accountLifetime={boardPluginRuntime.accountLifetime}>
+                    <PluginDetailsDestinationLaunchScope scopeId={props.scopeId} accountLifetime={boardPluginRuntime.accountLifetime}>
                         <Tab.Navigator
                             backBehavior="history"
                             initialRouteName={initialSurface}
