@@ -1336,14 +1336,17 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         browserRequestRulesFinishes.clear();
         const misses = await Promise.all(finishes.map(async finish => {
           try { return await finish(); }
-          catch { logger.warn('[workflows] Prepared Browser cleanup failed.'); }
+          catch {
+            logger.warn('[workflows] Prepared Browser cleanup failed.');
+            return undefined;
+          }
         }));
         const miss = misses.find(entry => entry !== undefined);
-        if (miss) return {
+        return miss ? {
           state: 'failed',
           reason: 'browser_request_unanswered',
           reasonMessage: miss.serviceId + ' · ' + miss.method + ' ' + miss.address,
-        } satisfies WorkflowCoordinatorResult;
+        } satisfies WorkflowCoordinatorResult : undefined;
       };
       try {
         const seed = executionSeed ? await prepareWorkflowExecutionSeed({ executionSeed, runId, definition: authoredDefinition,

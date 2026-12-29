@@ -67,9 +67,10 @@ export async function attachPreparedBrowserRequests(input: {
             : decision.kind === 'block'
                 ? { method: 'Fetch.failRequest', params: { requestId, errorReason: 'BlockedByClient' } }
                 : { method: 'Fetch.continueRequest', params: { requestId } };
-        void input.send({ ...command, sessionId: event.sessionId }).then(() => {}, () => {
-            if (decision.kind === 'answer') return input.send({ method: 'Fetch.failRequest',
-                params: { requestId, errorReason: 'Failed' }, sessionId: event.sessionId }).then(() => {}, () => {});
+        void input.send({ ...command, sessionId: event.sessionId }).catch(() => {
+            if (decision.kind !== 'answer') return;
+            void input.send({ method: 'Fetch.failRequest',
+                params: { requestId, errorReason: 'Failed' }, sessionId: event.sessionId }).catch(() => {});
         });
     });
     try {
