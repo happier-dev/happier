@@ -29,13 +29,15 @@ export type ResourceDataKey<Binding extends ResourceSelfBinding = ResourceSelfBi
     /** Opened with a replaced recovery key's custody: readable, never sealed under again. */
     historical?: true }>;
 
+const DO_IT_IN_YOUR_APP = 'Do it in your App.';
+
 export class ResourceDataKeyUnavailableError extends Error {
   readonly code = 'resource_encryption_material_unavailable';
   readonly ok = false;
   readonly errorCode = this.code;
   get error(): string { return this.message; }
   constructor() {
-    super('Resource encryption material is unavailable');
+    super(`Resource encryption material is unavailable. ${DO_IT_IN_YOUR_APP}`);
     this.name = 'ResourceDataKeyUnavailableError';
   }
 }
@@ -89,7 +91,7 @@ export function hasResourceContentRoot(encryption: StoredCredentials['encryption
 
 /** The answer when an Action needs the Account key and this computer's sign-in doesn't hold it. */
 export const ACCOUNT_KEY_NOT_HERE = { ok: false as const, errorCode: 'encryption_material_unavailable', effectAttempted: false as const,
-  error: "This needs your encryption key, which isn't on this computer. Do it in your App." };
+  error: `This needs your encryption key, which isn't on this computer. ${DO_IT_IN_YOUR_APP}` };
 
 export function withResourceContentRoot<T>(encryption: Credentials['encryption'], use: (root: Uint8Array) => T): T {
   if (encryption.type !== 'legacy') {

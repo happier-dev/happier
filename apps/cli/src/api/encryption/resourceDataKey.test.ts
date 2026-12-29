@@ -160,6 +160,9 @@ describe('resource data key envelopes', () => {
     expect(failures.map(failure => {
       if (failure.status !== 'rejected') throw new Error('Expected the key owner to refuse');
       const projected = normalizeActionExecutorThrownError(failure.reason);
+      if (projected.errorCode === 'resource_encryption_material_unavailable') {
+        expect(projected.error).toMatch(/in your App/i);
+      }
       return { code: projected.errorCode, keepsMessage: projected.error === failure.reason.message };
     })).toEqual(owners.map(([code]) => ({ code, keepsMessage: true })));
   });
