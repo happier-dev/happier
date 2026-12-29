@@ -454,7 +454,12 @@ describe('workflow project target control', () => {
             })).not.toBeNull();
         });
 
+        const worktreeStatusReads = () => machineRpc.mock.calls.filter(([request]) =>
+            request.method === RPC_METHODS.SCM_WORKTREES_ENRICHMENT);
+        expect(worktreeStatusReads()).toHaveLength(0);
+
         await screen.pressByTestIdAsync('workflow-editor-project-checkout');
+        await vi.waitFor(() => expect(worktreeStatusReads().length).toBeGreaterThan(0));
         const popover = screen.findAllByType(AgentInputSelectionListPopover).find(node => node.props.open)!;
         const rootStep = popover.props.rootStep as SelectionListStep;
 

@@ -824,6 +824,7 @@ function ProjectCheckoutPicker(props: Readonly<{
         path: target.directory,
         machineHomeDir: props.machineHomeDir,
         machinePlatform: props.machinePlatform,
+        enrichWorktrees: open,
     });
     const checkoutChipModel = React.useMemo(() => resolveNewSessionCheckoutChipModel({
         selectedPath: target.directory,
