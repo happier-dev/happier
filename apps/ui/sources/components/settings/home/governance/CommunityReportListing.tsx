@@ -44,7 +44,7 @@ function ListingPreview({ item, lifetime }: Readonly<{
         payload={payload}
         title={summary.title}
         exact
-        exactLabel={t('agentTeamView.content')}
+        exactLabel={t('tools.agentTeamView.content')}
         bounded
       />;
     }

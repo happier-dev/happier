@@ -175,7 +175,7 @@ export function StorePublishSheet(
     destination: StorePublishDestination;
     result: Awaited<ReturnType<typeof readMyCommunityListings>>;
   }> | null>(null);
-  const ownListings = matchOwnListingBySlug && inventory?.destination === selectedDestination ? inventory.result : undefined;
+  const ownListings = matchOwnListingBySlug && inventory && inventory.destination === selectedDestination ? inventory.result : undefined;
   React.useEffect(() => {
     if (!matchOwnListingBySlug || !selectedDestination) return;
     const request = new AbortController();

@@ -420,7 +420,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     const change = useEventCallback((snapshot: RepositoryDraftSnapshot, label: string, committed?: boolean) => {
         if (editable && history.record({ draft: draftStore.get(), authored }, snapshot, label, committed)) restore(snapshot);
     });
-    const onChange = useEventCallback((draft: WorkflowEditorDraft, label = t('workflows.editor.history.edited'), committed?: boolean) => {
+    const onChange = useEventCallback((draft: WorkflowEditorDraft, label: string = t('workflows.editor.history.edited'), committed?: boolean) => {
         change({ draft, authored }, label, committed);
     });
     const copyDocument = useCopyWorkflowDocument();
