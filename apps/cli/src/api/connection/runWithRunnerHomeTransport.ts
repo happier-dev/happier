@@ -1,6 +1,7 @@
 import { createNodeIrohHomeTunnelSession, readIrohRelayConfigFromEnv, type NodeIrohHomeTunnelSession } from '@happier-dev/iroh-native/node';
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { endSavedHttpHomeComparisons } from '@/api/client/savedHttpHomeAnswer';
+import { recordSilentHome, waitOnceForSilentHomes } from '@/api/client/silentHomeWait';
 import { readServerHttpRuntimeHomeRecovery, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { requireCliIrohNative } from '@/packagedRuntime/installables/resolveCliIrohNative';
@@ -41,6 +42,7 @@ export async function runWithTypedCommandHomeTransport<T>(run: () => Promise<T>,
   /** Names the Home in the terminal while the person waits for the connection. */
   waitingLine?: boolean;
 }> = {}): Promise<T> {
+  const endHomeWaits = waitOnceForSilentHomes();
   const connection = await openTypedCommandHomeConnection(options).catch((error: unknown) => {
     logger.warnLocalFile('[CLI] No private connection to the Home for this command', {
       message: error instanceof Error ? error.message : 'unavailable' });
@@ -50,6 +52,7 @@ export async function runWithTypedCommandHomeTransport<T>(run: () => Promise<T>,
   try {
     return await run();
   } finally {
+    endHomeWaits();
     endSavedHttpHomeComparisons();
     await connection?.close();
   }
@@ -73,6 +76,7 @@ async function openTypedCommandHomeConnection({ signal, waitingLine }: Readonly<
     const nearby = await createLoopbackHomeIdentityProbe({ serverUrl: resolveServerHttpBaseUrl(),
       expectedServerIdentityId: descriptor.homeServerIdentityId, signal: signal ? AbortSignal.any([signal, patience]) : patience })();
     if (nearby.status === 'ready') return null;
+    if (patience.aborted) recordSilentHome(resolveServerHttpBaseUrl());
     return await openRunnerHomeConnection(signal);
   } finally {
     clearTimeout(line);

@@ -82,9 +82,15 @@ export async function handleAuthCommand(
     case 'logout':
       await (await import('./auth/logout')).handleAuthLogout(args.slice(1), signal);
       return;
-    case 'status':
-      await (await import('./auth/status')).handleAuthStatus(args.slice(1), signal);
+    case 'status': {
+      const endHomeWaits = (await import('@/api/client/silentHomeWait')).waitOnceForSilentHomes();
+      try {
+        await (await import('./auth/status')).handleAuthStatus(args.slice(1), signal);
+      } finally {
+        endHomeWaits();
+      }
       return;
+    }
     case 'keep-encryption-keys':
       await (await import('./auth/keepEncryptionKeys')).handleAuthKeepEncryptionKeys(args.slice(1), signal);
       return;

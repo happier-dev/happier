@@ -380,6 +380,12 @@ export async function dispatchCli(params: Readonly<{
       return await runWithTypedCommandHomeTransport(() => dispatchSelectedCli(params),
         { signal: params.signal, waitingLine: !wantsJson(readCliInvocationOptionArgs(params.args)) });
     }
+    const endHomeWaits = (await import('@/api/client/silentHomeWait')).waitOnceForSilentHomes();
+    try {
+      return await dispatchSelectedCli(params);
+    } finally {
+      endHomeWaits();
+    }
   }
   return await dispatchSelectedCli(params);
 }

@@ -12,6 +12,7 @@ import { normalizeBaseUrl, withAbortTimeout } from '../diagnostics/httpClient';
 import { decodeBoundedJsonResponseBody, parseServerFeatures } from './serverFeaturesParse';
 import { isHomeRefusalBody, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
+import { isSilentHome, recordSilentHome, resolveHomeAnswerTimeoutMs } from '@/api/client/silentHomeWait';
 import { sessionSignInToken } from '@/api/client/sessionSignInToken';
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
@@ -157,9 +158,12 @@ async function requestServerFeaturesSnapshot(
   const publicPath = '/v1/features';
   const fetchImpl = params.fetchImpl ?? fetchWithConfiguredHomeTransport;
   const observedServerUrl = normalizeBaseUrl(params.serverUrl);
+  params.signal?.throwIfAborted();
+  if (isSilentHome(observedServerUrl)) return { status: 'error', reason: 'timeout' };
+  const timeoutMs = resolveHomeAnswerTimeoutMs(params.timeoutMs);
 
   try {
-    return await withAbortTimeout<CliServerFeaturesSnapshot>(params.timeoutMs, async (signal) => {
+    return await withAbortTimeout<CliServerFeaturesSnapshot>(timeoutMs, async (signal) => {
       let provenance: 'authenticated' | 'public' = projection;
       const requestPath = projection === 'authenticated' ? authenticatedPath : publicPath;
       const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'GET', path: requestPath });
@@ -242,6 +246,7 @@ async function requestServerFeaturesSnapshot(
     if (error instanceof CredentialRequestRedirectError) throw error;
     if (error instanceof HomeClientCertificateUnavailableError || error instanceof InvalidHomeProxyConfigurationError) throw error;
     const isTimeout = error instanceof Error && error.name === 'AbortError';
+    if (isTimeout) recordSilentHome(observedServerUrl, timeoutMs);
     const cause = error instanceof Error ? error.cause : undefined;
     const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code
       : error && typeof error === 'object' && 'code' in error ? error.code : undefined;

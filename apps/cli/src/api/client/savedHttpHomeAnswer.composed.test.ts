@@ -346,19 +346,23 @@ it('says that a silent Home is unreachable, without a second wait or an open con
     await new Promise<void>(resolve => silent.listen(0, '127.0.0.1', resolve));
     stops.push(async () => { for (const socket of connections) socket.destroy(); await new Promise<void>(resolve => silent.close(() => resolve())); });
     const { token } = await saveHome(homeDir, `http://127.0.0.1:${(silent.address() as AddressInfo).port}`);
-    const { assertSavedHttpHomeAnswering, endSavedHttpHomeComparisons } = await import('./savedHttpHomeAnswer');
+    const { assertSavedHttpHomeAnswering } = await import('./savedHttpHomeAnswer');
+    const { runWithTypedCommandHomeTransport } = await import('@/api/connection/runWithRunnerHomeTransport');
+    const { observeServerFeaturesSnapshot } = await import('@/features/serverFeaturesClient');
+    env.patch({ HAPPIER_CONNECTED_SERVICES_API_TIMEOUT_MS: '1000' });
     const url = `http://127.0.0.1:${(silent.address() as AddressInfo).port}/v1/anything`;
     const unreachable = { name: 'SavedHttpHomeUnavailableError', readiness: { status: 'server_unreachable' } };
-    await expect(assertSavedHttpHomeAnswering(url, { token, timeoutMs: 1_500 })).rejects.toMatchObject(unreachable);
-    const askedAgain = Date.now();
-    await expect(assertSavedHttpHomeAnswering(url, { token, timeoutMs: 1_500 })).rejects.toMatchObject(unreachable);
-    expect(Date.now() - askedAgain).toBeLessThan(750);
-    await expect(assertSavedHttpHomeAnswering(url, { token, signal: AbortSignal.abort(new Error('stopped')) })).rejects.toThrow('stopped');
-    expect(connections.size).toBe(1);
-    endSavedHttpHomeComparisons();
+    await runWithTypedCommandHomeTransport(async () => {
+      await expect(assertSavedHttpHomeAnswering(url, { token })).rejects.toMatchObject(unreachable);
+      const askedAgain = Date.now();
+      // Later requests of the same command don't wait again, however patient they are.
+      await expect(assertSavedHttpHomeAnswering(url, { token, timeoutMs: 20_000 })).rejects.toMatchObject(unreachable);
+      expect(await observeServerFeaturesSnapshot({ serverUrl: new URL(url).origin })).toEqual({ status: 'error', reason: 'timeout' });
+      expect(Date.now() - askedAgain).toBeLessThan(750);
+      await expect(assertSavedHttpHomeAnswering(url, { token, signal: AbortSignal.abort(new Error('stopped')) })).rejects.toThrow('stopped');
+    });
     await vi.waitFor(() => expect(connections.size).toBe(0));
     // A request without a limit of its own ends as well.
-    env.patch({ HAPPIER_CONNECTED_SERVICES_API_TIMEOUT_MS: '1000' });
     await expect(assertSavedHttpHomeAnswering(url, { token })).rejects.toMatchObject(unreachable);
   });
 });
