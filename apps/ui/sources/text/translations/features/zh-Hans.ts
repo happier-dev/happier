@@ -17463,6 +17463,7 @@ const sessionAccessTranslations = { "zh-Hans": {
         required: "团队策略要求",
         subjectNotFound: "此人员、群组或团队已不可用。",
         subjectIneligible: "无法向此人员、群组或团队授予访问权限。对方需要先成为你的好友，或与你同在一个团队。",
+        ownerOrAdminOnly: "只有会话的所有者和管理员可以执行此操作。",
         teamPolicyRequired: "团队策略要求保留此访问权限。",
         sessionNotAvailable: "此会话已不可用。",
         delegationForbidden: "请让会话所有者或可以批准权限请求的管理员进行此更改。",

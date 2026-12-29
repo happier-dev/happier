@@ -17574,6 +17574,7 @@ const sessionAccessTranslations = { "ca": {
         required: "Obligatori per la política de l’equip",
         subjectNotFound: "Aquesta persona, grup o equip ja no està disponible.",
         subjectIneligible: "Aquesta persona, grup o equip no pot rebre accés. Una persona ha de ser primer amiga teva o compartir un equip amb tu.",
+        ownerOrAdminOnly: "Només la persona propietària i els administradors de la sessió poden fer això.",
         teamPolicyRequired: "La política de l’equip exigeix aquest accés.",
         sessionNotAvailable: "Aquesta sessió ja no està disponible.",
         delegationForbidden: "Demana a la persona propietària de la sessió o a un administrador que pugui aprovar sol·licituds de permís que faci aquest canvi.",

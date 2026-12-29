@@ -17484,6 +17484,7 @@ const sessionAccessTranslations = { "zh-Hant": {
         required: "團隊政策要求",
         subjectNotFound: "此人員、群組或團隊已無法使用。",
         subjectIneligible: "無法向此人員、群組或團隊授予存取權限。對方需要先成為你的好友，或與你同在一個團隊。",
+        ownerOrAdminOnly: "只有工作階段的擁有者和管理員可以執行此操作。",
         teamPolicyRequired: "團隊政策要求保留此存取權限。",
         sessionNotAvailable: "此工作階段已無法使用。",
         delegationForbidden: "請會話擁有者或可核准權限請求的管理員進行這項變更。",

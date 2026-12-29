@@ -17473,6 +17473,7 @@ const sessionAccessTranslations = { "es": {
         required: "Obligatorio por la política del equipo",
         subjectNotFound: "Esta persona, grupo o equipo ya no está disponible.",
         subjectIneligible: "Esta persona, grupo o equipo no puede recibir acceso. Una persona debe estar primero entre tus amigos o en un equipo contigo.",
+        ownerOrAdminOnly: "Solo el propietario y los administradores de la sesión pueden hacer esto.",
         teamPolicyRequired: "La política del equipo exige este acceso.",
         sessionNotAvailable: "Esta sesión ya no está disponible.",
         delegationForbidden: "Pide al propietario de la sesión o a un administrador que pueda aprobar solicitudes de permiso que haga este cambio.",

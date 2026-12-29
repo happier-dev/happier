@@ -54,6 +54,8 @@ function sessionAccessFailureMessage(code: string, status?: number): string {
             return t('session.access.subjectNotFound');
         case 'session_access_subject_ineligible':
             return t('session.access.subjectIneligible');
+        case 'session_access_forbidden':
+            return t('session.access.ownerOrAdminOnly');
         case 'session_access_authentication_required':
             return t('session.access.authenticationRequired');
         case 'session_access_authentication_unavailable':
@@ -84,7 +86,7 @@ function sessionAccessFailureMessage(code: string, status?: number): string {
         case 'outcome_unknown':
             return t('session.access.outcomeUnknown');
         default:
-            return t(status === 403 || code === 'session_access_forbidden'
+            return t(status === 403
                 ? 'errors.permissionDenied'
                 : 'errors.operationFailed');
     }

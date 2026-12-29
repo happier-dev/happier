@@ -16,7 +16,7 @@ describe('session access failure presentation', () => {
         'session_key_not_transferable',
     ]);
     const grantAndContextOutcomes: Partial<Record<SessionAccessErrorCodeV1, readonly [number, () => string]>> = {
-        session_access_forbidden: [403, () => t('errors.permissionDenied')],
+        session_access_forbidden: [403, () => t('session.access.ownerOrAdminOnly')],
         session_access_session_not_found: [404, () => t('session.access.sessionNotAvailable')],
         session_access_subject_not_found: [404, () => t('session.access.subjectNotFound')],
         session_access_subject_ineligible: [400, () => t('session.access.subjectIneligible')],

@@ -17575,6 +17575,7 @@ const sessionAccessTranslations = { "de": {
         required: "Durch Team-Richtlinie erforderlich",
         subjectNotFound: "Diese Person, Gruppe oder dieses Team ist nicht mehr verfügbar.",
         subjectIneligible: "Diese Person, Gruppe oder dieses Team kann keinen Zugriff erhalten. Eine Person muss zuerst mit dir befreundet oder mit dir in einem Team sein.",
+        ownerOrAdminOnly: "Das können nur der Eigentümer und die Admins der Session.",
         teamPolicyRequired: "Die Team-Richtlinie erfordert diesen Zugriff.",
         sessionNotAvailable: "Diese Session ist nicht mehr verfügbar.",
         delegationForbidden: "Bitte den Session-Inhaber oder einen Admin, der Berechtigungsanfragen genehmigen kann, um diese Änderung.",

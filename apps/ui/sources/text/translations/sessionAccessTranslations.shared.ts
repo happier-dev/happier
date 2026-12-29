@@ -37,6 +37,7 @@ export const sessionAccessTranslationsEnglish = { "en": {
         required: "Required by Team policy",
         subjectNotFound: "This person, group, or team is no longer available.",
         subjectIneligible: "This person, group, or team can’t receive access. A person must first be your friend or in a Team with you.",
+        ownerOrAdminOnly: "Only the owner and Session admins can do this.",
         teamPolicyRequired: "Team policy requires this access.",
         sessionNotAvailable: "This Session is no longer available.",
         delegationForbidden: "Ask the Session owner or an admin who can approve permission requests to make this change.",
