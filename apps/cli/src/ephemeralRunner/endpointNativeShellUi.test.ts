@@ -40,7 +40,7 @@ const reviewedManifest = {
     },
   },
   endpointFacts: { v: 1, directory: '/workspace/exact', machine: { host: 'runner.example.test' } },
-  displayFacts: { v: 1, homeId: 'srv_acme_home', homeName: 'Acme Home 🌍', requesterId: 'alice-account', requesterName: 'Alice Example', teamId: 'team-acme', teamName: '研究開発チーム' },
+  displayFacts: { v: 1, homeId: 'srv_acme_home', homeName: 'Acme Home 🌍', requesterId: 'alice-account', requesterName: 'Alice Example', credentialScope: { kind: 'team' as const, teamId: 'team-acme', teamName: '研究開発チーム' } },
   machineContentKeyBinding: { v: 1, fingerprint: 'sealed-machine-key-fingerprint' },
   reviewedProviderModel: {
     selection: { kind: 'team_credential_provider_model', resourceId: 'resource-acme', teamId: 'team-acme', expectedResourceRevision: 7, agentTargetKey: 'agent:dev.happier.codex/codex', modelId: 'gpt-5.6' },

@@ -47,7 +47,7 @@ export function createMaterializedRunnerProjectionFixture(input: Readonly<{
         endpointFactsProof: { activationSignature: signature, installationSignature: signature },
         agentTargetKey: 'agent:happier.codex/codex', machineContentKeyBinding: null, credentialSelectionBinding,
         displayFacts: { v: 1 as const, homeId: input.scope.serverId, homeName: 'Runner Home',
-            requesterId: input.scope.accountId, requesterName: 'Creator', teamId: 'team-a', teamName: 'Team' },
+            requesterId: input.scope.accountId, requesterName: 'Creator', credentialScope: { kind: 'team' as const, teamId: 'team-a', teamName: 'Team' } },
     };
     const brokerReadinessRequest = {
         v: 1 as const, kind: 'provider_broker_readiness' as const, homeServerIdentityId: input.scope.serverId,

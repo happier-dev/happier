@@ -39,6 +39,7 @@ import {
 import { updateTeamCredentialResourceInTx } from './resourceUpdate';
 import { createExecutionRunBrokerCurrentnessResolver } from './executionRunBrokerAuthorityResolver';
 import { revokeTeamCredentialAudienceForMembershipInTx, setTeamCredentialAudienceInTx } from './resourceAudience';
+import { queryTeamCredentialUsage } from './resourceUsage';
 import { applyTeamGroupContributionInTx } from '../groups/groupContributions';
 import { archiveTeamGroupForActorInTx } from '../groups/groupService';
 import { archiveTeamInTx } from '../lifecycle';
@@ -3636,8 +3637,8 @@ describe('Team credential Provider broker admission', () => {
         })).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
     });
 
-    it('selects a source-eligible Pool member once and keeps that exact Machine authoritative after membership edits', async () => {
-        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+    it.each(['team', 'personal'] as const)('keeps the reviewed %s Runner broker authoritative after Pool membership edits', async scope => {
+        const requester = await db.account.create({ data: { encryptionMode: 'plain', name: 'Runner Recipient' } });
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: `Pool broker ${crypto.randomUUID()}` } });
         const requesterMembership = await db.teamMembership.create({
@@ -3683,7 +3684,7 @@ describe('Team credential Provider broker admission', () => {
             credentialSlotId: 'apiKey',
         };
         const resource = await db.teamCredentialResource.create({ data: {
-            teamId: team.id,
+            teamId: scope === 'team' ? team.id : null,
             custodianAccountId: custodian.id,
             displayName: 'Pool provider',
             enabled: true,
@@ -3692,7 +3693,9 @@ describe('Team credential Provider broker admission', () => {
             sessionUsePolicy: 'personal_allowed',
             sourceBindingJson: JSON.stringify(source),
             brokerPoolId: pool.id,
-            memberGrants: { create: { teamMembershipId: requesterMembership.id, deliveryMode: 'brokered' } },
+            ...(scope === 'team'
+                ? { memberGrants: { create: { teamMembershipId: requesterMembership.id, deliveryMode: 'brokered' } } }
+                : { accountGrants: { create: { accountId: requester.id, deliveryMode: 'brokered' } } }),
         } });
         const session = await db.session.create({ data: {
             id: `pool-session-${requester.id}`,
@@ -3716,7 +3719,7 @@ describe('Team credential Provider broker admission', () => {
                 resourceId: resource.id,
                 expectedResourceRevision: resource.revision,
                 deliveryMode: 'brokered',
-                teamId: team.id,
+                teamId: resource.teamId,
             }],
             authentication: TEST_AUTHENTICATION,
         }))).resolves.toEqual({ ok: true });
@@ -3801,7 +3804,7 @@ describe('Team credential Provider broker admission', () => {
                 selection: {
                     kind: 'team_credential_provider_model' as const,
                     resourceId: resource.id,
-                    teamId: team.id,
+                    teamId: resource.teamId,
                     expectedResourceRevision: resource.revision,
                     deliveryMode: 'brokered' as const,
                     agentTargetKey: application.agentTargetKey,
@@ -3856,8 +3859,9 @@ describe('Team credential Provider broker admission', () => {
                     homeName: 'Runner Home',
                     requesterId: requester.id,
                     requesterName: 'Runner Creator',
-                    teamId: team.id,
-                    teamName: 'Runner Team',
+                    credentialScope: scope === 'team'
+                        ? { kind: 'team' as const, teamId: team.id, teamName: 'Runner Team' }
+                        : { kind: 'personal' as const, accountId: custodian.id, displayName: 'Runner Lender' },
                 },
             },
         } });
@@ -3932,7 +3936,7 @@ describe('Team credential Provider broker admission', () => {
                 sourceMemberKey: providerSourceMemberKey(source.connectionId, source.credentialSlotId),
                 requestId,
                 requestFacts: {
-                    generation: false,
+                    generation: scope === 'personal',
                     routeKind: 'openai_responses',
                     modelId: request.modelId,
                     reasoningEffort: null,
@@ -3942,6 +3946,28 @@ describe('Team credential Provider broker admission', () => {
             verifyAuthority: candidate => candidate.payload.grantId === runnerOpen.authority.payload.grantId,
         });
         await expect(admitRunner('runner-current')).resolves.toMatchObject({ ok: true });
+        if (scope === 'personal') {
+            expect(runnerOpen.authority.payload).toMatchObject({
+                teamId: null,
+                target: { custodianAccountId: custodian.id, machineId: reviewedRunnerMachineId },
+            });
+            const lenderUsage = () => queryTeamCredentialUsage(custodian.id, {
+                resourceId: resource.id, startMs: 1, endMs: 1, granularity: 'day', costMode: 'auto', breakdown: 'member',
+            }, { authenticationAuthority: 'present_user', authenticationEvidence: [] });
+            const expectedUsage = { breakdown: [expect.objectContaining({ key: requester.id, label: 'Runner Recipient' })] };
+            await expect(lenderUsage()).resolves.toMatchObject(expectedUsage);
+            await expect(inTx(tx => setTeamCredentialAudienceInTx(tx, {
+                actorAccountId: custodian.id,
+                input: { resourceId: resource.id, expectedRevision: resource.revision,
+                    allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [], accountGrants: [] },
+                authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
+            }))).resolves.toMatchObject({ ok: true });
+            await expect(admitRunner('runner-withdrawn')).resolves.toEqual({
+                ok: false, reasonCode: 'operation_not_current',
+            });
+            await expect(lenderUsage()).resolves.toMatchObject(expectedUsage);
+            return;
+        }
         await db.account.update({ where: { id: requester.id }, data: { tokenEpoch: { increment: 1 } } });
         await expect(admitRunner('runner-creator-epoch-revoked')).resolves.toEqual({
             ok: false,

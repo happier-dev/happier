@@ -420,8 +420,7 @@ export async function materializationFixture(
             homeName: expectedRunnerHomeName(),
             requesterId: account.id,
             requesterName: 'Alice Example',
-            teamId: team.id,
-            teamName: team.name,
+            credentialScope: { kind: 'team' as const, teamId: team.id, teamName: team.name },
         },
     };
     const selectionRequest = {

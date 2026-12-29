@@ -103,6 +103,7 @@ const ENDPOINT_COPY_EN = Object.freeze({
   'review.requesterId': 'Requester ID',
   'review.team': 'Team',
   'review.teamId': 'Team ID',
+  'review.sharedBy': 'Shared by',
   'review.folder': 'Working folder',
   'review.agent': 'Agent',
   'review.agentId': 'Agent ID',
@@ -243,6 +244,7 @@ const ENDPOINT_COPY_FR = Object.freeze({
   'review.requesterId': 'ID du demandeur',
   'review.team': 'Équipe',
   'review.teamId': 'ID de l’équipe',
+  'review.sharedBy': 'Partagé par',
   'review.folder': 'Dossier de travail',
   'review.agent': 'Agent',
   'review.agentId': 'ID de l’Agent',
@@ -719,7 +721,7 @@ function humanizeIdentityLocalId(value: string): string {
 }
 
 const REVIEW_DECISION_FACT_IDS = new Set([
-  'application', 'publisher', 'home', 'requested_by', 'team', 'folder',
+  'application', 'publisher', 'home', 'requested_by', 'team', 'shared_by', 'folder',
   'agent', 'model', 'permissions', 'ai_source', 'prompt',
   'initial_access', 'action_policy', 'profile', 'environment', 'mcp', 'mcp_material',
   'connected_services',
@@ -864,6 +866,7 @@ export function resolveEphemeralRunnerConsentReviewPresentation(input: Readonly<
   const artifact = manifest.binding.artifact;
   const agentTargetKey = reviewedModel.selection.agentTargetKey;
   const sourceIdentity = selection.application.implementationIdentity;
+  const credentialScope = manifest.displayFacts.credentialScope;
 
   return Object.freeze({
     documentLanguage: locale,
@@ -875,8 +878,12 @@ export function resolveEphemeralRunnerConsentReviewPresentation(input: Readonly<
         fact('home_id', t('review.homeId'), manifest.displayFacts.homeId),
         fact('requested_by', t('review.requestedBy'), manifest.displayFacts.requesterName),
         fact('requester_id', t('review.requesterId'), manifest.displayFacts.requesterId),
-        fact('team', t('review.team'), manifest.displayFacts.teamName),
-        fact('team_id', t('review.teamId'), manifest.displayFacts.teamId),
+        ...(credentialScope.kind === 'team' ? [
+          fact('team', t('review.team'), credentialScope.teamName),
+          fact('team_id', t('review.teamId'), credentialScope.teamId),
+        ] : [
+          fact('shared_by', t('review.sharedBy'), credentialScope.displayName),
+        ]),
         fact('folder', t('review.folder'), directory),
       ], t),
       section('runtime', t('review.section.runtime'), [
@@ -969,6 +976,7 @@ const RUNTIME_SUMMARY_FACT_IDS: readonly string[] = Object.freeze([
   'home',
   'requested_by',
   'team',
+  'shared_by',
   'agent',
   'folder',
 ]);

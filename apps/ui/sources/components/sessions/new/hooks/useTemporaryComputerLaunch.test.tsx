@@ -124,8 +124,7 @@ const reviewedActivation: NonNullable<RunnerActivationProjectionV1['review']> = 
         homeName: 'Alice’s Home',
         requesterId: 'creator',
         requesterName: 'Alice',
-        teamId: 'team-1',
-        teamName: 'Acme',
+        credentialScope: { kind: 'team' as const, teamId: 'team-1', teamName: 'Acme' },
     },
 };
 

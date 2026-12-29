@@ -1,13 +1,7 @@
 import { z } from "zod/mini";
 
 import { RunnerCredentialSelectionBindingV1Schema } from "@happier-dev/protocol/ephemeralRunner/review";
-import { RunnerCredentialSelectionResolutionRequestV1Schema, TeamIdSchema } from "@happier-dev/protocol/teams";
-
-// Runner review signs a Team identity and display name.
-export const TeamRunnerCredentialSelectionRequestSchema = z.safeExtend(RunnerCredentialSelectionResolutionRequestV1Schema, {
-    selection: z.safeExtend(RunnerCredentialSelectionResolutionRequestV1Schema.shape.selection, { teamId: TeamIdSchema }),
-});
-export type TeamRunnerCredentialSelectionRequest = z.infer<typeof TeamRunnerCredentialSelectionRequestSchema>;
+import { RunnerCredentialSelectionResolutionRequestV1Schema } from "@happier-dev/protocol/teams";
 
 /**
  * Server-owned record of the one credential selection resolved before Runner
@@ -17,7 +11,7 @@ export type TeamRunnerCredentialSelectionRequest = z.infer<typeof TeamRunnerCred
  */
 export const StoredRunnerCredentialSelectionV1Schema = z.strictObject({
     v: z.literal(1),
-    request: TeamRunnerCredentialSelectionRequestSchema,
+    request: RunnerCredentialSelectionResolutionRequestV1Schema,
     binding: RunnerCredentialSelectionBindingV1Schema,
 });
 

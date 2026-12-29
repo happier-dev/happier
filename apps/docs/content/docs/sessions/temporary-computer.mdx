@@ -55,6 +55,10 @@ If the session uses a shared Team credential, **Restricted Team access** decides
 whether this exact temporary computer may use your current sign-in proof for
 restricted Team operations. Revoking or unlinking that sign-in removes the access.
 
+You can also use an account someone shared with you through **Let them use it**.
+Their computer supplies the model without sending the credential to the temporary
+computer. If they withdraw the share, your next model request loses access.
+
 Then **Save or share package** and get it to the other person however you
 normally would. A package can only be claimed once: after a computer has
 connected, Happier tells you **A computer already has this package, so it can't be
@@ -72,8 +76,8 @@ through a short sequence they control:
 3. **Allow this exact request?** — **Allow** or **Decline**.
 
 The review lists the application and publisher, the release artifact, the Home and
-its ID, who requested it and their ID, the Team where one applies, the working
-folder, the agent and model, permissions, profile, environment variables, MCP
+its ID, who requested it and their ID, and the Team or **Shared by** name for
+the credential. It also lists the working folder, the agent and model, permissions, profile, environment variables, MCP
 servers, connected services, session configuration, transcript storage, the prompt
 itself, references, and any attached files with their sizes. Secret values are
 never shown: a sealed value appears as its name with **(value sealed)**.

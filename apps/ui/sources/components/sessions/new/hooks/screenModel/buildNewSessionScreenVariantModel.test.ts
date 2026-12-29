@@ -117,10 +117,10 @@ describe('buildNewSessionScreenVariantModel', () => {
         }
     });
 
-    it('identifies who shared a personal credential in the Session start review', () => {
+    it('identifies who shared a personal credential in the Temporary computer start review', () => {
         const base = buildNewSessionAuthoringDraftFromTempData({
             directory: '/workspace',
-            executionTarget: { kind: 'machine', target: { serverId: 'home-a', machineId: 'machine-a' } },
+            executionTarget: { kind: 'temporary_computer', serverId: 'home-a', artifactTarget: 'linux-x64', workspace: { kind: 'choose_on_endpoint' } },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             permissionMode: 'default',
         });

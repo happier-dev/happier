@@ -12,8 +12,6 @@ import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { auth } from '@/app/auth/auth';
 import { mutateSessionDraft } from '@/app/account/sessionDrafts/sessionDraftService';
 import { db } from '@/storage/db';
-import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
-import { registerEphemeralRunnerRoutes } from './routes';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 describe('ephemeral Runner activation (SQLite integration)', () => {
@@ -31,44 +29,6 @@ describe('ephemeral Runner activation (SQLite integration)', () => {
     }, 120_000);
 
     afterAll(async () => harness?.close());
-
-    it('refuses a personal credential share before Team Runner selection', async () => {
-        const [custodian, recipient, unrelated] = await Promise.all(
-            Array.from({ length: 3 }, () => db.account.create({ data: { encryptionMode: 'plain' } })),
-        );
-        const resource = await db.teamCredentialResource.create({ data: {
-            teamId: null,
-            custodianAccountId: custodian.id,
-            displayName: 'Personal source',
-            disclosureCeiling: 'brokered_only',
-            sessionUsePolicy: 'personal_allowed',
-            sourceBindingJson: JSON.stringify({
-                v: 1, kind: 'provider_connection', connectionId: 'runner-personal-source',
-            }),
-            accountGrants: { create: { accountId: recipient.id, deliveryMode: 'brokered' } },
-        } });
-        const activationId = randomUUID();
-        const agentTargetKey = 'agent:happier.agent.codex/codex';
-        await withAuthenticatedTestApp(registerEphemeralRunnerRoutes, async app => {
-            const responses = await Promise.all([custodian, recipient, unrelated].map(account => app.inject({
-                method: 'POST',
-                url: `/v1/ephemeral-runners/activations/${activationId}/credential-selection`,
-                headers: { 'x-test-user-id': account.id },
-                payload: {
-                    v: 1,
-                    selection: { kind: 'team_credential_provider_model', teamId: null, resourceId: resource.id,
-                        expectedResourceRevision: resource.revision, agentTargetKey, modelId: 'gpt-test', deliveryMode: 'brokered' },
-                    application: { agentTargetKey, implementationIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' },
-                        endpointTemplateId: 'responses', protocol: 'openai-responses' },
-                    sourceRevision: 'current', plannedSession: { primaryTeamId: null, teamVisibilityTeamIds: [] },
-                },
-            })));
-            expect(responses.map(response => response.statusCode)).toEqual([200, 200, 200]);
-            expect(responses.map(response => response.json())).toEqual(
-                Array(3).fill({ v: 1, status: 'unavailable', reason: 'invalid_input' }),
-            );
-        });
-    });
 
     it('reports a positively absent Runner artifact without creating activation or runtime resources', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });

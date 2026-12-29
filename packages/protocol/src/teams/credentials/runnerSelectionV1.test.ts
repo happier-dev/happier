@@ -42,7 +42,7 @@ describe('Runner credential selection resolution V1', () => {
         application: request.application,
         sourceRevision: request.sourceRevision,
       },
-      displayFacts: { v: 1, homeId: 'home-a', homeName: 'Acme Home', requesterId: 'account-a', requesterName: 'Alice', teamId: 'team-a', teamName: '研究開発チーム 🌍' },
+      displayFacts: { v: 1, homeId: 'home-a', homeName: 'Acme Home', requesterId: 'account-a', requesterName: 'Alice', credentialScope: { kind: 'team' as const, teamId: 'team-a', teamName: '研究開発チーム 🌍' } },
     })).toEqual({
       v: 1, status: 'resolved',
       credentialSelectionBinding: {
@@ -53,7 +53,7 @@ describe('Runner credential selection resolution V1', () => {
         application: request.application,
         sourceRevision: request.sourceRevision,
       },
-      displayFacts: { v: 1, homeId: 'home-a', homeName: 'Acme Home', requesterId: 'account-a', requesterName: 'Alice', teamId: 'team-a', teamName: '研究開発チーム 🌍' },
+      displayFacts: { v: 1, homeId: 'home-a', homeName: 'Acme Home', requesterId: 'account-a', requesterName: 'Alice', credentialScope: { kind: 'team' as const, teamId: 'team-a', teamName: '研究開発チーム 🌍' } },
     });
   });
 
@@ -76,7 +76,7 @@ describe('Runner credential selection resolution V1', () => {
         application: request.application,
         sourceRevision: request.sourceRevision,
       },
-      displayFacts: { v: 1, homeId: 'home-a', homeName: 'Acme Home', requesterId: 'account-a', requesterName: 'Alice', teamId: 'team-a', teamName: '研究開発チーム 🌍' },
+      displayFacts: { v: 1, homeId: 'home-a', homeName: 'Acme Home', requesterId: 'account-a', requesterName: 'Alice', credentialScope: { kind: 'team' as const, teamId: 'team-a', teamName: '研究開発チーム 🌍' } },
     } as const;
     expect(RunnerCredentialSelectionResolutionResponseV1Schema.parse(response)).toEqual(response);
     expect(RunnerCredentialSelectionResolutionResponseV1Schema.safeParse({

@@ -111,8 +111,7 @@ const manifest = RunnerLaunchManifestV1Schema.parse({
     homeName: 'Acme Home 🌍',
     requesterId: 'alice-account',
     requesterName: 'Alice Example',
-    teamId: 'team-acme',
-    teamName: '研究開発チーム',
+    credentialScope: { kind: 'team' as const, teamId: 'team-acme', teamName: '研究開発チーム' },
   },
   credentialSelectionBinding: { v: 1, resourceId: 'resource-acme', brokerMachineId: 'broker-machine', revision: 7,
     application: { agentTargetKey: 'agent:dev.happier.codex/codex', implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' }, endpointTemplateId: 'responses', protocol: 'openai-responses' },
@@ -128,6 +127,26 @@ const manifest = RunnerLaunchManifestV1Schema.parse({
 });
 
 describe('ephemeral Runner terminal endpoint presentation', () => {
+  it('shows the personal lender in the terminal and native App consent facts', () => {
+    const personal = RunnerLaunchManifestV1Schema.parse({
+      ...manifest,
+      displayFacts: {
+        ...manifest.displayFacts,
+        credentialScope: { kind: 'personal', accountId: 'morgan-account', displayName: 'Morgan Lender' },
+      },
+      reviewedProviderModel: {
+        ...manifest.reviewedProviderModel,
+        selection: { ...manifest.reviewedProviderModel.selection, teamId: null },
+      },
+    });
+    const input = { manifest: personal, directory: '/work/reviewed' };
+    const review = resolveEphemeralRunnerConsentReviewPresentation(input);
+    expect(review.sections.flatMap(section => section.facts)).toContainEqual(
+      expect.objectContaining({ id: 'shared_by', label: 'Shared by', value: 'Morgan Lender' }),
+    );
+    expect(formatEphemeralRunnerConsentReview(input)).toMatch(/Shared by.*Morgan Lender/);
+  });
+
   it('renders every exact consent fact and the OS-permission warning before Allow', () => {
     const rendered = formatEphemeralRunnerConsentReview({
       manifest,
@@ -639,12 +658,12 @@ describe('ephemeral Runner terminal endpoint presentation', () => {
   it('keeps long verified Unicode labels complete and all consent actions reachable', () => {
     const longLabel = '研究🌍'.repeat(96);
     const rendered = formatEphemeralRunnerConsentReview({
-      manifest: { ...manifest, displayFacts: { ...manifest.displayFacts, teamName: longLabel } },
+      manifest: { ...manifest, displayFacts: { ...manifest.displayFacts, credentialScope: { kind: 'team', teamId: 'team-acme', teamName: longLabel } } },
       directory: '/workspace',
     });
     expect(rendered).toContain(longLabel);
     const presentation = resolveEphemeralRunnerConsentReviewPresentation({
-      manifest: { ...manifest, displayFacts: { ...manifest.displayFacts, teamName: longLabel } },
+      manifest: { ...manifest, displayFacts: { ...manifest.displayFacts, credentialScope: { kind: 'team', teamId: 'team-acme', teamName: longLabel } } },
       directory: '/workspace',
     });
     expect(presentation.declineLabel).toBe('Decline');

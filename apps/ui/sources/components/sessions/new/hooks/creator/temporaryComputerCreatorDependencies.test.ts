@@ -48,7 +48,7 @@ const BROKER_BINDING = {
     },
     sourceRevision: 'source-revision-1',
 } as const;
-const DISPLAY_FACTS = { v: 1, homeId: 'srv-runner', homeName: 'Acme Home', requesterId: 'account-a', requesterName: 'Alice', teamId: 'team-1', teamName: 'Platform' } as const;
+const DISPLAY_FACTS = { v: 1, homeId: 'srv-runner', homeName: 'Acme Home', requesterId: 'account-a', requesterName: 'Alice', credentialScope: { kind: 'team' as const, teamId: 'team-1', teamName: 'Platform' } } as const;
 
 function catalogEntry(overrides: Readonly<{
     id?: string;

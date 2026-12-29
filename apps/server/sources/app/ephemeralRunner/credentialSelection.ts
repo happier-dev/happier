@@ -1,7 +1,11 @@
 import * as z from 'zod/mini';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { RunnerCredentialSelectionBindingV1Schema } from "@happier-dev/protocol/ephemeralRunner/review";
-import type { RunnerCredentialSelectionResolutionResponseV1 } from '@happier-dev/protocol/teams';
+import {
+    RunnerCredentialSelectionResolutionRequestV1Schema,
+    type RunnerCredentialSelectionResolutionRequestV1,
+    type RunnerCredentialSelectionResolutionResponseV1,
+} from '@happier-dev/protocol/teams';
 import { TeamCredentialRequestPolicyV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { readTeamCredentialSourceBinding } from '@/app/teams/credentials/sourceBindingRead';
@@ -30,8 +34,6 @@ import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { readRunnerCreatorCurrentnessInTx, reconcileRunnerActivationCurrentnessInTx } from "./activationCurrentness";
 import {
     StoredRunnerCredentialSelectionV1Schema,
-    TeamRunnerCredentialSelectionRequestSchema,
-    type TeamRunnerCredentialSelectionRequest,
     type StoredRunnerCredentialSelectionV1,
 } from "./credentialSelectionRecord";
 import { readRunnerActivationAuthentication } from "./activationAuthentication";
@@ -42,13 +44,13 @@ type ProviderProjectionInput = Readonly<{
     custodianAccountId: string;
     brokerMachineId: string;
     source: TeamCredentialSourceBindingV1;
-    request: TeamRunnerCredentialSelectionRequest;
+    request: RunnerCredentialSelectionResolutionRequestV1;
 }>;
 
 type CurrentSelection = Readonly<{
     binding: Readonly<{ v: 1; resourceId: string; brokerMachineId: string; revision: number }>;
     custodianAccountId: string;
-    teamId: string;
+    teamId: string | null;
     source: TeamCredentialSourceBindingV1;
     allowedModelIds: readonly string[] | null;
 }>;
@@ -97,7 +99,7 @@ type FrozenSelectionRead =
 async function readFrozenSelection(input: Readonly<{
     activationId: string;
     creatorAccountId: string;
-    request: TeamRunnerCredentialSelectionRequest;
+    request: RunnerCredentialSelectionResolutionRequestV1;
     authentication: SessionAccessAuthentication;
 }>): Promise<FrozenSelectionRead> {
     try {
@@ -135,6 +137,7 @@ async function readFrozenSelection(input: Readonly<{
                     resourceId: input.request.selection.resourceId,
                     expectedResourceRevision: input.request.selection.expectedResourceRevision,
                     deliveryMode: "brokered",
+                    allowsAccountShare: true,
                     plannedSession: input.request.plannedSession,
                     authentication: readRunnerActivationAuthentication(row, input.authentication.env),
                 });
@@ -177,7 +180,7 @@ async function readFrozenSelection(input: Readonly<{
                 tx,
                 homeServerIdentityId: row.homeServerIdentityId,
                 creatorAccountId: input.creatorAccountId,
-                teamId: input.request.selection.teamId,
+                selection: input.request.selection,
             });
             return displayFacts
                 ? { status: "resolved", value: stored.data, displayFacts } as const
@@ -197,7 +200,7 @@ async function readFrozenSelection(input: Readonly<{
 async function freezeSelection(input: Readonly<{
     activationId: string;
     creatorAccountId: string;
-    request: TeamRunnerCredentialSelectionRequest;
+    request: RunnerCredentialSelectionResolutionRequestV1;
     authentication: SessionAccessAuthentication;
     binding: StoredRunnerCredentialSelectionV1["binding"];
 }>): Promise<RunnerCredentialSelectionResolutionResponseV1> {
@@ -248,7 +251,7 @@ async function freezeSelection(input: Readonly<{
                     tx,
                     homeServerIdentityId: row.homeServerIdentityId,
                     creatorAccountId: input.creatorAccountId,
-                    teamId: input.request.selection.teamId,
+                    selection: input.request.selection,
                 });
                 return displayFacts
                     ? { v: 1, status: "resolved", credentialSelectionBinding: stored.data.binding, displayFacts } as const
@@ -274,7 +277,7 @@ async function freezeSelection(input: Readonly<{
                 tx,
                 homeServerIdentityId: row.homeServerIdentityId,
                 creatorAccountId: input.creatorAccountId,
-                teamId: input.request.selection.teamId,
+                selection: input.request.selection,
             });
             if (!displayFacts) return { v: 1, status: "unavailable", reason: "activation_unavailable" } as const;
 
@@ -320,7 +323,7 @@ type RunnerBrokerMachineSelection =
  */
 async function selectRunnerBrokerMachine(input: Readonly<{
     activationId: string;
-    request: TeamRunnerCredentialSelectionRequest;
+    request: RunnerCredentialSelectionResolutionRequestV1;
     readCurrentPresence: RunnerBrokerPresenceReader;
     readPoolSourceEligibility: TeamCredentialPoolSourceEligibilityReader;
     signal: AbortSignal;
@@ -405,7 +408,7 @@ async function selectRunnerBrokerMachine(input: Readonly<{
 async function readCurrentSelection(input: Readonly<{
     activationId: string;
     creatorAccountId: string;
-    request: TeamRunnerCredentialSelectionRequest;
+    request: RunnerCredentialSelectionResolutionRequestV1;
     authentication: SessionAccessAuthentication;
     selectedBrokerMachineId?: string;
 }>): Promise<SelectionPhase> {
@@ -494,7 +497,7 @@ export async function resolveRunnerCredentialSelection(input: Readonly<{
     readPoolSourceEligibility: TeamCredentialPoolSourceEligibilityReader;
     signal: AbortSignal;
 }>): Promise<RunnerCredentialSelectionResolutionResponseV1> {
-    const request = TeamRunnerCredentialSelectionRequestSchema.safeParse(input.request);
+    const request = RunnerCredentialSelectionResolutionRequestV1Schema.safeParse(input.request);
     if (!request.success) return { v: 1, status: "unavailable", reason: "invalid_input" };
     const frozen = await readFrozenSelection({ ...input, request: request.data });
     if (frozen.status === "unavailable") return { v: 1, status: "unavailable", reason: frozen.reason };

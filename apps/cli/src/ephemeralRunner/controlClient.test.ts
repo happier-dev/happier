@@ -17,7 +17,7 @@ const claim = { payload: { installation: {
   installationXWingPublicKey: encodeBase64(installationXWing.publicKey, 'base64url') } } } as unknown as RunnerClaimV1;
 const sealManifest = (value: unknown) => sealRunnerPacketV1({ packet: 'launch-manifest', claim: claim.payload, value,
   randomBytes: (length) => new Uint8Array(length).fill(7) });
-const displayFacts = { v: 1, homeId: 'home-a', homeName: 'Acme Home', requesterId: 'account-a', requesterName: 'Alice', teamId: 'team-a', teamName: 'Platform' } as const;
+const displayFacts = { v: 1, homeId: 'home-a', homeName: 'Acme Home', requesterId: 'account-a', requesterName: 'Alice', credentialScope: { kind: 'team' as const, teamId: 'team-a', teamName: 'Platform' } } as const;
 const endpointFactsProof = {
   activationSignature: encodeBase64(new Uint8Array(64).fill(8), 'base64url'),
   installationSignature: encodeBase64(new Uint8Array(64).fill(9), 'base64url'),

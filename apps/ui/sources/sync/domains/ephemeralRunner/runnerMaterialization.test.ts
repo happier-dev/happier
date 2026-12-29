@@ -113,8 +113,7 @@ const displayFacts = {
     homeName: 'Acme Home',
     requesterId: 'creator',
     requesterName: 'Alice Example',
-    teamId: 'team-a',
-    teamName: 'Platform 🌍',
+    credentialScope: { kind: 'team' as const, teamId: 'team-a', teamName: 'Platform 🌍' },
 };
 
 const runnerXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(69));

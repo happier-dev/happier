@@ -46,7 +46,7 @@ export async function readRunnerBrokerReadinessProjectionInTx(
     // established target: current resource, source, Machine and endpoint
     // authority are revalidated below, but Pool membership edits after the
     // freeze do not revoke it.
-    if (!resource || resource.teamId === null || resource.revision !== input.selection.revision
+    if (!resource || resource.revision !== input.selection.revision
         || !await isTeamCredentialBrokerPlacementBoundToMachineInTx(tx, {
             resource,
             machineId: input.selection.brokerMachineId,
@@ -56,18 +56,20 @@ export async function readRunnerBrokerReadinessProjectionInTx(
         resourceId: resource.id, accountId: activation.creatorAccountId,
     });
     if (!entitlement.ok || !entitlement.mayBroker) return null;
-    const actor = await resolveTeamActorContextInTx(tx, {
-        teamId: resource.teamId,
-        actorAccountId: activation.creatorAccountId,
-    });
-    if (!actor) return null;
-    const activationAuthentication = readRunnerActivationAuthentication(activation, input.env ?? process.env);
-    const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, {
-        authenticationAuthority: activationAuthentication.authority,
-        authenticationEvidence: activationAuthentication.authenticationEvidence,
-        env: activationAuthentication.env,
-    });
-    if (!qualification.ok) return null;
+    if (resource.teamId !== null) {
+        const actor = await resolveTeamActorContextInTx(tx, {
+            teamId: resource.teamId,
+            actorAccountId: activation.creatorAccountId,
+        });
+        if (!actor) return null;
+        const activationAuthentication = readRunnerActivationAuthentication(activation, input.env ?? process.env);
+        const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, {
+            authenticationAuthority: activationAuthentication.authority,
+            authenticationEvidence: activationAuthentication.authenticationEvidence,
+            env: activationAuthentication.env,
+        });
+        if (!qualification.ok) return null;
+    }
     const source = readTeamCredentialSourceBinding(resource.sourceBindingJson);
     if (!source.success) return null;
     const sourceResolution = await resolveTeamCredentialResourceSourceInTx(tx, {
@@ -118,22 +120,24 @@ export async function authorizeRunnerBrokerReadiness(input: Readonly<{
                 brokerPoolId: true,
             },
         });
-        if (!resource || resource.teamId === null || resource.custodianAccountId !== input.custodianAccountId) return null;
-        const actor = await resolveTeamActorContextInTx(tx, {
-            teamId: resource.teamId,
-            actorAccountId: activation.creatorAccountId,
-        });
-        if (!actor) return null;
-        const qualification = await qualifyTeamCredentialOperationInTx(
-            tx,
-            actor,
-            {
-                env: input.authentication.env,
-                authenticationAuthority: "account_automation",
-                authenticationEvidence: activation.authenticationEvidence,
-            },
-        );
-        if (!qualification.ok) return qualification;
+        if (!resource || resource.custodianAccountId !== input.custodianAccountId) return null;
+        if (resource.teamId !== null) {
+            const actor = await resolveTeamActorContextInTx(tx, {
+                teamId: resource.teamId,
+                actorAccountId: activation.creatorAccountId,
+            });
+            if (!actor) return null;
+            const qualification = await qualifyTeamCredentialOperationInTx(
+                tx,
+                actor,
+                {
+                    env: input.authentication.env,
+                    authenticationAuthority: "account_automation",
+                    authenticationEvidence: activation.authenticationEvidence,
+                },
+            );
+            if (!qualification.ok) return qualification;
+        }
         if (resource.revision !== activation.resourceRevision
             || !await isTeamCredentialBrokerPlacementBoundToMachineInTx(tx, {
                 resource,

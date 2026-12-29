@@ -101,7 +101,7 @@ const PLACES = [
 const TC_STEPS = [
   ['Prepare a package in New Session', 'Choose Temporary computer as the destination, then its platform (Windows, macOS or Linux), the starting folder and when the package expires. Choose a Team or individual readers if you want to share the session.'],
   ['They run Happier Runner', 'One verified file. Nothing to install on their computer and nobody signs in.'],
-  ['They review the exact request', 'Agent, model, prompt, files and permissions in plain words. Secret values stay sealed.'],
+  ['They review the exact request', 'Agent, model, prompt, files and permissions in plain words. The review names the Team or the person who shared the model account. Secret values stay sealed.'],
   ['They press Allow, and the session is yours', 'It appears in your Happier with the same transcript, steering and approvals as any other session.'],
   ['Stop Session ends it', 'Either side can stop it, and access ends with the session.'],
 ];

@@ -13,6 +13,12 @@ import { readHomeConfigEnvInTx } from "@/app/home/settings/homeSettings";
 import { resolveJoinScreenHomeDisplayName } from "@/app/teams/invitations/joinScreenHome";
 import type { Tx } from "@/storage/inTx";
 
+/** The signed review takes one line of at most 512 characters. */
+function consentLabel(name: string | null, fallback: string): string {
+    const visible = Array.from((name ?? "").replace(/[\p{Cc}\p{Bidi_Control}]+/gu, " ").trim()).slice(0, 512).join("").trim();
+    return visible || fallback;
+}
+
 /**
  * Reads the three canonical presentation owners inside the caller's existing
  * Account/currentness transaction. These values are display-only: routing and
@@ -22,22 +28,43 @@ export async function readRunnerConsentDisplayFactsInTx(input: Readonly<{
     tx: Tx;
     homeServerIdentityId: string;
     creatorAccountId: string;
-    teamId: string;
+    selection: Readonly<{ resourceId: string; teamId: string | null }>;
 }>): Promise<RunnerConsentDisplayFactsV1 | null> {
-    const [account, team] = await Promise.all([
+    const [account, resource] = await Promise.all([
         input.tx.account.findUnique({
             where: { id: input.creatorAccountId },
             select: ACCOUNT_DISPLAY_PROFILE_SELECT,
         }),
-        input.tx.team.findUnique({
-            where: { id: input.teamId },
-            select: { name: true },
+        input.tx.teamCredentialResource.findUnique({
+            where: { id: input.selection.resourceId },
+            select: {
+                teamId: true,
+                team: { select: { name: true } },
+                custodianAccount: { select: ACCOUNT_DISPLAY_PROFILE_SELECT },
+            },
         }),
     ]);
-    if (!account || !team) return null;
+    if (!account || !resource || resource.teamId !== input.selection.teamId) return null;
+
+    let credentialScope: RunnerConsentDisplayFactsV1["credentialScope"];
+    if (resource.teamId === null) {
+        const profile = projectAccountDisplayProfileV1(resource.custodianAccount, false);
+        credentialScope = {
+            kind: "personal",
+            accountId: resource.custodianAccount.id,
+            displayName: consentLabel(resolveAccountDisplayLabelV1(profile), "Happier member"),
+        };
+    } else {
+        if (!resource.team) return null;
+        credentialScope = {
+            kind: "team",
+            teamId: resource.teamId,
+            teamName: consentLabel(resource.team.name, resource.teamId),
+        };
+    }
 
     const profile = projectAccountDisplayProfileV1(account, false);
-    const requesterName = resolveAccountDisplayLabelV1(profile) ?? "Happier member";
+    const requesterName = consentLabel(resolveAccountDisplayLabelV1(profile), "Happier member");
     const homeEnv = await readHomeConfigEnvInTx(input.tx);
     const homeName = resolveAuthPolicyFromEnv(homeEnv).accountServicePresentation?.displayName
         ?? resolveJoinScreenHomeDisplayName(homeEnv)
@@ -49,8 +76,7 @@ export async function readRunnerConsentDisplayFactsInTx(input: Readonly<{
         homeName,
         requesterId: input.creatorAccountId,
         requesterName,
-        teamId: input.teamId,
-        teamName: team.name.replace(/[\p{Cc}\p{Bidi_Control}]/gu, "").trim() || input.teamId,
+        credentialScope,
     });
     return parsed.success ? parsed.data : null;
 }

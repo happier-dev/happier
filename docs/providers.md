@@ -4784,11 +4784,14 @@ exact admitted application refusal or the carrier's public failure classificatio
 `source_unavailable` alone does not establish an absent or expired credential.
 A trusted broker update refusal retains the existing `incompatible` readiness reason.
 
-The development Temporary-computer flow resolves its Team credential before a Session exists. It
+The development Temporary-computer flow resolves its brokered Team or personally shared credential before a Session exists. It
 authorizes the named resource through the planned-Session admission owner before it discovers any
 broker, because Pool selection reads the custodian's Machine presence and asks their daemon whether
 it can run the source. A caller who is not entitled to the resource reaches neither step and cannot
 tell a resource that does not exist from one they may not use: both refuse with the same reason.
+The Home binds the Team identity and label, or the sharing Account identity and label, into the
+consent review. Personal shares use the existing **Let them use it** grant for the named recipient.
+Withdrawal applies at the next broker request, and the lender’s Usage identifies the recipient.
 The reviewed `RunnerCredentialSelectionBindingV1` pins the exact resource, broker Machine, resource
 revision, Provider application binding, and source/catalog revision. For direct placement that is
 the configured Machine. For Pool placement, the server intersects current generic Pool availability

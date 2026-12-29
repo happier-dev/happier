@@ -17,13 +17,31 @@ describe("runner consent display facts", () => {
         const tx = {
             ...homeConfigSnapshotPostgresQueryMock,
             account: { findUnique: async () => account },
-            team: { findUnique: async () => ({ name: "Engineering" }) },
+            teamCredentialResource: { findUnique: async () => ({ teamId: "team-1", team: { name: "Engineering" } }) },
             homeSettings: { findUnique: async () => null },
             homeGovernancePolicy: { findUnique: async () => null },
         } as unknown as Tx;
-        const input = { tx, creatorAccountId: account.id, teamId: "team-1", homeServerIdentityId: "home-1" };
+        const input = { tx, creatorAccountId: account.id, selection: { resourceId: "resource-1", teamId: "team-1" }, homeServerIdentityId: "home-1" };
         expect((await readRunnerConsentDisplayFactsInTx(input))?.requesterName).toBe("Ana María de la Cruz");
         account.name = "";
         expect((await readRunnerConsentDisplayFactsInTx(input))?.requesterName).toBe("ana");
+    });
+
+    it("names the lender of a personal share on one line", async () => {
+        const profile = { firstName: null, lastName: null, username: "member", avatar: null };
+        const lender = { ...profile, id: "lender-1", name: "Ana\nMar\u202Eia" };
+        const tx = {
+            ...homeConfigSnapshotPostgresQueryMock,
+            account: { findUnique: async () => ({ ...profile, id: "requester-1", name: "R".repeat(600) }) },
+            teamCredentialResource: { findUnique: async () => ({ teamId: null, team: null, custodianAccount: lender }) },
+            homeSettings: { findUnique: async () => null },
+            homeGovernancePolicy: { findUnique: async () => null },
+        } as unknown as Tx;
+        expect(await readRunnerConsentDisplayFactsInTx({
+            tx, creatorAccountId: "requester-1", selection: { resourceId: "resource-1", teamId: null }, homeServerIdentityId: "home-1",
+        })).toMatchObject({
+            requesterName: "R".repeat(512),
+            credentialScope: { kind: "personal", accountId: lender.id, displayName: "Ana Mar ia" },
+        });
     });
 });

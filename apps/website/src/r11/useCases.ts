@@ -1460,7 +1460,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'They read the exact request, then choose Allow',
-                detail: 'Your colleague runs the file. Happier Runner shows the whole request in plain terms: who is asking, the agent and model, the folder, permissions, the prompt, and any files. Secret values appear only as a name marked “(value sealed)”. Nothing runs until they choose Allow, and Decline creates nothing.',
+                detail: 'Your colleague runs the file. Happier Runner shows the whole request in plain terms: who is asking, the agent and model, the folder, permissions, the prompt, and any files. It names the Team or the person who shared the model account. Secret values appear only as a name marked “(value sealed)”. Nothing runs until they choose Allow, and Decline creates nothing.',
                 featureSlug: '/features/agents',
                 featureLabel: 'Agents & subagents',
                 shot: {

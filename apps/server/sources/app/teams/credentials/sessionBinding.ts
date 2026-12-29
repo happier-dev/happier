@@ -2156,6 +2156,7 @@ export async function resolvePlannedRunnerCredentialSelectionBindingInTx(
     }
     const admitted = await validatePlannedSessionTeamCredentialResourceInTx(tx, {
         ...input,
+        allowsAccountShare: true,
         deliveryMode: "brokered",
         expectedBrokerMachineId: brokerMachineId,
         ...(input.selection ? { brokerSelection: input.selection } : {}),
