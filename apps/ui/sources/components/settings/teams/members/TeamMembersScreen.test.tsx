@@ -247,6 +247,7 @@ describe('TeamMembersScreen', () => {
         await screen.pressByTestIdAsync('team-members-bulk-remove');
         await vi.waitFor(() => expect(completed).toEqual(['second-peer', 'first-peer', 'self']));
         expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(Modal.confirm).mock.calls[0]?.[1]).toContain('teams.leave.description');
     });
 
     it('reads the seats for the billing owner before asking to remove several people', async () => {
