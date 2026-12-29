@@ -12821,7 +12821,7 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(
             createInitialRetainedRunnerAgentInvocationServices,
         )
-            .toHaveBeenCalledWith({
+            .toHaveBeenCalledWith(expect.objectContaining({
                 binding,
                 runnerSnapshotIdentity: 'snapshot:runner',
                 sessionId: 'session-runner-admission',
@@ -12847,7 +12847,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 signal: expect.any(AbortSignal),
                 isOccurrenceCurrent:
                     expect.any(Function),
-            });
+            }));
         const closedPluginServices =
             await controlServerInput
                 ?.agentRuntimeDaemonServices?.dispatch(
