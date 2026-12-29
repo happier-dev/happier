@@ -1,0 +1,8 @@
+{
+  "name": "weekly-omp",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@oh-my-pi/pi-coding-agent": "19.8.15"
+  }
+}

@@ -1,0 +1,16 @@
+# Program  Launcher  Path inside its installed fixture
+claude exec node_modules/@anthropic-ai/claude-code-linux-x64/claude
+codex exec node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex
+kimi node node_modules/@moonshot-ai/kimi-code/dist/main.mjs
+copilot exec node_modules/@github/copilot-linux-x64/copilot
+grok exec grok
+omp bun node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js
+pi node node_modules/@earendil-works/pi-coding-agent/dist/cli.js
+oc1 exec node_modules/opencode-linux-x64/bin/opencode
+oc2 exec node_modules/@opencode/cli-linux-x64/bin/opencode
+fx exec fx
+goose exec goose
+codebuddy node node_modules/@tencent-ai/codebuddy-code/bin/codebuddy
+qwen node node_modules/@qwen-code/qwen-code/cli-entry.js
+kilo exec node_modules/@kilocode/cli-linux-x64/bin/kilo
+gemini node node_modules/@google/gemini-cli/bundle/gemini.js

@@ -1,0 +1,8 @@
+{
+  "name": "weekly-codex",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@openai/codex": "0.177.3"
+  }
+}

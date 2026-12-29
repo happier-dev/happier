@@ -1,0 +1,8 @@
+{
+  "name": "weekly-codebuddy",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@tencent-ai/codebuddy-code": "2.192.0"
+  }
+}

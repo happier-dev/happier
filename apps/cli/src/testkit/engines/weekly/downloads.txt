@@ -1,0 +1,4 @@
+# Program  Version  Distribution URL  SHA-256  Format  Archive member
+grok 2.0.30 https://storage.googleapis.com/grok-build-public-artifacts/cli/unified/agent-host-2.0.30-linux-x86_64 7e4411b49dbf6d89a1dac104220e8fb6fd37c19b6d65397fbf16756db287db95 file -
+fx 0.0.21 https://releases.fx.sh/v0.0.21/fx-linux-x86_64.tar.gz 60aed37d851e524c262187e4b7a3403ed6a85581f0dbf735a1f71b01467a22b1 tar fx
+goose 1.64.0 https://github.com/aaif-goose/goose/releases/download/v1.64.0/goose-x86_64-unknown-linux-gnu.tar.bz2 60d18abe7a93a38b4986192e317e11346761c4d25a5bd6faf831a1fc3246f4ad tar ./goose

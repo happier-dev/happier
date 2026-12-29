@@ -1,0 +1,8 @@
+{
+  "name": "weekly-qwen",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@qwen-code/qwen-code": "0.33.1"
+  }
+}

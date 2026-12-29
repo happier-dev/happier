@@ -1,0 +1,8 @@
+{
+  "name": "weekly-kilo",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@kilocode/cli": "7.11.3"
+  }
+}
