@@ -14,8 +14,10 @@ type Binding = ReturnType<typeof AnalyticsViewWidgetInputV1Schema.parse>;
 type Revision = { headerVersion: number; bodyVersion: number };
 type Completeness = NonNullable<Extract<DatabaseOperationResultV1, { ok: true; operation: 'statement.run' }>['completeness']>;
 
-export function widgetDocument(children: PluginUiDeclarativeNodeV2[]) {
-    return { version: 1 as const, root: { kind: 'stack' as const, gap: 'medium' as const, children } };
+export function widgetDocument(children: PluginUiDeclarativeNodeV2[]): {
+    version: 1; root: { kind: 'stack'; gap: 'medium'; children: PluginUiDeclarativeNodeV2[] };
+} {
+    return { version: 1, root: { kind: 'stack', gap: 'medium', children } };
 }
 
 /** The document is written once for every reader, so its time names the zone it is written in. */
