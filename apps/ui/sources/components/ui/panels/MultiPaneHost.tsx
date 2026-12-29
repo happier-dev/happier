@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useSheetDrag } from '@/modal/components/card/sheetDragDismiss';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { MULTI_PANE_MAIN_COLUMN_TEST_ID } from './multiPaneTestIds';
 import { Animated, Platform, StyleSheet, View } from 'react-native';
@@ -73,7 +74,7 @@ export type MultiPaneHostProps = Readonly<{
     mainOverlayFocusReturnRef?: FocusReturnMutableRef;
     mainDockWidthPx?: number;
     mainDockMaxWidthPx?: number;
-    onCloseMain?: () => void;
+    onCloseMain?: () => boolean | void | Promise<boolean | void>;
     onCommitMainDockWidthPx?: (widthPx: number) => void;
     onDragMainDockWidthPx?: React.ComponentProps<typeof ResizableDockedPane>['onDragWidthPx'];
     onResetMainDockWidthPx?: () => void;
@@ -273,6 +274,21 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
     const mainOwnedDetailShown = props.mainOwnsDetails === true && detailsDocked;
     const mainPagePresented = mainPresented || mainOwnedDetailShown;
     const mainWidthPx = props.mainDockWidthPx ?? DEFAULT_SESSION_WIDTH_PX;
+    const mainDrawerReleasePx = React.useRef<number | null>(null);
+    const dismissMainDrawer = (offsetPx: number) => {
+        mainDrawerReleasePx.current = offsetPx;
+        const clearRelease = () => { if (mainDrawerReleasePx.current === offsetPx) mainDrawerReleasePx.current = null; };
+        return Promise.resolve(mainPresence.requestClose()).then(decision => {
+            if (decision === false) clearRelease();
+            return decision;
+        }, error => {
+            clearRelease();
+            throw error;
+        });
+    };
+    const { offset: mainDrawerOffset, reset: resetMainDrawerDrag, panHandlers: mainDrawerPanHandlers } = useSheetDrag(
+        mainModalActive ? dismissMainDrawer : null, undefined, mainWidthPx,
+    );
     // Hide/show (lab H1): the column slides toward its own edge and back (`overlay.panel`, a fade alone
     // under reduced motion) while its neighbours take or give back its width on the same frame. It
     // stays rendered, out of flow and inert, until the slide has left; a second press retargets.
@@ -289,8 +305,17 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
     const [mainParked, setMainParked] = React.useState(shouldHideDockedMainRegion);
     React.useLayoutEffect(() => {
         const hidden = shouldHideDockedMainRegion;
-        if (mainSlideHiddenRef.current === hidden) return;
+        if (mainSlideHiddenRef.current === hidden) {
+            if (!hidden && !mainModalActive) {
+                mainDrawerReleasePx.current = null;
+                resetMainDrawerDrag();
+            }
+            return;
+        }
         mainSlideHiddenRef.current = hidden;
+        const releasePx = hidden ? mainDrawerReleasePx.current : null;
+        mainDrawerReleasePx.current = null;
+        if (Platform.OS === 'web' || !reducedMotion || releasePx === null) resetMainDrawerDrag();
         if (!hidden) setMainParked(false);
         const panel = motionTokens.overlay.panel;
         const duration = reducedMotion ? panel.reducedMotionFadeMs : hidden ? panel.exitMs : panel.enterMs;
@@ -300,17 +325,20 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
             if (!element || typeof element.animate !== 'function') { park(); return; }
             // A second press retargets from where the column is now.
             const current = getComputedStyle(element);
-            const away = { transform: reducedMotion ? 'none' : `translateX(${mirrored ? slideWidthPx : -slideWidthPx}px)`, opacity: 0 };
+            const from = { transform: releasePx === null ? current.transform : `translateX(${releasePx}px)`, opacity: Number(current.opacity) };
+            const away = { transform: reducedMotion ? from.transform : `translateX(${mirrored ? slideWidthPx : -slideWidthPx}px)`, opacity: 0 };
             const settled = { transform: 'none', opacity: 1 };
-            const from = { transform: current.transform === 'none' ? 'none' : current.transform, opacity: Number(current.opacity) };
             const animation = animateWebPaneColumn(element, [hidden ? from : (from.opacity < 1 ? from : away), hidden ? away : settled], duration);
             animation.onfinish = () => { park(); if (!hidden) animation.cancel(); };
             return;
         }
+        if (releasePx !== null && !reducedMotion) {
+            mainSlide.setValue(1 - releasePx / slideWidthPx);
+        }
         const animation = Animated.timing(mainSlide, { toValue: hidden ? 0 : 1, duration, easing: motionTokens.easing.standard, useNativeDriver: false });
         animation.start(({ finished }) => { if (finished) park(); });
         return () => animation.stop();
-    }, [mainSlide, mirrored, reducedMotion, shouldHideDockedMainRegion, slideWidthPx]);
+    }, [mainModalActive, mainSlide, mirrored, reducedMotion, resetMainDrawerDrag, shouldHideDockedMainRegion, slideWidthPx]);
     const mainLeaving = shouldHideDockedMainRegion && !mainParked;
     const mainSlideStyle = React.useMemo(() => (
         Platform.OS === 'web'
@@ -322,11 +350,11 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
                 opacity: mainSlide,
                 transform: [{
                     translateX: reducedMotion
-                        ? 0
+                        ? mainLeaving ? mainDrawerOffset : 0
                         : mainSlide.interpolate({ inputRange: [0, 1], outputRange: [mirrored ? slideWidthPx : -slideWidthPx, 0] }),
                 }],
             }
-    ), [mainSlide, mirrored, reducedMotion, slideWidthPx]);
+    ), [mainDrawerOffset, mainLeaving, mainSlide, mirrored, reducedMotion, slideWidthPx]);
     // A pane presented in the main column covers it down to the composer's top edge. The composer
     // reports itself (`PaneMainComposerAnchor`); the inset is measured against this column.
     const mainComposerNodeRef = React.useRef<View | null>(null);
@@ -388,11 +416,12 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
             ref={sharedMainModal ? mainModalBoundary.setOverlayFocusRef : undefined}
             {...(sharedMainModal ? mainModalBoundary.overlayProps : {})}
             style={{ flex: 1, flexDirection: mirrored ? 'row-reverse' : 'row', position: 'relative' }}>
-                <View key="main" ref={mainFocusRef} testID={MULTI_PANE_MAIN_COLUMN_TEST_ID}
+                <Animated.View key="main" ref={mainFocusRef} testID={MULTI_PANE_MAIN_COLUMN_TEST_ID}
                     {...{ dataSet: themeSurfaceDataSet('main-pane', 'root', 'default') }}
                     onFocus={mainRegionFocus.onFocus} onLayout={measureMainInsets} role={Platform.OS === 'web' ? 'region' : undefined}
                     onStartShouldSetResponder={pagePressClosesDetails ? CLAIM_PAGE_PRESS : undefined}
                     onResponderRelease={pagePressClosesDetails ? detailsPresence.requestClose : undefined}
+                    {...(mainModalActive ? mainDrawerPanHandlers : {})}
                     tabIndex={Platform.OS === 'web' && mainRegionVisible ? -1 : undefined}
                     focusable={mainRegionVisible}
                     accessibilityLabel={mainLabel}
@@ -404,7 +433,11 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
                         // round and it carries their elevation, so it reads as lifted over the editor (lab F10).
                         : layout.main === 'overlay' ? { position: 'absolute', top: 0, right: 0, bottom: 0, width: mainWidthPx, zIndex: overlayZIndexBase + 5,
                             borderTopLeftRadius: PANE_OVERLAY_CORNER_RADIUS_PX, borderBottomLeftRadius: PANE_OVERLAY_CORNER_RADIUS_PX,
-                            overflow: 'hidden', ...shadowLevelStyle(theme.colors.shadowLevels[6]) }
+                            overflow: 'hidden', ...shadowLevelStyle(theme.colors.shadowLevels[6]),
+                            ...(mainModalActive ? {
+                                ...(Platform.OS === 'web' ? { touchAction: 'pan-y pinch-zoom' as const } : {}),
+                                transform: [{ translateX: mainDrawerOffset }],
+                            } : {}) }
                             : { flex: mirrored ? undefined : 1, width: mirrored ? mainWidthPx : undefined, minWidth: 0, minHeight: 0, position: 'relative' }}>
                     <Animated.View ref={mainSlideNodeRef} style={mainSlideStyle}>
                     <GlassSurface surfaceGroup="content" noCoat={layout.main !== 'overlay' && !mainLeaving}
@@ -468,7 +501,7 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
                     </RetainedPanelSurface>
                     </GlassSurface>
                     </Animated.View>
-                </View>
+                </Animated.View>
             {detailsPresence.present ? (
                 <PaneColumn
                     key="details"

@@ -301,11 +301,11 @@ function resolveWebFocusableElement(node: unknown, isWeb: boolean): HTMLElement 
     return node;
 }
 
-export type ModalPanePresentationInput<Node = React.ReactNode> = Readonly<{
+export type ModalPanePresentationInput<Node = React.ReactNode, CloseResult = void> = Readonly<{
     targetOpen: boolean;
     node: Node | null;
     overlay: boolean;
-    onClose: () => void;
+    onClose: () => CloseResult;
     /**
      * The pane's open motion settled. Its JS-driven fade and slide report no layout or animation event, so
      * retained bodies placed over it (`refreshPortalGeometry`) measure their now-drawn frame here.
@@ -317,14 +317,14 @@ export type ModalPanePresentationInput<Node = React.ReactNode> = Readonly<{
  * Ask the pane owner to close first. Retained presence animates the exit after
  * the owner commits the close, including when a draft guard admits it.
  */
-export function useModalPanePresentation<Node>(input: ModalPanePresentationInput<Node>): Readonly<{
+export function useModalPanePresentation<Node, CloseResult = void>(input: ModalPanePresentationInput<Node, CloseResult>): Readonly<{
     present: boolean;
     node: Node | null;
     progress: Animated.Value;
     durationMs: number;
     useNativeDriver: boolean;
     closing: boolean;
-    requestClose: () => void;
+    requestClose: () => CloseResult | undefined;
 }> {
     const reduceMotion = useReducedMotionPreference();
     const durationMs = reduceMotion ? motionTokens.durationMs.instant : motionTokens.durationMs.base;
@@ -342,7 +342,7 @@ export function useModalPanePresentation<Node>(input: ModalPanePresentationInput
     const onCloseRef = React.useRef(input.onClose);
     onCloseRef.current = input.onClose;
     const requestClose = React.useCallback(() => {
-        if (input.targetOpen) onCloseRef.current();
+        if (input.targetOpen) return onCloseRef.current();
     }, [input.targetOpen]);
 
     return React.useMemo(() => ({
