@@ -131,7 +131,7 @@ describe('Arming key request to the person\'s own controller', () => {
         const socket = createAuthenticatedFakeSocket({ id: 'arming-device', data: {
             userId: actor.accountId, clientType: 'user-scoped', authTokenKind: 'account',
         } }) as unknown as Socket;
-        const call = (params = scope) => forwardManagedInstallationResponse({ io, socket, actorAccountId: actor.accountId,
+        const call = (params = scope, transport = io) => forwardManagedInstallationResponse({ io: transport, socket, actorAccountId: actor.accountId,
             method, params: { id: 'tool.systemTasks', method: 'attestAutomationArmingKey', params },
             inboundAuthorization: undefined, timeoutMs: 1_000 });
 
@@ -282,6 +282,24 @@ describe('Arming key request to the person\'s own controller', () => {
             accountId: actor.accountId, automationId: scope.automationId, enabled: true, scopeSessionId: null,
             templateCiphertext: recipe.serialized, templateVersion: scope.templateVersion, grant,
         }));
+        const installationRoom = getMachineInstallationSocketRoom(actor.accountId, machine.id, installation.installationId);
+        const replacedInstallationId = randomUUID();
+        const replacementTransport = createSocketRoomDiscoveryHarness(async room => {
+            if (room === installationRoom) {
+                await db.machine.update({ where: { id: machine.id }, data: { installationId: replacedInstallationId } });
+            }
+            return room === installationRoom || room === target.id ? [target] : [];
+        });
+        try {
+            // Discovery runs after admission. The admitted socket can finish its attestation,
+            // but saving must still reject the now-displaced installation.
+            await expect(call(scope, replacementTransport)).resolves.toMatchObject({
+                ok: true, result: { ok: true, result: { installation: binding, ...issued } },
+            });
+            await expect(persist()).rejects.toThrow('automation_controller_online_required');
+        } finally {
+            await db.machine.update({ where: { id: machine.id }, data: { installationId: installation.installationId } });
+        }
         await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
             const response = await app.inject({ method: 'POST', url: '/v3/automations',
                 headers: { 'x-test-user-id': actor.accountId }, payload: { automationId: scope.automationId, name: 'Team Workflow',
@@ -431,7 +449,7 @@ describe('Arming key request to the person\'s own controller', () => {
         await db.machine.update({ where: { id: machine.id }, data: { accessClass: 'restricted' } });
         await expect(call()).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
         await expect(persist()).rejects.toThrow('automation_controller_online_required');
-        expect(receiver).toHaveBeenCalledOnce();
+        expect(receiver).toHaveBeenCalledTimes(2);
         installationXWingSeed.fill(0);
         signer.secretKey.fill(0);
     });
