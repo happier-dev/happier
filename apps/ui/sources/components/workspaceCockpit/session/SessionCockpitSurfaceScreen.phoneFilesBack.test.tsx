@@ -74,7 +74,7 @@ function isPresented(nodes: readonly ReactTestInstance[]): boolean {
     });
 }
 
-it.each(['clean', 'file', 'retained', 'stash', 'chat-file', 'board-retained-files', 'board-explicit-files'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
+it.each(['clean', 'file', 'retained', 'stash', 'chat-file', 'chat-reopen', 'board-retained-files', 'board-explicit-files'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
     const { Platform } = await import('react-native');
     const platform = Platform.OS;
     Object.assign(Platform, { OS: 'web' });
@@ -87,7 +87,7 @@ it.each(['clean', 'file', 'retained', 'stash', 'chat-file', 'board-retained-file
     onTestFinished(() => { setPreferredLanguageFromSettings(previousLanguage); });
 
     const rootPath = '/tmp/repo';
-    const fromChat = entry === 'chat-file';
+    const fromChat = entry === 'chat-file' || entry === 'chat-reopen';
     const fromBoard = entry === 'board-retained-files' || entry === 'board-explicit-files';
     const retainedSurface = entry === 'board-retained-files' ? 'browse' : 'chat';
     const boardHref = '/boards/release';
@@ -108,6 +108,9 @@ it.each(['clean', 'file', 'retained', 'stash', 'chat-file', 'board-retained-file
         serverIdentityId: 'srv_phone_intents',
         rootPath,
         rpc: request => {
+            if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE || request.method === RPC_METHODS.READ_FILE) {
+                return { success: true, content: Buffer.from('Session note contents').toString('base64') };
+            }
             if (request.method === RPC_METHODS.LIST_DIRECTORY) {
                 const entries = fromChat
                     ? typeof request.payload === 'object' && request.payload !== null
@@ -193,11 +196,14 @@ it.each(['clean', 'file', 'retained', 'stash', 'chat-file', 'board-retained-file
         openSearchResult = () => navigateToSession('s1', { serverId: fixture.home.id });
         return null;
     }
-    const page = <InboxSummaryProvider><MainAppTabStateProvider><SessionCockpitChromeRegistryProvider>
-        <WorkspaceProvider enabled={false} phone catalog={catalog}>{navigation => {
+    function ResponsiveWorkspace() {
+        return <WorkspaceProvider enabled={false} phone catalog={catalog}>{navigation => {
             workspace = navigation;
             return <><WorkspaceShell catalog={catalog} /><PhoneChrome />{fromBoard && <BoardSearchResult />}</>;
-        }}</WorkspaceProvider>
+        }}</WorkspaceProvider>;
+    }
+    const page = <InboxSummaryProvider><MainAppTabStateProvider><SessionCockpitChromeRegistryProvider>
+        <ResponsiveWorkspace />
     </SessionCockpitChromeRegistryProvider></MainAppTabStateProvider></InboxSummaryProvider>;
     const screen = await fixture.render(page);
     const settle = async () => {
@@ -257,6 +263,50 @@ it.each(['clean', 'file', 'retained', 'stash', 'chat-file', 'board-retained-file
     await act(async () => { workspace.openHref(`/session/s1?${params}`); });
     await settle();
     await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:chat'))).toBe(true));
+
+    const openChatFiles = async (entries: readonly (readonly [string, 'app' | 'browser'])[]) => {
+        const { MarkdownView } = await import('@/components/markdown/MarkdownView');
+        for (const [path, back] of entries) {
+            const linkMessage = () => screen.findAllByType(MarkdownView).find(node => node.props.markdown?.includes('[Note A]'));
+            await vi.waitFor(() => expect(linkMessage()).toBeDefined());
+            await act(async () => { linkMessage()!.props.onLinkPress(`./${path}`); });
+            await settle();
+            expect(window.location.pathname).toBe('/session/s1/details');
+            expect(new URL(window.location.href).searchParams.get('path')).toBe(path);
+            const fileBody = entry === 'chat-reopen' ? 'file-details-scroll' : 'file-details-header';
+            await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId(fileBody))).toBe(true));
+            if (back === 'app') await screen.pressByTestIdAsync('session-header-back');
+            else await act(async () => browser.window.history.back());
+            await settle();
+            await vi.waitFor(() => {
+                expect(window.location.pathname).toBe('/session/s1');
+                expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:chat'))).toBe(true);
+                if (entry === 'chat-file') expect(new URL(window.location.href).searchParams.get('mobileSurface')).toBe('chat');
+                expect(isPresented(screen.findAllHostsByTestId(fileRowTestId))).toBe(false);
+            });
+        }
+    };
+    if (entry === 'chat-reopen') {
+        const beta = 'notes/note-b.txt';
+        await openChatFiles([[filePath, 'browser'], [beta, 'app'], [filePath, 'app'], [beta, 'browser']]);
+        const { MarkdownView } = await import('@/components/markdown/MarkdownView');
+        const linkMessage = () => screen.findAllByType(MarkdownView).find(node => node.props.markdown?.includes('[Note A]'));
+        await vi.waitFor(() => expect(linkMessage()).toBeDefined());
+        await act(async () => { linkMessage()!.props.onLinkPress(`./${beta}`); });
+        await settle();
+        const fileHref = window.location.href;
+        expect(new URL(fileHref).searchParams.get('path')).toBe(beta);
+
+        await screen.update(<></>);
+        route.href = `${new URL(fileHref).pathname}${new URL(fileHref).search}`;
+        route.params = { id: 's1', ...Object.fromEntries(new URL(fileHref).searchParams) };
+        await screen.update(fixture.wrap(page));
+        await settle();
+
+        expect(window.location.href).toBe(fileHref);
+        await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('file-details-scroll'))).toBe(true));
+        return;
+    }
 
     if (entry === 'stash') {
         await screen.pressByTestIdAsync('session-cockpit-tab-git');
@@ -322,28 +372,7 @@ it.each(['clean', 'file', 'retained', 'stash', 'chat-file', 'board-retained-file
     await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:chat'))).toBe(true));
     expect(new URL(window.location.href).searchParams.get('mobileSurface')).toBe('chat');
 
-    if (fromChat) {
-        const { MarkdownView } = await import('@/components/markdown/MarkdownView');
-        for (const [path, back] of [[filePath, 'app'], ['notes/note-b.txt', 'browser']] as const) {
-            const linkMessage = () => screen.findAllByType(MarkdownView).find(node => node.props.markdown?.includes('[Note A]'));
-            await vi.waitFor(() => expect(linkMessage()).toBeDefined());
-            await act(async () => { linkMessage()!.props.onLinkPress(`./${path}`); });
-            await settle();
-            expect(window.location.pathname).toBe('/session/s1/details');
-            expect(new URL(window.location.href).searchParams.get('path')).toBe(path);
-            await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('file-details-header'))).toBe(true));
-            if (back === 'app') await screen.pressByTestIdAsync('session-header-back');
-            else await act(async () => browser.window.history.back());
-            await settle();
-            await vi.waitFor(() => {
-                expect(window.location.pathname).toBe('/session/s1');
-                expect(new URL(window.location.href).searchParams.get('mobileSurface')).toBe('chat');
-                expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:chat'))).toBe(true);
-                expect(isPresented(screen.findAllHostsByTestId(fileRowTestId))).toBe(false);
-            });
-        }
-    }
-
+    if (fromChat) await openChatFiles([[filePath, 'app'], ['notes/note-b.txt', 'browser']]);
 
     await screen.pressByTestIdAsync('session-header-back');
     await settle();
