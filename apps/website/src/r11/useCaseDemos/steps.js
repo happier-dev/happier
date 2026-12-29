@@ -313,14 +313,8 @@ const D2C_FIGMA = sheet(
         sub: 'Launch, Plans, Checkout · desktop and phone',
         meta: '6',
       }),
-      row({
-        g: 'layers',
-        title: 'Layers',
-        sub: 'Editable HTML and CSS',
-        meta: '184',
-      }),
-      row({ g: 'hash', title: 'Text styles', meta: '12' }),
-      row({ g: 'image', title: 'Images', meta: '9' }),
+      row({ g: 'layers', title: 'Layers, editable HTML and CSS', meta: '184' }),
+      row({ g: 'hash', title: 'Text styles and images', meta: '12 and 9' }),
     ],
   })}
   ${group({
@@ -371,8 +365,7 @@ const CR_MAP = sheet(
       }),
     ],
   })}
-  ${group({ rows: [row({ g: 'chat', title: 'Comments', sub: 'Anyone with the link can comment and react', right: toggle(true) })] })}
-  ${note('Visitors see the steps and branches, never Run history or secrets.')}`,
+  ${note('Anyone with the link can comment and react. Visitors see the steps and branches, never Run history or secrets.')}`,
 );
 
 /* ── Solo builders ─────────────────────────────────────────────────────────────────────────────────────────────────── */
@@ -477,27 +470,6 @@ const TEAM_ACTIVITY = sheet(
 
 /* ── On the go ─────────────────────────────────────────────────────────────────────────────────────────────────────── */
 
-const GO_NEW = sheet(
-  'New Session on a phone: the devbox machine is online, the checkout-web repository is chosen, and the prompt asks to fix the cart badge count after sign-in.',
-  'New session',
-  'From your phone',
-  `${group({
-    rows: [
-      row({
-        g: 'server',
-        title: 'Machine',
-        right: field('devbox', { sub: 'Online' }),
-      }),
-      row({
-        g: 'folder',
-        title: 'Repository',
-        right: field('checkout-web', { sub: 'main' }),
-      }),
-    ],
-  })}
-  <div class="aui-comp" aria-hidden="true"><span class="aui-comp__in"><span class="aui-comp__val">Fix the cart badge count after sign-in</span></span><span class="aui-comp__row"><span class="aui-comp__chip">${mark('codex', 14)}<span>Codex</span></span><span class="aui-comp__send aui-comp__send--send">${icon('arrowUp', 15)}</span></span></div>`,
-);
-
 const GO_NOTIFY = plain(
   'A notification on a locked phone: checkout-web asks to run the database migration, with Approve and Open. Above it, the push test from settings arrived 2 seconds after sending.',
   `${notice({ tone: 'quiet', title: 'Test notification delivered', text: 'Sent from Settings · arrived in 2 s on this phone.' })}
@@ -506,7 +478,7 @@ const GO_NOTIFY = plain(
 );
 
 const GO_INBOX = sheet(
-  'The Inbox on a phone: a review request snoozed until 17:00, a finished session, and a question that still needs you.',
+  'The Inbox on a phone: a review request snoozed until Monday at 9, a finished session, and a question that still needs you.',
   'Inbox',
   '3 items',
   `${group({
@@ -514,7 +486,7 @@ const GO_INBOX = sheet(
       row({
         g: 'clock',
         title: 'Review pr-318 · cart badge',
-        sub: 'Snoozed until 17:00',
+        sub: 'Snoozed until Monday, 09:00',
         meta: 'Later',
       }),
       row({
@@ -534,35 +506,6 @@ const GO_INBOX = sheet(
 );
 
 /* ── Remote dev ────────────────────────────────────────────────────────────────────────────────────────────────────── */
-
-const REMOTE_PLACE = sheet(
-  'Where the session runs: the gpu-pool Machine pool with three enrolled machines, set to Least busy. vps-fra-2 has the most room and is chosen; the repository’s Dev Container was also detected.',
-  'Where',
-  'gpu-pool · 3 enrolled machines · Least busy',
-  `${group({
-    rows: [
-      row({
-        g: 'server',
-        title: 'vps-fra-2',
-        sub: 'Chosen · most room',
-        right: meter(0.31, '31%'),
-      }),
-      row({
-        g: 'server',
-        title: 'gpu-box-1',
-        sub: '2 sessions',
-        right: meter(0.72, '72%'),
-      }),
-      row({
-        g: 'server',
-        title: 'gpu-box-2',
-        sub: 'Asleep · wakes when needed',
-        meta: '—',
-      }),
-    ],
-  })}
-  ${group({ rows: [row({ g: 'box', title: 'Dev Container', sub: '.devcontainer/devcontainer.json · CUDA 12 image', right: toggle(true) })] })}`,
-);
 
 /* ── Self-hosted ───────────────────────────────────────────────────────────────────────────────────────────────────── */
 
@@ -710,10 +653,8 @@ const steps = {
   'team/share': TEAM_SHARE,
   'team/requests': TEAM_REQUESTS,
   'team/activity': TEAM_ACTIVITY,
-  'go/new': GO_NEW,
   'go/notify': GO_NOTIFY,
   'go/inbox': GO_INBOX,
-  'remote/place': REMOTE_PLACE,
   'sh/mode': SH_MODE,
   'sh/repair': SH_REPAIR,
   'mc/project': MC_PROJECT,

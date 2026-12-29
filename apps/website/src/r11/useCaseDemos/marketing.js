@@ -145,7 +145,7 @@ export const pin = (letter, color, text, cls = '') =>
 
 /* ── Hero: the launch page in Studio, desktop and phone side by side, a comment pinned to the phone hero ──────────────── */
 
-const HERO = `<div class="mk ed--design mk-hero">
+const HERO = `<div class="nwf ed--design mk-hero">
   <div class="aui dz-win mk-studio" role="img" aria-label="Happier Design Studio with Northwind’s winter launch page open at desktop and phone widths, Mika’s comment pinned to the phone hero, and Implement ready.">
     <div class="dz-bar mk-bar" aria-hidden="true">
       <span class="dz-bar__id">${I.hashf}<b>Winter launch</b><small>northwind-web · revision 9</small></span>
@@ -169,7 +169,7 @@ const VARIANTS = [
   { hero: 'split', label: 'Split', on: true },
   { hero: 'band', label: 'Bold band' },
 ];
-const DESIGN = `<div class="mk ed--design mk-dsg">
+const DESIGN = `<div class="nwf ed--design mk-dsg">
   <div class="aui dz-win mk-card" role="img" aria-label="A design panel with three directions for the winter launch page, Centered, Split and Bold band, each with its social card. Split is chosen, and Mika’s comment asks for the bag photo first on phones.">
     <div class="mk-card__h" aria-hidden="true">
       <p>${I.layers}<b>3 directions</b><span>Launch page and social card · Northwind design system</span></p>
@@ -196,7 +196,7 @@ const CANVAS_PROPS = [
   ['Radius', 'radius.card · 18'],
   ['Padding', 'space.4 · 28'],
 ];
-const CANVAS = `<div class="mk ed--design mk-cvs">
+const CANVAS = `<div class="nwf ed--design mk-cvs">
   <div class="aui dz-win mk-cvs__win" role="img" aria-label="The Split direction open in Studio at desktop and phone widths with the Regular card selected in both. The inspector shows its fill, border, radius and padding as Northwind style values, and radius.card has just changed from 14 to 18 on all three cards in both frames.">
     <div class="dz-bar mk-bar" aria-hidden="true">
       <span class="dz-bar__id">${I.hashf}<b>Winter launch</b><small>northwind-web · revision 10</small></span>
@@ -222,7 +222,7 @@ const CANVAS = `<div class="mk ed--design mk-cvs">
 
 /* ── 2.2 Ship: the chosen frame goes to a coding agent, then a pull request with a preview, then production ──────────── */
 
-const SHIP = `<div class="mk ed--design mk-ship">
+const SHIP = `<div class="nwf ed--design mk-ship">
   <div class="aui dz-win mk-card" role="img" aria-label="The approved Split frame sent to Claude Code with Implement; pull request 318 with a preview of the launch page that passed its checks; then v1.5.0 live in Production with the previous release ready to roll back to.">
     <div class="mk-step" aria-hidden="true">
       <div class="mk-step__pic">${frameBox(`<div class="nw nw--desk" data-hero="split" data-plans="row">${nwNav('desk')}${nwHero('split', 'desk')}</div>`, { cls: 'mk-hero-only' })}</div>
@@ -271,7 +271,7 @@ const CRAWL_ROWS = [
     b: 'noindex',
   },
 ];
-const CRAWL = `<div class="mk ed--growth mk-crawl">
+const CRAWL = `<div class="nwf ed--growth mk-crawl">
   <div class="aui gr-win gr-diff" role="img" aria-label="The crawl after the v1.5.0 deploy of northwind.coffee compared with v1.4.2: /launch has no social card and /pricing became hidden from search, one warning, and a Fix with agent button.">
     <div class="gr-diff__h" aria-hidden="true">
       <span class="gr-diff__ic">${I.rocket}</span>
@@ -311,7 +311,7 @@ const part = (text, i) => `<li class="gr-part${i ? ' mk-hide-n' : ''}">
     ${i === 0 ? `<div class="gr-media">${campaign('mk-social--post')}<p class="gr-alt"><em>${dot('ok')}ALT</em><span class="mk-hide-n">A dark bag of Winter Reserve on terracotta</span></p></div>` : ''}
   </div>
 </li>`;
-const POST = `<div class="mk ed--growth ed--design mk-post">
+const POST = `<div class="nwf ed--growth ed--design mk-post">
   <div class="aui gr-win gr-card gr-approve" role="img" aria-label="An approval card for a two-part Bluesky thread from @northwind.coffee: ${PARTS[0].length} and ${PARTS[1].length} of ${BSKY_MAX} characters, the campaign visual with alt text, and Approve and schedule for Wednesday at 9:00.">
     <p class="gr-approve__h" aria-hidden="true">${I.lock}<span><b>Post a 2-part thread on Bluesky</b><small>${I.bluesky}@northwind.coffee · 1 image</small></span></p>
     <ol class="gr-thread" aria-hidden="true">${PARTS.map(part).join('')}</ol>
@@ -377,7 +377,7 @@ const scPct = (a, b) => {
   return v > 0 ? `+${v}%` : v === 0 ? '0%' : `−${Math.abs(v)}%`;
 };
 const scMax = Math.max(...SC_ROWS.flatMap((r) => [r[1], r[2]]));
-const SEARCH = `<div class="mk ed--growth mk-sc">
+const SEARCH = `<div class="nwf ed--growth mk-sc">
   <div class="aui gr-win gr-sc mk-sc__win" role="img" aria-label="Search Console history for northwind.coffee, November 12 to December 9, with v1.4.2 and the v1.5.0 launch marked. In the two days after v1.5.0, /launch earned 4,120 impressions as a new page and site-wide impressions rose 24%, but only 0.9% of those impressions became clicks because its title is cut off in results.">
     <div class="gr-sc__chart" aria-hidden="true">
       <div class="gr-sc__h">
@@ -448,7 +448,7 @@ const FUNNEL = [
   { t: 'Created account', n: 219, p: 163, med: 'median 2m 40s' },
 ];
 const fnPct = (v) => `${v.toFixed(1)}%`;
-const MEASURE = `<div class="mk ed--insights mk-meas">
+const MEASURE = `<div class="nwf ed--insights mk-meas">
   <div class="aui ins-win mk-meas__live mk-hide-n" role="img" aria-label="Live now on northwind-web: 168 active visitors over the last 30 minutes, mostly from bsky.app with the winter-launch campaign, then google.com, x.com and linkedin.com.">
     <div class="ins-win__top" aria-hidden="true"><p class="ins-env"><b>Live now</b><span>northwind-web · last 30 min</span></p></div>
     <div class="ins-live__nums" aria-hidden="true">
@@ -486,7 +486,7 @@ const MEASURE = `<div class="mk ed--insights mk-meas">
 /** The Regular card at phone width, as it is and as the agent proposes it. */
 const regularCard = ({ line, button }) =>
   `<div class="nw nw--phone" data-hero="center" data-plans="row"><div class="nw-plans nw-plans--row"><div class="nw-card is-pop"><small>Regular<i>Most popular</i></small><b>$26<span>/ month</span></b><p>${line}</p><em class="nw-btn">${button}</em></div></div></div>`;
-const NEXT = `<div class="mk ed--insights ed--design mk-next">
+const NEXT = `<div class="nwf ed--insights ed--design mk-next">
   <div class="aui ins-win mk-card" role="img" aria-label="After v1.5.0, Started signup to Created account fell from 38% to 31%, most of it on phones. Claude read the shifts and the commits and proposes a Regular card that names Winter Reserve, beside the current one, to open in Design or as a draft pull request.">
     <div class="mk-next__cmp" aria-hidden="true">
       <div class="ins-dp__cell ins-dp__lead"><span>Started signup → Created account</span><b class="tnum"><s>38%</s>${I.arrowR}31%</b><em class="is-drop">−7 pts</em></div>
@@ -507,7 +507,7 @@ const NEXT = `<div class="mk ed--insights ed--design mk-next">
 
 /* ── Spotlight: a frozen preview link for a client, comments pinned to elements ──────────────────────────────────────── */
 
-const REVIEW = `<div class="mk ed--design mk-rev">
+const REVIEW = `<div class="nwf ed--design mk-rev">
   <div class="mk-rev__page" aria-hidden="true">${frameBox(
     launchPage({ vp: 'phone', hero: 'center' }),
     {
@@ -530,7 +530,7 @@ const REVIEW = `<div class="mk ed--design mk-rev">
 
 /* ── Spotlight: the queue and where it runs ───────────────────────────────── */
 
-const QUEUE = `<div class="mk ed--growth mk-runs">
+const QUEUE = `<div class="nwf ed--growth mk-runs">
   <div class="aui gr-win gr-queue mk-runs__win" role="img" aria-label="The Growth queue for northwind.coffee: three approved posts for Wednesday on Bluesky, X and LinkedIn. Crawls, Search Console history and scheduled posts run on office-mini, a Mac mini that stays on.">
     <div class="gr-queue__h" aria-hidden="true"><p><b>Social</b><small>Approved posts and when they go out</small></p></div>
     <div class="gr-queue__body mk-runs__list" aria-hidden="true">
@@ -579,7 +579,7 @@ const WAITING = [
   { g: I.branch, t: 'Draft pull request #331', s: 'The /launch title and the Regular card', b: 'Review' },
   { g: I.bluesky, t: 'Thread on Bluesky', s: 'Thu 9:00 · 2 posts · 1 image', b: 'Approve' },
 ];
-const TOGETHER = `<div class="mk ed--growth mk-tg">
+const TOGETHER = `<div class="nwf ed--growth mk-tg">
   <ul class="mk-tg__src mk-hide-n" aria-hidden="true">${SOURCES_L.map((c) => srcCard(c, 'l')).join('')}</ul>
   <div class="aui mk-tg__sess" role="img" aria-label="An agent session on northwind-web. Asked how the winter launch went, Claude reads the Design project, the Git history, the v1.5.0 deployment, the Insights funnel, the Growth crawl and Search Console history, and the sent social posts. It answers that visits are up 49% since v1.5.0, mostly from the Bluesky thread, and that two things hold signups back. Two results wait for a person: a draft pull request to review and a Bluesky thread to approve.">
     <div aria-hidden="true">${head({ mark: 'm:claude', title: 'Winter launch, first week', sub: 'northwind-web · Claude Code', more: false })}</div>

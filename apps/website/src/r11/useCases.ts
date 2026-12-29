@@ -346,13 +346,13 @@ export const USE_CASES: UseCaseRecord[] = [
     {
         slug: 'engineering-teams',
         featured: true,
-        label: 'Engineering teams & code review',
-        hint: 'Give a contractor scoped access, then remove it cleanly',
+        label: 'A contractor for one task',
+        hint: 'Exactly the access a task needs, gone when it’s done',
         summary: 'Invite a contractor, share the work and a credential they can use but not read, and remove it when the contract ends.',
         icon: 'team',
         mood: 'blue',
         palette: 'indigo',
-        eyebrow: 'USE CASE · ENGINEERING TEAMS & CODE REVIEW',
+        eyebrow: 'USE CASE · A CONTRACTOR FOR ONE TASK',
         title: 'Give a contractor the access a task needs.',
         lede: 'Invite a contractor under a Team role, share one session with steer access, let them use a credential without reading it, decide their requests yourself, and remove each grant when the work is done.',
         heroShot: {
@@ -365,7 +365,7 @@ export const USE_CASES: UseCaseRecord[] = [
         stepsEyebrow: 'FIVE STEPS',
         stepsTitle: 'From invite to offboarding.',
         stepsLede: 'Jordan Lee joins the Payments v2 rollout for three weeks. Each grant is separate, so each one comes off on its own.',
-        metaTitle: 'Happier for Engineering Teams · Contractor Access',
+        metaTitle: 'A Contractor for One Task: Access That Ends · Happier',
         metaDescription: 'Invite a contractor under a Team role, share a session to steer, grant a credential they can use but not read, and remove each grant when the work ends.',
         ogTitle: 'Give a contractor the access a task needs',
         ogDescription: 'Team roles, steer access, brokered credentials, separate approvals, and offboarding recorded in Home Activity.',
@@ -715,7 +715,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 q: 'How do I give a contractor less than this?',
-                a: 'Invite them as a guest and share one session or one credential at a time. The Engineering teams use case shows how.',
+                a: 'Invite them as a guest and share one session or one credential at a time. The use case about a contractor shows how.',
             },
         ],
         styles: ['use-cases/onboard'],
@@ -956,7 +956,7 @@ export const USE_CASES: UseCaseRecord[] = [
         lede: 'Attach a folder on an SSH host or Coder workspace, choose the machine or Dev Container the session runs on, open the remote service in Happier Browser Preview, and review the working-copy diff before you apply it.',
         heroShot: {
             kind: 'lab',
-            id: 'remote-workspaces/project-ok',
+            id: 'remote-workspaces/project-ok-ok',
             size: [2880, 1880],
             mcrop: [760, 90, 1240, 980],
             alt: 'Happier connected to a remote SSH workspace with live repository health and agent controls.',
@@ -990,11 +990,11 @@ export const USE_CASES: UseCaseRecord[] = [
                 featureSlug: '/features/machines',
                 featureLabel: 'Machines',
                 shot: {
-                    kind: 'demo',
-                    id: 'remote/place',
-                    ar: 1.0,
-                    w: 460,
-                    alt: 'The gpu-pool with three enrolled machines set to Least busy, vps-fra-2 chosen, and the Dev Container detected.',
+                    kind: 'lab',
+                    id: 'machines/picker-open',
+                    size: [2880, 1880],
+                    crop: [1200, 764, 840, 420],
+                    alt: 'Choosing where a session runs: a pool of three machines that picks the least busy, and two machines that are online.',
                 },
             },
             {
@@ -1114,7 +1114,7 @@ export const USE_CASES: UseCaseRecord[] = [
         },
         heroCaption: 'Steer a running session by voice and pick it up on any device.',
         stepsEyebrow: 'SIX STEPS',
-        stepsTitle: 'A fix, from the train to the merge.',
+        stepsTitle: 'A fix, without the desk.',
         stepsLede: 'A small fix runs on your devbox while you are away from your desk. You start it, answer it and check it from your phone.',
         metaTitle: 'Code from Anywhere · Phone, Voice and Push | Happier',
         metaDescription: 'Start a coding session on your own machine from your phone, answer requests from notifications, steer by voice, check the terminal and review the diff.',
@@ -1127,11 +1127,11 @@ export const USE_CASES: UseCaseRecord[] = [
                 featureSlug: '/features/mobile',
                 featureLabel: 'Mobile & tablet',
                 shot: {
-                    kind: 'demo',
-                    id: 'go/new',
-                    ar: 0.8,
-                    w: 380,
-                    alt: 'New Session on a phone: devbox online, checkout-web chosen, and a prompt to fix the cart badge count.',
+                    kind: 'lab',
+                    id: 'machines/picker-open',
+                    size: [2880, 1880],
+                    crop: [1200, 908, 840, 512],
+                    alt: 'Choosing the machine for a new session: devbox is online and chosen, two others are online, and studio is offline.',
                 },
             },
             {
@@ -1196,7 +1196,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     id: 'go/inbox',
                     ar: 0.8,
                     w: 380,
-                    alt: 'The Inbox on a phone with a review snoozed until 17:00, a finished session and a question that needs you.',
+                    alt: 'The Inbox on a phone with a review snoozed until Monday, a finished session and a question that needs you.',
                 },
             },
         ],
@@ -1305,7 +1305,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 },
             },
             {
-                title: 'Check your Account’s encryption mode and pair a device',
+                title: 'Check the encryption, then pair a device',
                 detail: 'Your Account shows its encryption mode. Open Settings → Add your phone on your computer and scan the code with Happier on your phone. After pairing, your phone appears under devices.',
                 featureSlug: '/security',
                 featureLabel: 'Security',
@@ -1391,6 +1391,12 @@ export const USE_CASES: UseCaseRecord[] = [
                 why: 'Enroll and re-pair the machines that run sessions.',
                 icon: 'machines',
             },
+            {
+                slug: '/use-cases/company-onboarding',
+                label: 'Company sign-in & directory',
+                why: 'Birgit’s other day: people come and go with the company’s own list.',
+                icon: 'key',
+            },
         ],
         setupDocHref: 'https://docs.happier.dev/self-hosting/quickstart',
         setupDocLabel: 'Self-hosting quickstart',
@@ -1436,8 +1442,8 @@ export const USE_CASES: UseCaseRecord[] = [
         },
         heroCaption: 'A computer you are helping shows up as an ordinary session in your list, right beside your own work.',
         stepsEyebrow: 'FIVE STEPS',
-        stepsTitle: 'From “my laptop won’t build” to a fixed machine and closed access.',
-        stepsLede: 'A support engineer helps on a colleague’s laptop without installing Happier there or asking for a password.',
+        stepsTitle: 'From “it doesn’t work” to a fixed computer and closed access.',
+        stepsLede: 'A support engineer helps on a colleague’s laptop, a daughter on her father’s. Nobody installs Happier there, and nobody asks for a password.',
         metaTitle: 'Happier for IT & Remote Support · Temporary Computers',
         metaDescription:
             'Send one verified Happier Runner package. They review and approve, your own agents diagnose their computer, and access ends when the session stops.',
@@ -1451,11 +1457,11 @@ export const USE_CASES: UseCaseRecord[] = [
                 featureSlug: '/features/machines',
                 featureLabel: 'Machines',
                 shot: {
-                    kind: 'lab',
-                    id: 'machines/picker-open',
-                    mcrop: [1080, 560, 1020, 1500],
-                    size: [2880, 2080],
-                    alt: 'Happier New Session machine picker listing your machines, shared machines, and ways to connect another computer.',
+                    kind: 'demo',
+                    id: 'support/package',
+                    ar: 1.1,
+                    w: 460,
+                    alt: 'New Session preparing a package for a temporary Windows computer: they choose the folder, it expires in 24 hours, then Save or share package.',
                 },
             },
             {
@@ -1464,15 +1470,16 @@ export const USE_CASES: UseCaseRecord[] = [
                 featureSlug: '/features/agents',
                 featureLabel: 'Agents & subagents',
                 shot: {
-                    kind: 'real',
-                    id: 'session-view.hero',
-            crop: [1039, 300, 1502, 1300],
-                    alt: 'Happier live session view showing the agent transcript and its tool activity.',
+                    kind: 'demo',
+                    id: 'support/runner',
+                    ar: 0.95,
+                    w: 460,
+                    alt: 'Happier Runner on the other computer: who is asking, the folder, the agent, a sealed key and the prompt, with Allow and Decline.',
                 },
             },
             {
                 title: 'Let your agent diagnose it on their machine',
-                detail: 'Ask the agent why the build fails. It reads logs, runs commands, and proposes a fix on their computer while you steer from your desk or phone and answer anything your permission settings ask about.',
+                detail: 'Ask the agent why the build fails, or why the photo program won’t open. It reads logs, runs commands, and proposes a fix on their computer while you steer from your desk or phone and answer anything your permission settings ask about.',
                 featureSlug: '/features/terminal',
                 featureLabel: 'Terminal',
                 shot: {
@@ -1502,11 +1509,11 @@ export const USE_CASES: UseCaseRecord[] = [
                 featureSlug: '/features/reviews',
                 featureLabel: 'Code reviews',
                 shot: {
-                    kind: 'lab',
-                    id: 'reviews/session-finished',
-                    mcrop: [1060, 100, 1100, 800],
-                    size: [2880, 1880],
-                    alt: 'Finished Happier session summarising edited files and passing tests, with an offer to review the changes.',
+                    kind: 'demo',
+                    id: 'support/stop',
+                    ar: 1.9,
+                    w: 460,
+                    alt: 'Happier Runner on the other computer: stopping ends the session there and revokes the Runner’s access. Keep open or Stop Session.',
                 },
             },
         ],
@@ -1734,7 +1741,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Save what you learned for the next session',
-                detail: 'Save the takeaway to the Project’s SEO kit. Associated sessions receive the context you attach and allow, so the session that drafts the next change starts with the keywords and what this launch taught you.',
+                detail: 'Save the takeaway to the Project’s SEO kit. Associated sessions receive the context you attach and allow, so the session that drafts the next change starts with the keywords and what this launch taught you. Two ideas for it? Try both in an A/B test.',
                 featureSlug: '/features/sessions',
                 featureLabel: 'Sessions',
                 shot: {
@@ -1824,6 +1831,12 @@ export const USE_CASES: UseCaseRecord[] = [
                 icon: 'chart',
             },
             {
+                slug: '/features/ab-testing',
+                label: 'A/B testing',
+                why: 'Two ideas for the next change? Show each to some of your visitors and keep the one that works.',
+                icon: 'flask',
+            },
+            {
                 slug: '/features/browser',
                 label: 'Browser',
                 why: 'Check the pull request preview in the browser panel beside the session.',
@@ -1850,7 +1863,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 a: 'Yes. Link the existing site for crawls and Search Console, and import Figma JSON exports into Design; the import lists anything it approximated.',
             },
         ],
-        styles: ['features/design', 'features/growth', 'features/insights', 'use-cases/marketing'],
+        styles: ['features/design', 'features/growth', 'features/insights', 'use-cases/northwind'],
     },
     {
         slug: 'orchestration',
@@ -2057,7 +2070,7 @@ export const USE_CASES: UseCaseRecord[] = [
         mood: 'calm',
         palette: 'moss',
         eyebrow: 'USE CASE · PROJECT CONTEXT',
-        title: 'Give every associated session a project starting point.',
+        title: 'What everybody here knows, every new session knows, too.',
         lede: 'Save the brand kit, design system, SEO kit and Project Memory once, in the order and budget you choose. Every associated coding session starts with the Project Context it can access.',
         heroShot: {
             kind: 'demo',
@@ -2072,7 +2085,7 @@ export const USE_CASES: UseCaseRecord[] = [
         stepsLede: 'Associated sessions receive the context you attach and allow. Access, scope and budget decide what each one reads.',
         metaTitle: 'Project Context for Every Coding Session · Happier',
         metaDescription: 'Save a brand kit, design system, SEO kit and Project Memory once. Every associated session starts with the context it can access, in your order and budget.',
-        ogTitle: 'Give every associated session a project starting point',
+        ogTitle: 'What everybody here knows, every new session knows, too',
         ogDescription: 'Brand kit, design system, SEO kit and Project Memory saved once, with order, budget and separate document access.',
         steps: [
             {
@@ -2267,12 +2280,11 @@ export const USE_CASES: UseCaseRecord[] = [
                 featureSlug: '/features/sessions',
                 featureLabel: 'Sessions',
                 shot: {
-                    kind: 'lab',
-                    id: 'voice/island',
-                    size: [2880, 1880],
-                    crop: [2150, 230, 650, 1000],
-                    mcrop: [2150, 230, 650, 760],
-                    alt: 'The Companion during a call: Voice speaking, the Relay retry session it is watching, and Mute, Interrupt and End.',
+                    kind: 'demo',
+                    id: 'voice/include',
+                    ar: 1.9,
+                    w: 460,
+                    alt: 'Get updates from this session: Include in Voice is on, and one notification when it next needs you.',
                 },
             },
             {
@@ -2599,7 +2611,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 a: 'Any coding session in the Project: Claude Code, Codex, OpenCode, and the other agents Happier runs.',
             },
         ],
-        styles: ['features/design', 'use-cases/marketing', 'use-cases/stories'],
+        styles: ['features/design', 'use-cases/northwind', 'use-cases/stories'],
     },
     {
         slug: 'client-review',
@@ -2760,7 +2772,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 a: 'Design revisions, Markdown documents and other Artifacts, and read-only Workflow maps. Link comments are available where the link sheet offers them.',
             },
         ],
-        styles: ['features/design', 'features/artifacts', 'use-cases/marketing', 'use-cases/stories'],
+        styles: ['features/design', 'features/artifacts', 'use-cases/northwind', 'use-cases/stories'],
     },
     {
         slug: 'multi-client-delivery',
@@ -2845,7 +2857,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Send them a frozen review link',
-                detail: 'Publish the reviewed revision and send the link. The client opens it without an account, and your later edits stay private until you publish again.',
+                detail: 'Publish the reviewed revision and send the link, scoped to their Project. The client opens it without an account. Your later edits and your private comments stay with you until you publish again.',
                 featureSlug: '/features/artifacts',
                 featureLabel: 'Artifacts',
                 shot: {
@@ -2926,7 +2938,7 @@ export const USE_CASES: UseCaseRecord[] = [
         styles: [
             'features/design',
             'features/artifacts',
-            'use-cases/marketing',
+            'use-cases/northwind',
             'use-cases/stories',
         ],
     },
@@ -2939,7 +2951,7 @@ export const USE_CASES: UseCaseRecord[] = [
         mood: 'blue',
         palette: 'indigo',
         eyebrow: 'USE CASE · COMPANY SIGN-IN',
-        title: 'Bring your own sign-in and provision teams from your directory.',
+        title: 'Your directory decides who is in, and where.',
         lede: 'Connect your identity provider, map directory groups to Happier Teams, set default sharing and history horizons, and audit administrative changes in Home Activity.',
         heroShot: {
             kind: 'media',
@@ -2961,8 +2973,8 @@ export const USE_CASES: UseCaseRecord[] = [
             'Company sign-in, directory groups mapped to Teams, sharing defaults, and an audit trail of administrative changes.',
         steps: [
             {
-                title: 'Configure company sign-in through OIDC or WorkOS',
-                detail: 'Connect your identity provider to your Home, test the sign-in, and require it for Team work. Members sign in with the credentials they already use at work.',
+                title: 'Let people in with the account they have',
+                detail: 'Connect your identity provider to your Home through OIDC or WorkOS, test the sign-in, and require it for Team work. Members sign in with the credentials they already use at work.',
                 featureSlug: '/features/managed-sign-in',
                 featureLabel: 'Company sign-in',
                 shot: {
@@ -2975,7 +2987,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 },
             },
             {
-                title: 'Map directory groups to Team memberships and Groups',
+                title: 'Give every directory group its place',
                 detail: 'Map upstream directory groups such as Release Engineering to Happier Team memberships and flat Groups. People who join or leave the group follow it.',
                 featureSlug: '/features/teams',
                 featureLabel: 'Teams',
@@ -2989,7 +3001,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 },
             },
             {
-                title: 'Choose how new Team sessions are shared and what newcomers see',
+                title: 'Decide what is shared, and what newcomers see',
                 detail: 'Decide whether new Team sessions start Private, Shared, or Always shared, who can share outside the Team, and set history access to From joining.',
                 featureSlug: '/features/teams',
                 featureLabel: 'Teams',
@@ -3003,7 +3015,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 },
             },
             {
-                title: 'Review reconciled members and administrative events',
+                title: 'See who came, who left and who changed what',
                 detail: 'Check who arrived from the directory and what they can see, then review administrative changes in Home Activity.',
                 featureSlug: '/enterprise',
                 featureLabel: 'Enterprise',
@@ -3109,6 +3121,12 @@ export const USE_CASES: UseCaseRecord[] = [
                 label: 'Self-hosting',
                 why: 'Run the Home your company signs in to on your own infrastructure.',
                 icon: 'cloud',
+            },
+            {
+                slug: '/use-cases/self-hosted',
+                label: 'Your own Home',
+                why: 'Birgit’s other day: the same company, with everything kept on its own servers.',
+                icon: 'inbox',
             },
         ],
         setupDocHref: 'https://docs.happier.dev/self-hosting/auth-enterprise-identity',
@@ -3486,7 +3504,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 a: 'Yes. Happier Analytics sits beside them; use whichever tools you already run.',
             },
         ],
-        styles: ['features/insights', 'use-cases/marketing'],
+        styles: ['features/insights', 'use-cases/northwind'],
     },
     {
         slug: 'your-stack-your-choice',
@@ -3562,7 +3580,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Build or install your own plugin, and uninstall added ones anytime',
-                detail: 'Build a team plugin with the Plugin SDK, or install one from the Store. Updates show what changed; added packages uninstall whenever you want.',
+                detail: 'Build a team plugin with the Plugin SDK, or install one from the Store. Updates show what changed, and where you edited a file, you choose yours or theirs. Added packages uninstall whenever you want.',
                 featureSlug: '/features/plugins',
                 featureLabel: 'Plugins',
                 shot: {
@@ -3626,7 +3644,7 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 icon: 'cube',
                 title: 'A workspace without clutter',
-                detail: 'Turn off what you do not use and it disappears, with its data kept for later.',
+                detail: 'Everything installed, on every machine and project, is in one list you control. Turn off what you do not use and it disappears, with its data kept for later.',
                 href: '/features/plugins',
             },
             {
@@ -4205,7 +4223,7 @@ export const USE_CASES: UseCaseRecord[] = [
         heroCaption: 'You circled the red part. Voice marked what to do about it.',
         stepsEyebrow: 'SIX STEPS',
         stepsTitle: 'From “why is this red?” to fixed.',
-        stepsLede: 'Maya runs a small shop. A payout failed, and the admin page doesn’t say what to do.',
+        stepsLede: 'Two people are stuck this morning. Emil stands at a ticket machine. Maya runs a small shop: a payout failed, and the admin page doesn’t say what to do.',
         metaTitle: 'Voice That Sees Your Screen and Guides You · Happier',
         metaDescription: 'Share one window with Happier Voice, circle what you mean and ask. It explains, points at the next step, or does it for you while you keep control.',
         ogTitle: 'Have Voice guide you through an app',
@@ -4365,6 +4383,12 @@ export type UseCaseGroup = { id: string; label: string; say: string; slugs: stri
 /** /use-cases sections, in order. Every story belongs to exactly one group (checked by its test). */
 export const USE_CASE_GROUPS: UseCaseGroup[] = [
     {
+        id: 'everyday',
+        label: 'Without writing code',
+        say: 'A shop, a price in a spreadsheet, a report that comes back every month, and somebody who shows you where to press.',
+        slugs: ['repeat-a-report', 'voice-guides-you'],
+    },
+    {
         id: 'code',
         label: 'Code and orchestrate',
         say: 'From one goal to accepted work, a coordinator for your sessions, parallel agents, PR queues, your own assistant, voice and your phone.',
@@ -4373,8 +4397,8 @@ export const USE_CASE_GROUPS: UseCaseGroup[] = [
     {
         id: 'create',
         label: 'Design, share, and grow',
-        say: 'Designs that become reviewed pull requests, frozen client reviews, a Project per client, launches measured against each release, and reports that repeat.',
-        slugs: ['design-to-code', 'client-review', 'multi-client-delivery', 'marketing', 'repeat-a-report'],
+        say: 'Designs that become reviewed pull requests, frozen client reviews, a Project per client, launches measured against each release, and pages your visitors choose.',
+        slugs: ['design-to-code', 'client-review', 'multi-client-delivery', 'marketing'],
     },
     {
         id: 'teams',
@@ -4385,7 +4409,7 @@ export const USE_CASE_GROUPS: UseCaseGroup[] = [
     {
         id: 'operate',
         label: 'Servers, data, and your stack',
-        say: 'Server incident recovery, deploy-aware analytics, remote compute, temporary support, on-screen help, and modular plugins.',
-        slugs: ['servers-and-incidents', 'deploy-analytics-and-data', 'remote-dev', 'it-support', 'voice-guides-you', 'your-stack-your-choice'],
+        say: 'Server incident recovery, deploy-aware analytics, remote compute, temporary support, and modular plugins.',
+        slugs: ['servers-and-incidents', 'deploy-analytics-and-data', 'remote-dev', 'it-support', 'your-stack-your-choice'],
     },
 ];
