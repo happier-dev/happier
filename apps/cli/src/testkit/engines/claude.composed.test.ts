@@ -560,19 +560,25 @@ it('keeps the Session permission mode when the person stops from a Claude permis
 }));
 
 it.each(['kept', 'one-time', 'background'] as const)(
-  'publishes a read-only refusal in the %s Claude Run transcript',
+  'continues a %s Claude Run after Read only refuses a write',
   scope => withClaudeEngine(async engine => {
     const { vendor } = engine;
     const run = await startRun(engine, 'Revise the draft', {
       permissionMode: 'read_only',
-      ...(scope === 'background' ? { provedStarter: true } : { attached: createRunParentSession(engine) }),
+      delegate: true,
+      ...(scope === 'background'
+        ? { provedStarter: true }
+        : { attached: createRunParentSession(engine), delegatedByParent: true, notifyParentOnCompletion: true }),
       ...(scope === 'one-time' ? { bounded: true } : {}),
     });
     try {
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
-      expect(await vendor.readToolApproval('Edit', {
+      const refusal = await vendor.readToolApproval('Edit', {
         file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised',
-      })).toMatchObject({ behavior: 'deny' });
+      });
+      expect(refusal).toMatchObject({ behavior: 'deny', message: expect.any(String) });
+      expect(refusal).not.toHaveProperty('interrupt');
+      expect(vendor.stops).toBe(0);
       const expectStoredRefusal = async () => {
         const state = createReducer();
         const messages = scope === 'background'
@@ -592,13 +598,76 @@ it.each(['kept', 'one-time', 'background'] as const)(
         })]);
       };
       await vi.waitFor(expectStoredRefusal);
-      await vendor.say('The draft is unchanged.');
+      const summary = 'The draft is unchanged.';
+      await vendor.say(scope === 'one-time' ? `${summary}\n\n${JSON.stringify({ summary, deliverables: [] })}` : summary);
       await vendor.finishTurn();
       expect((await run.outcome()).status).toBe('completed');
       await expectStoredRefusal();
     } finally { await run.dispose(); }
   }),
 );
+
+it.each(['kept', 'one-time', 'background'] as const)(
+  'continues a %s Claude Run in Plan after the person declines an edit',
+  scope => withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    const run = await startRun({ ...engine, acpSessionModeId: 'plan' }, 'Revise the draft', {
+      delegate: true,
+      ...(scope === 'background'
+        ? { provedStarter: true }
+        : { attached: createRunParentSession(engine), delegatedByParent: true, notifyParentOnCompletion: true }),
+      ...(scope === 'one-time' ? { bounded: true } : {}),
+    });
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      const approval = vendor.readToolApproval('Edit', {
+        file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised',
+      });
+      void approval.catch(() => undefined);
+      expect(vendor.readEffectivePermissionMode()).toBe('plan');
+      await run.answer('denied');
+      const refusal = await approval;
+      expect(refusal).toMatchObject({ behavior: 'deny' });
+      expect(refusal).not.toHaveProperty('interrupt');
+      expect(vendor.stops).toBe(0);
+      const summary = 'The draft is unchanged.';
+      await vendor.say(scope === 'one-time' ? `${summary}\n\n${JSON.stringify({ summary, deliverables: [] })}` : summary);
+      await vendor.finishTurn();
+      expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    } finally { await run.dispose(); }
+  }),
+);
+
+it('names an unrequested tool abort in the Claude Run and its parent report', () => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const run = await startRun(engine, 'Revise the draft', {
+    permissionMode: 'read_only', delegate: true, notifyParentOnCompletion: true,
+    attached: createRunParentSession(engine), delegatedByParent: true,
+  });
+  const reason = 'Claude ended the turn while processing a tool.';
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    expect(await vendor.readToolApproval('Edit', {
+      file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised',
+    })).toMatchObject({ behavior: 'deny' });
+    // The closed-box process reports an aborted tool with a machine diagnostic.
+    // There is no Stop from Happier for this turn.
+    await vendor.replay!([{
+      type: 'result', subtype: 'error_during_execution', is_error: true, stop_reason: 'tool_use',
+      terminal_reason: 'aborted_tools', session_id: '$conversation', uuid: '$id',
+      errors: ['[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use'],
+    }]);
+    await expect(run.outcome()).resolves.toMatchObject({ status: 'failed' });
+    const issue = {
+      code: 'claude_error_during_execution',
+      failureCause: expect.objectContaining({ providerErrorMessage: reason }),
+    };
+    expect.soft(await run.readAppRun()).toMatchObject({
+      run: { inputTurns: { last: { state: 'failed', error: { runtimeIssueV1: issue } } } },
+    });
+    expect.soft((await run.takeParentWorkerUpdate())?.update).toMatchObject({ ownerState: 'failed', runtimeIssueV1: issue });
+  } finally { await run.dispose(); }
+}));
 
 it('offers a Claude plan approval in a kept Run without requiring a Session mode change', () => withClaudeEngine(async engine => {
   const { vendor } = engine;
