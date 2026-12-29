@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ManagedServiceHttpHealthAlternative, ManagedServiceHttpHealthResponse } from '@happier-dev/plugin-sdk/managed-services';
 
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
@@ -347,9 +348,11 @@ async function probeOpenCodeServerDialect(read: ReadOpenCodeHealth, releasedFirs
 function readOpenCodePreviewOutage(probe: OpenCodeHealthProbe['probe']): Error | null {
   if (probe.status === null) return null;
   if (probe.status < 500 && probe.error === undefined) return null;
-  return new Error('OpenCode managed endpoint did not identify a healthy server dialect', {
-    cause: probe.error ?? new Error(`OpenCode preview health returned HTTP ${probe.status}`),
-  });
+  return new PluginError({
+    code: 'opencode_managed_server_unhealthy',
+    message: 'OpenCode managed endpoint did not identify a healthy server dialect',
+    retryable: true,
+  }, { cause: probe.error ?? new Error(`OpenCode preview health returned HTTP ${probe.status}`) });
 }
 
 /** External reads require a shaped answer before choosing session routes. */

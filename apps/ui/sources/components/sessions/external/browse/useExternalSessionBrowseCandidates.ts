@@ -469,7 +469,10 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
                 }
                 if (!append) setCandidateDeleteSupported(false);
                 if (!append) setAutoLinkPolicyScope(null);
-                setError(resolveExternalSessionBrowseRpcErrorMessage(result.errorCode, 'list', { agentName: agentNameRef.current }));
+                setError(resolveExternalSessionBrowseRpcErrorMessage(result.errorCode, 'list', {
+                    agentName: agentNameRef.current,
+                    agentError: result.error,
+                }));
                 if (!append) {
                     if (!preserveExistingCandidatesOnFailure) {
                         setCandidates([]);

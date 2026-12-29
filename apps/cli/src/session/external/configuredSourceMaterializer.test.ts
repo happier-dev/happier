@@ -16,6 +16,7 @@ import {
   type PluginAgentContributionV2,
 } from '@happier-dev/protocol';
 import type { AgentExternalSessionsContribution } from '@happier-dev/plugin-sdk/sessions/external';
+import { ExternalSessionsCandidatesListResponseSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { deriveLinkFromHostedMetadata } from '@happier-dev/agents';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -66,6 +67,7 @@ import { applyConnectedServiceStateSharingDescriptor } from '@/daemon/connectedS
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExternalSessionSourceSurface } from '@/session/actions/externalSessions/providerOpsResolution';
+import { mapExternalSessionProviderFailureToExternalSessionsError } from '@/session/actions/externalSessions/responseErrors';
 import { validateExternalMachineSource } from '@/api/session/external/security/validateExternalMachineSource';
 import { loadLinkedExternalSessionFromRaw } from '@/api/session/external/takeover/loadLinkedExternalSession';
 import { ensureExternalSessionLink } from '@/api/session/external/linking/ensureExternalSessionLink';
@@ -1655,6 +1657,37 @@ describe('configured external-session source materializer', () => {
       for (const handle of fileHandles) await handle.close();
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it('reports the attached OpenCode health refusal through the history response and lists again after recovery', async () => {
+    const contributionPath = '../../../../../packages/plugins/opencode/src/agent/surfaces/sessions/external/contribution.js';
+    const { createOpenCodeExternalSessionsContribution } = await import(contributionPath);
+    const source = { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096', directory: '/repo' };
+    let healthy = false;
+    const ops = providerOpsFromRealContribution(createOpenCodeExternalSessionsContribution({ env: {} }),
+      { pluginId: OPENCODE_PLUGIN_MANIFEST.id, agentId: 'opencode' }, async () => async ({ pathAndQuery }) => {
+        const path = pathAndQuery.split('?')[0];
+        const response = path === '/api/health' && !healthy
+          ? new Response('private proxy diagnostics', { status: 503 })
+          : path === '/api/info' && healthy
+            ? Response.json({ version: '2.6.7', pid: 123, urls: [], paths: {} })
+            : path === '/api/session' && healthy
+              ? Response.json({ data: [{ id: 'existing', time: { created: 1, updated: 2 }, location: { directory: '/repo' } }] })
+              : new Response(null, { status: 404 });
+        return { ok: response.ok, status: response.status, statusText: response.statusText,
+          headers: Object.fromEntries(response.headers), body: response.body };
+      });
+
+    const refusal = await ops.listCandidates({ source, limit: 10 }).catch((error: unknown) =>
+      mapExternalSessionProviderFailureToExternalSessionsError(error));
+    expect(ExternalSessionsCandidatesListResponseSchema.parse(refusal)).toEqual({
+      ok: false, errorCode: 'agent_error', error: 'opencode_managed_server_unhealthy', retryable: true,
+    });
+
+    healthy = true;
+    await expect(ops.listCandidates({ source, limit: 10 })).resolves.toMatchObject({
+      candidates: [{ remoteSessionId: 'existing' }],
+    });
   });
 
   it('reopens the retained OpenCode Session from the exact store its native start selected', async () => {

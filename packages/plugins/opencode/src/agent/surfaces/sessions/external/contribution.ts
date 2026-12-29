@@ -1,3 +1,4 @@
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type {
   AgentExternalSessionCandidate,
   AgentExternalSessionLinkData,
@@ -16,6 +17,7 @@ import type {
 import {
   createAgentExternalSessionsProducerOverflowFailure,
   getAgentExternalSessionsInvocationFailure,
+  isAgentExternalSessionsFailureCode,
   isAgentExternalSessionsResultWithinByteBudget,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import {
@@ -322,12 +324,12 @@ function operationFailure(
   error: unknown,
   fallbackMessage: string,
 ): AgentExternalSessionsResult<never> {
-  return invocationFailure(invocation)
-    ?? failed(
-      'agent_unavailable',
-      error instanceof Error ? error.message : fallbackMessage,
-      true,
-    );
+  const refusal = invocationFailure(invocation);
+  if (refusal) return refusal;
+  if (isPluginError(error) && isAgentExternalSessionsFailureCode(error.code)) {
+    return failed(error.code, error.message, error.retryable);
+  }
+  return failed('agent_unavailable', error instanceof Error ? error.message : fallbackMessage, true);
 }
 
 /**

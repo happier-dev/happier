@@ -1761,6 +1761,25 @@ describe('ExternalSessionsBrowseScreen', () => {
         expect(text).not.toContain('Machine RPC timed out');
     });
 
+    it('shows the existing unhealthy-service message for an attached OpenCode history refusal', async () => {
+        candidatesListSpy.mockResolvedValue({
+            ok: false,
+            errorCode: 'agent_error',
+            error: 'opencode_managed_server_unhealthy',
+            retryable: true,
+        });
+        const { ExternalSessionsBrowseScreen } = await externalSessionsBrowseScreenModulePromise;
+        const screen = await renderScreen(<ExternalSessionsBrowseScreen
+            lockScope={{ serverId: serverA, machineId: 'machine-1', providerId: 'opencode',
+                source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096' } }}
+        />);
+
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(screen.getTextContent()).toContain('projects.deployments.overviewStatus.serviceUnhealthy');
+        });
+    });
+
     it('maps typed candidate-list failures without rendering daemon-owned messages', async () => {
         candidatesListSpy.mockResolvedValue({
             ok: false,
