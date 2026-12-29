@@ -801,6 +801,54 @@ describe('editor workflow composer', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each([
+        { consent: 'trusted', waitsForStart: false }, { consent: 'review_required', waitsForStart: true },
+    ] as const)('starts a listed repository file from its row in its own checkout ($consent)', async ({ consent, waitsForStart }) => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { WorkflowRepositorySection, WorkflowRepositoryTarget } = await import('../library/WorkflowRepositorySection');
+        const { WorkflowRunComposer } = await import('../run/WorkflowRunComposer');
+        const { HostCollection } = await import('@happier-dev/plugin-ui');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the active Account');
+        const project = { machineId: 'machine-1', directory: '/repo', workspaceRefId: 'shop' };
+        const file = (name: string) => ({ workflow: `repo:.happier/workflows/${name}.yaml`, path: `.happier/workflows/${name}.yaml` });
+        const checkout = { ...file('checkout'), digest: 'a'.repeat(64), consent };
+        const definition = createWorkflowDefinitionFixture({ inputs: [], blocks: [{ kind: 'code', id: 'pay', code: 'return 1;', input: [] }] });
+        const runOrigin = new URL(appliedHome.serverUrl).origin;
+        const answers = [runBoundaries.get(runOrigin)!];
+        for (const [actionId, execute] of [
+            ['workflow.definition.list', () => ({ definitions: [], repoWorkflows: [{ ...checkout, status: 'available', title: 'Checkout' },
+                { ...checkout, ...file('all-tests'), status: 'available', purpose: 'suite' }, { ...file('broken'), status: 'unavailable', errorCode: 'content_unavailable' }] })],
+            ['workflow.definition.get', () => ({ ...checkout, yaml: 'kind: happier.workflow',
+                document: { kind: 'happier.workflow', version: 1, title: 'Checkout', definition } })],
+        ] as const) answers.push(await answerExternalActionAccountForHome(home, appliedHome.serverId, { machineId: project.machineId, tokenEpoch: 0, actionId, execute }));
+        runBoundaries.set(runOrigin, { ...answers[0]!, async handle(url, init) {
+            for (const answer of answers) { const response = await answer.handle(url, init); if (response) return response; }
+            return undefined;
+        } });
+        runStart.mockImplementation(async request => ({ admission: 'created', run: createWorkflowRunSummaryFixture({ id: request.runId }) }));
+        const screen = await renderScreen(<AppPaneProvider><WorkflowRepositorySection lifetime={lifetime} needle="" onNewWorkflow={() => {}} /></AppPaneProvider>);
+        try {
+            await act(async () => screen.root.findByType(WorkflowRepositoryTarget).props.onChange(project));
+            const list = () => screen.findAllByType(HostCollection).find(node => node.props.scroll === 'page')?.props;
+            const rows = () => list()?.model.sections.flatMap((section: { items: unknown[] }) => section.items) ?? [];
+            await waitForHomeGovernance(() => expect(rows()).toHaveLength(3));
+            const [saved, suite, broken] = rows().map((row: unknown) => list()!.useRowActions(row));
+            expect(suite.secondaryActions.map((action: { id: string }) => action.id)).toEqual(['run', 'chooseTests']);
+            expect(broken.secondaryActions).toMatchObject([{ id: 'run', disabled: true }]);
+            await act(async () => saved.onSecondaryAction('run'));
+            if (waitsForStart) {
+                await waitForHomeGovernance(() => expect(screen.findHostByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+                expect(screen.root.findByType(WorkflowRunComposer).props).toMatchObject({ workflowName: 'Checkout', machineId: 'machine-1', directory: '/repo' });
+                expect(startRequests()).toEqual([]);
+                await screen.pressByTestIdAsync('workflow-run-inputs-run');
+            }
+            await waitForHomeGovernance(() => expect(startRequests()).toMatchObject([{ source: { kind: 'repo', workflow: checkout.workflow } }]));
+            expect(runStart.mock.calls[0]?.[1]).toMatchObject(project);
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowRunComposer)).toHaveLength(0));
+        } finally { await screen.unmount(); }
+    });
+
     it('rereads an open repository catalog once for its workflow directory and never for unrelated invalidations', async () => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { acknowledgeWorkspaceFileWrites } = await import('@/sync/domains/workspaces/files/workspaceFileAcknowledgements');

@@ -60,7 +60,7 @@ import {
     useWorkflowRunWindow,
     type WorkflowLibraryDefinition,
 } from './workflowLibraryReads';
-import { WorkflowRunStripView } from './WorkflowRunStripView';
+import { renderWorkflowRowNote, WorkflowRunStripView } from './WorkflowRunStripView';
 import { readCollectionPluginDetails, useCollectionListExtensions } from '@/components/ui/lists/collection/useCollectionListExtensions';
 import { buildWorkflowLibraryCard, buildWorkflowLibraryFields, readWorkflowLibraryRowFacts, readWorkflowLibraryRowMarks, readWorkflowLineThree, resolveWorkflowRowDetails, workflowLibraryExtensionFacts, workflowCardDetailChoices,
     WorkflowLibraryStateWord, readWorkflowLibraryLineTrigger, type WorkflowLibraryRowFacts } from './workflowLibraryCells';
@@ -498,6 +498,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                         </>}
                         <WorkflowRepositorySection lifetime={libraryView.lifetime} needle={needle}
                             showRecentRuns={resolveWorkflowRowDetails(display.details).recentRuns}
+                            presentation={display.presentation === 'list' ? 'list' : 'table'}
                             onNewWorkflow={newWorkflow} />
                         {firstVisit ? (
                             <View style={styles.importLine}>
@@ -690,7 +691,7 @@ function useLibraryAnatomy(
         }),
         // A plugin row's read-only fact is its group's description, not a per-row note (F9). The table draws no Reason
         // column: its rows keep one height, so the reason follows the name on its line, quiet (UI refinements 21:44Z, 6b).
-        ...(table ? { titleSuffix: (row: LibraryRow) => readLibraryRowReason(row) ?? (rowDetails.recentRuns ? readFacts(row).testStop : null) } : { reason: readLibraryRowReason }),
+        ...(table ? { titleSuffix: (row: LibraryRow) => renderWorkflowRowNote(readLibraryRowReason(row) ?? (rowDetails.recentRuns ? readFacts(row).testStop : null)) } : { reason: readLibraryRowReason }),
         // The compact trigger cell keeps one line. The row announces the full summary and opens the trigger details.
         accessibilityLabel: (row) => {
             const title = rowTitle(row);

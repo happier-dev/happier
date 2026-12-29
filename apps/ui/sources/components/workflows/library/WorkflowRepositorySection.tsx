@@ -2,7 +2,7 @@ import * as React from 'react';
 import { WORKFLOW_LIBRARY_MIN_WIDTH_PX } from './workflowLibraryMetrics';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { HostCollection as Collection, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
+import { HostCollection as Collection, useHappierCollection, type CollectionAnatomy, type CollectionRowActions } from '@happier-dev/plugin-ui';
 import { WORKFLOW_REPOSITORY_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { useIsPresented, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useNavigateToProjectOpen } from '@/components/projects/activation/projectOpenPresentation';
@@ -37,8 +37,9 @@ import { describeWorkflowRunState } from '../presentation/workflowLifecyclePrese
 import { resolveWorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { useRepositoryWorkflowCatalog, type RepositoryWorkflowCatalogRow } from './useRepositoryWorkflowCatalog';
 import { repositoryWorkflowSummaryId, useRepositoryWorkflowSummaries, type RepositoryWorkflowTestSummary } from './useWorkflowLibrarySummaries';
+import { readPressedStartAnchor, useWorkflowPressedStart } from '../run/useWorkflowPressedStart';
 import { describeWorkflowLastTestStop, projectRepositoryWorkflowRunStrip } from './workflowRunStrip';
-import { WorkflowRunStripView } from './WorkflowRunStripView';
+import { renderWorkflowRowNote, WorkflowRunStripView } from './WorkflowRunStripView';
 
 const COMPLETE = { kind: 'complete' } as const;
 const passThroughPageScroller = (children: React.ReactNode) => children;
@@ -67,7 +68,7 @@ const anatomy: CollectionAnatomy<RepositoryRow> = {
     reason: row => speaks(row) ? repositoryWorkflowStatus(row) : null,
     // The saved rows' own places: beside the name and in a column of the table, under the name and at the end of a list row.
     byline: rowByline,
-    titleSuffix: rowLine,
+    titleSuffix: row => renderWorkflowRowNote(rowLine(row)),
     listFact: rowStrip,
     fields: [{ key: 'lastRun', title: t('workflows.destination.columns.lastRun'), minWidth: 76, priority: 0, render: rowStrip }],
     accessibilityLabel: row => [row.displayTitle, rowByline(row), repositoryWorkflowStatus(row)].filter(Boolean).join(' · '),
@@ -129,6 +130,8 @@ export function WorkflowRepositorySection(props: Readonly<{
     needle: string;
     /** The person's Row details for the rows above: off leaves the run strips out here too. */
     showRecentRuns?: boolean;
+    /** How the rows above are drawn: a phone lists them. */
+    presentation?: 'table' | 'list';
     onNewWorkflow: () => void;
 }>) {
     const router = useRouter();
@@ -177,9 +180,28 @@ export function WorkflowRepositorySection(props: Readonly<{
     }, [project, props.lifetime, router]);
     const model = useHappierCollection<RepositoryRow>({ items: rows, keyOf: rowKey,
         window: COMPLETE, openKey: null, onOpenChange: open });
+    const { start, startSheet } = useWorkflowPressedStart();
+    const [startingKey, setStartingKey] = React.useState<string | null>(null);
+    /** Run now as the saved rows above have it, in this checkout. A file that can't be read has nothing to run. */
+    const rowActions = React.useCallback((row: RepositoryRow): CollectionRowActions => ({
+        busy: startingKey === row.workflow,
+        secondaryActionAccessibilityLabel: t('workflows.destination.rowMenu.accessibility'),
+        secondaryActions: [
+            { id: 'run', label: t('workflows.destination.rowMenu.runNow'), disabled: row.status !== 'available' },
+            ...(row.status === 'available' && row.purpose === 'suite' ? [{ id: 'chooseTests', label: t('workflows.start.tests.choose') }] : []),
+        ],
+        onSecondaryAction: (id, selection) => {
+            if (!project || row.status !== 'available') return;
+            setStartingKey(row.workflow);
+            void start({ workflow: { kind: 'repository', project, workflow: row.workflow }, choosingTests: id === 'chooseTests',
+                anchorRef: readPressedStartAnchor({ currentTarget: selection?.anchorRef?.current }) })
+                .then(() => setStartingKey(current => current === row.workflow ? null : current));
+        },
+    }), [project, start, startingKey]);
     if (props.needle && rows.length === 0) return null;
     const problem = catalog.failure ? resolveWorkflowProblemPresentation(catalog.failure) : null;
-    return <ItemGroup testID="workflows-home:repository" title={t('workflows.destination.repository.title')}
+    const empty = project !== null && !catalog.loading && !problem && rows.length === 0;
+    return <><ItemGroup testID="workflows-home:repository" title={t('workflows.destination.repository.title')}
         action={project && !problem ? <RoundButton size="small" display="inverted" title={t('common.refresh')}
             onPress={() => { catalog.retry(); runs.retry(); }} disabled={catalog.loading} /> : undefined}>
         {/* The checkout leads the section as its chip row; what it holds (a state, the files) follows on the sheet. */}
@@ -190,20 +212,23 @@ export function WorkflowRepositorySection(props: Readonly<{
                 title={t('projects.scripts.editor.target.personalUnavailable')}
                 action={{ label: t('projects.actions.addProject'), testID: 'workflow-repository:needs-project:action', onPress: addProject }} />
         </SectionContentRow> : null}
-        {problem || project || catalog.truncated ? <SectionContentRow>
+        {problem || empty ? <SectionContentRow>
             {problem ? <SurfaceStateCard size="line" kind="error" title={problem.title} reason={problem.message}
                 action={{ label: t('workflows.retry'), onPress: catalog.retry }} /> : null}
-            {project && !catalog.loading && !problem && !rows.length ? <SurfaceStateCard size="line" kind="empty"
+            {empty ? <SurfaceStateCard size="line" kind="empty"
                 title={t('workflows.destination.repository.empty')} reason={WORKFLOW_REPOSITORY_DIRECTORY_V1}
                 action={{ label: t('workflows.newWorkflow'), onPress: props.onNewWorkflow }} /> : null}
-            {project && (catalog.loading || rows.length > 0) ? <CoreCollectionScope renderPageScroller={passThroughPageScroller}>
-                <Collection<RepositoryRow> model={model} anatomy={anatomy}
-                    minListWidth={WORKFLOW_LIBRARY_MIN_WIDTH_PX} minDetailWidth={WORKFLOW_LIBRARY_MIN_WIDTH_PX} preferredListRatio={1}
-                    accessibilityLabel={t('workflows.destination.repository.title')} loading={catalog.loading && !rows.length} detail="none" scroll="page" />
-            </CoreCollectionScope> : null}
-            {catalog.truncated ? <Text variant="meta" style={styles.truncated}>{t('workflows.destination.repository.truncated')}</Text> : null}
         </SectionContentRow> : null}
-    </ItemGroup>;
+    </ItemGroup>
+        {/* The files are the same table or list as the saved rows above, on the page itself: a section draws taller rows without their lines. */}
+        {project && (catalog.loading || rows.length > 0) ? <CoreCollectionScope renderPageScroller={passThroughPageScroller}>
+            <Collection<RepositoryRow> model={model} anatomy={anatomy} useRowActions={rowActions} presentation={props.presentation ?? 'table'}
+                minListWidth={WORKFLOW_LIBRARY_MIN_WIDTH_PX} minDetailWidth={WORKFLOW_LIBRARY_MIN_WIDTH_PX} preferredListRatio={1}
+                accessibilityLabel={t('workflows.destination.repository.title')} loading={catalog.loading && !rows.length} detail="none" scroll="page"
+                afterRows={catalog.truncated ? <Text variant="meta" style={styles.truncated}>{t('workflows.destination.repository.truncated')}</Text> : undefined} />
+        </CoreCollectionScope> : null}
+        {startSheet}
+    </>;
 }
 
 const styles = StyleSheet.create((theme) => ({

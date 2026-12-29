@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { View } from 'react-native';
 import type { WorkflowDefinitionGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Modal } from '@/modal';
 import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useServerMachineRemoved } from '@/sync/domains/machines/useServerMachineRemoved';
@@ -11,10 +12,15 @@ import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBl
 import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { followWorkflowPlaceChoice, readWorkflowAuthoringTarget, toWorkflowTriggerProject, withWorkflowRunDirectory, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { accountWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerQuery';
-import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { getRepositoryWorkflow, type RepositoryWorkflowDefinition } from '@/sync/domains/workflows/workflowRepositoryActions';
+import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import type { WorkflowActionOperation } from '@/sync/domains/workflows/callWorkflowAction';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { WorkflowProjectTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { t } from '@/text';
 
 import { WorkflowDefaultEngineControls } from '../editor/WorkflowDefaultEngineControls';
+import { repositoryWorkflowTitle, resolveRepositoryWorkflowProblem } from '../presentation/repositoryWorkflowPresentation';
 import { resolveWorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { resolveUnrememberedWorkflowProject } from '../screens/resolveContextualWorkflowTarget';
 import { useWorkflowAuthoringHost } from '../screens/useWorkflowAuthoringHost';
@@ -23,11 +29,14 @@ import { useWorkflowTriggerSets } from '../triggers/useWorkflowTriggerSets';
 import { useWorkflowAccountLifetime, WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { takeWorkflowReviewDirectory } from './WorkflowReviewCompositionControl';
 import { useWorkflowCatalogEntry, useWorkflowCatalogStart, type WorkflowCatalogEntry } from './useWorkflowCatalogStart';
+import { useWorkflowComposerStart } from './useWorkflowComposerStart';
+import { useWorkflowRunComposerModal } from './useWorkflowRunComposerModal';
 import { useWorkflowStartReview } from './useWorkflowStartReview';
 
 export type WorkflowPressedStartRequest = Readonly<{
-    /** A saved Workflow by its id, or the catalog entry the pressed row already holds. */
-    workflow: Readonly<{ kind: 'saved'; definitionId: string }> | Readonly<{ kind: 'catalog'; entry: WorkflowCatalogEntry }>;
+    /** A saved Workflow by its id, the catalog entry the pressed row already holds, or a repository's file in its checkout. */
+    workflow: Readonly<{ kind: 'saved'; definitionId: string }> | Readonly<{ kind: 'catalog'; entry: WorkflowCatalogEntry }>
+        | Readonly<{ kind: 'repository'; project: WorkflowProjectTargetV1; workflow: string }>;
     /** Another Home's Workflow; the active one when absent. */
     serverId?: string;
     anchorRef?: React.RefObject<View | null>;
@@ -66,6 +75,7 @@ function AddressedStart(props: PressedStartProps & Readonly<{ serverId: string }
 function PressedStart(props: PressedStartProps) {
     const { workflow } = props.request;
     return workflow.kind === 'catalog' ? <CatalogStart {...props} entry={workflow.entry} />
+        : workflow.kind === 'repository' ? <RepositoryStart {...props} project={workflow.project} workflow={workflow.workflow} />
         : <SavedStart {...props} definitionId={workflow.definitionId} />;
 }
 
@@ -95,22 +105,68 @@ function CatalogStart(props: PressedStartProps & Readonly<{ entry: WorkflowCatal
         anchorRef: props.request.anchorRef }).review;
 }
 
-function SavedStart(props: PressedStartProps & Readonly<{ definitionId: string }>) {
-    const { definitionId, onSettled } = props;
+/** The pressed Workflow as it is now; one that can't be read says why over the page. */
+function usePressedWorkflow<Workflow>(read: (operation: WorkflowActionOperation & Readonly<{ accountLifetime: ServerAccountScopeLifetime }>) => Promise<Workflow>,
+    describeProblem: (error: unknown) => string, onSettled: () => void) {
     const lifetime = usePressedStartLifetime();
-    const [saved, setSaved] = React.useState<WorkflowDefinitionGetResultV1 | null>(null);
+    const [workflow, setWorkflow] = React.useState<Workflow | null>(null);
     React.useEffect(() => {
         if (!lifetime?.isCurrent()) { onSettled(); return; }
         const controller = new AbortController();
-        void getWorkflowDefinition({ definitionId, accountLifetime: lifetime, signal: controller.signal }).then(result => {
-            if (!controller.signal.aborted) setSaved(result);
+        void read({ accountLifetime: lifetime, signal: controller.signal }).then(result => {
+            if (!controller.signal.aborted) setWorkflow(result);
         }, error => {
             if (controller.signal.aborted) return;
             onSettled();
-            if (lifetime.isCurrent()) void Modal.alert(t('workflows.start.workflow'), resolveWorkflowProblemPresentation(error).message);
+            if (lifetime.isCurrent()) void Modal.alert(t('workflows.start.workflow'), describeProblem(error));
         });
         return () => controller.abort();
-    }, [definitionId, lifetime, onSettled]);
+    }, [describeProblem, lifetime, onSettled, read]);
+    return workflow;
+}
+
+const describeSavedProblem = (error: unknown) => resolveWorkflowProblemPresentation(error).message;
+const describeRepositoryProblem = (error: unknown) => {
+    const { title, message } = resolveRepositoryWorkflowProblem(error);
+    return message ?? title;
+};
+
+function RepositoryStart(props: PressedStartProps & Readonly<{ project: WorkflowProjectTargetV1; workflow: string }>) {
+    const { project, workflow, onSettled } = props;
+    const read = React.useCallback((operation: Parameters<Parameters<typeof usePressedWorkflow>[0]>[0]) =>
+        getRepositoryWorkflow({ ...operation, project, workflow }), [project, workflow]);
+    const file = usePressedWorkflow(read, describeRepositoryProblem, onSettled);
+    return file === null ? null : <RepositoryStartReview file={file} project={project} anchorRef={props.request.anchorRef}
+        choosingTests={props.request.choosingTests} onSettled={onSettled} />;
+}
+
+/** A repository's file runs in the checkout it was listed in, so its review has no other place to choose. */
+function RepositoryStartReview(props: Readonly<{ file: RepositoryWorkflowDefinition; project: WorkflowProjectTargetV1 }>
+    & Pick<WorkflowPressedStartRequest, 'anchorRef' | 'choosingTests'> & Pick<PressedStartProps, 'onSettled'>) {
+    const { file, project, choosingTests, onSettled } = props;
+    const router = useRouter();
+    const lifetime = usePressedStartLifetime();
+    const { start, composerProps } = useWorkflowComposerStart({ project, accountLifetime: lifetime,
+        intentKey: JSON.stringify(['repository', project.machineId, project.directory, file.workflow]),
+        onStarted: (result, serverId) => router.push(createWorkflowRunRoute(result.run.id, serverId) as never) });
+    const open = React.useRef(start);
+    React.useEffect(() => {
+        const { document, path, workflow } = file;
+        open.current({ id: workflow, name: document.title ?? repositoryWorkflowTitle(path), description: document.description ?? '',
+            definition: document.definition, source: { kind: 'repo', workflow } });
+        onSettled();
+    }, [file, onSettled]);
+    const review = React.useMemo(() => composerProps && { ...composerProps, choosingTests }, [choosingTests, composerProps]);
+    // A file the person hasn't trusted yet is shown before it starts.
+    return useWorkflowRunComposerModal({ open: review !== null, props: review, accountLifetime: lifetime,
+        anchorRef: props.anchorRef, waitForStart: file.consent !== 'trusted' });
+}
+
+function SavedStart(props: PressedStartProps & Readonly<{ definitionId: string }>) {
+    const { definitionId, onSettled } = props;
+    const read = React.useCallback((operation: Parameters<Parameters<typeof usePressedWorkflow>[0]>[0]) =>
+        getWorkflowDefinition({ ...operation, definitionId }), [definitionId]);
+    const saved = usePressedWorkflow(read, describeSavedProblem, onSettled);
     return saved === null ? null : <SavedStartReview saved={saved} anchorRef={props.request.anchorRef} choosingTests={props.request.choosingTests} onSettled={onSettled} />;
 }
 
