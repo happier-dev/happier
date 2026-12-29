@@ -170,6 +170,35 @@ describe('markdownReviewAnchors', () => {
         anchors.dispose();
     });
 
+    it('keeps the selection action in the reading viewport at both ends of a long Document', () => {
+        const paragraphs = Array.from({ length: 100 }, (_, index) => `<p>Paragraph ${index}</p>`);
+        const article = createArticle(paragraphs.join(''));
+        const landing = new DOMParser().parseFromString(
+            renderPublicShareViewerLandingHtml({ entryUrl: '/entry.js', delivery: 'isolated-origin' }), 'text/html',
+        );
+        const style = document.head.appendChild(landing.querySelector('style')!);
+        const onPick = vi.fn();
+        const anchors = createMarkdownReviewAnchorsV1(article, { onPick });
+        try {
+            for (const index of [0, paragraphs.length - 1]) {
+                const text = article.children[index]!.firstChild!;
+                selectText(text, 0, text, text.textContent!.length);
+                article.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+                const pick = document.querySelector<HTMLButtonElement>('button[data-markdown-review-pick]')!;
+                expect(pick.hidden).toBe(false);
+                // jsdom does not lay out the long document. Check the browser's
+                // viewport anchoring rule as well as dispatch of the selected quote.
+                expect(getComputedStyle(pick).position).toBe('sticky');
+                expect(getComputedStyle(pick).bottom).not.toBe('');
+                pick.click();
+                expect(onPick.mock.lastCall?.[2].exact).toBe(`Paragraph ${index}`);
+            }
+        } finally {
+            anchors.dispose();
+            style.remove();
+        }
+    });
+
     it('caches normalized document text and resolved anchor descriptions across panel redraws', () => {
         const article = createArticle(
             '<h1>Architecture</h1><p>First paragraph with alpha.</p><p>Second paragraph with beta.</p>',
