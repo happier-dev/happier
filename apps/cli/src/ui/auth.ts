@@ -44,6 +44,7 @@ import {
     formatTerminalPairingExpiryNotice,
     openTerminalProvisioningResponse,
     type TerminalPairingAuthentication,
+    type OpenTerminalProvisioningResponseResult,
 } from '@/auth/terminalProvisioningResponse';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
@@ -356,11 +357,11 @@ export async function doAuth(options: Readonly<{
         return credentials;
     };
 
-    if (!authMethod) {
+    if (!envMethod) {
         if (options.signal?.aborted) return cancelAuthentication();
         const certificate = await import('@/auth/cliHomeCertificateSignIn');
         const offered: Awaited<ReturnType<typeof certificate.readCliHomeCertificateMethods>> =
-            options.beforePersistCredential || options.retainedCredentialForMaterialRecovery || configuration.isDaemonProcess
+            !isInteractive || options.beforePersistCredential || options.retainedCredentialForMaterialRecovery || configuration.isDaemonProcess
             ? { methods: [], automatic: null }
             : await certificate.readCliHomeCertificateMethods({ target, runtime: acquiredRuntime.runtime, signal: options.signal })
                 .catch(error => {
@@ -368,19 +369,59 @@ export async function doAuth(options: Readonly<{
                     throw error;
                 });
         const certificateAddressUnavailable = 'Certificate sign-in needs a verified HTTPS address for this Home. Choose another way to continue.';
-        if (offered.unavailable === 'destination_unavailable') console.log(certificateAddressUnavailable);
+        if (isInteractive && offered.unavailable === 'destination_unavailable') console.log(certificateAddressUnavailable);
         const selectedApiUrl = configuration.apiServerUrl;
         const current = () => configuration.activeServerId === serverId && configuration.apiServerUrl === selectedApiUrl;
-        let automatic = !options.requireManualSignIn && offered.automatic && !await hasDeliberateHomeSignOut(serverId)
-            ? offered.automatic
-            : null;
-        authMethod = automatic ?? await selectAuthenticationMethod(offered.methods, options.signal);
+        const canonicalServerUrl = featuresSnapshot.status === 'ready'
+            ? featuresSnapshot.features.capabilities.server.canonicalServerUrl ?? target.canonicalAuthUrl
+            : target.canonicalAuthUrl;
+        const finishHomeSignIn = async (result: Readonly<{
+            token: string;
+            opened: OpenTerminalProvisioningResponseResult;
+            createdWith?: Uint8Array;
+        }>, approvedByPerson: boolean): Promise<StoredCredentials | null> => {
+            const { token, opened, createdWith } = result;
+            try {
+                options.signal?.throwIfAborted();
+                if (!current()) return null;
+                await verifyClaimDestination(token);
+                if (!current()) return null;
+                const { prepareTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
+                const prepared = await prepareTerminalEnrollmentCredential({
+                    token, opened, runtimeOrigin: authRuntimeOrigin, signal: options.signal,
+                });
+                const credentials = await finishAuthentication(prepared, approvedByPerson);
+                if (createdWith) await certificate.finishCreatedHomeAccountSetup({
+                    token: credentials.token, secret: createdWith, runtimeOrigin: authRuntimeOrigin,
+                    canonicalServerUrl, serverIdentityId, signal: options.signal,
+                });
+                return credentials;
+            } finally {
+                createdWith?.fill(0);
+            }
+        };
+        const automaticAllowed = !options.requireManualSignIn && (offered.automatic || offered.oauthAutomatic)
+            && !await hasDeliberateHomeSignOut(serverId);
+        if (automaticAllowed && offered.oauthAutomatic) {
+            const { signInWithAutomaticCliHomeOAuth } = await import('@/auth/cliHomeOAuthSignIn');
+            const result = await signInWithAutomaticCliHomeOAuth({
+                method: offered.oauthAutomatic, runtimeOrigin: authRuntimeOrigin, canonicalServerUrl,
+                serverId, serverIdentityId, current, isInteractive, signal: options.signal,
+            });
+            if (result.kind === 'authenticated') return await finishHomeSignIn(result, false);
+            if (options.signal?.aborted) return cancelAuthentication();
+            if (!current()) return null;
+            if (result.kind === 'restore') {
+                console.log(`This account is encrypted. Approve this computer from another device or a browser, or use your recovery key with \`${readCliToolName()} auth recovery-key login\`.`);
+            } else if (result.kind === 'refused') {
+                console.log('Browser sign-in could not finish. Choose another way to continue.');
+            }
+        }
+        let automatic = automaticAllowed && isInteractive ? offered.automatic : null;
+        if (!authMethod) authMethod = automatic ?? await selectAuthenticationMethod(offered.methods, options.signal);
         if (!authMethod) return cancelAuthentication();
         while (authMethod === 'certificate' || authMethod === 'certificate-enroll') {
             if (!offered.methods.includes(authMethod)) return cancelAuthentication();
-            const canonicalServerUrl = featuresSnapshot.status === 'ready'
-                ? featuresSnapshot.features.capabilities.server.canonicalServerUrl ?? target.canonicalAuthUrl
-                : target.canonicalAuthUrl;
             const result = await certificate.signInWithCliHomeCertificate({
                 method: authMethod, target, runtime: acquiredRuntime.runtime, serverId, serverIdentityId, canonicalServerUrl,
                 automatic: automatic !== null, current, signal: options.signal,
@@ -393,27 +434,7 @@ export async function doAuth(options: Readonly<{
                     || (code !== null && isNativeHomeTlsErrorCode(code, true))) return { kind: 'refused' as const };
                 throw error;
             });
-            if (result.kind === 'authenticated') {
-                const { token, opened, createdWith } = result.response;
-                try {
-                    options.signal?.throwIfAborted();
-                    if (!current()) return null;
-                    await verifyClaimDestination(token);
-                    if (!current()) return null;
-                    const { prepareTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
-                    const prepared = await prepareTerminalEnrollmentCredential({
-                        token, opened, runtimeOrigin: authRuntimeOrigin, signal: options.signal,
-                    });
-                    const credentials = await finishAuthentication(prepared, automatic === null);
-                    if (createdWith) await certificate.finishCertificateAccountSetup({
-                        token: credentials.token, secret: createdWith, runtimeOrigin: authRuntimeOrigin,
-                        canonicalServerUrl, serverIdentityId, signal: options.signal,
-                    });
-                    return credentials;
-                } finally {
-                    createdWith?.fill(0);
-                }
-            }
+            if (result.kind === 'authenticated') return await finishHomeSignIn(result.response, automatic === null);
             if (result.kind === 'cancelled') return cancelAuthentication();
             if (result.kind !== 'declined') {
                 console.log(result.kind === 'restore'

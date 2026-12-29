@@ -243,6 +243,10 @@ present-user credential and an explicit confirmation. An authenticated API Token
 may run `auth security get`, which returns only the safe projection, but it cannot
 perform these mutations.
 
+When your Home offers automatic GitHub or OpenID sign-in, the CLI opens its
+browser sign-in. If the browser cannot open, the CLI prints the link. An encrypted
+Account still needs approval from an existing device or sign-in with its recovery key.
+
 ### Manage your Account certificate (0.3 development)
 
 On a Home configured for certificate sign-in, use a terminal already signed in

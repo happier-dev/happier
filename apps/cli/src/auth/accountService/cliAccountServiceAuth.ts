@@ -118,12 +118,12 @@ async function signCliRecoveryChallenge(input: Readonly<{
   legacySigningKey?: Uint8Array;
   challenge: KeyChallengeV2IssueResponse & Readonly<{ expectedAccountId?: string; requireExistingAccount?: true }>;
   proofSuite: KeyChallengeProofSuite;
-  credentialKind: 'account_directory' | 'terminal';
+  credentialKind: 'account_directory' | 'terminal' | 'account';
   continuation?: KeyChallengeContinuationV1;
 }>) {
   const { key, locator, legacySigningKey, challenge, proofSuite, credentialKind, continuation } = input;
   const transcript = createKeyChallengeProofSigningInputV3({
-    proofSuite, purpose: continuation?.kind ?? (credentialKind === 'terminal' ? 'account' : 'account_directory'),
+    proofSuite, purpose: continuation?.kind ?? (credentialKind === 'account_directory' ? 'account_directory' : 'account'),
     credentialKind, locator, challenge, continuation: continuation?.digest,
   });
   const signature = proofSuite === 'ml-dsa-65'
@@ -354,159 +354,217 @@ export async function authenticateCliAccountService(
 
     const providerId = input.method.providerId.trim().toLowerCase();
     if (!providerId || !input.service.advertisedMethods.oauthProviderIds.includes(providerId)) return { kind: 'update_required' };
-    const admittedOAuthMode = input.method.mode;
-    const randomBytes = deps.randomBytes ?? ((size: number) => new Uint8Array(nodeRandomBytes(size)));
-    const recoveryKey = admittedOAuthMode === 'keyed' ? randomBytes(32) : null;
-    const keylessProof = admittedOAuthMode === 'keyless'
-      ? createExternalAuthProof(randomBytes)
-      : null;
-    const proof = keylessProof?.proof ?? null;
-    const proofHash = keylessProof?.proofHash ?? null;
-    const publicKey = recoveryKey
-      ? encodeBase64(tweetnacl.sign.keyPair.fromSeed(recoveryKey).publicKey)
-      : null;
-    const expected = expectedBinding(input.service);
-    let callbackPort = '';
-    const resolveAuthorizationUrl = async (callbackOrigin: string): Promise<string> => {
-      callbackPort = new URL(callbackOrigin).port;
-      const query = new URLSearchParams({
-        mode: admittedOAuthMode,
-        ...(proofHash ? { proofHash } : {}),
-        ...(publicKey ? { publicKey } : {}),
-        purpose: 'account_directory',
-        endpointUrl: expected.endpointUrl,
-        endpointServerIdentityId: expected.endpointServerIdentityId,
-        canonicalServerUrl: expected.canonicalServerUrl,
-      });
-      const parsed = ExternalOAuthParamsResponseSchema.safeParse(await readJson(await request(
-        `/v1/auth/external/${encodeURIComponent(providerId)}/params?${query}`,
-        { method: 'GET', headers: { Origin: callbackOrigin }, signal: input.signal },
-      )));
-      if (!parsed.success || !('purpose' in parsed.data)) {
-        throw new Error('Sign-in with this service is unsupported');
-      }
-      if (parsed.data.purpose !== expected.purpose
-        || !('credentialTarget' in parsed.data)
-        || parsed.data.credentialTarget !== expected.credentialTarget
-        || !('endpointUrl' in parsed.data)
-        || parsed.data.endpointUrl !== expected.endpointUrl
-        || !('endpointServerIdentityId' in parsed.data)
-        || parsed.data.endpointServerIdentityId !== expected.endpointServerIdentityId
-        || !('canonicalServerUrl' in parsed.data)
-        || parsed.data.canonicalServerUrl !== expected.canonicalServerUrl) {
-        throw new Error('Sign-in destination mismatch');
-      }
-      return parsed.data.url;
-    };
-    const callback = deps.runBrowserCallback
-      ? await deps.runBrowserCallback({
-          providerId,
-          expected,
-          ...(input.signal ? { signal: input.signal } : {}),
-          resolveAuthorizationUrl,
-        })
-      : await captureLoopbackOauthRedirect({
-          callbackPath: `/oauth/${providerId}`,
-          timeoutMs: input.timeoutMs,
-          signal: input.signal,
-          resolveAuthorizationUrl,
-          openAuthorizationUrl: async (url) => {
-            // A machine with no browser is the headless case this entry exists
-            // for: print the link and keep the loopback listener waiting rather
-            // than reporting the reachable sign-in service as unavailable.
-            if (await openBrowser(url)) return;
-            const write = deps.write ?? ((line: string) => console.log(line));
-            for (const line of describeBrowserHandoffFallback(url, callbackPort)) write(line);
-          },
-        }) as CallbackBinding;
-    if (callback.endpointServerIdentityId !== expected.endpointServerIdentityId) return { kind: 'identity_mismatch' };
-    if (callback.purpose !== expected.purpose
-      || callback.credentialTarget !== expected.credentialTarget
-      || callback.endpointUrl !== expected.endpointUrl
-      || callback.endpointServerIdentityId !== expected.endpointServerIdentityId
-      || callback.canonicalServerUrl !== expected.canonicalServerUrl) {
-      return { kind: 'destination_mismatch' };
-    }
-    const finalize = async (finalizeBody: object) => await request(
-      `/v1/auth/external/${encodeURIComponent(providerId)}/${admittedOAuthMode === 'keyless' ? 'finalize-keyless' : 'finalize'}`,
-      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(finalizeBody), signal: input.signal },
-    );
-    let finalizeResponse: Response;
-    if (recoveryKey) {
-      const keyPair = tweetnacl.sign.keyPair.fromSeed(recoveryKey);
-      const contentBinding = createContentKeyBinding(recoveryKey, keyPair.secretKey);
-      const operation = createExternalOAuthFinalizeContinuationV1({ providerId, pending: callback.pending });
-      const provisions = input.method.action === 'provision';
-      let signUpSent = false;
-      const redeem = async (proofSuite: KeyChallengeProofSuite) => {
-        const issue = KeyChallengeV2IssueResponseSchema.parse(await readJson(await request('/v1/auth/challenge', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ continuation: operation }), signal: input.signal,
-        })));
-        if (issue.audience.serverIdentityId !== expected.endpointServerIdentityId
-          || issue.audience.origin !== canonicalizeKeyChallengeV2AudienceOrigin(expected.canonicalServerUrl)) {
-          throw new Error('Sign-in destination mismatch');
-        }
-        input.signal?.throwIfAborted();
-        const proof = await signCliRecoveryChallenge({
-          key: recoveryKey, locator: keyPair.publicKey, legacySigningKey: keyPair.secretKey,
-          challenge: issue, proofSuite, continuation: operation, credentialKind: 'account_directory',
-        });
-        input.signal?.throwIfAborted();
-        signUpSent = provisions;
-        return await finalize({ pending: callback.pending, ...proof, ...contentBinding });
-      };
-      try {
-        finalizeResponse = await redeem(provisions ? 'ed25519' : 'ml-dsa-65');
-        if (provisions) {
-          const { ok, status } = finalizeResponse;
-          const answer: unknown = ok || status === 400 ? await finalizeResponse.clone().json().catch(() => null) : null;
-          // A sign-in works once. A used one can mean this same request arrived twice and the first one created the Account.
-          const spent = typeof answer === 'object' && answer !== null && 'error' in answer && answer.error === 'invalid-pending';
-          if (status >= 500 || spent || (ok && !ExternalOAuthFinalizeAuthSuccessResponseSchema.safeParse(answer).success)) {
-            throw new Error(`Sign-in request failed (${status})`);
-          }
-        }
-        if (!provisions && finalizeResponse.status === 400) {
-          const failure: unknown = await finalizeResponse.clone().json().catch(() => null);
-          if (typeof failure === 'object' && failure !== null && 'error' in failure && failure.error === 'invalid-signature') {
-            finalizeResponse = await redeem('ed25519');
-          }
-        }
-      } catch (error) {
-        if (!signUpSent || error instanceof CredentialRequestRedirectError) throw error;
-        return await settleUnansweredSignUp(recoveryKey, error);
-      } finally {
-        keyPair.secretKey.fill(0);
-      }
-    } else {
-      const provisionPlain = input.method.action === 'provision' && callback.provisioning === 'required';
-      finalizeResponse = await finalize({
-        pending: callback.pending,
-        proof: proof!,
-        ...(provisionPlain ? { provisionPlain: true } : {}),
-      });
-    }
-    if (!finalizeResponse.ok) {
-      const failure = await finalizeResponse.json().catch(() => null) as { error?: unknown } | null;
-      if (input.method.action === 'provision' && (
-        failure?.error === 'keyed-authentication-required' || failure?.error === 'signup-provider-disabled'
-        || (callback.provisioning === 'required' && failure?.error === 'not-eligible')
-      )) return { kind: 'signup-disabled' };
-      return typeof failure?.error === 'string' && /key|e2ee/iu.test(failure.error)
-        ? { kind: 'key_required' }
-        : { kind: 'account_service_unavailable' };
-    }
-    const finalized = ExternalOAuthFinalizeAuthSuccessResponseSchema.safeParse(await finalizeResponse.json());
-    if (!finalized.success) return { kind: 'key_required' };
-    const { token, accountCreated } = finalized.data;
-    // The key made above belongs only to an Account this sign-in created. An existing Account keeps its own key.
-    const createdKey = accountCreated ? recoveryKey : null;
-    const credential: CliAccountServiceRestrictedCredential | null = recoveryKey
+    const result = await executeCliOAuthSignIn({
+      method: { ...input.method, providerId },
+      target: { kind: 'account_directory', binding: expectedBinding(input.service),
+        serverIdentityId: input.service.serverIdentityId, canonicalServerUrl: input.service.canonicalServerUrl },
+      request, signal: input.signal, timeoutMs: input.timeoutMs,
+    }, deps);
+    if (result.kind === 'unanswered') return await settleUnansweredSignUp(result.recoveryKey, result.error);
+    if (result.kind === 'declined') return { kind: 'cancelled' };
+    if (result.kind !== 'finalized') return result;
+    const { token, recoveryKey: createdKey } = result;
+    const credential: CliAccountServiceRestrictedCredential | null = result.usedKeyedMode
       ? await keyedCredential(token, () => createdKey && deriveDirectoryContentKeys(createdKey), createdKey)
       : { token };
     return credential ? { kind: 'authenticated', credential, ...(createdKey && credential.accountContentPrivateKey ? { recoveryKey: createdKey } : {}) } : { kind: 'key_required' };
   } catch (error) {
     return mapError(error);
   }
+}
+
+type CliOAuthTarget = Readonly<{
+  serverIdentityId: string;
+  canonicalServerUrl: string;
+}> & (Readonly<{
+  kind: 'account_directory';
+  binding: Omit<CallbackBinding, 'pending' | 'provisioning'>;
+}> | Readonly<{
+  kind: 'home';
+  confirmProvision(mode: 'keyed' | 'keyless'): Promise<false | { termsAcceptance?: { version: string } }>;
+}>);
+
+type CliOAuthSignInResult = Readonly<{
+  kind: 'finalized';
+  token: string;
+  recoveryKey: Uint8Array | null;
+  usedKeyedMode: boolean;
+}> | Readonly<{ kind: 'unanswered'; recoveryKey: Uint8Array; error: unknown }>
+  | Readonly<{ kind: 'identity_mismatch' | 'destination_mismatch' | 'account_service_unavailable' | 'signup-disabled' | 'key_required' | 'declined' }>;
+
+export async function executeCliOAuthSignIn(input: Readonly<{
+  method: Extract<RequestedMethod, { kind: 'provider' }>;
+  target: CliOAuthTarget;
+  request: NonNullable<AuthDependencies['request']>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}>, deps: Pick<AuthDependencies, 'randomBytes' | 'runBrowserCallback' | 'write'> = {}): Promise<CliOAuthSignInResult> {
+  const { request } = input;
+  const { providerId } = input.method;
+  const admittedOAuthMode = input.method.mode;
+  const randomBytes = deps.randomBytes ?? ((size: number) => new Uint8Array(nodeRandomBytes(size)));
+  const recoveryKey = admittedOAuthMode === 'keyed' ? randomBytes(32) : null;
+  const keylessProof = admittedOAuthMode === 'keyless' || input.target.kind === 'home'
+    ? createExternalAuthProof(randomBytes)
+    : null;
+  const proof = keylessProof?.proof ?? null;
+  const proofHash = keylessProof?.proofHash ?? null;
+  const publicKey = recoveryKey
+    ? encodeBase64(tweetnacl.sign.keyPair.fromSeed(recoveryKey).publicKey)
+    : null;
+  const directory = input.target.kind === 'account_directory' ? input.target.binding : null;
+  const serverIdentityId = input.target.serverIdentityId;
+  const canonicalServerUrl = input.target.canonicalServerUrl;
+  let callbackPort = '';
+  const resolveAuthorizationUrl = async (callbackOrigin: string): Promise<string> => {
+    callbackPort = new URL(callbackOrigin).port;
+    const query = new URLSearchParams({
+      mode: admittedOAuthMode,
+      ...(proofHash ? { proofHash } : {}),
+      ...(publicKey ? { publicKey } : {}),
+      ...(directory ? {
+        purpose: directory.purpose,
+        endpointUrl: directory.endpointUrl,
+        endpointServerIdentityId: directory.endpointServerIdentityId,
+        canonicalServerUrl: directory.canonicalServerUrl,
+      } : {}),
+    });
+    const parsed = ExternalOAuthParamsResponseSchema.safeParse(await readJson(await request(
+      `/v1/auth/external/${encodeURIComponent(providerId)}/params?${query}`,
+      { method: 'GET', headers: { Origin: callbackOrigin }, signal: input.signal },
+    )));
+    if (!parsed.success || Boolean('purpose' in parsed.data) !== Boolean(directory)) {
+      throw new Error('Sign-in with this service is unsupported');
+    }
+    if (directory && (!('purpose' in parsed.data) || parsed.data.purpose !== directory.purpose
+      || !('credentialTarget' in parsed.data)
+      || parsed.data.credentialTarget !== directory.credentialTarget
+      || !('endpointUrl' in parsed.data)
+      || parsed.data.endpointUrl !== directory.endpointUrl
+      || !('endpointServerIdentityId' in parsed.data)
+      || parsed.data.endpointServerIdentityId !== directory.endpointServerIdentityId
+      || !('canonicalServerUrl' in parsed.data)
+      || parsed.data.canonicalServerUrl !== directory.canonicalServerUrl)) {
+      throw new Error('Sign-in destination mismatch');
+    }
+    return parsed.data.url;
+  };
+  const callback = directory && deps.runBrowserCallback
+    ? await deps.runBrowserCallback({
+        providerId,
+        expected: directory,
+        ...(input.signal ? { signal: input.signal } : {}),
+        resolveAuthorizationUrl,
+      })
+    : await captureLoopbackOauthRedirect({
+        callbackPath: `/oauth/${providerId}`,
+        timeoutMs: input.timeoutMs,
+        signal: input.signal,
+        resolveAuthorizationUrl,
+        openAuthorizationUrl: async (url) => {
+          // A machine with no browser is the headless case this entry exists
+          // for: print the link and keep the loopback listener waiting rather
+          // than reporting the reachable sign-in service as unavailable.
+          if (await openBrowser(url)) return;
+          const write = deps.write ?? ((line: string) => console.log(line));
+          for (const line of describeBrowserHandoffFallback(url, callbackPort)) write(line);
+        },
+      });
+  if (directory) {
+    if (callback.endpointServerIdentityId !== serverIdentityId) return { kind: 'identity_mismatch' };
+    if (callback.purpose !== directory.purpose
+      || callback.credentialTarget !== directory.credentialTarget
+      || callback.endpointUrl !== directory.endpointUrl
+      || callback.canonicalServerUrl !== canonicalServerUrl) return { kind: 'destination_mismatch' };
+  } else if (callback.purpose || callback.credentialTarget) return { kind: 'destination_mismatch' };
+  if (!callback.pending || ('error' in callback && callback.error)) return { kind: 'account_service_unavailable' };
+  let consent: { termsAcceptance?: { version: string } } = {};
+  if (input.target.kind === 'home') {
+    if (admittedOAuthMode === 'keyed' && input.method.action === 'login') return { kind: 'key_required' };
+    if (admittedOAuthMode === 'keyed' || callback.provisioning === 'required') {
+      if (input.method.action !== 'provision') return { kind: 'signup-disabled' };
+      const accepted = await input.target.confirmProvision(admittedOAuthMode);
+      if (!accepted) return { kind: 'declined' };
+      consent = accepted;
+    }
+  }
+  const finalize = async (finalizeBody: object) => await request(
+    `/v1/auth/external/${encodeURIComponent(providerId)}/${admittedOAuthMode === 'keyless' ? 'finalize-keyless' : 'finalize'}`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(finalizeBody), signal: input.signal },
+  );
+  let finalizeResponse: Response;
+  if (recoveryKey) {
+    const keyPair = tweetnacl.sign.keyPair.fromSeed(recoveryKey);
+    const contentBinding = createContentKeyBinding(recoveryKey, keyPair.secretKey);
+    const operation = createExternalOAuthFinalizeContinuationV1({ providerId, pending: callback.pending });
+    const provisions = input.method.action === 'provision';
+    let signUpSent = false;
+    const redeem = async (proofSuite: KeyChallengeProofSuite) => {
+      const issue = KeyChallengeV2IssueResponseSchema.parse(await readJson(await request('/v1/auth/challenge', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ continuation: operation }), signal: input.signal,
+      })));
+      if (issue.audience.serverIdentityId !== serverIdentityId
+        || issue.audience.origin !== canonicalizeKeyChallengeV2AudienceOrigin(canonicalServerUrl)) {
+        throw new Error('Sign-in destination mismatch');
+      }
+      input.signal?.throwIfAborted();
+      const signedProof = await signCliRecoveryChallenge({
+        key: recoveryKey, locator: keyPair.publicKey, legacySigningKey: keyPair.secretKey,
+        challenge: issue, proofSuite, continuation: operation, credentialKind: directory ? 'account_directory' : 'account',
+      });
+      input.signal?.throwIfAborted();
+      signUpSent = provisions;
+      return await finalize({ pending: callback.pending, ...signedProof, ...contentBinding, ...consent,
+        ...(!directory && proof ? { proof } : {}),
+      });
+    };
+    try {
+      finalizeResponse = await redeem(provisions ? 'ed25519' : 'ml-dsa-65');
+      if (provisions) {
+        const { ok, status } = finalizeResponse;
+        const answer: unknown = ok || status === 400 ? await finalizeResponse.clone().json().catch(() => null) : null;
+        // A sign-in works once. A used one can mean this same request arrived twice and the first one created the Account.
+        const spent = typeof answer === 'object' && answer !== null && 'error' in answer && answer.error === 'invalid-pending';
+        if (status >= 500 || spent || (ok && !ExternalOAuthFinalizeAuthSuccessResponseSchema.safeParse(answer).success)) {
+          throw new Error(`Sign-in request failed (${status})`);
+        }
+      }
+      if (!provisions && finalizeResponse.status === 400) {
+        const failure: unknown = await finalizeResponse.clone().json().catch(() => null);
+        if (typeof failure === 'object' && failure !== null && 'error' in failure && failure.error === 'invalid-signature') {
+          finalizeResponse = await redeem('ed25519');
+        }
+      }
+    } catch (error) {
+      if (!signUpSent || error instanceof CredentialRequestRedirectError) throw error;
+      return { kind: 'unanswered', recoveryKey, error };
+    } finally {
+      keyPair.secretKey.fill(0);
+    }
+  } else {
+    const provisionPlain = directory && input.method.action === 'provision' && callback.provisioning === 'required';
+    finalizeResponse = await finalize({
+      pending: callback.pending,
+      proof,
+      ...consent,
+      ...(provisionPlain ? { provisionPlain: true } : {}),
+    });
+  }
+  if (!finalizeResponse.ok) {
+    const failure = await finalizeResponse.json().catch(() => null) as { error?: unknown } | null;
+    if (input.method.action === 'provision' && (
+      failure?.error === 'keyed-authentication-required' || failure?.error === 'signup-provider-disabled'
+      || (callback.provisioning === 'required' && failure?.error === 'not-eligible')
+    )) return { kind: 'signup-disabled' };
+    if (!directory && (failure?.error === 'restore-required' || failure?.error === 'provider-already-linked')) return { kind: 'key_required' };
+    return typeof failure?.error === 'string' && /key|e2ee/iu.test(failure.error)
+      ? { kind: 'key_required' }
+      : { kind: 'account_service_unavailable' };
+  }
+  const finalized = ExternalOAuthFinalizeAuthSuccessResponseSchema.safeParse(await finalizeResponse.json());
+  if (!finalized.success) return { kind: 'key_required' };
+  const { token, accountCreated } = finalized.data;
+  return { kind: 'finalized', token, recoveryKey: accountCreated ? recoveryKey : null,
+    usedKeyedMode: recoveryKey !== null };
 }

@@ -36,6 +36,7 @@ export async function readCliHomeCertificateMethods(input: Readonly<{
 }>): Promise<Readonly<{
   methods: readonly CliHomeCertificateMethod[];
   automatic: CliHomeCertificateMethod | null;
+  oauthAutomatic?: Readonly<{ kind: 'provider'; providerId: string; action: 'login' | 'provision'; mode: 'keyed' | 'keyless' }>;
   unavailable?: 'destination_unavailable';
 }>> {
   const ordinary = { methods: [], automatic: null };
@@ -52,6 +53,16 @@ export async function readCliHomeCertificateMethods(input: Readonly<{
     });
   if (entry?.kind !== 'ready' || entry.projection.state !== 'ready') return ordinary;
   const { actions, autoRedirect } = entry.projection;
+  const oauth = actions.find(action => action.kind === 'authenticate' && action.origin === 'home'
+    && (action.methodId === 'github' || action.presentation?.providerKind === 'github_app_identity'
+      || action.presentation?.providerKind === 'oidc')
+    && action.methodId === autoRedirect?.methodId && action.action === autoRedirect.action && action.mode === autoRedirect.mode);
+  const oauthAutomatic = oauth?.kind === 'authenticate' && autoRedirect ? {
+    kind: 'provider' as const, providerId: autoRedirect.methodId, action: autoRedirect.action,
+    mode: autoRedirect.mode === 'keyed' || (autoRedirect.mode === 'either' && oauth.recommendedProvisionMode === 'e2ee')
+      ? 'keyed' as const : 'keyless' as const,
+  } : undefined;
+  const offered = { ...ordinary, ...(oauthAutomatic ? { oauthAutomatic } : {}) };
   const methods = new Set<CliHomeCertificateMethod>();
   let automatic: CliHomeCertificateMethod | null = null;
   for (const action of actions) {
@@ -65,8 +76,9 @@ export async function readCliHomeCertificateMethods(input: Readonly<{
       automatic = method;
     }
   }
-  if (gateway.status !== 'ready') return methods.size ? { ...ordinary, unavailable: 'destination_unavailable' } : ordinary;
+  if (gateway.status !== 'ready') return methods.size ? { ...offered, unavailable: 'destination_unavailable' } : offered;
   return {
+    ...offered,
     methods: Array.from(methods),
     automatic: automatic && hasConfiguredHomeCertificateForUrl(gateway.applicationUrl) ? automatic : null,
   };
@@ -97,7 +109,7 @@ function readRefusal(response: Response, payload: CertificatePayload): Certifica
 }
 
 /** Runs once this computer is registered. The Account exists and its key was shown, so a failure never undoes the sign-in. */
-export async function finishCertificateAccountSetup(input: Readonly<{
+export async function finishCreatedHomeAccountSetup(input: Readonly<{
   token: string;
   secret: Uint8Array;
   runtimeOrigin: string;
