@@ -747,7 +747,7 @@ export function createExternalProtocol(
               raw: createInvocationRawCredentials?.('prepare', signal) ?? null,
             }),
             ...(voiceHomeScope ? { providerConnections: Object.freeze({
-              resolveBearer: (connection: Readonly<{ connectionId: string; protocol: string }>) => resolveAccountProviderBearer({
+              resolveBearer: (connection: Readonly<{ connectionId: string; protocol: string; modelId?: string }>) => resolveAccountProviderBearer({
                 ...connection, scope: voiceHomeScope, signal,
               }),
             }) } : {}),

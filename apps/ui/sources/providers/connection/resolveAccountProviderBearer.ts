@@ -11,6 +11,7 @@ export async function resolveAccountProviderBearer(input: Readonly<{
   scope: ServerAccountScope;
   connectionId: string;
   protocol: string;
+  modelId?: string;
   signal: AbortSignal;
 }>) {
   const { scope, signal, connectionId } = input;
@@ -24,13 +25,14 @@ export async function resolveAccountProviderBearer(input: Readonly<{
     if (account.accountId !== scope.accountId) return { kind: 'declined', code: 'voice_account_operation_cancelled' } as const;
     const snapshot = await readProviderCatalogForMutationInContext(account, signal);
     if (snapshot.status !== 'ready') return decline('provider_catalog_unavailable');
-    const admitted = resolveAccountCustomProviderBearerV1(snapshot.catalog, connectionId, input.protocol);
+    const admitted = resolveAccountCustomProviderBearerV1(snapshot.catalog, connectionId, input.protocol, input.modelId);
     if (admitted.kind === 'declined') return decline(admitted.code);
     const secret = await readSavedSecretReferenceInContext(account, admitted.savedSecretId, signal);
     signal.throwIfAborted();
     account.assertCurrent();
     if (!secret.ok || !secret.value) return decline('provider_secret_unavailable');
-    return { kind: 'ready', baseUrl: admitted.baseUrl, bearer: secret.value } as const;
+    return { kind: 'ready', baseUrl: admitted.baseUrl, bearer: secret.value,
+      ...(admitted.model ? { model: admitted.model } : {}) } as const;
   } finally {
     account.dispose();
   }

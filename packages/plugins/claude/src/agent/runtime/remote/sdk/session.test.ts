@@ -1763,7 +1763,12 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     } finally { await operations.disposeProviderSession(); }
   });
 
-  it.each(['unknown', 'unsupported'] as const)('admits browser pixels through the Claude SDK with model image input %s', async imageInput => {
+  it.each(['supported', 'unsupported', 'unknown'] as const)('honors a hand-added Messages model’s image input choice (%s) in a Session', async imageInput => {
+    const model = mergeProviderCatalogV1({
+      staticModels: [],
+      manualModels: [{ id: 'local-model', addedAt: 1, imageInput }],
+      probeState: { snapshot: null, staleProbeModels: [] },
+    }).rows[0]!.descriptor;
     const exec = createSdkExecFixture();
     const base = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
       exec: exec.service, sessionHooks: createSessionHooksFixture().service,
@@ -1774,7 +1779,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     } };
     const operations = createClaudeAgentSdkProviderOperations({
       ctx, directory: '/tmp/claude-project', launchEnv: {}, happierSessionId: 'browser-session',
-      providerModel: { id: 'local-model', name: 'Local model', capabilities: { imageInput } },
+      initialModelId: model.id, providerModel: model,
     });
     // These host registration ports are outside the Agent runtime; SDK image dispatch stays real.
     const session = createClaudeNativeSessionRuntimeFromOperations(operations, {

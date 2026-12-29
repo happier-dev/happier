@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { ProviderConnectionV1Schema, type ProviderConnectionV1 } from '../connections/v1.js';
+import { CapabilitySupportSchema } from '../capabilities/v1.js';
 import { ProviderConnectionTombstoneV1Schema } from '../connections/tombstoneV1.js';
 import { canonicalizeProviderContributionKeyV1 } from '../contributionIdentityV1.js';
 import { ProviderAccountGrantV1Schema, ProviderMachineGrantV1Schema } from '../grants/v1.js';
@@ -20,6 +21,7 @@ export const ProviderManualModelV1Schema = lazyZodSchema(() => z.strictObject({
   name: z.optional(z.string().check(z.trim(), z.minLength(1))),
   reasoningEffortLevels: z.optional(ProviderReasoningEffortLevelsV1Schema),
   contextWindowTokens: ProviderModelDescriptorV1Schema.shape.contextWindowTokens,
+  imageInput: z.optional(CapabilitySupportSchema),
   addedAt: z.number().check(z.nonnegative()),
 }));
 export type ProviderManualModelV1 = z.infer<typeof ProviderManualModelV1Schema>;
@@ -32,9 +34,11 @@ export function readProviderManualModelFactsV1(model: ProviderManualModelV1): Re
   name: string | null;
   reasoningEffortLevels: ProviderManualModelV1['reasoningEffortLevels'] | null;
   contextWindowTokens?: number;
+  imageInput?: ProviderManualModelV1['imageInput'];
 }> {
   return { id: model.id, name: model.name ?? null, reasoningEffortLevels: model.reasoningEffortLevels ?? null,
-    ...(model.contextWindowTokens === undefined ? {} : { contextWindowTokens: model.contextWindowTokens }) };
+    ...(model.contextWindowTokens === undefined ? {} : { contextWindowTokens: model.contextWindowTokens }),
+    ...(model.imageInput === undefined || model.imageInput === 'unknown' ? {} : { imageInput: model.imageInput }) };
 }
 
 /** Migration addresses an existing retained identity, never a newly authored Profile. */

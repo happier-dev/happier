@@ -145,7 +145,12 @@ describe('OpenAI Realtime runtime contribution', () => {
           request: import('node:http').IncomingMessage;
           sessionUpdate: Promise<unknown[]>;
         }>>(resolve => {
-          server.once('connection', (socket, request) => resolve({ socket, request, sessionUpdate: once(socket, 'message') }));
+          server.once('connection', (socket, request) => {
+            resolve({ socket, request, sessionUpdate: once(socket, 'message') });
+            socket.send(JSON.stringify({ type: 'session.created', event_id: reason, session: {
+              id: 'sess', ...(reason === 'initial' ? { happier_image_tool_results: true, happier_exact_speech: true } : {}),
+            } }));
+          });
         });
         const identity = vi.fn();
         const decoded: unknown[] = [];
@@ -173,9 +178,6 @@ describe('OpenAI Realtime runtime contribution', () => {
           expect(JSON.parse(String((await wire)[0]))).toEqual(expected);
         }
         for (const event of [
-          { type: 'session.created', event_id: reason, session: {
-            id: 'sess', ...(reason === 'initial' ? { happier_image_tool_results: true, happier_exact_speech: true } : {}),
-          } },
           { type: 'response.audio.delta', event_id: `audio-${reason}`, item_id: 'item', delta: 'AQI=' },
           { type: 'response.done', event_id: `done-${reason}`, response: { id: 'reply', status: 'completed', output: [
             { type: 'function_call', call_id: 'first', name: 'firstTool', arguments: '{}' },
@@ -720,7 +722,8 @@ describe('OpenAI Realtime runtime contribution', () => {
   });
 
   it('registers only the public executable leaf while keeping OpenAI WebRTC semantics provider-owned', async () => {
-    const connection = Object.freeze({ kind: 'webrtc' as const });
+    let state = 'opening';
+    const connection = Object.freeze({ kind: 'webrtc' as const, state: () => state });
     const createWebRtcConnection = vi.fn(() => connection);
     const { register } = registerPublicLeaf();
     expect(register).toHaveBeenCalledWith('realtime-openai', expect.objectContaining({
@@ -795,7 +798,22 @@ describe('OpenAI Realtime runtime contribution', () => {
       signal: new AbortController().signal,
     })).resolves.toEqual({ answerSdp: 'answer-sdp' });
     const sendJson = vi.fn(async () => undefined);
+    expect(leaf.readImageTurnDestination?.() ?? null).toBeNull();
+    state = 'open';
     await negotiated.control.onOpen({ sendJson });
+    expect(leaf.readImageTurnDestination?.()).toBeTruthy();
+    const picture = { kind: 'image', mimeType: 'image/png', bytes: new Uint8Array([9]) } as const;
+    const imageItem = { type: 'conversation.item.create', item: { type: 'message', role: 'user',
+      content: [{ type: 'input_image', image_url: 'data:image/png;base64,CQ==' }] } };
+    expect(leaf.encodeTextTurn('', [picture])).toEqual([imageItem, { type: 'response.create' }]);
+    const toolDelivery = { v: 1, responseId: 'reply', callId: 'look', toolName: 'look', order: 0,
+      status: 'success', output: { ok: true }, image: picture } as const;
+    expect(leaf.encodeToolResults([toolDelivery])).toEqual([
+      { type: 'conversation.item.create', item: { type: 'function_call_output', call_id: 'look', output: '{"ok":true}' } },
+      { ...imageItem, item: { ...imageItem.item, content: [
+        ...imageItem.item.content, { type: 'input_text', text: 'Picture from tool call look' },
+      ] } },
+    ]);
     expect(sendJson).toHaveBeenCalledWith({
       type: 'session.update',
       event_id: expect.any(String),
@@ -810,5 +828,8 @@ describe('OpenAI Realtime runtime contribution', () => {
       signaling: expect.objectContaining({ exchangeOffer: expect.any(Function) }),
       control: expect.objectContaining({ label: 'oai-events', onOpen: expect.any(Function) }),
     });
+    await leaf.protocol.releasePrepared({ attemptId: 1 });
+    expect(leaf.readImageTurnDestination?.()).toBeNull();
+    expect(leaf.encodeTextTurn('', [picture])).toEqual([]);
   });
 });

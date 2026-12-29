@@ -2370,6 +2370,11 @@ export function createBundledRealtimeProviderRuntime(
         sendHostText(text);
       }
     },
+    async readSpokenPictureDestination(controlSessionId) {
+      if (config.execution.kind !== 'direct_media' || !config.readImageTurnDestination || !runtime) return undefined;
+      await runtime.waitForCurrentReconnect(controlSessionId);
+      return config.readImageTurnDestination() ?? undefined;
+    },
     resolveVisualTurn(controlSessionId) {
       if (config.execution.kind !== 'direct_media' || runtime?.getActiveControlSessionId() !== controlSessionId) return null;
       return { nativeDestination: config.readImageTurnDestination?.() ?? null };

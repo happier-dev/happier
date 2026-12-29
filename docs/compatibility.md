@@ -3346,6 +3346,21 @@ reject the added field. The inspected `../0.2` frontier
 `packages/protocol/src/providers/sessions/bindingMetadataV1.ts`.
 No migration, capability, compatibility adapter or new storage owner is added.
 
+## Custom Realtime model image input (unreleased 0.3)
+
+The existing Provider connection catalog accepts optional `imageInput` on a
+manual model. Missing values keep the previous behavior. The Voice SDK's
+custom bearer resolver accepts an optional model ID and returns the bound
+model's image capability and destination name when available. Voice requires
+an explicit supported capability before sending a picture to a custom address.
+Older hosts can omit the model response.
+
+Older 0.3 development Apps ignore `imageInput` and keep using the Provider
+connections. Saving the catalog from one of those Apps drops the field, so the
+manual model's image input returns to Unknown when opened in a newer App. The
+inspected `../0.2` frontier `8621e4d569f` has no corresponding Provider settings
+schema.
+
 ## Retained Provider model generation settings (unreleased 0.3)
 
 The closed `SessionProviderBindingMetadataV1` optionally carries `modelSettings`

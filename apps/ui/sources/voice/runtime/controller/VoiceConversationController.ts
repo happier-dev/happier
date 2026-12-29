@@ -27,6 +27,7 @@ import {
   type VoiceTurnControlAction,
 } from '@/voice/runtime/protocol/VoiceTurnControlCapabilities';
 import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfigDefaults';
+import { createAbortRacer } from '@/voice/agent/voiceAgentAbort';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { readPrivateEntryMediaSignal } from '@/components/ui/forms/privateEntry';
 import type { SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
@@ -241,6 +242,7 @@ export type VoiceConversationController = Readonly<{
   getOwnedControlSessionId(): string | null;
   /** Existing attempt identity for a current owner-scoped side effect. */
   getOwnedAttemptId(): number | null;
+  waitForCurrentReconnect(controlSessionId: string): Promise<void>;
   requestReconnect(): Promise<boolean>;
   playbackCursorMs(): number | null;
   beginOutputInterruptionCandidate(): VoicePlaybackInterruptionMode;
@@ -1775,6 +1777,17 @@ export function createVoiceConversationController(
     return attempt && owns(attempt) ? attempt.id : null;
   };
 
+  const waitForCurrentReconnect = async (controlSessionId: string): Promise<void> => {
+    const attempt = current;
+    if (!attempt || attempt.controlSessionId !== controlSessionId || !owns(attempt)) {
+      throw new Error('voice_connection_not_open');
+    }
+    if (attempt.reconnectPromise) {
+      await createAbortRacer(attempt.abortController.signal).race(attempt.reconnectPromise);
+      if (!owns(attempt)) throw new Error('voice_connection_not_open');
+    }
+  };
+
   const requestReconnect = async (): Promise<boolean> => {
     const attempt = current;
     if (!attempt || !owns(attempt) || attempt.terminalSettled) return false;
@@ -1843,6 +1856,7 @@ export function createVoiceConversationController(
     cancelHoldToTalk: async () => { await current?.heldInput?.cancel(); },
     getOwnedControlSessionId,
     getOwnedAttemptId,
+    waitForCurrentReconnect,
     requestReconnect,
     playbackCursorMs,
     beginOutputInterruptionCandidate,

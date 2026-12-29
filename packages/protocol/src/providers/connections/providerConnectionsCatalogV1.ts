@@ -122,6 +122,7 @@ export function prepareProviderConnectionImportV1(catalog: ProviderConnectionsCa
         ...previous, ...model,
         name: model.name ?? previous.name,
         contextWindowTokens: model.contextWindowTokens ?? previous.contextWindowTokens,
+        imageInput: model.imageInput ?? previous.imageInput,
         reasoningEffortLevels: model.reasoningEffortLevels ?? previous.reasoningEffortLevels,
       }))) return { status: 'conflict' };
       if (!previous) settings = addOrUpdateProviderManualModelV1(settings, { connectionId: connection.id, model, addedAt: model.addedAt });

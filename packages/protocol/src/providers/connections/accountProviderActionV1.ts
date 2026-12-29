@@ -4,6 +4,7 @@ import { isPresentUserHostInvocation } from '../../actions/invocationAuthority.j
 import { projectProviderBindingCompatibilityForConnectionV1, resolveProviderBindingDeclarationCompatibilityV1 } from '../compatibility/resolve.js';
 import type { AgentProviderRequirementsV1 } from '../compatibility/v1.js';
 import { projectAccountProviderConnectionModelsV1, projectAccountProviderModelsV1, readAccountProviderConnectionCatalogV1, type AccountProviderDeclarationV1 } from '../catalog/accountModelProjectionV1.js';
+import type { CapabilitySupport } from '../capabilities/v1.js';
 export type { AccountProviderDeclarationV1 } from '../catalog/accountModelProjectionV1.js';
 import { resolveProviderConnectedAccountDeclarationsV1, resolveProviderManagedRuntimeFromContributionV1, resolveManagedPurposeBindingIntentsV1, type ProviderUsageSourceV1 } from '../contributions/v1.js';
 import { buildQualifiedPluginContributionKey } from '../../plugins/contributionKey.js';
@@ -288,8 +289,10 @@ export function findAccountProviderConnectionForAgentV1(input: Readonly<{
 }
 
 function resolveCustomBearer(catalog: ProviderConnectionsCatalogV1, connection: ProviderConnectionV1,
-  accountGrant: ProviderAccountGrantV1 | undefined, protocol: ProviderWireProtocol):
-  Readonly<{ kind: 'ready'; baseUrl: string; savedSecretId: string } | { kind: 'declined'; code: ProviderErrorCodeV1 }> {
+  accountGrant: ProviderAccountGrantV1 | undefined, protocol: ProviderWireProtocol, modelId?: string):
+  Readonly<{ kind: 'ready'; baseUrl: string; savedSecretId: string;
+    model?: Readonly<{ name: string; connectionName: string; imageInput?: CapabilitySupport }> }
+    | { kind: 'declined'; code: ProviderErrorCodeV1 }> {
   if (connection.source.kind !== 'custom' || connection.deployment.kind !== 'external') {
     return { kind: 'declined', code: 'provider_connection_invalid' };
   }
@@ -314,17 +317,22 @@ function resolveCustomBearer(catalog: ProviderConnectionsCatalogV1, connection: 
   }
   const slots = readOwnRecordValue(catalog.secretBindingsByConnectionId, connection.id);
   const savedSecretId = readOwnRecordValue(slots?.account, credential.slotId);
-  return savedSecretId ? { kind: 'ready', baseUrl: endpoint.baseUrl, savedSecretId }
-    : { kind: 'declined', code: 'provider_secret_missing' };
+  if (!savedSecretId) return { kind: 'declined', code: 'provider_secret_missing' };
+  const model = modelId === undefined ? undefined
+    : readAccountProviderConnectionCatalogV1({ catalog, connection, source: template }).rows
+      .find(row => row.descriptor.id === modelId)?.descriptor;
+  return { kind: 'ready', baseUrl: endpoint.baseUrl, savedSecretId, ...(model ? {
+    model: { name: model.name, connectionName: connection.displayName, imageInput: model.capabilities?.imageInput },
+  } : {}) };
 }
 
 /** Projects the admitted endpoint and its own Account credential reference for a direct custom runtime. */
 export function resolveAccountCustomProviderBearerV1(catalog: ProviderConnectionsCatalogV1,
-  connectionId: string, protocol: ProviderWireProtocol): ReturnType<typeof resolveCustomBearer> {
+  connectionId: string, protocol: ProviderWireProtocol, modelId?: string): ReturnType<typeof resolveCustomBearer> {
   const connection = catalog.connections.find(candidate => candidate.id === connectionId);
   if (!connection) return { kind: 'declined', code: 'provider_connection_not_found' };
   const accountGrant = catalog.accountGrants.find(grant => grant.connectionId === connectionId);
-  return resolveCustomBearer(catalog, connection, accountGrant, protocol);
+  return resolveCustomBearer(catalog, connection, accountGrant, protocol, modelId);
 }
 
 /** Display the direct custom connections that pass the same admission used at Start. */

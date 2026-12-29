@@ -113,6 +113,9 @@ function AttemptVisualControls({ attemptId, scope, canUseBrowserTools, processor
                         onStop={() => fireAndForget(mounted!.feature.stopComputerRecording(computerShare, recording), { tag: 'VoiceComputer.recording.stop' })} />
                     : null}
             </View>
+            {computerShare.imageDestination && <Text variant="meta">
+                {t('computerUse.picker.voiceShareScreenshots', { agent: computerShare.imageDestination })}
+            </Text>}
             {controlStatus && !confirmedInterruption && <Text variant="meta">{controlStatus}</Text>}
             {watchStatus ? <Text variant="meta">{watchStatus}</Text> : null}
             <PoliteAccessibilityStatus statusTestID="voice-computer-share-announcement"
@@ -299,7 +302,12 @@ function SharedPage({ selection }: Readonly<{ selection: VoiceVisualSelection }>
     const name = view?.title?.trim()
         || view && formatBrowserDisplayUrl(view.currentUrl, { displayHost: selectBrowserViewDisplayHost(view) })
         || t('computerUse.presentation.sourceBrowser');
-    return <SharedName name={name} access={selection.access} testID="voice-browser-shared-page" />;
+    return <>
+        <SharedName name={name} access={selection.access} testID="voice-browser-shared-page" />
+        {selection.imageDestination && <Text variant="meta">
+            {t('computerUse.picker.voiceShareScreenshots', { agent: selection.imageDestination })}
+        </Text>}
+    </>;
 }
 
 /** What is shared and what Voice may do there. A long name gives way, so the second stays readable. */

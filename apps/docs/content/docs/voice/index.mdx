@@ -528,6 +528,8 @@ Happier does not fall back from one source, key, account, or provider to another
 
 For a compatible WebSocket service, choose **Add provider**, then **Custom endpoint** in [Providers](/agents/provider-integrations). Choose **OpenAI Realtime compatible**. Enter the endpoint’s full HTTPS URL or a loopback HTTP URL. Bind an API key to the connection and enable the provider for your Account. In OpenAI Realtime voice settings, choose **Custom Realtime endpoint** and select that **Provider connection**. Happier uses the bound key at that endpoint when the conversation starts.
 
+When you use your own OpenAI key, you can share pictures with Realtime models that OpenAI documents as accepting image input. For your own address, open the linked connection under **Settings → Providers**, open **Models**, and add or edit the exact Realtime model ID. Set **Image input** to **Supported** only if this model can receive pictures at this address. The share prompt names the model and the connection. When a custom call reconnects, it carries forward your typed words and leaves earlier pictures and marks behind.
+
 ## Codex Realtime
 
 The provider picker lists this as **Codex Realtime (Experimental)**; its settings section and privacy disclosure call the feature **Codex Live**. They are the same mode.

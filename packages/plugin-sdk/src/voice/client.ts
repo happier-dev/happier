@@ -1,6 +1,7 @@
 /** @moduleRealm client */
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import type { CapabilitySupport } from '@happier-dev/protocol/providers/capabilities/v1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { HostedVoiceDeadlineCause, HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
 import type {
@@ -513,8 +514,9 @@ export type RealtimeVoiceProviderProtocol = Readonly<{
         credentials: VoiceCredentialAccess<'prepare'>;
         /** Resolves a selected custom Provider connection in the current Account. Preparation owns any admitted result. */
         providerConnections?: Readonly<{
-            resolveBearer(input: Readonly<{ connectionId: string; protocol: string }>): Promise<
-                Readonly<{ kind: 'ready'; baseUrl: string; bearer: string }> | VoiceRealtimeDecline
+            resolveBearer(input: Readonly<{ connectionId: string; protocol: string; modelId?: string }>): Promise<
+                Readonly<{ kind: 'ready'; baseUrl: string; bearer: string;
+                    model?: Readonly<{ name: string; connectionName: string; imageInput?: CapabilitySupport }> }> | VoiceRealtimeDecline
             >;
         }>;
         /** Host-composed standalone policy. Attached Agent sessions own their native prompt. */

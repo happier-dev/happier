@@ -492,7 +492,8 @@ export async function readVoiceSharePictureDelivery(): Promise<Readonly<{ destin
     return null; // The call itself says why it could not start.
   }
   const visual = sessionId ? adapter?.resolveVisualTurn?.(sessionId) : null;
-  return { destination, seesPictures: !!(destination || visual?.nativeDestination || visual?.helper) };
+  destination ??= visual?.nativeDestination ?? undefined;
+  return { destination, seesPictures: !!(destination || visual?.helper) };
 }
 
 /** Surfaces preparing work for this attempt share its optional registration. */

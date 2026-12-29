@@ -478,6 +478,60 @@ const CONNECTED_ACCOUNT_CREDENTIAL_SUITE = 'with a Connected Account credential 
 const LINKED_PROVIDER_CASE = 'keeps PCM turns, a client Action, and call recovery on the linked custom Provider origin';
 const ACCOUNT_RETIREMENT_CASE = 'fences an Account-retired real OpenAI attempt before retained current-UI read or command tool calls can reach A or B';
 
+async function expectComputerShareAcrossReconnect(
+  beginReconnect: () => Promise<() => Promise<void>>,
+  recipient: string,
+): Promise<void> {
+  const { getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
+  const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+  const { useMachineComputerVoiceShare } = await import('@/components/computer/useMachineComputerVoiceShare');
+  const { Modal } = await import('@/modal');
+  const { t } = await import('@/text');
+  const visual = await getRegisteredVoiceVisualFeature();
+  const lifetime = captureActiveServerAccountScopeLifetime();
+  if (!visual?.available || !lifetime) throw new Error('Expected the mounted visual attempt');
+  const feature = visual;
+  const accountLifetime = lifetime;
+  const { scope } = accountLifetime;
+  const target = { kind: 'display', displayId: 'main' } as const;
+  const machineScope = { serverId: scope.serverId, machineId: 'machine', source: { kind: 'machine-person', personId: scope.accountId } } as const;
+  function ComputerViewer() {
+    return useMachineComputerVoiceShare({
+      feature, scope: machineScope, accountLifetime,
+      selection: { sourceId: 'screen', selectedTarget: target, provider: 'cua', access: 'see', consentGranted: true,
+        approvalDisplay: { machineDisplayName: 'Machine', requiresTargetSelection: false } },
+      execute: async () => { throw new Error('No Machine input belongs to this question'); },
+    }).controls;
+  }
+  const questions: string[] = [];
+  const unmountDialog = Modal.registerProvider({
+    isRoot: true,
+    showModal(config) {
+      if (config.type === 'confirm') questions.push(config.message ?? '');
+      return 'reconnect-share-question';
+    },
+    hideModal() {}, hideAllModals() {}, updateCustomModalProps() {},
+  });
+  const screen = await renderScreen(React.createElement(ComputerViewer));
+  try {
+    const finishReconnect = await beginReconnect();
+    let questionsDuringReconnect: number;
+    try {
+      await screen.pressByTestIdAsync('computer-voice-share');
+      questionsDuringReconnect = questions.length;
+    } finally {
+      await act(finishReconnect);
+    }
+    await vi.waitFor(() => expect(questions).toHaveLength(1));
+    expect(questions[0]).toContain(t('computerUse.picker.accessSeeHint', { agent: recipient }));
+    expect(questionsDuringReconnect).toBe(0);
+    await act(async () => Modal.resolveConfirm('reconnect-share-question', false));
+  } finally {
+    await screen.unmount();
+    unmountDialog();
+  }
+}
+
 describe('realtime_openai source-composed WebRTC gate', () => {
   let environment: Awaited<ReturnType<typeof createOpenAiVoiceRuntimeEnvironment>>;
   const openAiEntry = () => environment.entry;
@@ -522,13 +576,13 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       import('@happier-dev/protocol/providers/capabilities/v1'),
       import('@happier-dev/protocol/providers/ids'),
     ]);
-    let holdUpgrade: ((release: () => void) => void) | undefined;
+    let holdUpgrade: ((release: (accepted: boolean) => void) => void) | undefined;
     const upgradeRequests: (string | undefined)[] = [];
     const server = new WebSocketServer({
       host: '127.0.0.1', port: 0,
       verifyClient: ({ req }, done) => {
         upgradeRequests.push(req.url);
-        if (holdUpgrade) holdUpgrade(() => done(false));
+        if (holdUpgrade) holdUpgrade(accepted => done(accepted));
         else done(true);
       },
     });
@@ -576,9 +630,20 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         baseUrl: `http://127.0.0.1:${address.port}/voice/realtime`, credentialStyle: 'bearer', catalog: 'manual',
       });
       const linked = await link({ actionId: 'providers.connections.create_custom', input: {
-        action: 'createCustom', connectionId, savedSecretId: secretRef, enable: true, manualModels: [], template,
+        action: 'createCustom', connectionId, savedSecretId: secretRef, enable: true, template,
+        manualModels: [
+          { id: 'gpt-realtime', name: 'Gateway Realtime', imageInput: 'supported' },
+          { id: 'another-model', imageInput: 'supported' },
+        ],
       } }, {});
       expect(linked, JSON.stringify(linked)).toMatchObject({ ok: true });
+      async function changeImageInput(imageInput: 'unknown' | 'unsupported') {
+        const changed = await link({ actionId: 'providers.models.manual.add', input: {
+          action: 'manualAdd', connectionId, expectedConnectionRevision: catalog.connections[0]!.revision,
+          models: [{ id: 'gpt-realtime', name: 'Gateway Realtime', imageInput }],
+        } }, {});
+        expect(changed, JSON.stringify(changed)).toMatchObject({ ok: true });
+      }
       voiceRequest.mockImplementation(path => {
         if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) {
           return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: catalog } });
@@ -632,6 +697,91 @@ describe('realtime_openai source-composed WebRTC gate', () => {
 
       emit({ type: 'session.created', event_id: 'accepted', session: { id: 'sess_custom' } });
       await vi.waitFor(() => expect(context.processor.onaudioprocess).not.toBeNull());
+      await vi.waitFor(() => expect(composed!.runtime.adapter.resolveVisualTurn?.(composed!.controlSessionId)?.nativeDestination)
+        .toBe('Gateway Realtime · Loopback voice'));
+
+      {
+        const { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId } = await import('@/voice/session/voiceSessionStore');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { applyBrowserControlEvent, createBrowserControlState } = await import('@/sync/domains/browser/control');
+        const { buildBrowserAdapterCapabilities } = await import('@/sync/domains/browser/adapters/capabilities');
+        const { registerBrowserRuntimeControlAdapter } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
+        const { useMachineComputerVoiceShare } = await import('@/components/computer/useMachineComputerVoiceShare');
+        const { VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the mounted Account');
+        const { scope } = accountLifetime;
+        setVoiceSessionSnapshot(composed.runtime.adapter.getSnapshot(), null, { accountScope: scope, conversationScope: null });
+        const feature = await getRegisteredVoiceVisualFeature();
+        if (!feature?.available) throw new Error('Expected the visual feature');
+        const state = applyBrowserControlEvent(createBrowserControlState(), {
+          kind: 'viewOpened', eventId: 'opened', occurredAt: 1, browserSessionId: 'browser', viewId: 'tab', navigationGeneration: 0,
+          target: { kind: 'externalUrl', targetId: 'form', url: 'https://form.example.test/' }, platform: 'web',
+          adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', adapterCapabilities: buildBrowserAdapterCapabilities({
+            adapterKind: 'chromiumSidecar', supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'],
+          }),
+        });
+        const unmountBrowser = registerBrowserRuntimeControlAdapter({ browserSessionId: 'browser', managedAutomationMachineId: 'machine',
+          control: { readState: () => state, applyDispatchResult() {}, accountLifetime } });
+        const questions: string[] = [];
+        const unmountDialog = Modal.registerProvider({
+          isRoot: true,
+          showModal(config) {
+            if (config.type === 'confirm') questions.push(config.message ?? '');
+            return 'share-question';
+          },
+          hideModal() {}, hideAllModals() {}, updateCustomModalProps() {},
+        });
+        try {
+          const recipient = 'Gateway Realtime · Loopback voice';
+          const service = 'OpenAI Realtime Voice';
+          const activity = t('computerUse.picker.voiceShareScreenshots', { agent: recipient });
+          const glance = React.createElement(VoiceVisualControls, { canUseBrowserTools: true, processor: service });
+          const screen = await renderScreen(glance);
+          try {
+            const picker = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'voice-browser-picker')!;
+            await vi.waitFor(() => expect(picker()).toBeDefined());
+            await act(async () => picker().props.onOpenChange(true));
+            const tab = picker().props.items[0];
+            expect(tab).toBeDefined();
+            await act(async () => picker().props.onSelect(tab.id));
+            expect(questions.at(-1)).toContain(t('voicePresence.browser.shareDetails', { processor: recipient }));
+            await act(async () => Modal.resolveConfirm('share-question', true));
+            expect(screen.findByTestId('voice-browser-shared-page')).not.toBeNull();
+            expect(screen.getTextContent()).toContain(activity);
+            const selection = feature.readVoiceVisualSelection(getVoiceSessionAttemptId());
+            if (!selection) throw new Error('Expected the shared browser tab');
+            await act(async () => feature.stopSharing(selection));
+
+            const target = { kind: 'display', displayId: 'main' } as const;
+            const machineScope = { serverId: scope.serverId, machineId: 'machine', source: { kind: 'machine-person', personId: scope.accountId } } as const;
+            function ComputerViewer() {
+              return useMachineComputerVoiceShare({
+                feature, scope: machineScope, accountLifetime: accountLifetime!,
+                selection: { sourceId: 'screen', selectedTarget: target, provider: 'cua', access: 'see', consentGranted: true,
+                  approvalDisplay: { machineDisplayName: 'Machine', requiresTargetSelection: false } },
+                execute: async () => { throw new Error('No Machine input belongs to this question'); },
+              }).controls;
+            }
+            await screen.update(React.createElement(React.Fragment, null, glance, React.createElement(ComputerViewer)));
+            await screen.pressByTestIdAsync('computer-voice-share');
+            expect(questions.at(-1)).toContain(recipient);
+            await act(async () => Modal.resolveConfirm('share-question', true));
+            expect(screen.findByTestId('voice-glance-computer-shared')).not.toBeNull();
+            expect(screen.getTextContent()).toContain(activity);
+            await screen.pressByTestIdAsync('voice-glance-computer-stop');
+          } finally {
+            await screen.unmount();
+          }
+        } finally {
+          unmountBrowser();
+          unmountDialog();
+        }
+      }
+
       await sendMicrophone(0.19);
       emit({ type: 'input_audio_buffer.speech_started', event_id: 'first_speech', item_id: 'first' });
       commitTurn('first', 'List my sessions');
@@ -673,7 +823,46 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expect(recovered.buffer?.samples[0]).toBeGreaterThan(0.2);
       expect(handshakes).toHaveLength(1);
       recovered.onended?.();
+      emit({ type: 'response.done', event_id: 'recovery_done', response: { id: 'recovery', status: 'completed', output: [] } });
+      await composed.runtime.adapter.prepareTextTurn!({
+        controlSessionId: composed.controlSessionId,
+        conversationSessionId: composed.historySessionId,
+        text: 'What is in this picture?',
+        media: { input: { turnId: 'custom-picture', text: 'What is in this picture?',
+          parts: [{ kind: 'image', mimeType: 'image/png', bytes: new Uint8Array([9]), captureId: 'custom-capture',
+            marks: { v: 1, image: { width: 400, height: 300, scale: 1 },
+              marks: [{ id: 'custom-mark', kind: 'step', at: { x: 10, y: 20 }, color: 'red', size: 'm' }] },
+          }] }, isCurrent: () => true },
+      })({ localId: 'custom-picture', deliveryCommand: 'interrupt_and_send', onAccepted: async () => {} });
+      const pictureItems = () => sent('conversation.item.create').filter(event =>
+        event.item?.content?.some((part: { type: string }) => part.type === 'input_image'));
+      await vi.waitFor(() => expect(pictureItems()).toEqual([expect.objectContaining({ item: expect.objectContaining({
+        role: 'user', content: [{ type: 'input_text', text: 'What is in this picture?' },
+          { type: 'input_image', image_url: 'data:image/png;base64,CQ==' },
+          { type: 'input_text', text: '[captureId of preceding image] custom-capture' },
+          { type: 'input_text', text: expect.stringContaining('custom-mark') }],
+      }) })]));
+      const reconnectWireStart = wire.length;
+      await expectComputerShareAcrossReconnect(async () => {
+        const held = createDeferred<(accepted: boolean) => void>();
+        holdUpgrade = held.resolve;
+        socket.terminate();
+        const release = await held.promise;
+        return async () => {
+          holdUpgrade = undefined;
+          release(true);
+          await vi.waitFor(() => {
+            expect(handshakes).toHaveLength(2);
+            expect(composed!.runtime.adapter.getSnapshot()).toMatchObject({ status: 'connected' });
+            const replay = wire.slice(reconnectWireStart);
+            expect(replay.filter(frame => frame.includes('What is in this picture?')).map(frame => JSON.parse(frame).item))
+              .toEqual([{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'What is in this picture?' }] }]);
+            expect(replay.join('\n')).not.toMatch(/input_image|custom-capture|custom-mark|Picture from tool call/);
+          }, { timeout: 5_000 });
+        };
+      }, 'Gateway Realtime · Loopback voice');
       await composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
+      await changeImageInput('unknown');
 
       const { adapter } = composed.runtime;
       const start = () => adapter.start({ sessionId: '', requestedTargetSessionAddress: null, initialContext: '' });
@@ -684,7 +873,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       }));
       rejectAudioFormat = false;
 
-      const pendingUpgrade = createDeferred<() => void>();
+      const pendingUpgrade = createDeferred<(accepted: boolean) => void>();
       holdUpgrade = release => pendingUpgrade.resolve(release);
       const cancelledStart = start();
       const releaseUpgrade = await pendingUpgrade.promise;
@@ -692,17 +881,20 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         await adapter.stop({ sessionId: composed.controlSessionId });
         await cancelledStart;
         expect(adapter.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
-        expect(handshakes).toHaveLength(2);
+        expect(handshakes).toHaveLength(3);
         expect(browser.micTracks.every(track => track.readyState === 'ended')).toBe(true);
       } finally {
         holdUpgrade = undefined;
-        releaseUpgrade();
+        releaseUpgrade(false);
       }
 
       await start();
       expect(adapter.getSnapshot()).toMatchObject({ status: 'connected' });
-      expect(handshakes).toHaveLength(3);
+      expect(handshakes).toHaveLength(4);
+      expect(adapter.resolveVisualTurn?.(composed.controlSessionId)?.nativeDestination).toBeNull();
+      expect(pictureItems()).toHaveLength(1);
       await adapter.stop({ sessionId: composed.controlSessionId });
+      await changeImageInput('unsupported');
       expect(voiceRequest).not.toHaveBeenCalledWith('/v1/voice/token');
       voiceRequest.mockClear();
 
@@ -736,7 +928,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         await dock.pressByTestIdAsync('voice-glance-transport-recover');
         await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith(`/(app)/settings/providers/${connectionId}`));
         expect(upgradeRequests).toHaveLength(upgradesBeforeRefusal);
-        expect(handshakes).toHaveLength(3);
+        expect(handshakes).toHaveLength(4);
         expect(voiceRequest).not.toHaveBeenCalledWith('/v1/account/saved-secrets/resources/materials');
         expect(composed.requestAccountOperation).not.toHaveBeenCalled();
         expect(environment.providerFetch).not.toHaveBeenCalled();
@@ -749,8 +941,10 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         await act(async () => { await lifecycle.toggle(null); });
         expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected' });
         expect(upgradeRequests.slice(upgradesBeforeRefusal)).toEqual(['/retargeted?model=gpt-realtime']);
-        expect(handshakes).toHaveLength(4);
+        expect(handshakes).toHaveLength(5);
         expect(handshakes.at(-1)?.url).toBe('/retargeted?model=gpt-realtime');
+        expect(adapter.resolveVisualTurn?.(composed.controlSessionId)?.nativeDestination).toBeNull();
+        expect(pictureItems()).toHaveLength(1);
       } finally {
         await dock.unmount();
         unsubscribe();
@@ -824,6 +1018,15 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext });
     const previousOnline = Object.getOwnPropertyDescriptor(navigator, 'onLine');
     class ReconnectingBridgeSocket extends XaiVoiceWebSocket {
+      private announcedSession = false;
+
+      override send(frame: string) {
+        super.send(frame);
+        if (this === XaiVoiceWebSocket.instances[0] || this.announcedSession || JSON.parse(frame).type !== 'session.update') return;
+        this.announcedSession = true;
+        this.emit('message', { data: JSON.stringify({ type: 'session.created', session: { id: 'sess_hosted' } }) });
+      }
+
       override emit(type: string, event?: unknown): void {
         if (type === 'error' || type === 'open') {
           Object.defineProperty(navigator, 'onLine', { configurable: true, value: type === 'open' || online });
@@ -1424,9 +1627,17 @@ describe('realtime_openai source-composed WebRTC gate', () => {
   });
 
   /** Happier Voice's own service: it admits the call and accepts pictures as tool results. */
-  function serveHostedVoiceCalls(): void {
+  function serveHostedVoiceCalls(holdReconnect?: (release: () => void) => void): void {
     class HostedVoiceSocket extends XaiVoiceWebSocket {
       private announcedSession = false;
+
+      override emit(type: string, event?: unknown): void {
+        if (type === 'open' && holdReconnect && XaiVoiceWebSocket.instances.length > 1) {
+          holdReconnect(() => super.emit(type, event));
+        } else {
+          super.emit(type, event);
+        }
+      }
 
       override send(frame: string) {
         super.send(frame);
@@ -1449,6 +1660,37 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
     });
   }
+
+  it('names the Hosted picture recipient when Computer Share is pressed during reconnect', async () => {
+    const browser = installVoiceWebRtcBrowserBoundary({
+      createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,
+    });
+    const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
+    const held = createDeferred<() => void>();
+    serveHostedVoiceCalls(held.resolve);
+    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+    await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+    const screen = await renderScreen(React.createElement(VoiceSessionRuntime));
+    try {
+      const lifecycle = getVoiceSessionLifecycleController();
+      if (!lifecycle) throw new Error('Expected the mounted Voice lifecycle');
+      await act(async () => { await lifecycle.toggle(null); });
+      expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', adapterId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+      await expectComputerShareAcrossReconnect(async () => {
+        XaiVoiceWebSocket.instances[0]!.emit('close', { code: 1006, reason: '' });
+        const release = await held.promise;
+        return async () => {
+          release();
+          await waitForTestEvent(subscribeToVoiceSessionSnapshot, getVoiceSessionSnapshot, snapshot => snapshot.status === 'connected');
+        };
+      }, 'Happier Voice · Gemini');
+    } finally {
+      await screen.unmount();
+      capture.mockRestore();
+      browser.restore();
+      vi.unstubAllGlobals();
+    }
+  });
 
   it('uses what the person shares in a call started from a Session composer', async () => {
     const { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId, getVoiceSessionPresentedBinding } = await import('@/voice/session/voiceSessionStore');

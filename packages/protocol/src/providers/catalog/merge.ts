@@ -260,7 +260,11 @@ export function mergeProviderCatalogV1(input: Readonly<{
     const maxOutputTokens = probe?.maxOutputTokens ?? descriptor.maxOutputTokens;
     const apiCapabilities = probe?.apiCapabilities ?? descriptor.apiCapabilities;
     const requestProtocols = probe?.requestProtocols ?? descriptor.requestProtocols;
-    const imageInput = probe?.capabilities?.imageInput;
+    const observedImageInput = probe?.capabilities?.imageInput;
+    const staticImageInput = staticById.get(id)?.capabilities?.imageInput;
+    const imageInput = [observedImageInput, staticImageInput, manual?.imageInput]
+      .find(support => support === 'supported' || support === 'unsupported')
+      ?? observedImageInput ?? staticImageInput ?? manual?.imageInput;
     const observedToolRoundTrips = probe?.capabilities?.toolRoundTrips;
     const toolRoundTrips = descriptor.capabilities?.toolRoundTrips;
     const fillToolRoundTrips = observedToolRoundTrips !== undefined
