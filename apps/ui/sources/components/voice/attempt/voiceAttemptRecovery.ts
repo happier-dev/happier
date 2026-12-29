@@ -155,11 +155,22 @@ export async function executeVoiceAttemptRecovery(params: Readonly<{
     context: VoiceAttemptRecoveryContext;
     navigate: (href: unknown) => void | Promise<void>;
 }>): Promise<boolean> {
-    const { context, navigate, quotaBinding, setupIncomplete } = params;
+    const { context, quotaBinding, setupIncomplete } = params;
     const recoveryAction = quotaBinding ? 'retry' : params.recoveryAction;
     const isCurrent = () => params.isCurrent?.() !== false
         && (!('expectedAttempt' in params) || voiceSessionManager.matchesAttempt(params.expectedAttempt ?? null));
     if (!isCurrent()) return false;
+    const openPage = async (open: () => void | boolean | Promise<void | boolean>): Promise<boolean> => {
+        if (!isCurrent() || await open() === false) return false;
+        // A settings visit acknowledges the failure so the next Start can check the repaired setup.
+        if (params.expectedAttempt && isCurrent()) {
+            await voiceSessionManager.dismissFailedAttempt(context.attemptSessionId).catch(error => {
+                fireAndForget(Promise.reject(error), { tag: 'VoiceAttemptRecovery.dismissFailedAttempt' });
+            });
+        }
+        return true;
+    };
+    const navigate = (href: unknown) => openPage(() => params.navigate(href));
     const retrySessionId = quotaBinding?.controlSessionId ?? resolveVoiceAttemptRetrySessionId(context);
     const retry = retrySessionId === null ? undefined : async () => {
         if (quotaBinding) await voiceSessionManager.retry(retrySessionId, quotaBinding);
@@ -167,36 +178,38 @@ export async function executeVoiceAttemptRecovery(params: Readonly<{
     };
     if (params.choice === 'alternate') {
         if (recoveryAction !== 'select_execution_machine') return false;
-        await navigate(VOICE_SETTINGS_EXECUTION_MACHINE_FOCUS_TARGET);
-        return true;
+        return navigate(VOICE_SETTINGS_EXECUTION_MACHINE_FOCUS_TARGET);
     }
     if (context.microphone && !quotaBinding) {
         const { openSettings } = context.microphone;
         if (!openSettings) return false;
-        return await openSettings().then(() => true, () => false);
+        return openPage(() => openSettings().then(() => true, () => false));
     }
     const providerError = context.providerError;
-    if (providerError && !quotaBinding && recoveryAction !== 'connect_agent') return await dispatchProviderRecoveryAction({
-        error: providerError,
-        router: { push: href => { fireAndForget(Promise.resolve(navigate(href))); } },
-        ...(retry ? { retry } : {}),
-    });
+    if (providerError && !quotaBinding && recoveryAction !== 'connect_agent') {
+        let openProviderPage: (() => Promise<boolean>) | undefined;
+        const handled = await dispatchProviderRecoveryAction({
+            error: providerError,
+            router: { push: href => { openProviderPage = () => navigate(href); } },
+            ...(retry ? { retry } : {}),
+        });
+        return openProviderPage ? openProviderPage() : handled;
+    }
         const connectAgentRuntime = opensAgentRuntimeSettings(recoveryAction, context);
         if (recoveryAction === 'connect_agent' && !connectAgentRuntime) {
             if (context.connectRecoveryTarget.kind === 'unavailable') return false;
-            await navigate(
+            return navigate(
                 context.connectRecoveryTarget.kind === 'exact'
                     ? context.connectRecoveryTarget.route
                     : context.connectRecoveryTarget.kind === 'provider_settings'
                         ? VOICE_SETTINGS_PROVIDER_FOCUS_TARGET
                         : SETTINGS_ROUTES.agents,
             );
-            return true;
         }
         if (connectAgentRuntime || recoveryAction === 'install_agent_runtime' || recoveryAction === 'update_agent_runtime') {
             const runtimeRecoveryTarget = context.runtimeRecoveryTarget;
             if (!runtimeRecoveryTarget) return false;
-            await navigate({
+            return navigate({
                 pathname: '/(app)/settings/agents/[agentId]',
                 params: {
                     agentId: runtimeRecoveryTarget.agentId,
@@ -208,34 +221,28 @@ export async function executeVoiceAttemptRecovery(params: Readonly<{
                         : {}),
                 },
             });
-            return true;
         }
         if (recoveryAction === 'review_credentials') {
-            await navigate(VOICE_SETTINGS_PROVIDER_FOCUS_TARGET);
-            return true;
+            return navigate(VOICE_SETTINGS_PROVIDER_FOCUS_TARGET);
         }
         if (recoveryAction === 'select_speech_engine') {
             const recovery = resolveVoiceSurfaceRecovery(recoveryAction, params.errorReason);
             if (recovery?.kind === 'install_model') {
-                await navigate(resolveVoiceSettingsRecoveryTarget('install_model'));
-                return true;
+                return navigate(resolveVoiceSettingsRecoveryTarget('install_model'));
             }
-            await navigate(buildSettingHref(SETTINGS_ROUTES.voiceConversations, VOICE_CONVERSATIONS_SETTINGS.settings.sttProvider));
-            return true;
+            return navigate(buildSettingHref(SETTINGS_ROUTES.voiceConversations, VOICE_CONVERSATIONS_SETTINGS.settings.sttProvider));
         }
         if (recoveryAction === 'open_settings' || recoveryAction === 'open_settings_then_reconnect') {
             if (params.errorReason?.toLowerCase() === VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE) {
-                await navigate(buildSettingHref(SETTINGS_ROUTES.voiceConversations, VOICE_CONVERSATIONS_SETTINGS.settings.agent));
-                return true;
+                return navigate(buildSettingHref(SETTINGS_ROUTES.voiceConversations, VOICE_CONVERSATIONS_SETTINGS.settings.agent));
             }
             if (Platform.OS === 'web') {
-                await navigate(VOICE_SETTINGS_PROVIDER_FOCUS_TARGET);
-                return true;
+                return navigate(VOICE_SETTINGS_PROVIDER_FOCUS_TARGET);
             }
-            await Linking.openSettings().catch(async () => {
-                if (params.isCurrent?.() !== false) await navigate(VOICE_SETTINGS_PROVIDER_FOCUS_TARGET);
-            });
-            return params.isCurrent?.() !== false;
+            return openPage(() => Linking.openSettings().catch(() => {
+                if (!isCurrent()) return false;
+                return params.navigate(VOICE_SETTINGS_PROVIDER_FOCUS_TARGET);
+            }));
         }
         if (recoveryAction === 'retry' || recoveryAction === 'reconnect' || recoveryAction === 'select_execution_machine') {
             /*
@@ -251,8 +258,7 @@ export async function executeVoiceAttemptRecovery(params: Readonly<{
             return (await start()) !== false;
         }
         if (setupIncomplete) {
-            await navigate(VOICE_SETTINGS_PROVIDER_FOCUS_TARGET);
-            return true;
+            return navigate(VOICE_SETTINGS_PROVIDER_FOCUS_TARGET);
         }
         return false;
 }

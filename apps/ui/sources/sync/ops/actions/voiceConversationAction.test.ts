@@ -422,7 +422,7 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             });
             const navigate = vi.fn();
             await expect(executeVoiceConversationAction('ui.voice_global.recover', { expectedAttempt: result.voice.attemptId }, { navigate }))
-                .resolves.toMatchObject({ status: 'completed' });
+                .resolves.toMatchObject({ status: 'completed', voice: { attemptId: null, canDismissEnded: false } });
             expect(invoke).toHaveBeenCalledWith('plugin:opener|open_url', { url: 'ms-settings:privacy-microphone' });
             expect(navigate).not.toHaveBeenCalled();
         } finally {
@@ -430,6 +430,7 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             else Reflect.deleteProperty(navigator, 'permissions');
             if (previousTauri) Object.defineProperty(globalThis, '__TAURI_INTERNALS__', previousTauri);
             else Reflect.deleteProperty(globalThis, '__TAURI_INTERNALS__');
+            await fixture.lifecycle.dispose();
         }
     });
 
