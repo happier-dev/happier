@@ -6,7 +6,7 @@
   "channels.telegram.setup.transport": "メッセージの受信",
   "channels.telegram.setup.transport.poll": "Happier が定期的に確認",
   "channels.telegram.setup.transport.webhooks": "Telegram が送信",
-  "channels.telegram.setup.transport.description": "Telegram が送信する場合、メッセージでスリープ中のコンピューターを起こせます。対象は 1 つのプライベートチャットで、あとでコードを使って紐づけます。定期的な確認はグループでも使えますが、メッセージでコンピューターは起きません。",
+  "channels.telegram.setup.transport.wakeDescription": "Telegram が送信する場合、メッセージでスリープ中のコンピューターを起こせます。ボットはプライベートチャット、グループ、トピックのいずれか1つに対応します。定期的な確認では複数に対応できますが、メッセージはコンピューターがオンになるまで待機します。",
   "channels.telegram.setup.statusNoticeToken": "Telegram Bot トークン",
   "channels.telegram.setup.statusNoticeToken.placeholder": "@BotFather のトークンを貼り付け",
   "channels.telegram.remediation.title": "Telegram Webhook を削除",

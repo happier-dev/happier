@@ -87,10 +87,12 @@ export function checkWebhookSenderDraft(
   return { ok: true, sender };
 }
 
-function placeholderFor(kind: EditableKind): string | undefined {
+function placeholderFor(kind: EditableKind): string {
   switch (kind) {
     case 'telegramSenderAllowListV1':
-      return undefined;
+      return t(
+        'settingsPlugins.webhookAdministration.allowedSenders.telegramPlaceholder',
+      );
     case 'emailSenderAllowListV1':
       return t(
         'settingsPlugins.webhookAdministration.allowedSenders.emailPlaceholder',
@@ -120,7 +122,9 @@ function problemText(
     return t('settingsPlugins.webhookAdministration.allowedSenders.duplicate');
   switch (kind) {
     case 'telegramSenderAllowListV1':
-      return t('common.error');
+      return t(
+        'settingsPlugins.webhookAdministration.allowedSenders.telegramInvalid',
+      );
     case 'emailSenderAllowListV1':
       return t(
         'settingsPlugins.webhookAdministration.allowedSenders.emailInvalid',

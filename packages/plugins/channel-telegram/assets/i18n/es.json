@@ -6,7 +6,7 @@
   "channels.telegram.setup.transport": "Recibir mensajes",
   "channels.telegram.setup.transport.poll": "Happier comprueba con regularidad",
   "channels.telegram.setup.transport.webhooks": "Telegram los envía",
-  "channels.telegram.setup.transport.description": "Si Telegram los envía, un mensaje puede despertar un ordenador en reposo. Funciona con un chat privado, que vincularás después con un código. La comprobación regular también funciona con grupos, pero los mensajes no despiertan el ordenador.",
+  "channels.telegram.setup.transport.wakeDescription": "Si Telegram los envía, un mensaje puede despertar un ordenador en reposo, y el bot atiende un solo chat privado, grupo o tema. Con la comprobación regular puede atender varios, pero los mensajes esperan hasta que el ordenador esté encendido.",
   "channels.telegram.setup.statusNoticeToken": "Token del bot de Telegram",
   "channels.telegram.setup.statusNoticeToken.placeholder": "Pega el token de @BotFather",
   "channels.telegram.remediation.title": "Eliminar webhook de Telegram",

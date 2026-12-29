@@ -4305,6 +4305,7 @@ describe('Channels mounted binding creation', () => {
     };
     connections.connections[0]!.privateChatPairing = 'required';
     let reads = 0;
+    const openedLinks: string[] = [];
     let approvals = 0;
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'fixture-instance-webhook-pairing', mountNonce: 'fixture-mount-webhook-pairing' },
@@ -4314,6 +4315,7 @@ describe('Channels mounted binding creation', () => {
       adapter: createChannelsSemanticAdapter(emptyDataClient),
       handlers: {
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
+        openExternalLink: async ({ url }) => { openedLinks.push(url); },
         executeAction,
         readResource: async ({ resource }) => {
           if (typeof resource === 'object' && 'hostRead' in resource) {
@@ -4368,17 +4370,18 @@ describe('Channels mounted binding creation', () => {
       expect(createCall.input).not.toHaveProperty('endpointSelection');
       homeReachable = true;
       await fixture.press(await fixture.getByRole('button', { name: 'Try again' }));
-      await expect(fixture.getByText('/pair ABCDEFGH')).resolves.toBeDefined();
-      await expect(fixture.getByText('https://t.me/ExampleBot?start=ABCDEFGH')).resolves.toBeDefined();
-      await expect(fixture.getByText('https://t.me/ExampleBot?startgroup=ABCDEFGH')).resolves.toBeDefined();
+      // One code, three places: each says what to do there and sends exactly its own link or command.
       await expect(fixture.getByText('/start@ExampleBot ABCDEFGH')).resolves.toBeDefined();
+      await fixture.press(await fixture.getByRole('button', { name: 'Open Telegram' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Add to a group' }));
+      expect(openedLinks).toEqual(['https://t.me/ExampleBot?start=ABCDEFGH', 'https://t.me/ExampleBot?startgroup=ABCDEFGH']);
       expect(steps).toEqual([{
         kind: 'offerCode', codeDigest: 'digest-one', expiresAtMs: expect.any(Number), botUsername: 'ExampleBot',
       }]);
 
       await receiveFrom('666');
       await fixture.press(await fixture.getByRole('button', { name: 'Not this person, new code' }));
-      await expect(fixture.getByText('/pair JKMNPQRS')).resolves.toBeDefined();
+      await expect(fixture.getByText('/start@ExampleBot JKMNPQRS')).resolves.toBeDefined();
       expect(steps.slice(1)).toEqual([
         { generationId: 'pairing-generation', proposalId: 'proposal-1' },
         { kind: 'offerCode', codeDigest: 'digest-two', expiresAtMs: expect.any(Number), botUsername: 'ExampleBot', replacePairedSender: true },
@@ -4702,8 +4705,7 @@ describe('Channels mounted binding creation', () => {
         await fixture.press(await fixture.getByRole('button', { name: 'Create code' }));
         if (fixtureCase.place !== undefined) {
           await expect(fixture.getByText(fixtureCase.place)).resolves.toBeDefined();
-          await expect(fixture.getByText('Ada Example (@ada_example)')).resolves.toBeDefined();
-          await expect(fixture.getByText('77')).resolves.toBeDefined();
+          await expect(fixture.getByText('Ada Example (@ada_example) · 77')).resolves.toBeDefined();
         }
         await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));
 

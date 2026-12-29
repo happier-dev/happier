@@ -6,7 +6,7 @@
   "channels.telegram.setup.transport": "接收消息",
   "channels.telegram.setup.transport.poll": "由 Happier 定期检查",
   "channels.telegram.setup.transport.webhooks": "由 Telegram 发送",
-  "channels.telegram.setup.transport.description": "由 Telegram 发送时，消息可以唤醒休眠的电脑。这适用于一个私聊，之后你会用代码关联它。定期检查也适用于群组，但消息不会唤醒电脑。",
+  "channels.telegram.setup.transport.wakeDescription": "由 Telegram 发送时，消息可以唤醒休眠的电脑，机器人服务一个私聊、群组或话题。定期检查时可以服务多个，但消息会等到电脑开机。",
   "channels.telegram.setup.statusNoticeToken": "Telegram 机器人令牌",
   "channels.telegram.setup.statusNoticeToken.placeholder": "粘贴来自 @BotFather 的令牌",
   "channels.telegram.remediation.title": "移除 Telegram Webhook",

@@ -5524,7 +5524,7 @@ function BindingCreatePairingRecovery(props: Readonly<{
 }
 
 /** The link for another device to scan. On a phone the person opens it right there, so no code stands in the way. */
-function PairingScan(props: Readonly<{ url: string; t: Translate }>): React.ReactElement {
+function PairingScan(props: Readonly<{ url: string; label?: string; t: Translate }>): React.ReactElement {
   const { platform } = useSurfaceContext();
   const [width, setWidth] = React.useState<number>();
   // The measured width decides; before the first measurement a phone platform stands in.
@@ -5536,8 +5536,99 @@ function PairingScan(props: Readonly<{ url: string; t: Translate }>): React.Reac
       {onPhone ? null : (
         <Stack gap="medium" align="flex-start">
           <QRCode testID="channels-binding-create-pairing-qr" data={props.url} size={180} />
-          <Text tone="secondary" value={props.t('plugins.channels.surface.bindingCreatePairingScan', 'Scan with your phone')} />
+          <Text tone="secondary" value={props.label ?? props.t('plugins.channels.surface.bindingCreatePairingScan', 'Scan with your phone')} />
         </Stack>
+      )}
+    </Stack>
+  );
+}
+
+/** The three places one Telegram bot can serve, each with the one thing the person does to send its code from there. */
+function TelegramPairingPlaces(props: Readonly<{
+  privateUrl: string;
+  group: NonNullable<ReturnType<typeof readTelegramPairingLink>>;
+  /** The kind of place the bot already belongs to; the others can't use the code. */
+  only: 'private' | 'group' | undefined;
+  onCopy: (value: string) => void;
+  onOpen: (url: string) => void;
+  t: Translate;
+}>): React.ReactElement {
+  const copyLink = props.t('plugins.channels.surface.bindingCreatePairingCopyLink', 'Copy link');
+  const linkRow = (title: string, hint: string, openTitle: string, url: string, testID: string) => (
+    <Item
+      testID={testID}
+      title={title}
+      subtitle={hint}
+      accessoryWraps
+      accessoryOutsidePressable
+      accessory={(
+        <Row gap="small" wrap>
+          <Button size="small" variant="plain" title={copyLink} accessibilityLabel={`${copyLink}: ${title}`} onPress={() => props.onCopy(url)} />
+          <Button size="small" variant="secondary" title={openTitle} onPress={() => props.onOpen(url)} />
+        </Row>
+      )}
+    />
+  );
+  return (
+    <Stack gap="large">
+      {props.only === 'group' ? null : (
+        <ItemGroup surface="sheet">
+          {linkRow(
+            props.t('plugins.channels.surface.bindingCreatePrivateChat', 'Private chat'),
+            props.t('plugins.channels.surface.bindingCreateTelegramPrivateHint', 'Open your bot and press Start.'),
+            props.t('plugins.channels.surface.bindingCreateTelegramOpen', 'Open Telegram'),
+            props.privateUrl,
+            'channels-binding-create-telegram-private',
+          )}
+        </ItemGroup>
+      )}
+      {props.only === 'private' ? null : (
+        <ItemGroup
+          title={props.t('plugins.channels.surface.bindingCreateTelegramGroups', 'Group or topic')}
+          description={props.t(
+            'plugins.channels.surface.bindingCreateTelegramLimits',
+            'In groups, the bot only gets commands and replies to it, unless you turn off its privacy mode in @BotFather before you add it. If Telegram turns the group into a supergroup, link it again.',
+          )}
+        >
+          {linkRow(
+            props.t('plugins.channels.surface.bindingCreateGroup', 'The whole group'),
+            props.t('plugins.channels.surface.bindingCreateTelegramGroupHint', 'Choose a group. The bot joins it and gets the code there.'),
+            props.t('plugins.channels.surface.bindingCreateTelegramAddToGroup', 'Add to a group'),
+            props.group.groupLinkUrl,
+            'channels-binding-create-telegram-group',
+          )}
+          <Item
+            testID="channels-binding-create-telegram-topic"
+            title={props.t('plugins.channels.surface.bindingCreateTelegramTopic', 'One topic')}
+            subtitle={props.t(
+              'plugins.channels.surface.bindingCreateTelegramTopicHint',
+              'In Telegram, add the bot to the group yourself. Then send this command inside the topic.',
+            )}
+            accessoryWraps
+            accessoryOutsidePressable
+            accessory={(
+              <Row gap="small" wrap>
+                <Button
+                  size="small"
+                  variant="secondary"
+                  title={props.t('plugins.channels.surface.bindingCreatePairingCopyCommand', 'Copy command')}
+                  onPress={() => props.onCopy(props.group.groupCommand)}
+                />
+              </Row>
+            )}
+          >
+            <Stack style={{ paddingTop: 6 }}>
+              <Text variant="code" selectable value={props.group.groupCommand} />
+            </Stack>
+          </Item>
+        </ItemGroup>
+      )}
+      {props.only === 'group' ? null : (
+        <PairingScan
+          url={props.privateUrl}
+          label={props.t('plugins.channels.surface.bindingCreateTelegramScan', 'Scan to open the private chat on your phone')}
+          t={props.t}
+        />
       )}
     </Stack>
   );
@@ -5928,10 +6019,11 @@ function BindingCreatePairingHandoff(props: Readonly<{
         <ItemGroup title={props.t('plugins.channels.surface.bindingCreateSummary', 'Summary')}>
           <Item
             title={props.t('plugins.channels.surface.bindingCreatePairingSender', 'Sent by')}
-            subtitle={proposal.principalLabel ?? (proposal.proofEndpoint.audience === 'direct' && proposal.endpointLabel !== null
-              ? `${proposal.endpointLabel} (${proposal.principalId})`
-              : proposal.principalId)}
-            detail={proposal.principalLabel === undefined ? undefined : proposal.principalId}
+            subtitle={proposal.principalLabel !== undefined
+              ? `${proposal.principalLabel} · ${proposal.principalId}`
+              : proposal.proofEndpoint.audience === 'direct' && proposal.endpointLabel !== null
+                ? `${proposal.endpointLabel} (${proposal.principalId})`
+                : proposal.principalId}
             {...(proposal.proofEndpoint.audience === 'shared' && props.pairing.webhookPairing === undefined ? {} : {
               accessoryWraps: true,
               accessoryOutsidePressable: true,
@@ -5954,6 +6046,15 @@ function BindingCreatePairingHandoff(props: Readonly<{
           />
           <Item title={props.target.label} subtitle={props.target.value} />
         </ItemGroup>
+        {proposal.proofEndpoint.audience !== 'shared' || props.pairing.webhookPairing === undefined ? null : (
+          <Text
+            tone="secondary"
+            value={props.t(
+              'plugins.channels.surface.bindingCreatePairingOthersLater',
+              'At first, only this person can write here. You can add others later under “Allowed senders” in the “Plugin webhooks” settings.',
+            )}
+          />
+        )}
         {checkAgain}
         {cancelActions(
           <Button
@@ -5984,7 +6085,9 @@ function BindingCreatePairingHandoff(props: Readonly<{
   const command = challenge === undefined ? '' : `/pair ${challenge.manualToken}`;
   const telegramGroup = props.pairing.webhookPairing === undefined
     ? null : readTelegramPairingLink(challenge?.deepLinkUrl ?? null);
-  const groupLabel = props.t('plugins.channels.surface.bindingCreateGroup', 'Group');
+  // Once a person confirmed a place, only that kind of place can still use a code. Telegram group ids are negative.
+  const telegramPlace = offer.kind !== 'chat' || !offer.confirmed ? undefined
+    : offer.chatId.startsWith('-') ? 'group' as const : 'private' as const;
   const copyRow = (label: string, value: string, copyTitle: string, testID?: string) => (
     <Item
       title={label}
@@ -6074,10 +6177,15 @@ function BindingCreatePairingHandoff(props: Readonly<{
       <Stack gap="small">
         {unknownOutcome}
         {feedbackContent}
-        <Heading level={2} value={props.t('plugins.channels.surface.bindingCreatePairingChallengeTitle', 'Send the code to your bot')} />
+        <Heading level={2} value={telegramGroup !== null
+          ? props.t('plugins.channels.surface.bindingCreateTelegramTitle', 'Where should people write to your bot?')
+          : props.t('plugins.channels.surface.bindingCreatePairingChallengeTitle', 'Send the code to your bot')} />
         <Text
           tone="secondary"
-          value={challenge.deepLinkUrl === null
+          value={telegramGroup !== null ? props.t(
+            'plugins.channels.surface.bindingCreateTelegramDescription',
+            'Choose one; this bot serves only that place. When the code arrives, you see who sent it and where. Nothing is linked until you confirm.',
+          ) : challenge.deepLinkUrl === null
             ? props.t('plugins.channels.surface.bindingCreatePairingCodeInstruction', 'Send this code to your bot in a private message.')
             : props.t(
               'plugins.channels.surface.bindingCreatePairingLinkInstruction',
@@ -6117,43 +6225,36 @@ function BindingCreatePairingHandoff(props: Readonly<{
         */}
         <Stack gap="medium">
           {remaining}
-          {challenge.deepLinkUrl === null ? null : <PairingScan url={challenge.deepLinkUrl} t={props.t} />}
+          {telegramGroup === null || challenge.deepLinkUrl === null ? null : (
+            <TelegramPairingPlaces
+              privateUrl={challenge.deepLinkUrl}
+              group={telegramGroup}
+              only={telegramPlace}
+              onCopy={(value) => { void hostApi.writeClipboard(value); }}
+              onOpen={(url) => { void hostApi.openExternalLink(url); }}
+              t={props.t}
+            />
+          )}
+          {telegramGroup !== null || challenge.deepLinkUrl === null ? null : <PairingScan url={challenge.deepLinkUrl} t={props.t} />}
         </Stack>
-        <ItemGroup title={props.t('plugins.channels.surface.bindingCreatePairingCodeAndLink', 'Code and link')}>
-          {copyRow(
+        <ItemGroup {...(telegramGroup === null
+          ? { title: props.t('plugins.channels.surface.bindingCreatePairingCodeAndLink', 'Code and link') }
+          : { surface: 'sheet' as const })}>
+          {telegramGroup !== null ? null : copyRow(
             props.t('plugins.channels.surface.bindingCreatePairingToken', 'Code'),
             command,
             props.t('plugins.channels.surface.bindingCreatePairingCopyToken', 'Copy code'),
           )}
-          {challenge.deepLinkUrl === null ? null : copyRow(
-            telegramGroup === null ? props.t('plugins.channels.surface.bindingCreatePairingLink', 'Link')
-              : props.t('plugins.channels.surface.bindingCreatePrivateChat', 'Private chat'),
+          {telegramGroup !== null || challenge.deepLinkUrl === null ? null : copyRow(
+            props.t('plugins.channels.surface.bindingCreatePairingLink', 'Link'),
             challenge.deepLinkUrl,
             props.t('plugins.channels.surface.bindingCreatePairingCopyLink', 'Copy link'),
-          )}
-          {telegramGroup === null ? null : copyRow(
-            groupLabel,
-            telegramGroup.groupLinkUrl,
-            props.t('plugins.channels.surface.bindingCreatePairingCopyLink', 'Copy link'),
-            'channels-binding-create-pairing-group-link',
-          )}
-          {telegramGroup === null ? null : copyRow(
-            props.t('plugins.channels.surface.bindingCreateProofThreadQuery', 'Topic or thread'),
-            telegramGroup.groupCommand,
-            props.t('plugins.channels.surface.bindingCreatePairingCopyCommand', 'Copy command'),
           )}
           <Item title={props.target.label} subtitle={props.target.value} />
         </ItemGroup>
         {waiting}
         {checkAgain}
-        {telegramGroup === null ? null : (
-          <Action.OpenExternal
-            variant="secondary"
-            title={`${props.t('plugins.channels.surface.bindingCreatePairingOpenLink', 'Open link')} · ${groupLabel}`}
-            url={telegramGroup.groupLinkUrl}
-          />
-        )}
-        {cancelActions(challenge.deepLinkUrl === null ? undefined : (
+        {cancelActions(telegramGroup !== null || challenge.deepLinkUrl === null ? undefined : (
           <Action.OpenExternal
             variant="primary"
             title={props.t('plugins.channels.surface.bindingCreatePairingOpenLink', 'Open link')}
@@ -6311,10 +6412,12 @@ function BindingCreateJourney(props: Readonly<{
     [props.connections],
   );
   const currentConnection = availableConnections.find((connection) => connection.connectionId === connectionId);
-  const localTransportHelp = currentConnection?.selectedTransport === 'socket'
-    || currentConnection?.selectedTransport === 'checkpointedPull'
-    ? props.t('plugins.channels.surface.bindingCreateLocalTransportWake', 'Messages don’t wake the computer.')
-    : undefined;
+  // A provider the computer asks keeps its messages; a live connection only delivers while it is open.
+  const localTransportHelp = currentConnection?.selectedTransport === 'checkpointedPull'
+    ? props.t('plugins.channels.surface.bindingCreateMessagesWait', 'Messages wait until the computer for Channels is on.')
+    : currentConnection?.selectedTransport === 'socket'
+      ? props.t('plugins.channels.surface.bindingCreateMessagesMissed', 'The bot only gets messages while the computer for Channels is on.')
+      : undefined;
   // The chosen bot's health is the settings list's own status fact; a bot that needs the reader says so
   // before anything is searched through it, and leads to its own repair.
   const currentConnectionStatus = currentConnection === undefined ? undefined : connectionStatus(currentConnection, props.t);
@@ -7193,7 +7296,7 @@ function BindingCreateJourney(props: Readonly<{
                     testID="channels-binding-create-private-chat"
                     icon={<Icon name="conversations" />}
                     title={currentConnection.privateChatPairing === 'required'
-                      ? props.t('plugins.channels.surface.bindingCreateConversation', 'Conversation')
+                      ? props.t('plugins.channels.surface.bindingCreateAnyPlace', 'Private chat, group or topic')
                       : props.t('plugins.channels.surface.bindingCreatePrivateChat', 'Private chat')}
                     subtitle={props.t(
                       'plugins.channels.surface.bindingCreatePrivateChatSubtitle',

@@ -6,7 +6,7 @@
   "channels.telegram.setup.transport": "接收訊息",
   "channels.telegram.setup.transport.poll": "由 Happier 定期檢查",
   "channels.telegram.setup.transport.webhooks": "由 Telegram 傳送",
-  "channels.telegram.setup.transport.description": "由 Telegram 傳送時，訊息可以喚醒休眠的電腦。這適用於一個私人聊天，之後你會用代碼連結它。定期檢查也適用於群組，但訊息不會喚醒電腦。",
+  "channels.telegram.setup.transport.wakeDescription": "由 Telegram 傳送時，訊息可以喚醒休眠的電腦，機器人服務一個私人聊天、群組或主題。定期檢查時可以服務多個，但訊息會等到電腦開機。",
   "channels.telegram.setup.statusNoticeToken": "Telegram 機器人權杖",
   "channels.telegram.setup.statusNoticeToken.placeholder": "貼上來自 @BotFather 的權杖",
   "channels.telegram.remediation.title": "移除 Telegram Webhook",

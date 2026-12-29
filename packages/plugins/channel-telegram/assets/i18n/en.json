@@ -6,7 +6,7 @@
   "channels.telegram.setup.transport": "Receive messages",
   "channels.telegram.setup.transport.poll": "Happier checks regularly",
   "channels.telegram.setup.transport.webhooks": "Telegram sends them",
-  "channels.telegram.setup.transport.description": "If Telegram sends them, a message can wake a computer that is asleep. This works for one private chat, which you link with a code later. Regular checks also work for groups, but messages don’t wake the computer.",
+  "channels.telegram.setup.transport.wakeDescription": "If Telegram sends them, a message can wake a sleeping computer, and the bot serves one private chat, group or topic. With regular checks the bot can serve several, but messages wait until the computer is on.",
   "channels.telegram.setup.statusNoticeToken": "Telegram bot token",
   "channels.telegram.setup.statusNoticeToken.placeholder": "Paste the token from @BotFather",
   "channels.telegram.remediation.title": "Remove Telegram webhook",
