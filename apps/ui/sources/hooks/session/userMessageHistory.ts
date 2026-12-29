@@ -89,19 +89,13 @@ function readHistoryEntries(source: UserMessageHistoryEntriesSource): ReadonlyAr
 
 type HistorySlot =
     | Readonly<{ kind: 'draft' }>
-    | Readonly<{ kind: 'history'; index: number }>;
-
-type HistoryEntrySnapshot = Readonly<{
-    originalText: string;
-    editedText: string;
-}>;
+    | Readonly<{ kind: 'history'; originalText: string }>;
 
 type HistoryNavigationSession = {
     draftText: string;
     currentSlot: HistorySlot;
-    historyEditsByIndex: Map<number, HistoryEntrySnapshot>;
+    historyEdits: Map<string, string>;
     activeBrowsing: boolean;
-    lastAppliedText: string | null;
 };
 
 export function createUserMessageHistoryNavigator(
@@ -126,30 +120,21 @@ export function createUserMessageHistoryNavigator(
         return session !== null;
     }
 
-    function captureCurrentSlotText(currentText: string, entries: ReadonlyArray<string>) {
+    function captureCurrentSlotText(currentText: string) {
         if (!session) return;
-
         if (session.currentSlot.kind === 'draft') {
             session.draftText = currentText;
-            session.lastAppliedText = currentText;
-            return;
+        } else {
+            session.historyEdits.set(session.currentSlot.originalText, currentText);
         }
-
-        const index = session.currentSlot.index;
-        const previousSnapshot = session.historyEditsByIndex.get(index);
-        const originalText = entries[index]
-            ?? previousSnapshot?.originalText
-            ?? session.lastAppliedText
-            ?? currentText;
-        session.historyEditsByIndex.set(index, {
-            originalText,
-            editedText: currentText,
-        });
     }
 
-    function readHistorySlotText(index: number, entries: ReadonlyArray<string>): string | null {
-        if (index < 0 || index >= entries.length) return null;
-        return session?.historyEditsByIndex.get(index)?.editedText ?? entries[index] ?? null;
+    function enterHistorySlot(index: number, entries: ReadonlyArray<string>): string | null {
+        const originalText = entries[index];
+        if (!session || originalText === undefined) return null;
+        session.currentSlot = { kind: 'history', originalText };
+        session.activeBrowsing = true;
+        return session.historyEdits.get(originalText) ?? originalText;
     }
 
     function moveUp(currentText: string): string | null {
@@ -163,23 +148,17 @@ export function createUserMessageHistoryNavigator(
             session = {
                 draftText: currentText,
                 currentSlot: { kind: 'draft' },
-                historyEditsByIndex: new Map(),
+                historyEdits: new Map(),
                 activeBrowsing: true,
-                lastAppliedText: currentText,
             };
         } else {
-            captureCurrentSlotText(currentText, entries);
+            captureCurrentSlotText(currentText);
         }
 
-        const nextIndex = session.currentSlot.kind === 'draft'
-            ? 0
-            : Math.min(session.currentSlot.index + 1, entries.length - 1);
-        const entry = readHistorySlotText(nextIndex, entries);
+        const currentIndex = session.currentSlot.kind === 'draft' ? -1 : entries.indexOf(session.currentSlot.originalText);
+        const nextIndex = Math.min(currentIndex + 1, entries.length - 1);
+        const entry = enterHistorySlot(nextIndex, entries);
         if (entry === null) return null;
-
-        session.currentSlot = { kind: 'history', index: nextIndex };
-        session.activeBrowsing = true;
-        session.lastAppliedText = entry;
         options.onMoveUp?.({ index: nextIndex, entriesLength: entries.length });
         return entry;
     }
@@ -188,36 +167,30 @@ export function createUserMessageHistoryNavigator(
         if (!session || session.currentSlot.kind === 'draft') return null;
 
         const entries = readHistoryEntries(entriesSource);
-        captureCurrentSlotText(currentText, entries);
+        captureCurrentSlotText(currentText);
 
-        const currentIndex = session.currentSlot.index;
-        if (currentIndex <= 0 || entries.length === 0) {
+        const currentIndex = entries.indexOf(session.currentSlot.originalText);
+        if (currentIndex <= 0) {
             const draftText = session.draftText;
             session.currentSlot = { kind: 'draft' };
             session.activeBrowsing = false;
-            session.lastAppliedText = draftText;
             return draftText;
         }
 
-        const nextIndex = Math.min(currentIndex - 1, entries.length - 1);
-        const entry = readHistorySlotText(nextIndex, entries);
-        if (entry === null) return null;
-
-        session.currentSlot = { kind: 'history', index: nextIndex };
-        session.activeBrowsing = true;
-        session.lastAppliedText = entry;
-        return entry;
+        return enterHistorySlot(currentIndex - 1, entries);
     }
 
     function pause(currentText: string) {
         if (!session) return;
-        captureCurrentSlotText(currentText, readHistoryEntries(entriesSource));
+        captureCurrentSlotText(currentText);
         session.activeBrowsing = false;
     }
 
     function readPosition() {
         if (!session || session.currentSlot.kind === 'draft') return null;
-        return { index: session.currentSlot.index + 1, total: readHistoryEntries(entriesSource).length };
+        const entries = readHistoryEntries(entriesSource);
+        const index = entries.indexOf(session.currentSlot.originalText);
+        return index < 0 ? null : { index: index + 1, total: entries.length };
     }
 
     return { moveUp, moveDown, pause, reset, warmup, isBrowsing, hasRetainedSession, readPosition };

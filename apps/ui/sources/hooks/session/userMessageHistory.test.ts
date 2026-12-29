@@ -108,6 +108,18 @@ describe('createUserMessageHistoryNavigator', () => {
     ]);
   });
 
+  it('keeps the current entry and its edit attached when newer history arrives', () => {
+    let entries = ['second', 'first'];
+    const nav = createUserMessageHistoryNavigator(() => entries);
+
+    expect(nav.moveUp('my draft')).toBe('second');
+    entries = ['third', 'second', 'first'];
+    expect(nav.moveUp('edited second')).toBe('first');
+    expect(nav.moveDown('first')).toBe('edited second');
+    expect(nav.moveDown('edited second')).toBe('third');
+    expect(nav.moveDown('third')).toBe('my draft');
+  });
+
   it('requests warmup when moving up with no loaded entries', () => {
     const onWarmup = vi.fn();
     const nav = createUserMessageHistoryNavigator([], { onWarmup });
