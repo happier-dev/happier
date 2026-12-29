@@ -269,6 +269,9 @@ describe('workflowProblemPresentation', () => {
     });
 
     it('explains retained occurrence failures without using their diagnostic codes as prose', () => {
+        expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'self_target' })).toMatchObject({
+            message: 'workflows.recovery.selfTarget', repair: 'none',
+        });
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'invalid_template' })).toMatchObject({
             message: 'automations.detail.runDetail.invalidTemplate', repair: 'none',
         });

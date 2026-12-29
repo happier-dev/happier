@@ -721,6 +721,9 @@ export function describeKnownWorkflowRunFailure(
 ): WorkflowProblemPresentation | null {
     const resultContractFailure = describeWorkflowResultContractFailure(code);
     if (resultContractFailure !== null) return { ...present(null, GENERIC_RUN_FAILURE), message: resultContractFailure };
+    if (code === 'self_target') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.recovery.selfTarget',
+    });
     if (code === 'deployment_unavailable') return {
         ...present(null, GENERIC_RUN_FAILURE),
         message: t('workflows.problem.deploymentEnvironmentUnavailable', { machine: machineLabel?.trim() || null }),

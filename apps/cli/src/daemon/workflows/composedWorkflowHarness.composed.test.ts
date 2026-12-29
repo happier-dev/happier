@@ -18,7 +18,7 @@ import { SessionPullRequestUpdateV1Schema } from '@happier-dev/channels-protocol
 import { getAgentCliRuntimeSpec } from '@happier-dev/agents/cli/runtime';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildConfiguredAcpBackendSessionMetadata } from '@/agent/acp/catalog/configured/sessionMetadata';
-import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -93,6 +93,7 @@ import { sealRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/a
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { materializeWorkflowStarterExample, WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { managedMachineActionEndpointPathV1, ManagedListOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectManagedMachinePresetForRecipientV1, replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1,
@@ -4691,6 +4692,74 @@ describe('composed Automation workflow claim and optional receipt', () => {
     expect(await coordinate({ ...claim, expectedRevision: kit.run().revision, acceptedEnvelope })).toMatchObject({ state: 'succeeded' });
     expect(offered).toHaveLength(1);
   });
+
+  it.each([
+    { scenario: 'command only', extraLeaf: null },
+    { scenario: 'Agent step', extraLeaf: step('continue-source') },
+    { scenario: 'Session message Action', extraLeaf: {
+      kind: 'action', id: 'message-source', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+      input: { sessionId: { kind: 'literal', value: sessionId }, message: { kind: 'literal', value: 'Continue the source turn' } },
+    } },
+    { scenario: 'Session input handoff Action', extraLeaf: {
+      kind: 'action', id: 'handoff-to-source', actionId: SESSION_INPUT_HANDOFF_ACTION_ID_V1,
+      input: { v: { kind: 'literal', value: 1 }, sessionChoice: { kind: 'literal', value: { kind: 'existing', session: sessionId } },
+        delivery: { kind: 'literal', value: 'send' }, input: { kind: 'literal', value: { text: 'Continue the source turn' } },
+        idempotencyKey: { kind: 'literal', value: 'lifecycle-handoff' } },
+    } },
+  ] satisfies ReadonlyArray<{ scenario: string; extraLeaf: WorkflowDefinitionV1['blocks'][number] | null }>)(
+    'admits the lifecycle test starter unless it continues the source Session ($scenario)', async ({ extraLeaf }) => {
+      const directory = await projectDirectory();
+      const runId = randomUUID();
+      const triggerId = AutomationTriggerIdSchema.parse('test-after-every-turn-trigger');
+      const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'test-after-every-turn')!;
+      const selected = materializeWorkflowStarterExample(starter, { session: { sessionId, machineId, serverId: 'server-1' } });
+      if (selected.status !== 'ready' || selected.example.trigger?.kind !== 'sessionLifecycle') {
+        throw new Error('Expected the test starter to have a Session lifecycle trigger');
+      }
+      const { definition, trigger } = selected.example;
+      const evidence = { v: 1 as const, kind: trigger.kind, event: 'parentTurnCompleted' as const,
+        sourceSessionId: sessionId, sourceTurnId: 'source-turn', occurredAt: 1 };
+      const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: trigger.kind, triggerId,
+        triggerRevision: 0, occurredAt: evidence.occurredAt,
+        occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+        evidence: { event: evidence.event, sourceSessionId: sessionId, sourceTurnId: evidence.sourceTurnId, policy: trigger.policy } });
+      const account = await createDirectRunKeyFixture('e2ee');
+      const kit = createWorkflowRunStorageTestkit({ runId, machineId, state: 'claimed', keyCensus: account.admissionCensus(runId),
+        origin: { kind: 'automation', automationId: 'automation-lifecycle-test' } });
+      const sessionInput = sessionInputBoundary();
+      const commandResult = { exitCode: 0, stdout: 'Tests passed', stderr: '' };
+      const machineCommandRun = vi.fn(async () => commandResult);
+      const coordinate = workflowDaemonProcess({ storage: kit, directory, sessionInput, encryption: account.encryption,
+        credentials: { token: 'token', encryption: { type: 'legacy', secret: account.accountSecret } },
+        action: {
+          executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), machineCommandRun }),
+          buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
+          observeRun: async () => { throw new Error('Command should not start a detached Run'); },
+        },
+      });
+      const payload = AutomationStoredWorkflowDefinitionV2Schema.parse({
+        workspace: { directory }, executionTarget: { kind: 'session' },
+        inlineDefinition: extraLeaf ? { ...definition, blocks: [...definition.blocks, extraLeaf] } : definition,
+      });
+      const definitionEnvelope = JSON.stringify({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+        kind: 'automation_template_payload', material: account.material!.material, payload, randomBytes,
+      }) });
+
+      const outcome = await coordinate({ runId, automationId: 'automation-lifecycle-test', attempt: 1, expectedRevision: 0,
+        accountCurrentness: account.encryption.witness, automationCause: cause, causeWorkDepth: 0, definitionEnvelope });
+      if (extraLeaf) {
+        expect(outcome).toEqual({ state: 'failed', reason: 'self_target', blockId: extraLeaf.id, admission: 'refused' });
+        expect(kit.acceptedEnvelope()).toBeNull();
+        expect(machineCommandRun).not.toHaveBeenCalled();
+      } else {
+        expect(outcome).toMatchObject({ state: 'succeeded' });
+        expect(kit.acceptedEnvelope()).not.toBeNull();
+        expect(machineCommandRun).toHaveBeenCalledWith(expect.objectContaining({ command: 'npm test' }), expect.anything());
+      }
+      expect(sessionInput.enqueue).not.toHaveBeenCalled();
+    },
+  );
 
   it('refuses a V2 lifecycle Workflow whose materialized conversation is its own source', async () => {
     const directory = await projectDirectory();

@@ -26323,6 +26323,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         attentionStepNoAnswer: 'Questo passaggio non ha restituito una risposta alla richiesta della sessione.',
         stepTimedOut: 'Questo passaggio ha superato il tempo limite.',
         stepAnswerWrongFormat: 'La risposta dell’agente non era nel formato richiesto da questo passaggio.',
+        selfTarget: 'Questo flusso di lavoro continuerebbe la sessione che lo ha avviato e potrebbe quindi riavviarsi da solo.',
         starterAccessEnded: 'L’accesso o il token API che ha avviato questa esecuzione non consente più questo passaggio.',
         agentTimedOut: 'Impossibile raggiungere l’Agente in tempo',
         replySecretMasked: 'La risposta dell’agente corrispondeva a uno dei tuoi segreti salvati, quindi Happier l’ha nascosta e non ha potuto leggerne il risultato. Cambia le opzioni di risposta di questo passaggio o usa un altro valore per quel segreto.',

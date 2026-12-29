@@ -4,7 +4,11 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { WorkflowPaidWorkMonthV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AnalyticsViewReadInputV1Schema, AnalyticsViewSeriesInputV1Schema, AnalyticsViewSourceEstimateV1Schema, DatabaseStatementReadSavedQueryInputV1Schema,
   type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
-import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import {
+  ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, isSessionMessageApprovalActionV1,
+  SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_PENDING_SEND_NOW_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1,
+} from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 import { MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isResolvedSessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -3051,6 +3055,13 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       // A manual/scheduled scoped habit intentionally continues its destination.
       const selfTarget = sourceSessionId ? created.snapshot.materializedLeaves.find((leaf) => {
         if (leaf.selection.conversation?.kind !== 'existing_session' || leaf.selection.conversation.sessionId !== sourceSessionId) return false;
+        // A placement default alone does not make an Action or Code step continue a Session.
+        const actionId = leaf.kind === 'action' ? leaf.actionId : undefined;
+        if (leaf.kind !== 'step' && !(actionId && (
+          isSessionMessageApprovalActionV1(actionId) || actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1
+          || actionId === SESSION_PENDING_SEND_NOW_ACTION_ID_V1 || actionId === SESSION_AGENT_TRANSITION_ACTION_ID_V1
+          || actionId === EXECUTION_RUN_SEND_ACTION_ID_V1
+        ))) return false;
         // A declared source-context input preserves origin_session semantics.
         // An independently selected or literal existing Session still cannot
         // feed the lifecycle event back into its own source.

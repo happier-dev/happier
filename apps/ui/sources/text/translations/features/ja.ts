@@ -26259,6 +26259,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         attentionStepNoAnswer: 'このステップからセッションのリクエストへの回答は返されませんでした。',
         stepTimedOut: 'このステップは制限時間を超えました。',
         stepAnswerWrongFormat: 'エージェントの回答が、このステップで求められている形式と異なっていました。',
+        selfTarget: 'このワークフローは、起動元のセッションを続行すると、自分自身を再び起動する可能性があります。',
         starterAccessEnded: 'この実行を開始したサインインまたは API トークンでは、このステップを実行できなくなりました。',
         agentTimedOut: '時間内にエージェントに接続できませんでした',
         replySecretMasked: 'エージェントの回答が保存済みシークレットのいずれかと一致したため、Happier はそれを非表示にし、結果を読み取れませんでした。このステップの回答の選択肢を変更するか、そのシークレットに別の値を使ってください。',

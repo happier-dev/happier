@@ -26220,6 +26220,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         attentionStepNoAnswer: '此步驟未傳回工作階段請求的答覆。',
         stepTimedOut: '此步驟已逾時。',
         stepAnswerWrongFormat: '代理程式的回答不符合此步驟要求的格式。',
+        selfTarget: '此工作流程會繼續啟動它的工作階段，因此可能再次觸發自身。',
         starterAccessEnded: '啟動此次執行的登入或 API 權杖已不再允許執行此步驟。',
         agentTimedOut: '未能及時連線到智慧代理',
         replySecretMasked: '代理的回答與你儲存的某個密鑰相符，因此 Happier 將其隱藏，無法讀取結果。請更改此步驟的回答選項，或為該密鑰使用其他值。',

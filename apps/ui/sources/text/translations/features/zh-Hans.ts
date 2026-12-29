@@ -26199,6 +26199,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         attentionStepNoAnswer: '此步骤未返回会话请求的答复。',
         stepTimedOut: '此步骤已超时。',
         stepAnswerWrongFormat: '智能体的回答不符合此步骤要求的格式。',
+        selfTarget: '此工作流会继续启动它的会话，因此可能再次触发自身。',
         starterAccessEnded: '启动此次运行的登录或 API 令牌已不再允许执行此步骤。',
         agentTimedOut: '未能及时连接到智能体',
         replySecretMasked: '代理的回答与你保存的某个密钥相符，因此 Happier 将其隐藏，无法读取结果。请更改此步骤的回答选项，或为该密钥使用其他值。',
