@@ -31,6 +31,7 @@ import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
 import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '../actions/externalActionApi.js';
 import { deriveWorkflowReplacementId } from '../workflows/workflowInvocationIdentityV1.js';
+import { ReviewTryItInputV1Schema } from './reviewTryItV1.js';
 
 /**
  * Canonical, cross-surface input contract for starting reviews.
@@ -126,23 +127,45 @@ export function readHiddenReviewRunnerOptionPathsV1<TText>(inputHints: InputHint
 }
 
 // Every reviewer crosses Action JSON transport, including additive native launch metadata.
+const sessionReviewerFields = {
+  includeSessionTranscript: z.optional(z.boolean()),
+  targetIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
+};
 export const ReviewReviewerSelectionV1Schema = lazyZodSchema(() => asProtocolZod(projectZodProtocolSchema(z.discriminatedUnion('kind', [
   ReviewEngineReviewerSelectionV1Schema,
-  z.extend(ExecutableSessionParticipantSelectionV1Schema, { includeSessionTranscript: z.optional(z.boolean()) }),
-  z.extend(ExecutableModelParticipantSelectionV1Schema, { includeSessionTranscript: z.optional(z.boolean()) }),
-  z.extend(AuthoredAgentParticipantSelectionV1Schema, { includeSessionTranscript: z.optional(z.boolean()) }),
+  z.extend(ExecutableSessionParticipantSelectionV1Schema, sessionReviewerFields),
+  z.extend(ExecutableModelParticipantSelectionV1Schema, sessionReviewerFields),
+  z.extend(AuthoredAgentParticipantSelectionV1Schema, sessionReviewerFields),
   z.strictObject({ kind: z.literal('person'), ...ReviewRequestedReviewerInputV1Schema.shape }),
 ]))));
 export type ReviewReviewerSelectionV1 = z.infer<typeof ReviewReviewerSelectionV1Schema>;
 /** Native launch drafts before the existing JSON transport admission. */
 export type ReviewReviewerSelectionInputV1 = z.input<typeof ReviewReviewerSelectionV1Schema>;
 
-export const ReviewStepV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.enum(['review', 'verify']),
-  shareFindings: z.optional(z.literal(true)),
+const reviewStepFields = {
   reviewers: z.array(ReviewReviewerSelectionV1Schema).check(z.minLength(1)),
   instructions: z.string().check(z.trim(), z.minLength(1)),
-}));
+};
+export const ReviewStepV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ ...reviewStepFields, kind: z.enum(['review', 'verify']), shareFindings: z.optional(z.literal(true)) }),
+  z.strictObject({ ...reviewStepFields, kind: z.literal('try'), tryIt: ReviewTryItInputV1Schema }),
+]).check(z.superRefine((step, ctx) => {
+  const targets = new Set(step.kind === 'try' ? step.tryIt.targets.map(target => target.targetId) : []);
+  step.reviewers.forEach((reviewer, index) => {
+    if (reviewer.kind === 'engine' || reviewer.kind === 'person') {
+      if (step.kind === 'try') ctx.addIssue({ code: 'custom', path: ['reviewers', index, 'kind'], message: 'A Try it reviewer must run in a Session' });
+      return;
+    }
+    if (!reviewer.targetIds) return;
+    if (step.kind !== 'try') {
+      ctx.addIssue({ code: 'custom', path: ['reviewers', index, 'targetIds'], message: 'Target selection requires a Try it step' });
+      return;
+    }
+    reviewer.targetIds.forEach((id, targetIndex) => {
+      if (!targets.has(id)) ctx.addIssue({ code: 'custom', path: ['reviewers', index, 'targetIds', targetIndex], message: 'Target is absent from this Try it step' });
+    });
+  });
+})));
 export type ReviewStepV1 = z.infer<typeof ReviewStepV1Schema>;
 
 /** Provenance identifies the intentional stage selection, never its reusable engine id. */
@@ -259,9 +282,10 @@ export function changeReviewReviewersV1(input: ReviewStartInput,
     return { ...(reviewer.kind === 'engine' && reviewer.roleId ? { roleId: reviewer.roleId } : {}),
       ...(reviewer.kind !== 'person' && reviewer.includeSessionTranscript ? { includeSessionTranscript: true } : {}), ...change };
   });
-  return ReviewStartInputSchema.parse({ ...Object.fromEntries(Object.entries(input).filter(([key]) => !(key in shared))),
+  const updated = ReviewStartInputSchema.safeParse({ ...Object.fromEntries(Object.entries(input).filter(([key]) => !(key in shared))),
     reviewers: roster(input.reviewers, 0),
     ...(input.steps ? { steps: input.steps.map((step, index) => ({ ...step, reviewers: roster(step.reviewers, index) })) } : {}) });
+  return updated.success ? updated.data : null;
 }
 
 /** Read compatibility for observed persisted pre-roster Run inputs, once at this owner. */
@@ -363,6 +387,11 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     teamCredentialModel: zMini.optional(TeamCredentialProviderModelSelectionV1Schema),
     teamCredentialSessionBindingConsent: zMini.optional(ExecutionRunTeamCredentialSessionBindingConsentV1Schema),
   }).check(z.superRefine((value, ctx) => {
+    value.reviewers.forEach((reviewer, index) => {
+      if ('targetIds' in reviewer && reviewer.targetIds !== undefined) {
+        ctx.addIssue({ code: 'custom', path: ['reviewers', index, 'targetIds'], message: 'Target selection requires a Try it step' });
+      }
+    });
     if ('engineIds' in value) {
       ctx.addIssue({ code: 'custom', path: ['engineIds'], message: 'Choose the review roster through reviewers' });
     }

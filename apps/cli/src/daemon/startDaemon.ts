@@ -905,11 +905,14 @@ export async function startDaemon(
       isPluginHandoffQuiescing: () => pluginChangeService?.isQuiescing() === true,
     });
     let workflowRuntime: ReturnType<typeof createProductionDaemonWorkflowRuntime> | null = null;
+    let browserTryItViewReader: import('./workflows/reviewTryItReport').ReadReviewTryItViewFacts | null = null;
+    const readTryItView: import('./workflows/reviewTryItReport').ReadReviewTryItViewFacts = async view =>
+      await browserTryItViewReader?.(view) ?? { actions: [], recordings: [] };
     const getWorkflowRuntime = externalActionAccountId
       ? async (scope?: Readonly<{ credentials: StoredCredentials; accountId: string; serverId: string; machineOwnRuntime?: true }>) => {
           const { createProductionDaemonWorkflowRuntime } = await import('./workflows/daemonRuntime');
           if (scope) {
-            return createProductionDaemonWorkflowRuntime({ ...scope, secretSources: authoritativeSecretSources, admissionDrain });
+            return createProductionDaemonWorkflowRuntime({ ...scope, secretSources: authoritativeSecretSources, admissionDrain, readTryItView });
           }
           return workflowRuntime ??= createProductionDaemonWorkflowRuntime({
             secretSources: authoritativeSecretSources,
@@ -918,6 +921,7 @@ export async function startDaemon(
             serverId: configuration.activeServerId,
             admissionDrain,
             machineOwnRuntime: true,
+            readTryItView,
           });
         }
       : null;
@@ -3307,6 +3311,7 @@ export async function startDaemon(
       onBrowserContextRoutesReady: browserContext => machineRpcRouteAttachments.attachDevicesRoleRoutes({ browserContext }),
       onBrowserDiagnosticsRoutesReady: browserDiagnostics => machineRpcRouteAttachments.attachDevicesRoleRoutes({ browserDiagnostics }),
       onBrowserRecordingRuntimeReady: bindStorageRecordings,
+      onReviewTryItViewReaderReady: read => { browserTryItViewReader = read; },
       onSimulatorPreviewRoutesReady: simulatorPreview => machineRpcRouteAttachments.attachDevicesRoleRoutes({ simulatorPreview }),
       onMachineAccessLossReceiverReady: machineRpcRouteAttachments.attachMachineAccessLossReceiver,
       cleanupRequesterServiceForwards: async accountId => {

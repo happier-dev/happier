@@ -99,7 +99,7 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
     const prepared = result('prepare', [], { kind: 'outer', levels: 1 });
     const round = result('prepare', ['reviewRound'], { kind: 'outer', levels: 1 });
     const previous = stepIndex > 0 ? [result(`step-${stepIndex}-result`, [], { kind: 'outer', levels: 1 })] : [];
-    const baseInstructions = stage.kind === 'verify'
+    const baseInstructions = stage.kind === 'try' ? stage.instructions : stage.kind === 'verify'
       ? `${REVIEW_FINDINGS_VERIFY_ONLY_INSTRUCTIONS_V1}\nRead this Review's canonical finding pages with reviews.comments.list and follow the cursor when more findings are needed.\n${stage.instructions}`
       : `${stage.instructions}\nReview read-only. Return structured findings, including a complete empty result when no defects are found. When the prepared Review lists files to review, review only those; its other files are supporting context, not an expansion of the selected change.`;
     const checkers = stage.reviewers.filter(reviewer => reviewer.kind !== 'person').length;
@@ -112,12 +112,12 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
           ? `${baseInstructions}
 Pass checkerShare: ${JSON.stringify(share)} on every reviews.comments.list request. Check only findings from this share. Continue even when a page is empty if it has a cursor.`
           : baseInstructions;
-        const { includeSessionTranscript, ...participant } = reviewer;
-        const transcript = includeSessionTranscript && transcriptInput ? [input(REVIEW_WORKFLOW_TRANSCRIPT_INPUT)] : [];
+        const transcript = reviewer.includeSessionTranscript && transcriptInput ? [input(REVIEW_WORKFLOW_TRANSCRIPT_INPUT)] : [];
         const reviewerId = reviewReviewerIdForSelectionV1(reviewerIndex, stepIndex);
         const onlyWhen = reviewerLeafRunsWhenV1(reviewerId);
         const verification = stage.kind === 'verify' ? { reviewVerification: round } : {};
         if (reviewer.kind === 'engine') {
+          const { includeSessionTranscript: _transcript, ...participant } = reviewer;
           // Native Workflow reviewers run in the admitted workspace. The source
           // Session stays in round preparation and Apply, not their Run target.
           const references = [prepared, ...previous, ...transcript].map((_, index) => {
@@ -142,19 +142,23 @@ Pass checkerShare: ${JSON.stringify(share)} on every reviews.comments.list reque
                 ? { comparisonId: result('prepare', ['comparisonId'], { kind: 'outer', levels: 1 }) } : {}),
             } }] }];
         }
+        const { includeSessionTranscript: _transcript, targetIds, ...participant } = reviewer;
+        const tryIt = stage.kind === 'try' ? { ...stage.tryIt,
+          targets: stage.tryIt.targets.filter(target => targetIds === undefined || targetIds.includes(target.targetId)),
+        } : undefined;
         const participantName = `reviewer_${stepIndex + 1}_${reviewerIndex + 1}`;
         inputs[participantName] = StrictJsonValueSchema.parse(reviewer.kind === 'model'
           ? { ...participant, launch: { ...reviewer.launch, permissionMode: 'read-only' } } : participant);
         declarations.push({ name: participantName, valueType: 'json', required: true, inputType: { hostType: 'agentParticipant' } });
-        return [{ id: `branch-${reviewerId}`, blocks: [{ kind: 'step' as const, id: reviewerId, name: title ? `Review: ${title}` : 'Review', onlyWhen,
+        return [{ id: `branch-${reviewerId}`, blocks: [{ kind: 'step' as const, id: reviewerId, name: tryIt ? 'Try the app' : title ? `Review: ${title}` : 'Review', onlyWhen,
           ...verification,
           document: document(instructions), execution: { participant: { kind: 'input' as const, name: participantName }, permissionMode: 'read-only' as const },
-          input: [prepared, literal({ kind: 'review_session.v1', reviewerId }), ...previous, ...transcript], result: { kind: 'json' as const, schema: reviewTerminalSchema() },
+          input: [prepared, literal({ kind: 'review_session.v1', reviewerId, ...(tryIt ? { tryIt } : {}) }), ...previous, ...transcript], result: { kind: 'json' as const, schema: reviewTerminalSchema() },
         }] }];
       });
     if (branches.length > 0) {
       stageIds.push(stageId);
-      blocks.push({ kind: 'parallel', id: stageId, name: stage.kind === 'verify' ? 'Double-check the findings' : 'Review the code',
+      blocks.push({ kind: 'parallel', id: stageId, name: stage.kind === 'try' ? 'Try the app' : stage.kind === 'verify' ? 'Double-check the findings' : 'Review the code',
         failurePolicy: 'collect_outcomes', branches });
     }
     if (stepIndex < stages.length - 1) blocks.push({ kind: 'action', id: `${stageId}-result`, name: 'Read the persisted Review result',

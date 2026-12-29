@@ -1,6 +1,8 @@
 import { BrowserAutomationActionResultV1Schema, BrowserAutomationTimelineEntryV1Schema, isBrowserAutomationMutatingActionKind } from '@happier-dev/protocol/browser/automation/v1';
 import { redactBrowserAutomationActionResultDetails, redactBrowserAutomationTimelineDetails } from '@happier-dev/protocol/browser/automation/redaction';
 import type { BrowserAutomationActionResultV1, BrowserAutomationActionStatusV1, BrowserAutomationTimelineEntryV1 } from '@happier-dev/protocol';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 import type { BrowserAutomationAdapter, BrowserAutomationAdapterExecutionContext, BrowserAutomationAdapterExecuteResult, BrowserAutomationExecutionRequest } from './adapters/types';
 
@@ -28,6 +30,23 @@ function hasPrivateInteractionContent(request: BrowserAutomationExecutionRequest
     || request.actionKind === 'answerDialog' || request.actionKind === 'download'
     || request.actionKind === 'getInteractionState'
     || (request.actionKind === 'upload' && typeof request.payload.chooserId === 'string');
+}
+
+export function readBrowserAutomationReviewInput(request: BrowserAutomationExecutionRequest) {
+  if (hasPrivateInteractionContent(request) || request.dialogResponse
+    || request.actionKind === 'type' || request.actionKind === 'setValue'
+    || request.actionKind === 'upload') return undefined;
+  const { targetLabel: _label, url, ...parameters } = request.payload;
+  if (request.actionKind === 'navigate') {
+    // Even an ordinary word in a reset URL path can be a credential.
+    const destination = typeof url === 'string' ? URL.parse(url) : null;
+    return destination && (destination.protocol === 'https:' || destination.protocol === 'http:')
+      ? { url: destination.origin } : undefined;
+  }
+  const parsed = StrictJsonValueSchema.safeParse(redactTranscriptSecrets(
+    redactBrowserAutomationTimelineDetails(parameters),
+  ));
+  return parsed.success ? parsed.data : undefined;
 }
 
 function targetSummaryFor(request: BrowserAutomationExecutionRequest): Record<string, unknown> {

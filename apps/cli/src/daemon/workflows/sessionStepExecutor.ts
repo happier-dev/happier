@@ -8,8 +8,11 @@ import { readRequesterSessionCustodyRefusalCode } from '@/daemon/sessionEncrypti
 import { parsePermissionIntentAlias, resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
 import { buildExecutionRunResultContractPrompt } from '@happier-dev/protocol/execution/runs/resultContract';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
-import { ReviewModelOutputV1Schema } from '@happier-dev/protocol/reviews/reviewModelOutputV1';
-import { ReviewSessionInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
+import { ReviewModelOutputV1Schema, ReviewTryItModelOutputV1Schema } from '@happier-dev/protocol/reviews/reviewModelOutputV1';
+import { ReviewPreparedRoundV1Schema, ReviewSessionInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
+import { reviewTryItViewIdV1 } from '@happier-dev/protocol/reviews/reviewTryItViewIdV1';
+import { BROWSER_VIEWPORT_PRESETS } from '@happier-dev/protocol/browser/input/v1';
+import { BROWSER_RECORDING_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/recordingActionIds';
 import { REVIEW_CURRENT_FINDINGS_GUIDANCE } from '@/agent/reviews/prompt/buildStandardReviewPrompt';
 import { resolveWorkflowStepResultContractV1, WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS } from '@happier-dev/protocol/workflows/workflowV1';
 import { EXISTING_SESSION_FIELD_APPLICATIONS } from '@happier-dev/protocol/sessions/authoring/existingSessionFieldApplication';
@@ -735,7 +738,9 @@ export function withWorkflowRoleInstructions(text: string, roleInstructions?: st
 }
 
 let cachedReviewModelOutputJsonSchema: ReturnType<typeof zodSchemaToJsonSchemaObject> | undefined;
-function getReviewModelOutputJsonSchema() {
+let cachedTryItModelOutputJsonSchema: ReturnType<typeof zodSchemaToJsonSchemaObject> | undefined;
+function getReviewModelOutputJsonSchema(tryIt: boolean) {
+  if (tryIt) return cachedTryItModelOutputJsonSchema ??= zodSchemaToJsonSchemaObject(ReviewTryItModelOutputV1Schema);
   cachedReviewModelOutputJsonSchema ??= zodSchemaToJsonSchemaObject(ReviewModelOutputV1Schema);
   return cachedReviewModelOutputJsonSchema;
 }
@@ -748,19 +753,31 @@ export function renderWorkflowSessionStepInput(params: Readonly<{
   roleInstructions?: string;
 }>): string {
   if (params.input.renderedText !== undefined) return params.input.renderedText;
-  const isReview = params.input.values?.some(value => ReviewSessionInputV1Schema.safeParse(value).success);
+  const review = params.input.values?.map(value => ReviewSessionInputV1Schema.safeParse(value)).find(value => value.success)?.data;
+  const tryIt = review?.tryIt;
   const effectiveResult = resolveWorkflowStepResultContractV1({
     result: params.result,
     ...(params.decisionMode !== undefined ? { decisionMode: params.decisionMode } : {}),
   });
-  const instruction = buildExecutionRunResultContractPrompt(isReview
-    ? { kind: 'json', schema: getReviewModelOutputJsonSchema() }
+  const instruction = buildExecutionRunResultContractPrompt(review
+    ? { kind: 'json', schema: getReviewModelOutputJsonSchema(Boolean(tryIt)) }
     : effectiveResult);
   const text = withWorkflowRoleInstructions(params.input.text, params.roleInstructions);
-  const reviewGuidance = isReview
+  const reviewGuidance = review && !tryIt
     ? `\n\n${REVIEW_CURRENT_FINDINGS_GUIDANCE}\nRate the quality of the reviewed changes from 1 to 5 in quality.score, with a one-line rationale in quality.rationale.`
     : '';
-  return instruction ? `${text}${reviewGuidance}\n\n${instruction}` : text;
+  const round = tryIt && params.input.values?.map(value => ReviewPreparedRoundV1Schema.safeParse(value)).find(value => value.success)?.data.reviewRound;
+  const targets = review && tryIt && round && tryIt.targets.map(target => ({
+    ...target, viewId: reviewTryItViewIdV1(round, review.reviewerId, target.targetId),
+    ...(target.viewport ? { presetId: Object.entries(BROWSER_VIEWPORT_PRESETS)
+      .find(([, size]) => size.width === target.viewport?.width && size.height === target.viewport?.height)?.[0] } : {}),
+  }));
+  const tryItGuidance = targets && tryIt ? `\n\nTry only these targets in this Session's Browser: ${JSON.stringify(targets)}.
+Open ${tryIt.app.url} on each listed viewId with this Session as browserSessionId. Use the managed browser and set the listed viewport preset before testing. If a requested size is unavailable, explain the missing coverage.
+${tryIt.signIn ? `Use Browser profile ${JSON.stringify(tryIt.signIn.profileId)}. Follow the Browser's ordinary sign-in and approval controls.\n` : ''}Use ${BROWSER_RECORDING_ACTION_IDS_V1.start} on each tested view and ${BROWSER_RECORDING_ACTION_IDS_V1.stop} after the final step. Keep the Browser open until you return the report and keep workspace files read-only.
+Use browser.automation.check for each expectation. If the check is unavailable, use waitFor or queryElements and describe the outcome. Include the automation request IDs for your steps.
+Name each scenario, each step and its target. Use not_run or could_not_do for steps you could not verify. Do not copy secrets into the report. Link a finding using its tryItStep address.` : '';
+  return instruction ? `${text}${reviewGuidance}${tryItGuidance}\n\n${instruction}` : text;
 }
 
 /** Session-first leaf adapter. Conversation selection/creation stays in its injected Session owner. */

@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { ReviewTryItInputV1Schema } from './reviewTryItV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { ScmComparisonSchema } from '../scm/comparison.js';
 import { ScmComparisonCaptureInputSchema } from '../scm/diffSummary.js';
@@ -67,6 +68,7 @@ export type ReviewPreparedRoundV1 = z.infer<typeof ReviewPreparedRoundV1Schema>;
 export const ReviewSessionInputV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('review_session.v1'),
   reviewerId: z.string().check(z.minLength(1)),
+  tryIt: z.optional(ReviewTryItInputV1Schema),
 }));
 
 export const ReviewSettleRoundInputV1Schema = lazyZodSchema(() => z.strictObject({

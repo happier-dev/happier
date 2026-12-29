@@ -5,7 +5,7 @@ import {
 } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 
-import { executeBrowserAutomationAction } from './actions';
+import { executeBrowserAutomationAction, readBrowserAutomationReviewInput } from './actions';
 import type { BrowserAutomationAdapter } from './adapters/types';
 
 function adapter(
@@ -36,6 +36,18 @@ function request(
 }
 
 describe('browser automation action runtime', () => {
+  it('keeps reset link secrets and typed passwords out of saved Review evidence', () => {
+    const navigationInput = readBrowserAutomationReviewInput(request({
+      actionKind: 'navigate',
+      payload: { url: 'https://example.test/reset/bluebird?token=redkite', targetLabel: 'Temporary password bluebird' },
+    }));
+    const passwordInput = readBrowserAutomationReviewInput(request({
+      actionKind: 'type', payload: { locator: '#password', text: 'password-for-this-fixture' },
+    }));
+    expect(navigationInput).toEqual({ url: 'https://example.test' });
+    expect(passwordInput).toBeUndefined();
+  });
+
   it('returns complete page results and keeps executable selectors out of the timeline', async () => {
     const visibleText = 'Readable page content '.repeat(100);
     const selector = `[data-testid="${'long-id'.repeat(100)}"]`;

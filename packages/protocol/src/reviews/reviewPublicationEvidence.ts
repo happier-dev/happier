@@ -2,6 +2,7 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { ReviewFindingExtensionsSchema } from './findingExtensions.js';
 import { ReviewQuestionSchema } from './ReviewQuestion.js';
+import { ReviewTryItReportV1Schema } from './reviewTryItV1.js';
 import { ReviewAssumptionSchema } from './ReviewAssumption.js';
 import { ExecutionRunStructuredRunRefSchema } from '../messages/structured/executionRunStructuredRunRef.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -65,6 +66,8 @@ export const ReviewReviewerOutcomeV1Schema = lazyZodSchema(() => z.strictObject(
   outcome: z.enum(['completed', 'failed', 'cancelled', 'launch_failed']),
   reviewOutcome: z.optional(z.enum(['complete', 'partial', 'failed', 'unavailable'])),
   quality: z.optional(ReviewQualityV1Schema),
+  /** What this reviewer tried in the running app, when it was a tester. */
+  tryIt: z.optional(ReviewTryItReportV1Schema),
   runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),
   error: z.optional(ActionExecuteFailureSchema.shape.error),
   requestId: ActionExecuteFailureSchema.shape.requestId,

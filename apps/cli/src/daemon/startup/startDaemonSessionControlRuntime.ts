@@ -1448,6 +1448,7 @@ export async function startDaemonSessionControlRuntime(
     ) => void;
     onBrowserRecordingRoutesReady?: (routes: BrowserRecordingRoutes) => void;
     onBrowserRecordingRuntimeReady?: (runtime: BrowserRecordingDaemonRuntime | null) => void;
+    onReviewTryItViewReaderReady?: Parameters<typeof createBrowserRoutePublication>[0]['params']['onReviewTryItViewReaderReady'];
     onBrowserControlRoutesReady?: (routes: BrowserDaemonControlRoutes) => void;
     onBrowserContextRoutesReady?: (routes: BrowserContextRoutes) => void;
     onBrowserAutomationRoutesReady?: (routes: BrowserAutomationRoutes) => void;

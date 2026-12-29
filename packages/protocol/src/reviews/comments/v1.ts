@@ -1,3 +1,4 @@
+import { ReviewTryItStepRefV1Schema } from '../reviewTryItV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -237,6 +238,8 @@ export const ReviewCommentEvidenceV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('agentMessage'), sessionId: z.string().check(z.minLength(1)), messageId: z.string().check(z.minLength(1)) }),
   /** The full commit that fixed the finding, written when its fix resolves the comment. */
   z.strictObject({ kind: z.literal('commit'), sha: ScmCommitOidSchema }),
+  /** The step a tester tried; its result and recording stay with that tester's outcome in the round. */
+  z.strictObject({ kind: z.literal('tryIt'), ...ReviewTryItStepRefV1Schema.shape }),
 ]));
 export type ReviewCommentEvidenceV1 = z.infer<typeof ReviewCommentEvidenceV1Schema>;
 

@@ -162,6 +162,7 @@ type ReviewRequest = Readonly<{
   executorKeyPin?: 'missing' | 'mismatched';
   checkOtherTarget?: boolean;
   repeatReviewerFromRunRead?: boolean;
+  tryApp?: boolean;
   /** Runs inside the admitted request, with the context the real ingress produced. */
   afterStart?: (execute: ReturnType<typeof createCliActionExecutorFromCredentials>['execute'],
     context: ActionExecutorContext) => Promise<void>;
@@ -238,6 +239,9 @@ async function startReview(request: ReviewRequest = {}) {
       serverIdentityId: homeId, actionId, requestId: 'review-request', target };
 
     const { sessionId: reviewedSessionId, ...review } = reviewInput(sessionId);
+    const tryStep = request.tryApp ? { steps: [{ kind: 'try', instructions: 'Try the saved filter.',
+      reviewers: review.reviewers, tryIt: { app: { url: 'https://ledger.example.test' },
+        targets: [{ targetId: 'ledger-browser', kind: 'browser' }] } }] } : {};
     const plainEnvelope = { v: 1 as const, requestId: 'review-request', target,
       ...(!request.encrypted && request.provider ? { workflowRunProviderSignIns: request.provider.signIns } : {}),
       input: request.newRoundOf ? { runId: retainedRunId,
@@ -251,7 +255,7 @@ async function startReview(request: ReviewRequest = {}) {
             : { reviewers: [{ kind: 'engine' as const, engineId: 'codex', connectedServices: null,
               ...(request.provider ? { modelSelection: request.provider.selection } : {}) }] }) }
         : (request.unsignedForeignCaller || request.restricted) ? { ...review, target: { kind: 'detached' as const } }
-        : { ...review, sessionId: reviewedSessionId } };
+        : { ...review, ...tryStep, sessionId: reviewedSessionId } };
     const envelope = ExternalActionRequestEnvelopeSchema.parse(material ? sealExternalActionRequestV2({
       writePolicy: admitAccountWritePolicy(currentness), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding, material: invocationMaterial!, input: plainEnvelope.input, randomBytes,
@@ -464,9 +468,11 @@ async function startReview(request: ReviewRequest = {}) {
               const requester = readRunRequesterAuthorization({
                 callerInputAuthorization: context.callerInputAuthorization, localActionContext: context,
               });
-              if (!signal || !requester) return null;
+              const bootstrap = context.requesterSessionBootstrap;
+              if (!signal || !requester && !bootstrap) return null;
               return {
                 ingress: { signal, callerInputAuthorization: requester },
+                ...(bootstrap ? { requester: { bootstrap, isCurrent: bootstrap.isCurrent } } : {}),
                 isCurrent: () => !signal.aborted,
                 resolveRuntime: async () => { throw new Error('The substituted vendor must not launch native Project work'); },
               };
@@ -713,6 +719,18 @@ afterAll(async () => { await runtimeFixture?.dispose(); });
 afterEach(() => { reviewRuntimeOptions.length = 0; reviewTurn = undefined; vi.restoreAllMocks(); resetServerFeaturesClientForTests(); });
 
 describe('a Review with a model reviewer sent to the Machine that holds its Session', () => {
+  it.each([false, true])('admits a Try it Review for an agent requester on a different Account’s Machine (encrypted: %s)', async encrypted => {
+    const options = { tryApp: true, agentSession: true, installedAccountId: 'machine-custodian', encrypted };
+    const review = await startReview(options);
+    expect(review.execution, JSON.stringify(review.execution)).toMatchObject({ ok: true });
+    expect(review.launched).toHaveLength(1);
+
+    const refused = await startReview({ ...options, session: 'another person' });
+    expect(refused.execution).toMatchObject({ ok: false });
+    expect(refused.launched).toEqual([]);
+    expect(refused.artifacts.size).toBe(0);
+  });
+
   it.each([
     ['the person who installed the Machine', {}],
     ['a person who did not install the Machine', { installedAccountId: 'machine-custodian' }],

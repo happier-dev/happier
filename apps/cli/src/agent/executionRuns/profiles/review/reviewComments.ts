@@ -24,6 +24,7 @@ import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 import { createCliReviewCommentActionExecutorForReview, createCliReviewCommentActionExecutorFromCredentials, resolveCliReviewCommentPrincipalSigningContext, type ReviewCommentActionExecutor, type ReviewCommentCreateBatchItem } from '@/agent/reviews/comments/executor';
+import type { ReviewTryItStepRefV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { createAccountArtifactStore, createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore, projectRequesterReviewArtifactKey } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRequesterAccountActionTransportContext, readRequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -449,6 +450,7 @@ export function createReviewRunCommentService(deps: Readonly<{
     },
     async materialize(params: Readonly<{
       findings: readonly ReviewFinding[];
+      tryItEvidence?: ReadonlyMap<string, ReviewTryItStepRefV1>;
       reviewedFingerprint: string | null;
       comparison?: ScmComparison;
       readCapturedFile?: Parameters<ReturnType<typeof createReviewCommentSnapshotResolver>>[0]['readCapturedFile'];
@@ -531,6 +533,7 @@ export function createReviewRunCommentService(deps: Readonly<{
           };
           const again = foundAgain?.get(finding);
           const findingIdentity = again?.identity ?? exactFindingIdentity(finding);
+          const tryItStep = params.tryItEvidence?.get(finding.id);
           const mutationSource = review
             ? JSON.stringify([review.reviewId, review.roundOrdinal, producingRunId, reviewerId,
               scope.workspace?.machineId ?? null, producingSessionId ?? null,
@@ -550,6 +553,7 @@ export function createReviewRunCommentService(deps: Readonly<{
               ...(scope.workspace ? { machineId: scope.workspace.machineId } : {}),
               ...(producingSessionId ? { sessionId: producingSessionId } : {}) } } : {}),
             anchor, snapshot, body: [finding.title, findingExplanation(finding)].filter(Boolean).join('\n\n'),
+            ...(tryItStep ? { evidence: [{ kind: 'tryIt', ...tryItStep }] } : {}),
             authorIntent: record(intentInput)?.reviewCommentAuthorIntent === 'open' ? 'open' : 'propose', fingerprint,
             linkedRefs: [...(pullRequestUrl ? [{ kind: 'pullRequest' as const, url: pullRequestUrl }] : []), ...(params.run ? [{ kind: 'executionRun' as const, id: producingRunId }] : []), ...(producingSessionId ? [{ kind: 'session' as const, id: producingSessionId }] : [])],
             clientMutationId: `review-finding:${createHash('sha256').update(mutationSource).digest('hex')}`,

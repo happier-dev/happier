@@ -5,7 +5,7 @@ import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import type { RuntimeActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { BrowserAutomationActionResultV1Schema, BrowserExactReviewedClickPayloadV1Schema, BrowserAutomationTimelineEntryV1Schema, BrowserAutomationTimelineV1Schema, isBrowserAutomationMutatingActionKind, isBrowserAutomationPageObservationV1 } from '@happier-dev/protocol/browser/automation/v1';
 
-import { executeBrowserAutomationAction } from './actions';
+import { executeBrowserAutomationAction, readBrowserAutomationReviewInput } from './actions';
 import type { BrowserAutomationAdapter, BrowserAutomationExecutionRequest, BrowserConfidentialFillPreparation } from './adapters/types';
 import type { BrowserAutomationSecretFillRequestV1 } from '@happier-dev/protocol/browser/automation/v1';
 import { SecretFillSettlementV1Schema } from '@happier-dev/protocol/computer/v1';
@@ -91,6 +91,7 @@ export type BrowserAutomationDaemonService = Readonly<{
   handBack(input: BrowserAutomationViewRef & BrowserControllerAuthority): Promise<Readonly<{ ok: boolean }>>;
   getStatus(view: BrowserAutomationViewRef): BrowserAutomationControllerStateV1;
   getTimeline(view: BrowserAutomationViewRef): BrowserAutomationTimelineV1;
+  readReviewActions(view: BrowserAutomationViewRef): readonly BrowserAutomationReviewAction[];
   subscribeActionChapters: SubscribeRecordingActionChapters<BrowserAutomationViewRef>;
   closeView(view: BrowserAutomationViewRef): void;
   dispose(): void;
@@ -104,10 +105,19 @@ export type BrowserAutomationDaemonService = Readonly<{
   subscribeBrowserEvents(listener: (event: BrowserEventV1) => void): () => void;
 }>;
 
+type BrowserAutomationReviewAction = Readonly<{
+  requestId: string;
+  actionId: RuntimeActionIdV1;
+  status: 'succeeded' | 'failed' | 'canceled';
+  errorCode?: BrowserAutomationErrorCodeV1;
+  input?: ReturnType<typeof readBrowserAutomationReviewInput>;
+  check?: BrowserAutomationActionResultV1['check'];
+}>;
+
 type ViewRuntime = {
   view: BrowserAutomationViewRef;
   navigationGeneration: number;
-  timeline: BrowserAutomationTimelineEntryV1[];
+  timeline: Readonly<{ entry: BrowserAutomationTimelineEntryV1; review?: BrowserAutomationReviewAction }>[];
   inputControl: SurfaceInputControl;
   /** Browser-only provenance/projection; inputControl owns admission and effect settlement. */
   activeAutomationRequestId: string | null;
@@ -174,8 +184,11 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     return created;
   }
 
-  function appendTimeline(runtime: ViewRuntime, entry: BrowserAutomationTimelineEntryV1, actionId?: RuntimeActionIdV1): void {
-    runtime.timeline.push(entry);
+  function appendTimeline(
+    runtime: ViewRuntime, entry: BrowserAutomationTimelineEntryV1, actionId?: RuntimeActionIdV1,
+    review?: BrowserAutomationReviewAction,
+  ): void {
+    runtime.timeline.push({ entry, ...(review ? { review } : {}) });
     if (runtime.timeline.length > TIMELINE_MAX_ENTRIES) {
       runtime.timeline.splice(0, runtime.timeline.length - TIMELINE_MAX_ENTRIES);
     }
@@ -283,6 +296,20 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
 
   async function execute(request: BrowserAutomationExecutionRequest, context?: BrowserCommandScope, actionId?: RuntimeActionIdV1) {
     const runtime = runtimeFor(request);
+    const recordsReviewAction = actionId && request.requestedBy === 'agent'
+      && (context?.callerSessionId === request.browserSessionId
+        || context?.sessionBrowserPolicy?.sessionId === request.browserSessionId);
+    const record = (entry: BrowserAutomationTimelineEntryV1, result: BrowserAutomationActionResultV1) => {
+      const { status, errorCode, check } = result;
+      appendTimeline(runtime, entry, actionId, recordsReviewAction && !runtime.inputControl.hasConfidentialityHold() ? {
+        requestId: entry.automationRequestId, actionId,
+        status: status === 'succeeded' ? 'succeeded'
+          : status === 'canceled' || status === 'interrupted' ? 'canceled' : 'failed',
+        ...(errorCode ? { errorCode } : {}),
+        input: readBrowserAutomationReviewInput(request),
+        ...(status === 'succeeded' && check ? { check } : {}),
+      } : undefined);
+    };
     const engineGeneration = input.adapter.getNavigationGeneration?.(request) ?? 0;
     // The request binds the page generation below. A new page alone is not a
     // human handback or an uncertain effect requiring recovery observation.
@@ -401,7 +428,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       if (execution.interrupted) {
         const controlEpochAfter = owners.getControlEpoch(request);
         if (outcome.result.interactionResult?.kind === 'submission') {
-          appendTimeline(runtime, { ...outcome.timelineEntry, controlEpochAfter }, actionId);
+          record({ ...outcome.timelineEntry, controlEpochAfter }, outcome.result);
           return { ...outcome.result, controlEpochAfter };
         }
         const cancelReason = execution.reason === 'view_closed' || execution.reason === 'owner_disconnected'
@@ -410,13 +437,13 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
           status: 'canceled', errorCode: cancelReason, controlEpochAfter,
           resultSummary: { ...outcome.result.resultSummary, completion },
         });
-        appendTimeline(runtime, BrowserAutomationTimelineEntryV1Schema.parse({ ...outcome.timelineEntry,
+        record(BrowserAutomationTimelineEntryV1Schema.parse({ ...outcome.timelineEntry,
           status: 'canceled', reasonCode: cancelReason, controlEpochAfter: result.controlEpochAfter,
           resultSummary: { ...outcome.timelineEntry.resultSummary, completion },
-        }), actionId);
+        }), result);
         return result;
       }
-      appendTimeline(runtime, outcome.timelineEntry, actionId);
+      record(outcome.timelineEntry, outcome.result);
       if (outcome.result.status === 'succeeded' && isBrowserAutomationPageObservationV1(request)
         && owners.getControlEpoch(request) === controlEpoch
         && outcome.result.navigationGenerationBefore === outcome.result.navigationGenerationAfter
@@ -646,8 +673,11 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
         browserSessionId: view.browserSessionId,
         viewId: view.viewId,
         maxEntries: TIMELINE_MAX_ENTRIES,
-        entries: runtime.timeline,
+        entries: runtime.timeline.map(({ entry }) => entry),
       });
+    },
+    readReviewActions(view) {
+      return runtimes.get(browserViewKey(view))?.timeline.flatMap(({ review }) => review ? [review] : []) ?? [];
     },
     getSupportedOperations: () => input.adapter.supportedOperations ?? null,
     subscribeActionChapters(view, listener) {

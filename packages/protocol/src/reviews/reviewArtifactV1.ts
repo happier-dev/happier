@@ -130,6 +130,8 @@ export const ReviewRoundReviewerOutcomeV1Schema = lazyZodSchema(() => z.strictOb
     reviewOutcome: ReviewReviewerOutcomeV1Schema.shape.reviewOutcome,
     materialization: z.optional(z.enum(['partial', 'failed'])),
   })),
+  /** What this reviewer tried in the running app, when it was a tester. */
+  tryIt: ReviewReviewerOutcomeV1Schema.shape.tryIt,
 }));
 export type ReviewRoundReviewerOutcomeV1 = z.infer<typeof ReviewRoundReviewerOutcomeV1Schema>;
 export const ReviewArtifactBodyV1Schema = z.strictObject({ v: z.literal(1), rounds: z.array(z.strictObject({
@@ -303,8 +305,10 @@ export function projectReviewRoundReviewerOutcomeV1(reviewerId: string, round: R
   const displayName = round.reviewerDisplayNames?.[reviewerId];
   const agentId = round.reviewerAgentIds?.[reviewerId];
   const engineId = round.reviewerEngineIds?.[reviewerId];
+  const tryIt = own.find(item => item.tryIt)?.tryIt;
   return { reviewerId, ...(displayName ? { displayName } : {}), ...(agentId ? { agentId } : {}), ...(engineId ? { engineId } : {}),
     outcome,
+    ...(tryIt ? { tryIt } : {}),
     ...(runId ? { runId } : {}),
     ...(receipt ? { reason: { run: receipt.outcome,
       ...(receipt.errorCode ? { errorCode: receipt.errorCode } : {}),

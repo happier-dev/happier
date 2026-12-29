@@ -35,7 +35,7 @@ function decodeReviewModelValue(value: unknown, schema: z.core.$ZodType) {
 function parseModelFinding(value: unknown) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return ReviewFindingSchema.safeParse(value);
   // Persisted references are attached only by the host ReviewComment owner.
-  const { comment: _modelComment, scopeAttribution: _modelScopeAttribution, ...finding } = value as Record<string, unknown>;
+  const { comment: _modelComment, scopeAttribution: _modelScopeAttribution, tryItStep: _modelTryItStep, ...finding } = value as Record<string, unknown>;
   // Models use an empty patch to report that no replacement was proposed.
   if (finding.patch === '') delete finding.patch;
   // Replacement code without diff markers would be drawn as the reviewed code itself.
@@ -71,7 +71,7 @@ const ReviewOutputValueEnvelopeSchema = z.strictObject({
   required: z.array(z.string()),
 });
 
-function readReviewOutputRecord(value: unknown): Record<string, unknown> | null {
+export function readReviewOutputRecord(value: unknown): Record<string, unknown> | null {
   if (!isRecord(value)) return null;
   if (!hasOwn(value, '$schema')) return value;
   // Some model replies retain the prompt's schema envelope and put the actual Review values in properties.

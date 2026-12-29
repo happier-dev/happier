@@ -767,6 +767,21 @@ async function runSdkStreamUntilEof() {
       continue;
     }
 
+    const ledgerTryIt = drivesSessionMcp && process.env.HAPPIER_E2E_FAKE_CLAUDE_LEDGER_TRY_IT;
+    if (ledgerTryIt && submittedPrompt?.includes("Try only these targets in this Session's Browser:")) {
+      try {
+        const { tryLedger } = require('./ledgerTryItClaude.cjs');
+        const address = JSON.parse(fs.readFileSync(ledgerTryIt, 'utf8'));
+        const reply = await tryLedger({ prompt: submittedPrompt, address, callSessionMcpTool });
+        emitSdk(createAssistantMessage([{ type: 'text', text: JSON.stringify(reply) }]));
+        emitSdk(createResultSuccess());
+        continue;
+      } catch (error) {
+        safeAppendJsonl(logPath, { type: 'ledger_try_it_failure', error: error.message });
+        throw error;
+      }
+    }
+
     const repair = drivesSessionMcp && process.env.HAPPIER_E2E_FAKE_CLAUDE_REPAIR
       ? JSON.parse(process.env.HAPPIER_E2E_FAKE_CLAUDE_REPAIR) : null;
     if (repair && submittedPrompt?.includes(repair.prompt)) {

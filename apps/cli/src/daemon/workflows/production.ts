@@ -2158,6 +2158,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
 
 export type WorkflowProductionExecutionDeps = Readonly<{
   credentials: StoredCredentials;
+  readTryItView?: import('./reviewTryItReport').ReadReviewTryItViewFacts;
   sessionStartup?: import('./sessionStepExecutor').WorkflowSessionStartup;
   /** Stable Home identity used by Account-scoped domain rows. */
   serverIdentityId?: string;
@@ -4117,6 +4118,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               actionExecutor: params.execution.detachedRun.actionExecutor,
               resolveReviewServices: params.execution.detachedRun.actionExecutor.resolveReviewServices,
               serverId: params.execution.serverIdentityId ?? params.execution.serverId,
+              readTryItView: params.execution.readTryItView,
             });
           },
           ...(params.execution.sessionInput ? { sessionInput: params.execution.sessionInput } : {}),

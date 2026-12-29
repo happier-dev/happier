@@ -9860,6 +9860,7 @@ export {
   type SessionProviderCliAttachPrepareResultV1,
 } from './sessions/control/sessionProviderCliAttachPrepareV1.js';
 export * from './reviews/reviewPublicationEvidence.js';
+export * from './reviews/reviewTryItV1.js';
 export * from './projects/openProjectV1.js';
 export * from './projects/openProjectDraftV1.js';
 export {

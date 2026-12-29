@@ -306,6 +306,7 @@ export function createCredentialedWorkflowAcceptedAuthorizationCurrentness(param
 
 /** Production composition; the Automation worker remains the claim owner. */
 export function createProductionDaemonWorkflowRuntime(params: Readonly<{
+  readTryItView?: import('./reviewTryItReport').ReadReviewTryItViewFacts;
   admissionDrain?: DaemonAdmissionDrain;
   secretSources?: import('@/plugins/runtime/lifecycle/contributions/targetSecretSources').TargetSecretSourcesV1;
   credentials: StoredCredentials;
@@ -784,6 +785,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           },
           credentials: params.credentials,
           serverId,
+          readTryItView: params.readTryItView,
           ...(input.postWorkflowMessage ? { postWorkflowMessage: input.postWorkflowMessage } : {}),
           ...(input.installationIdentity ? { installationIdentity: input.installationIdentity } : {}),
           ...(input.serverIdentityId ? { serverIdentityId: input.serverIdentityId } : {}),
@@ -878,7 +880,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         serverIdentityId: input.serverIdentityId,
         storage,
         paidWorkActionExecutor: actionExecutor,
-        sessionReview: { credentials: params.credentials, serverId: input.serverIdentityId ?? serverId, actionExecutor },
+        sessionReview: { credentials: params.credentials, serverId: input.serverIdentityId ?? serverId, actionExecutor,
+          readTryItView: params.readTryItView },
         resolveReviewServices: async context => {
           const caller = context?.actionCaller;
           const hasAdmittedRequester = context?.externalActionExecutionAuthorization || context?.actionRequestAttributionV1

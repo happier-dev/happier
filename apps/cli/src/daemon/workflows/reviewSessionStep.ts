@@ -15,7 +15,7 @@ import { REVIEW_WORKFLOW_TRANSCRIPT_INPUT } from '@happier-dev/protocol/workflow
 import { isWorkflowJsonObject } from './workflowValues';
 
 import { createSessionReviewAnswerRunRef } from '@/agent/reviews/normalize/sessionReviewAnswer';
-import { completeInterruptedReviewOutput, normalizeParsedReviewContent } from '@/agent/reviews/normalize/normalizeStrictJsonReviewOutput';
+import { completeInterruptedReviewOutput, normalizeParsedReviewContent, readReviewOutputRecord } from '@/agent/reviews/normalize/normalizeStrictJsonReviewOutput';
 import { parseTrailingJsonObject } from '@/agent/executionRuns/profiles/shared/parseTrailingJsonObject';
 import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
 import type { StoredCredentials } from '@/persistence';
@@ -24,6 +24,7 @@ import type { CliReviewServices } from '@/session/actions/createCliActionExecuto
 import type { WorkflowStepExecutionResult, WorkflowStepExecutor } from './coordinator';
 import { resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
 import { readWorkflowSessionReplyFailureCode, type WorkflowSessionInputObservation } from './stepExecution';
+import { collectReviewTryItViews, joinReviewTryItReport, type ReadReviewTryItViewFacts } from './reviewTryItReport';
 
 type StepParams = Parameters<WorkflowStepExecutor>[0];
 type ReviewStepInput = Pick<StepParams['input'], 'values'>;
@@ -48,7 +49,7 @@ type RetainedWorkflowSessionReviewInput = Omit<WorkflowSessionReviewInput, 'para
 export function readWorkflowSessionReviewStep(input: ReviewStepInput) {
   const selection = input.values.map(value => ReviewSessionInputV1Schema.safeParse(value)).find(value => value.success);
   const prepared = input.values.map(value => ReviewPreparedRoundV1Schema.safeParse(value)).find(value => value.success);
-  return selection?.success && prepared?.success ? { reviewerId: selection.data.reviewerId, prepared: prepared.data } : null;
+  return selection?.success && prepared?.success ? { ...selection.data, prepared: prepared.data } : null;
 }
 
 /** A terminal reviewer outcome is a Review receipt so sibling reviewers can finish. */
@@ -83,6 +84,7 @@ export async function materializeAuthorizedWorkflowSessionReview(
     serverId: string;
     actionExecutor: Pick<RpcActionExecutor, 'execute'>;
     resolveReviewServices?: (context?: ActionExecutorContext) => Promise<CliReviewServices>;
+    readTryItView?: ReadReviewTryItViewFacts;
   }>,
 ): Promise<WorkflowStepExecutionResult> {
   const services = await deps.resolveReviewServices?.(context);
@@ -94,6 +96,7 @@ export async function materializeAuthorizedWorkflowSessionReview(
   const agentId = resolveAgentIdFromSessionMetadata(owner.metadata);
   if (!agentId) return { kind: 'failed', code: 'review_engine_unavailable' };
   return await materializeWorkflowSessionReview({ ...input, context, comments: services.comments,
+    readTryItView: deps.readTryItView,
     workspace: { machineId: owner.machineId, path: input.params.workspace.directory }, agentId,
     executeCapturedFile: async request => {
       const result = await deps.actionExecutor.execute('scm.diff.file', request, context);
@@ -112,6 +115,7 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
   context: ActionExecutorContext;
   comments: NonNullable<ActionExecutorDeps['reviewCommentAction']>;
   reviewRecords?: ReviewRecordPortV1;
+  readTryItView?: ReadReviewTryItViewFacts;
   executeCapturedFile?: (request: ScmDiffFileActionRequest) => Promise<unknown>;
   executeCapturedComparison?: (request: ScmComparisonCaptureActionInput) => Promise<unknown>;
   workspace: ReviewCommentWorkspaceV1;
@@ -136,11 +140,18 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
   const { interruption } = input;
   const rawText = interruption
     ? completeInterruptedReviewOutput(input.rawText, AGENT_TURN_OUTPUT_LIMIT_PREVIEW) : input.rawText;
-  const content = normalizeParsedReviewContent({ value: parseTrailingJsonObject(rawText), intentInput, generatedAtMs: Date.now() });
+  const answer = parseTrailingJsonObject(rawText);
+  const content = normalizeParsedReviewContent({ value: answer, intentInput, generatedAtMs: Date.now() });
   if (interruption && (!content?.findings.length || content.reviewOutcome === 'failed')) {
     return { kind: 'failed', ...interruption };
   }
   if (!content) return { kind: 'failed', code: readWorkflowSessionReplyFailureCode(input.rawText, 'invalid_output') };
+  const tryIt = step.tryIt && joinReviewTryItReport({
+    round: reviewRound, reviewerId: step.reviewerId, machineId: input.workspace.machineId,
+    tryIt: step.tryIt, answer: readReviewOutputRecord(answer),
+    views: await collectReviewTryItViews({ round: reviewRound, reviewerId: step.reviewerId,
+      sessionId: input.sessionId, tryIt: step.tryIt, read: input.readTryItView }),
+  });
   const service = createReviewRunCommentService({ cwd: input.workspace.path, scope: { workspace: input.workspace },
     ...(input.reviewRecords ? { reviewRecords: input.reviewRecords } : {}),
     execute: Object.assign((...[actionId, value, options]: Parameters<ReviewCommentActionExecutor>) => input.comments({ actionId, input: value,
@@ -156,6 +167,7 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
     stepId: input.params.step.id, invocationId: input.params.invocationRecordId ?? input.params.invocation.logicalInvocationRecordId,
     reviewerId: step.reviewerId, agentId: input.agentId, cwd: input.workspace.path, intentInput,
   }, findings: content.findings, reviewedFingerprint: null, review: reviewRound,
+    ...(tryIt ? { tryItEvidence: tryIt.evidence } : {}),
     ...(comparison ? { comparison } : {}),
     ...(readCapturedFile ? { readCapturedFile } : {}),
     ...(executeCapturedComparison ? { readCapturedComparisonPage: async request =>
@@ -190,6 +202,7 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
     reviewRound, reviewedFingerprint: null, commentIds: [...materialized.commentIds],
     perEngineOutcome: [{ key: step.reviewerId, outcome: reviewOutcome === 'failed' ? 'failed' : 'completed',
       reviewOutcome, quality: content.quality, materialization,
+      ...(tryIt ? { tryIt: tryIt.tryIt } : {}),
       ...outputLimit, ...(questionSummary ? { questionSummary } : {}), finishedAt: Date.now() }],
   } satisfies z.infer<typeof ReviewStartTerminalValueV1Schema>) };
 }

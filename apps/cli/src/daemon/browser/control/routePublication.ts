@@ -10,6 +10,7 @@ import type { ApiMachineClient } from "@/api/apiMachine";
 import { createClientActionReverseDispatcher } from "@/session/actions/clientActionReverseDispatch";
 import { configuration } from "@/configuration";
 import { logger } from "@/ui/logger";
+import type { ReadReviewTryItViewFacts } from '@/daemon/workflows/reviewTryItReport';
 import { createBrowserDiagnosticsRoutes, type BrowserDiagnosticsRoutes } from "@/daemon/browser/diagnostics/routes";
 import { createBrowserDiagnosticsActionRoutes, type BrowserDiagnosticsActionRoutes, type BrowserDiagnosticsInteractionTransport } from "@/daemon/browser/diagnostics/actionRoutes";
 import { createBrowserDiagnosticsInteractionTransport } from "@/daemon/browser/diagnostics/interactionTransport";
@@ -103,6 +104,7 @@ onBrowserDiagnosticsRoutesReady?: (
     ) => void;
 onBrowserRecordingRoutesReady?: (routes: BrowserRecordingRoutes) => void;
 onBrowserRecordingRuntimeReady?: (runtime: BrowserRecordingDaemonRuntime | null) => void;
+onReviewTryItViewReaderReady?: (read: ReadReviewTryItViewFacts | null) => void;
 onBrowserControlRoutesReady?: (routes: BrowserDaemonControlRoutes) => void;
 onBrowserViewDiscoveryReady?: (discovery: BrowserDaemonViewDiscovery, bridgeStatus?: Pick<BrowserBridgeActionHandler, 'watchStatus'>) => void;
 onBrowserContextRoutesReady?: (routes: BrowserContextRoutes) => void;
@@ -670,6 +672,25 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
       })
     : null;
   let browserRecordingRuntime: BrowserRecordingDaemonRuntime | null = null;
+  params.onReviewTryItViewReaderReady?.(async view => {
+    const viewport = compositeContextCapture.resolveViewportOwner?.(view)?.getViewport(view);
+    const recorder = browserRecordingRuntime;
+    return {
+      ...(viewport ? { viewport: { width: viewport.width, height: viewport.height } } : {}),
+      actions: browserAutomationServiceForCapture?.readReviewActions(view) ?? [],
+      recordings: recorder?.service.listRecordingsForView(view).map(recording => {
+        const sessionId = recorder.readMediaSessionId(recording.recordingId);
+        const mediaRef = sessionId === view.browserSessionId ? recording.mediaRef : undefined;
+        return {
+          recordingId: recording.recordingId,
+          coverage: mediaRef ? recording.outcomeReason === 'user_stopped' ? 'complete' : 'partial' : 'unavailable',
+          ...(mediaRef ? { sessionId, mediaRef } : {}),
+          durationMs: recording.durationMs,
+          chapters: recording.actionChapters.filter(chapter => chapter.requesterClass === 'agent'),
+        };
+      }) ?? [],
+    };
+  });
   let unsubscribeRecordingChanges: (() => void) | undefined;
   const simulatorRecordingObservers = new Set<(sourceId: string) => void>();
   const subscribeSimulatorRecordingChanges = (sourceId: string, listener: () => void): (() => void) => {
@@ -1260,6 +1281,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
   const dispose = async (): Promise<void> => {
     const retiringRecording = browserRecordingRuntime;
     browserRecordingRuntime = null;
+    params.onReviewTryItViewReaderReady?.(null);
     unsubscribeRecordingChanges?.();
     unsubscribeRecordingChanges = undefined;
     runtimeActionRouteProviderTarget.setBrowserRecordingRoutesProvider?.(null);

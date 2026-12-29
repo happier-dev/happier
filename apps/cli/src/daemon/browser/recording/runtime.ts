@@ -43,6 +43,7 @@ const STARTUP_DISABLED_RECORDING_CAPABILITIES = {
 export type BrowserRecordingDaemonRuntime = Readonly<{
   service: BrowserRecordingDaemonService;
   routes: BrowserRecordingRoutes;
+  readMediaSessionId: (recordingId: string) => string | undefined;
   attachToComposer: NonNullable<BrowserRecordingMediaWriter['attachToComposer']>;
   stop: () => Promise<void>;
 }>;
@@ -242,6 +243,7 @@ export function createBrowserRecordingDaemonRuntime(
   return {
     service,
     routes,
+    readMediaSessionId: recordingId => commandMediaTargetsByRecordingId?.get(recordingId)?.sessionId,
     attachToComposer: input => mediaWriter.attachToComposer?.(input)
       ?? Promise.resolve({ ok: false, reason: 'recording_attachment_unavailable' }),
     async stop() {

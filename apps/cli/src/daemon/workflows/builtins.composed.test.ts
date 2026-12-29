@@ -293,7 +293,8 @@ type Fixtures = {
   invokeContributedAction?: ActionExecutorDeps['invokeContributedAction'];
   prepareWorkspace?: Parameters<typeof createWorkflowAccountRunActionOwner>[0]['prepareWorkspace'];
   reviewSessionAccess?: (observation: number) => boolean;
-  freshSessionId?: string;
+  freshSessionId?: string | (() => string);
+  readTryItView?: Parameters<typeof materializeWorkflowSessionReview>[0]['readTryItView'];
   sessionInputEnqueue?: typeof enqueueWorkflowSessionInput;
   onFreshSessionStart?: (launch: unknown) => void;
   machineAdmission?: ActionExecutorContext['machineAdmission'];
@@ -742,7 +743,7 @@ function harness(fixtures: Fixtures = {}) {
           configuration: { workspaceWrites: 'deny' }, executionTarget: { serverId: 'home', machineId: 'machine' } });
         expect(selection.permissionMode).toBe('read-only');
       }
-      return { sessionId: fixtures.freshSessionId!, ...workspace };
+      return { sessionId: typeof fixtures.freshSessionId === 'function' ? fixtures.freshSessionId() : fixtures.freshSessionId!, ...workspace };
     },
     resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
     resolveExistingSessionConversation: async () => { throw new Error('Unexpected existing model Session'); },
@@ -753,6 +754,7 @@ function harness(fixtures: Fixtures = {}) {
     materializeReview: input => materializeWorkflowSessionReview({ ...input,
       context: context({ runId: input.params.runId, authorization: input.params.authorization }),
       comments: nativeDeps.reviewCommentAction!, workspace: { machineId: workspace.machineId, path: workspace.directory },
+      readTryItView: fixtures.readTryItView,
       agentId: 'session-agent', serverId: 'home',
     }),
     prepareConversation: async (params) => {
@@ -3188,6 +3190,100 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.commentReads).toEqual([{ actionId: 'reviews.comments.list' }]);
     expect(h.events).not.toContain('check');
   });
+  it('settles each Try it tester’s own verdicts and addresses a finding to the failed step', async () => {
+    const writes: unknown[] = [];
+    const prompts: string[] = [];
+    let sessionNumber = 0;
+    const comment = ReviewCommentV1Schema.parse({ v: 1, id: 'tester-finding', accountId: 'account', reviewId: 'review',
+      findingIdentity: 'b'.repeat(64), workspace: { machineId: 'machine', path: '/repo' }, sessionId: 'tester-session',
+      body: 'Saved filter disappeared', bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: 'tester-finding', transitions: [],
+      anchor: { kind: 'finding', runId: 'builtin-run', findingId: 'filter' }, snapshot: { kind: 'none', capturedAt: 1 },
+      author: { kind: 'workflow', runId: 'builtin-run' }, state: 'proposed', serverRevision: 1, createdAt: 1, updatedAt: 1 });
+    const address = { scenarioId: 'filters', stepId: 'reopen', targetId: 'phone', occurrence: 1, attempt: 1 };
+    const h = harness({ freshSessionId: () => `tester-session-${++sessionNumber}`,
+      sessionInputEnqueue: async request => {
+        prompts.push(request.text);
+        return { status: 'accepted', localId: `tester-input-${prompts.length}` };
+      },
+      readTryItView: async () => ({ recordings: [], actions: [{
+        requestId: 'host-failure', actionId: 'browser.automation.check', status: 'succeeded',
+        check: { met: false, expected: 'Saved filter', observed: 'All statuses' },
+      }] }),
+      session: (stepId) => {
+        const failed = stepId === 'step-1-reviewer-1';
+        const targetId = failed ? 'phone' : 'desktop';
+        return { reviewOutcome: 'complete', summary: 'Tried saved filters', findings: failed ? [{
+          id: 'filter', title: 'Saved filter disappeared', summary: 'The saved filter was missing after reopen.',
+          severity: 'high', category: 'correctness', tryItStep: address,
+        }] : [], questions: [], assumptions: [],
+        tryIt: { scenarios: [{ scenarioId: 'filters', title: 'Saved filters', steps: [
+          { stepId: 'open', title: 'Open filters', targetId, verdict: 'passed', requestIds: [] },
+          { stepId: 'reopen', title: 'Reopen Ledger', targetId, verdict: 'passed',
+            requestIds: failed ? ['host-failure', 'unknown-request'] : [] },
+          { stepId: 'unassigned', title: 'Unassigned size', targetId: failed ? 'desktop' : 'phone',
+            verdict: 'failed', requestIds: ['host-failure'] },
+        ] }], notCovered: ['Export'] } };
+      },
+      commentWrite: async (_actionId, input) => { writes.push(input); return { comment }; },
+    });
+    const reviewer = { kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: 'machine' },
+      directory: { kind: 'path', path: '/repo' }, agentTarget, permissionMode: 'yolo' } };
+    const step = { kind: 'try', instructions: 'Try saved filters',
+      reviewers: [{ ...reviewer, targetIds: ['phone'] }, { ...reviewer, targetIds: ['desktop'] }],
+      tryIt: { app: { url: 'https://ledger.example.test' }, targets: [
+        { targetId: 'phone', kind: 'browser', viewport: { width: 412, height: 839 } },
+        { targetId: 'desktop', kind: 'browser', viewport: { width: 1920, height: 1080 } },
+      ] } };
+    const request = { sessionId: 'origin', cwd: workspace.directory, scope: 'repository',
+      reviewers: [reviewer], instructions: 'Try the app', steps: [step] };
+    const reviewInput = ReviewStartInputSchema.parse(request);
+    for (const targetIds of [[], ['unknown']]) {
+      expect(ReviewStartInputSchema.safeParse({ ...request, steps: [{ ...step, reviewers: [{ ...reviewer, targetIds }] }] }).success).toBe(false);
+    }
+    expect(ReviewStartInputSchema.safeParse({ ...request, reviewers: [{ ...reviewer, targetIds: ['phone'] }] }).success).toBe(false);
+    expect(ReviewStartInputSchema.safeParse({ ...request, steps: [
+      { kind: 'verify', instructions: step.instructions, reviewers: step.reviewers },
+    ] }).success).toBe(false);
+    const ui = { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'read-only',
+      defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+      externalActionTarget: { kind: 'session', sessionId: 'origin' },
+    } as const;
+    const start = await h.executeAction('review.start', reviewInput, ui);
+    expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    if (!start.ok) throw new Error('Try it start declined');
+    const { run, reviewRound } = start.result as { run: { id: string }; reviewRound: unknown };
+    const binding = ReviewRoundBindingV1Schema.parse(reviewRound);
+    await expect(h.runRetained(run.id)).resolves.toMatchObject({ state: 'succeeded' });
+    const outcomes = [
+      { reviewerId: 'step-1-reviewer-1', tryIt: { targets: [{ targetId: 'phone' }], steps: [{ verdict: 'passed' },
+        { stepId: 'reopen', verdict: 'failed', actions: [{ requestId: 'host-failure' }],
+          expected: 'Saved filter', observed: 'All statuses', reason: expect.stringContaining('unknown-request') }],
+        notCovered: ['Export'] } },
+      { reviewerId: 'step-1-reviewer-2', tryIt: { targets: [{ targetId: 'desktop' }],
+        steps: [{ verdict: 'passed' }, { stepId: 'reopen', verdict: 'passed' }] } },
+    ];
+    expect((await h.readReview(binding.reviewId))?.rounds[0]?.reviewerOutcomes).toMatchObject(outcomes);
+    expect(prompts).toEqual(expect.arrayContaining([
+      expect.stringContaining('"targetId":"phone","kind":"browser","viewport":{"width":412,"height":839}'),
+      expect.stringContaining('"targetId":"desktop","kind":"browser","viewport":{"width":1920,"height":1080}'),
+    ]));
+    for (const prompt of prompts) expect(prompt.includes('"targetId":"phone"') && prompt.includes('"targetId":"desktop"')).toBe(false);
+    expect(writes).toEqual([expect.objectContaining({ evidence: expect.arrayContaining([{
+      kind: 'tryIt', ...binding, ...address, reviewerId: 'step-1-reviewer-1',
+    }]) })]);
+
+    const next = await h.executeAction('review.new_round', { runId: run.id, continuedReviewId: binding.reviewId },
+      { ...ui, externalActionTarget: { kind: 'machine', machineId: workspace.machineId } });
+    expect(next, JSON.stringify(next)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    if (!next.ok) throw new Error('Try it continuation declined');
+    await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+    await expect(h.runRetained((next.result as { run: { id: string } }).run.id)).resolves.toMatchObject({ state: 'succeeded' });
+    expect((await h.readReview(binding.reviewId))?.rounds).toMatchObject([
+      { ordinal: binding.roundOrdinal, reviewerOutcomes: outcomes },
+      { ordinal: binding.roundOrdinal + 1, reviewerOutcomes: outcomes },
+    ]);
+  });
+
   it('finishes executable coverage while a required human verdict remains visible without a Workflow hold', async () => {
     const principal = { kind: 'account' as const, accountId: 'account' };
     const h = harness({ reviewCounts: { total: 0, needsDecision: 0 }, reviewRequests: [
