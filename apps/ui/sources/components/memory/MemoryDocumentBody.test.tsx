@@ -71,7 +71,7 @@ import {
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { HappierDisclosure } from '@happier-dev/plugin-ui/presentation';
-import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { readPresentationNotice, readPresentationNotices, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import type { MemoryDocumentSource } from './useMemoryDocument';
@@ -98,7 +98,7 @@ vi.mock('@/text', async () => {
     translate: (key: string, options?: Record<string, unknown>) =>
       key === 'memoryContext.memory.factCount'
         ? `${options?.count} facts`
-        : key,
+        : key === 'memoryContext.memory.forgot' ? `forgot ${options?.count}` : key,
   });
 });
 // The picker and entry menus keep their real controls inside an inline platform portal.
@@ -143,6 +143,7 @@ const { useMemoryDocument } = await import('./useMemoryDocument');
 const { useMemoryDocumentSummary } = await import('./useMemoryDocumentSummary');
 const { MemoryDocumentBody } = await import('./MemoryDocumentBody');
 const { MemoryDocumentScreen } = await import('./MemoryDocumentScreen');
+const { PresentationNoticeHost } = await import('@/components/sessions/presentation/PresentationNoticeHost');
 const { ContextMemorySection } =
   await import('@/components/settings/prompts/context/ContextMemorySection');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -3305,7 +3306,90 @@ describe('MemoryDocumentBody', () => {
     }
     const place = (ref: PromptDocArtifactRefV1, title: string) =>
       storedBody(ref).topics.find((section) => section.title === title)?.facts ?? [];
-    const pressUndo = () => React.act(async () => { readPresentationNotice()!.undo!.run(); });
+    /** Through the real notice, which retires itself after its control has run. */
+    async function pressUndo(times = 1) {
+      const host = await renderScreen(<PresentationNoticeHost />);
+      const press = host.findByTestId('current-session-presentation-notice-undo')!.props.onPress;
+      await React.act(async () => { for (let i = 0; i < times; i += 1) press(); });
+      await host.unmount();
+    }
+    const notes = ['blue inbox', 'orchid shelf', 'shipping manifest'].map((text, index) => fact(`note-${index}`, text));
+    const seedNotes = () => seedDocument({ v: 1, index: [],
+      topics: [{ title: 'Field notes', summary: 'Notes', facts: notes }] });
+    async function forgetNote(screen: Awaited<ReturnType<typeof openPage>>, note: MemoryFactV1, says: string) {
+      const row = screen.findAllByType(ItemRowActions).find((entry) => entry.props.title === note.text)!;
+      const actions: readonly ItemAction[] = row.props.actions;
+      await React.act(async () => { actions.find((action) => action.id === 'forget')!.onPress!(); });
+      await settled(() => {
+        expect(readPresentationNotices().map((entry) => entry.message)).toEqual([says]);
+        expect(screen.findByType(MemoryDocumentBody).props.source.status).toBe('ready');
+      });
+    }
+    const restores = (ref: PromptDocArtifactRefV1, start: number) => homes.requests.slice(start)
+      .filter((request) => request.path === '/v1/artifacts/' + ref.artifactId && request.input !== null).length;
+
+    it.each([2, 3])('one Undo restores %i facts forgotten one after the other, once each', async (count) => {
+      const ref = await seedNotes();
+      const screen = await openPage(ref);
+      for (let i = 0; i < count; i += 1) await forgetNote(screen, notes[i]!, `forgot ${i + 1}`);
+      expect(place(ref, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toEqual(notes.slice(0, count));
+      const start = homes.requests.length;
+      await pressUndo(2);
+      await settled(() => {
+        expect(place(ref, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toEqual([]);
+        expect(screen.findAllByType(ItemRowActions)).toHaveLength(notes.length);
+      });
+      expect(place(ref, 'Field notes')).toEqual([...notes.slice(count), ...notes.slice(0, count)]);
+      expect(restores(ref, start)).toBe(count);
+      expect(readPresentationNotices()).toEqual([]);
+    });
+
+    it('keeps Undo only for the fact that could not be restored', async () => {
+      const ref = await seedNotes();
+      const screen = await openPage(ref);
+      await forgetNote(screen, notes[0]!, 'forgot 1');
+      await forgetNote(screen, notes[1]!, 'forgot 2');
+      const boundary = homes.artifacts(serverId);
+      const path = '/v1/artifacts/' + ref.artifactId;
+      let writes = 0;
+      homes.answer(serverId, 'POST ' + path, { select: async (_input, request) => {
+        writes += 1;
+        if (writes === 1) return { status: 403, body: { error: 'forbidden' } };
+        const response = await boundary.handle(path, request.init);
+        return { status: response!.status, body: await response!.json() };
+      } });
+      await pressUndo();
+      await settled(() => expect(readPresentationNotice()).toMatchObject({
+        severity: 'error', message: 'memoryContext.memory.refused' }));
+      expect(place(ref, 'Field notes')).toEqual([notes[2], notes[1]]);
+      expect(place(ref, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toEqual([notes[0]]);
+      await pressUndo();
+      await settled(() => expect(place(ref, 'Field notes')).toEqual([notes[2], notes[1], notes[0]]));
+      expect(writes).toBe(3);
+      expect(readPresentationNotices()).toEqual([]);
+    });
+
+    it('joins facts forgotten before and after the page was left', async () => {
+      const ref = await seedNotes();
+      const screen = await openPage(ref);
+      await forgetNote(screen, notes[0]!, 'forgot 1');
+      await screen.unmount();
+      await forgetNote(await openPage(ref), notes[1]!, 'forgot 2');
+      await pressUndo();
+      await settled(() => expect(place(ref, 'Field notes')).toEqual([notes[2], notes[0], notes[1]]));
+      expect(place(ref, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toEqual([]);
+    });
+
+    it('keeps two memories apart: Undo restores only the later one', async () => {
+      const [first, second] = [await seedNotes(), await seedNotes()];
+      const screen = await openPage(first);
+      await forgetNote(screen, notes[0]!, 'forgot 1');
+      await screen.unmount();
+      await forgetNote(await openPage(second), notes[1]!, 'forgot 1');
+      await pressUndo();
+      await settled(() => expect(place(second, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toEqual([]));
+      expect(place(first, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toEqual([notes[0]]);
+    });
 
     it('restores the exact fact from the page opened again', async () => {
       const { ref, screen } = await forgetOnPage();

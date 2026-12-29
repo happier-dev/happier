@@ -24245,7 +24245,7 @@ settingsSession: {
         rememberPlaceholder: 'Факт, который стоит сохранить',
         topicPlaceholder: 'Тема (необязательно)',
         forget: 'Забыть',
-        forgot: 'Забыт 1 факт',
+        forgot: ({ count }: { count: number }) => `${plural({ count, one: 'Забыт', few: 'Забыто', many: 'Забыто' })} ${count} ${plural({ count, one: 'факт', few: 'факта', many: 'фактов' })}`,
         undo: 'Отменить',
         openSource: 'Открыть исходную сессию',
         empty: 'Пока ничего не запомнено.',

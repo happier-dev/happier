@@ -24401,7 +24401,7 @@ settingsSession: {
         rememberPlaceholder: 'Um fato que vale guardar',
         topicPlaceholder: 'Tópico (opcional)',
         forget: 'Esquecer',
-        forgot: '1 fato esquecido',
+        forgot: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'fato esquecido', plural: 'fatos esquecidos' })}`,
         undo: 'Desfazer',
         openSource: 'Abrir a sessão de origem',
         empty: 'Nada lembrado ainda.',

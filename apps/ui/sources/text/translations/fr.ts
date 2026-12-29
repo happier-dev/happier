@@ -24183,7 +24183,7 @@ settingsSession: {
         rememberPlaceholder: 'Un fait à retenir',
         topicPlaceholder: 'Sujet (facultatif)',
         forget: 'Oublier',
-        forgot: '1 fait oublié',
+        forgot: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'fait oublié', plural: 'faits oubliés' })}`,
         undo: 'Annuler',
         openSource: 'Ouvrir la session d’origine',
         empty: 'Rien en mémoire pour l’instant.',

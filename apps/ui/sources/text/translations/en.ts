@@ -2189,7 +2189,7 @@ const enMemoryContext = {
     rememberPlaceholder: 'A fact worth keeping',
     topicPlaceholder: 'Topic (optional)',
     forget: 'Forget',
-    forgot: 'Forgot 1 fact',
+    forgot: ({ count }: { count: number }) => `Forgot ${count} ${plural({ count, singular: 'fact', plural: 'facts' })}`,
     undo: 'Undo',
     openSource: 'Open the session it came from',
     empty: 'Nothing remembered yet.',

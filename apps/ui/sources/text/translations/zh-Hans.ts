@@ -23926,7 +23926,7 @@ settingsSession: {
         rememberPlaceholder: '值得保留的事实',
         topicPlaceholder: '主题(可选)',
         forget: '忘记',
-        forgot: '已忘记 1 条事实',
+        forgot: ({ count }: { count: number }) => `已忘记 ${count} 条事实`,
         undo: '撤销',
         openSource: '打开来源会话',
         empty: '还没有记住任何内容。',

@@ -24301,7 +24301,7 @@ settingsSession: {
         rememberPlaceholder: 'Un dato que merece guardarse',
         topicPlaceholder: 'Tema (opcional)',
         forget: 'Olvidar',
-        forgot: '1 dato olvidado',
+        forgot: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'dato olvidado', plural: 'datos olvidados' })}`,
         undo: 'Deshacer',
         openSource: 'Abrir la sesión de origen',
         empty: 'Todavía no hay nada en memoria.',

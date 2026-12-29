@@ -24306,7 +24306,7 @@ settingsSession: {
         rememberPlaceholder: 'Un fatto che vale la pena conservare',
         topicPlaceholder: 'Argomento (facoltativo)',
         forget: 'Dimentica',
-        forgot: '1 fatto dimenticato',
+        forgot: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'fatto dimenticato', plural: 'fatti dimenticati' })}`,
         undo: 'Annulla',
         openSource: 'Apri la sessione di origine',
         empty: 'Ancora niente in memoria.',

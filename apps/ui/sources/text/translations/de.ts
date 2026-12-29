@@ -24417,7 +24417,7 @@ settingsSession: {
         rememberPlaceholder: 'Ein Fakt, der es wert ist',
         topicPlaceholder: 'Thema (optional)',
         forget: 'Vergessen',
-        forgot: '1 Fakt vergessen',
+        forgot: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'Fakt', plural: 'Fakten' })} vergessen`,
         undo: 'Rückgängig',
         openSource: 'Ursprungs-Session öffnen',
         empty: 'Noch nichts gemerkt.',

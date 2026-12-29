@@ -24119,7 +24119,7 @@ settingsSession: {
         rememberPlaceholder: 'Fakt wart zachowania',
         topicPlaceholder: 'Temat (opcjonalnie)',
         forget: 'Zapomnij',
-        forgot: 'Zapomniano 1 fakt',
+        forgot: ({ count }: { count: number }) => `Zapomniano ${count} ${plural({ count, one: 'fakt', few: 'fakty', many: 'faktów' })}`,
         undo: 'Cofnij',
         openSource: 'Otwórz sesję źródłową',
         empty: 'Nic jeszcze nie zapamiętano.',

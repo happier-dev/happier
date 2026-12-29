@@ -18642,7 +18642,7 @@ settingsSession: {
         rememberPlaceholder: '值得保留的事實',
         topicPlaceholder: '主題(選填)',
         forget: '忘記',
-        forgot: '已忘記 1 則事實',
+        forgot: ({ count }: { count: number }) => `已忘記 ${count} 則事實`,
         undo: '復原',
         openSource: '開啟來源工作階段',
         empty: '還沒有記住任何內容。',

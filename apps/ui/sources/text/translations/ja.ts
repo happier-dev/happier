@@ -24215,7 +24215,7 @@ settingsSession: {
         rememberPlaceholder: '覚えておきたい事実',
         topicPlaceholder: 'トピック(任意)',
         forget: '忘れる',
-        forgot: '1 件の事実を忘れました',
+        forgot: ({ count }: { count: number }) => `${count} 件の事実を忘れました`,
         undo: '元に戻す',
         openSource: '元のセッションを開く',
         empty: 'まだ何も記憶していません。',
