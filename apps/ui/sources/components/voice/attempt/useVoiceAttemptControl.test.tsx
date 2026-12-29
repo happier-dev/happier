@@ -441,6 +441,7 @@ async function restoreAttemptAccount(
       if (path === '/v1/account/saved-secrets/resources/materials') return Response.json(elevenLabsCredentialMaterials);
       if (path === '/v1/features') return Response.json(features);
       if (path === '/v1/voice/token' && hostedVoiceEnabled) return mintHostedVoice();
+      if (path === '/v1/voice/session/complete' && hostedVoiceEnabled) return Response.json({ ok: true });
       if (path === '/v1/voice/session/release') return releaseVoiceCall(JSON.parse(String(init?.body)));
       if (path === '/v1/voice/balance' && hostedConversationRunning !== undefined) return Response.json({
         remainingSeconds: 60, monthlyIncludedSeconds: 60, packRemainingSeconds: 0,
@@ -2742,7 +2743,7 @@ describe('useVoiceAttemptControl capture and caption projection', () => {
     await hook.unmount();
   });
 
-  it('says that the call ended on the device another one took it from', async () => {
+  it('reports lease expiry when no Hosted move is known', async () => {
     const hook = await renderControl({
       adapterId: 'local_conversation', sessionId: 'control-1', status: 'error', mode: 'idle', canStop: false,
       errorCode: 'voice_lease_expired', errorMessage: 'voice_lease_expired', errorPresentation: 'error', errorRecoveryAction: 'retry',
@@ -4373,4 +4374,128 @@ describe('Voice setup dismissal through the current Home Artifact owner', () => 
       restoreWebLocks?.();
     }
   });
+});
+
+it('updates an expired Hosted call on Home wakes and starts a fresh call from Move here', async () => {
+  const { HAPPIER_HOSTED_VOICE_PROVIDER_ID } = await import('@happier-dev/protocol/voice/settings/providerSettings');
+  const { hostedVoiceConversationChangedType } = await import('@happier-dev/protocol/voice/hostedVoice');
+  const { XaiVoiceWebSocket } = await import('@/dev/testkit/harness/xaiVoiceRuntime');
+  const { installVoiceWebRtcBrowserBoundary, TestVoiceAudioContext } = await import('@/dev/testkit/harness/voiceWebRtcHarness');
+  const realtimeMicSession = await import('@/voice/runtime/mic/createRealtimeMicSession');
+  const { useVoiceAttemptControl } = await import('./useVoiceAttemptControl');
+  const { getVoiceSessionSnapshot, getVoiceSessionPresentedAttemptId } = await import('@/voice/session/voiceSessionStore');
+  const wakes: Array<() => void> = [];
+  hostedConversationRunning = false;
+  await connection?.dispose();
+  await restoreAttemptAccount('hosted-voice-move-account', true, socket => {
+    wakes.push(() => {
+      for (const listener of socket.listenersAny()) {
+        listener('ephemeral', { type: hostedVoiceConversationChangedType });
+      }
+    });
+  });
+  seedVoiceSettings(acceptHostedVoiceProcessing({
+    ...getStorage().getState().settings.voice, providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID,
+  }));
+  const browser = installVoiceWebRtcBrowserBoundary({
+    createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,
+  });
+  const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
+  class HostedVoiceSocket extends XaiVoiceWebSocket {
+    private announcedSession = false;
+
+    override send(frame: string) {
+      super.send(frame);
+      if (this.announcedSession || JSON.parse(frame).type !== 'session.update') return;
+      this.announcedSession = true;
+      this.emit('message', { data: JSON.stringify({ type: 'session.created', session: { id: 'sess_hosted' } }) });
+    }
+  }
+  const socketDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'WebSocket');
+  Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: HostedVoiceSocket });
+  XaiVoiceWebSocket.instances.length = 0;
+  mintHostedVoice.mockClear().mockImplementation(() => Response.json({
+    allowed: true, token: 'hosted-test-token', leaseId: 'hosted-test-lease', bindingNonce: 'hosted-test-binding',
+    expiresAtMs: Date.now() + 55_000, endpointUrl: 'wss://hosted.example.test/v1/realtime',
+    reservedSeconds: 55, purpose: 'conversation',
+  }));
+  releaseVoiceCall.mockReset().mockImplementationOnce(() => {
+    hostedConversationRunning = false;
+    return Response.json({ ok: true });
+  });
+  const attempt = await installLifecycle();
+  const hook = await renderHook(() => useVoiceAttemptControl(GLOBAL_TARGET));
+  try {
+    const priorTarget = { serverId: recoveryRuntime.serverId, sessionId: 'previous-coding-target' };
+    const session = createSessionFixture({ id: priorTarget.sessionId, serverId: priorTarget.serverId });
+    await act(async () => {
+      getStorage().setState(state => ({ sessions: { ...state.sessions, [session.id]: session } }));
+    });
+    await act(async () => { await attempt.toggle(priorTarget); });
+    expect(getVoiceSessionSnapshot().status).toBe('connected');
+    expect(attempt.getAttemptTargetSessionAddress()).toEqual(priorTarget);
+    const priorAttempt = getVoiceSessionPresentedAttemptId();
+    expect(priorAttempt).toBeTruthy();
+    await act(async () => {
+      XaiVoiceWebSocket.instances[0]!.emit('close', { code: 4001, reason: 'voice_lease_expired' });
+    });
+    const expiry = {
+      statusWord: t('voicePresence.ended'), captionLabel: t('settingsVoice.pages.minutes.leaseExpired'),
+      primaryActionLabel: t('common.retry'), runningElsewhere: false,
+    };
+    await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject(expiry));
+
+    hostedConversationRunning = true;
+    await act(async () => { for (const wake of wakes) wake(); });
+    const elsewhere = {
+      statusWord: t('voice.readiness.short.voiceInUse'), captionLabel: t('settingsVoice.local.machineErrors.voice_in_use'),
+      failureMessage: t('settingsVoice.local.machineErrors.voice_in_use'),
+      primaryActionLabel: t('voicePresence.recovery.moveHere'), runningElsewhere: true, canHoldToTalk: false, canStart: false,
+    };
+    await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject(elsewhere));
+
+    hostedConversationRunning = false;
+    await act(async () => { for (const wake of wakes) wake(); });
+    await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject(expiry));
+
+    // An Account that may run two calls can simply start again, so the other call is not in the way.
+    hostedConcurrentSessions = 2;
+    hostedConversationRunning = true;
+    const { refreshHostedVoiceBalance } = await import('@/sync/domains/voice/hostedVoiceBalanceResource');
+    await act(async () => { await refreshHostedVoiceBalance(); });
+    expect(hook.getCurrent()).toMatchObject(expiry);
+
+    hostedConcurrentSessions = 1;
+    await act(async () => { for (const wake of wakes) wake(); });
+    await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject(elsewhere));
+    const { VoiceTopBarPresence } = await import('@/components/voice/presence/VoiceTopBarPresence');
+    const bar = await renderScreen(<VoiceTopBarPresence voice={hook.getCurrent()} />);
+    try {
+      expect(bar.getTextContent()).toContain(elsewhere.statusWord);
+      expect(bar.getTextContent()).toContain(elsewhere.captionLabel);
+      await bar.pressByTestIdAsync('voice-top-bar-transport-recover');
+      expect(releaseVoiceCall).toHaveBeenCalledExactlyOnceWith({ endRunning: true });
+      await waitForTestEvent(attempt.subscribe, attempt.getSnapshot, (snapshot) => snapshot.status === 'connected');
+    } finally {
+      await bar.unmount();
+    }
+    expect(mintHostedVoice).toHaveBeenCalledTimes(2);
+    expect(getVoiceSessionPresentedAttemptId()).not.toBe(priorAttempt);
+    expect(attempt.getAttemptTargetSessionAddress()).toBeNull();
+  } finally {
+    await hook.unmount();
+    await runtimeScreen?.unmount();
+    runtimeScreen = undefined;
+    await attempt.dispose();
+    lifecycle = undefined;
+    hostedConversationRunning = undefined;
+    hostedConcurrentSessions = undefined;
+    releaseVoiceCall.mockReset();
+    mintHostedVoice.mockReset().mockImplementation(() => Response.json({ allowed: false, reason: 'too_many_sessions' }, { status: 429 }));
+    XaiVoiceWebSocket.instances.length = 0;
+    if (socketDescriptor) Object.defineProperty(globalThis, 'WebSocket', socketDescriptor);
+    else Reflect.deleteProperty(globalThis, 'WebSocket');
+    capture.mockRestore();
+    browser.restore();
+  }
 });

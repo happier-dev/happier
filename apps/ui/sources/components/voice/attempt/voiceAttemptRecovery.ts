@@ -142,7 +142,7 @@ export async function executeVoiceAttemptRecovery(params: Readonly<{
     recoveryAction: VoiceMachineRecoveryAction | null;
     errorReason?: string | null;
     quotaBinding?: VoiceSessionBinding;
-    /** The ordinary Start action for an idle surface moving a Hosted call. */
+    /** The ordinary Start action for the surface moving a Hosted call. */
     startAfterMove?: () => Promise<boolean>;
     /** The cause's second remedy (its `alternate`), not its leading one. */
     choice?: 'primary' | 'alternate';
@@ -255,6 +255,10 @@ export async function executeVoiceAttemptRecovery(params: Readonly<{
             const start = moveHere ? params.startAfterMove ?? retry : retry;
             if (!start) return false;
             if (moveHere && (!await endVoiceCallElsewhere(isCurrent) || !isCurrent())) return false;
+            if (moveHere && params.startAfterMove && params.expectedAttempt) {
+                await voiceSessionManager.dismissFailedAttempt(context.attemptSessionId);
+                if (params.isCurrent?.() === false || !voiceSessionManager.matchesAttempt(null)) return false;
+            }
             return (await start()) !== false;
         }
         if (setupIncomplete) {

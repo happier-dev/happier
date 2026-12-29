@@ -71,7 +71,8 @@ export function resolveVoiceUnnamedFailure(voice: CaptionFacts): string | null {
 
 /** A bar's line for the state. A failure with its own short word already says why there; its sentence reads whole in the card. */
 export function resolveVoiceBarCaption(voice: CaptionFacts, targetName: string | null = null): string | null {
-    return FAILED.has(voice.surfaceState) && voice.publicPresentation?.failureTitle ? null : resolveVoicePresenceCaption(voice, targetName);
+    return !voice.runningElsewhere && FAILED.has(voice.surfaceState) && voice.publicPresentation?.failureTitle
+        ? null : resolveVoicePresenceCaption(voice, targetName);
 }
 
 /**
