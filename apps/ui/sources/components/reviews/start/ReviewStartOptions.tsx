@@ -33,7 +33,8 @@ export type ReviewStartOptionsProps = Readonly<{
   /** Null when no Session can take the fixes: the report is then the only outcome, so nothing is asked. */
   onThenChange: ((then: 'report' | 'fix') => void) | null;
   walkthrough: boolean;
-  onWalkthroughChange: (walkthrough: boolean) => void;
+  /** Null when what this start returns has no place for a walkthrough, so nothing is asked. */
+  onWalkthroughChange: ((walkthrough: boolean) => void) | null;
   /**
    * Who writes the walkthrough, from the host's walkthrough plan: asked in Advanced whenever Walk me through it is
    * on, whatever the roster (U8 R3 E2). While no engine can write it, the choice says it is left out instead.
@@ -67,7 +68,8 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
   );
   const costs = props.costs;
   const estimates = costs.filter(cost => cost.estimate);
-  const narratorPlan = props.walkthrough ? props.narrator?.plan ?? null : null;
+  const onWalkthroughChange = props.onWalkthroughChange;
+  const narratorPlan = props.walkthrough && onWalkthroughChange ? props.narrator?.plan ?? null : null;
   const walkthroughLeftOut = narratorPlan?.narrator != null && !narratorPlan.walkthrough;
   const narratorAsked = narratorPlan?.narrator?.candidates.length ? narratorPlan.narrator : null;
   // The folded row names what stands inside it, and there is no row while nothing does.
@@ -90,15 +92,15 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
       if (!option) return false;
       onThenChange(option.id);
     },
-  }] : []), {
+  }] : []), ...(onWalkthroughChange ? [{
     key: 'review.start.walkthrough',
     title: t('reviewWalkthrough.start.walkMeThrough'),
     description: 'review.start.walkthrough — Request a walkthrough with {value: boolean}.',
-    invoke: input => {
+    invoke: (input: PluginUiJsonValueV1 | undefined) => {
       if (!isJsonObject(input) || typeof input.value !== 'boolean') return false;
-      props.onWalkthroughChange(input.value);
+      onWalkthroughChange(input.value);
     },
-  }, ...(narratorAsked ? [{
+  }] : []), ...(narratorAsked ? [{
     key: 'review.start.narrator',
     title: t('reviewWalkthrough.dialog.narrator'),
     description: 'review.start.narrator — Choose a walkthrough narrator with {engineId: string} from review.engines.list.',
@@ -129,7 +131,7 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
         compact
       /> : null}
       {props.audience}
-      <Item
+      {onWalkthroughChange ? <Item
         testID="review-start-walkthrough"
         title={
           <ReviewLabel>
@@ -150,7 +152,7 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
             disabled={props.disabled}
           />
         }
-      />
+      /> : null}
       {contents.length > 0 ? <ExpandableItem
         testID="review-start-advanced"
         expanded={advanced}

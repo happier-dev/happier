@@ -357,6 +357,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const selectingReviewInput = props.reviewSelectionProjection !== undefined;
     const runtimeSessionId = selectingReviewInput ? null : props.sessionId;
     const credentialSelectionOnly = props.reviewSelectionProjection === 'executionRunLaunch';
+    // A repository Hunt workflow keeps who reviews, the steps, the Focus and the folder; what follows is the workflow's own.
+    const repositoryComposition = props.reviewSelectionProjection === 'composition' && props.initialActionInput?.scope === 'repository';
     const launcher = useExecutionRunLaunchContext(props.sessionId, serverId, workspace, runtimeSessionId === null);
     const { session, accountBinding, accountLifetime, exactSettings, settings, profileCatalogReady, acpCatalogSnapshot, enabledAgentIds, defaultBackend,
         backendTarget, inheritedModelSelection, inheritedConnectedAccountModel, inheritedOptionValues, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedRoutePresentation, inheritedConnectedServicesSelection, machineId, machineReachable, machineReachability, bringsOwnAgents, startAction, startSharedSessionDraft, detachedProtocol } = launcher;
@@ -1804,7 +1806,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 inheritedModel={reviewInheritedModel} inventory={reviewEngineInventory}
                 consumerSessionId={props.sessionId} session={session} stepDetails={reviewStepDetails}
                 roles={offeredRoles} ownTargetKey={options.initialBackendChoice?.targetKey ?? null}
-                transcriptAvailable={props.sessionId !== null} fixable={props.sessionId !== null || selectingReviewInput} focusInComposer={!sheetHosted} walkthrough={comparisonReview.fields.walkthrough}
+                transcriptAvailable={props.sessionId !== null} fixable={props.sessionId !== null || (selectingReviewInput && !repositoryComposition)} focusInComposer={!sheetHosted}
+                walkthrough={comparisonReview.fields.walkthrough} walkthroughOffered={!repositoryComposition}
                 disabled={!editable} credentials={reviewOptions.controls}
                 onSaveAsWorkflow={sheetHosted && (!phoneSheet || selectingReviewInput) ? undefined : saveMountedReviewAsWorkflow}
                 subject={reviewSubject} more={reviewMore}

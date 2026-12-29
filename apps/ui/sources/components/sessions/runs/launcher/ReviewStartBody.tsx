@@ -57,6 +57,8 @@ type Props = Readonly<{
     focusInComposer?: ReviewStartStepsProps['focusInComposer'];
     inventory?: ReviewEngineInventory;
     walkthrough: boolean;
+    /** False when what this start returns has no place for a walkthrough. */
+    walkthroughOffered?: boolean;
     disabled: boolean;
     details?: ReadonlyMap<string, () => React.ReactNode>;
     consumerSessionId?: string | null;
@@ -263,7 +265,8 @@ export function ReviewStartBody(props: Props) {
         <ReviewStartOptions then={props.input.then === 'fix' ? 'fix' : 'report'}
             onThenChange={props.fixable ? then => props.onChange(previous => ({ ...previous, then })) : null}
             walkthrough={props.walkthrough}
-            onWalkthroughChange={walkthrough => props.onChange(previous => ({ ...previous, outputs: walkthrough ? ['walkthrough'] : [] }))}
+            onWalkthroughChange={props.walkthroughOffered === false ? null
+                : walkthrough => props.onChange(previous => ({ ...previous, outputs: walkthrough ? ['walkthrough'] : [] }))}
             narrator={props.narrator} credentials={props.credentials} costs={costs} counts={props.counts} disabled={props.disabled}
             onSaveAsWorkflow={props.onSaveAsWorkflow} more={props.more}
             audience={<ReviewStartAudienceRow audience={audience} />} />

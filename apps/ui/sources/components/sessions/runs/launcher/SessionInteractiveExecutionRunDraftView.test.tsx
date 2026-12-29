@@ -1081,6 +1081,15 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(onLaunchSelection).not.toHaveBeenCalled();
     });
 
+    it.each([['repository', false], ['changes', true]] as const)('offers only what a selection for a %s Review keeps', async (scope, offered) => {
+        await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
+            reviewSelectionProjection: 'composition',
+            initialActionInput: { ...(scope === 'repository' ? { scope } : {}), cwd: '/repo', reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+        expect(screen.findHostByTestId('review-start-options')).not.toBeNull();
+        expect(screen.findHostByTestId('review-start-walkthrough') !== null).toBe(offered);
+        expect(screen.findHostByTestId('review-start-then') !== null).toBe(offered);
+    });
+
     it('shows the captured PR as the fixed subject of a Review selection', async () => {
         await mount({ intent: 'review', sessionId: 'session_1', reviewSelectionProjection: 'composition',
             capturedSubjectLabel: 'acme/invoices #17',
