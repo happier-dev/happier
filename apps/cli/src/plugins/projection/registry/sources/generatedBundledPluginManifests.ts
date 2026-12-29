@@ -2891,6 +2891,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
   "project": {
     "hasRootCommand": false,
     "secondWords": [
+      "test-inbox",
       "pages",
       "trust",
       "prepare",

@@ -2685,6 +2685,30 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `browserSessionId` (text, required): Browser session
 - `viewId` (text, required): Browser page
 
+## `browser.automation.check`
+
+**Check the page** — Check one page expectation and return whether it was met.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `v` (number): V
+- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
+- `browserSessionId` (text, required): Browser session id
+- `viewId` (text, required): View id
+- `navigationGeneration` (integer, required): Navigation generation
+- `requestedBy` (select, required): Requested by
+- `requesterRef` (json, required): Requester ref
+- `actionKind` (json, required): Action kind
+- `payload` (json, required): Payload
+- `dialogResponse` (json): Dialog response
+- `timeoutMs` (integer): Timeout ms
+
 ## `browser.automation.click`
 
 **Click browser element** — Automate clicking a browser element.
@@ -30011,6 +30035,36 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sessionRef` (json, required): Session ref
 - `version` (text, required): Version
 
+## `testInbox.address.create`
+
+**Create test inbox address** — Create a fresh email address for one test attempt.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+No field hints are published. Use the typed input accepted by `execute`.
+
+## `testInbox.code.read`
+
+**Read test inbox code** — Wait for the latest message for this address in the exact Project test mailbox. Bind the code in a deterministic Workflow step.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `agent`, `cli`, `rpc`, `api`.
+
+### Input guidance
+
+- `projectService` (json, required): Project service
+- `address` (text, required): Recipient address
+- `pattern` (text): Code pattern
+
 ## `tools.call`
 
 **Call a Session tool** — Invoke one tool under its own permission and approval policy.
@@ -32904,6 +32958,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `source.replay.intent` (select): Continuation — Omit for ordinary Run again. Another round retains accepted inputs and supplies authorized outcomes to the declared previousRoundContext input. For from_occurrence, include source.replay.fromOccurrencePath and source.replay.sourceAttemptId.
 - `inputs` (json): Workflow inputs — Values keyed by declared workflow input names. Resolve input choices with action.options.resolve using a workflow consumer and the declared input name as fieldPath. Machine/workspace routing comes from Action context, not this object. Another round inherits the completed Run inputs; it never substitutes current picker defaults.
 - `executionTarget` (json): Step execution kind — Optional leaf execution kind: session or detached_run. This does not select a Machine or directory; a Session caller inherits those from its authenticated context.
+- `testSelection` (json): Test selection
 - `subject` (json): Subject
 - `managedCreation` (json): Managed creation
 - `managedProjectFiles` (json): Managed project files

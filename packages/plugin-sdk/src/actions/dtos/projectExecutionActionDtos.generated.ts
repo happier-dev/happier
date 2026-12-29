@@ -4,6 +4,20 @@
 import type { ActionDtoShape_0d5744bc0e83314a, ActionDtoShape_161712a45994bb6d, ActionDtoShape_1e01f78ea5f7b515, ActionDtoShape_2122a533d0814db7, ActionDtoShape_4f4788bc15023014, ActionDtoShape_50a79b3b9ba8c8a1, ActionDtoShape_b4fd80ccfa6fb9ac, ActionDtoShape_bb415ea32b4e9a54, ActionDtoShape_ced0351403049665, ActionDtoShape_d00e70a7e5fb4fe5, ActionDtoShape_eacbd2712dd8771d } from './pluginActionDtoShapes.generated.js';
 
 export type ProjectExecutionActionInputById = {
+    readonly "testInbox.address.create": {
+        [x: string]: never;
+    };
+    readonly "testInbox.code.read": {
+        projectService: {
+            serviceId: string;
+            serverId: string;
+            workspaceId: string;
+            machineId: string;
+            rootPath: string;
+        };
+        address: string;
+        pattern?: string | undefined;
+    };
     readonly "projects.pages.list": {
         workspaceRefId: string;
         serverId: string;
@@ -50,6 +64,12 @@ export type ProjectExecutionActionInputById = {
     };
 };
 export type ProjectExecutionActionResultById = {
+    readonly "testInbox.address.create": {
+        address: string;
+    };
+    readonly "testInbox.code.read": {
+        code: string;
+    };
     readonly "projects.pages.list": {
         pages: ({
             kind: 'builtin';

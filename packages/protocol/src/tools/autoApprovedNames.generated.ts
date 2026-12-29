@@ -784,6 +784,7 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "template_preview",
   "template_updates_diff",
   "template_updates_skip",
+  "testInbox_address_create",
   "tools_call",
   "tools_describe",
   "tools_search",
