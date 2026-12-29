@@ -39,6 +39,11 @@ function readCompleteAccountArtifactInventory(scope: ServerAccountScope, kinds?:
   return kinds ? rows.filter(artifact => typeof artifact.rawHeader?.kind === 'string' && kinds.includes(artifact.rawHeader.kind)) : rows;
 }
 
+/** A Home names a person's Artifact by Account id and a Team's by its typed owner; the library reads one owner. */
+function readLibraryItemOwner(row: Readonly<{ owner?: PromptLibraryStoredArtifact['owner']; ownerAccountId?: string }>) {
+  return row.owner ?? (row.ownerAccountId ? { kind: 'account' as const, accountId: row.ownerAccountId } : undefined);
+}
+
 /** Keep reads and the writes they derive in one exact Home/Account lifetime. */
 export async function withUiPromptLibraryArtifactStore<T>(
   run: (store: PromptLibraryArtifactStore, account: LazyActionAccountContext) => Promise<T>,
@@ -342,7 +347,7 @@ export function createUiPromptLibraryArtifactStore(
             header: artifact.isDecrypted ? artifact.rawHeader ?? {} : {},
             provenance: artifact.provenance, headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion,
             createdAt: artifact.createdAt, updatedAt: artifact.updatedAt, access: artifact.access,
-            owner: artifact.owner, ownerDisplayName: artifact.ownerDisplayName })),
+            owner: readLibraryItemOwner(artifact), ownerDisplayName: artifact.ownerDisplayName })),
           options,
           encodeCursor: item => account.encodeArtifactListCursor(item),
         });
@@ -350,7 +355,7 @@ export function createUiPromptLibraryArtifactStore(
         return { items: page.items.map(item => ({ id: item.artifactId, header: item.header,
           ...(item.bodyVersion === undefined ? {} : { revision: { headerVersion: item.headerVersion, bodyVersion: item.bodyVersion } }),
           ...(item.provenance ? { provenance: item.provenance } : {}),
-          updatedAtMs: item.updatedAt, owned: item.access === 'owner', owner: item.owner, ownerDisplayName: item.ownerDisplayName })), coverage: 'complete',
+          updatedAtMs: item.updatedAt, owned: item.access === 'owner', owner: readLibraryItemOwner(item), ownerDisplayName: item.ownerDisplayName })), coverage: 'complete',
           ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
       }
       const page = account ? await listArtifactHeadersV1({
@@ -365,7 +370,7 @@ export function createUiPromptLibraryArtifactStore(
           ...(item.bodyVersion === undefined ? {} : { revision: { headerVersion: item.headerVersion, bodyVersion: item.bodyVersion } }),
           ...(item.provenance ? { provenance: item.provenance } : {}),
           updatedAtMs: item.updatedAt,
-          owned: item.access === 'owner', owner: item.owner, ownerDisplayName: item.ownerDisplayName,
+          owned: item.access === 'owner', owner: readLibraryItemOwner(item), ownerDisplayName: item.ownerDisplayName,
         })),
         coverage: page.coverage === 'partial' || page.items.some(
           (item) => Object.keys(item.header).length === 0,

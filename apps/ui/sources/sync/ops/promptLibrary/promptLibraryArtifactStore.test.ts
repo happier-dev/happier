@@ -666,6 +666,19 @@ describe('UI qualified prompt-library Artifact authority', () => {
       expect(f.requests).toHaveLength(requestsAtRetirement);
     }, { serverId: f.home.id });
   });
+  it("lists a Skill shared by another person with that person as its owner", async () => {
+    const catalog = createPromptLibraryCatalogBoundary();
+    const f = await home('prompt_bundle.v2', JSON.stringify({}), { handleRequest: catalog.handle });
+    const { ownerAccountId: readerId, ...row } = f.boundary.read('current')!;
+    if (!readerId) throw new Error('Expected the reading Account');
+    f.boundary.replaceStoredRow({ ...row, ownerAccountId: 'alice', ownerDisplayName: 'Alice' });
+    f.boundary.seedAccountGrant('current', readerId, 'view');
+    storage.setState({ artifacts: {}, artifactsLoaded: false });
+    const page = await withUiPromptLibraryArtifactStore(store => store.list!({ kinds: ['prompt_bundle.v2'] }), { serverId: f.home.id });
+    expect(page.items).toEqual([expect.objectContaining({ id: 'current', owned: false,
+      owner: { kind: 'account', accountId: 'alice' }, ownerDisplayName: 'Alice' })]);
+  });
+
   it('reuses complete granted header pages and re-observes unreadable coverage over HTTP', async () => {
     const catalog = createPromptLibraryCatalogBoundary();
     const f = await home('prompt_doc.v2', undefined, { handleRequest: catalog.handle });
