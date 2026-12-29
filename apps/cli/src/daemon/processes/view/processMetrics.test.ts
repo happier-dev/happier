@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MACHINE_PROCESS_HISTORY_WINDOW_MS } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import type { ProcessCensusSnapshot } from '@/processes/census/processCensus';
 import { createProcessOwnershipRuntime } from '../ownership/processOwnershipRuntime';
 import { createProcessMetrics } from './processMetrics';
@@ -10,6 +11,9 @@ function census(at: number, cpuTimeUs: number | null, native = 'linux-proc:12'):
         memory: { bytes: 200, kind: 'rss' }, cpuTimeUs }] };
 }
 describe('watched process metrics', () => {
+    beforeEach(() => { vi.spyOn(Date, 'now').mockReturnValue(0); });
+    afterEach(() => { vi.restoreAllMocks(); });
+
     it('distinguishes real zero, a first readable counter, and unreadable fields from one census', async () => {
         const selfPid = 100;
         const rows = [20, 21, 22, 23];
@@ -66,6 +70,19 @@ describe('watched process metrics', () => {
         expect(metrics.observe(census(5000, null), 2000).get(20)?.cpuPercent).toBeUndefined();
         expect(metrics.observe(census(7000, 4_000_000), 2000).get(20)?.cpuPercent).toBeUndefined();
         expect(metrics.observe(census(9000, 6_000_000), 2000).get(20)?.cpuPercent).toBe(25);
+    });
+
+    it('ages detail history on reopen before the next detail sample', () => {
+        const metrics = createProcessMetrics();
+        const ref = processRef(20, census(1_000, 0).rows[0].start);
+        metrics.observe(census(1_000, 0), 2_000);
+        metrics.observe(census(3_000, 2_000), 2_000);
+        vi.mocked(Date.now).mockReturnValue(MACHINE_PROCESS_HISTORY_WINDOW_MS + 2_000);
+        // Summary demand observes the current process without sampling its detail history.
+        metrics.observe(census(Date.now(), 3_000), 2_000, undefined, undefined, undefined,
+            { retired: new Map(), historyPids: new Set() });
+        expect(metrics.history(undefined, [ref])[ref].map(sample => sample.capturedAtMs)).toEqual([3_000]);
+        expect(metrics.history(0, [ref])[ref].map(sample => sample.capturedAtMs)).toEqual([3_000]);
     });
 
     it('keeps append storage stable for an hour-long baseline', () => {

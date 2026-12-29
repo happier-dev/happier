@@ -11,7 +11,7 @@ export type ProcessMetrics = Readonly<{ ref: string; memoryBytes: number | null;
     memoryReading: ScopedProcessMemoryReadingV1;
 }>;
 
-export function createProcessMetrics() {
+export function createProcessMetrics(now = Date.now) {
     const cpu = createProcessCpuSampler();
     const histories = new Map<string, { samples: ProcessMetricSample[]; start: number; intervalMs: number }>();
     function append(key: string, sample: ProcessMetricSample, intervalMs: number) {
@@ -88,19 +88,24 @@ export function createProcessMetrics() {
         lastSampledAt(ref: string) { return histories.get(ref)?.samples.at(-1)?.capturedAtMs; },
         /** Every retained series; with `after`, only samples newer than it (a series may be empty), found from the tail. */
         history(after?: number, refs: Iterable<string> = histories.keys()): Readonly<Record<string, readonly ProcessMetricSample[]>> {
+            const oldest = now() - MACHINE_PROCESS_HISTORY_WINDOW_MS;
             return Object.fromEntries([...refs].flatMap(key => {
                 const retained = histories.get(key);
                 if (!retained) return [];
                 const { samples, start } = retained;
-                if (after === undefined) return [[key, start === 0 ? samples : samples.slice(start)]];
+                if (after === undefined) {
+                    let first = start;
+                    while (first < samples.length && samples[first].capturedAtMs < oldest) first++;
+                    return [[key, first === 0 ? samples : samples.slice(first)]];
+                }
                 let first = samples.length;
-                while (first > start && samples[first - 1].capturedAtMs > after) first--;
+                while (first > start && samples[first - 1].capturedAtMs > after && samples[first - 1].capturedAtMs >= oldest) first--;
                 const delta = samples.slice(first);
                 // The client's cursor can outlive our idle baseline. Preserve
                 // the same measured gap semantics across that expiration too.
                 const gapAt = after + retained.intervalMs;
                 if (first === start && delta.length && delta[0].capturedAtMs - after > retained.intervalMs * 2
-                    && gapAt >= samples[samples.length - 1].capturedAtMs - MACHINE_PROCESS_HISTORY_WINDOW_MS) {
+                    && gapAt >= Math.max(oldest, samples[samples.length - 1].capturedAtMs - MACHINE_PROCESS_HISTORY_WINDOW_MS)) {
                     delta.unshift({ capturedAtMs: gapAt, memoryBytes: null, cpuPercent: null });
                 }
                 return [[key, delta]];

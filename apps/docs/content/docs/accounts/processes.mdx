@@ -240,7 +240,9 @@ machine's Processes list can still show newly discovered and exited processes
 when resource readings are unavailable.
 
 Owner trends and the one-hour detail window use observations taken while
-watched. They are temporary daemon memory, not a disk archive or server history.
+watched. When you reopen a process's details, only samples from the past hour
+appear. The daemon keeps this history temporarily in memory, without disk or
+server storage.
 After the last watch is not renewed for the shared watch window, that history
 and its CPU baseline are dropped. A daemon restart also loses them. The app can
 keep last-known rows during this app session, but does not restore them after

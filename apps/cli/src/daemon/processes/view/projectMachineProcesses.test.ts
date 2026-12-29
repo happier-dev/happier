@@ -310,7 +310,7 @@ describe('process wire projection privacy', () => {
     });
     it('projects visible owner sparklines from watched members, while only opened process details get history', () => {
         const read = setup();
-        const metrics = createProcessMetrics();
+        const metrics = createProcessMetrics(() => read.snapshot.capturedAtMs);
         metrics.observe(read.snapshot, 2000, metricOwners(read));
         metrics.observe({ ...read.snapshot, capturedAtMs: read.snapshot.capturedAtMs + 2000 }, 2000, metricOwners(read));
         const detail = processRef(21, read.snapshot.rows.find(row => row.pid === 21)!.start);
@@ -326,7 +326,7 @@ describe('process wire projection privacy', () => {
     });
     it('keeps previously observed owner totals when a member exits instead of rewriting past memory', () => {
         const read = setup();
-        const metrics = createProcessMetrics();
+        const metrics = createProcessMetrics(() => read.snapshot.capturedAtMs);
         metrics.observe(read.snapshot, 2000, metricOwners(read));
         const snapshot = { ...read.snapshot, capturedAtMs: 102000, rows: read.snapshot.rows.filter(row => row.pid !== 21) };
         const current = { ...read, snapshot, rows: read.rows.filter(row => row.pid !== 21) };
