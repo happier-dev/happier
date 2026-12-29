@@ -1757,7 +1757,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         let restrictedWorkflowBirth: Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedWorkflowBirth'];
         let workflowReplaySourceKey: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['workflowReplaySourceKey'];
         let reviewRunKey: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['reviewRunKey'];
-        let workflowRunSources: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['workflowRunSources'];
+        let workflowRunSources: Awaited<ReturnType<typeof readWorkflowRunSavedSourcesV1>> | undefined;
         let runSignIns: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['runSignIns'];
         if (runTeamSelection) {
             if (root.restrictedTarget || signedAuthorization.managedFiniteWake) return failure('admission_unavailable');
@@ -2790,7 +2790,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const actsOnSession = !scopedController && isActionAboutSessionV1({ actionId: params.actionId, input: params.input, target, caller, surface })
         && !isManagedControllerCodecActionV1({ actionId: params.actionId,
             managedAdmission: projectExternalActionManagedAdmissionV1(params.actionId, params.input) });
-    const pressedWorkflow = params.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && !params.workflowPlacement?.retainedRoot;
+    const pressedWorkflow = params.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && !workflowPlacement?.retainedRoot;
     const needsAccessClass = directSpawn || actsOnSession || pressedWorkflow
         || (requestedShellTarget !== undefined && isSessionShellTargetV1(params.actionId, requestedShellTarget));
     const isDeploymentCarrierRead = backupHistoryCarrier !== undefined || isDeploymentReadOnlyCarrierAdmissionV1(deploymentReadScope);

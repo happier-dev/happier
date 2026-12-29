@@ -5927,6 +5927,48 @@ it.each([
     expect(homes.requestsFor(actionPath)).toHaveLength(0);
 });
 
+it('continues a retained Workflow press when the controller has no published access class', async () => {
+    if (!account) throw new Error('Expected captured Account');
+    const { ManagedGetOutputV1Schema, managedMachineActionEndpointPathV1 } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+    const { WorkflowRunStartRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+    const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const homeId = binding.serverIdentityId;
+    const controller = { machineId: 'original-controller', installationId: 'installation-1' };
+    const project = { machineId: 'authored-machine', directory: '/repo',
+        sessionPlacement: { kind: 'preset' as const, homeId, presetId: 'saved-preset' } };
+    const target = { kind: 'machine' as const, machineId: controller.machineId, project: { ...project, machineId: controller.machineId } };
+    const start = WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition: {
+        version: 1, defaults: {}, blocks: [{ kind: 'step', id: 'check', document: { text: 'Read the project', references: [], attachments: [] },
+            input: [], result: { kind: 'text' } }],
+    } } });
+    const retainedBinding = { ...binding, actionId, requestId: 'original-workflow-press', target };
+    const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: retainedBinding.requestId, target, input: start,
+        workflowPreparation: { project, acquisition: { controller, selection: { kind: 'preset', homeId, id: 'saved-preset', revision: 4 } } } });
+    const row = ManagedGetOutputV1Schema.parse({ id: 'retained-machine', homeId, custodianAccountId: 'custodian',
+        launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Original guest', choices: {} },
+        enrollmentIdentity: { kind: 'existingUser', role: 'adopted' }, controller,
+        allocation: 'may-exist', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
+        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        retainedWorkflowRoot: { binding: retainedBinding, envelope } });
+    homes.answer(serverId, managedMachineActionEndpointPathV1('machines.managed.get'), { body: row });
+    homes.answer(serverId, `/v1/machines/${controller.machineId}`, { body: { machine: {
+        ...createPlainMachineRowFixture({ id: controller.machineId, accountId: 'custodian' }),
+        installationId: controller.installationId, installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey),
+    } } });
+    const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
+    const refusal = projectExternalActionHttpError('target_not_local', retainedBinding.requestId);
+    homes.answer(serverId, mintPath, { status: refusal.statusCode, body: refusal.payload });
+
+    const result = await executeOriginalAccountMachineAction({ account, actionId, input: start, authority: 'present_user',
+        requestId: 'retry-from-app', machineId: project.machineId, machineTarget: { kind: 'machine', machineId: project.machineId, project } });
+
+    expect(result).toMatchObject({ ok: false, errorCode: 'target_not_local', requestId: retainedBinding.requestId });
+    const requests = homes.requestsFor(mintPath);
+    expect(requests).toHaveLength(1);
+    expect(ExternalActionExecutionAuthorizationRequestV1Schema.parse(requests[0]?.input).envelope).toEqual(envelope);
+});
+
 async function answerPressedWorkflowReplay(params: {
     account: NonNullable<typeof account>; machineId: string; secret?: Uint8Array;
 }) {
