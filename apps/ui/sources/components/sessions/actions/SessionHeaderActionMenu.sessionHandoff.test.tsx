@@ -2321,6 +2321,31 @@ describe('SessionHeaderActionMenu handoff', () => {
     expect(getSessionDraftDocumentField(document, executionRunLauncherDraftFieldPath(draftKey, 'selection'))?.value).toEqual(selection);
   });
 
+  it('opens a single Try it step from Run QA', async () => {
+    const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+    await prepareSessionDraftPersistenceStorage();
+    const { getSessionDraftSnapshot, executionRunLauncherDraftFieldPath } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    const { getSessionDraftDocumentField } = await import('@/sync/ops/sessionDrafts/sessionDraftDocumentFields');
+    const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
+    const scope = { serverId: 'server_a', accountId: 'account_a' };
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
+      sessionId="sess_1"
+      session={{ id: 'sess_1', metadata: { flavor: 'claude' } } as any}
+      actionAccountLifetime={{ scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }}
+    />);
+
+    const dropdown = screen.findByType('DropdownMenu' as any);
+    const ids = dropdown.props.items.map((item: { id: string }) => item.id);
+    const reviewIndex = ids.indexOf('review.start');
+    expect(reviewIndex).toBeGreaterThanOrEqual(0);
+    expect(ids[reviewIndex + 1]).toBe('review.start:qa');
+    await act(async () => { dropdown.props.onSelect('review.start:qa'); });
+
+    const document = getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'sess_1' })?.document ?? null;
+    expect(getSessionDraftDocumentField(document, executionRunLauncherDraftFieldPath('review', 'selection'))?.value)
+      .toMatchObject({ actionInput: { steps: [{ kind: 'try' }] } });
+  });
+
   it('adds teleport only for the exact retained global binding, not a shared carrier alone', async () => {
     preferredServerIdState.current = 'destination-home';
     const { voiceSettingsParse, readLocalConversationVoiceSettings, writeVoiceProviderSettingsConfig } = await import('@/sync/domains/settings/voiceSettings');
@@ -2632,6 +2657,7 @@ describe('SessionHeaderActionMenu handoff', () => {
     await flushHookEffects({ cycles: 1 });
 
     dropdown = screen.findByType('DropdownMenu' as any);
+    expect(dropdown.props.items.map((item: { id: string }) => item.id)).not.toContain('review.start:qa');
     expect(dropdown.props.items).not.toEqual(
       expect.arrayContaining([
         expect.objectContaining({

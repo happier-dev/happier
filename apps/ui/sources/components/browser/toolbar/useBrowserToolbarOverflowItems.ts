@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { BrowserHttpUrlV1Schema } from '@happier-dev/protocol/browser/url';
 
 import type { BrowserAnnotationController } from '@/components/browser/annotation/useBrowserAnnotationController';
 import type { BrowserRecordingControl } from '@/components/browser/recording';
@@ -54,6 +55,7 @@ export function useBrowserToolbarOverflowItems(input: Readonly<{
     onDiscardRecording?: () => void;
     /** Present when the active page has an address the user's own browser can open. */
     onOpenInYourBrowser?: (() => void) | null;
+    onTryApp?: (address: string) => void;
     engineSwitch?: Readonly<{ destination: BrowserOpenEngineOverride; onPress: () => unknown }> | null;
     openInYourBrowserDisabledReason?: string | null;
     /** Idle Diagnostics live here rather than as a bar under the page (lab Q). */
@@ -79,6 +81,7 @@ export function useBrowserToolbarOverflowItems(input: Readonly<{
         onStartRecording,
         onDiscardRecording,
         onOpenInYourBrowser,
+        onTryApp,
         engineSwitch,
         openInYourBrowserDisabledReason,
         onOpenDiagnostics,
@@ -161,6 +164,15 @@ export function useBrowserToolbarOverflowItems(input: Readonly<{
                 disabledReason: openInYourBrowserDisabledReason,
             });
         }
+        if (onTryApp) {
+            const page = BrowserHttpUrlV1Schema.safeParse(activeView?.currentUrl);
+            if (page.success) {
+                const url = new URL(page.data);
+                const address = `${url.origin}${url.pathname}`;
+                items.push({ id: 'try-this-app', iconName: 'shield-check', label: t('browserShell.toolbar.tryThisApp'),
+                    onPress: () => onTryApp(address) });
+            }
+        }
         if (onOpenDiagnostics) {
             items.push({
                 id: 'open-diagnostics',
@@ -223,6 +235,7 @@ export function useBrowserToolbarOverflowItems(input: Readonly<{
         onStartRecording,
         onDiscardRecording,
         onOpenInYourBrowser,
+        onTryApp,
         engineSwitch,
         openInYourBrowserDisabledReason,
         onOpenDiagnostics,

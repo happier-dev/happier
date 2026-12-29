@@ -3,6 +3,8 @@ import { readPageCreateAction } from '@/components/navigation/mobile/chrome/page
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { detachedReviewStartSeed, type ExecutionRunLauncherDraftSeed } from '@/components/sessions/runs/launcher/prepareExecutionRunLauncherDraft';
+import { reviewQaStartSeed } from '@/components/reviews/reviewQaStartSeed';
+import { REVIEW_QA_ENTRY_ID } from '@/components/sessions/actions/sessionActionIds';
 import { ACTION_ID_FAMILIES_V1, REVIEW_START_ACTION_ID_V1, SESSION_HANDOFF_ACTION_ID_V1, isReviewNarrationActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, listUiActionSpecsForPlacement } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -247,6 +249,8 @@ export function buildCommandPaletteCommands(
 
   const session = params.sessionActionTargets?.[0]?.session ?? (activeSessionId ? sessionsById[activeSessionId] : null);
   const contextCategory = session ? getSessionName(session) : undefined;
+  const sessionReviewCommandId = `session.action:${REVIEW_START_ACTION_ID_V1}`;
+  const sessionQaCommandId = `session.action:${REVIEW_QA_ENTRY_ID}`;
   const cmds: Command[] = [
     ...(params.projectScripts ? [
       { id: 'project.script.pick', title: t('settingsKeyboard.runScript'), contextCategory,
@@ -261,7 +265,9 @@ export function buildCommandPaletteCommands(
         category: t('settingsKeyboard.groupTranscript'), contextCategory: t('settingsKeyboard.groupTranscript'),
         shortcut: params.shortcutLabels?.[action.commandId], action: action.run }] : [];
     }),
-    ...(contextCategory ? (params.sessionCommands ?? []).map(command => ({ ...command, contextCategory })) : []),
+    ...(contextCategory ? (params.sessionCommands ?? [])
+      .filter(command => command.id !== sessionReviewCommandId && command.id !== sessionQaCommandId)
+      .map(command => ({ ...command, contextCategory })) : []),
     ...(params.boardCommands ?? []),
     {
       id: 'new-session', shortcutCommandId: 'session.new',
@@ -574,7 +580,7 @@ export function buildCommandPaletteCommands(
         });
       }
     }
-    const startReview = byId.get('review.start');
+    const startReview = byId.get(REVIEW_START_ACTION_ID_V1);
     const startPlan = byId.get('subagents.plan.start');
     const startDelegate = byId.get('subagents.delegate.start');
     for (const entry of [
@@ -584,35 +590,47 @@ export function buildCommandPaletteCommands(
     ]) {
       if (!entry) continue;
       handled.add(entry.spec.id);
-      const selectedSessionCommand = params.sessionActionTargets?.length
+      const needsSelectedSessionCommand = Boolean(params.sessionActionTargets?.length);
+      const selectedSessionCommand = needsSelectedSessionCommand || entry.intent === 'review'
         ? params.sessionCommands?.find(command => command.id === `session.action:${entry.spec.id}`) : undefined;
-      if (params.sessionActionTargets?.length && !selectedSessionCommand) continue;
+      if (needsSelectedSessionCommand && !selectedSessionCommand) continue;
       if (entry.intent === 'delegate' && !activeSessionId && !selectedSessionCommand) continue;
+      const openStart = async (qa = false) => {
+        if (!activeSessionId && entry.spec.id === REVIEW_START_ACTION_ID_V1) {
+          if (!actionDraftAccountScope) return;
+          await nav.openExecutionRunDraft?.(qa ? reviewQaStartSeed({ scope: actionDraftAccountScope, sessionId: null })
+            : detachedReviewStartSeed(actionDraftAccountScope));
+          return;
+        }
+        const sessionId = await requireSession(activeSessionId, alert);
+        if (!sessionId) return;
+        const session = sessionsById?.[sessionId] ?? null;
+        const serverId = typeof session?.serverId === 'string' ? session.serverId.trim() : '';
+        if (!actionDraftAccountScope || !serverId || actionDraftAccountScope.serverId !== serverId) return;
+        const draftTarget = { scope: actionDraftAccountScope, sessionId };
+        await nav.openExecutionRunDraft?.(qa ? reviewQaStartSeed(draftTarget)
+          : { ...draftTarget, actionId: entry.spec.id as ActionId });
+      };
       cmds.push({
         id: `action:${entry.spec.id}`,
         actionSpecId: entry.spec.id,
         title: entry.title,
         icon: 'code',
         category: t('commandPalette.commands.runsCategory'),
-        action: async () => {
-          if (selectedSessionCommand) {
-            await selectedSessionCommand.action();
-            return;
-          }
-          if (!activeSessionId && entry.spec.id === REVIEW_START_ACTION_ID_V1) {
-            if (!actionDraftAccountScope) return;
-            await nav.openExecutionRunDraft?.(detachedReviewStartSeed(actionDraftAccountScope));
-            return;
-          }
-          const sessionId = await requireSession(activeSessionId, alert);
-          if (!sessionId) return;
-          const session = sessionsById?.[sessionId] ?? null;
-          const serverId = typeof session?.serverId === 'string' ? session.serverId.trim() : '';
-          if (!actionDraftAccountScope || !serverId || actionDraftAccountScope.serverId !== serverId) return;
-          await nav.openExecutionRunDraft?.({ scope: actionDraftAccountScope, sessionId,
-            actionId: entry.spec.id as ActionId });
-        },
+        action: invocation => selectedSessionCommand ? selectedSessionCommand.action(invocation) : openStart(),
       });
+      const sessionQaCommand = entry.intent === 'review'
+        ? params.sessionCommands?.find(command => command.id === sessionQaCommandId) : undefined;
+      if (entry.intent === 'review' && (!needsSelectedSessionCommand || sessionQaCommand)) {
+        cmds.push({
+          id: `action:${REVIEW_QA_ENTRY_ID}`,
+          title: t('reviewWalkthrough.start.tryIt.runQa'),
+          icon: sessionQaCommand?.icon ?? 'code',
+          category: t('commandPalette.commands.runsCategory'),
+          ...(contextCategory ? { contextCategory } : {}),
+          action: invocation => sessionQaCommand ? sessionQaCommand.action(invocation) : openStart(true),
+        });
+      }
     }
 
     const list = byId.get('execution.run.list');

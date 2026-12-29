@@ -2,12 +2,12 @@ import { useOptionalSessionSurfacePresenceSignal } from '@/components/sessions/s
 import { useVisibleSessionTranscriptRefresh } from '@/components/sessions/shell/view/useVisibleSessionTranscriptRefresh';
 import { openSessionTagsEditor, useSessionOrganizationEditors } from '@/components/sessions/organization/useSessionOrganizationEditors';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { SESSION_EXPORT_MENU_ID, SESSION_INFO_SAME_SETUP_ACTION_ID, SESSION_INFO_SESSION_LOG_ACTION_ID, SESSION_INFO_MACHINE_ACTION_ID } from './sessionActionIds';
+import { REVIEW_QA_ENTRY_ID, SESSION_EXPORT_MENU_ID, SESSION_INFO_SAME_SETUP_ACTION_ID, SESSION_INFO_SESSION_LOG_ACTION_ID, SESSION_INFO_MACHINE_ACTION_ID } from './sessionActionIds';
 import { getSessionStorageKind } from '@/sync/domains/session/sessionStorageKind';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { useOpenBotTemplate } from '@/components/sessions/bots/templates/openBotTemplate';
 import { useDeleteBotTemplate } from '@/components/sessions/bots/templates/useDeleteBotTemplate';
-import { isReviewNarrationActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_START_ACTION_ID_V1, isReviewNarrationActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import type { SessionActionId } from './sessionActionTypes';
 import { useSessionActionNavigation } from '@/hooks/session/useSessionActionNavigation';
@@ -182,6 +182,7 @@ import {
   type SessionHeaderMenuGroup,
 } from './sessionHeaderMenuGroups';
 import { getSessionActionMetadata, resolveSessionActionTitle } from './sessionActionMetadata';
+import { reviewQaStartSeed } from '@/components/reviews/reviewQaStartSeed';
 import { readSessionToolCallsMenuChoice } from './sessionToolCallsMenuState';
 import { useOpenSessionComputerScreen } from '@/components/computer/useOpenSessionComputerScreen';
 import { useOpenSessionSimulatorPreview } from '@/components/sessions/simulator/useOpenSessionSimulatorPreview';
@@ -1046,9 +1047,14 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
 
     for (const item of actionItems) {
       const presentation = SESSION_HEADER_MENU_SPEC_PRESENTATION[item.id];
-      push(presentation?.group ?? 'work', presentation
+      const row = presentation
         ? { ...item, icon: <Icon name={presentation.icon} size={16} color={iconColor} /> }
-        : item);
+        : item;
+      const group = presentation?.group ?? 'work';
+      push(group, row);
+      if (item.id === REVIEW_START_ACTION_ID_V1) {
+        push(group, { ...row, id: REVIEW_QA_ENTRY_ID, title: t('reviewWalkthrough.start.tryIt.runQa') });
+      }
     }
     // Grouped by what each row does; destructive operations close the menu, after everything else.
     return composeSessionHeaderMenu(out);
@@ -1416,7 +1422,9 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
       || props.actionAccountLifetime?.isCurrent() !== true
       || !areServerProfileIdentifiersEquivalent(actionDraftAccountScope.serverId, actionDraftServerId)
     ) return;
-    openExecutionRunDraft({ scope: actionDraftAccountScope, sessionId: props.sessionId, actionId: actionId as ActionId });
+    const draftTarget = { scope: actionDraftAccountScope, sessionId: props.sessionId };
+    openExecutionRunDraft(actionId === REVIEW_QA_ENTRY_ID ? reviewQaStartSeed(draftTarget)
+      : { ...draftTarget, actionId: actionId as ActionId });
   };
   const latestSelect = React.useRef(select);
   latestSelect.current = select;

@@ -583,6 +583,31 @@ describe('BrowserShell', () => {
     expect(progress()[0]?.props.accessibilityValue).toMatchObject({ now: 100 });
   });
 
+  it('offers Try this app with the committed origin and path when the Review entry is available', async () => {
+    const { BrowserShell } = await import('./BrowserShell');
+    const state = await createShellState();
+    const view = { ...state.viewsById.view_1!, currentUrl: 'https://example.com/ledger?private=value#saved',
+      pendingUrl: 'https://example.com/pending' };
+    const props = { browserSessionId: view.browserSessionId, platform: 'web' as const,
+      state: { ...state, viewsById: { ...state.viewsById, [view.viewId]: view } }, onCommand: vi.fn(), testID: 'browser-shell' };
+    const onTryApp = vi.fn<(address: string) => void>();
+    const screen = await renderScreen(<BrowserShell {...props} onTryApp={onTryApp} />);
+    const readTry = () => {
+      const menu = screen.root.findAll(node => node.props?.testID === 'browser-shell-overflow' && Array.isArray(node.props.items))[0];
+      const items: readonly import('./toolbar').BrowserToolbarOverflowItem[] = menu?.props.items ?? [];
+      return items.find(item => item.id === 'try-this-app');
+    };
+    expect(readTry()).toBeDefined();
+    await act(async () => { readTry()?.onPress(); });
+    expect(onTryApp).toHaveBeenCalledExactlyOnceWith('https://example.com/ledger');
+    await screen.update(<BrowserShell {...props} />);
+    expect(readTry()).toBeUndefined();
+    await screen.update(<BrowserShell {...props} onTryApp={onTryApp} state={{ ...state,
+      viewsById: { ...state.viewsById, [view.viewId]: { ...view, currentUrl: undefined } },
+    }} />);
+    expect(readTry()).toBeUndefined();
+  });
+
   it('offers the streamed public-page escape and hides Machine loopback', async () => {
     const { BrowserShell } = await import('./BrowserShell');
     const { selectBrowserOpenExternalAvailability } = await import('@/sync/domains/browser/actions/openExternal');

@@ -14227,6 +14227,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       reload: 'Перезагрузить',
       stop: 'Остановить',
       openNativeDevtools: 'Открыть встроенные инструменты разработчика',
+      tryThisApp: 'Попробовать это приложение',
       reloadAfterCrash: 'Перезагрузить страницу',
       historyUncontrollable: 'Этот сайт не даёт Happier управлять своей историей.',
       stopUncontrollable: 'Этот сайт не даёт Happier остановить загрузку.',

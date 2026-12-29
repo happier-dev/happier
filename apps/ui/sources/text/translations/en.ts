@@ -15390,6 +15390,7 @@ const enBrowserShell = {
     reload: 'Reload',
     stop: 'Stop',
     openNativeDevtools: 'Open native developer tools',
+    tryThisApp: 'Try this app',
     reloadAfterCrash: 'Reload page',
     historyUncontrollable: 'This site doesn’t let Happier control its history.',
     stopUncontrollable: 'This site doesn’t let Happier stop the page loading.',

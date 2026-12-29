@@ -1152,6 +1152,16 @@ describe('buildCommandPaletteCommands', () => {
 
     const startReview = cmds.find((c) => c.title === 'Start a review');
     expect(startReview).toBeTruthy();
+    const runQa = cmds.find(command => command.title === 'Run QA');
+    expect(runQa).toBeTruthy();
+    await runQa!.action();
+    expect(createSessionActionDraftSpy).toHaveBeenCalledWith(
+      { serverId: 'home-b', accountId: 'account-b' },
+      { serverId: 'home-b', sessionId: 'session-1' },
+      expect.objectContaining({ actionId: 'review.start', input: expect.objectContaining({
+        steps: [expect.objectContaining({ kind: 'try' })],
+      }) }),
+    );
     await startReview!.action();
     expect(createSessionActionDraftSpy).toHaveBeenCalled();
   });
@@ -1271,6 +1281,14 @@ describe('buildCommandPaletteCommands', () => {
       { serverId: 'server-a', accountId: 'account-a' },
       { serverId: 'server-a', sessionId: null },
       expect.objectContaining({ actionId: 'review.start', input: expect.objectContaining({ target: { kind: 'detached' } }) }),
+    );
+    await cmds.find(command => command.title === 'Run QA')!.action();
+    expect(createSessionActionDraftSpy).toHaveBeenLastCalledWith(
+      { serverId: 'server-a', accountId: 'account-a' },
+      { serverId: 'server-a', sessionId: null },
+      expect.objectContaining({ actionId: 'review.start', input: expect.objectContaining({
+        target: { kind: 'detached' }, steps: [expect.objectContaining({ kind: 'try' })],
+      }) }),
     );
     await cmds.find(command => command.id === 'action:subagents.plan.start')!.action();
     expect(alerts.length).toBe(1);

@@ -252,18 +252,26 @@ it('uses the list owner targets for catalog Actions on each selected Session and
   ]);
 });
 
-it('uses the selected Session menu launcher for a catalog run shortcut', async () => {
+it('keeps Run QA beside Start a review and uses the selected Session launcher for each', async () => {
   mockedState = { settings: { experiments: true, featureToggles: { 'execution.runs': true } } };
   const launched: string[] = [];
   const targets = ['one', 'two'].map(id => createSessionActionTarget({ session: createSessionFixture({ id, serverId: 'target-home' }), serverId: 'target-home' }));
   const commands = buildCommandPaletteCommands({ sessionsById: {}, isDev: false, activeSessionId: 'one', sessionActionTargets: targets,
-    sessionCommands: [{ id: 'session.action:review.start', title: 'Review', action: () => { launched.push(...targets.map(target => target.sessionId)); } }],
+    sessionCommands: [
+      { id: 'session.action:review.start', title: 'Review', action: () => { launched.push(...targets.map(target => target.sessionId)); } },
+      { id: 'session.action:review.start:qa', title: 'Run QA', action: () => { launched.push(...targets.map(target => `qa:${target.sessionId}`)); } },
+    ],
     features: { executionRunsEnabled: true, voiceEnabled: false },
     nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
     actions: { execute: async () => ({ ok: true, result: {} }) }, alert: () => {},
   });
-  await commands.find(command => command.id === 'action:review.start')!.action();
-  expect(launched).toEqual(['one', 'two']);
+  const reviewIndex = commands.findIndex(command => command.id === 'action:review.start');
+  expect(reviewIndex).toBeGreaterThanOrEqual(0);
+  expect(commands[reviewIndex + 1]?.title).toBe('Run QA');
+  expect(commands.filter(command => command.title === 'Run QA')).toHaveLength(1);
+  await commands[reviewIndex]!.action();
+  await commands[reviewIndex + 1]!.action();
+  expect(launched).toEqual(['one', 'two', 'qa:one', 'qa:two']);
 });
 
 

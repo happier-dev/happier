@@ -11,6 +11,7 @@ import { evaluateAgentSessionCompactionAvailability, resolveAgentIdFromSessionMe
 import type { AgentSessionCompactionCapability, AgentSessionCompactionAvailabilityV1 } from '@happier-dev/protocol/plugins/agents';
 import { isPromptInvocationAvailable, PromptInvocationsV1Schema, type PromptInvocationsV1 } from '@happier-dev/protocol/prompts/library/promptInvocationsV1';
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { REVIEW_QA_SLASH_TOKEN_V1 } from '@happier-dev/protocol/actions/specs/reviews';
 import { normalizeSlashCommandName } from '@happier-dev/protocol/sessions/slashCommands';
 import { storage } from '../state/storage';
 import { isActionEnabledInState } from '@/sync/domains/settings/actionsSettings';
@@ -62,6 +63,7 @@ function buildDefaultCommands(compaction: AgentSessionCompactionAvailabilityV1, 
 /** An Action's slash command reads as its localized Action title (the one title owner). */
 function describeActionSlashToken(token: string, spec: Readonly<{ id: string; title: string }>): string {
     if (token === '/pet' || token === '/h.pet') return t('commandPalette.pets.chooseSubtitle');
+    if (token === REVIEW_QA_SLASH_TOKEN_V1) return t('reviewWalkthrough.start.tryIt.runQa');
     return resolveActionTitle(spec.id, spec);
 }
 

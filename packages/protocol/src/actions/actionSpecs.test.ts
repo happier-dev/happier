@@ -4423,7 +4423,7 @@ describe('Action Spec Registry', () => {
 
   it('registers both friendly and namespaced slash aliases for review.start', () => {
     const spec = getActionSpec('review.start');
-    expect(spec.slash?.tokens).toEqual(['/review', '/h.review']);
+    expect(spec.slash?.tokens).toEqual(['/review', '/h.review', '/qa']);
   });
 
   it('keeps review.start input hints engine-generic', () => {

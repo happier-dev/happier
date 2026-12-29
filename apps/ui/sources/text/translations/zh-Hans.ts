@@ -14016,6 +14016,7 @@ export const zhHans: TranslationStructure = {
       reload: '重新加载',
       stop: '停止',
       openNativeDevtools: '打开原生开发者工具',
+      tryThisApp: '试用此应用',
       reloadAfterCrash: '重新加载页面',
       historyUncontrollable: '此网站不允许 Happier 控制其历史记录。',
       stopUncontrollable: '此网站不允许 Happier 停止加载。',

@@ -1,5 +1,4 @@
-import { parseSessionSlashCommand } from './parseSessionSlashCommand';
-import type { ActionId} from '@happier-dev/protocol/actions/actionIds';
+import { parseSessionSlashCommand, type ParsedSessionSlashCommand } from './parseSessionSlashCommand';
 import { parseCompact } from '@happier-dev/protocol/sessions/messages/special-commands';
 import type { PromptInvocationBehaviorV1, PromptInvocationsV1 } from '@happier-dev/protocol/prompts/library/promptInvocationsV1';
 import { GOAL_SLASH_COMMAND_TOKEN_V1, isPromptInvocationAvailable, normalizePromptInvocationTokenV1, PASSTHROUGH_SLASH_COMMAND_TOKENS_V1 } from '@happier-dev/protocol/prompts/library/promptInvocationsV1';
@@ -11,7 +10,7 @@ import { resolvePromptInvocationComposerSendAction } from './promptInvocationBeh
 export type SessionComposerSendResolution =
     | { kind: 'noop' }
     | { kind: 'send'; text: string }
-    | { kind: 'action'; actionId: ActionId; rest: string }
+    | ParsedSessionSlashCommand
     | { kind: 'goal'; command: 'open' | 'status' | 'pause' | 'resume' | 'complete' | 'clear' }
     | { kind: 'goal'; command: 'set'; objective: string }
     | {

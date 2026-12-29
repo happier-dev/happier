@@ -363,6 +363,7 @@ export function BrowserShell(props: Readonly<{
     /** Allow the managed browser's sandbox on the Session's Machine; null when the person declined. */
     onAllowBrowserSandbox?: () => Promise<BrowserSandboxInstallOutcome | null>;
     onOpenInSystemBrowser?: (view: Readonly<{ browserSessionId: string; viewId: string }>) => void | Promise<ActionExecuteResult>;
+    onTryApp?: (address: string) => void;
     /** Opens the sign-in import for the managed profile in view; absent where the host has no Machine for it. */
     onImportLogins?: (view: Readonly<{ browserSessionId: string; viewId: string; profileId: string; profileName: string | null }>) => void;
     onOpenDevtools?: (view: Readonly<{ browserSessionId: string; viewId: string }>) => void | Promise<ActionExecuteResult>;
@@ -709,6 +710,7 @@ export function BrowserShell(props: Readonly<{
         onStartRecording: recordingModel?.onStartRecording ? startRecording : undefined,
         onDiscardRecording: recordingModel?.onCancelRecording ? discardRecording : undefined,
         onOpenInYourBrowser: openInYourBrowser,
+        onTryApp: props.onTryApp,
         openInYourBrowserDisabledReason: props.openExternalAvailability?.enabled === false
             ? describeOpenInYourBrowserRefusal(props.openExternalAvailability)
             : null,

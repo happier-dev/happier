@@ -8,6 +8,7 @@ import type { SessionSideQuestionPresentation } from '@/sync/domains/session/sub
 
 import type { SessionComposerSendResolution } from './resolveSessionComposerSend';
 import type { ExecutionRunLauncherDraftSeed } from '@/components/sessions/runs/launcher/prepareExecutionRunLauncherDraft';
+import { reviewQaStartSeed } from '@/components/reviews/reviewQaStartSeed';
 
 import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -313,10 +314,12 @@ export async function executeSessionComposerResolution(args: Readonly<{
 
   if (actionId === 'review.start') {
     const instructions = rest.trim();
-    if (instructions.length === 0) {
+    const qa = args.resolved.reviewMode === 'qa';
+    if (qa || instructions.length === 0) {
       if (!accountScope || !isAccountCurrent() || !args.openExecutionRunDraft) return false;
       clearAcceptedComposer(args);
-      args.openExecutionRunDraft?.({ scope: accountScope, sessionId: args.sessionId, actionId: 'review.start' });
+      args.openExecutionRunDraft(qa ? reviewQaStartSeed({ scope: accountScope, sessionId: args.sessionId, instructions })
+        : { scope: accountScope, sessionId: args.sessionId, actionId: 'review.start' });
       return true;
     }
 

@@ -25,6 +25,8 @@ import { MachineTargetV1Schema } from '../../machines/machineAccessV1.js';
 import { resolveReviewExecutionPlacementForInput } from '../executor/reviewEngineInventoryTarget.js';
 import { REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '../actionIds.js';
 
+export const REVIEW_QA_SLASH_TOKEN_V1 = '/qa';
+
 const ReviewImportInputSchema = lazyZodSchema(() => z.strictObject({
   engineId: ReviewEngineIdSchema,
   document: z.string().check(z.minLength(1)),
@@ -224,7 +226,7 @@ function createReviewActionSpecs(): readonly [
     sideEffectClass: 'external', changesAccount: containsStartThatChangesAccount,
     safety: 'safe',
     placements: ['agent_input_chips', 'session_action_menu', 'command_palette', 'slash_command', 'voice_panel'],
-    slash: { tokens: ['/review', '/h.review'] },
+    slash: { tokens: ['/review', '/h.review', REVIEW_QA_SLASH_TOKEN_V1] },
     bindings: { voiceClientToolName: 'startReview', mcpToolName: 'review_start' },
     cli: { acceptsServerId: true, commands: [{ path: ['review', 'start'], visibility: 'canonical' }] },
     inputHints: {

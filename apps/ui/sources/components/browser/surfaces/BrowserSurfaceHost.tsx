@@ -12,6 +12,7 @@ import type {
     BrowserViewTargetV1} from '@happier-dev/protocol/browser/target/v1';
 import type {
     ActionExecutorContext} from '@happier-dev/protocol/actions/executor/types';
+import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type {
     FeatureDecision,
 } from '@happier-dev/protocol/features/decision';
@@ -51,7 +52,7 @@ import { resolveLocalBrowserProfile, resolveManagedBrowserProfile } from '@/sync
 import { resolveBrowserViewPageTarget, resolveExternalUrlTargetFromInput, selectActiveBrowserView } from '@/sync/domains/browser/shell';
 import { resolveBrowserViewIdentityForTarget } from '@/sync/domains/browser/store';
 import { useShallow } from 'zustand/react/shallow';
-import { useSessionSelector } from '@/sync/domains/state/storage';
+import { useSessionSelector, useStorage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { allowBrowserSandbox } from '@/sync/domains/browser/firstUse/browserFirstUse';
@@ -111,6 +112,12 @@ import { readSharedSessionMachineId } from '@/sync/ops/sessionMachineTarget';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { Modal } from '@/modal';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
+import { reviewQaStartSeed } from '@/components/reviews/reviewQaStartSeed';
+import { isActionEnabledInState } from '@/sync/domains/settings/actionsSettings';
+
+const selectReviewStartAvailable = (state: Parameters<typeof isActionEnabledInState>[0]) =>
+    isActionEnabledInState(state, REVIEW_START_ACTION_ID_V1, { surface: 'ui', placement: 'session_action_menu' });
 
 type BrowserSurfaceState = Readonly<{
     browserState: BrowserControlState;
@@ -431,6 +438,12 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
     const browserOperationScope = browserActionAccountLifetime?.isCurrent()
         && (!presenceServerId || areServerProfileIdentifiersEquivalent(presenceServerId, browserActionAccountLifetime.scope.serverId))
         ? browserActionAccountLifetime.scope : null;
+    const reviewStartAvailable = useStorage(selectReviewStartAvailable);
+    const openExecutionRunDraft = useOpenExecutionRunLauncherDraft();
+    const onTryApp = React.useCallback((address: string) => {
+        if (!browserOperationScope || !browserActionAccountLifetime?.isCurrent()) return;
+        void openExecutionRunDraft(reviewQaStartSeed({ scope: browserOperationScope, sessionId: presenceSessionId, address }));
+    }, [browserActionAccountLifetime, browserOperationScope, openExecutionRunDraft, presenceSessionId]);
     const firstUseScope = React.useMemo(() => (browserOperationScope && browserMachineId && presenceSessionId && sessionFacts.present
         ? { serverId: browserOperationScope.serverId, accountId: browserOperationScope.accountId, machineId: browserMachineId, sessionId: presenceSessionId }
         : null), [browserMachineId, browserOperationScope, presenceSessionId, sessionFacts.present]);
@@ -1140,6 +1153,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                 readAutomationTimeline={visible && hostActivelyViewed && policy.automationEnabled ? readAutomationTimeline : undefined}
                 onAllowBrowserSandbox={onAllowBrowserSandbox}
                 onOpenInSystemBrowser={onOpenInSystemBrowser}
+                onTryApp={browserOperationScope && reviewStartAvailable ? onTryApp : undefined}
                 onImportLogins={onImportLogins}
                 openExternalAvailability={openExternalAvailability}
                 onOpenDevtools={onOpenDevtools}
