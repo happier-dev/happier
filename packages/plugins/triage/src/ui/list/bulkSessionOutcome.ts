@@ -38,6 +38,13 @@ export function isTriageBulkEntryOutcomeIncompleteV1(outcome: TriageBulkEntryOut
         || outcome.directSend === 'uncertain';
 }
 
+const TASK_TAKEN_FIRST_CODES_V1: readonly string[] = ['task_version_conflict', 'task_not_ready', 'task_claim_lost'];
+
+/** The Task owner refused this start's Take: somebody was faster, so pressing again with the same facts can't win. */
+export function wasTriageTaskTakenFirstV1(start: TriageStartEntrySessionResultV1): boolean {
+    return start.type === 'linkPending' && start.failure?.codes.some((code) => TASK_TAKEN_FIRST_CODES_V1.includes(code)) === true;
+}
+
 /**
  * Projects the four reader-facing counts without confusing an answered
  * orchestration result with a created Session.

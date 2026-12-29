@@ -19,6 +19,7 @@ import type { TriageActionV1 } from '../../settings/actions.js';
 import type { TriageBulkSelectedEntryV1 } from './bulkSelectionEntries.js';
 import type { TriageBulkSessionUnitV1 } from './bulkSessionPlan.js';
 import {
+    projectTriageBulkEntrySessionStartInputV1,
     runTriageBulkEntrySessionStartsV1,
     type TriageBulkSessionExecutionHostV1,
 } from './bulkEntrySessionExecution.js';
@@ -508,5 +509,28 @@ describe('bulk Session execution lifecycle', () => {
             sessionId: 'session-17',
             disposition: 'created',
         }]);
+    });
+
+    it('asks a lost send again without taking the Task its Session already holds', async () => {
+        const entry = selectedEntry('17');
+        const units = [unit('bulk-17', [entry])];
+        const submitted: TriageStartEntrySessionInputV1[] = [];
+        const answers = [
+            { v: 1, type: 'linked', sessionId: 'session-17', disposition: 'created', delivery: 'outcomeUnknown', finalOpen: 'suppressed' },
+            { v: 1, type: 'linked', sessionId: 'session-17', disposition: 'created', delivery: 'accepted', finalOpen: 'suppressed' },
+        ];
+        const host = { executeAction: async (_action: unknown, input: unknown) => {
+            submitted.push(TriageStartEntrySessionInputV1Schema.parse(input));
+            return answers.shift();
+        } } as unknown as TriageBulkSessionExecutionHostV1;
+        const retained = projectTriageBulkEntrySessionStartInputV1({ action: action('send'), unit: units[0]!,
+            destination: 'oneSessionPerEntry', sessionDestination: { kind: 'existing', sessionId: 'session-17' }, promptText: 'Start work.',
+            take: { expectedVersion: 3 } });
+        const run = (previousResults?: Awaited<ReturnType<typeof runTriageBulkEntrySessionStartsV1>>) => runTriageBulkEntrySessionStartsV1({
+            host, units, action: action('send'), destination: 'oneSessionPerEntry', promptText: 'Start work.', settlement: SETTLEMENT,
+            inputForUnit: () => retained, signal: new AbortController().signal, ...(previousResults === undefined ? {} : { previousResults }),
+        });
+        await run(await run());
+        expect(submitted.map(input => input.take)).toEqual([{ expectedVersion: 3 }, undefined]);
     });
 });

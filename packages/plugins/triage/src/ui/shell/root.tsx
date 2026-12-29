@@ -56,6 +56,9 @@ import { TriageSourceMark } from '../list/sourceMark.js';
 import { PullRequestFailureDetails } from '../../sessions/pullRequestGlance/PullRequestReadFailure.js';
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
 import { INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../../internalTasks/contribution.js';
+import type { TriageTakeTaskV1 } from '../../actions/entrySessionProtocol.js';
+import { readTriageActionIntentV1 } from '../header/entryActionControls.js';
 import { selectObservationInstance, type CorpusExplicitOpenSelectionV1 } from '../../corpus/selection/selectObservationInstance.js';
 import { buildTriageEntryDetailLaunchInput, type TriageEntryDetailLaunchInputV1 } from '../../composer/entryDetailLaunchInput.js';
 import { parseCorpusSmartPolicy, type CorpusSmartPolicyV1 } from '../../corpus/query/smartPolicy.js';
@@ -111,6 +114,7 @@ import {
   type TriageListGroupIdV1,
   type TriageListItemV1,
 } from '../list/sections.js';
+import { isTriageBulkEntryOutcomeIncompleteV1 } from '../list/bulkSessionOutcome.js';
 import { TriageBulkActionBar, TriageBulkActionPicker, planTriageBulkOfferedActionsV1 } from '../list/BulkActionBar.js';
 import { useTriageRetainedComposerOriginV1 } from './retainedComposerOrigin.js';
 import {
@@ -1667,11 +1671,15 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     return subjects;
   }, [readSelectedBulkEntries, readSourceDescriptor]);
 
+  /** The running bulk press is a Take from one Ready row. */
+  const takePress = React.useRef(false);
   const runBulkAction = React.useCallback((input: Readonly<{
     action: TriageActionV1;
     destination: TriageBulkSessionDestinationV1;
     keys: readonly string[];
+    take?: TriageTakeTaskV1;
   }>) => {
+    takePress.current = input.take !== undefined;
     void (async () => {
       const executable = await configuredActions.resolveForExecution(
         input.action.actionId,
@@ -1709,6 +1717,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           };
         }),
         unavailableKeys: selected.unavailableKeys,
+        ...(input.take === undefined ? {} : { take: input.take }),
       });
     })();
   }, [
@@ -1738,6 +1747,34 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     bulkSessions.reset();
     bulkSelection.exit();
   }, [bulkSelection, bulkSessions]);
+
+  // Take on a Ready row is the bulk start for that one Task: the same configured Fix, the same bar with its progress,
+  // Stop and result. Only the claim is added, decided by the Task's owner.
+  const takeAction = taskAudience === undefined || surface.filters.ready !== true ? undefined
+    : planTriageBulkOfferedActionsV1(configuredActions.actions, INTERNAL_TASK_DESCRIPTOR_V1.kinds.filter(kind => kind.task).map(kind => kind.workflowSubject))
+      .find(action => readTriageActionIntentV1(action) === 'fix');
+  const isSelecting = React.useSyncExternalStore(bulkSelection.subscribe,
+    () => bulkSelection.getSnapshot().isSelectionMode, () => bulkSelection.getSnapshot().isSelectionMode);
+  const { releasedClaims } = sessionActivity;
+  const takeTask = React.useCallback((key: string) => {
+    const row = window.readOwner === null
+      ? windowRowsRef.current.find(candidate => triageEntryRowKey(candidate.entryRef) === key) : window.readOwner.getRow(key);
+    const selected = row == null ? null : readTriageSelectedObservationV1(row);
+    const expectedVersion = selected?.observation.snapshot.version;
+    if (takeAction === undefined || expectedVersion === undefined) return;
+    const released = releasedClaims.get(key);
+    bulkSelection.setSelectedKeys([key]);
+    runBulkAction({ action: takeAction, destination: 'oneSessionPerEntry', keys: [key], take: { expectedVersion,
+      ...(released === undefined ? {} : { replaceAttempt: released.attemptBinding }) } });
+  }, [bulkSelection, releasedClaims, runBulkAction, takeAction, window.readOwner]);
+  React.useEffect(() => {
+    if (!takePress.current || bulkSessions.phase.kind !== 'settled') return;
+    // The row leaves Ready, or shows who has it.
+    refresh();
+    if (bulkSessions.phase.results.length > 0 && bulkSessions.phase.results.every(result => result.status === 'settled' && result.outcome.start.type === 'linked'
+      && !result.outcome.entries.some(isTriageBulkEntryOutcomeIncompleteV1))) dismissBulkSelection();
+  // Once per settled press: the callbacks change with the list this read replaces.
+  }, [bulkSessions.phase]);
 
   /**
    * The Collection model over the rows (COLLECTION.md §2): the one grouping axis, the window's honesty, the peek
@@ -2267,8 +2304,12 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   };
   /** The shared row facts the Collection's rows read: Pin/Unpin, and the one open path (the peek's Open). */
   const rowEnvironment = React.useMemo(
-    () => ({ handlers: rowPinHandlers, onOpen: onCollectionOpenChange }),
-    [onCollectionOpenChange, rowPinHandlers],
+    () => ({ handlers: rowPinHandlers, onOpen: onCollectionOpenChange,
+      ...(takeAction === undefined ? {} : { take: { disabled: isSelecting, onTake: takeTask,
+        // A Task shared for viewing offers no transitions, so nothing to take.
+        canTake: (item: TriageListItemV1) => (item.task?.transitions?.length ?? 0) > 0
+          && (item.task?.readiness?.ready === true || releasedClaims.has(item.key)) } }) }),
+    [isSelecting, onCollectionOpenChange, releasedClaims, rowPinHandlers, takeAction, takeTask],
   );
   const itemAnatomy = useTriageListAnatomyV1({
     readSourceDescriptor,
@@ -3093,6 +3134,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           minCardWidth={TRIAGE_BOARD_CARD_MIN_WIDTH_V1}
           useRowItem={useTriagePublishedListItem}
           useRowActions={useTriageListRowActions}
+          // Every Ready row ends in its Take, so the table keeps that slot after its last title.
+          {...(takeAction === undefined ? {} : { rowActionsAtRest: true })}
           // Done sits collapsed as its band ("Done 6 · This week"): the week's finished tasks, one press away.
           {...(taskAudience === undefined ? {} : {
             collapsedGroups,

@@ -13,6 +13,9 @@ import { projectNativeJsonValueForTransport, pluginJsonValuesEqual } from '@happ
 import { readReviewStartActionResultV1, ReviewStartInputSchema } from '@happier-dev/plugin-sdk/reviews';
 import { readSessionAcceptedMachineWorkspace, SessionIdSchema, SessionStatusActionResultV1Schema, SessionMessageSendResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/sessions';
 
+import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../internalTasks/configuration.js';
+import { isInternalTaskReferenceV1 } from '../internalTasks/identity.js';
+import { transitionInternalTask } from '../internalTasks/source.js';
 import { projectTriageNewSessionFailureV1, type TriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
 import { configuredSourceInstanceIsOwnedBy, findConfiguredSourceInstanceRow } from '../corpus/configuration/administerConfiguredSourceInstance.js';
@@ -569,6 +572,20 @@ export async function startTriageEntrySessionInContext(
     const relations = createTriageSourceSessionRelations(context, collections);
     return await startTriageEntrySession(input, {
         linkSession: async (link) => {
+            if (input.take !== undefined && sameTriageEntryReference(link.entryRef, input.entryRef)) {
+                // The claim names the Session, so it is the relation too: one write, and a refusal sends nothing.
+                if (!isInternalTaskReferenceV1(link.entryRef)) return { status: 'failed' };
+                const { source: _source, ...localRef } = link.entryRef;
+                const taken = await transitionInternalTask({
+                    v: 1, instance: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured, localRef, transitionId: 'started',
+                    expectedVersion: input.take.expectedVersion,
+                    claim: { kind: 'take', attemptBinding: { sessionId: link.sessionId },
+                        ...(input.take.replaceAttempt === undefined ? {} : { replaceAttempt: input.take.replaceAttempt }) },
+                }, context);
+                if (taken.kind === 'applied') return { status: 'linked' };
+                const code = taken.kind === 'refused' ? taken.reason : taken.failure?.code;
+                return { status: 'failed', ...(code === undefined ? {} : { failure: { codes: [code] } }) };
+            }
             const result = await relations.write({ ...link,
                 sourceInstanceId: link.sourceInstanceId ?? (sameTriageEntryReference(link.entryRef, input.entryRef) ? input.sourceInstanceId : undefined),
                 linked: true }).catch((error: unknown) => {

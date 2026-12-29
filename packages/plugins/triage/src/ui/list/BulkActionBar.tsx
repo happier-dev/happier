@@ -22,7 +22,7 @@ import {
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import type { TriageNewSessionFailureV1 } from '../header/newSessionSeedCommand.js';
 import type { TriageBulkSessionDestinationV1 } from './bulkSessionPlan.js';
-import { summarizeTriageBulkSettlementV1 } from './bulkSessionOutcome.js';
+import { summarizeTriageBulkSettlementV1, wasTriageTaskTakenFirstV1 } from './bulkSessionOutcome.js';
 import type {
   TriageBulkSessionsPhaseV1,
   TriageBulkUnavailableReasonV1,
@@ -343,6 +343,10 @@ function TriageBulkPhaseStatus(props: Readonly<{
         />
       </Stack>
     );
+  }
+  if (phase.kind === 'settled' && phase.results.some(result => result.status === 'settled' && wasTriageTaskTakenFirstV1(result.outcome.start))) {
+    return <Status tone="warning" labelKey="plugins.triage.tasks.ready.takenFirst"
+      label="Somebody changed or took this task first, so nothing was sent to the new session." />;
   }
   if (phase.kind === 'settled') {
     const { opened, unknown, notStarted, left } = summarizeTriageBulkSettlementV1({

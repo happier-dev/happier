@@ -13,7 +13,7 @@ import { createPluginClientTestkit, createPluginUiTestkit, createSurfaceContextF
 import type { PluginUiTestkit, PluginUiTestkitOpenSurfaceInput } from '@happier-dev/plugin-sdk/testing';
 import { defineUiSurface, formatHappierAsOfTime, type PluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import type { PluginUiContextEnrichmentV1, PluginUiUpdateEntityDragDropRequestV1, RenderSurface } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiContextEnrichmentV1, PluginUiUpdateEntityDragDropRequestV1, RenderSurface, SelectActionInputResult } from '@happier-dev/plugin-sdk/ui';
 import {
     REVIEW_TRIAGE_SOURCE_V1,
     reviewTriageLocalRefV1,
@@ -56,7 +56,7 @@ import { readTriageFixPullRequests } from '../actions/fixPullRequests.js';
 import { createTriageReobserveEntryActionHandler } from '../actions/reobserveEntry.js';
 import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryInputV1Schema } from '../actions/reobserveEntryProtocol.js';
 import type { TriageDataActionContext } from '../actions/dataContext.js';
-import { TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 } from '../actions/entrySessionProtocol.js';
+import { TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1, TriageStartEntrySessionInputV1Schema, type TriageStartEntrySessionInputV1 } from '../actions/entrySessionProtocol.js';
 import { administerTriageSavedView, readTriageSavedViewsForSurface } from '../actions/savedViews.js';
 import {
     TRIAGE_READ_SAVED_VIEWS_ACTION_LOCAL_ID_V1,
@@ -94,6 +94,7 @@ import { closeFilters, filterFacetOption, pressFilterFacetOption, pressToolbarMe
 import { TriageMountedUiInputV1Schema, type TriageMountedUiOperationV1 } from '../actions/mountedUiProtocol.js';
 import { invokeTriageMountedUiAction } from './mountedActions.js';
 import { activate, createTriageMountedUiActionHandler } from '../actions/mountedUi.js';
+import { testkitTriageActionId } from '../sessions/testkit/entrySessionTestkit.test-support.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { TriageResourceSurface } from './resourceSurface.js';
 import { createTriageResolveResourceActionHandler } from '../actions/resolveResource.js';
@@ -556,7 +557,8 @@ async function mountSurface(
     instanceId: string,
     context: Parameters<typeof createSurfaceContextFixture>[0] = {},
     options: Readonly<{ subPath?: string; tasksDestination?: boolean; launchInput?: Parameters<typeof createPluginUiTestkit>[0]['launchInput']; recordSurfaceOpens?: boolean; directAccountData?: boolean;
-        dragDropRequests?: PluginUiUpdateEntityDragDropRequestV1[]; notifications?: string[] }> = {},
+        dragDropRequests?: PluginUiUpdateEntityDragDropRequestV1[]; notifications?: string[];
+        selectActionInput?: () => SelectActionInputResult }> = {},
 ): Promise<PluginUiTestkit> {
     // Mounting starts the window's first cycle, so the whole mount is driven
     // inside `act` — otherwise the render the cycle causes lands after the
@@ -620,6 +622,7 @@ async function mountSurface(
             }),
             handlers: {
                 notify: async ({ message }) => { options.notifications?.push(message); },
+                ...(options.selectActionInput === undefined ? {} : { selectActionInput: async () => options.selectActionInput!() }),
                 ...(options.dragDropRequests === undefined ? {} : {
                     updateEntityDragDrop: async ({ request }: Readonly<{ request: PluginUiUpdateEntityDragDropRequestV1 }>) => {
                         options.dragDropRequests?.push(request);
@@ -1498,6 +1501,78 @@ describe('the mounted PRs & Issues surface', () => {
         expect(snapshot().taskProjection?.entries.find(entry => entry.entryRef.entryId === task.id)?.claim?.version).toBe(2);
         expect(taskRows()).toHaveLength(0);
         expect(mountedRows()).toHaveLength(0);
+    });
+
+    it.each([2, 20])('takes one of %i Ready tasks from its row in one press, and says when somebody was faster', async count => {
+        const scope = { serverId: 'home-a', accountId: 'account-a' };
+        const todos: TaskList['todos'][number][] = Array.from({ length: count }, (_, index) => ({
+            id: `ready-${index}`, title: `Ready task ${index}`, state: 'unstarted', done: false, createdAt: 1, updatedAt: count - index,
+            version: 3, readiness: { ready: true },
+        }));
+        let taskReads = 0;
+        const harness = createHarness({ noExternalSources: true, readInternalTasks: async () => {
+            taskReads += 1;
+            return { status: 'ok', scope, todos: [...todos], undoneOrder: todos.map(task => task.id), completedOrder: [] };
+        } });
+        const starts: TriageStartEntrySessionInputV1[] = [];
+        const base = harness.executeAction;
+        // The start Action's own owner proves the claim write; this is the press that reaches it.
+        const executeAction: typeof base = async request => {
+            const action = testkitTriageActionId(request.action);
+            if (action === 'projects.list') return { items: [], truncated: false } as never;
+            if (action !== TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) return await base(request);
+            const input = TriageStartEntrySessionInputV1Schema.parse(request.input);
+            starts.push(input);
+            const index = todos.findIndex(task => task.id === input.entryRef.entryId);
+            const faster = starts.length === 2;
+            todos[index] = { ...todos[index]!, version: 4, state: 'started', claimedAt: 2, readiness: { ready: false, reason: 'task_claimed' },
+                attemptBinding: { sessionId: faster ? 'somebody-else' : 'mine' } };
+            return (faster
+                ? { v: 1, type: 'linkPending', sessionId: 'late', disposition: 'created', failure: { codes: ['task_version_conflict'] } }
+                : { v: 1, type: 'linked', sessionId: 'mine', disposition: 'created', finalOpen: 'suppressed', delivery: 'accepted' }) as never;
+        };
+        Object.assign(harness, { executeAction });
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+            filters: { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, tasks: 'everyone', ready: true } });
+        const shell = await mountSurface(renderShellSurface, harness, `ready-take-${count}`, sourceContextFixture(harness), { subPath,
+            selectActionInput: () => ({ kind: 'serverStartDraft', draft: {
+                executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } },
+                directory: { kind: 'path', path: '/workspaces/example' },
+            } }) as never });
+        await settleWindow('view', shell);
+        expect(taskReads).toBe(1);
+        expect(document.querySelectorAll('[aria-label^="Take Ready task"]').length).toBeGreaterThan(1);
+
+        const take = async (title: string) => {
+            await act(async () => { await shell.press(await shell.getByRole('button', { name: `Take ${title}` })); });
+        };
+        await take('Ready task 0');
+        await vi.waitFor(() => expect(starts).toHaveLength(1));
+        expect(starts[0]).toMatchObject({ entryRef: { entryId: 'ready-0' }, take: { expectedVersion: 3 }, finalOpen: 'suppressed' });
+        await vi.waitFor(async () => {
+            expect(document.body.textContent).not.toContain('Ready task 0');
+            // The bar of a finished Take goes away by itself.
+            expect(document.querySelector('[data-testid="triage-bulk-action-bar"]')).toBeNull();
+        });
+        expect(taskReads).toBe(2);
+
+        await take('Ready task 1');
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Somebody changed or took this task first, so nothing was sent to the new session.'));
+        await vi.waitFor(() => expect(taskReads).toBe(3));
+        expect(document.querySelector('[aria-label="Try again"]')).toBeNull();
+    });
+
+    it('offers no Take outside Ready', async () => {
+        const task: TaskList['todos'][number] = { id: 'free', title: 'Free task', state: 'unstarted', done: false,
+            createdAt: 1, updatedAt: 1, version: 1, readiness: { ready: true } };
+        const harness = createHarness({ noExternalSources: true, readInternalTasks: async () => ({
+            status: 'ok', scope: { serverId: 'home-a', accountId: 'account-a' }, todos: [task], undoneOrder: [task.id], completedOrder: [],
+        }) });
+        const shell = await mountSurface(renderShellSurface, harness, 'no-take-outside-ready', sourceContextFixture(harness), { subPath: 'tasks,everyone' });
+        await settleWindow('view', shell);
+        await visibleTexts(shell, ['Free task']);
+        expect(document.querySelector('[aria-label="Take Free task"]')).toBeNull();
     });
 
     it('does not reread relations for reordered rows with unchanged membership and selected sources', async () => {

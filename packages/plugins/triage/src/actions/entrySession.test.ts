@@ -50,6 +50,7 @@ import { TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1 } from './actionsCatalogProtocol
 import { describeTriageEntrySessionPhaseV1 } from '../ui/header/sessionStartOutcome.js';
 import { buildTriageEntryAttachmentPresentation } from '../composer/mutationPlan.js';
 import { startTriageEntrySession } from './entrySession.js';
+import { executeInternalTaskAction, type AccountJsonKvRow } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import {
     TESTKIT_LINK_DISPLAY,
     TESTKIT_PULL_REQUEST_INVENTORY,
@@ -1120,6 +1121,61 @@ describe('the Session-start Action a mounted header can actually press', () => {
             failure: { codes: ['sessionLinksCorpusWriteNotApplied'] },
         });
         expect(invoker.callsFor('session.open')).toEqual([]);
+    });
+
+    it('takes the Task for the new Session before it is sent, and sends nothing when somebody took it first', async () => {
+        const scope = { serverId: 'home', accountId: 'account' };
+        const rows = new Map<string, AccountJsonKvRow>([
+            ['todo.task-1', { key: 'todo.task-1', version: 4, value: {
+                id: 'task-1', title: 'Fix the import', done: false, state: 'unstarted', createdAt: 1, updatedAt: 1,
+            } }],
+            ['todo.index', { key: 'todo.index', version: 1, value: { undoneOrder: ['task-1'], completedOrder: [] } }],
+        ]);
+        // The Account's stored rows are the boundary; the Task owner's own compare-and-set runs above them.
+        const port = {
+            read: async (key: string) => rows.get(key) ?? { value: null, version: -1 },
+            list: async (prefix: string) => [...rows.values()].filter((row) => row.key.startsWith(prefix)),
+            mutate: async (mutations: readonly Readonly<{ key: string; value: unknown; version: number }>[]) => {
+                const errors = mutations.filter((row) => (rows.get(row.key)?.version ?? -1) !== row.version)
+                    .map((row) => rows.get(row.key)!);
+                if (errors.length > 0) return { success: false as const, errors };
+                return { success: true as const, results: mutations.map((row) => {
+                    rows.set(row.key, { key: row.key, value: row.value, version: row.version + 1 });
+                    return { key: row.key, version: row.version + 1 };
+                }) };
+            },
+        };
+        const { collections } = createTestkitCorpusCollections();
+        const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess(), spawnSuccess({ sessionId: 'session-b' })] });
+        const calls: string[] = [];
+        const context = await createContext(collections, invoker, async (actionId, input) => {
+            calls.push(String(actionId));
+            if (actionId !== 'tasks.internal.transition') return await (invoker.execute as (id: unknown, value: unknown) => Promise<unknown>)(actionId, input);
+            const answer = await executeInternalTaskAction({ actionId, input, scope, port, requireCurrent: () => {}, createId: () => 'unused' });
+            if (answer.status === 'refused') throw new PluginError({ code: answer.reason, retryable: false });
+            return answer;
+        });
+        const handler = registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1);
+        const entryRef = { source: { pluginId: 'happier.triage', localId: 'internal' }, kindId: 'task', collisionScope: 'personal', entryId: 'task-1' };
+        const display = { locator: testkitLocator(), scopeLabel: 'Tasks' };
+        const start = {
+            ...START_INPUT_BASE, entryRef, display, workspaceMode: 'reference_only' as const, destination: NEW_DESTINATION,
+            finalOpen: 'suppressed' as const, take: { expectedVersion: 4 },
+            delivery: { kind: 'send' as const, text: 'Fix this.', idempotencyKey: 'creation-key-1',
+                attachments: [{ entryRef, display, title: 'Fix the import' }] },
+        };
+
+        expect(await handler(start, context)).toMatchObject({ type: 'linked', sessionId: 'session-a' });
+        expect(calls).toEqual(['session.spawn_new', 'tasks.internal.transition', 'session.message.send']);
+        expect(rows.get('todo.task-1')?.value).toMatchObject({ state: 'started', attemptBinding: { sessionId: 'session-a' } });
+
+        // The second person still saw version 4 as ready.
+        calls.length = 0;
+        expect(await handler({ ...start, destination: { ...NEW_DESTINATION, creationKey: 'creation-key-2' } }, context)).toMatchObject({
+            type: 'linkPending', sessionId: 'session-b', failure: { codes: ['task_version_conflict'] },
+        });
+        expect(calls).toEqual(['session.spawn_new', 'tasks.internal.transition']);
+        expect(rows.get('todo.task-1')?.value).toMatchObject({ attemptBinding: { sessionId: 'session-a' } });
     });
 
     it('never removes a link while starting a Session', async () => {

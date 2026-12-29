@@ -17,6 +17,7 @@ import {
     ProtocolActionApprovalRequestCreatedResultSchema,
     ProtocolLaunchProfileIdV2Schema,
     ProtocolWorkspaceAddressV1Schema,
+    TodoClaimAttemptBindingV1ProtocolSchema,
     type ProtocolComposableSchema,
     type ProtocolSchemaInput,
     type ProtocolSchemaOutput,
@@ -34,6 +35,7 @@ import {
     TriageEntryRefV1Schema,
     TriagePullRequestReviewTargetV1Schema,
     TriageConfiguredSourceInstanceV1Schema,
+    TriageTaskVersionV1Schema,
     TriageReviewWorkspaceCurrentnessV1Schema,
     TriageReviewWorkspaceObservedRevisionV1Schema,
     TriageSelectedWorkspaceScopeV1Schema,
@@ -453,6 +455,14 @@ const TriageStartEntrySessionFinalOpenV1Schema = defineProtocolUnion([
     defineProtocolLiteral('suppressed'),
 ]);
 
+const TriageTakeTaskV1Schema = defineProtocolObject({
+    /** The Task version the person saw as ready. */
+    expectedVersion: TriageTaskVersionV1Schema,
+    /** The ended attempt whose claim this one replaces. */
+    replaceAttempt: TodoClaimAttemptBindingV1ProtocolSchema.optional(),
+}, { policy: 'closed' });
+export type TriageTakeTaskV1 = ReturnType<typeof TriageTakeTaskV1Schema.parse>;
+
 const startEntrySessionInputMembers = {
     v: defineProtocolLiteral(1),
     workspaceMode: TriageStartEntrySessionWorkspaceModeV1Schema,
@@ -460,6 +470,8 @@ const startEntrySessionInputMembers = {
     sourceInstanceId: TriageSourceInstanceIdV1Schema.optional(),
     display: TriageEntrySessionLinkDisplayV1Schema,
     destination: TriageStartEntrySessionDestinationV1Schema,
+    /** Take this internal Task for the started Session before anything is sent; the claim is the Session's relation. */
+    take: TriageTakeTaskV1Schema.optional(),
     delivery: TriageStartEntrySessionDeliveryV1Schema.optional(),
     /** Explicit birth-planning intent; the canonical start owner owns its role/trigger recipe. */
     orchestrate: defineProtocolLiteral(true).optional(),

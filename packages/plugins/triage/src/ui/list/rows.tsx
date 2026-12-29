@@ -93,6 +93,7 @@ function useTriageRowBusy(handlers: TriageRowPinHandlersV1, rowKey: string): boo
 }
 
 const PIN_ACTION_ID = 'set-pinned';
+const TAKE_ACTION_ID = 'take-task';
 
 type TriagePinActionTextV1 = (
   key: string,
@@ -118,8 +119,12 @@ export function readTriagePinActionLabelV1(
 export function triageListRowSecondaryActionsV1(input: Readonly<{
   pinLabel: string;
   pinDisabled: boolean;
+  take?: Readonly<{ label: string; disabled: boolean }>;
 }>): readonly Readonly<{ id: string; label: string; disabled?: boolean }>[] {
-  return [{ id: PIN_ACTION_ID, label: input.pinLabel, disabled: input.pinDisabled }];
+  return [
+    ...(input.take === undefined ? [] : [{ id: TAKE_ACTION_ID, ...input.take }]),
+    { id: PIN_ACTION_ID, label: input.pinLabel, disabled: input.pinDisabled },
+  ];
 }
 
 /**
@@ -281,6 +286,8 @@ export type TriageListRowEnvironmentV1 = Readonly<{
   handlers: TriageRowPinHandlersV1;
   /** Opens the entry exactly as a row press does (the peek's Open). */
   onOpen: (key: string) => void;
+  /** Under Ready: starts a Session for the row's Task and takes the Task for it. */
+  take?: Readonly<{ disabled: boolean; canTake: (item: TriageListItemV1) => boolean; onTake: (key: string) => void }>;
 }>;
 
 export const TriageListRowEnvironmentContext = React.createContext<TriageListRowEnvironmentV1 | null>(null);
@@ -300,7 +307,9 @@ function useTriageListRowEnvironment(): TriageListRowEnvironmentV1 {
  */
 export function useTriageListRowActions(item: TriageListItemV1): CollectionRowActions {
   const { row } = item;
-  const { handlers } = useTriageListRowEnvironment();
+  const { handlers, take } = useTriageListRowEnvironment();
+  const onTake = take?.canTake(item) === true ? take.onTake : undefined;
+  const takeDisabled = take?.disabled === true;
   // `{title}` interpolation is why these cannot go through `secondaryActions[].labelKey`: those resolve without
   // a values argument, so a placeholder would reach the reader verbatim.
   const text = usePluginTranslation();
@@ -308,10 +317,22 @@ export function useTriageListRowActions(item: TriageListItemV1): CollectionRowAc
   const disabled = handlers.unavailableReason !== null;
   const onSecondaryAction = React.useCallback((actionId: string) => {
     if (actionId === PIN_ACTION_ID) handlers.onSetPinned(row);
-  }, [handlers, row]);
+    if (actionId === TAKE_ACTION_ID) onTake?.(row.key);
+  }, [handlers, onTake, row]);
   return React.useMemo(() => ({
     busy,
+    ...(onTake === undefined ? {} : { accessory: (
+      <Button
+        title={text('plugins.triage.tasks.ready.take', 'Take')}
+        accessibilityLabel={text('plugins.triage.tasks.ready.takeNamed', 'Take {title}', { title: row.title })}
+        variant="secondary"
+        size="small"
+        disabled={takeDisabled}
+        onPress={() => { onTake(row.key); }}
+      />
+    ) }),
     secondaryActions: triageListRowSecondaryActionsV1({
+      ...(onTake === undefined ? {} : { take: { label: text('plugins.triage.tasks.ready.take', 'Take'), disabled: takeDisabled } }),
       pinLabel: row.pinned
         ? text('plugins.triage.surface.row.unpinShort', 'Unpin')
         : text('plugins.triage.surface.row.pinShort', 'Pin'),
@@ -321,7 +342,7 @@ export function useTriageListRowActions(item: TriageListItemV1): CollectionRowAc
     // Triage does not declare, so dropping this would degrade to English rather than inherit a translation.
     secondaryActionAccessibilityLabel: text('plugins.triage.surface.row.moreActions', 'More actions for {title}', { title: row.title }),
     onSecondaryAction,
-  }), [busy, disabled, onSecondaryAction, row.pinned, row.title, text]);
+  }), [busy, disabled, onSecondaryAction, onTake, row.key, row.pinned, row.title, takeDisabled, text]);
 }
 
 /** The peek: the source's own summary, what the row already knows, and what a reader does next. */

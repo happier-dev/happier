@@ -88,6 +88,10 @@ describe('a PRs & Issues entry row\u2019s secondary actions', () => {
 
     expect(actions).toEqual([{ id: 'set-pinned', label: 'Pin', disabled: true }]);
   });
+  it('leads with Take where the row offers it, so the menu, the keyboard and a phone reach it too', () => {
+    expect(triageListRowSecondaryActionsV1({ pinLabel: 'Pin', pinDisabled: false, take: { label: 'Take', disabled: false } }))
+      .toEqual([{ id: 'take-task', label: 'Take', disabled: false }, { id: 'set-pinned', label: 'Pin', disabled: false }]);
+  });
 });
 
 /** The clock and locale every announcement below is stated against. */

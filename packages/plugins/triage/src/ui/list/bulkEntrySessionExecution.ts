@@ -4,6 +4,7 @@ import type { PluginUiActionExecutionOptions, PluginUiHostApi, PluginUiSessionPl
 import type {
     TriageStartEntrySessionInputV1,
     TriageStartEntrySessionResultV1,
+    TriageTakeTaskV1,
 } from '../../actions/entrySessionProtocol.js';
 import { openLinkedSession } from '../../sessions/entrySessionOpen.js';
 import { mintTriageOpaqueIdV1 } from '../../opaqueId.js';
@@ -38,6 +39,7 @@ export function projectTriageBulkEntrySessionStartInputV1(input: Readonly<{
     destination: Exclude<TriageBulkSessionDestinationV1, 'attachAllToNewSession'>;
     sessionDestination: TriageStartEntrySessionInputV1['destination'];
     promptText: string | null;
+    take?: TriageTakeTaskV1;
 }>): TriageStartEntrySessionInputV1 {
     const first = input.unit.entries[0];
     if (first === undefined) throw new Error('triage:bulk:emptyUnit');
@@ -46,6 +48,7 @@ export function projectTriageBulkEntrySessionStartInputV1(input: Readonly<{
         v: 1, workspaceMode: input.action.workspaceMode, entryRef: first.entryRef,
         sourceInstanceId: first.sourceInstance.sourceInstanceId,
         display: first.display, destination: input.sessionDestination,
+        ...(input.take === undefined ? {} : { take: input.take }),
         finalOpen: input.destination === 'oneSessionForAllEntries' ? 'deferred' : 'suppressed',
         // Direct bulk overrides a single-entry compose default. Author-first
         // Attach all to New Session never reaches this executor.
@@ -220,8 +223,12 @@ export async function runTriageBulkEntrySessionStartsV1(input: Readonly<{
             if (input.isStopped?.() || input.signal.aborted) return undefined;
             const requestId = mintTriageOpaqueIdV1();
             input.onRequest?.(requestId);
+            // A linked start already holds its Task; only its delivery is asked again.
+            const { take, ...taken } = start;
+            const holdsTask = previous?.status === 'settled' && previous.outcome.start.type === 'linked';
             const result = await submitTriageEntrySessionStart(input.host, {
-                ...start,
+                ...taken,
+                ...(take === undefined || holdsTask ? {} : { take }),
                 ...(preparationSelection === undefined ? {} : { prepareReviewWorkspaceSelection: preparationSelection }),
                 ...(resume === undefined ? {} : { resume }),
             }, { ...startOptions, requestId }).finally(() => input.onRequest?.(null));
