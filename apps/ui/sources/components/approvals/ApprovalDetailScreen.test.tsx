@@ -27,6 +27,7 @@ import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import { ACCOUNT_SETTINGS } from '@/components/settings/account/accountSettings';
 import { createWorkflowPublicationApprovalArtifact } from '@/dev/testkit/fixtures/workflowPublicationApprovalFixture';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { normalizePlainMachineRow } from '@/sync/domains/machines/normalizePlainMachineRow';
@@ -1102,7 +1103,10 @@ async function publishApprovalSessionFixture(session: Session, serverId: string)
   return published;
 }
 
-async function renderScreen(element: React.ReactElement) {
+async function renderScreen(
+  element: React.ReactElement,
+  wrap: (element: React.ReactElement) => React.ReactElement = element => element,
+) {
   await prepareApprovalFixture();
   if (currentArtifact && cachedArtifact !== currentArtifact) {
     cachedArtifact = currentArtifact;
@@ -1130,8 +1134,9 @@ async function renderScreen(element: React.ReactElement) {
   }
   const props = element.props as { serverId?: string; artifactId?: string };
   const { ModalProvider } = await import('@/modal');
-  const screen = await renderUiScreen(<ModalProvider>{React.isValidElement<{ serverId?: string }>(element) && props.serverId && homeIds[props.serverId]
-    ? React.cloneElement(element, { serverId: homeIds[props.serverId] }) : element}</ModalProvider>);
+  const resolvedElement = React.isValidElement<{ serverId?: string }>(element) && props.serverId && homeIds[props.serverId]
+    ? React.cloneElement(element, { serverId: homeIds[props.serverId] }) : element;
+  const screen = await renderUiScreen(<ModalProvider>{wrap(resolvedElement)}</ModalProvider>);
   if (props.artifactId) await vi.waitFor(() => expect(screen.getTextContent().length).toBeGreaterThan(0));
   return screen;
 }
@@ -1178,6 +1183,91 @@ const approvalDetailScreenModule = await import('./ApprovalDetailScreen');
 await import('@/components/ui/forms/valueRefs/presentSavedSecretReferencePicker');
 
 describe('ApprovalDetailScreen', () => {
+  it.each(['session', 'project', 'managed-project', 'retained-project', 'machine-only', 'wrong-machine'] as const)('opens a file write only with its workspace scope (%s)', async (scope) => {
+    const { WorkspaceNavigationProvider } = await import('@/components/appShell/workspace/WorkspaceNavigationContext');
+    const { registerMountedWorkspaceAction } = await import('@/components/appShell/workspace/workspaceActionRuntime');
+    const { createWorkspaceActionAdapter } = await import('@/components/appShell/workspace/workspaceActions');
+    const { createWorkspaceState, reduceWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
+    const { createWorkspaceNavigationAdapter } = await import('@/components/appShell/workspace/workspaceNavigationAdapter');
+    const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+    const { ApprovalDetailScreen } = approvalDetailScreenModule;
+    const rootPath = '/Users/leeroy/repo/docs';
+    const path = ' write #notes .md ';
+    const previousSessions = sessionFixturesByServerId;
+    const previousMachines = machineFixturesByServerId;
+    sessionFixturesByServerId = { ...previousSessions, 'srv_file_home': { 'session-1': createSessionFixture({
+      id: 'session-1', metadata: { path: '/Users/leeroy/repo', machineId: scope === 'wrong-machine' ? 'machine-2' : 'machine-target' },
+    }) } };
+    machineFixturesByServerId = { ...previousMachines, 'srv_file_home': createMachineFixtures() };
+    onTestFinished(() => { sessionFixturesByServerId = previousSessions; machineFixturesByServerId = previousMachines; });
+    currentArtifact = null;
+    await prepareApprovalFixture();
+    const serverId = homeIds['srv_file_home'];
+    expect(serverId).not.toBe(account.serverId);
+    const artifactId = await createAgentApprovalRequest({
+      serverId, actionId: 'daemon.filesystem.writeFile',
+      actionInput: { rootPath, path: `${rootPath}/${path}`, content: 'Proposed contents',
+        ...(scope === 'managed-project' ? { workspace: { v: 2, kind: 'managed', workspaceId: 'checkout',
+          managedId: 'guest', serverId, rootPath, controller: { machineId: 'machine-target', installationId: 'installation' } } } : {}) },
+      actionRequestId: 'request-file-write',
+      ...(scope === 'session' || scope === 'wrong-machine'
+        ? { defaultSessionId: 'session-1', defaultSessionMachineId: 'machine-target',
+          externalActionTarget: { kind: 'session', sessionId: 'session-1' } as const }
+        : { externalActionTarget: { kind: 'machine', machineId: 'machine-target',
+          ...(scope === 'project' ? { project: { machineId: 'machine-target', directory: '/Users/leeroy/repo', workspaceRefId: 'checkout' } } : {}) } as const }),
+    });
+    const produced = ApprovalRequestV2Schema.parse(JSON.parse(homes.artifacts(serverId).readPlainBody(artifactId)!));
+    expect(produced.executionOriginV1.serverIdentityId).toBe('srv_file_home');
+    if (scope === 'retained-project' || scope === 'machine-only') {
+      const activeWorkspace = { id: 'wrong-home-checkout', serverId: account.serverId,
+        machineId: 'machine-target', rootPath, label: null, createdAtMs: 1, lastOpenedAtMs: null };
+      applyProjectAccountRowsFixture(storage, { workspaceRefs: [activeWorkspace] });
+      homes.answer(serverId, 'POST /v1/account/project-rows/list', { body: createPlainProjectAccountRowListFixture({
+        workspaceRefs: scope === 'retained-project' ? [{ ...activeWorkspace, id: 'checkout', serverId }] : [],
+      }) });
+      expect(produced.executionOriginV1.target).toEqual({ kind: 'machine', machineId: 'machine-target' });
+    }
+    let state = createWorkspaceState({ id: 'inbox', target: { kind: 'inbox', params: {} }, pinned: true, preview: false });
+    const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
+    const commit = vi.fn<(href: string) => void>();
+    const navigation = createWorkspaceNavigationAdapter({
+      getState: () => state, getCatalog: () => catalog, dispatch: action => { state = reduceWorkspaceState(state, action); },
+      createId: () => 'file-tab', onChange() {}, transport: { commit },
+    });
+    const execute = createWorkspaceActionAdapter({ getState: () => state, navigation, readCanvas: () => null, createId: () => 'file-tab' });
+    onTestFinished(registerMountedWorkspaceAction(async request => execute(request.actionId, request.input, request.context)));
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId={artifactId} serverId={serverId} />, element =>
+      <WorkspaceNavigationProvider value={{ active: true, state, canGoBack: false, canGoForward: false,
+        openHref: navigation.openHref, activateTab() {}, closeTab() {}, closeTabs() {}, dispatch() {},
+        navigationForTab: () => ({ push() {}, replace() {}, back() {} }), registerBackStep: () => () => {}, back() {}, forward() {} }}>
+        {element}
+      </WorkspaceNavigationProvider>);
+    await vi.waitFor(() => expect(screen.findByTestId('approvals.header')).not.toBeNull());
+    if (scope === 'machine-only') {
+      await vi.waitFor(() => expect(homes.requestsFor('/v1/account/project-rows/list')
+        .some(request => request.serverUrl === 'https://srv_file_home.approval.test')).toBe(true));
+    }
+    if (scope === 'machine-only' || scope === 'wrong-machine') {
+      expect(screen.findByTestId('approvals.open-file')).toBeNull();
+      return;
+    }
+    await vi.waitFor(() => expect(screen.findByTestId('approvals.open-file')).not.toBeNull());
+    await screen.pressByTestIdAsync('approvals.open-file');
+    await vi.waitFor(() => expect(commit).toHaveBeenCalled());
+    const opened = new URL(commit.mock.lastCall![0], 'https://approval-detail.test');
+    if (scope === 'session') {
+      expect(opened.pathname).toBe('/session/session-1');
+      expect(opened.searchParams.get('path')).toBe(path);
+    } else {
+      expect(opened.pathname).toContain('/projects/checkout');
+      expect(opened.searchParams.get('initialFile')).toBe(path);
+    }
+    expect(opened.searchParams.get('serverId')).toBe(serverId);
+    expect(opened.searchParams.get('rootPath')).toBe(rootPath);
+    expect(opened.searchParams.get('fileView')).toBe('view');
+    expect(JSON.parse(homes.artifacts(serverId).readPlainBody(artifactId)!)).toMatchObject({ status: 'open' });
+  });
+
   it('p291 puts Approve before Decline in the phone approval footer', async () => {
     const { Dimensions } = await import('react-native');
     const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });

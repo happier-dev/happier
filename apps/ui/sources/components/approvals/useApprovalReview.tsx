@@ -76,6 +76,7 @@ import { SECRET_REQUEST_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1
 import { isResetCreditNotUsed } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryOperationFailureAlert';
 import { readConfidentialFillSettlement, resolveConfidentialFillOutcome } from './confidentialSecretApprovalModel';
 import { useActionApprovalReview, readApprovalCannotRunReason, readApprovalWithheldHint } from './actionApprovalReview';
+import type { ApprovalWorkspaceFileContext } from './useApprovalWorkspaceFileTarget';
 import { useComputerApprovalChoice, type ComputerApprovalDecisionOptions } from './useComputerApprovalChoice';
 import { useEnvironmentBindingApprovalChoice } from './useEnvironmentBindingApprovalChoice';
 import { openComputerTargetPickerForSession } from '@/components/computer/openComputerTargetPickerForSession';
@@ -159,6 +160,7 @@ type ApprovalReviewResult =
       requestGroup: React.ReactElement | null;
       statusFollowsFacts: boolean;
       sections: React.ReactElement;
+      workspaceFile: ApprovalWorkspaceFileContext | null;
       decision: React.ReactElement | null;
       pinDecision: boolean;
       workspaceSyncReview: React.ReactElement | null;
@@ -450,6 +452,8 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
   const { resolution: approvalScopeResolution, binding: approvalAccountLifetime } = useServerCredentialAccountScopeBinding(approvalServerId);
   const builtInExecutionOrigin = parsed?.kind === 'built_in' && parsed.request.v === 2
     ? parsed.request.executionOriginV1 : undefined;
+  const workspaceFile = !homeUnavailable && replayRoute && approvalAccountLifetime && builtInExecutionOrigin && review?.workspaceFileSource
+    ? { source: review.workspaceFileSource, origin: builtInExecutionOrigin, home: replayRoute, account: approvalAccountLifetime } : null;
   const causingAccountId = readApprovalCausingAccountId(builtInExecutionOrigin);
   const causingAccount = useScopedSharingRead(causingAccountId, approvalServerId, async (scope, signal, _isCurrent, lifetime) => {
     if (!causingAccountId) return null;
@@ -1088,7 +1092,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
     /** The request group says something beyond its status: a failure, why it cannot run, or an unreachable Home. */
     requestNotice,
     requestGroup: statusInHeader && !requestNotice ? null : requestGroup, statusFollowsFacts, sections, decision, pinDecision,
-    workspaceSyncReview, requesterContext, requesterConfirmationSection, confidential,
+    workspaceFile, workspaceSyncReview, requesterContext, requesterConfirmationSection, confidential,
     /** "Next time in this Session", placed right above the decision by each host. */
     sessionConsent,
     /** The parsed request this review reads, for a host that presents its facts in its own words. */
