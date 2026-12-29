@@ -232,11 +232,12 @@ export function SessionRemotePermissionGrantsView(props: Readonly<{
             }
 
             const parsed = SessionPermissionRemoteGrantRevokeOutputV1Schema.safeParse(result.result);
-            if (parsed.success && parsed.data.status === 'rejected') {
-                setOperationIssue({ kind: 'revoke', code: parsed.data.code });
+            const outcome = parsed.success ? parsed.data : null;
+            if (outcome?.status === 'rejected') {
+                setOperationIssue({ kind: 'revoke', code: outcome.code });
                 return;
             }
-            if (!parsed.success || parsed.data.grantId !== grant.grantId) {
+            if (outcome?.grantId !== grant.grantId) {
                 setOperationIssue({ kind: 'revoke' });
                 return;
             }
