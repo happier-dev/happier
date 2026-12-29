@@ -24626,7 +24626,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.input.result.get`
 
-**Get Session input result** — Read one original input’s host-proven native start and current result without waiting, or select projection: reply for its live Ask reply custody (including queued originals).
+**Get Session input result** — Read one original input’s host-proven native start and current result as a snapshot or wait on it with timeoutSeconds. Select projection: reply for live Ask reply custody (including queued originals).
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -24639,6 +24639,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sessionId` (select, required): Session id
 - `localId` (text, required): Input local id
 - `projection` (select): What to read
+- `timeoutSeconds` (integer): Timeout seconds
 
 ## `session.instructions.set`
 
@@ -30310,7 +30311,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `target.serverId` (text): Home
 - `target.sessionId` (text): Session
 - `record` (json): Record
-- `clientId` (text): Client id
+- `clientId` (json): Client id
+- `requireSavedRecord` (json): Require saved record
 
 ## `ui.side_chat.switch`
 

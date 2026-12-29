@@ -2079,6 +2079,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.transportSocketOutcome": "此机器在线时接收消息",
   "plugins.channels.surface.tryAgain": "再试一次",
   "plugins.channels.surface.updateRequired": "请更新此机器上的 Happier 以管理它的连接。",
+  "plugins.channels.surface.updateRequiredTitle": "需要更新",
   "plugins.channels.surface.updateUnavailableDescription": "你的某台电脑开机后就会完成此操作。你无需再做任何事。",
   "plugins.channels.surface.updateUnavailableTitle": "正在删除此连接",
   "plugins.channels.surface.useChannel": "使用频道",

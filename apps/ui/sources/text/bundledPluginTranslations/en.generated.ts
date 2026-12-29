@@ -2079,6 +2079,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.transportSocketOutcome": "Receives messages while this machine is online",
   "plugins.channels.surface.tryAgain": "Try again",
   "plugins.channels.surface.updateRequired": "Update Happier on this machine to manage its connections.",
+  "plugins.channels.surface.updateRequiredTitle": "Update required",
   "plugins.channels.surface.updateUnavailableDescription": "One of your computers finishes this as soon as it’s on. You don’t have to do anything else.",
   "plugins.channels.surface.updateUnavailableTitle": "This connection is being deleted",
   "plugins.channels.surface.useChannel": "Use channel",

@@ -2079,6 +2079,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.transportSocketOutcome": "Получает сообщения, пока эта машина в сети",
   "plugins.channels.surface.tryAgain": "Попробуйте еще раз",
   "plugins.channels.surface.updateRequired": "Обновите Happier на этом компьютере, чтобы управлять его подключениями.",
+  "plugins.channels.surface.updateRequiredTitle": "Требуется обновление",
   "plugins.channels.surface.updateUnavailableDescription": "Один из ваших компьютеров завершит это, как только включится. Больше ничего делать не нужно.",
   "plugins.channels.surface.updateUnavailableTitle": "Это подключение удаляется",
   "plugins.channels.surface.useChannel": "Использовать канал",

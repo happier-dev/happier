@@ -11,6 +11,7 @@ export type SessionTranscriptsActionInputById = {
         sessionId: SessionTargetV1<true>;
         localId: string;
         projection?: 'reply' | undefined;
+        timeoutSeconds?: number | undefined;
     };
     readonly "session.transcript.get": {
         sessionId: string;
