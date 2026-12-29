@@ -163,7 +163,7 @@ describe('plugin resource custody through real Account and resource wiring', () 
                 const row = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{ resourceId: input.resourceId,
                     encryptionMode: mode, storedContent: input.storedContent, recipientEnvelope: envelope ? {
                         encryptedDataKey: envelope.encryptedDataKey, recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } : null,
-                    entry: { ref, source: 'shared_resource', relationship: 'owner', ownerAccountId: 'plugin-owner', name: input.displayName,
+                    entry: { ref, source: 'shared_resource', relationship: 'owner', ownerAccountId: 'plugin-owner', name: input.displayName ?? null,
                         kind: input.kind, revision: 1, materialStatus: 'ready', deploymentReferenceState: 'unreferenced',
                         capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] }).resources[0]!;
                 resources.set(input.resourceId, row);
@@ -459,7 +459,7 @@ describe('plugin resource custody through real Account and resource wiring', () 
             expect(resolveAccountSettingsPluginSecretBinding(raw, { pluginId: 'acme.example', localId: 'token' })?.createdForBinding).toBe(false);
             resources.set(created.resourceId, { ...created, storedContent: mode === 'plain'
                 ? { t: 'encrypted', c: 'AAAA' }
-                : { t: 'plain', v: { v: 1, name: created.entry.name!, kind: 'other', value: 'mismatched-fixture' } } });
+                : { t: 'plain', v: { v: 1, name: 'Mismatched fixture', kind: 'other', value: 'mismatched-fixture' } } });
             await expect(custody.get('token')).rejects.toMatchObject({ code: 'plugin_secret_custody_unavailable' });
             await expect(shared.readSavedSecret(created.entry.ref, { resourceRevision: 1 }))
                 .rejects.toBeDefined();

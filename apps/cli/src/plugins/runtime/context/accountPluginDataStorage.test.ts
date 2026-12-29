@@ -9,6 +9,7 @@ import tweetnacl from 'tweetnacl';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { CHANNEL_DELIVERIES_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1,
@@ -1269,18 +1270,26 @@ describe('Account plugin Data storage host', () => {
             const previous = row('previous', previousRoot);
             const sharingResource = historyResult === 'sharing-resource' || historyResult === 'sharing-resource-401';
             const sharedResource = async (stored: typeof current, root: Uint8Array, ownerAccountId: string): Promise<PluginCollectionSharingResourceV1> => {
-                const wrappingRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(root));
-                wrappingRecipient.secretKey.fill(0);
                 const dataKey = tweetnacl.randomBytes(32);
                 const encrypted = collectionCodec.encodePluginCollectionLogicalValueV1({ contract: admitted,
                     isValidLogicalValue: (value): value is typeof value => true,
                     value: { id: stored.rowId, status: 'open', privateNote: stored.rowId }, encryptionMode: 'e2ee',
                     material: null, writePolicy: null, resourceDataKey: dataKey, ownerAccountId, randomBytes: tweetnacl.randomBytes });
                 if (encrypted.status !== 'encoded') throw new Error('Expected the sharing row writer to encode the fixture');
-                const { encryptedDataKey } = await sealAccountRecipientDataKey({ purpose: 'collection', dataKey,
-                    randomBytes: tweetnacl.randomBytes, recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1({
-                        ...binding, xWingDraft11Pk: wire(wrappingRecipient.publicKey),
-                    }) } });
+                let encryptedDataKey: string;
+                if (ownerAccountId === accountId) {
+                    const envelope = sealOwnResourceDataKeyEnvelopeV1({ purpose: 'collection', dataKey,
+                        contentRoot: root, randomBytes: tweetnacl.randomBytes });
+                    encryptedDataKey = Buffer.from(envelope).toString('base64');
+                } else {
+                    const wrappingRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(root));
+                    wrappingRecipient.secretKey.fill(0);
+                    const sealed = await sealAccountRecipientDataKey({ purpose: 'collection', dataKey,
+                        randomBytes: tweetnacl.randomBytes, recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1({
+                            ...binding, xWingDraft11Pk: wire(wrappingRecipient.publicKey),
+                        }) } });
+                    encryptedDataKey = sealed.encryptedDataKey;
+                }
                 dataKey.fill(0);
                 return { ownerAccountId, pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, rowId: stored.rowId,
                     access: ownerAccountId === accountId ? 'owner' : 'edit', encryptionMode: 'e2ee', encryptedDataKey,
@@ -2734,16 +2743,14 @@ describe('Account plugin Data storage host', () => {
                 env.patch({ HAPPIER_HOME_DIR: directory, ...Object.fromEntries(CLI_HOME_SELECTION_ENV_KEYS.map(key => [key, undefined])),
                     HAPPIER_SERVER_URL: home.origin });
                 config.reloadConfiguration();
-                const { createResourceDataKey, requireOwnAccountSealRecipient } = await import('@/api/encryption/resourceDataKey');
+                const { createResourceDataKey } = await import('@/api/encryption/resourceDataKey');
                 const { persistTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
                 const { readStoredCredentialsForServerId } = await import('@/persistence');
                 await persistTerminalEnrollmentCredential({ token, runtimeOrigin: home.origin,
                     opened: { type: 'rotatedContent', contentRoot: account.contentRoot, recoveryLocator: account.locator, authenticated: true } });
                 const credentials = (await readStoredCredentialsForServerId(config.configuration.activeServerId))!;
                 const original = { token, encryption: { type: 'legacy' as const, secret: account.original } };
-                const accountRecipient = await requireOwnAccountSealRecipient({ credentials: original, homeId, accountId,
-                    signedXWingRecipient: account.originalCurrentness.signedXWingRecipient });
-                const key = await createResourceDataKey({ credentials: original, mode: 'e2ee', accountRecipient, purpose: 'collection' });
+                const key = await createResourceDataKey({ credentials: original, mode: 'e2ee', suite: 'self', purpose: 'collection' });
                 if (key.mode !== 'e2ee') throw new Error('Expected the original Collection resource key');
                 const encoded = collectionCodec.encodePluginCollectionLogicalValueV1({ contract: admitted,
                     isValidLogicalValue: (value): value is typeof value => true,
