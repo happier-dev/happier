@@ -2838,6 +2838,7 @@ export const english = {
             unknown: 'Not answering',
         },
         empty: { title: ({ machine }: { machine: string }) => `Nothing runs on ${machine} for you yet`, body: 'Apps Happier deploys here, and services you choose to watch, show up in this list with their health and logs.' },
+        noVisibleServices: "No services are visible to you",
         offline: { title: ({ machine }: { machine: string }) => `${machine} is offline`, body: 'Services show up here when it’s back.' },
         unavailable: { title: ({ machine }: { machine: string }) => `Services can’t be listed on ${machine}`, body: 'Happier couldn’t read this machine’s services. Nothing changed; try again in a moment.', unsupported: 'This machine’s Happier doesn’t list services yet. Update Happier on it, then come back.' },
         error: { title: 'Couldn’t read services', body: ({ machine }: { machine: string }) => `${machine} didn’t answer. Services keep running; nothing changed.` },

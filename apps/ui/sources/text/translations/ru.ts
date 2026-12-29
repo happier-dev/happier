@@ -22303,6 +22303,7 @@ settingsSession: {
       settingsSections: deploymentSettingsTranslations['ru'],
         platformLink: deploymentPlatformLinkTranslations['ru'],
         targetLinkShareDescription: "Гости могут просматривать базу данных и квитанции этой связи, в том числе после повторной привязки или переноса. Редактировать они не могут.",
+        linkGuestScope: "Вам видны связи, которыми с вами поделились, а остальная часть этого окружения закрыта.",
         promotion: deploymentPromotionTranslations['ru'],
         healthTitle: "Состояние",
         healthUp: "Работает",

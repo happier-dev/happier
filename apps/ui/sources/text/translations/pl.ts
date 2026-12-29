@@ -22173,6 +22173,7 @@ settingsSession: {
       settingsSections: deploymentSettingsTranslations['pl'],
         platformLink: deploymentPlatformLinkTranslations['pl'],
         targetLinkShareDescription: "Goście mogą odczytywać bazę danych i potwierdzenia tego połączenia, również po ponownym połączeniu lub przeniesieniu. Nie mogą edytować.",
+        linkGuestScope: "Możesz zobaczyć udostępnione Ci powiązania, a reszta tego środowiska jest prywatna.",
         promotion: deploymentPromotionTranslations['pl'],
         healthTitle: "Stan",
         healthUp: "Działa",

@@ -14684,6 +14684,7 @@ const machineDetailPageTranslations = { ca: translated({
                 unknown: 'No respon',
             },
             empty: { title: ({ machine }) => `Encara no s’executa res a ${machine} per a tu`, body: 'Les apps que Happier desplega aquí i els serveis que tries vigilar apareixen en aquesta llista amb el seu estat i els seus logs.' },
+            noVisibleServices: "No hi ha cap servei visible per a tu",
             offline: { title: ({ machine }) => `${machine} està fora de línia`, body: 'Els serveis apareixeran aquí quan torni.' },
             unavailable: { title: ({ machine }) => `No es poden llistar els serveis a ${machine}`, body: 'Happier no ha pogut llegir els serveis d’aquesta màquina. No ha canviat res; torna-ho a provar d’aquí a un moment.', unsupported: 'Happier en aquesta màquina encara no llista serveis. Actualitza-hi Happier i torna.' },
             error: { title: 'No s’han pogut llegir els serveis', body: ({ machine }) => `${machine} no ha respost. Els serveis continuen funcionant; no ha canviat res.` },

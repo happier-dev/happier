@@ -22274,6 +22274,7 @@ settingsSession: {
       settingsSections: deploymentSettingsTranslations['ja'],
         platformLink: deploymentPlatformLinkTranslations['ja'],
         targetLinkShareDescription: "ゲストはこのリンクのデータベースと履歴を閲覧できます（再リンクや移動後も同様）。編集はできません。",
+        linkGuestScope: "共有されたリンクだけを表示でき、この環境の残りの部分は非公開です。",
         promotion: deploymentPromotionTranslations['ja'],
         healthTitle: "ヘルス",
         healthUp: "正常",

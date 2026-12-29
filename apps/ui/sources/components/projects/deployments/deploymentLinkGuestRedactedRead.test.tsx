@@ -6,6 +6,7 @@ import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
 import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { act, standardCleanup } from '@/dev/testkit';
 import { renderAccountScreen as renderScreen } from '@/dev/testkit/render/renderAccountScreen';
@@ -36,6 +37,8 @@ await loadSyncSingletonForTests();
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
 const { DeploymentEnvironmentDetail } = await import('./DeploymentEnvironmentDetail');
+const { useDeploymentAccountController } = await import('./useDeploymentProject');
+const { publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
 
 describe('Q020 Link-only Guest redacted Environment transport & detail view', () => {
     const serverIdentityId = 'srv_redacted_link_guest';
@@ -193,6 +196,7 @@ describe('Q020 Link-only Guest redacted Environment transport & detail view', ()
             await vi.waitFor(() => {
                 expect(screen.findByTestId('project-deployments.environment.redacted')).toBeTruthy();
             });
+            expect(screen.getTextContent()).toContain('You can see the links shared with you, and the rest of this environment is private.');
             expect(screen.findByTestId(`project-deployments.environment.data.database.${dataLink.id}`)).toBeTruthy();
             expect(screen.findByTestId('project-deployments.environment.data.add')).toBeNull();
             expect(screen.findByTestId('project-deployments.environment.deploy')).toBeNull();
@@ -202,6 +206,67 @@ describe('Q020 Link-only Guest redacted Environment transport & detail view', ()
             expect(openedDatabases).toEqual([dataLink.id]);
         } finally {
             controller.retire();
+        }
+    });
+
+    it('shows the existing refusal on the open Guest page when Home publishes a withdrawn Link grant', async () => {
+        const environment = createDeploymentEnvironmentHeaderV1({
+            id: 'env-revoked-link',
+            serverId: serverIdentityId,
+            contentArtifactId: 'private-environment-artifact',
+            contentRedacted: true,
+        });
+        const link = createDeploymentTargetLinkHeaderV1({
+            id: 'revoked-link',
+            environmentId: environment.id,
+            role: 'data',
+            source: { kind: 'plugin', contribution: { pluginId: 'happier.neon', localId: 'database' } },
+            targetKind: 'managed',
+            machines: [],
+            members: [],
+            contentArtifactId: 'revoked-link-artifact',
+        });
+        let granted = true;
+        const path = `/v1/deployments/environments/${environment.id}`;
+        homes.answer(serverId, path, {
+            select: () => granted
+                ? { body: { ok: true, environment, targetLinks: [link] } }
+                : { status: 403, body: { ok: false, error: 'deployment_access_denied' } },
+        });
+        const context = await captureLazyActionAccountContext(serverId);
+        const demand = { mounted: true, visible: true, focused: true };
+        function GuestPage() {
+            const controller = useDeploymentAccountController(context.accountLifetime, true, demand, environment.id);
+            return <DeploymentEnvironmentDetail controller={controller} environmentId={environment.id} demand={demand}
+                accountId={guestAccountId} serverId={serverId} phone={false} onOpenReceipt={() => {}}
+                deploy={null} review={{ pendingId: null, open() {}, request() {} }} lifetime={context.accountLifetime} />;
+        }
+
+        try {
+            await context.createArtifactDocument({
+                artifactId: link.contentArtifactId!,
+                header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Billing Postgres' },
+                body: JSON.stringify({ data: { engine: 'postgres' } }),
+            });
+            const screen = await renderScreen(<GuestPage />);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Shared environment'));
+            granted = false;
+            const reads = () => homes.requests.filter(request => request.path.split('?')[0] === path).length;
+            const before = reads();
+            await act(async () => {
+                await publishHomeAccountChangeWake(serverId, { t: 'account-change', changeKinds: ['artifact'],
+                    entityIds: [link.contentArtifactId!], artifactKinds: [DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1] }, 'socket');
+            });
+            expect(reads()).toBe(before);
+            await act(async () => {
+                await publishHomeAccountChangeWake(serverId, { t: 'account-change', changeKinds: ['artifact'],
+                    entityIds: [link.contentArtifactId!], artifactKinds: [DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1] }, 'socket');
+            });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Couldn’t open this environment'));
+            expect(screen.findByTestId('project-deployments.environment.redacted')).toBeNull();
+            expect(reads()).toBe(before + 1);
+        } finally {
+            context.dispose();
         }
     });
 

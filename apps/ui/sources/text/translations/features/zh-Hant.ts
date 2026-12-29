@@ -14600,6 +14600,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 unknown: '無回應',
             },
             empty: { title: ({ machine }) => `${machine} 上還沒有為你執行的內容`, body: 'Happier 在此部署的應用程式和你選擇關注的服務，會連同健康狀態和日誌顯示在這裡。' },
+            noVisibleServices: "沒有你可以查看的服務",
             offline: { title: ({ machine }) => `${machine} 已離線`, body: '機器重新連線後，服務會顯示在這裡。' },
             unavailable: { title: ({ machine }) => `無法列出 ${machine} 上的服務`, body: 'Happier 無法讀取這台機器的服務。沒有任何變更；請稍後再試。', unsupported: '這台機器上的 Happier 還無法列出服務。請在其上更新 Happier 後再回來。' },
             error: { title: '無法讀取服務', body: ({ machine }) => `${machine} 沒有回應。服務仍在執行；沒有任何變更。` },

@@ -347,8 +347,8 @@ function MachineServicesList(
           ) : list.rows?.length === 0 ? (
             // The Services catalogue scene (as the Services page's own empty states), with its two ways to add as one group (B4).
             <SurfaceStateCard testID="machine-services-empty" kind="empty" iconName="hard-drives" scene="nothingListening"
-              title={t('machineServices.empty.title', { machine: machineName })}
-              reason={t('machineServices.empty.body')}
+              title={recipient ? t('machineServices.noVisibleServices') : t('machineServices.empty.title', { machine: machineName })}
+              reason={recipient ? undefined : t('machineServices.empty.body')}
               {...(recipient ? {} : { action: { label: t('machineServices.deployHere'), onPress: deployHere, testID: 'machine-services-deploy-here' } })}
               // With the sentence gone (answered empty) its two ways to add stand here, so the first Watch starts here too (lab `services/empty`).
               {...(answeredEmpty ? { actionFooter: recipient ? recipientLine

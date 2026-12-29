@@ -14693,6 +14693,7 @@ const machineDetailPageTranslations = { de: translated({
                 unknown: 'Antwortet nicht',
             },
             empty: { title: ({ machine }) => `Auf ${machine} läuft noch nichts für dich`, body: 'Apps, die Happier hier bereitstellt, und Dienste, die du beobachtest, erscheinen hier mit Zustand und Logs.' },
+            noVisibleServices: "Für dich sind keine Dienste sichtbar",
             offline: { title: ({ machine }) => `${machine} ist offline`, body: 'Die Dienste erscheinen hier, sobald er wieder da ist.' },
             unavailable: { title: ({ machine }) => `Dienste auf ${machine} können nicht aufgelistet werden`, body: 'Happier konnte die Dienste dieses Rechners nicht lesen. Nichts wurde geändert; versuche es gleich noch einmal.', unsupported: 'Happier auf diesem Rechner listet noch keine Dienste. Aktualisiere Happier dort und komm dann zurück.' },
             error: { title: 'Dienste konnten nicht gelesen werden', body: ({ machine }) => `${machine} hat nicht geantwortet. Die Dienste laufen weiter; nichts wurde geändert.` },

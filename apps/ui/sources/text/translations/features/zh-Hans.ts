@@ -14579,6 +14579,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 unknown: '无响应',
             },
             empty: { title: ({ machine }) => `${machine} 上还没有为你运行的内容`, body: 'Happier 在此部署的应用和你选择关注的服务会连同健康状态和日志显示在这里。' },
+            noVisibleServices: "没有你可以查看的服务",
             offline: { title: ({ machine }) => `${machine} 已离线`, body: '机器重新连接后，服务会显示在这里。' },
             unavailable: { title: ({ machine }) => `无法列出 ${machine} 上的服务`, body: 'Happier 无法读取这台机器的服务。没有任何更改；请稍后重试。', unsupported: '这台机器上的 Happier 还不能列出服务。请在其上更新 Happier 后再回来。' },
             error: { title: '无法读取服务', body: ({ machine }) => `${machine} 没有响应。服务仍在运行；没有任何更改。` },

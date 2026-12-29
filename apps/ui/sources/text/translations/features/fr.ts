@@ -14717,6 +14717,7 @@ const machineDetailPageTranslations = { fr: translated({
                 unknown: 'Ne répond pas',
             },
             empty: { title: ({ machine }) => `Rien ne tourne encore sur ${machine} pour vous`, body: 'Les apps que Happier déploie ici et les services que vous choisissez de surveiller apparaissent ici avec leur état et leurs logs.' },
+            noVisibleServices: "Aucun service ne vous est visible",
             offline: { title: ({ machine }) => `${machine} est hors ligne`, body: 'Les services apparaîtront ici à son retour.' },
             unavailable: { title: ({ machine }) => `Impossible de lister les services sur ${machine}`, body: 'Happier n’a pas pu lire les services de cette machine. Rien n’a changé ; réessayez dans un instant.', unsupported: 'Happier sur cette machine ne liste pas encore les services. Mettez Happier à jour dessus, puis revenez.' },
             error: { title: 'Impossible de lire les services', body: ({ machine }) => `${machine} n’a pas répondu. Les services continuent de tourner ; rien n’a changé.` },

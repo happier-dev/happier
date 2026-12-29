@@ -22,6 +22,7 @@ const NO_COUNTS: ReadonlyMap<string, MachinePageTabCount> = new Map();
 export function machinePageTabCounts(
   input: Readonly<{
     online: boolean | null;
+    isShared?: boolean;
     managedServices: MachineManagedServicesSummaryV1 | null;
     updates: MachineUpdatesPageEntry['observation'];
     /** Unknown until the person opens and acquires this Machine's inventory. */
@@ -30,7 +31,7 @@ export function machinePageTabCounts(
 ): ReadonlyMap<string, MachinePageTabCount> {
   if (input.online !== true) return NO_COUNTS;
   const counts = new Map<string, MachinePageTabCount>();
-  const services = input.managedServices;
+  const services = input.isShared ? null : input.managedServices;
   if (services && services.failing > 0)
     counts.set('services', {
       count: String(services.failing),
@@ -54,6 +55,7 @@ export function machinePageTabCounts(
 export function useMachinePageTabCounts(
   serverId: string,
   machineId: string,
+  isShared: boolean,
   inventoryAttentionCount: number | null = null,
 ): ReadonlyMap<string, MachinePageTabCount> {
   const online = useMachinePageOnline();
@@ -73,11 +75,12 @@ export function useMachinePageTabCounts(
     () =>
       machinePageTabCounts({
         online,
+        isShared,
         managedServices: managedServices ?? null,
         updates,
         inventoryAttentionCount,
       }),
-    [inventoryAttentionCount, managedServices, online, updates],
+    [inventoryAttentionCount, isShared, managedServices, online, updates],
   );
 }
 

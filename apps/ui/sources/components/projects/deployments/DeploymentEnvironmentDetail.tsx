@@ -783,6 +783,9 @@ export const DeploymentEnvironmentDetail = React.memo(
             alwaysShowTitle
             leading={<DeploymentEnvironmentMark platform={null} />}
           />
+          {detail.environment.contentRedacted === true ? (
+            <ItemGroup surface="none" description={t('projects.deployments.linkGuestScope')} />
+          ) : null}
           {tab !== 'telemetry' ? (
             <DeploymentDataCard
               scope={{ serverId: props.serverId, accountId: props.accountId }}

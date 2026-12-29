@@ -24787,6 +24787,7 @@ const enProjects = {
       settingsSections: deploymentSettingsTranslations['en'],
       platformLink: deploymentPlatformLinkTranslations['en'],
       targetLinkShareDescription: "Guests can see this environment’s database and deploy receipts, even after it moves. They can’t change anything.",
+      linkGuestScope: "You can see the links shared with you, and the rest of this environment is private.",
       promotion: deploymentPromotionTranslations['en'],
       healthTitle: "Health",
       healthUp: "Passing",

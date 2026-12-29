@@ -14639,6 +14639,7 @@ const machineDetailPageTranslations = { ja: translated({
                 unknown: '応答なし',
             },
             empty: { title: ({ machine }) => `${machine} ではまだ何も動いていません`, body: 'Happier がここにデプロイしたアプリや、監視を選んだサービスが、状態とログとともにこの一覧に表示されます。' },
+            noVisibleServices: "表示できるサービスはありません",
             offline: { title: ({ machine }) => `${machine} はオフラインです`, body: 'マシンが再接続すると、ここにサービスが表示されます。' },
             unavailable: { title: ({ machine }) => `${machine} のサービスを一覧できません`, body: 'このマシンのサービスを読み取れませんでした。何も変わっていません。少し待ってからもう一度お試しください。', unsupported: 'このマシンの Happier はまだサービスを一覧できません。Happier を更新してから戻ってください。' },
             error: { title: 'サービスを読み取れませんでした', body: ({ machine }) => `${machine} が応答しませんでした。サービスは動き続けており、何も変わっていません。` },

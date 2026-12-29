@@ -1222,6 +1222,8 @@ describe('MachineServicesTab rendered production wiring', () => {
         expect(screen.findHostByTestId('machine-services-deploy-here')).toBeNull();
         expect(screen.findHostByTestId('machine-services-watch')).toBeNull();
         expect(screen.findHostByTestId('machine-services-recipient')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('No services are visible to you');
+        expect(screen.getTextContent()).not.toContain('services you choose to watch');
         // Said once: where the action would be, not again in the page's lede.
         expect(screen.tree.findAll(node => typeof node.type === 'string' && node.props.testID === 'machine-services-recipient')).toHaveLength(1);
         await list.publish(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [service('Web')] }));

@@ -246,7 +246,7 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
                 {/* The phone's tabs sit in the bar below, so the header keeps the strip's breath over whatever the tab opens with. */}
                 {cockpit ? <><MachinePhonePageStrip model={navigation.model} onSelect={onSelectPage} /><View style={styles.phoneBodyGap} /></> : tabs.length > 1 ? (
                     <MachinePageTabBar navigation={navigation} serverId={serverId} machineId={machineId}
-                        machineName={target.machineName} inventoryAttentionCount={inventoryAttention.count}
+                        machineName={target.machineName} isShared={machine?.isShared === true} inventoryAttentionCount={inventoryAttention.count}
                         onSelectPage={onSelectPage} customize={customize}
                         accessory={BarAccessory ? <MachinePageBarAccessory Component={BarAccessory} serverId={serverId} machineId={machineId}
                             params={tab.params} setParams={setTabParams} /> : null} />
@@ -341,18 +341,19 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
 }
 
 /** Only this tab chrome subscribes to counts; a crossing does not rerender the surrounding page. */
-function MachinePageTabBar({ navigation, serverId, machineId, machineName, inventoryAttentionCount, onSelectPage,
+function MachinePageTabBar({ navigation, serverId, machineId, machineName, isShared, inventoryAttentionCount, onSelectPage,
     customize, accessory }: Readonly<{
     navigation: ReturnType<typeof useMachinePageNavigation>;
     serverId: string;
     machineId: string;
     machineName: string;
+    isShared: boolean;
     inventoryAttentionCount: number | null;
     onSelectPage: (id: string) => void;
     customize: () => void;
     accessory: React.ReactNode;
 }>) {
-    const tabCounts = useMachinePageTabCounts(serverId, machineId, inventoryAttentionCount);
+    const tabCounts = useMachinePageTabCounts(serverId, machineId, isShared, inventoryAttentionCount);
     const tabDescriptor = (item: (typeof navigation.model.items)[number]) => ({ id: item.id, label: item.title,
         disabled: Boolean(item.disabledReason), unavailableReason: item.disabledReason ?? undefined, ...tabCounts.get(item.id) });
     return (
