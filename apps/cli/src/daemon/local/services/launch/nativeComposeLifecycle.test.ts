@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { execFile, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { promisify } from 'node:util';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { MachineServiceAccountingV1Schema } from '@happier-dev/protocol';
 import { MachineServiceNativeRuntimeFactsV1Schema } from '@happier-dev/protocol/local/services/nativeRuntimeFactsV1';
+import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
 import { projectNativeComposeReview } from '@/workspaces/projectSetup/nativeComposeReview';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -1187,21 +1187,7 @@ describe('Compose exact native resource lifetime', () => {
         const command = process.env.FX16_DOCKER_PATH!;
         const prefix: unknown = JSON.parse(process.env.FX16_DOCKER_ARGS ?? '[]');
         if (!Array.isArray(prefix) || !prefix.every((arg): arg is string => typeof arg === 'string')) throw new Error('Invalid Docker fixture prefix');
-        const execute = promisify(execFile);
-        // Installed OS process IO is the boundary. Native codec/control remain production code.
-        const io: Pick<ProjectNativeToolchainIo, 'run'> = { async run(request) {
-            try {
-                const result = await execute(request.command, [...request.args], { cwd: request.cwd, env: { ...process.env, ...request.env }, signal: request.signal });
-                return { exitCode: 0, stdout: result.stdout, stderr: result.stderr };
-            } catch (error) {
-                if (request.signal?.aborted) throw error;
-                if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'number'
-                    && 'stdout' in error && typeof error.stdout === 'string' && 'stderr' in error && typeof error.stderr === 'string') {
-                    return { exitCode: error.code, stdout: error.stdout, stderr: error.stderr };
-                }
-                throw error;
-            }
-        } };
+        const { environmentIo: io } = createProjectNativeIo();
         const compose = ['compose', '--project-name', project, '--file', file];
         const args = [...compose, 'up', '--detach', 'worker'];
         const run = (args: readonly string[]) => io.run({ command, args: [...prefix, ...args], cwd: root, env: {} });

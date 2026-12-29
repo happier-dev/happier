@@ -5,6 +5,7 @@ import { watch } from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
+import { PLUGIN_MANIFEST as typeScriptPluginManifest } from '@happier-dev/plugins-lang-typescript/manifest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DaemonLspQueryRequestSchema, DaemonLspQueryResponseSchema, DaemonLspSyncResponseSchema, DaemonLspWatchResponseSchema } from '@happier-dev/protocol/machines/languageIntelligence';
 import { DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_RAW_PAYLOAD_BYTES } from '@happier-dev/protocol/features/payload/capabilities/machineTunnelCapabilities';
@@ -674,8 +675,12 @@ describe('language intelligence composed host', () => {
             }
         });
     });
-    it.skipIf(process.env.HAPPIER_NATIVE_LSP_SMOKE !== '1')('runs native TypeScript 7.0.2 semantic rename, importer move, quick fix and guarded Undo', async () => {
-        expect(JSON.parse(await readFile(resolve('../../node_modules/@typescript/typescript-linux-x64/package.json'), 'utf8'))).toMatchObject({ version: '7.0.2' });
+    it.skipIf(process.env.HAPPIER_NATIVE_LSP_SMOKE !== '1')('runs native TypeScript semantic rename, importer move, quick fix and guarded Undo', async () => {
+        const dependency = typeScriptPluginManifest.contributes.managedDependencies.find(entry => entry.id === 'typescript-native');
+        const archive = dependency?.sources.find(source => source.kind === 'pinnedArchive');
+        if (archive?.kind !== 'pinnedArchive') throw new Error('The TypeScript language server has no pinned archive');
+        expect(JSON.parse(await readFile(resolve('../../node_modules/@typescript/typescript-linux-x64/package.json'), 'utf8')))
+            .toMatchObject({ version: archive.version });
         await withTempDir('happier-native-lsp-semantic-', async rootPath => {
             const source = 'export const greet = () => "hello";\n';
             const importer = 'import { greet } from "./a";\nexport const value = greet();\n';
