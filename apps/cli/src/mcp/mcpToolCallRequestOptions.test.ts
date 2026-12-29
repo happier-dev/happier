@@ -1,3 +1,4 @@
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { Client } from "@modelcontextprotocol/client";
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_MCP_TOOL_CALL_TIMEOUT_MS, reloadConfiguration } from '@/configuration';
@@ -27,6 +28,31 @@ describe('resolveMcpToolCallRequestTimeoutMs', () => {
 
     expect(resolveMcpToolCallRequestTimeoutMs({ toolName: 'get_status', args: {} })).toBe(DEFAULT_MCP_TOOL_CALL_TIMEOUT_MS);
     expect(DEFAULT_MCP_TOOL_CALL_TIMEOUT_MS).toBeGreaterThan(60_000);
+  });
+
+  it('uses each hosted Session’s admitted timeout and wait grace concurrently', async () => {
+    process.env.HAPPIER_MCP_TOOL_CALL_TIMEOUT_MS = '240000';
+    process.env.HAPPIER_MCP_EXECUTION_RUN_WAIT_TIMEOUT_GRACE_MS = '45000';
+    const calls = [
+      { toolName: 'get_status', args: {} },
+      { toolName: 'execution_run_wait', args: { runId: 'run_123', timeoutSeconds: 120 } },
+    ];
+    const readTimeouts = (timeout: string, grace: string) => runAddedHostedSession({
+      environment: {
+        HAPPIER_MCP_TOOL_CALL_TIMEOUT_MS: timeout,
+        HAPPIER_MCP_EXECUTION_RUN_WAIT_TIMEOUT_GRACE_MS: grace,
+      },
+      workingDirectory: '/workspace',
+      end: () => undefined,
+    }, async () => {
+      await Promise.resolve();
+      const callTool = vi.fn<Client['callTool']>().mockResolvedValue({ content: [] });
+      for (const call of calls) await callMcpToolWithResolvedTimeout({ client: { callTool }, ...call });
+      return callTool.mock.calls.map(([, options]) => options?.timeout);
+    });
+
+    await expect(Promise.all([readTimeouts('310000', '12000'), readTimeouts('430000', '26000')]))
+      .resolves.toEqual([[310_000, 132_000], [430_000, 146_000]]);
   });
 
   it('lets configuration env override the general MCP tool call timeout', async () => {

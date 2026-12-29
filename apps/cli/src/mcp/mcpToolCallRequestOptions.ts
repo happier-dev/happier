@@ -1,3 +1,4 @@
+import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import type { Client, RequestOptions, RequestMeta } from "@/mcp/sdk/client";
 import {
   MAX_SAFE_NODE_TIMEOUT_MS,
@@ -50,14 +51,6 @@ function readExecutionRunStartWaitTimeoutSeconds(args: unknown): number | null {
   return timeoutSeconds;
 }
 
-function resolveMcpToolCallDefaultTimeoutMs(): number {
-  return resolveMcpToolCallTimeoutMsFromEnv(process.env);
-}
-
-function resolveExecutionRunWaitMcpTimeoutGraceMs(): number {
-  return resolveExecutionRunWaitMcpTimeoutGraceMsFromEnv(process.env);
-}
-
 export function resolveMcpToolCallRequestTimeoutMs(params: Readonly<{
   toolName: string;
   args: unknown;
@@ -67,14 +60,17 @@ export function resolveMcpToolCallRequestTimeoutMs(params: Readonly<{
     : isExecutionRunStartToolName(params.toolName)
       ? readExecutionRunStartWaitTimeoutSeconds(params.args)
       : readObservationTimeoutSeconds(params.toolName, params.args);
+  const configuration = readHostedSessionScope()?.runtimeConfiguration;
   if (timeoutSeconds != null) {
+    const graceMs = configuration?.mcpExecutionRunWaitTimeoutGraceMs
+      ?? resolveExecutionRunWaitMcpTimeoutGraceMsFromEnv(process.env);
     const requestedWaitMs = Math.max(1, Math.floor(timeoutSeconds * 1_000));
     return Math.min(
-      requestedWaitMs + resolveExecutionRunWaitMcpTimeoutGraceMs(),
+      requestedWaitMs + graceMs,
       MAX_SAFE_NODE_TIMEOUT_MS,
     );
   }
-  return resolveMcpToolCallDefaultTimeoutMs();
+  return configuration?.mcpToolCallTimeoutMs ?? resolveMcpToolCallTimeoutMsFromEnv(process.env);
 }
 
 export async function callMcpToolWithResolvedTimeout(params: Readonly<{
