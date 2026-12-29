@@ -1,10 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { rm } from 'node:fs/promises';
 import type { FoundSkillDownloadRequestV1 } from '@happier-dev/protocol/prompts/library/skills/foundSkillTransferV1';
 
 import { resolveFoundSkillDownloadSource } from '@/prompts/skills/native/resolveFoundSkillDownloadSource';
 import type { DirectTransferServerLifecycle } from './directTransferServerLifecycle';
-import { createFileTransferPayloadSource } from './transferPayloadSource';
+import { publishPreparedDownloadSource } from './publishPreparedDownloadSource';
 
 /** Publish the scanner-authorized Found bundle through the incumbent export lifecycle. */
 export async function prepareFoundSkillExport(params: Readonly<{
@@ -21,30 +20,9 @@ export async function prepareFoundSkillExport(params: Readonly<{
       ...('code' in resolvedSource ? { code: resolvedSource.code } : {}),
     });
   }
-  const sourceOffsetBytes = 'sourceOffsetBytes' in resolvedSource.source
-    && typeof resolvedSource.source.sourceOffsetBytes === 'number'
-    ? resolvedSource.source.sourceOffsetBytes
-    : undefined;
-  const payloadSource = createFileTransferPayloadSource({
-    filePath: resolvedSource.source.filePath,
-    sizeBytes: resolvedSource.source.sizeBytes,
-    name: resolvedSource.source.name,
-    dispose: resolvedSource.source.deleteFileOnClose
-      ? async () => {
-          await rm(resolvedSource.source.filePath, { force: true }).catch(() => undefined);
-        }
-      : undefined,
-    ...(typeof sourceOffsetBytes === 'number' ? { sourceOffsetBytes } : {}),
-  });
-  const published = await params.lifecycle.publishTransferWhenReady({
+  return await publishPreparedDownloadSource({
+    lifecycle: params.lifecycle,
     transferId: `prompt-asset-download:${randomUUID()}`,
-    payloadSource,
+    source: resolvedSource.source,
   });
-  return {
-    transferId: published.transferId,
-    endpointCandidates: published.endpointCandidates,
-    expiresAt: published.expiresAt,
-    name: resolvedSource.source.name,
-    sizeBytes: resolvedSource.source.sizeBytes,
-  };
 }

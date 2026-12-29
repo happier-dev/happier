@@ -39,6 +39,7 @@ import type { DirectTransferExportPrepareRequest } from '@/api/machine/rpcHandle
 import type { DirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
 import type { PreparedFilesystemTransferScope } from '@/machines/transfer/preparedFilesystemTransferScope';
 import { prepareFoundSkillExport } from '@/machines/transfer/prepareFoundSkillExport';
+import { publishPreparedDownloadSource } from '@/machines/transfer/publishPreparedDownloadSource';
 import { resolveRegistryItemDownloadSource } from '@/registries/registryTransferPayload';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { prepareWorkspaceFileExport } from '@/machines/transfer/prepareWorkspaceFileExport';
@@ -1005,43 +1006,12 @@ export async function bootstrapMachineSyncRuntime(
               ...('code' in resolvedSource ? { code: resolvedSource.code } : {}),
             });
           }
-          const sourceOffsetBytes = 'sourceOffsetBytes' in resolvedSource.source
-            && typeof resolvedSource.source.sourceOffsetBytes === 'number'
-            ? resolvedSource.source.sourceOffsetBytes
-            : undefined;
-          const payloadSource = createFileTransferPayloadSource({
-            filePath: resolvedSource.source.filePath,
-            sizeBytes: resolvedSource.source.sizeBytes,
-            name: resolvedSource.source.name,
-            dispose: resolvedSource.source.deleteFileOnClose
-              ? async () => {
-                  await fs.rm(resolvedSource.source.filePath, { force: true }).catch(() => undefined);
-                }
-              : undefined,
-            ...(typeof sourceOffsetBytes === 'number'
-              ? { sourceOffsetBytes }
-              : {}),
+          const transferId = `${input.t === 'prompt_registry_download_v1'
+            ? 'prompt-registry-download'
+            : 'composer-media-inspection'}:${randomUUID()}`;
+          return await publishPreparedDownloadSource({
+            lifecycle: directPeerServerLifecycle, transferId, source: resolvedSource.source,
           });
-
-          const transferId = `${
-            input.t === 'prompt_registry_download_v1'
-              ? 'prompt-registry-download'
-              : input.t === 'composer_media_stage_inspect_v1'
-                  ? 'composer-media-inspection'
-                : 'workspace-file-download'
-          }:${randomUUID()}`;
-          const published = await directPeerServerLifecycle.publishTransferWhenReady({
-            transferId,
-            payloadSource,
-          });
-
-          return {
-            transferId: published.transferId,
-            endpointCandidates: published.endpointCandidates,
-            expiresAt: published.expiresAt,
-            name: resolvedSource.source.name,
-            sizeBytes: resolvedSource.source.sizeBytes,
-          };
         },
       }
     : null;
