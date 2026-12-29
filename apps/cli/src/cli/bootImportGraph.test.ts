@@ -59,6 +59,10 @@ const MEASURED_START: Record<Role, { modules: number; sourceBytes: number }> = {
   host: { modules: 5_585, sourceBytes: 54_610_659 },
   daemon: { modules: 8_467, sourceBytes: 83_902_472 },
 };
+// A splitting build makes every import() target its own entry file and cuts the shared code around
+// it: more files to read at each start and more memory for the build. One generated table with an
+// import() per public Protocol subpath once made 3,774 of 5,310.
+const MEASURED_LAZY_TARGETS = 1_827;
 // The host runs no daemon owner of its own; daemon modules reach it only through shared owners.
 const HOST_DAEMON_MODULE_BUDGET = 201;
 
@@ -103,6 +107,12 @@ describe('daemon, session host, Session runner preload and finite Action start g
       ]),
     ]));
     expect(eagerInference).toEqual({ preload: [], host: [], daemon: [], voice: [] });
+  });
+
+  it('keep the number of import() targets, each an entry file of the bundle, within budget', () => {
+    const targets = new Set(Object.values(inputs).flatMap(({ imports }) => imports
+      .filter(({ kind, external }) => kind === 'dynamic-import' && !external).map(({ path }) => path)));
+    expect(Math.max(0, targets.size - MEASURED_LAZY_TARGETS - HEADROOM.modules), `import() targets ${targets.size}`).toBe(0);
   });
 
   it('stay within each role start budget', () => {

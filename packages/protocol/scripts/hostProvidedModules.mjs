@@ -248,24 +248,16 @@ function renderSubpaths(provided) {
     provided.map(specifier => `    '${specifier}',\n`).join('')}]);\n`;
 }
 
+/**
+ * Static imports: a bundler makes every literal `import()` target its own entry
+ * file with an import for each chunk it reaches, for modules the host mostly holds anyway.
+ */
 function renderModules(provided, candidates) {
   const fromModules = relative(dirname(HOST_PROVIDED_MODULES_FILE), 'src').replaceAll('\\', '/');
-  // The policy leaf re-exports external Zod bindings. Making it a split entry
-  // causes esbuild to drop those bindings from other chunks' namespace imports.
-  const policySource = 'zodRuntimePolicy';
-  const policyImport = provided.some(specifier => candidates.get(specifier) === policySource)
-    ? `\nimport * as zodRuntimePolicy from '${fromModules}/${policySource}.js';\n`
-    : '';
-  return `${header}${policyImport}
+  return `${header}
+${provided.map((specifier, index) => `import * as m${index} from '${fromModules}/${candidates.get(specifier)}.js';\n`).join('')}
 export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<string, () => Promise<unknown>>> = Object.freeze({
-${
-  provided.map(specifier => {
-    const source = candidates.get(specifier);
-    const load = source === policySource
-      ? 'Promise.resolve(zodRuntimePolicy)'
-      : `import('${fromModules}/${source}.js')`;
-    return `    '${specifier}': () => ${load},\n`;
-  }).join('')}});\n`;
+${provided.map((specifier, index) => `    '${specifier}': async () => m${index},\n`).join('')}});\n`;
 }
 
 /**

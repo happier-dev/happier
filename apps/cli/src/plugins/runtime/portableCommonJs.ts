@@ -80,6 +80,11 @@ const hostNamespaces = {
 const sharedHostModules = new Map<string, object>();
 const protocolHostModules = new Map<string, object>();
 
+/** Copies the exports without reading them: in a bundle each is a function that is compiled on its first call, 25,000 of them in Protocol's root. */
+function commonJsExports(namespace: object): object {
+    return Object.defineProperties({ __esModule: true }, Object.getOwnPropertyDescriptors(namespace));
+}
+
 function unknownHostModule(specifier: string): Error {
     return Object.assign(new Error(`Plugin artifact requires host module "${specifier}", which this host does not provide`),
         { code: 'unknown_host_module', specifier });
@@ -97,7 +102,7 @@ async function resolveProtocolHostModule(specifier: string): Promise<object> {
     const held = protocolHostModules.get(specifier);
     if (held) return held;
     const namespace = await importer();
-    const shared = protocolHostModules.get(specifier) ?? { __esModule: true, ...(namespace as object) };
+    const shared = protocolHostModules.get(specifier) ?? commonJsExports(namespace as object);
     protocolHostModules.set(specifier, shared);
     return shared;
 }
@@ -119,7 +124,7 @@ export async function loadPortableCommonJsModule(entryPath: string, hostModules?
         if (Object.hasOwn(hostNamespaces, specifier)) {
             const held = sharedHostModules.get(specifier);
             if (held) return held;
-            const shared = { __esModule: true, ...hostNamespaces[specifier as keyof typeof hostNamespaces] };
+            const shared = commonJsExports(hostNamespaces[specifier as keyof typeof hostNamespaces]);
             sharedHostModules.set(specifier, shared);
             return shared;
         }
