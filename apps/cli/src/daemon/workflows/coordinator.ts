@@ -73,7 +73,7 @@ import { isWorkflowInlineAccountReadAction, isWorkflowInlineAccountReadWithoutRe
 import { WorkflowInvocationSettlementFailure } from './invocationSettlementFailure';
 import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 import { readRetainedWorkflowSessionStartupFailure, readWorkflowSessionStartupError } from './workflowSessionStartupFailure';
-import { decodeWorkflowStepResultObservation, projectWorkflowRefusedToolNotice, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode, resolveWorkflowObservationDeadline, workflowSessionQuotaWaitFact } from './stepExecution';
+import { decodeWorkflowStepResultObservation, isWorkflowAgentFailureTerminal, projectWorkflowRefusedToolNotice, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode, resolveWorkflowObservationDeadline, workflowSessionQuotaWaitFact } from './stepExecution';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import type { ExecutionRunResultDecodeResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { isAuthoritativeAutomationRunCancellation } from '@/daemon/automation/automationRunCancellation';
@@ -1006,6 +1006,10 @@ function isAdmittedReachRefusal(record: WorkflowCoordinatorInvocation): boolean 
   return record.reason === RPC_ERROR_CODES.MACHINE_REACH_DENIED || record.failureCause?.errorCode === RPC_ERROR_CODES.MACHINE_REACH_DENIED;
 }
 
+export function isUnattendedWorkflowRun(automationCause: AutomationRunCause | undefined): boolean {
+  return automationCause !== undefined && automationCause.kind !== 'manual';
+}
+
 function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause?: AutomationRunCause): WorkflowLeafFailure | undefined {
   const code = record.reason ?? record.lifecycle;
   switch (record.lifecycle) {
@@ -1060,9 +1064,9 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
       const execution = record.execution;
       const agentExecution = execution?.kind === 'detached_run' || execution?.kind === 'session'
         || (execution?.kind === 'action' && execution.actionId === REVIEW_START_ACTION_ID_V1);
-      if (automationCause !== undefined && automationCause.kind !== 'manual' && (code === 'approval_rejected'
+      if (isUnattendedWorkflowRun(automationCause) && (code === 'approval_rejected'
         // The Agent has ended and nobody is there to retry it. A Home read refusal settles only this attempt.
-        || (agentExecution && code !== 'project_requester_home_unavailable')
+        || (agentExecution && isWorkflowAgentFailureTerminal(code))
         || (code === 'approval_unavailable' && record.blockKind === 'step' && record.execution?.kind === 'action'
           && record.execution.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1))) {
         // A person said no, or the message is no longer the one they allowed. A Run kept open for it would hold back the

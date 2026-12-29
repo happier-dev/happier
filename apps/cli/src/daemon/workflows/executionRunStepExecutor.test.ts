@@ -18,6 +18,7 @@ import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowObser
 import { deriveExecutionRunIdFromActionRequestId } from '@/agent/runtime/bridges/executionRun/startExecutionRun';
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { ProjectSessionDefaultsContextSelectionV1Schema } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
+import { ExecutionRunStartAdmissionRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { ExecutionRunStartActionRequestSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
 import { EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
@@ -919,25 +920,31 @@ describe('workflow detached Execution Run step executor', () => {
       .toEqual({ value: { summary: 'Ready to review' }, consumedImageCount: 0 });
   });
 
-  it('settles a detached requester refusal as a visible typed failed step without re-polling', async () => {
+  it.each([
+    { kind: 'manual', code: 'approval_requester_unavailable', state: 'interrupted' },
+    { kind: 'scheduled', code: 'approval_requester_unavailable', state: 'failed' },
+    { kind: 'handled', code: 'approval_requester_unavailable', state: 'succeeded' },
+    { kind: 'scheduled', code: 'project_requester_home_unavailable', state: 'interrupted' },
+  ] as const)('settles a $kind detached failure through Run start admission ($code)', async ({ kind, code, state }) => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const params = baseParams({ execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default',
       conversation: { kind: 'fresh' } } });
     let localInputId = '';
     let reads = 0;
+    let admittedStart: unknown;
     // Only native Run start/read transport is substituted. Action admission,
     // exact-turn observation and the Workflow failure writer stay real.
     const actionExecutor = createActionExecutor({
       executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
       executionRunStart: async (_sessionId, request) => {
         localInputId = String(request.localInputId);
+        admittedStart = ExecutionRunStartAdmissionRequestSchema.parse(JSON.parse(JSON.stringify(request)));
         return { runId: 'detached-requester-refusal', callId: 'call', sidechainId: 'sidechain' };
       },
       executionRunGet: async () => {
         reads++;
         const { run } = completedRun('detached-requester-refusal', localInputId, 'unused');
-        return { run: { ...run, status: 'failed', error: { code: 'approval_requester_unavailable',
-          message: 'The detached request has no bindable Session requester.' },
+        return { run: { ...run, status: 'failed', error: { code, message: 'The detached requester is unavailable.' },
           inputTurns: { occurrenceId: run.inputTurns.occurrenceId, last: {
             turnId: `turn-${localInputId}`, inputIds: [localInputId], state: 'failed',
           } },
@@ -950,11 +957,19 @@ describe('workflow detached Execution Run step executor', () => {
     const coordinator = createWorkflowCoordinator({ store, executeStep,
       resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }) });
     await expect(coordinator.run({ runId: params.runId,
-      definition: { version: 1, inputs: [], defaults: params.execution, blocks: [params.step] },
+      definition: { version: 1, inputs: [], defaults: params.execution, blocks: kind === 'handled'
+        ? [{ kind: 'parallel', id: 'group', failurePolicy: 'collect_outcomes', branches: [{ id: 'member', blocks: [params.step] }] }]
+        : [params.step] },
       inputs: {}, executionTarget: { kind: 'detached_run' }, authorization: params.authorization,
-    })).resolves.toEqual({ state: 'interrupted', reason: 'approval_requester_unavailable' });
+      ...(kind === 'manual' ? {} : { automationCause: AutomationRunCauseSchema.parse({
+        kind: 'trigger', triggerKind: 'schedule', triggerId: 'schedule-1',
+        triggerRevision: 1, occurredAt: 1, evidence: { scheduledFor: 1 }, occurrenceKey: 'A'.repeat(43),
+      }) }),
+    })).resolves.toMatchObject(state === 'succeeded' ? { state } : { state, reason: code });
+    expect(ExecutionRunStartAdmissionRequestSchema.parse(admittedStart).workflowOwnsRunFailure)
+      .toBe(kind === 'manual' ? undefined : true);
     expect(store.list().find(row => row.blockId === params.step.id))
-      .toMatchObject({ lifecycle: 'failed', reason: 'approval_requester_unavailable' });
+      .toMatchObject({ lifecycle: 'failed', reason: code });
     expect(reads).toBe(1);
   });
 

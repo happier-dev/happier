@@ -547,6 +547,39 @@ describe('createExecutionRunRpcActionExecutor', () => {
     expect(calls).toEqual([{ v: 1, sessionId: 'sess_1', actionId: request.actionId, input: request.input, authority: 'present_user' }]);
   });
 
+  it.each([false, true])('only an admitted Agent step can carry Workflow failure ownership (%s)', async (admittedStep) => {
+    const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
+      runId: 'run_started', callId: 'call_started', sidechainId: 'sidechain_started',
+    }));
+    const deps = createExecutionRunRpcActionDeps({
+      manager: createUnusedExecutionRunBridge({ start }),
+      context: { sessionId: null, cwd: '/workspace' },
+      policy: resolveExecutionRunPolicy(),
+      isExecutionRunsEnabled: () => true,
+    });
+    const runId = 'workflow_run_1';
+    await expect(deps.executionRunStart?.(null, {
+      ...AGENT_EXECUTION_RUN_START_REQUEST,
+      sessionId: null,
+      intent: 'agent',
+      backendTarget: CURRENT_AGENT_TARGET,
+      retentionPolicy: 'resumable',
+      workflowOwnsRunFailure: true,
+    }, {
+      runtimeAccountContext: {
+        surface: 'rpc',
+        executionRunWorkflowRunId: runId,
+        actionCaller: {
+          kind: 'workflowRun',
+          runId,
+          authorization: { admittedPermissionCeiling: 'yolo', principal: { kind: 'host' } },
+        },
+        ...(admittedStep ? { admittedWorkflowStepStart: 'execution.run.start' } : {}),
+      },
+    })).resolves.toMatchObject({ runId: 'run_started' });
+    expect(start.mock.calls[0]?.[0].workflowOwnsRunFailure).toBe(admittedStep ? true : undefined);
+  });
+
   it('binds the exact Workflow observation sink to a detached start with a local input id', async () => {
     const workflowObservationSink = { commit: vi.fn(async () => undefined) };
     const start = vi.fn(async () => ({

@@ -88,6 +88,26 @@ function operation(overrides: Partial<ActionOperationSnapshotV1> = {}): ActionOp
 }
 
 describe('action operation store', () => {
+    it('keeps scheduled Workflow children out of the Inbox list and count on reload', () => {
+        const failed = operation({ actionId: 'execution.run.start', state: 'failed', settledAt: 200,
+            scope: { accountId: 'account-a', machineId: 'machine-a' }, error: { errorCode: 'agent_stopped_with_error', error: 'Agent stopped' } });
+        const scheduled = { ...failed, operationId: 'scheduled-child', originRunId: 'scheduled-parent' };
+        const operations = [scheduled,
+            { ...failed, operationId: 'handled-child', originRunId: 'handled-parent' },
+            { ...failed, operationId: 'manual-child' },
+            { ...failed, operationId: 'direct-run', scope: { ...failed.scope, machineId: 'machine-b' } },
+            { ...failed, operationId: 'other-action', actionId: 'machines.setup.apply', originRunId: 'setup-run' },
+        ];
+        const store = createActionOperationStore();
+        merge(store, operations.map(projectActionOperationListSnapshotV1));
+        const selectors = createActionOperationSelectors();
+        const snapshot = store.getSnapshot();
+        expect(selectors.selectInbox(snapshot).map(entry => entry.operation.snapshot.operationId).sort())
+            .toEqual(['direct-run', 'manual-child', 'other-action']);
+        expect(selectors.selectInboxSummary(snapshot)).toEqual({ count: 3, hasAttention: true });
+        expect(selectors.selectById(snapshot, operationAddress(scheduled.operationId))?.snapshot).toEqual(scheduled);
+    });
+
     it.each(['succeeded', 'failed', 'cancelled'] as const)(
         'publishes a complete %s snapshot at the summary revision and never downgrades it to a later summary', state => {
             const store = createActionOperationStore();

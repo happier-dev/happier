@@ -74,6 +74,21 @@ export function workflowRuntimeFailureKind(issue: SessionRuntimeIssueV1 | undefi
   return issue?.source === 'usage_limit' ? 'needs_attention' : 'failed';
 }
 
+export function isWorkflowAgentFailureTerminal(code: string | undefined): boolean {
+  return code !== 'project_requester_home_unavailable';
+}
+
+type DetachedRunError = ReturnType<typeof ExecutionRunGetResponseSchema.parse>['run']['error'];
+
+export function classifyWorkflowDetachedRunFailure(
+  turnError: DetachedRunError,
+  runError: DetachedRunError,
+): 'failed' | 'needs_attention' | 'outcome_uncertain' {
+  return isActionOutcomeUnknownErrorCodeV1(turnError?.code)
+    ? 'outcome_uncertain'
+    : workflowRuntimeFailureKind((turnError ?? runError)?.runtimeIssueV1);
+}
+
 function classifyWorkflowSessionInputFailure(
   runtimeIssueV1: SessionRuntimeIssueV1 | undefined,
   message: string,
@@ -394,7 +409,8 @@ export async function observeWorkflowDetachedExecutionRunInput(params: Readonly<
   if (turn.state === 'failed') {
     const error = turn.error ?? response.run.error;
     const failureCause = error?.failureCause ?? error?.providerError?.failureCause;
-    if (turn.error && isActionOutcomeUnknownErrorCodeV1(turn.error.code)) {
+    const kind = classifyWorkflowDetachedRunFailure(turn.error, response.run.error);
+    if (kind === 'outcome_uncertain' && turn.error) {
       return { kind: 'outcome_uncertain', code: turn.error.code, ...(failureCause ? { failureCause } : {}),
         // The exact input's history may be unknown even though its process has ended.
         ...(turn.error.runtimeIssueV1?.source === 'agent_process_exit'
@@ -404,7 +420,7 @@ export async function observeWorkflowDetachedExecutionRunInput(params: Readonly<
       code: error.code, reason: error.details.reason,
     });
     return {
-      kind: workflowRuntimeFailureKind(error?.runtimeIssueV1),
+      kind: kind === 'needs_attention' ? 'needs_attention' : 'failed',
       code: error?.code ?? 'execution_run_input_failed',
       ...(error?.message ? { message: error.message } : {}),
       ...(error?.runtimeIssueV1 ? { runtimeIssueV1: error.runtimeIssueV1 } : {}),

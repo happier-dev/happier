@@ -37,6 +37,7 @@ const RetainedRunStateSchema = z.strictObject({
   runId: z.string().check(z.minLength(1)), callId: z.string().check(z.minLength(1)), sidechainId: z.string().check(z.minLength(1)),
   parentRunId: z.optional(z.string().check(z.minLength(1))),
   originWorkflowRunId: z.optional(z.string().check(z.minLength(1))),
+  workflowOwnsRunFailure: z.optional(z.literal(true)),
   workflowOriginSessionId: z.optional(z.string().check(z.minLength(1))),
   personStarterAccountId: z.optional(z.string().check(z.minLength(1))),
   admittedAccountId: z.optional(z.nullable(z.string().check(z.minLength(1)))),

@@ -475,6 +475,8 @@ export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObj
   /** Sparse values from an admitted Workflow leaf. An empty object records explicit absence. */
   codingPromptBehaviorOverrides: z.optional(CodingPromptBehaviorOverridesV1Schema),
   intent: ExecutionRunIntentSchema,
+  /** A native Workflow child carries its admitted failure notification owner. */
+  workflowOwnsRunFailure: z.optional(z.literal(true)),
   runnerAgentTarget: z.optional(AgentExecutionTargetV1Schema),
   backendTarget: (<I extends zMini.core.$ZodType, O extends zMini.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as zMini.ZodMiniPipe<I, O>)(z.transform(normalizeExecutionRunStartBackendTargetInput), PersistedBackendTargetRefV2Schema),
   instructions: z.optional(z.string()),
@@ -1047,6 +1049,7 @@ export const ExecutionRunDetachedStartRequestV1Schema = lazyZodSchema(() => (<T 
   bootstrapMode: true,
   replay: true,
   launchOrigin: true,
+  workflowOwnsRunFailure: true,
   teamCredentialSessionBindingConsent: true,
 }), {
   intent: z.literal('task'),

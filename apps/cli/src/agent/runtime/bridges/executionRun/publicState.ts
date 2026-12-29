@@ -79,6 +79,7 @@ export function projectExecutionRunPublicState(
   return ExecutionRunPublicStateSchema.parse({
     runId: run.runId, callId: run.callId, sidechainId: run.sidechainId, intent: run.intent,
     ...(run.originWorkflowRunId ? { originWorkflowRunId: run.originWorkflowRunId } : {}),
+    ...(run.workflowOwnsRunFailure ? { workflowOwnsRunFailure: run.workflowOwnsRunFailure } : {}),
     ...(startedByAccountId ? { startedByAccountId } : {}),
     backendTarget: run.backendTarget, ...(run.display ? { display: run.display } : {}),
     ...(run.launch?.launchOrigin ? { launchOrigin: run.launch.launchOrigin } : {}),

@@ -83,6 +83,7 @@ export type ExecutionRunManagerStartParams = Readonly<{
   workflowObservationSink?: ExecutionRunWorkflowObservationSink;
   /** Host-private identity from an admitted Workflow Action leaf, never authored input. */
   workflowRunId?: string;
+  workflowOwnsRunFailure?: true;
   /** That Workflow's accepted origin Session for a detached Run; host-private, never authored input. */
   workflowOriginSessionId?: string;
   /** A step of the owner's own Workflow starts this Run, so they picked its Agent there; host-only, never authored input. */
@@ -284,6 +285,7 @@ export type ExecutionRunState = Readonly<{
   parentRunId?: string;
   /** Immutable host-stamped Workflow parent; independent of a watched Session. */
   originWorkflowRunId?: string;
+  workflowOwnsRunFailure?: true;
   /** That parent's admitted origin Session, whose SCM evidence this detached Run reads. */
   workflowOriginSessionId?: string;
   /** Account of the person who started the Run through its own Session. */

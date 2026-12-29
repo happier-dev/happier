@@ -883,6 +883,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         startedCrewRow: _callerStartedCrewRow,
         actionInvocation: _callerActionInvocation,
         approvalProfileTeamOrGroupDerived: _callerApprovalProfileTeamOrGroupDerived,
+        workflowOwnsRunFailure,
         nativeSandbox,
         codingPromptBehaviorOverrides,
         ...runStartRequest
@@ -1001,6 +1002,9 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         // Explicitly replace any passthrough request field with host-only proof.
         workerUpdateParentRunId: callingRunId,
         workflowRunId: actionOptions?.workflowRunId,
+        ...(sessionId === null && parsed.data.intent === 'agent' && admittedWorkflowRun && workflowOwnsRunFailure
+          && caller?.admittedWorkflowStepStart === EXECUTION_RUN_START_ACTION_ID_V1
+          ? { workflowRunId: admittedWorkflowRun, workflowOwnsRunFailure: true as const } : {}),
         workflowScope: actionOptions?.workflowScope,
         workflowOriginSessionId: readAdmittedWorkflowOriginSessionId(sessionId, actionOptions),
         ...(() => {

@@ -28,6 +28,7 @@ import type {
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 import {
   classifyWorkflowAbort,
+  isUnattendedWorkflowRun,
   assertWorkflowAdmissionSignal,
   WorkflowRuntimeInterruption,
   type WorkflowStepExecutor,
@@ -481,6 +482,7 @@ function buildNativeAgentRunStartInput(params: Readonly<{
     instructions: params.instructions,
     localInputId,
     resultContract: resolveWorkflowStepResultContractV1(executionParams.step),
+    ...(isUnattendedWorkflowRun(executionParams.automationCause) ? { workflowOwnsRunFailure: true } : {}),
     ...(selection.approvalProfileId === undefined ? {} : { approvalProfileId: selection.approvalProfileId }),
     // The Session vocabulary's launch Profile; the Run's own profileId names its plugin execution Profile.
     ...(selection.profileId ? { launchProfileId: selection.profileId } : {}),
