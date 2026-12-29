@@ -84,8 +84,8 @@ export function readHeldWorkflowStepAccounts(credentials: StoredCredentials | un
 /** The Provider connection a step's model names, as the Run brought it. Only a computer made for the Run is the person's own. */
 export function selectHeldWorkflowStepProvider(credentials: StoredCredentials, modelSelection: SessionModelSelection | null | undefined,
   machineId: string): ReturnType<typeof selectWorkflowStepProviderV1> {
-  return selectWorkflowStepProviderV1(credentials.heldWorkflowRun?.birth.signIns, modelSelection,
-    { machineId, own: readRestrictedMachineCredentialScope(credentials.token) !== undefined });
+  return selectWorkflowStepProviderV1(credentials.heldWorkflowRun?.birth.signIns ?? credentials.pressedWorkflowRun?.providerSignIns, modelSelection,
+    { machineId, own: Boolean(readRestrictedMachineCredentialScope(credentials.token)?.managedEnrollment) });
 }
 
 /** The selected Run Provider with its lent keys attached for runtime provisioning. */
@@ -135,7 +135,7 @@ export async function readHeldWorkflowStepSession(input: Readonly<{
   const { credentials: { heldWorkflowRun, token }, sessionId, creationKey } = input;
   if (!heldWorkflowRun) return null;
   if (creationKey !== undefined && !isHeldWorkflowStepSession(heldWorkflowRun, sessionId, creationKey)) return null;
-  const accountId = readAccountIdFromToken(token);
+  const accountId = heldWorkflowRun.requesterAccountId ?? readAccountIdFromToken(token);
   const marker = (await listSessionMarkers()).find(({ happySessionId, scopedSessionRequester }) => happySessionId === sessionId
     && scopedSessionRequester !== undefined && scopedSessionRequester.attribution.accountId === accountId);
   if (!marker && isSessionNamedByHeldWorkflowStart(input.credentials, sessionId)) return await readStoppedNamedSession(sessionId, accountId);

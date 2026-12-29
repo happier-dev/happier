@@ -395,6 +395,17 @@ async function currentE2eeRunAccountFixture() {
   }) };
 }
 
+it('prepares a plaintext replay source only for a plain requester', async () => {
+  const snapshot = runSnapshot();
+  const storage = { execute: async () => snapshot };
+  const secret = randomBytes(32);
+  const encryption = runFixtureEncryption({ type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) });
+  const params = { runId, targetMachineId: 'machine-a', storage };
+  await expect(prepareWorkflowReplaySourceV1({ ...params, encryption })).resolves.toBeUndefined();
+  await expect(prepareWorkflowReplaySourceV1({ ...params, encryption: { witness: { mode: 'plain' } } }))
+    .resolves.toMatchObject({ stepActionIds: expect.any(Array) });
+});
+
 it.each(['Agent', 'personal Role', 'personal Role in a nested Workflow'] as const)(
   'sends the accepted sign-ins for a Workflow replay with another %s', async choice => {
   const { encryption, census } = await currentE2eeRunAccountFixture();

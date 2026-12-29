@@ -24,6 +24,8 @@ export async function requireMachineRequesterCustodyAccessV1(input: Readonly<{
     kind?: 'persistent' | 'ephemeral_session_runner' }> | null | undefined;
 }>): Promise<'unavailable' | 'local' | 'deliver'> {
   if (!input.machine) return 'unavailable';
+  if (input.scopedStart && input.machine.kind !== 'ephemeral_session_runner' && input.machine.accessClass === 'restricted'
+    && input.machine.access?.sessionStart === 'scoped') return 'deliver';
   if (input.machine.kind === 'ephemeral_session_runner' || input.machine.accessClass !== 'full') {
     const restricted = input.machine.kind !== 'ephemeral_session_runner' && input.machine.accessClass === 'restricted';
     throw Object.assign(restricted ? new RpcError(RESTRICTED_MACHINE_MESSAGE, 'access_denied', { phase: 'execution_authorization',

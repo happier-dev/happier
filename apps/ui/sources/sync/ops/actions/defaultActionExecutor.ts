@@ -2461,8 +2461,8 @@ function deferActionPort<T>(create: () => T): () => T {
           accountEncryptionMode: async () => admittedMode ??= await accountContext.resolveAccountMode(context.signal),
           scopedStart: actionId === 'workflow.run.start',
           machine: { access: disposition.machineAccess, accessClass: disposition.machineAccess.effectiveAccessClass } });
-        // A Workflow acts there as this person, so their sign-in goes along where a Session start carries none.
-        disclosures.push({ ...disposition.disclosure, fullSignIn: true,
+        disclosures.push({ ...disposition.disclosure,
+          fullSignIn: actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || disposition.accessClass?.effective !== 'restricted',
           ...(disposition.accessClass ? { effectiveAccessClass: disposition.accessClass.effective } : {}) });
       }
     }

@@ -11,8 +11,9 @@ import { ProviderContributionV1Schema } from '../providers/contributions/v1.js';
 import { parseProviderActionRequestV1 } from '../providers/providerActionsV1.js';
 import { SessionModelSelectionV2Schema } from '../providers/selection/v2.js';
 import { lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProviderRefusalV1, readRunProvidersV1, readRunProviderVersionsV1 } from './workflowRunProvidersV1.js';
-import { readArmedWorkflowSignInNeedsV1, readWorkflowRunSignInNeedsV1 } from './workflowRunLaunchProfilesV1.js';
+import { readArmedWorkflowSignInNeedsV1, readRestrictedWorkflowActionRefusalV1, readRestrictedWorkflowRunStepActionIdsV1, readWorkflowRunSignInNeedsV1 } from './workflowRunLaunchProfilesV1.js';
 import { selectWorkflowStepProviderV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
+import type { WorkflowRunSavedSourceV1 } from './workflowRunSourcesV1.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 
 const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
@@ -224,4 +225,44 @@ it('collects the Provider of a Role selected through the generated Review partic
     savedSources: [], roles });
   expect(needs.roleIds).toEqual(new Set(['own-reviewer']));
   expect(needs.providerConnectionIds).toEqual(new Set(['named']));
+});
+
+it('names the Account-only step before a Restricted Workflow can start', () => {
+  const definition = WorkflowDefinitionV1Schema.parse({
+    version: 1, inputs: [], defaults: {}, blocks: [
+      { kind: 'action', id: 'check-account', actionId: 'session.folders.list', input: {} },
+    ],
+  });
+  const result = readRestrictedWorkflowActionRefusalV1({
+    request: { source: { kind: 'inline', definition } }, savedSources: [], machineId: 'restricted',
+  });
+  expect(result).toMatchObject({ errorCode: 'requester_account_material_unavailable', effectAttempted: false,
+    details: { blockId: 'check-account' } });
+});
+
+it('scopes a Restricted Run to the Actions of its authored and called Workflows', () => {
+  const childId = 'c3e0ee20-92d9-4cca-bb3a-6b185cf70066';
+  const originalId = 'c3e0ee20-92d9-4cca-bb3a-6b185cf70067';
+  const graph = (blocks: unknown[]) => WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks });
+  const action = (id: string, actionId: string) => ({ kind: 'action', id, actionId, input: {} });
+  const saved = (artifactId: string, definition: ReturnType<typeof graph>): WorkflowRunSavedSourceV1 => ({
+    artifactId, revision: { headerVersion: 1, bodyVersion: 1 }, header: {}, access: 'owner',
+    body: JSON.stringify({ kind: 'workflow-definition.v1', definition }),
+  });
+  const definition = graph([{ kind: 'workflow', id: 'call', workflowRef: childId, input: {} },
+    action('notify', 'notification.notify_me')]);
+  const child = graph([{ kind: 'step', id: 'work', document: { text: 'Work' } },
+    action('triggers', 'workflow.trigger.list')]);
+  const original = graph([action('sessions', 'session.list')]);
+
+  expect(readRestrictedWorkflowRunStepActionIdsV1({
+    request: { source: { kind: 'inline', definition, sourceArtifactId: originalId } },
+    savedSources: [saved(childId, child), saved(originalId, original)],
+  })).toEqual(['notification.notify_me', 'session.spawn_new', 'workflow.trigger.list']);
+  expect(readRestrictedWorkflowRunStepActionIdsV1({
+    request: { source: { kind: 'inline', definition, sourceArtifactId: originalId,
+      replay: { intent: 'from_occurrence', runId: childId, sourceAttemptId: originalId,
+        fromOccurrencePath: { blockId: 'sessions', scope: [] }, targetRevision: { headerVersion: 1, bodyVersion: 1 } } } },
+    savedSources: [saved(childId, child), saved(originalId, original)],
+  })).toEqual(['session.list']);
 });

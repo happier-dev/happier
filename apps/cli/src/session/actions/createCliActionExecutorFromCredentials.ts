@@ -2689,6 +2689,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                     const effectiveAccessClass = machineAccess.effectiveAccessClass;
                     await requireMachineRequesterCustodyAccessV1({ requesterAccountId: accountId,
                       machine: { access: machineAccess, accessClass: effectiveAccessClass },
+                      scopedStart: machineAccess.sessionStart === 'scoped',
                       accountEncryptionMode: async () => {
                         const mode = await runWithServerHttpBaseUrl(resolveActionServerApiUrl(), () =>
                           new ConnectedServiceCredentialHttpClient(credentials).getAccountEncryptionMode({
@@ -2700,7 +2701,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                     });
                     if (!params.actionsSettingsProvider) await ensureCliActionPolicySettings(credentials, resolveActionServerApiUrl());
                     const disclosure = { ...projectRequesterSessionCredentialDisclosure({ disposition: 'ordinary_requester',
-                      accountId, custodian, machineId: requesterTarget.machineId, effectiveAccessClass }), effectiveAccessClass };
+                      accountId, custodian, machineId: requesterTarget.machineId, effectiveAccessClass }), effectiveAccessClass,
+                      ...(machineAccess.sessionStart === 'scoped' ? { fullSignIn: false } : {}) };
                     const { createCliActionExecutor } = await import('./createCliActionExecutor');
                     const executor = createExecutor(createCliActionExecutor, credentials, signal, transcriptFollowLeaseRegistry,
                       undefined, context.serverIdentityId, readInputTypeOptions(credentials), undefined, undefined, undefined, undefined,

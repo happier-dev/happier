@@ -5,6 +5,55 @@ import type { ArmedWorkflowRunFrozenInputsV1 } from '@happier-dev/protocol/autom
 
 import { bindHeldWorkflowRun, preserveStoredCredentialsHostContext, type StoredCredentials } from '@/persistence';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { openManagedControllerActionCodecV1, type RestrictedWorkflowBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+
+import { withInstallationXWingSeed } from '../externalActions/openInstalledControllerCodec';
+
+import type { WorkflowRunSavedSourceV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
+import type { WorkflowRunProviderSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+
+type PressedWorkflowMaterial = Readonly<{
+  birth?: RestrictedWorkflowBirthV1;
+  sources?: readonly WorkflowRunSavedSourceV1[];
+}>;
+const admittedWorkflowMaterial = new WeakMap<ExternalActionExecutionAuthorizationV1, PressedWorkflowMaterial>();
+
+export function retainPressedWorkflowMaterial(
+  authorization: ExternalActionExecutionAuthorizationV1, material: PressedWorkflowMaterial,
+): void {
+  admittedWorkflowMaterial.set(authorization, material);
+}
+
+export function readPressedWorkflowMaterial(authorization: ExternalActionExecutionAuthorizationV1 | undefined): PressedWorkflowMaterial | undefined {
+  return authorization && admittedWorkflowMaterial.get(authorization);
+}
+
+export async function openClaimedRestrictedWorkflowBirth(input: Omit<Parameters<typeof openManagedControllerActionCodecV1>[0], 'installationXWing'>
+  & Readonly<{ loadInstallationXWingSeed: () => Promise<Uint8Array> }>) {
+  const { loadInstallationXWingSeed, ...opening } = input;
+  return await withInstallationXWingSeed(loadInstallationXWingSeed, installationXWing => {
+    const opened = openManagedControllerActionCodecV1({ ...opening, includeInvocation: true, installationXWing });
+    opened?.material.machineKey.fill(0);
+    return opened?.restrictedWorkflowBirth ?? null;
+  });
+}
+
+/** The installed credential stays scoped to the computer. Its claimed Run carries only the requester's Run material. */
+export function bindPressedRestrictedStartToCredentials(credentials: StoredCredentials, runId: string,
+  requesterAccountId: string, start: RestrictedWorkflowBirthV1 | null, providerSignIns?: WorkflowRunProviderSignInsV1): StoredCredentials {
+  const scoped = { token: credentials.token, encryption: null };
+  const credentialsForRun = start ? bindHeldRunKey(scoped, { runId, requesterAccountId, birth: start.birth,
+    accountXWingPublicKey: decodeBase64(start.accountXWingPublicKey),
+    ...(start.stepApprovalAccountMlDsa65Pk ? { stepApprovalAccountMlDsa65Pk: start.stepApprovalAccountMlDsa65Pk } : {}),
+    ...(start.sources ? { savedSources: start.sources } : {}),
+    ...(start.replaySourceKey ? { replaySourceKey: start.replaySourceKey } : {}),
+  }) : scoped;
+  return Object.defineProperty(credentialsForRun, 'pressedWorkflowRun', {
+    value: Object.freeze({ runId, requesterAccountId, ...(!start && providerSignIns ? { providerSignIns } : {}) }), enumerable: false,
+  });
+}
 
 function rearmRequired(): Error {
   return Object.assign(new Error('automation_rearm_required'), { code: 'automation_rearm_required' });

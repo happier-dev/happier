@@ -214,7 +214,23 @@ async function withOwnAgentsInContext(account: LazyActionAccountContext, signIns
 }
 
 export async function readWorkflowRunSignInsInContext(account: LazyActionAccountContext,
-    needs: ReturnType<typeof readWorkflowRunSignInNeedsV1>, computer: OtherComputer, signal?: AbortSignal): Promise<WorkflowRunSignInsV1 | undefined> {
+    needs: ReturnType<typeof readWorkflowRunSignInNeedsV1>, computer: OtherComputer, signal?: AbortSignal,
+    access: 'full' | 'restricted' = 'full'): Promise<WorkflowRunSignInsV1 | undefined> {
+    if (access !== 'full') {
+        const chosen = await readSignInChoicesInContext(account, needs, computer.machineId, signal);
+        if (chosen?.accounts.length) throw createActionExecuteFailureError({ ok: false,
+            errorCode: 'hosted_worker_use_not_allowed', error: 'Choose your own computer with Full access to use this sign-in.',
+            details: { service: chosen.accounts[0].service }, effectAttempted: false });
+        const { signIns } = await readSignInsInContext(account, { providerConnectionIds: needs.providerConnectionIds,
+            connectedServices: [], agentTargets: new Map() }, computer, signal);
+        const refused = signIns?.providers?.find(({ content }) => 'refusal' in content);
+        const missingKey = signIns?.providerKeys?.find(({ content }) => 'refusal' in content);
+        if (refused || missingKey) throw createActionExecuteFailureError({ ok: false,
+            errorCode: 'placement_cannot_use_provider',
+            error: 'Choose a provider connection shared with this computer or use your own computer with Full access.', effectAttempted: false,
+            ...(refused ? { details: { connectionId: refused.connectionId } } : {}) });
+        return signIns;
+    }
     return await withOwnAgentsInContext(account, (await readSignInsInContext(account, needs, computer, signal)).signIns, needs.startAgentTargets.values(), false, computer, signal);
 }
 

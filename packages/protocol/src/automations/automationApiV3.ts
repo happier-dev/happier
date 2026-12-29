@@ -1,3 +1,5 @@
+import { ExternalActionExecutionAuthorizationV1Schema, isRestrictedWorkflowStartBindingV1 } from '../actions/externalActionApi.js';
+import { WorkflowRunProviderSignInsV1Schema } from '../workflows/workflowRunSignInsV1.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encryptionMode.js';
 import { PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1 } from '../plugins/webhooks/endpointV1.js';
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
@@ -1548,6 +1550,8 @@ export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.stric
   workflowSnapshot: z.optional(AutomationV3WorkerWorkflowSnapshotSchema),
   /** Returned only to the installed Restricted guest for the exact admitted hosted Run. */
   restrictedRunGrant: z.optional(HostedRestrictedRunDeliveryV2Schema),
+  pressedWorkflowStart: z.optional(ExternalActionExecutionAuthorizationV1Schema),
+  workflowRunProviderSignIns: z.optional(WorkflowRunProviderSignInsV1Schema),
   /** The accounts that Run's signed start names for its steps, sealed to the same guest and never stored. */
   sealedRunSignIns: z.optional(IDENTIFIER_SCHEMA),
   /** Content identity observed under the claim fence; version is not revocation. */
@@ -1565,6 +1569,17 @@ export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.stric
   }
   const snapshot = value.workflowSnapshot;
   const restricted = value.restrictedRunGrant;
+  const pressed = value.pressedWorkflowStart;
+  if (value.workflowRunProviderSignIns && pressed?.binding.accountEncryptionMode !== 'plain') {
+    context.addIssue({ code: 'custom', path: ['workflowRunProviderSignIns'], message: 'Readable provider material belongs to the exact Plain Workflow claim' });
+  }
+  if (pressed && (restricted || value.run?.automationId !== null || !value.run.workflowAcceptedSnapshotEnvelope
+    || !isRestrictedWorkflowStartBindingV1(pressed.binding) || pressed.binding.workflowRequesterConfirmation.runId !== value.run.id
+    || value.run.machineAdmission?.encryptionMode !== pressed.binding.accountEncryptionMode
+    || snapshot && pressed.binding.accountId !== snapshot.run.ownerAccountId
+    || (pressed.binding.accountEncryptionMode === 'e2ee') !== (pressed.requesterAccountContext !== undefined))) {
+    context.addIssue({ code: 'custom', path: ['pressedWorkflowStart'], message: 'A pressed Workflow claim carries the admitted start for this Run' });
+  }
   if (restricted && (snapshot || !value.run
     || value.run.id !== restricted.runId || restricted.automationRunId !== restricted.runId
     || value.run.automationId !== restricted.automationId)) {

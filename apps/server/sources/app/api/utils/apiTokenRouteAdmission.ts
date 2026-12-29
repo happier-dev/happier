@@ -21,7 +21,8 @@ import type { SessionAccessAuthentication } from "@/app/session/access/sessionAc
 import { readCurrentSessionAccessForOperation, type AdmittedSessionRoutingFacts, type EffectiveSessionAccess, type SessionCapability } from "@/app/session/access/sessionAccess";
 import { readExternalActionPendingResetStartPurpose } from '@/app/auth/externalActionPendingResetStartPurpose';
 import { isExternalActionApprovalReplyPurpose } from '@/app/auth/externalActionApprovalReplyPurpose';
-import type { ExternalActionApprovalDecisionAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readActivePressedWorkflowRunInTx, readPressedWorkflowStepRecordId } from "@/app/workflows/pressedWorkflowRunAdmission";
+import type { ExternalActionApprovalDecisionAdmissionV1, ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { VerifiedExternalActionExecutionRequest } from "@/app/auth/externalActionExecutionAuthorization";
 import type { VerifiedRequestPrincipal } from "./verifyRequestPrincipal";
 import type { FastifyRequest } from "fastify";
@@ -126,8 +127,9 @@ export async function admitRestrictedMachineActionRoute(
     if (opensTeamBroker && (action.binding.enrolledWorkflowRunStep || !("authentication" in action.binding))) return false;
     // Another Action of the enrolled Run, which the Home signed for this step. It works like any Action, while this computer runs the Run.
     if (action.binding.enrolledWorkflowRunStep && action.binding.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) {
-        return action.boundMachineSigned === true && await isWorkflowRunHeldByMachine({ accountId: action.binding.accountId,
-            runId: action.binding.enrolledWorkflowRunStep.runId, machineId: action.binding.machineId });
+        return action.boundMachineSigned === true && (action.binding.enrolledWorkflowRunStep.pressed
+            || await isWorkflowRunHeldByMachine({ accountId: action.binding.accountId,
+                runId: action.binding.enrolledWorkflowRunStep.runId, machineId: action.binding.machineId }));
     }
     if (!installation && action.restrictedMachineSpawn !== true) return true;
     if (action.restrictedMachineSpawn !== true || action.boundMachineSigned !== true) return false;
@@ -156,7 +158,8 @@ export async function admitRestrictedMachineActionRoute(
     if (action.admittedRootRelay === true) return true;
     // A cold computer's step starts with the Home's defaults, as on every other computer. The verifier allows only that projection.
     if (binding.enrolledWorkflowRunStep && isSessionSpawnHomeDefaultsReadEffectV1(binding.actionId, action.effectActionId)) {
-        return await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: binding.enrolledWorkflowRunStep.runId, machineId });
+        return binding.enrolledWorkflowRunStep.pressed === true
+            || await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: binding.enrolledWorkflowRunStep.runId, machineId });
     }
     if (!sessionRoute || !exactMachineEffect || binding.target.kind !== "machine" || binding.target.machineId !== machineId
         || binding.sessionActionOrigin || binding.workflowActionOrigin || binding.handoffContinuation || binding.managedContinuation) return false;
@@ -194,7 +197,8 @@ export async function admitRestrictedMachineActionRoute(
             || launchHeader !== undefined && (launch?.machineId !== machineId || launch?.installationId !== installationId)) return false;
         // A computer starts step Sessions only for a Run of this person that it is running itself.
         if (binding.enrolledWorkflowRunStep && stepRunId !== binding.enrolledWorkflowRunStep.runId) return false;
-        if (stepRunId !== undefined && !await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: stepRunId, machineId })) return false;
+        if (stepRunId !== undefined && !binding.enrolledWorkflowRunStep?.pressed
+            && !await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: stepRunId, machineId })) return false;
         return { kind: "birth" };
     }
 
@@ -272,7 +276,7 @@ export async function admitRestrictedMachineActionRoute(
 async function isEnrolledStepInput(binding: VerifiedExternalActionExecutionRequest["binding"], sessionId: string, localId: unknown): Promise<boolean> {
     const step = binding.enrolledWorkflowRunStep;
     if (!step || typeof localId !== "string") return false;
-    if (!await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: step.runId,
+    if (!step.pressed && !await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: step.runId,
         machineId: binding.machineId })) return false;
     const address = { where: { sessionId_localId: { sessionId, localId } }, select: { replyProgress: true } };
     const original = await db.sessionPendingMessage.findUnique(address) ?? await db.sessionMessage.findUnique(address);
@@ -530,6 +534,8 @@ export type RestrictedMachineRunAdmission = Readonly<{
     route: RestrictedMachineRunRoute;
     publisher: ExactAutomationWorkerPublisher;
     hostedClaim?: HostedRestrictedWorkflowClaimTarget;
+    pressedClaim?: Readonly<{ custodianAccountId: string }>;
+    pressedRun?: Readonly<{ runId: string; binding: ExternalActionExecutionAuthorizationBindingV1 }>;
 }>;
 
 /** The Action a cold computer asks the Home to sign for one step of the Run it was enrolled for. The route checks that the person's start holds it. */
@@ -567,6 +573,48 @@ async function holdsRun(accountId: string, runId: string, machineId: string, beg
         ...(begun ? { workflowCheckpointEnvelope: { not: null } } : {}), ...(visibleTeamId === undefined ? {} : { visibleTeamId }) } }) !== null;
 }
 
+/** The existing Machine proof authenticates the installer; the leased assignment supplies the requester. */
+async function resolvePressedMachineRunAdmission(
+    request: FastifyRequest, route: RestrictedMachineRunRoute, scope: NonNullable<VerifiedAuthToken["restrictedMachine"]>,
+    body: Record<string, unknown>,
+): Promise<RestrictedMachineRunAdmission | undefined> {
+    const sign = async (path: string, captureVerifiedMachine = false) => {
+        const publisher = await resolveExactAutomationWorkerPublisher({ dependencies: DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
+            accountId: request.userId, request, machineId: scope.machineId, path, captureVerifiedMachine });
+        return publisher?.machineInstallationId === scope.installationId ? publisher : undefined;
+    };
+    if (route === "claim") {
+        if (body.scope !== "workflow" || body.machineId !== scope.machineId || body.restrictedRunGrant !== undefined) return undefined;
+        const publisher = await sign(AUTOMATION_WORKER_CLAIM_HTTP_PATH, true);
+        return publisher && { route, publisher, pressedClaim: { custodianAccountId: request.userId } };
+    }
+    if (route !== "started" && route !== "initialize") return undefined;
+    const heartbeat = request.routeOptions?.url === RESTRICTED_RUN_HEARTBEAT_ROUTE;
+    const refusal = request.routeOptions?.url === RESTRICTED_RUN_FAIL_ROUTE;
+    const stepActionId = readEnrolledRunStepActionId(request);
+    const step = stepActionId === undefined ? undefined : readRecord(body.enrolledWorkflowRunStep);
+    const runId = heartbeat || refusal ? readRecord(request.params)?.runId : step ? step.runId : body.runId;
+    if (typeof runId !== "string"
+        || (heartbeat || refusal || step ? body.machineId : body.publisherMachineId) !== scope.machineId
+        || body.prepareAdmission !== undefined || body.retainedHistory !== undefined
+        || body.restrictedRunGrant !== undefined) return undefined;
+    if (refusal && (!(body.terminalState === "skipped" ? body.errorCode === WORKFLOW_START_FILTERED_V1
+        : body.terminalState === undefined && WorkflowStartRefusalCodeV1Schema.safeParse(body.errorCode).success)
+        || body.errorDetailEnvelope !== null || body.producedSessionId != null)) return undefined;
+    const publisher = await sign(heartbeat ? `/v3/automations/runs/${encodeURIComponent(runId)}/heartbeat`
+        : refusal ? `/v3/automations/runs/${encodeURIComponent(runId)}/fail`
+        : stepActionId ? bindExternalActionExecutionAuthorizationHttpPathV1(stepActionId) : WORKFLOW_RUN_STORAGE_HTTP_PATH);
+    if (!publisher) return undefined;
+    const beforeBegin = heartbeat || refusal || route === "initialize" || body.operation === "get" || body.operation === "run-key.census";
+    const stepRecordId = readPressedWorkflowStepRecordId(runId, step?.creationKey);
+    if (step && !stepRecordId) return undefined;
+    const authorization = await readActivePressedWorkflowRunInTx(db, {
+        runId, custodianAccountId: request.userId, machineId: scope.machineId, installationId: scope.installationId, beforeBegin, stepRecordId, stepActionId,
+    });
+    return authorization && authorization.binding.serverIdentityId === scope.homeId
+        ? { route, publisher, pressedRun: { runId, binding: authorization.binding } } : undefined;
+}
+
 /** Bind the signed request to the Run frozen in the managed enrollment. The Run owner rechecks its arm, assignment and lease in the transaction. */
 export async function resolveRestrictedMachineRunAdmission(request: FastifyRequest): Promise<RestrictedMachineRunAdmission | undefined> {
     if (request.authTokenKind !== "restricted_machine") return undefined;
@@ -581,10 +629,12 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
             accountId: request.userId, request, machineId: scope.machineId, path: ACCOUNT_PLUGIN_LIST_HTTP_PATH });
         return publisher?.machineInstallationId === scope.installationId ? { route, publisher } : undefined;
     }
-    if (!scope.managedEnrollment) return undefined;
     const body = readRecord(request.body);
-    const enrollment = scope.managedEnrollment;
     if (!body) return undefined;
+    if (!scope.managedEnrollment) {
+        return resolvePressedMachineRunAdmission(request, route, scope, body);
+    }
+    const enrollment = scope.managedEnrollment;
     if (route === "run-team") {
         // The Sessions of its Run are shown to the Team that sees the Run. It reads that one Team, and only while it holds the Run.
         if (typeof body.teamId !== "string" || !await holdsRun(request.userId, enrollment.requestId, scope.machineId, true, body.teamId)) return undefined;

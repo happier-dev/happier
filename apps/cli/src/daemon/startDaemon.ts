@@ -5277,13 +5277,15 @@ export async function startDaemon(
                     if (!client || !stamp || !externalActionAccountId || !sameStoredCredentials(request.request.credentials, selectedCredentials) || !await current()) {
                       throw Object.assign(new Error('Workflow requester Session authority unavailable'), { code: 'project_requester_credentials_unavailable' });
                     }
-                    // An encrypted guest's step Session starts as that guest's scoped Session: no sign-in or Account key goes with it.
-                    const held = !request.retainedOperation && selectedCredentials.heldWorkflowRun && installation && request.actionAdmission
+                    const pressed = input.enrolledRunAdmission?.pressed;
+                    const scopedRunId = pressed?.runId ?? selectedCredentials.heldWorkflowRun?.runId;
+                    const held = !request.retainedOperation && scopedRunId && installation && request.actionAdmission
                       ? await (await import('./workflows/heldWorkflowSessionStart')).prepareHeldWorkflowSessionStart({
-                        credentials: selectedCredentials, runId: selectedCredentials.heldWorkflowRun.runId, creationKey: request.creationKey,
+                        credentials: selectedCredentials, runId: scopedRunId, creationKey: request.creationKey,
+                        ...(pressed ? { pressed } : {}),
                         workDepth: request.request.workDepth ?? 0, admission: request.actionAdmission, serverId: stamp.serverId,
                         serverIdentityId: resolveBoundHomeServerIdentityId() ?? '', serverHttpBaseUrl: readRequesterRuntimeServerHttpBaseUrl(),
-                        machineId: input.machineId, installation, isCurrent: current,
+                        machineId: input.machineId, installation, isCurrent: input.enrolledRunAdmission?.verifyMachineAdmissionCurrent ?? current,
                         isAcceptedStep: request.isAcceptedStep ?? (() => false),
                         ...(request.request.signal ? { signal: request.request.signal } : {}) }) : null;
                     const prepared = request.retainedOperation || held ? null : await prepareWorkflowSessionRequester({

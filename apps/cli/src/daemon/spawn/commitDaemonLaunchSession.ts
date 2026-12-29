@@ -40,7 +40,7 @@ import { buildExistingSessionAttachContext, resolveExistingSessionAttachContext 
 import type { OpenedBirthOwnerMetadata } from '../sessionEncryption/requesterSessionCredentials';
 import { buildSessionCreationTerminalSpawnErrorResult } from '../sessions/onHappySessionWebhook';
 import { mapExistingSessionAttachFailureToSpawnError } from './resolveSpawnBackendIdentity';
-import { readRestrictedSessionBirthCarrier } from '../sessionEncryption/restrictedSessionBirthCarrier';
+import { readPlainWorkflowStepProviderEnvironment, readRestrictedSessionBirthCarrier } from '../sessionEncryption/restrictedSessionBirthCarrier';
 import type { HostAgentIsolationLaunchContext } from '../agentIsolation/agentIsolationLaunchPolicy';
 import { guestAgentRunsAsAnotherUser } from '../agentIsolation/sessionPreparation';
 import { SessionMoveRecapUnavailableError } from '../sessions/moveRecap';
@@ -315,7 +315,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       : grants.startSkills;
     return { ok: true, session: {
       sessionId: birth.sessionId, created: birth.created, sessionCreationOutcome: creationOutcome,
-      restrictedEnvironment: grants.environment,
+      restrictedEnvironment: { ...grants.environment, ...readPlainWorkflowStepProviderEnvironment(authorization) },
       ...(grants.connectedServices.size > 0 ? { restrictedConnectedServices: grants.connectedServices } : {}),
       ...(grants.teamCredentials.length > 0 ? { restrictedTeamCredentials: grants.teamCredentials } : {}),
       ...(grants.teamModel?.material ? { restrictedTeamModelMaterial: grants.teamModel.material } : {}),

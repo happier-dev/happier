@@ -268,7 +268,7 @@ describe('Machine current access (real SQLite)', () => {
             principal: { kind: 'team', teamId: team.id }, level: 'view', accessClass: 'full' }))).toMatchObject({ kind: 'saved' });
         const start = { machineId: machine.id, actionId: WORKFLOW_RUN_START_ACTION_ID_V1 } as const;
         const admitReviewedWorkflow = (actorAccountId: string, custodianAccountId = owner.id) => inTx(tx =>
-            access.resolveMachineAdmissionInTx(tx, { ...start, actorAccountId, requesterStart: { kind: 'workflow_review', custodianAccountId } }));
+            access.resolveMachineAdmissionInTx(tx, { ...start, actorAccountId, requesterStart: { kind: 'workflow_review', custodianAccountId, effectiveAccessClass: 'full' } }));
         expect(await admitReviewedWorkflow(classical.id))
             .toEqual({ kind: 'denied', code: 'pq_account_foreign_machine', accountUpgradeRequired: true });
         // The reviewed Run brings only its own key, so the member's Account content stays closed there.

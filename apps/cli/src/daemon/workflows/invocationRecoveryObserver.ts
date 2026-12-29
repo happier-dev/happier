@@ -46,6 +46,7 @@ import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { deriveHeldWorkflowStepSessionId, isHeldWorkflowStepSession, readSessionOwnerMetadata } from './heldWorkflowStepSession';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { lookupSessionsByTags } from '@/session/transport/http/sessionsHttp';
+import { findKeptScopedWorkflowStepSession } from '@/daemon/sessionRegistry';
 import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials, openEnrolledStepSession } from './enrolledStepSession';
 import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
 import type { WorkflowInvocationRecoveryObservation } from './recovery';
@@ -125,7 +126,7 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
       observed: target.ok ? { kind: 'session', ids: [target.rawSession.id] } : { kind: 'unavailable', ids: [target.code] } });
     return null;
   }
-  const metadata = heldRun ? await readSessionOwnerMetadata({
+  const metadata = heldRun || enrolled ? await readSessionOwnerMetadata({
     credentials: params.credentials,
     sessionId: params.sessionId,
     ...(params.creationKey === undefined ? {} : { creationKey: params.creationKey }),
@@ -142,7 +143,7 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
   }
   // A held Run's step Session already answered for its step: its id comes from that step.
   if (heldRun && params.sessionCreationTag && params.creationKey === undefined) return null;
-  if (!heldRun && params.sessionCreationTag) {
+  if (!heldRun && !enrolled && params.sessionCreationTag) {
     const correspondence = SessionCreationCorrespondenceV1ReadSchema.safeParse(metadata.sessionCreationCorrespondenceV1);
     if (!correspondence.success || correspondence.data.sessionCreationTag !== params.sessionCreationTag
       || correspondence.data.recipe.execution.machineId !== metadata.machineId) return null;
@@ -175,6 +176,11 @@ export async function findCommittedWorkflowStartupSession(params: Readonly<{
     if (authorized) return sessionId;
     if (unavailable?.observed?.kind === 'unavailable' && unavailable.observed.ids?.includes('session_not_found')) return null;
     throw new Error('workflow_startup_discovery_unavailable');
+  }
+  if (credentials.pressedWorkflowRun) {
+    const kept = await findKeptScopedWorkflowStepSession({ ...credentials.pressedWorkflowRun, creationKey });
+    if (!kept) return null;
+    return await admitEnrolledStepSessionCalls({ credentials, sessionId: kept.sessionId, creationKey }) ? kept.sessionId : null;
   }
   const tag = deriveWorkflowSessionCreationTag(serverId, runId, creationKey);
   const found = await lookupSessionsByTags({ token: credentials.token, tags: [tag], ...(signal ? { signal } : {}) });

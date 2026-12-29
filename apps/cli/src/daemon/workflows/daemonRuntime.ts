@@ -24,6 +24,8 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1, readCompleteActionSpecV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { admitAgentStartV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { readWorkflowRunLeafStartRequestV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
@@ -385,7 +387,18 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
     }>) {
       const requesterWorkAttributionV1 = readWorkflowRequesterStamp(input);
       const savedSecretOperationContext = input.savedSecretOperationContext;
-      const fallbackActionSettingsProvider = savedSecretOperationContext
+      const pressed = input.enrolledRunAdmission?.pressed;
+      const resolveRunEncryption = async (signal?: AbortSignal) => {
+        if (!pressed) return await resolveAvailableEncryption(params.credentials, signal);
+        const witness = pressed.accountCurrentness;
+        if (witness.mode === 'plain' && witness.contentKeyFingerprint === null) {
+          return { kind: 'available' as const, witness: { ...witness, mode: 'plain' as const, contentKeyFingerprint: null } };
+        }
+        const held = admitHeldWorkflowRunEncryptionV1({ kind: 'retry' as const, witness }, params.credentials.heldWorkflowRun);
+        if (held.kind !== 'available') throw new Error('workflow_account_encryption_unavailable');
+        return held;
+      };
+      const fallbackActionSettingsProvider = savedSecretOperationContext || pressed
         ? null
         : createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKeyForToken(params.credentials.token) });
       const actionExecutor = createCliActionExecutorFromCredentials({
@@ -402,6 +415,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             return snapshot;
           }, savedSecretOperationContext),
         } : {}),
+        ...(pressed ? { actionsSettingsProvider: { getActionsSettings: () => ({ v: 1 as const, actions: {} }) } } : {}),
         ...armedActionSettings,
         ...(requesterWorkAttributionV1 ? { workflowRequesterCustody: createWorkflowRequesterCustody({
           credentials: params.credentials, attribution: requesterWorkAttributionV1,
@@ -436,7 +450,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             method: request.method, request: request.request, reattachOnReconnect: true,
             ...(request.signal ? { signal: request.signal } : {}) })),
         readWorkflowDefinition: async (ref, signal) => {
-          const encryption = await resolveAvailableEncryption(params.credentials, signal);
+          const encryption = await resolveRunEncryption(signal);
           const source = await resolveWorkflowTriggerClaimSource({ target: { kind: 'workflow', ref: formatWorkflowDefinitionRefV1(ref) },
             credentials: params.credentials, encryption, ...(signal ? { signal } : {}) });
           return source ? { ...source, sourceKey: formatWorkflowDefinitionRefV1(ref) } : null;
@@ -507,7 +521,11 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             ...(claim.machineDriveReachCallerMachineId ? { machineDriveReachCallerMachineId: claim.machineDriveReachCallerMachineId } : {}),
           }) };
       };
-      const resolveWorkflowActionContext = createWorkflowActionContextResolver(resolveMaterializer, requesterWorkAttributionV1,
+      const resolveActionPolicyMaterializer: typeof resolveMaterializer = pressed && !params.credentials.heldWorkflowRun
+        ? async target => ({ ...await resolveRestrictedMaterializer(target),
+          agentStartPolicySnapshot: projectWorkflowMaterializationLaunchFacts(accountSettingsParse({})) })
+        : resolveMaterializer;
+      const resolveWorkflowActionContext = createWorkflowActionContextResolver(resolveActionPolicyMaterializer, requesterWorkAttributionV1,
         input.resolveActionRequesterContext, input.installationIdentity && input.serverIdentityId
           ? { ...input.installationIdentity, serverId, serverIdentityId: input.serverIdentityId,
             serverHttpBaseUrl: resolveServerHttpBaseUrl() }
@@ -543,7 +561,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           await notifyCommittedTransition(transition);
         },
         onReviewEntered: createWorkflowRunReviewEntryNotificationHandler(notices),
-        resolveAccountEncryption: async (signal) => await resolveAvailableEncryption(params.credentials, signal),
+        resolveAccountEncryption: resolveRunEncryption,
         isAcceptedAuthorizationCurrent,
         ...(admissionDrain ? { waitForNewWorkAdmission: (signal?: AbortSignal) =>
           waitForDaemonAdmission(admissionDrain, signal) } : {}),
@@ -616,8 +634,19 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
                   ...(context.signal ? { signal: context.signal } : {}) });
                 return started.ok ? await actionExecutor.prepare(actionId, actionInput, started.context, options) : { kind: 'settled', result: started };
               } },
-            buildContext: async execution => ({ ...await resolveWorkflowActionContext(execution),
-              workflowActionMachineTransport: input.machineActionDirectTargetTransport }),
+            buildContext: async execution => {
+              const context = await resolveWorkflowActionContext(execution);
+              const policy = pressed ? execution.origin?.actionPolicy : undefined;
+              return {
+                ...context,
+                ...(policy?.actionsSettings ? { actionsSettings: policy.actionsSettings } : {}),
+                ...(pressed && context.approvalProfileId ? { approvalProfile: bindApprovalProfileV1(
+                  (policy?.pressedWorkflowApprovalProfiles ?? params.credentials.heldWorkflowRun?.birth.approvalProfiles ?? [])
+                    .map(profile => ({ id: profile.id, profile })), context.approvalProfileId,
+                ) } : {}),
+                workflowActionMachineTransport: input.machineActionDirectTargetTransport,
+              };
+            },
             openCodeModeMcpBroker: async ({ directory, context: brokerContext, signal, requestApproval }) =>
               await openWorkflowCodeModeMcpBroker({
                 directory,

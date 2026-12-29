@@ -7,6 +7,7 @@ import type {
   AutomationV3WorkerAssignmentsResponse,
 } from '@happier-dev/protocol';
 import type { AutomationV3WorkerWorkflowSnapshot, HostedRestrictedRunDeliveryV2 } from '@happier-dev/protocol/automations/automationApiV3';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
 export type AutomationV3ClaimedRun = Readonly<{
@@ -71,6 +72,7 @@ export type AutomationV3ClaimedRunPayload =
     protocol: 'v3';
     run: DirectWorkflowV3ClaimedRun;
     automation: null;
+    pressedWorkflowStart?: ExternalActionExecutionAuthorizationV1;
     workflowSnapshot?: AutomationV3WorkerWorkflowSnapshot;
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
   }>;

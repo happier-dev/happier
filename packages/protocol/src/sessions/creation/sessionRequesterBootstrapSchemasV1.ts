@@ -2,6 +2,9 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { readXWingDraft11PublicKeyBase64 } from '../../crypto/xWingDraft11.js';
 
+export const RequesterBootstrapPublicKeyV1Schema = lazyZodSchema(() =>
+  z.string().check(z.refine(value => readXWingDraft11PublicKeyBase64(value) !== null)));
+
 /**
  * What a person's device sends to a Machine: their sign-in, never an Account key. A Machine of their own uses the
  * keys its daemon already holds; any other Machine works without them. The schema refuses every other field, so no
@@ -11,7 +14,7 @@ import { readXWingDraft11PublicKeyBase64 } from '../../crypto/xWingDraft11.js';
  */
 export const SessionRequesterBootstrapCredentialsV1Schema = lazyZodSchema(() => z.strictObject({
     token: z.string().check(z.minLength(1)),
-    accountXWingPublicKey: z.optional(z.string().check(z.refine(value => readXWingDraft11PublicKeyBase64(value) !== null))),
+    accountXWingPublicKey: z.optional(RequesterBootstrapPublicKeyV1Schema),
 }));
 
 /** C41 signs the complete existing Machine RPC envelope, including this private payload. */

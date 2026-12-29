@@ -265,6 +265,17 @@ export function readWorkflowFullReplayRequestV1(source: z.infer<typeof WorkflowR
   return source.kind === 'inline' && source.replay?.intent !== 'from_occurrence' ? source.replay : undefined;
 }
 
+/** An occurrence replay targeting a saved revision uses that graph in place of its draft. */
+export function readWorkflowRunMaterializationSourceV1(
+  source: z.infer<typeof WorkflowRunSourceV1Schema>,
+): z.infer<typeof WorkflowRunSourceV1Schema> {
+  const replay = source.kind === 'inline' ? source.replay : undefined;
+  return source.kind === 'inline' && source.sourceArtifactId && replay?.intent === 'from_occurrence' && replay.targetRevision
+    ? { kind: 'saved', definitionId: source.sourceArtifactId, revision: replay.targetRevision }
+    : source;
+}
+
+
 export function projectWorkflowRequesterConfirmationInputV1(
   binding: Parameters<typeof readWorkflowStartRunIdV1>[0]
     | Readonly<{ actionId: string; target: unknown; requestId: string }>,

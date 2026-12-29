@@ -223,7 +223,7 @@ export async function verifyGuestSessionInstallationRecipientV1(input: GuestSess
 type RestrictedSpawnRecipientInput = Readonly<{
   binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
     'actionId' | 'accountEncryptionMode' | 'accountId' | 'custodianAccountId' | 'serverIdentityId' | 'machineId' | 'installationId'
-    | 'fullRequesterStart' | 'workflowRequesterConfirmation' | 'enrolledWorkflowRunStep'>;
+    | 'fullRequesterStart' | 'workflowRequesterConfirmation' | 'enrolledWorkflowRunStep' | 'restrictedWorkflowStart'>;
   installation: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
   /** The allocation a cold computer's sign-in was enrolled with; its binding is signed for exactly this one. */
   managedId?: string;
@@ -243,8 +243,12 @@ export async function verifyRestrictedSpawnSessionRecipientV1({ binding, install
   if ((binding.actionId !== 'session.spawn_new' && binding.actionId !== 'review.start' && binding.actionId !== 'workflow.run.start'
     && !isBackgroundRunRequestV1(binding.actionId) && !fullGuestRunBirth)
     || binding.accountEncryptionMode !== 'e2ee'
-    || step && (!sameAccount || binding.actionId !== 'session.spawn_new')) return null;
+    || step && (binding.actionId !== 'session.spawn_new' || !sameAccount && !step.pressed)) return null;
   const recipient = { binding, installation, ...(managedId ? { managedId } : {}) };
+  if (binding.restrictedWorkflowStart || step?.pressed) {
+    if (!installation.custodianRecipient || !installation.installationBinding) return null;
+    return verifyInstallationRecipientV1(recipient);
+  }
   if (!sameAccount) return verifyGuestSessionInstallationRecipientV1(recipient);
   if (!step && installation.accessClass !== 'restricted' || !installation.custodianRecipient || !installation.installationBinding) return null;
   return verifyInstallationRecipientV1(recipient);

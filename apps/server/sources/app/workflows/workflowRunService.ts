@@ -19,7 +19,10 @@ import { canObserveLostWorkflowActionOperationV1 } from '@happier-dev/protocol/w
 import { WORKFLOW_RUN_WORKER_REPORT_STATES_V1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTextV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isRestrictedWorkflowStartBindingV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { WorkflowRunProviderSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { storePressedWorkflowRunAssignment } from './pressedWorkflowRunAdmission';
+import { ADMITTED_EXTERNAL_ACTION_MACHINE_SELECT, projectAdmittedExternalActionMachineFromRow } from '@/app/auth/externalActionHandoffAdmission';
 import { measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '@happier-dev/protocol/actions/externalActionLimits';
 import { createWorkflowRunUsageAccumulatorV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowBigIntV1, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WorkflowSkippedReasonV1Schema, type WorkflowInvocationLifecycleV1, type WorkflowRunOriginV1, type WorkflowRunSummaryV1, type WorkflowRunLastStartedSummaryV1, type WorkflowSkippedReasonV1, type WorkflowUsageV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 export {
@@ -581,6 +584,9 @@ export type AdmitWorkflowRunInput = Readonly<{
     /** The signed start this Run belongs to; the seal of an encrypted person's Run key names this exact Run. */
     requesterConfirmation?: Pick<ExternalActionExecutionAuthorizationBindingV1, 'accountId' | 'machineId' | 'installationId' | 'fullRequesterStart'>
         & Readonly<{ workflowRequesterConfirmation: NonNullable<ExternalActionExecutionAuthorizationBindingV1['workflowRequesterConfirmation']> }>;
+    /** Exact Home-verified start and the requester's optional installation seal from the signed admit request. */
+    pressedWorkflowStart?: ExternalActionExecutionAuthorizationV1;
+    workflowRunProviderSignIns?: WorkflowRunProviderSignInsV1;
     requireOwnedAdmission?: boolean;
     managedCreation?: SessionManagedCreationV1;
     heldCreation?: Readonly<{ managedId: string; creationRequestId: string }>;
@@ -684,7 +690,20 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput, 
                 artifactAuthentication: params.artifactAuthentication,
                 ...(params.visibleTeamId === undefined ? {} : { visibleTeamId: params.visibleTeamId }) } } : {}),
         }));
-        const { requesterConfirmation, subjectIndex } = params;
+        const { requesterConfirmation, pressedWorkflowStart, workflowRunProviderSignIns, subjectIndex } = params;
+        const pressed = pressedWorkflowStart?.binding;
+        if (pressedWorkflowStart && (!pressed || !isRestrictedWorkflowStartBindingV1(pressed)
+            || pressed.accountId !== params.accountId || pressed.machineId !== params.machineId
+            || pressed.workflowRequesterConfirmation?.runId !== params.runId
+            || params.managedCreation || params.heldCreation
+            || pressedWorkflowStart.invocationTransportKey || pressedWorkflowStart.installationRecipient
+            || pressedWorkflowStart.scmRefineSession || pressedWorkflowStart.providerDescribeCodec
+            || pressedWorkflowStart.managedFiniteWake
+            || Boolean(pressedWorkflowStart.requesterAccountContext) !== (params.accountCurrentness.mode === 'e2ee'))
+            || workflowRunProviderSignIns && (!pressed || pressed.accountEncryptionMode !== 'plain'
+                || params.accountCurrentness.mode !== 'plain')) {
+            throw new WorkflowRunServiceError('run_access_denied');
+        }
         if (requesterConfirmation && (requesterConfirmation.workflowRequesterConfirmation.runId !== params.runId
             || requesterConfirmation.accountId !== params.accountId || requesterConfirmation.machineId !== params.machineId)) {
             throw new WorkflowRunServiceError('invalid_input');
@@ -714,18 +733,31 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput, 
         if (managedBirth === false) throw new WorkflowRunServiceError('run_access_denied');
         assertWorkflowStoredEnvelopeOuterForMode({ raw: params.acceptedEnvelope, mode, binding: { v: 1, purpose: "accepted_snapshot", accountId: params.accountId, runId: params.runId } });
         assertWorkflowDisplaySummaryEnvelopeForMode(params, mode);
-        const machine = await tx.machine.findUnique({ where: { id: params.machineId },
+        const machine = pressed ? null : await tx.machine.findUnique({ where: { id: params.machineId },
             select: withMachineContentSelect(buildMachineAdmissionFactsSelect(params.accountId)) }).then(decodeMachineStoredContent);
         if (params.requireOwnedAdmission && machine && machine.accountId !== params.accountId) {
             throw new WorkflowRunServiceError('workflow_requester_confirmation_required');
         }
-        const admission = await resolveMachineAdmissionFromFactsInTx(tx, machine,
-            { actorAccountId: params.accountId, machineId: params.machineId, purpose: 'workflow',
-                ...(requesterConfirmation?.fullRequesterStart === true ? { requesterStart: { kind: 'signed' as const, placement: 'full' as const,
-                        installationId: requesterConfirmation.installationId,
-                        custodianAccountId: requesterConfirmation.workflowRequesterConfirmation.requesterDisclosure.custodianAccountId } } : {}),
-            });
-        if (admission.kind !== 'admitted' || admission.availability !== 'available') throw new WorkflowRunServiceError("target_unavailable");
+        if (machine?.accessClass === 'restricted' && !params.heldCreation) {
+            throw new WorkflowRunServiceError('workflow_requester_confirmation_required');
+        }
+        const readAdmittedMachine = async () => {
+            if (pressed) {
+                const installed = await tx.machine.findUnique({ where: { id: params.machineId },
+                    select: ADMITTED_EXTERNAL_ACTION_MACHINE_SELECT }).then(decodeMachineStoredContent);
+                const admitted = projectAdmittedExternalActionMachineFromRow(installed, pressed, params.machineId, pressed.installationId);
+                return admitted?.accessClass === 'restricted' ? admitted : null;
+            }
+            const admitted = await resolveMachineAdmissionFromFactsInTx(tx, machine,
+                { actorAccountId: params.accountId, machineId: params.machineId, purpose: 'workflow',
+                    ...(requesterConfirmation?.fullRequesterStart === true ? { requesterStart: { kind: 'signed' as const, placement: 'full' as const,
+                            installationId: requesterConfirmation.installationId,
+                            custodianAccountId: requesterConfirmation.workflowRequesterConfirmation.requesterDisclosure.custodianAccountId } } : {}),
+                });
+            return admitted.kind === 'admitted' && admitted.availability === 'available' ? admitted : null;
+        };
+        const admission = await readAdmittedMachine();
+        if (!admission) throw new WorkflowRunServiceError("target_unavailable");
         if (params.origin.originSessionId) {
             const session = await tx.session.findFirst({ where: { id: params.origin.originSessionId, accountId: params.accountId }, select: { id: true } });
             if (!session) throw new WorkflowRunServiceError("invalid_input");
@@ -771,7 +803,12 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput, 
                     workflowCustodyState: "pending",
                     originDeliveryAckRevision: params.resultDelivery?.kind === 'originating_session' ? 0 : null,
                     assignments: { create: { machineId: params.machineId, priority: 0,
-                        admittedMachineInstallationId: admission.installationId, admittedMachineRole: admission.role } },
+                        admittedMachineInstallationId: admission.installationId, admittedMachineRole: admission.role,
+                        ...(pressedWorkflowStart ? { restrictedRunGrant: storePressedWorkflowRunAssignment(pressedWorkflowStart, {
+                            runId: params.runId, accountId: params.accountId, machineId: params.machineId,
+                            installationId: pressedWorkflowStart.binding.installationId,
+                            custodianAccountId: pressedWorkflowStart.binding.custodianAccountId,
+                        }, workflowRunProviderSignIns) } : {}) } },
                 },
                 select: workflowRunCreateScalarSelect,
             });

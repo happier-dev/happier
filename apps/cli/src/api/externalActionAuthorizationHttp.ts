@@ -43,6 +43,7 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
   restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
   requesterRunTeamCredential?: ExternalActionExecutionAuthorizationRequestV1['requesterRunTeamCredential'];
   enrolledWorkflowRunStep?: ExternalActionExecutionAuthorizationRequestV1['enrolledWorkflowRunStep'];
+  workflowRequesterConfirmation?: ExternalActionExecutionAuthorizationRequestV1['workflowRequesterConfirmation'];
   armedActionKey?: ExternalActionExecutionAuthorizationRequestV1['armedActionKey'];
   startsWithoutSignIn?: true;
   signal?: AbortSignal;
@@ -64,6 +65,7 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
           ? { restrictedSpawnBeforeActionSelection: input.restrictedSpawnBeforeActionSelection } : {}),
         ...(input.requesterRunTeamCredential ? { requesterRunTeamCredential: input.requesterRunTeamCredential } : {}),
         ...(input.enrolledWorkflowRunStep ? { enrolledWorkflowRunStep: input.enrolledWorkflowRunStep } : {}),
+        ...(input.workflowRequesterConfirmation ? { workflowRequesterConfirmation: input.workflowRequesterConfirmation } : {}),
         ...(input.armedActionKey ? { armedActionKey: input.armedActionKey } : {}),
         ...(input.startsWithoutSignIn ? { startsWithoutSignIn: true } : {}),
         ...(input.installationProof ? { installationProof: input.installationProof } : {}) };

@@ -1,3 +1,4 @@
+import { listRestrictedWorkflowStepActionIdsV1 } from '../../workflows/workflowRunLaunchProfilesV1.js';
 import {
   createWorkflowActionApprovalSigningInputV1,
   digestWorkflowActionApprovalInputV1,
@@ -44,7 +45,7 @@ import { createWorkflowRunUsageAccumulatorV1, WORKFLOW_INVOCATION_LIFECYCLES_V1,
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema,
   WorkflowRunAcceptedContextV1Schema, WorkflowRepositoryRunReviewCustodyV1Schema,
   type WorkflowRepositoryRunReviewCustodyV1, type WorkflowRepositoryTrustSnapshotV1,
-  readWorkflowFullReplayRequestV1, type WorkflowRepositoryDefinitionGetResultV1, type WorkflowRunPrivateMetadataV1, type WorkflowRunAcceptedContextV1, type WorkflowRunStartRequestV1 } from '../../workflows/actionsV1.js';
+  readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, type WorkflowRepositoryDefinitionGetResultV1, type WorkflowRunPrivateMetadataV1, type WorkflowRunAcceptedContextV1, type WorkflowRunStartRequestV1 } from '../../workflows/actionsV1.js';
 import { materializeWorkflowAcceptedSnapshotV1, type WorkflowRolePolicyRefusalV1, workflowStepStartsAgentV1, resolveWorkflowRunStartedByForActionCallerV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1,
   hasUnresolvedWorkflowValueV1, bindWorkflowActionFieldV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowRunSealedTeamIdV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
@@ -57,6 +58,7 @@ import { getActionSpec } from '../actionSpecs.js';
 import { isWorkflowExecutionRunStartAndWaitV1 } from '../../workflows/workflowActionOutputRefusalV1.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, resolveHostStampedAuthority } from '../invocationAuthority.js';
 import { isHomeKeptRunStartV1 } from '../externalActionBindingAuthority.js';
+import { isRestrictedWorkflowStartBindingV1 } from '../externalActionApi.js';
 import { isExternalRestrictedApprovalProfileIdV1 } from '../approvalProfiles.js';
 import { readPersonsYesV1 } from '../actionApprovalPolicy.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
@@ -464,15 +466,14 @@ export async function prepareWorkflowReplaySourceV1(params: Readonly<{
   }
   const { keyCensus: census } = snapshot;
   if (snapshot.run.id !== runId || census.runId !== runId) throw workflowError('content_unavailable');
-  if (census.encryptionMode !== 'e2ee') return undefined;
+  if (encryption.witness.mode === 'e2ee' && census.encryptionMode !== 'e2ee') return undefined;
   const resolved = await resolveWorkflowRunDataKeyV1({ encryption, census, ...(openOwnerKey ? { openOwnerKey } : {}) });
   signal?.throwIfAborted();
   if (resolved.kind !== 'available') throw workflowError(resolved.reason);
   const enc = resolved.encryption;
-  if (enc.runCrypto.mode !== 'e2ee') return undefined;
   const accepted = readStoredAcceptedContent(runId, snapshot, enc);
   if (accepted.machineId !== targetMachineId) return undefined;
-  const key = { runId, runDataKey: encodeBase64(enc.runCrypto.runDataKey) };
+  const key = enc.runCrypto.mode === 'e2ee' ? { runId, runDataKey: encodeBase64(enc.runCrypto.runDataKey) } : undefined;
   const replay = params.request && readWorkflowFullReplayRequestV1(params.request.source);
   if (params.request?.source.kind === 'inline' && params.request.source.replay?.intent === 'from_occurrence') {
     return { key, roleOverrides: readWorkflowOccurrenceReplayRoleOverridesV1(params.request.roleOverrides, accepted.roleOverrides) };
@@ -501,7 +502,11 @@ export async function prepareWorkflowReplaySourceV1(params: Readonly<{
         ...leaf.participantBindings?.selections.map(choice => choice.selection) ?? []])
         .flatMap(({ approvalProfileId }) => approvalProfileId ? [approvalProfileId] : [])
     : [];
-  return { key, namedSessionIds, approvalProfileIds,
+  const stepActionIds = listRestrictedWorkflowStepActionIdsV1({
+    root: changedReview?.definition ?? definition,
+    read: ref => changedReview ? undefined : frozenChildren[ref],
+  });
+  return { key, stepActionIds, namedSessionIds, approvalProfileIds,
     signInChoices, replacementReview: changedReview,
     startChoicesReceipt: 'startChoicesReceipt' in accepted ? accepted.startChoicesReceipt : undefined };
 }
@@ -1651,8 +1656,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (replayRequest && input.subject !== undefined || replayRequest?.runId === input.runId || seedAddress?.seededFromRunId === input.runId
       || (occurrenceReplay && (!fromOccurrencePath || !seedAddress))
       || (executionAdmission && (input.origin || input.onComplete || input.subject))) throw workflowError('invalid_input');
-    const inputSource = occurrenceReplay?.targetRevision && rawSource.kind === 'inline' && rawSource.sourceArtifactId
-      ? { kind: 'saved' as const, definitionId: rawSource.sourceArtifactId, revision: occurrenceReplay.targetRevision } : rawSource;
+    const inputSource = readWorkflowRunMaterializationSourceV1(rawSource);
     const fullReplay = readWorkflowFullReplayRequestV1(rawSource);
     const replaySource = fullReplay
       ? await readAccepted(fullReplay.runId, args.context.signal, undefined, undefined, { readReplaySource: true }) : undefined;
@@ -2416,7 +2420,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
             ...(approvalProfileId === undefined || approvalProfileSource === undefined ? {} : { approvalProfileSource }),
             ...(approvalProfileTeamOrGroupDerived === undefined ? {} : { approvalProfileTeamOrGroupDerived }),
-            ...(originActionsSettings ? { actionsSettings: originActionsSettings } : {}) },
+            ...(originActionsSettings ? { actionsSettings: originActionsSettings } : {}),
+            ...(args.context.pressedWorkflowApprovalProfiles?.length
+              ? { pressedWorkflowApprovalProfiles: [...args.context.pressedWorkflowApprovalProfiles] } : {}) },
           ...(args.context.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.context.actionRequestAttributionV1 } : {}) },
         authorization: { principal: controller.principal,
           ...('externalActionExecutionAuthorization' in controller ? {
@@ -2616,8 +2622,16 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       await deps.workflowRequesterCustody?.retain(requesterScope);
       let result: Readonly<Record<string, unknown>>;
       try {
+        const callerAuthorization = context.externalActionExecutionAuthorization;
         result = record(await deps.storage.execute({
           operation: 'admit', runId: input.runId, origin: projectAcceptedOrigin(accepted.origin), machineId: requesterScope.machineId,
+          ...(callerAuthorization && isRestrictedWorkflowStartBindingV1(callerAuthorization.binding) ? {
+            pressedWorkflowStart: {
+              v: callerAuthorization.v, token: callerAuthorization.token, binding: callerAuthorization.binding,
+              ...(callerAuthorization.requesterAccountContext ? { requesterAccountContext: callerAuthorization.requesterAccountContext } : {}),
+            },
+            ...(context.pressedWorkflowEnvelope?.workflowRunProviderSignIns ? { pressedWorkflowEnvelope: context.pressedWorkflowEnvelope } : {}),
+          } : {}),
           ...(subjectIndex === undefined ? {} : { subjectIndex }),
           ...(input.managedCreation ? { managedCreation: input.managedCreation } : {}),
           accountCurrentness: enc.witness, acceptedEnvelope, displayEnvelope, hasCleanup,

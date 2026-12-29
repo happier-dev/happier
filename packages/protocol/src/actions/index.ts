@@ -98,6 +98,7 @@ export {
 } from './externalActionExecutionAuthorization.js';
 export {
   ExternalActionExecutionAuthorizationBindingV1Schema,
+  isRestrictedWorkflowStartBindingV1,
   ExternalActionAccountAuthenticationV1Schema,
   ExternalActionAccountServerPrincipalV1Schema,
   ExternalActionSessionAccountServerPrincipalV1Schema,

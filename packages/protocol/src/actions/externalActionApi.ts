@@ -1,3 +1,7 @@
+import { WorkflowRunSavedSourceV1Schema } from '../workflows/workflowRunSourcesV1.js';
+import { WorkflowRunProviderSignInsV1Schema } from '../workflows/workflowRunSignInsV1.js';
+import { ActionsSettingsV1Schema } from './actionSettings.js';
+import { SessionApprovalProfilePolicyV1Schema } from './approvalProfileActionRowV1.js';
 import { isWorkflowMachineVitalsReadActionIdV1 } from './specs/machineVitalsActionIdsV1.js';
 import { ExternalActionActionIdV1Schema, type ExternalActionActionIdV1 } from './externalActionRequestId.js';
 import { isOriginalAccountSessionSpawnCustodyV1, isOriginalSessionInputExternalActionCustody } from './externalActionBindingAuthority.js';
@@ -980,6 +984,10 @@ export const ExternalActionRequestEnvelopeV1Schema: z.ZodMiniObject<{
     machineServiceLogsGeneration: z.ZodMiniOptional<typeof MachineServiceLogsGenerationV1Schema>;
     registryThemeContent: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     startValues: z.ZodMiniOptional<typeof ReadableRestrictedSessionStartValuesV1Schema>;
+    workflowRunSources: z.ZodMiniOptional<z.ZodMiniArray<typeof WorkflowRunSavedSourceV1Schema>>;
+    workflowRunActionChoices: z.ZodMiniOptional<typeof ActionsSettingsV1Schema>;
+    workflowRunApprovalProfiles: z.ZodMiniOptional<z.ZodMiniArray<typeof SessionApprovalProfilePolicyV1Schema>>;
+    workflowRunProviderSignIns: z.ZodMiniOptional<typeof WorkflowRunProviderSignInsV1Schema>;
     selectedActionInputDigest: z.ZodMiniOptional<z.ZodMiniString<string>>;
     pluginInvocation: z.ZodMiniOptional<typeof DaemonPluginMountedInvocationV1Schema>;
     managedAdmission: z.ZodMiniOptional<typeof ExternalActionManagedAdmissionV1Schema>;
@@ -1000,6 +1008,11 @@ export const ExternalActionRequestEnvelopeV1Schema: z.ZodMiniObject<{
   registryThemeContent: z.optional(z.literal(true)),
   /** The requester's start values when a scoped Session starts from a plain Account. */
   startValues: z.optional(ReadableRestrictedSessionStartValuesV1Schema),
+  /** Named sources read by a plain requester starting on a Restricted installation. */
+  workflowRunSources: z.optional(z.array(WorkflowRunSavedSourceV1Schema)),
+  workflowRunActionChoices: z.optional(ActionsSettingsV1Schema),
+  workflowRunApprovalProfiles: z.optional(z.array(SessionApprovalProfilePolicyV1Schema)),
+  workflowRunProviderSignIns: z.optional(WorkflowRunProviderSignInsV1Schema),
   /** Commitment only. The selected input opens from the installation-sealed requester context. */
   selectedActionInputDigest: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u))),
   pluginInvocation: z.optional(DaemonPluginMountedInvocationV1Schema),
@@ -1874,6 +1887,7 @@ export type DeploymentReviewedChildPlanEntryV1 = z.infer<typeof DeploymentReview
 const WorkflowRequesterConfirmationV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowDirectRunAdmissionIdV1Schema,
   inputDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
+  stepActionIds: z.optional(z.array(ExternalActionActionIdV1Schema)),
   requesterDisclosure: z.strictObject({
     custodianAccountId: ExternalActionTargetIdV1Schema,
     effectiveAccessClass: MachineAccessClassV1Schema,
@@ -1882,9 +1896,10 @@ const WorkflowRequesterConfirmationV1Schema = lazyZodSchema(() => z.strictObject
 
 function requiresWorkflowRequesterConfirmationV1(binding: Readonly<{
   actionId: string; accountId: string; custodianAccountId: string; serverIdentityId: string; requestId: string;
-  sessionActionOrigin?: unknown; workflowActionOrigin?: unknown; managedContinuation?: unknown;
+  sessionActionOrigin?: unknown; workflowActionOrigin?: unknown; managedContinuation?: unknown; restrictedWorkflowStart?: true;
 }>, runId: string): boolean {
-  return readWorkflowStartRunIdV1(binding, runId) === runId && binding.accountId !== binding.custodianAccountId
+  return readWorkflowStartRunIdV1(binding, runId) === runId
+    && (binding.restrictedWorkflowStart === true || binding.accountId !== binding.custodianAccountId)
     && !binding.sessionActionOrigin && !binding.workflowActionOrigin && !binding.managedContinuation;
 }
 
@@ -1893,7 +1908,16 @@ export function startsEncryptedForeignRunV1(binding: Readonly<{ actionId: string
   return binding.fullRequesterStart === true && binding.accountEncryptionMode === 'e2ee' && isBackgroundRunRequestV1(binding.actionId);
 }
 
-/** Home stamps `restrictedTarget` when the requester's effective Machine access class is restricted or the installation is Restricted, so it names the custody class, not the requester's grant. */
+export function isRestrictedWorkflowStartBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1):
+  binding is ExternalActionExecutionAuthorizationBindingV1 & {
+    restrictedWorkflowStart: true;
+    accountEncryptionMode: 'plain' | 'e2ee';
+    workflowRequesterConfirmation: z.infer<typeof WorkflowRequesterConfirmationV1Schema>;
+  } {
+  return binding.restrictedWorkflowStart === true;
+}
+
+/** Home stamps `restrictedTarget` for Restricted access or a Restricted installation. */
 export function readAdmittedRequesterAccessClassV1(binding: Readonly<{ restrictedTarget?: true }>): 'full' | 'restricted' {
   return binding.restrictedTarget ? 'restricted' : 'full';
 }
@@ -1971,6 +1995,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     telemetryCollectorCodec: z.optional(z.literal(true)),
     /** The receiving installation must not hold the requester's Account credentials. */
     restrictedTarget: z.optional(z.literal(true)),
+    /** Home admitted a pressed Workflow to run without the requester's Account credentials. */
+    restrictedWorkflowStart: z.optional(z.literal(true)),
     /** Home-stamped display label of `custodianAccountId`, for a daemon-built Approval that names a foreign custodian. */
     custodianDisplayName: z.optional(z.string().check(z.minLength(1))),
     /** Home admitted a foreign E2EE birth sealed to this exact installation. */
@@ -1995,8 +2021,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
       /** The Session's last message at this moment. A later one of the Agent was written after the move. */
       atSeq: z.number().check(z.int(), z.nonnegative()),
     })),
-    /** Home admitted this step Session for the Run its same-Account cold computer was enrolled for. */
-    enrolledWorkflowRunStep: z.optional(EnrolledWorkflowRunStepV1Schema),
+    /** Home admitted this effect for the Run assigned to this installation. */
+    enrolledWorkflowRunStep: z.optional(z.strictObject({ ...EnrolledWorkflowRunStepV1Schema.shape, pressed: z.optional(z.literal(true)) })),
     /** Home-issued lineage for the exact collector read of an admitted scoped Usage root. */
     usageCollectorParent: z.optional(z.strictObject({
       requestId: ExternalActionRequestIdV1Schema,
@@ -2088,12 +2114,22 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
       context.addIssue({ code: 'custom', path: ['movesSession'], message: 'Only a scoped Session start moves a Session' });
     }
   }
-  // A Session is started sealed; every other Action of the Run is a plain request of this computer to itself.
-  if (value.enrolledWorkflowRunStep && ((value.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) !== (value.restrictedSessionSpawnCodec === true)
-    || !value.restrictedTarget || value.accountEncryptionMode !== 'e2ee' || value.target.kind !== 'machine' || value.target.machineId !== value.machineId
+  const step = value.enrolledWorkflowRunStep;
+  if (step && ((value.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && value.accountEncryptionMode === 'e2ee')
+      !== (value.restrictedSessionSpawnCodec === true)
+    || !value.restrictedTarget || !value.accountEncryptionMode || value.target.kind !== 'machine' || value.target.machineId !== value.machineId
     || value.sessionActionOrigin || value.workflowActionOrigin || value.managedAdmission || value.managedContinuation || value.handoffAdmission
-    || value.accountId !== value.custodianAccountId || value.enrolledWorkflowRunStep.creationKey !== value.requestId)) {
-    context.addIssue({ code: 'custom', path: ['enrolledWorkflowRunStep'], message: 'A Run step binds its own sealed start on the same Account\'s Restricted Machine' });
+    || !step.pressed && (value.accountEncryptionMode !== 'e2ee' || value.accountId !== value.custodianAccountId)
+    || step.creationKey !== value.requestId)) {
+    context.addIssue({ code: 'custom', path: ['enrolledWorkflowRunStep'], message: 'A Run step binds its effect on the assigned Restricted installation' });
+  }
+  if (value.restrictedWorkflowStart && (!('authentication' in value)
+    || value.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || !value.accountEncryptionMode || !value.restrictedTarget
+    || !value.workflowRequesterConfirmation || value.target.kind !== 'machine' || value.target.machineId !== value.machineId
+    || value.fullRequesterStart || value.enrolledWorkflowRunStep || value.sessionActionSource
+    || value.managedAdmission || value.sessionPresetAcquisition || value.nativeCredentialSpawnChild
+    || value.handoffAdmission || value.handoffContinuation || value.handoffPreflight)) {
+    context.addIssue({ code: 'custom', path: ['restrictedWorkflowStart'], message: 'A pressed Workflow binds one requester, Run and Restricted installation' });
   }
   const placesFullForeignRun = startsEncryptedForeignRunV1(value)
     || value.fullRequesterStart && value.accountEncryptionMode === 'plain'
@@ -2132,11 +2168,11 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     context.addIssue({ code: 'custom', path: ['restrictedReviewStartCodec'], message: 'Restricted Review start requires an exact foreign E2EE Account review.start' });
   }
   if (value.workflowRequesterConfirmation && (!requiresWorkflowRequesterConfirmationV1(value, value.workflowRequesterConfirmation.runId)
-    || !('authentication' in value) || value.authentication.kind !== 'account'
+    || !('authentication' in value) || !value.restrictedWorkflowStart && value.authentication.kind !== 'account'
     || value.workflowRequesterConfirmation.requesterDisclosure.custodianAccountId !== value.custodianAccountId
     || value.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 && (!value.fullRequesterStart || value.accountEncryptionMode !== 'e2ee'
       || value.workflowRequesterConfirmation.requesterDisclosure.effectiveAccessClass !== 'full'))) {
-    context.addIssue({ code: 'custom', path: ['workflowRequesterConfirmation'], message: 'Requester confirmation binds only the disclosed foreign Workflow Start.' });
+    context.addIssue({ code: 'custom', path: ['workflowRequesterConfirmation'], message: 'Requester confirmation binds only the disclosed Workflow Start.' });
   }
   if (value.teamCredentialResourceId !== undefined && value.actionId !== CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1) {
     context.addIssue({ code: 'custom', path: ['teamCredentialResourceId'], message: 'A share selector binds only a quota read' });

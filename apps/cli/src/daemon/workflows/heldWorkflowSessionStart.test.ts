@@ -1,7 +1,7 @@
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { projectRequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { AcpCatalogDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
-import { readAdmittedSessionStartValues, readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readAdmittedSessionStartValues, readPlainWorkflowStepProviderEnvironment, readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { refuseStartToolServers } from '@/daemon/agentRuntime/prepareAdmittedSessionMcp';
 import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { readBroughtPromptSources } from '@/daemon/agentRuntime/readAdmittedSessionPromptSources';
@@ -75,6 +75,7 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readOrCreateInstallationIdentity, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { commitDaemonLaunchSession } from '@/daemon/spawn/commitDaemonLaunchSession';
+import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from '@/daemon/spawn/commitRestrictedDaemonSessionBirth';
 import { readKeptScopedSession, removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
 import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { withRestrictedMachineStartupClient } from '@/daemon/testkit/restrictedMachineStartup.testkit';
@@ -90,7 +91,7 @@ import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit
 import { prepareHeldWorkflowSessionStart } from './heldWorkflowSessionStart';
 import { readAcceptedWorkflowStep } from './heldWorkflowStepSession';
 import { createWorkflowInvocationRecoveryObserver, resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
-import { bindRestrictedStartToCredentials } from './restrictedWorkflowRunClaimPlaintext';
+import { bindPressedRestrictedStartToCredentials, bindRestrictedStartToCredentials } from './restrictedWorkflowRunClaimPlaintext';
 import { runRetainedArmedWorkflow } from './retainedArmedWorkflow';
 import type { WorkflowClaimForCoordination } from './worker';
 import { createRetainedArmedWorkflowFixture } from './retainedArmedWorkflow.testkit';
@@ -455,6 +456,65 @@ const sentChoices = (createSession: 'allowed' | 'off') => rememberRequesterActio
   actions: createSession === 'off' ? { 'session.spawn_new': { disabledSurfaces: ['agent'] } } : {} }) });
 
 describe('prepareHeldWorkflowSessionStart', () => {
+  it('creates a plain step Session as the requester with only the installed Restricted credential', async () => {
+    await withRestrictedMachineStartupClient(async installed => {
+      await installed.installUnsigned({ accountId: 'alice', machineId });
+      const installation = await readOrCreateInstallationIdentity();
+      const scope = { v: 1, homeId, machineId, installationId: installation.installationId };
+      const token = `header.${Buffer.from(JSON.stringify({ sub: 'alice', sid: 'installed',
+        provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' }, restrictedMachine: scope,
+      })).toString('base64url')}.signature`;
+      const credentials = bindPressedRestrictedStartToCredentials({ token, encryption: null }, runId,
+        'bob', null, { providers, providerKeys });
+      const creationKey = `workflow:${runId}:step`;
+      const machineAdmission = { actorAccountId: 'bob', custodianAccountId: 'alice', machineId,
+        installationId: installation.installationId, role: 'use' as const, encryptionMode: 'plain' as const };
+      const target = { kind: 'machine', machineId };
+      const posts: string[] = [];
+      vi.spyOn(axios, 'post').mockImplementation(async (url, sent, config) => {
+        expect(String(config?.headers?.Authorization)).toBe(`Bearer ${token}`);
+        const path = new URL(String(url)).pathname;
+        posts.push(path);
+        if (path.endsWith('/execution-authorization')) {
+          const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(sent);
+          expect(body).toMatchObject({ envelope: { v: 1, requestId: creationKey, input: { creationKey } },
+            enrolledWorkflowRunStep: { runId, creationKey } });
+          expect(body.armedActionKey).toBeUndefined();
+          expect(JSON.stringify(sent)).not.toContain('fixture-work-key');
+          return { status: 200, data: { v: 1, token: 'home-signed-spawn', binding: {
+            actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, authentication: { kind: 'account', tokenEpoch: 0 },
+            accountEncryptionMode: 'plain', accountId: 'bob', custodianAccountId: 'alice', admittedMachineRole: 'use',
+            serverIdentityId: homeId, machineId, installationId: installation.installationId, requestId: creationKey, target,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope), restrictedTarget: true,
+            enrolledWorkflowRunStep: { runId, creationKey, pressed: true },
+          } } };
+        }
+        expect(path).toBe('/v1/sessions');
+        expect(sent).toMatchObject({ encryptionMode: 'plain', originKind: 'run_step', originRunId: runId, workDepth: 1, dataEncryptionKey: null });
+        return { status: 200, data: { created: true, session: { id: 'plain-step-session', encryptionMode: 'plain' } } };
+      });
+      const input = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({ creationKey,
+        executionTarget: { serverId: configuration.activeServerId, machineId }, directory: { kind: 'path', path: process.cwd() },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, modelSelection: model('work'),
+      }));
+      const { authorization } = await prepareHeldWorkflowSessionStart({ credentials, runId, creationKey, workDepth: 1,
+        admission: { input, context: { machineAdmission } }, pressed: {
+          runId, accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+        }, serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://home.test',
+        machineId, installation, isCurrent: async () => true, isAcceptedStep: key => key === creationKey });
+      const suppliedStart = readAdmittedSessionStartValues(authorization);
+      expect(suppliedStart?.provider).toMatchObject({ machineId, catalog: { connections: [{ id: 'work' }] } });
+      expect(JSON.stringify(suppliedStart)).not.toMatch(/fixture-work-key|other|elsewhere/u);
+      expect(readPlainWorkflowStepProviderEnvironment(authorization)).toEqual({ HAPPIER_SESSION_PROVIDER_KEY_1: 'fixture-work-key' });
+      const authority = readRestrictedSessionHttpAuthority(authorization, token);
+      expect(authority?.projection.accountId).toBe('bob');
+      if (!authority) throw new Error('No scoped Session authority');
+      expect(await commitRestrictedDaemonSessionBirth({ authorization, authority, token,
+        metadata: { path: process.cwd(), host: 'local', machineId } })).toMatchObject({ sessionId: 'plain-step-session' });
+      expect(posts).toHaveLength(2);
+    });
+  });
+
   it.each([
     { includes: [], notice: false },
     { includes: ['saved-tool'], notice: true },

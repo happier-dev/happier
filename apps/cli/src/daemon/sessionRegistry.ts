@@ -338,6 +338,17 @@ export async function listKeptScopedSessionIds(): Promise<ReadonlySet<string>> {
   return new Set((await readKeptScopedSessions()).kept.keys());
 }
 
+/** Finds the kept start for an exact Workflow step whose plain Session id is assigned by Home. */
+export async function findKeptScopedWorkflowStepSession(input: Readonly<{ runId: string; requesterAccountId: string; creationKey: string }>) {
+  const { kept } = await readKeptScopedSessions();
+  return [...kept.values()].find(record => {
+    const binding = record.scopedSessionRequester.start?.binding;
+    return binding?.accountId === input.requesterAccountId && binding.accountEncryptionMode === 'plain'
+      && binding.enrolledWorkflowRunStep?.pressed === true && binding.enrolledWorkflowRunStep.runId === input.runId
+      && binding.enrolledWorkflowRunStep.creationKey === input.creationKey;
+  }) ?? null;
+}
+
 /** What this scoped Session runs again from. Whether a runner is still there is for the start owner to find out. */
 export async function readKeptScopedSession(sessionId: string): Promise<StoppedScopedSession | null> {
   return (await readKeptScopedSessions()).kept.get(sessionId) ?? null;

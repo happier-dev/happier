@@ -1,10 +1,10 @@
 import { readAuthTokenProvenance, RestrictedMachineCredentialScopeV1Schema, type RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isRestrictedWorkflowStartBindingV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { startsWithoutRequesterAccountKeyV1 } from '@happier-dev/protocol/sessions/creation/enrolledWorkflowRunStepV1';
 
 import { decodeJwtPayload, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
-import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readRestrictedSessionBirthCarrier, readRestrictedSessionWorkflowStep } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 
 /** A routing hint only. The Home verifies the bearer and its installed binding. */
 export function readRestrictedMachineCredentialScope(token: string) {
@@ -28,14 +28,25 @@ export function matchesInstalledRestrictedSpawnScope(
   authorization: ExternalActionExecutionAuthorizationV1,
 ): boolean {
   const { binding } = authorization;
-  const workflowStep = readRestrictedSessionBirthCarrier(authorization)?.workflowStep;
+  const workflowStep = readRestrictedSessionWorkflowStep(authorization);
   return matchesInstalledRestrictedSpawnBinding(scope, binding)
     // A step of this computer's enrolled Run starts only from the step loop that holds that Run here.
     && (!binding.enrolledWorkflowRunStep || workflowStep?.runId === binding.enrolledWorkflowRunStep.runId)
     // E2EE starts carry installation input, unless this computer made it; plain Accounts need no private content.
-    && Boolean(authorization.requesterAccountContext || workflowStep)
+    && Boolean(authorization.requesterAccountContext || readRestrictedSessionBirthCarrier(authorization)?.workflowStep)
       === (binding.accountEncryptionMode !== 'plain')
     && !authorization.managedFiniteWake;
+}
+
+export function matchesInstalledRestrictedWorkflowStartScope(
+  scope: RestrictedMachineCredentialScopeV1 | null | undefined,
+  authorization: ExternalActionExecutionAuthorizationV1,
+): boolean {
+  const { binding, requesterAccountContext } = authorization;
+  return Boolean(scope && !scope.managedEnrollment && isRestrictedWorkflowStartBindingV1(binding)
+    && isInstalledRestrictedDestination(scope, binding) && !binding.sealsRequesterSignIn
+    && (binding.accountEncryptionMode === 'e2ee' ? requesterAccountContext?.installationId === binding.installationId
+      : !requesterAccountContext));
 }
 
 /**
@@ -47,6 +58,7 @@ export function matchesInstalledRestrictedActionScope(
   authorization: ExternalActionExecutionAuthorizationV1,
 ): boolean {
   return matchesInstalledRestrictedSpawnScope(scope, authorization)
+    || matchesInstalledRestrictedWorkflowStartScope(scope, authorization)
     || authorization.binding.requesterOperationRead === true && Boolean(scope && isInstalledRestrictedDestination(scope, authorization.binding));
 }
 
@@ -65,7 +77,9 @@ export function matchesInstalledRestrictedSpawnBinding(
     // From whichever of the person's sign-ins it was made: this start brings none of them here.
     && 'authentication' in binding
     && (binding.actionId === REVIEW_START_ACTION_ID_V1 ? binding.accountId !== binding.custodianAccountId : startsWithoutRequesterAccountKeyV1(binding))
-    && (!binding.enrolledWorkflowRunStep || scope?.managedEnrollment?.requestId === binding.enrolledWorkflowRunStep.runId)
+    && (!binding.enrolledWorkflowRunStep || (binding.enrolledWorkflowRunStep.pressed
+      ? scope !== undefined && scope !== null && !scope.managedEnrollment
+      : scope?.managedEnrollment?.requestId === binding.enrolledWorkflowRunStep.runId))
     && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
     && (binding.accountEncryptionMode === 'plain'
       || (binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1

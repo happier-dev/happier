@@ -4,9 +4,11 @@ import { APPROVAL_NOT_SUPPORTED_REASONS_V1 } from '@happier-dev/protocol/actions
 import { verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { createWorkflowActionApprovalSigningInputV1, digestWorkflowActionApprovalInputV1, WorkflowActionApprovalFactsV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 
+import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import type { ActionExecuteFailure, ActionExecutorContext, ActionPrepareResult } from '@happier-dev/protocol';
-import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { projectExternalActionMachineRuntimeDemandV1, readExternalActionRequesterAccountContentDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema, isScmActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveArmedActionKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -25,7 +27,13 @@ const failed = (errorCode: string, failureCause?: ActionExecuteFailure['failureC
   { ok: false, errorCode, error: errorCode, effectAttempted: false, ...(failureCause ? { failureCause } : {}) });
 
 /** What this computer's worker holds for the one Run it was made for: who acts here, and whether that still holds. */
-export type EnrolledRunAdmission = Required<Pick<ActionExecutorContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent'>>;
+export type PressedWorkflowRunAdmission = Readonly<{
+  runId: string;
+  accountCurrentness: AutomationAccountCurrentnessWitnessV1;
+  recipientFingerprint?: string;
+}>;
+export type EnrolledRunAdmission = Required<Pick<ActionExecutorContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent'>> &
+  Readonly<{ pressed?: PressedWorkflowRunAdmission }>;
 
 /**
  * Another built-in Action of the one Run this cold computer was enrolled for. Its own sign-in does nothing for the
@@ -44,20 +52,36 @@ export async function prepareEnrolledRunAction(deps: Readonly<{
   isAcceptedStep: (creationKey: string, actionId: ActionId) => boolean;
   /** The ordinary Action host, with the choices from the saved start. */
   prepare: (...args: [context: ActionExecutorContext, options?: { resolveWorkflowApproval: true }]) => Promise<ActionPrepareResult>;
+  /** Session creation already mints its own child authority for the prepared launch. */
+  prepareScopedSessionStart?: (context: ActionExecutorContext) => ActionPrepareResult | null;
 }>, rawActionId: string, input: unknown, context: ActionExecutorContext,
 review?: Parameters<NonNullable<WorkflowActionExecutor['prepareStep']>>[3]): Promise<ActionPrepareResult | null> {
   const scope = readRestrictedMachineCredentialScope(deps.credentials.token);
   const actionId = ActionIdSchema.safeParse(rawActionId).data;
   if (!scope || !actionId) return null;
   const { actionKeySeed, actionChoices } = deps.credentials.heldWorkflowRun?.birth.launchFacts ?? {};
-  if (!actionKeySeed || !actionChoices) return { kind: 'settled', result: failed('automation_rearm_required') };
+  const pressed = deps.admission?.pressed;
+  if (pressed && readExternalActionRequesterAccountContentDemandV1({ actionId, input, target: context.externalActionTarget })) {
+    return { kind: 'settled', result: failed('requester_account_material_unavailable') };
+  }
+  if (!pressed && (!actionKeySeed || !actionChoices)) return { kind: 'settled', result: failed('automation_rearm_required') };
+  const plain = pressed?.accountCurrentness.mode === 'plain';
   const pin = deps.credentials.heldWorkflowRun?.stepApprovalAccountMlDsa65Pk;
-  const question = review && pin ? WorkflowActionApprovalFactsV1Schema.safeParse({
+  const invoke: Extract<ActionPrepareResult, { kind: 'ready' }>['invocation']['run'] = async () => {
+    const session = deps.prepareScopedSessionStart?.(context);
+    if (session) return session.kind === 'ready' ? await session.invocation.run() : session.result;
+    const signed = await signEnrolledRunAction(deps, scope, actionId, actionKeySeed, input, context);
+    if ('ok' in signed) return signed;
+    const prepared = await deps.prepare(signed);
+    return prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
+  };
+  const approvalFacts = review && (pressed || pin) ? WorkflowActionApprovalFactsV1Schema.safeParse({
     actionId, input, actionRecordId: review.actionRecordId,
   }).data : undefined;
+  const question = plain || pin ? approvalFacts : undefined;
   let answer = question && review ? await review.read() : undefined;
   if (!answer) {
-    const prepare = () => deps.prepare(context, question ? { resolveWorkflowApproval: true } : undefined);
+    const prepare = () => deps.prepare(context, approvalFacts ? { resolveWorkflowApproval: true } : undefined);
     const chosen = review ? await review.trackPreparation(prepare) : await prepare();
     if (chosen.kind === 'settled') {
       const cause = chosen.result.ok ? undefined : chosen.result.failureCause;
@@ -68,49 +92,53 @@ review?: Parameters<NonNullable<WorkflowActionExecutor['prepareStep']>>[3]): Pro
       answer = await review.ask(question);
     }
   }
-  if (answer && question && pin) {
+  if (answer && question) {
     const facts = WorkflowActionApprovalFactsV1Schema.safeParse(answer.result).data;
     const inputDigest = digestWorkflowActionApprovalInputV1(question.input);
     const approved = facts?.answer;
     let valid = false;
-    if (facts && answer.lifecycle === 'completed' && answer.contentRevision && approved?.decision === 'allow' && approved.signature
+    if (facts && answer.lifecycle === 'completed' && answer.contentRevision && approved?.decision === 'allow'
       && facts.actionRecordId === question.actionRecordId && facts.actionId === actionId
       && BigInt(approved.revision) + 1n === BigInt(answer.contentRevision)
       && digestWorkflowActionApprovalInputV1(facts.input) === inputDigest) {
-      try {
-        valid = await verifyAccountMlDsa65(createWorkflowActionApprovalSigningInputV1({
-          runId: deps.runId, recordId: answer.recordId, actionId, inputDigest,
-          revision: approved.revision, decision: approved.decision,
-        }), decodeBase64(approved.signature, 'base64url'), decodeBase64(pin, 'base64url'));
-      } catch {
-        valid = false;
+      // Home authenticated the requester when recording a Plain answer. An encrypted answer also proves the requester’s key.
+      valid = plain;
+      if (!plain && pin && approved.signature) {
+        try {
+          valid = await verifyAccountMlDsa65(createWorkflowActionApprovalSigningInputV1({
+            runId: deps.runId, recordId: answer.recordId, actionId, inputDigest,
+            revision: approved.revision, decision: approved.decision,
+          }), decodeBase64(approved.signature, 'base64url'), decodeBase64(pin, 'base64url'));
+        } catch {
+          valid = false;
+        }
       }
     }
     if (!valid) return { kind: 'settled', result: failed('approval_rejected') };
     context = { ...context, bypassApprovals: true };
   }
-  return { kind: 'ready', invocation: { run: async () => {
-    const signed = await signEnrolledRunAction(deps, scope, actionId, actionKeySeed, input, context);
-    if ('ok' in signed) return signed;
-    const prepared = await deps.prepare(signed);
-    return prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
-  } } };
+  return { kind: 'ready', invocation: { run: invoke } };
 }
 
 async function signEnrolledRunAction(deps: Parameters<typeof prepareEnrolledRunAction>[0],
-  scope: NonNullable<ReturnType<typeof readRestrictedMachineCredentialScope>>, actionId: ActionId, actionKeySeed: string, input: unknown,
+  scope: NonNullable<ReturnType<typeof readRestrictedMachineCredentialScope>>, actionId: ActionId, actionKeySeed: string | undefined, input: unknown,
   context: ActionExecutorContext): Promise<ActionExecutorContext | ActionExecuteFailure> {
   const { credentials: { token, heldWorkflowRun }, runId, serverIdentityId, serverHttpBaseUrl, machineId } = deps;
-  const accountId = readAccountIdFromToken(token);
+  const pressed = deps.admission?.pressed;
+  const accountId = pressed ? deps.admission?.machineAdmission.actorAccountId : readAccountIdFromToken(token);
+  const scopeMatches = pressed ? !scope.managedEnrollment && pressed.runId === runId
+    : scope.managedEnrollment?.requestId === runId && heldWorkflowRun?.runId === runId && Boolean(actionKeySeed);
   const recordId = context.workflowSessionInput?.purpose === 'invocation' ? context.workflowSessionInput.invocationRecordId : undefined;
   const requestId = `workflow:${runId}:${recordId}`;
-  if (!accountId || scope.managedEnrollment?.requestId !== runId || heldWorkflowRun?.runId !== runId || !serverIdentityId || !recordId
+  if (!accountId || !scopeMatches || !serverIdentityId || !recordId
     || !deps.isAcceptedStep(requestId, actionId)) return failed('credential_scope_denied');
   const target = { kind: 'machine' as const, machineId };
-  const seed = decodeBase64(actionKeySeed);
-  const armedActionKey = deriveArmedActionKeyV1(seed, actionId);
+  const seed = !pressed && actionKeySeed ? decodeBase64(actionKeySeed) : undefined;
+  const armedActionKey = seed ? deriveArmedActionKeyV1(seed, actionId) : undefined;
   try {
-    const envelope = sealExternalActionRequestV2({
+    const envelope = pressed?.accountCurrentness.mode === 'plain'
+      ? ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, input })
+      : sealExternalActionRequestV2({
       binding: { serverIdentityId, accountId, authentication: { kind: 'account', tokenEpoch: 0 }, actionId, requestId, target },
       // Only this computer runs it, from the input it holds. The Home signs these exact bytes and opens nothing.
       material: { type: 'dataKey', machineKey: randomBytes(32) }, writePolicy: 'invocation', input,
@@ -118,19 +146,25 @@ async function signEnrolledRunAction(deps: Parameters<typeof prepareEnrolledRunA
     });
     const { signal } = context;
     const minted = await mintExternalActionExecutionAuthorization({ actionId, envelope, machineId, serverHttpBaseUrl,
-      enrolledWorkflowRunStep: { runId, creationKey: requestId }, armedActionKey: encodeBase64(armedActionKey, 'base64url'),
+      enrolledWorkflowRunStep: { runId, creationKey: requestId },
+      ...(armedActionKey ? { armedActionKey: encodeBase64(armedActionKey, 'base64url') } : {}),
       signRequest: signAsThisComputer(token), ...(signal ? { signal } : {}) });
     if (!minted.ok) return failed(minted.failureCause?.errorCode === 'automation_rearm_required' ? 'automation_rearm_required' : minted.code, minted.failureCause);
     const { binding } = minted.authorization;
     const installation = await readOrCreateInstallationIdentity();
     if (binding.actionId !== actionId || binding.requestId !== requestId || binding.accountId !== accountId
-      || binding.enrolledWorkflowRunStep?.runId !== runId || binding.machineId !== machineId) return failed('credential_scope_denied');
+      || binding.enrolledWorkflowRunStep?.runId !== runId || binding.machineId !== machineId
+      || (pressed && (binding.enrolledWorkflowRunStep.pressed !== true || binding.accountEncryptionMode !== pressed.accountCurrentness.mode
+        || binding.custodianAccountId !== deps.admission?.machineAdmission.custodianAccountId || binding.sealsRequesterSignIn))) {
+      return failed('credential_scope_denied');
+    }
     // Command and SCM effects use this computer's admission for their exact signed step.
     const admission = actionId === 'machines.command.run' || isScmActionIdV1(actionId) ? deps.admission : undefined;
     if (admission && (admission.machineAdmission.actorAccountId !== binding.accountId
       || admission.machineAdmission.machineId !== binding.machineId)) return failed('credential_scope_denied');
     const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: minted.authorization, serverId: deps.serverId,
       serverIdentityId, serverHttpBaseUrl, target, installationId: installation.installationId, privateKey: installation.privateKey,
+      ...(pressed ? { isCurrent: deps.admission?.verifyMachineAdmissionCurrent } : {}),
       rootAdmitted: true, ...(signal ? { signal } : {}) });
     // The signed target names only this computer. The step's folder is the one this computer read from the Run it opened,
     // so it is always written here, over anything that came with the context, and never taken from the Home's answer.
@@ -139,7 +173,7 @@ async function signEnrolledRunAction(deps: Parameters<typeof prepareEnrolledRunA
       workflowStartProject: accepted?.kind === 'machine' ? accepted.project : undefined }
       : failed('credential_scope_denied');
   } finally {
-    seed.fill(0);
-    armedActionKey.fill(0);
+    seed?.fill(0);
+    armedActionKey?.fill(0);
   }
 }

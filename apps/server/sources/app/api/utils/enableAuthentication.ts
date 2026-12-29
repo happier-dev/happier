@@ -639,6 +639,8 @@ export function enableAuthentication(app: Fastify) {
         }
         if (tokenKind === "restricted_machine") {
             request.restrictedMachineRunAdmission = await resolveRestrictedMachineRunAdmission(request);
+            const pressedRun = request.restrictedMachineRunAdmission?.pressedRun;
+            if (pressedRun) request.userId = pressedRun.binding.accountId;
         }
         if (isRestrictedAuthTokenDeniedForRoute(request)) {
             const error = request.routeOptions?.config?.allowAccountDirectoryToken === true

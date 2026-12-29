@@ -22,7 +22,7 @@ import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions
 import { REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { isDelegatedPresetStartV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { matchesInstalledRestrictedActionScope, matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
+import { matchesInstalledRestrictedActionScope, matchesInstalledRestrictedSpawnScope, matchesInstalledRestrictedWorkflowStartScope } from '@/auth/restrictedMachineCredentialScope';
 
 /** Receiving custody is host-private and never replaces the approved origin. */
 export type ExternalActionApprovalReplay = ReturnType<typeof createActionExecutor>['replayApprovedApprovalRequest'];
@@ -166,6 +166,8 @@ export function registerExternalActionRpcHandler(
     );
     // Home admitted a member's start with a Team Preset; it brings its own one-use codec, never the member's sign-in.
     const delegatedPresetStart = options.sessionId === undefined && isDelegatedPresetStartV1(binding);
+    const installedRestrictedWorkflowStart = options.sessionId === undefined
+      && matchesInstalledRestrictedWorkflowStartScope(restrictedMachineScope, request.executionAuthorization);
     const requiresInstalledSpawn = binding.restrictedSessionSpawnCodec === true
       || (!delegatedPresetStart && (binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || binding.actionId === REVIEW_START_ACTION_ID_V1)
         && binding.restrictedTarget === true);
@@ -183,13 +185,14 @@ export function registerExternalActionRpcHandler(
       : accountId !== binding.custodianAccountId ? 'target_custodian'
       : installationId !== binding.installationId ? 'target_installation'
       // A Restricted computer takes only the starts that bring no sign-in, its own person's included, and what follows one up.
-      : requiresInstalledSpawn && !installedRestrictedSpawn || restrictedMachineScope !== undefined
+      : binding.restrictedWorkflowStart && !installedRestrictedWorkflowStart
+        || requiresInstalledSpawn && !installedRestrictedSpawn || restrictedMachineScope !== undefined
         && !matchesInstalledRestrictedActionScope(restrictedMachineScope, request.executionAuthorization) ? 'target_requester_context'
       // Shared Account effects need requester-owned dependency ports. Managed
       // effects instead open their exact invocation-only controller codec in
       // the execution owner below; they must not require requester Account keys.
       : (accountId !== request.principal.accountId
-        && !installedRestrictedSpawn
+        && !installedRestrictedSpawn && !installedRestrictedWorkflowStart
         && !delegatedPresetStart
         && !tokenLocalHistoryRead
         && !guestApiToken

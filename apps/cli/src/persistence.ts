@@ -2,6 +2,7 @@ import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import type { HeldWorkflowRunV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+import type { WorkflowRunProviderSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { RotatedAccountContentCredentialV1Schema } from '@happier-dev/protocol/account/encryptionMode';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -721,7 +722,9 @@ type CredentialProvenanceMarker = Readonly<{
       machineAdmission?: Readonly<{ custodianAccountId: string; role?: 'use' | 'manage' }> }>;
   }>;
   /** The one Run an encrypted guest's device started here, with the key it chose for it. Never encoded or transported. */
-  heldWorkflowRun?: HeldWorkflowRunV1;
+  heldWorkflowRun?: HeldWorkflowRunV1 & Readonly<{ requesterAccountId?: string }>;
+  /** In-memory authority of a pressed Workflow using only this installation's credential. */
+  pressedWorkflowRun?: Readonly<{ runId: string; requesterAccountId: string; providerSignIns?: WorkflowRunProviderSignInsV1 }>;
 }>;
 
 export type Credentials = CredentialProvenanceMarker & {
@@ -780,8 +783,9 @@ export function bindRequesterSessionCredentialScope(credentials: StoredCredentia
 }
 
 /** Called only by the opener of the guest's sealed start and by the private custody that keeps it. */
-export function bindHeldWorkflowRun(credentials: StoredCredentials, run: HeldWorkflowRunV1): StoredCredentials {
+export function bindHeldWorkflowRun(credentials: StoredCredentials, run: NonNullable<StoredCredentials['heldWorkflowRun']>): StoredCredentials {
   return Object.defineProperty(credentials, 'heldWorkflowRun', { value: Object.freeze({ runId: run.runId, birth: Object.freeze({ ...run.birth }),
+    ...(run.requesterAccountId ? { requesterAccountId: run.requesterAccountId } : {}),
     ...(run.replaySourceKey ? { replaySourceKey: Object.freeze({ ...run.replaySourceKey }) } : {}),
     ...(run.savedSources ? { savedSources: run.savedSources } : {}),
     ...(run.stepApprovalAccountMlDsa65Pk ? { stepApprovalAccountMlDsa65Pk: run.stepApprovalAccountMlDsa65Pk } : {}) }),

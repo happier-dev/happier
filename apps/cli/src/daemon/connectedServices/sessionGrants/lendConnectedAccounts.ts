@@ -124,6 +124,26 @@ async function readSignIns(lender: RunLender,
   return { accounts: versions, signIns: { defaultsByAgentTargetKey, ...(pools.length > 0 ? { pools } : {}), accounts, ...lentProviders } };
 }
 
+export async function readRestrictedWorkflowRunSignIns(lender: RunLender,
+  needs: Parameters<typeof readSignIns>[1], machineId: string): Promise<WorkflowRunSignInsV1 | undefined> {
+  const defaults = await Promise.all([...needs.agentTargets.values()].map(target => readAgentSignInDefault(lender, target)));
+  const choices = [...needs.connectedServices, ...defaults.flatMap(value => value ? [value] : [])];
+  const pools = await readWorkflowRunPoolAccountsV1(choices, async group => (await runWithServerHttpBaseUrl(lender.serverHttpBaseUrl, () =>
+    readQualifiedConnectedAccountGroupV4({ token: lender.credentials.token, group, signal: lender.signal })))?.activeConnectedAccountId ?? null);
+  const [personal] = listWorkflowRunLentAccountsV1(choices, pools);
+  if (personal) throw createActionExecuteFailureError({ ok: false, errorCode: 'hosted_worker_use_not_allowed',
+    error: 'Choose your own computer with Full access to use this sign-in.', details: { service: personal.service }, effectAttempted: false });
+  if (needs.providerConnectionIds.size === 0) return undefined;
+  const providers = await lendProviders(lender, needs.providerConnectionIds, { kind: 'machine', machineId });
+  const refused = providers.providers?.find(({ content }) => 'refusal' in content);
+  if (refused || providers.providerKeys?.some(({ content }) => 'refusal' in content)) {
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'placement_cannot_use_provider',
+      error: 'Choose a provider connection shared with this computer or use your own computer with Full access.',
+      ...(refused ? { details: { connectionId: refused.connectionId } } : {}), effectAttempted: false });
+  }
+  return { defaultsByAgentTargetKey: {}, accounts: [], ...providers };
+}
+
 /** What one background Run on another person's Machine needs: the account it names or this person's default for its Agent, and that Agent when it is their own. */
 export async function readBackgroundRunSignIns(lender: RunLender, input: unknown, machineId: string): Promise<WorkflowRunSignInsV1 | undefined> {
   const { signIns } = await readSignIns(lender, readBackgroundRunSignInNeedsV1(input), { kind: 'machine', machineId });

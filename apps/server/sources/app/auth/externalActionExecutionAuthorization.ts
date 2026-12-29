@@ -150,7 +150,7 @@ import { PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/pro
 import { isProjectAccountRowActionIdV1, isSessionSurfaceReadRootActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, readWorkspaceSyncSeedProofKindV1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveManagedSessionDefaultsTeamId } from '@happier-dev/protocol/teams/managedDefaults';
 import { deriveWorkspaceSyncRelationshipId, readWorkspaceSyncSourceAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isExternalActionSessionBatchBodyBoundV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isExternalActionSessionBatchBodyBoundV1, isRestrictedWorkflowStartBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } from '@happier-dev/protocol/sessions/organization/batch';
 import { DeploymentDeployStorageInputV1Schema, DeploymentRollbackStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { isDeploymentActionIdV1,
@@ -225,6 +225,7 @@ import { SessionLookupByTagsRequestV2Schema } from '@happier-dev/protocol/sessio
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { deriveRestrictedSpawnSessionCreationTagV1, readRestrictedSpawnSessionIdentityV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readActivePressedWorkflowRunInTx, readPressedWorkflowStepRecordId } from '@/app/workflows/pressedWorkflowRunAdmission';
 import { activeWorkflowRunStates, isWorkflowRunHeldByMachine } from '@/app/workflows/workflowRunHeldByMachine';
 import { startsWithoutRequesterAccountKeyV1 } from '@happier-dev/protocol/sessions/creation/enrolledWorkflowRunStepV1';
 import { PROFILE_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/profiles/profileActionIdsV1';
@@ -796,6 +797,12 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         return admitted ? { ...admitted, role: binding.admittedMachineRole } : { kind: 'denied', code: 'machine_unavailable' };
     }
     const native = input.executionBinding;
+    if (native && (isRestrictedWorkflowStartBindingV1(native) || native.enrolledWorkflowRunStep?.pressed)) {
+        const admitted = input.actionId === native.actionId && input.actorAccountId === native.accountId
+            && input.machineId === native.machineId
+            ? await readAdmittedExternalActionMachineInTx(reader, native, native.machineId, native.installationId) : null;
+        return admitted?.accessClass === 'restricted' ? admitted : { kind: 'denied', code: 'machine_unavailable' };
+    }
     const requesterOperationRead = input.requesterOperationRead || native?.requesterOperationRead;
     const telemetryRead = input.telemetryCollectorCodec || native?.telemetryCollectorCodec;
     const collectorScope = telemetryRead && (native?.deploymentReadAdmission
@@ -1593,6 +1600,7 @@ function projectAdmittedHandoffPrincipal(binding: ExternalActionExecutionAuthori
 
 type SignedExecutionCurrentness = Readonly<{
     retainedRestrictedSession?: true;
+    pressedWorkflowSessionBirth?: true;
     requesterSignInId?: string;
     onApiTokenNotCurrent?: () => void;
 }>;
@@ -1631,6 +1639,18 @@ async function isResumedSpawnCredentialCurrentInTx(reader: Tx, binding: External
         tokenEpoch: binding.authentication.tokenEpoch, expectedAccountMode: binding.accountEncryptionMode, signInId }));
 }
 
+async function isCurrentSignedExecutionCredentialInTx(
+    reader: Tx,
+    binding: Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>,
+    currentness?: SignedExecutionCurrentness,
+): Promise<boolean> {
+    const credential = { accountId: binding.accountId, tokenEpoch: binding.authentication.tokenEpoch,
+        expectedAccountMode: binding.accountEncryptionMode, signInId: currentness?.requesterSignInId };
+    return Boolean(await auth.isSignedCredentialCurrent(reader, credential)
+        || (credential.signInId && await isResumedSpawnCredentialCurrentInTx(reader, binding, credential.signInId,
+            currentness?.retainedRestrictedSession)));
+}
+
 async function readCurrentExternalActionPrincipal(
     binding: ExternalActionExecutionAuthorizationBindingV1,
     reader: Tx,
@@ -1651,6 +1671,19 @@ async function readCurrentExternalActionPrincipal(
         // The assigned Run already admitted its requester. Later effects retain
         // that signed identity and consult the existing active-job owner only.
         return projectAcceptedDeploymentPrincipal(binding);
+    }
+    if (binding.enrolledWorkflowRunStep?.pressed) {
+        // Session access after birth uses its committed placement and the requester's sign-in.
+        if (binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && !currentness?.pressedWorkflowSessionBirth) {
+            return 'authentication' in binding && await isCurrentSignedExecutionCredentialInTx(reader, binding, currentness)
+                ? projectAcceptedDeploymentPrincipal(binding) : null;
+        }
+        const { runId, creationKey } = binding.enrolledWorkflowRunStep;
+        const stepRecordId = readPressedWorkflowStepRecordId(runId, creationKey);
+        if (!stepRecordId) return null;
+        const parent = await readActivePressedWorkflowRunInTx(reader, { runId, accountId: binding.accountId,
+            custodianAccountId: binding.custodianAccountId, machineId: binding.machineId, installationId: binding.installationId, stepRecordId });
+        return parent?.binding.serverIdentityId === binding.serverIdentityId ? projectAcceptedDeploymentPrincipal(binding) : null;
     }
     if (binding.handoffAdmission) {
         if (!await readAdmittedExternalActionHandoffMachineInTx(reader, binding)) return null;
@@ -1690,15 +1723,7 @@ async function readCurrentExternalActionPrincipal(
             && !(binding.actionId === 'session.spawn_new' && binding.handoffContinuation)
             && !(binding.handoffContinuation && isOriginalAccountHandoffAction(binding.actionId))) return null;
         if (!await hasCurrentOriginalSessionActionTargetInTx(reader, binding)) return null;
-        const credential = {
-            accountId: binding.accountId,
-            tokenEpoch: binding.authentication.tokenEpoch,
-            expectedAccountMode: binding.accountEncryptionMode,
-            signInId: currentness?.requesterSignInId,
-        };
-        if (!await auth.isSignedCredentialCurrent(reader, credential)
-            && !(credential.signInId && await isResumedSpawnCredentialCurrentInTx(reader, binding, credential.signInId,
-                currentness?.retainedRestrictedSession))) return null;
+        if (!await isCurrentSignedExecutionCredentialInTx(reader, binding, currentness)) return null;
         const authority = readExternalActionBindingAuthority(binding);
         const base = { accountId: binding.accountId, authentication: binding.authentication,
             ...(binding.authentication.evidence ? { authenticationEvidence: binding.authentication.evidence } : {}) };
@@ -1748,7 +1773,7 @@ async function verifyCurrentExternalActionPrincipalForPurpose(
     retainedCreationAdmission?: Awaited<ReturnType<typeof hasAdmittedManagedCreationRootInTx>>,
     currentness?: SignedExecutionCurrentness,
 ): Promise<VerifiedExternalActionPrincipal | null> {
-    if (binding.handoffAdmission || binding.workflowActionOrigin?.sessionLeaf) {
+    if (binding.handoffAdmission || binding.workflowActionOrigin?.sessionLeaf || binding.enrolledWorkflowRunStep?.pressed) {
         return readCurrentExternalActionPrincipal(binding, db, purpose, deploymentContinuation, retainedCreationAdmission);
     }
     const principal = await readCurrentExternalActionPrincipal(binding, db, purpose, deploymentContinuation,
@@ -1777,7 +1802,7 @@ export async function verifyCurrentExternalActionPrincipalInTx(
     tx: Tx,
     alreadyVerifiedInvocation: ExternalActionExecutionAuthorizationBindingV1,
     requesterSignInId?: string,
-    options?: Readonly<{ retainedRestrictedSession: true }>,
+    options?: Pick<SignedExecutionCurrentness, 'retainedRestrictedSession' | 'pressedWorkflowSessionBirth'>,
 ): Promise<VerifiedExternalActionPrincipal | null> {
     return readCurrentExternalActionPrincipal(alreadyVerifiedInvocation, tx, undefined, undefined, undefined, { requesterSignInId, ...options });
 }
@@ -6869,6 +6894,8 @@ function isWorkflowRunActionHttpPurpose(verified: VerifiedSignedChildRequest,
     if (proof.method.toUpperCase() !== 'POST' || proof.path !== WORKFLOW_RUN_STORAGE_HTTP_PATH
         || !proof.body || typeof proof.body !== 'object' || Array.isArray(proof.body)) return false;
     const body = proof.body as Readonly<Record<string, unknown>>;
+    if (isRestrictedWorkflowStartBindingV1(verified.binding) && body.operation === 'admit'
+        && body.runId !== verified.binding.workflowRequesterConfirmation.runId) return false;
     const reattachFact = verified.binding.actionId === 'workflow.run.resume' && body.operation === 'invocations.fact'
         && (body.resolution === 'observed_terminal_execution' || body.resolution === 'root_list_progress')
         && Number.isSafeInteger(body.expectedRevision) && Number(body.expectedRevision) >= 0 && body.parentAttempt === undefined;
@@ -9422,7 +9449,8 @@ export async function verifyExternalActionMachineRpcExecution(
     if (stepInputPurpose) {
         const session = await db.session.findUnique({ where: { id: stepInputPurpose.sessionId }, select: { accountId: true, tag: true } });
         if (session?.accountId !== binding.accountId || session.tag !== deriveRestrictedSpawnSessionCreationTagV1(binding)
-            || !await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: stepInputPurpose.runId, machineId: binding.machineId })) {
+            || !binding.enrolledWorkflowRunStep?.pressed
+                && !await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: stepInputPurpose.runId, machineId: binding.machineId })) {
             return refuse('resolved_target');
         }
     }

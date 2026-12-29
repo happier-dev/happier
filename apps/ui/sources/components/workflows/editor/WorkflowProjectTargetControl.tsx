@@ -602,7 +602,8 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
         machineHomeDir,
         recentPaths: target?.machineId === undefined ? EMPTY_RECENT_PATHS : resolveRecentPathsForMachine(target.machineId),
         path: target !== null && isWorkflowProjectTarget(target) ? target.directory : '',
-        ...(canChooseMachine ? { ...(machines ? { machines } : {}), resolveMachineAvailability: workflowMachineAvailability, onSelectMachine: selectMachine,
+        ...(canChooseMachine ? { ...(machines ? { machines } : {}), onSelectMachine: selectMachine,
+            ...(props.purpose === 'workflow' ? {} : { resolveMachineAvailability: workflowMachineAvailability }),
             // A saved preset is a placement a workflow can keep; a one-off machine belongs to one Session.
             managedPlacementPreset: presetPlacement, onSelectManagedPreset: selectManagedPreset, project,
             ...(serverId && target && isWorkflowProjectTarget(target) ? { configuredSandboxChoice: {
@@ -754,7 +755,7 @@ export function WorkflowStartPlacementPicker(props: WorkflowWhereOrPoolInput & R
     args: AgentInputContentPopoverRenderArgs;
     testIDPrefix: string;
 }>): React.ReactElement | null {
-    const { choice, serverId, pool, choosePool } = useWorkflowWhereChoices(props);
+    const { choice, serverId, pool, choosePool } = useWorkflowWhereChoices({ ...props, purpose: props.purpose ?? 'workflow' });
     const offersPools = props.onChangePool !== undefined && !props.ownedMachinesOnly && props.picker === 'machine';
     const poolGroups = useMachinePoolGroups(React.useMemo(() => offersPools && serverId
         ? [{ serverId, serverName: '', machines: choice.machines ?? [] }] : [], [choice.machines, offersPools, serverId]));
@@ -778,7 +779,7 @@ export function WorkflowStartPlacementPicker(props: WorkflowWhereOrPoolInput & R
 }
 
 const EMPTY_RECENT_PATHS: readonly string[] = [];
-/** A Workflow brings its person's sign-in, which a Restricted Machine never takes (`requireMachineRequesterCustodyAccessV1`). */
+/** Triggers and background Workflows still require a computer with Full access. */
 const workflowMachineAvailability: SessionPlacementChoiceProps['resolveMachineAvailability'] = machine => machine.accessClass === 'restricted'
     ? { selectable: false, detail: t('errors.restrictedMachineOperationUnsupported') } : undefined;
 const NO_POOL_GROUPS: ReturnType<typeof useMachinePoolGroups> = [];

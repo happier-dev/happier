@@ -230,8 +230,8 @@ function isApiTokenChildMintRoot(token: Pick<VerifiedApiTokenPrincipal, "parentT
 }
 
 export type ExternalActionExecutionAuthorizationMintInput =
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'sessionPluginChild' | 'restrictedTarget' | 'sealsRequesterSignIn' | 'fullRequesterStart' | 'startedByApiTokenId' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'sessionPluginChild' | 'restrictedTarget' | 'sealsRequesterSignIn' | 'fullRequesterStart' | 'startedByApiTokenId' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>;
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'sessionPluginChild' | 'restrictedTarget' | 'sealsRequesterSignIn' | 'fullRequesterStart' | 'restrictedWorkflowStart' | 'startedByApiTokenId' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'sessionPluginChild' | 'restrictedTarget' | 'sealsRequesterSignIn' | 'fullRequesterStart' | 'restrictedWorkflowStart' | 'startedByApiTokenId' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>;
 
 type SignedCredentialCurrentness = Readonly<{
     signIn?: { id: string; label: string | null; lastSeenAt: Date | null; machineId: string | null; machineDriveReach?: MachineDrivePolicy };
@@ -732,7 +732,7 @@ export type ExternalActionGrantEvaluationContext = Readonly<{ input?: unknown;
         & import('./externalActionExecutionAuthorization').ExternalActionExecutionMachineAdmissionFacts;
     /** The exact installed carrier and requester mode selected by the Home route. */
     httpMintSelection?: Readonly<{ actorAccountId: string; machineId: string; custodianAccountId: string;
-        installationId: string; accountMode?: 'plain' | 'e2ee'; startingSignInId?: string; fullRequesterStart?: true;
+        installationId: string; accountMode?: 'plain' | 'e2ee'; startingSignInId?: string; fullRequesterStart?: true; restrictedWorkflowStart?: true; pressedWorkflowStep?: true;
         admittedSource?: AdmittedHttpSessionSource;
         accessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1;
         effectiveAccessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1 | null }>;
@@ -1039,6 +1039,7 @@ class AuthModule {
         const signedInArtifactLink = readSignedInArtifactLinkAdmission(input.actionId, context.input);
         // Only this mint decides Full on both sides; a caller never supplies it.
         if (Object.hasOwn(input, 'sealsRequesterSignIn')) throw refuse('requester_sign_in', 'invalid_envelope');
+        if (input.enrolledWorkflowRunStep?.pressed && !context.httpMintSelection?.pressedWorkflowStep) throw refuse('workflow_step');
         const admitted = context.managedMachineAdmission;
         const selection = context.httpMintSelection;
         if (selection && (!admitted || selection.actorAccountId !== input.accountId || selection.machineId !== input.machineId
@@ -1084,7 +1085,8 @@ class AuthModule {
             ...(custodianDisplayName ? { custodianDisplayName } : {}),
             ...(restrictedTarget ? { restrictedTarget } : {}),
             ...(sealsRequesterSignIn ? { sealsRequesterSignIn: true as const } : {}),
-            ...(selection?.fullRequesterStart ? { fullRequesterStart: true as const } : {}) };
+            ...(selection?.fullRequesterStart ? { fullRequesterStart: true as const } : {}),
+            ...(selection?.restrictedWorkflowStart ? { restrictedWorkflowStart: true as const } : {}) };
         const workflowRequesterConfirmation = context.workflowRequesterConfirmation;
         const requesterBinding = input.requesterOperationRead
             ? ExternalActionExecutionAuthorizationBindingV1Schema.safeParse({ ...input, ...bindingIdentity }) : undefined;
@@ -1523,7 +1525,7 @@ class AuthModule {
                 && !isOriginalTerminalExecutionAction(supplied.actionId, supplied) && !supplied.workflowActionOrigin) {
                 throw refuse('terminal_action');
             }
-            if (!context.workflowAdmission && !await this.isSignedCredentialCurrent(db, { accountId: supplied.accountId,
+            if (!context.workflowAdmission && !selection?.pressedWorkflowStep && !await this.isSignedCredentialCurrent(db, { accountId: supplied.accountId,
                 tokenEpoch: supplied.authentication.tokenEpoch, expectedAccountMode, signInId: startingSignInId })) {
                 throw refuse('signed_credential_epoch', 'invalid_token');
             }

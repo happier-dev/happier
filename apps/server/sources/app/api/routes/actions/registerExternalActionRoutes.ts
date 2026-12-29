@@ -138,7 +138,7 @@ import { projectUnexpectedActionFailureV1 } from '@happier-dev/protocol/actions/
 import { readExternalActionManagedRecoveryAdmission, readExternalActionManagedControlAdmission } from '@/app/auth/externalActionManagedAdmission';
 import { prepareManagedCredentialDeliveryForAction, readManagedCredentialDeliveryAuthorityInTx } from '@/app/machines/managed/credentialDeliveryAdmission';
 import { verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActionExecutionAuthorization';
-import { readAdmittedExternalActionHandoffMachineInTx } from '@/app/auth/externalActionHandoffAdmission';
+import { readAdmittedExternalActionHandoffMachineInTx, readAdmittedExternalActionMachineInTx } from '@/app/auth/externalActionHandoffAdmission';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PQ_ACCOUNT_FOREIGN_MACHINE, createTeamPresetEncryptedAccountFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -1038,11 +1038,14 @@ export function registerExternalActionRoutes(
                 return sendExternalActionHttpError(reply, "request_too_large");
             }
             const homeId = await getOrCreateServerIdentityId();
+            const pressedRun = request.restrictedMachineRunAdmission?.pressedRun;
             let requesterMode: Readonly<{ accountId: string; mode: 'plain' | 'e2ee' }> | undefined;
             if (selection.success || 'authentication' in principal || actionId.data === 'session.pending.resetStart.set') {
-                const account = await db.account.findUnique({ where: { id: principal.accountId }, select: { encryptionMode: true } });
-                const mode = account ? resolveEffectiveAccountEncryptionModeFromAccountRow(account) : null;
-                if (!account || mode?.status !== 'ready' || !isExternalActionRequestVersionAllowedForAccountModeV1({
+                const account = pressedRun ? { encryptionMode: pressedRun.binding.accountEncryptionMode }
+                    : await db.account.findUnique({ where: { id: principal.accountId }, select: { encryptionMode: true } });
+                const mode = account?.encryptionMode === undefined ? null
+                    : resolveEffectiveAccountEncryptionModeFromAccountRow({ encryptionMode: account.encryptionMode });
+                if (mode?.status !== 'ready' || !isExternalActionRequestVersionAllowedForAccountModeV1({
                     accountEncryptionMode: mode.mode, envelopeVersion: body.data.envelope.v })) {
                     return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
                 }
@@ -1257,9 +1260,13 @@ export function registerExternalActionRoutes(
             const startSignIn = request.authOtherComputer !== undefined && request.authOtherComputer.machineId === receivingMachineId
                 ? 'account' as const : signIn;
             // The route's sign-in admission already matched this Run, its lease and its begun start to this one computer.
-            const { enrolledWorkflowRunStep } = body.data;
+            const requestedStep = body.data.enrolledWorkflowRunStep;
+            const enrolledWorkflowRunStep = requestedStep && {
+                ...requestedStep, ...(pressedRun ? { pressed: true as const } : {}),
+            };
             if (enrolledWorkflowRunStep && (request.restrictedMachineRunAdmission?.route !== 'started' || !directMachineRoot
-                || requesterMode?.mode !== 'e2ee')) {
+                || (pressedRun ? pressedRun.runId !== enrolledWorkflowRunStep.runId || body.data.armedActionKey !== undefined
+                    || requesterMode?.mode !== pressedRun.binding.accountEncryptionMode : requesterMode?.mode !== 'e2ee'))) {
                 return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
             }
             const personRootStart = !enrolledWorkflowRunStep && isScopedStartAction && directMachineRoot
@@ -1277,8 +1284,8 @@ export function registerExternalActionRoutes(
                 ? { kind: 'session' as const, signIn: startSignIn, ...(body.data.startsWithoutSignIn ? { startsWithoutSignIn: true as const } : {}) }
                 : directMachineRoot && !body.data.sessionActionOrigin && startsConfirmedWorkflow
                     && (signIn === 'account' && principal.authority === 'present_user' || signIn !== undefined && isMachineCliSignIn(request))
-                    && workflowDisclosure?.effectiveAccessClass === 'full'
-                    ? { kind: 'workflow_review' as const, custodianAccountId: workflowDisclosure.custodianAccountId }
+                    && workflowDisclosure
+                    ? { kind: 'workflow_review' as const, ...workflowDisclosure }
                 // An Agent's call from inside a Session seals nothing for that computer, so it stays refused.
                 : directMachineRoot && !body.data.sessionActionOrigin && signIn !== undefined
                     && (requesterMode?.mode === 'e2ee' || (continuesRun || runTeamSelection) && requesterMode?.mode === 'plain')
@@ -1288,7 +1295,9 @@ export function registerExternalActionRoutes(
                             || signIn === 'terminal' && isMachineCliSignIn(request)))
                     ? { kind: 'background_run' as const }
                     : undefined;
-            const admission: Awaited<ReturnType<typeof resolveExternalActionExecutionMachineAdmissionInTx>> | null = handoffContinuation
+            const admission: Awaited<ReturnType<typeof resolveExternalActionExecutionMachineAdmissionInTx>> | null = enrolledWorkflowRunStep?.pressed && pressedRun
+                ? await readAdmittedExternalActionMachineInTx(db, pressedRun.binding, receivingMachineId, pressedRun.binding.installationId)
+                : handoffContinuation
                 ? await readAdmittedExternalActionHandoffMachineInTx(db, handoffContinuation.binding)
                 : !requesterOperationRead && continuation?.admission ? continuation.admission.machineAdmission
                 : handoffPreflight ? await readAdmittedExternalActionHandoffMachineInTx(db, handoffPreflight.binding)
@@ -1341,7 +1350,8 @@ export function registerExternalActionRoutes(
                     installationBinding: true,
                 },
                 });
-                const effectiveAccessClass = admission.requesterStart ? admission.requesterStart.effectiveAccessClass
+                const effectiveAccessClass = enrolledWorkflowRunStep?.pressed ? 'restricted'
+                    : admission.requesterStart ? admission.requesterStart.effectiveAccessClass
                     : await resolveEffectiveMachineAccessClassInTx(tx, { machineId: receivingMachineId, actorAccountId: principal.accountId });
                 return { installed, effectiveAccessClass };
             });
@@ -1351,6 +1361,20 @@ export function registerExternalActionRoutes(
                 ? installed.installationPublicKey : undefined;
             if (!installationPublicKey) return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
             try {
+                const restrictedWorkflowStart = actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1
+                    && requesterStart?.kind === 'workflow_review' && admission.requesterStart?.placement === 'scoped'
+                    && machine?.accessClass === 'restricted';
+                if (body.data.envelope.v === 1 && body.data.envelope.workflowRunProviderSignIns
+                    && (!restrictedWorkflowStart || requesterMode?.mode !== 'plain')) {
+                    return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
+                }
+                if (restrictedWorkflowStart && !workflowConfirmation?.stepActionIds) {
+                    return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
+                }
+                if (restrictedWorkflowStart && body.data.envelope.v === 1
+                    && computeActionInputApprovalDigestV1(actionId.data, body.data.envelope.input) !== body.data.workflowRequesterConfirmation?.inputDigest) {
+                    return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
+                }
                 if (actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && requesterMode?.mode === 'e2ee'
                     && principal.accountId !== admission.custodianAccountId
                     && admission.sessionPresetAcquisition?.admission?.delegated === true) {
@@ -1358,7 +1382,7 @@ export function registerExternalActionRoutes(
                     return sendExternalActionHttpError(reply, refusal.errorCode, body.data.envelope.requestId,
                         undefined, undefined, undefined, undefined, refusal.failureCause);
                 }
-                if (enrolledWorkflowRunStep && actionId.data !== SESSION_SPAWN_NEW_ACTION_ID_V1) {
+                if (enrolledWorkflowRunStep && !enrolledWorkflowRunStep.pressed && actionId.data !== SESSION_SPAWN_NEW_ACTION_ID_V1) {
                     // The person's own device signed what their start holds. The computer's request adds nothing to it.
                     const { installationBinding } = readStoredEnrolledInstallationBinding(machine?.installationBinding);
                     const armedActionKey = body.data.armedActionKey === undefined ? null
@@ -1378,13 +1402,14 @@ export function registerExternalActionRoutes(
                 // Home decided a person's own start placement once at admission; other starts keep the custody class.
                 const restrictedReviewStartCodec = actionId.data === REVIEW_START_ACTION_ID_V1 && scopedPersonStart
                     && requesterMode?.mode === 'e2ee' && principal.accountId !== admission.custodianAccountId;
-                const enrolledStepSession = enrolledWorkflowRunStep !== undefined && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1;
+                const enrolledStepSession = enrolledWorkflowRunStep !== undefined && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1
+                    && requesterMode?.mode === 'e2ee';
                 const scopedStartCodec = restrictedReviewStartCodec || enrolledStepSession || isScopedStartAction && requesterMode?.mode === 'e2ee'
                     && withoutAccountKey
                     && (scopedPersonStart ? admission.requesterStart?.placement === 'scoped'
                         : readRestrictedTargetForAccountCustody(effectiveAccessClass, machine?.accessClass) === true);
-                // An encrypted requester's Workflow brings its Run key, their background Run its lent accounts and its Review's key.
-                const sealedRunStart = fullRequesterStart && requesterMode?.mode === 'e2ee';
+                // An encrypted Workflow carries its Run key, scoped to the admitted installation.
+                const sealedRunStart = (fullRequesterStart || restrictedWorkflowStart) && requesterMode?.mode === 'e2ee';
                 const sealsStartKey = scopedStartCodec || sealedRunStart;
                 const restrictedSessionSpawnCodec = scopedStartCodec && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1;
                 if (sealsStartKey && machine && !machine.installationXWingPublicKey) {
@@ -1400,7 +1425,8 @@ export function registerExternalActionRoutes(
                         installationPublicKey: Buffer.from(installationPublicKey).toString('base64url'),
                         accessClass: installed.accessClass,
                         ...installationKeys,
-                        ...(enrolledWorkflowRunStep ? readStoredEnrolledInstallationBinding(installed.installationBinding) : {}),
+                        ...(enrolledWorkflowRunStep || restrictedWorkflowStart
+                            ? readStoredEnrolledInstallationBinding(installed.installationBinding) : {}),
                     } : undefined;
                 const custodianRecipient = sealsStartKey
                     ? (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [admission.custodianAccountId])))
@@ -1413,7 +1439,8 @@ export function registerExternalActionRoutes(
                             custodianAccountId: admission.custodianAccountId, serverIdentityId: homeId,
                             machineId: receivingMachineId, installationId: installationRecipient.installationId,
                             ...(fullRequesterStart && workflowConfirmation ? { fullRequesterStart: true, workflowRequesterConfirmation: workflowConfirmation } : {}),
-                            ...(enrolledWorkflowRunStep ? { enrolledWorkflowRunStep } : {}) },
+                            ...(enrolledWorkflowRunStep ? { enrolledWorkflowRunStep } : {}),
+                            ...(restrictedWorkflowStart ? { restrictedWorkflowStart: true } : {}) },
                         managedId: request.authRestrictedMachine?.managedEnrollment?.managedId,
                         installation: { ...installationRecipient, ...(custodianRecipient ? { custodianRecipient } : {}) } }))) {
                     // Signed, and still refused: the keys this Machine registered are not the ones its owner signed.
@@ -1556,6 +1583,8 @@ export function registerExternalActionRoutes(
                         effectiveAccessClass,
                         admittedSource,
                         ...(fullRequesterStart ? { fullRequesterStart } : {}),
+                        ...(restrictedWorkflowStart ? { restrictedWorkflowStart } : {}),
+                        ...(enrolledWorkflowRunStep?.pressed ? { pressedWorkflowStep: true } : {}),
                         // Fresh work can get its own sign-in after the mint checks the verified starting sign-in.
                         ...(freshPersonStart && !body.data.sessionActionOrigin && requestPrincipal === principal
                             && !requesterOperationRead && !workflowAdmission && !admission.sessionPresetAcquisition

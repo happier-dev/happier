@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, describeApprovalRequestFields } from '@happier-dev/protocol/actions';
 import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { APPROVAL_NOT_SUPPORTED_REASONS_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DiscussionInviteInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -9,6 +10,7 @@ import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { buildWorkflowActionContext } from './workflowActionContext';
+import { prepareEnrolledRunAction, type EnrolledRunAdmission } from './heldWorkflowAction';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { readWorkflowActionApprovalSettlement } from './actionApproval';
 import { createWorkflowApprovedOperationReader, prepareWorkflowApprovedOperationSnapshot } from './workflowApprovedOperation';
@@ -25,6 +27,62 @@ import { ApprovalProfileV1Schema, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, READ_
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 
 describe('workflow built-in Action approval holds', () => {
+  it.each([
+    { mode: 'plain', rawActionId: 'machines.command.run', input: { command: 'printf test' }, askExpected: true,
+      expected: { errorCode: 'approval_rejected', effectAttempted: false } },
+    { mode: 'e2ee', rawActionId: 'machines.command.run', input: { command: 'printf test' }, askExpected: false,
+      expected: { errorCode: 'approvals_not_supported', failureCause: {
+        nativeErrorReason: APPROVAL_NOT_SUPPORTED_REASONS_V1.requestCreationUnavailable } } },
+    { mode: 'plain', rawActionId: 'session.folders.list', input: {}, askExpected: false,
+      expected: { errorCode: 'requester_account_material_unavailable', effectAttempted: false } },
+  ] as const)('settles $rawActionId before dispatch for a $mode requester without an approval pin (Ask: $askExpected)', async ({
+    mode, rawActionId, input, askExpected, expected,
+  }) => {
+    const runId = 'pressed-run';
+    const machineId = 'machine';
+    const installationId = 'installation';
+    const actionId = ActionIdSchema.parse(rawActionId);
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'custodian', sid: 'installed',
+      provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+      restrictedMachine: { v: 1, homeId: 'home', machineId, installationId },
+    })).toString('base64url')}.signature`, encryption: null };
+    const admission: EnrolledRunAdmission = {
+      pressed: { runId, accountCurrentness: mode === 'plain' ? { mode, version: 1, contentKeyFingerprint: null }
+        : { mode, version: 1, contentKeyFingerprint: 'requester-content-key' } },
+      machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'custodian', machineId,
+        installationId, role: 'use', encryptionMode: mode },
+      verifyMachineAdmissionCurrent: async () => true,
+    };
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), readApprovedOperation: async () => null });
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const questionRecord = await store.ensureIntent({ key: 'question', recordId: 'question', runId, blockId: 'question',
+      blockKind: 'wait', path: { blockId: 'question', scope: [] }, memberOrdinal: '0',
+      attempt: 0, acceptedAtMs: 1, lifecycle: 'pending' });
+    let asked = false;
+    const answer = await prepareEnrolledRunAction({ credentials, runId, machineId,
+      serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.example.test', admission,
+      isAcceptedStep: () => { throw new Error('Rejected step must not mint dispatch authority'); },
+      prepare: (context, options) => executor.prepare(actionId, input, context, options),
+    }, actionId, input, {
+      surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'workflowRun', runId,
+        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
+      executionRunWorkflowRunId: runId, runtimeAccountId: 'requester', serverId: 'home', serverIdentityId: 'home',
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: '/repo' } },
+      workflowSessionInput: { purpose: 'invocation', runId, invocationRecordId: 'step' },
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } }),
+    }, {
+      actionRecordId: 'step', trackPreparation: prepare => prepare(),
+      read: async () => undefined,
+      // Home retains the approval answer. The worker must honor it for this exact invocation.
+      ask: async question => {
+        asked = true;
+        return { ...questionRecord, lifecycle: 'completed', contentRevision: '1',
+          result: { ...question, answer: { decision: mode === 'e2ee' ? 'allow' : 'deny', revision: '0' } } };
+      },
+    });
+    expect(answer).toMatchObject({ kind: 'settled', result: { ok: false, ...expected } });
+    expect(asked).toBe(askExpected);
+  });
   it.each([
     { choice: 'reject', cause: undefined, ends: 'interrupted' },
     { choice: 'reject', cause: 'manual', ends: 'interrupted' },

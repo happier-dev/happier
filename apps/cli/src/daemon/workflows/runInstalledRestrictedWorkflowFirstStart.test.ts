@@ -3,16 +3,19 @@ import tweetnacl from 'tweetnacl';
 import { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationStoredWorkflowDefinitionV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealMachineSecretGrantBoxV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 
+import type { WorkflowClaimCoordinationResult } from './production';
 import type { WorkflowClaimForCoordination } from './worker';
-import { createInstalledRestrictedWorkflowFirstStartWorker, describeRestrictedStartError } from './runInstalledRestrictedWorkflowFirstStart';
+import { createInstalledRestrictedWorkflowFirstStartWorker, describeRestrictedStartError, type PressedRestrictedWorkflowStart } from './runInstalledRestrictedWorkflowFirstStart';
 import { createManagedActivityInventory } from '../lifecycle/managedActivity';
 
 const random = (length: number) => new Uint8Array(randomBytes(length));
@@ -86,6 +89,158 @@ async function createComputer(
   await vi.advanceTimersByTimeAsync(0);
   return { home, worker, claimRun, failRun, results, errors, starts, giveOut };
 }
+
+function createPressedComputer(
+  claimNext: () => { runId: string; attempt: number } | null,
+  coordinate: (claim: WorkflowClaimForCoordination, start: PressedRestrictedWorkflowStart) => Promise<WorkflowClaimCoordinationResult>,
+) {
+  const custodianAccountId = 'installed-account';
+  const actorAccountId = 'workflow-requester';
+  const machineId = 'shared-machine';
+  const installationId = '11c4d65c-d3b7-4868-a416-b18d9ee29c1c';
+  const homeId = `srv_${'r'.repeat(32)}`;
+  const acceptedEnvelope = JSON.stringify({ t: 'plain', v: { title: 'Water the balcony plants' } });
+  const accountCurrentness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+  const workflowRunProviderSignIns = { providerKeys: [{ ref: formatSharedSavedSecretRefV1('only-for-this-run'), content: { value: 'scoped-plain-key' } }] };
+  const claimRun = vi.fn(async () => {
+    const next = claimNext();
+    if (!next) return { protocol: 'v3' as const, run: null, automation: null, accountCurrentness };
+    const { runId, attempt } = next;
+    const pressedWorkflowStart = {
+      v: 1 as const, token: 'home-issued-workflow-start', binding: {
+        serverIdentityId: homeId, machineId, installationId, accountId: actorAccountId, custodianAccountId,
+        authentication: { kind: 'account' as const, tokenEpoch: 0 }, accountEncryptionMode: 'plain' as const,
+        admittedMachineRole: 'use' as const, actionId: WORKFLOW_RUN_START_ACTION_ID_V1, requestId: 'workflow-start',
+        requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine' as const, machineId },
+        restrictedTarget: true as const, restrictedWorkflowStart: true as const,
+        workflowRequesterConfirmation: { runId, inputDigest: 'a'.repeat(43),
+          requesterDisclosure: { custodianAccountId, effectiveAccessClass: 'restricted' as const } },
+      },
+    };
+    return {
+      protocol: 'v3' as const, automation: null, pressedWorkflowStart, workflowRunProviderSignIns, accountCurrentness,
+      run: { id: runId, automationId: null, leaseExpiresAt: Date.now() + lease, attempt, revision: attempt,
+        origin: { kind: 'direct' as const }, workflowAcceptedSnapshotEnvelope: acceptedEnvelope, triggerId: null,
+        machineAdmission: { actorAccountId, custodianAccountId, machineId, installationId, role: 'use' as const, encryptionMode: 'plain' as const } },
+    };
+  });
+  const loadInstallationXWingSeed = vi.fn(async () => { throw new Error('A plain Workflow has no sealed Run key'); });
+  const reportResult = vi.fn();
+  const reportError = vi.fn();
+  const start = () => createInstalledRestrictedWorkflowFirstStartWorker({
+    serverId: 'server-1', homeId, accountId: custodianAccountId, machineId, installationId, leaseDurationMs: lease,
+    loadInstallationXWingSeed, claimRun, failRun: vi.fn(),
+    heartbeatRun: async () => Date.now() + lease, coordinate, canStart: () => true, reportResult, reportError,
+  });
+  return { start, claimRun, reportResult, reportError, loadInstallationXWingSeed,
+    acceptedEnvelope, actorAccountId, workflowRunProviderSignIns };
+}
+
+it('reclaims a pressed plain Workflow on the same Restricted installation after restart', async () => {
+  let attempt = 0;
+  let queued = true;
+  const coordinate = vi.fn(async (_claim: WorkflowClaimForCoordination, _start: PressedRestrictedWorkflowStart) => ({ state: 'paused' as const }));
+  const { start, acceptedEnvelope, actorAccountId, workflowRunProviderSignIns, loadInstallationXWingSeed, reportError } =
+    createPressedComputer(() => {
+      if (!queued) return null;
+      queued = false;
+      return { runId, attempt: ++attempt };
+    }, coordinate);
+  const before = start();
+  try {
+    await before.catchUp();
+    await vi.advanceTimersByTimeAsync(0);
+  } finally { await before.stop(); }
+  queued = true;
+  const after = start();
+  try {
+    await after.catchUp();
+    await vi.advanceTimersByTimeAsync(0);
+  } finally { await after.stop(); }
+  expect(coordinate.mock.calls.map(([claim, start]) => ({
+    runId: claim.runId, acceptedEnvelope: claim.acceptedEnvelope, attempt: claim.attempt,
+    requester: start.machineAdmission.actorAccountId, birth: start.birth,
+    providerSignIns: start.providerSignIns,
+  }))).toEqual([
+    { runId, acceptedEnvelope, attempt: 1, requester: actorAccountId, birth: null, providerSignIns: workflowRunProviderSignIns },
+    { runId, acceptedEnvelope, attempt: 2, requester: actorAccountId, birth: null, providerSignIns: workflowRunProviderSignIns },
+  ]);
+  expect(loadInstallationXWingSeed).not.toHaveBeenCalled();
+  expect(reportError).not.toHaveBeenCalled();
+});
+
+const otherRunId = 'c0d3bd85-e8e2-498d-a12a-a01448807e48';
+
+it('drains two pressed Workflows from one wake and settles when the queue is empty', async () => {
+  const queued = [{ runId, attempt: 1 }, { runId: otherRunId, attempt: 1 }];
+  const coordinated: string[] = [];
+  const { start, claimRun, reportResult, reportError } = createPressedComputer(() => queued.shift() ?? null, async claim => {
+    coordinated.push(claim.runId);
+    return { state: 'succeeded' };
+  });
+  const worker = start();
+  try {
+    await worker.catchUp();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coordinated).toEqual([runId, otherRunId]);
+    expect(reportResult.mock.calls).toEqual([[{ state: 'succeeded' }], [{ state: 'succeeded' }]]);
+    expect(reportError).not.toHaveBeenCalled();
+    expect(claimRun).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(10 * lease);
+    // The existing catch-up check after a lease still happens once, then the worker stays idle.
+    expect(claimRun).toHaveBeenCalledTimes(4);
+  } finally { await worker.stop(); }
+});
+
+it('finishes a second pressed Workflow while the first waits for an answer', async () => {
+  const queued = [{ runId, attempt: 1 }, { runId: otherRunId, attempt: 1 }];
+  const answer = Promise.withResolvers<void>();
+  const completed: string[] = [];
+  const { start } = createPressedComputer(() => queued.shift() ?? null, async claim => {
+    if (claim.runId === runId) await answer.promise;
+    completed.push(claim.runId);
+    return { state: 'succeeded' };
+  });
+  const worker = start();
+  try {
+    await worker.catchUp();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(completed).toEqual([otherRunId]);
+    await expect(worker.liveWorkProducer.read()).resolves.toMatchObject({
+      items: [{ category: 'workflow_run', ownerRef: runId, state: 'active' }],
+    });
+    answer.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(completed).toEqual([otherRunId, runId]);
+  } finally {
+    answer.resolve();
+    await worker.stop();
+  }
+});
+
+it('keeps the first interruption of each pressed Workflow with that Run', async () => {
+  const queued = [{ runId, attempt: 1 }, { runId: otherRunId, attempt: 1 }];
+  const observed: Array<{ runId: string; attempt: number; endsRun: boolean }> = [];
+  const failure = new Error('temporary local failure');
+  const { start, reportResult, reportError } = createPressedComputer(() => queued.shift() ?? null, async claim => {
+    observed.push({ runId: claim.runId, attempt: claim.attempt, endsRun: claim.endsRun!(failure) });
+    if (claim.attempt === 1) throw failure;
+    return { state: 'succeeded' };
+  });
+  const worker = start();
+  try {
+    await worker.catchUp();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(lease + 1);
+    expect(observed).toEqual([{ runId, attempt: 1, endsRun: false }, { runId: otherRunId, attempt: 1, endsRun: false }]);
+    expect(reportError).toHaveBeenCalledTimes(2);
+    expect(reportResult).not.toHaveBeenCalled();
+    queued.push({ runId, attempt: 2 }, { runId: otherRunId, attempt: 2 });
+    await vi.advanceTimersByTimeAsync(lease + 1);
+    expect(observed.slice(2)).toEqual([{ runId, attempt: 2, endsRun: true }, { runId: otherRunId, attempt: 2, endsRun: true }]);
+    expect(reportResult.mock.calls).toEqual([[{ state: 'succeeded' }], [{ state: 'succeeded' }]]);
+  } finally { await worker.stop(); }
+});
 
 it('reports managed activity while a restricted Workflow holds its claim', async () => {
   const canStart = Promise.withResolvers<boolean>();

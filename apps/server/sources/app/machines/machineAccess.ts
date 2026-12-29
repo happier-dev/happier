@@ -21,7 +21,7 @@ import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/
 import { isPrivateSessionSpawnRpcMethodV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/governanceV1';
 import { isDeploymentActionIdV1, isStoredDeploymentExecutionActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { getActionSpec, SignedRootActionIdSchema, PluginPublicationActionOutputSchemas } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionIdSchema, isBackgroundRunRequestV1, isScopedSessionStartActionIdV1, RuntimeActionIdV1Schema, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isBackgroundRunRequestV1, isScopedSessionStartActionIdV1, RuntimeActionIdV1Schema, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isBrowserRuntimeActionId } from '@happier-dev/protocol/actions/executor/browser';
 import { isComputerRuntimeActionId } from '@happier-dev/protocol/actions/executor/computer';
 import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actions';
@@ -718,7 +718,7 @@ export type RequesterStartSelection = Readonly<{
 type RequesterStartAdmission = MachineAdmission & Readonly<{ requesterStart?: RequesterStartSelection }>;
 
 type RequesterStartInput = Readonly<{ kind: 'session'; signIn: 'account' | 'terminal' | 'api_token'; startsWithoutSignIn?: true }>
-    | Readonly<{ kind: 'workflow_review'; custodianAccountId: string }>
+    | Readonly<{ kind: 'workflow_review'; custodianAccountId: string; effectiveAccessClass: MachineAccessClassV1 }>
     /** A background Run request whose sender seals what an encrypted Account's Run needs. */
     | Readonly<{ kind: 'background_run' }>
     /** An Automation's due Run: the computer keeps the sign-in and the sealed Workflow its person saved there. */
@@ -1449,9 +1449,10 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
             && readsAccountContentOnMachineV1(actionId))
         || custodyMethod !== undefined && isRequesterCustodyMachineRpcMethodV1(custodyMethod);
     const directSessionStart = start?.kind === 'session' && isScopedSessionStartActionIdV1(input.actionId) && custodyMethod === undefined;
+    const restrictedWorkflowStart = input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && row.accessClass === 'restricted';
     const ownRestrictedStart = access.owned && row.accessClass === 'restricted' && directSessionStart;
-    const madeForOneRun = ownRestrictedStart && (await readMachineIdsMadeForOneRunInTx(tx, [row.id])).has(row.id);
-    // A person's own direct start on a Machine that serves one Run is refused here, before any credential or spawn work.
+    const madeForOneRun = (ownRestrictedStart || restrictedWorkflowStart) && (await readMachineIdsMadeForOneRunInTx(tx, [row.id])).has(row.id);
+    // A direct press on a Machine that serves one Run is refused before any credential or spawn work.
     if (madeForOneRun) {
         return { kind: 'denied', code: 'unsupported_operation',
             diagnostic: { reason: 'machine_serves_run_only', requiredFact: 'admitted_run', remedy: 'start_from_run' } };
@@ -1460,22 +1461,27 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
     // An Account sign-in or the person's own API key can be placed on another person's installation; a paired terminal keeps custody checks.
     const startsWithoutSignIn = start?.kind === 'session' && (start.signIn === 'api_token' || start.startsWithoutSignIn === true);
     const accountSessionStart = start?.kind === 'session' && start.signIn === 'account' || startsWithoutSignIn;
-    const reviewedWorkflow = start?.kind === 'workflow_review' && start.custodianAccountId === row.accountId;
-    if ((!access.owned || ownRestrictedStart && accountSessionStart)
+    const reviewedWorkflow = start?.kind === 'workflow_review' && start.custodianAccountId === row.accountId
+        && (start.effectiveAccessClass === 'full' || restrictedWorkflowStart) ? start : undefined;
+    if (restrictedWorkflowStart && !reviewedWorkflow && !signedStart) return { kind: 'denied', code: 'unsupported_operation' };
+    if ((!access.owned || ownRestrictedStart && accountSessionStart || restrictedWorkflowStart)
         && !signedStart && (requesterCustody || accountSessionStart || reviewedWorkflow || backgroundRun)) {
         const placedSessionStart = accountSessionStart && directSessionStart;
         if (placedSessionStart || reviewedWorkflow || backgroundRun) {
             const effectiveAccessClass = await resolveEffectiveMachineAccessClassInTx(tx, {
                 machineId: row.id, actorAccountId: input.actorAccountId,
             });
+            if (restrictedWorkflowStart && reviewedWorkflow && reviewedWorkflow.effectiveAccessClass !== effectiveAccessClass) {
+                return { kind: 'denied', code: 'access_denied' };
+            }
             const account = postQuantumAccountsById?.get(input.actorAccountId)
                 ?? await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect });
             requesterStart = { effectiveAccessClass, ...(startsWithoutSignIn ? { startsWithoutSignIn } : {}), placement: readSessionStartOnMachine({
                 requesterAccountId: input.actorAccountId, custodianAccountId: row.accountId, effectiveAccessClass,
-                installationAccessClass: row.accessClass, postQuantumRequester: isPostQuantumAccount(account), bringsSignIn: reviewedWorkflow || backgroundRun, startsWithoutSignIn, madeForOneRun,
+                installationAccessClass: row.accessClass, postQuantumRequester: isPostQuantumAccount(account), bringsSignIn: reviewedWorkflow !== undefined || backgroundRun, startsWithoutSignIn, madeForOneRun,
             }) };
             const denied = readRequesterEncryptionDenial(input.actorAccountId, row.accountId, account,
-                placedSessionStart || requesterStart.placement === 'full');
+                placedSessionStart || restrictedWorkflowStart || requesterStart.placement === 'full');
             if (denied) return denied;
         } else {
             const account = postQuantumAccountsById?.get(input.actorAccountId)

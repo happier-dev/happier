@@ -54,7 +54,7 @@ import { projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/se
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactBodyV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encryptWithDataKey } from '@/api/encryption';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
@@ -434,6 +434,69 @@ async function createSignedFixtureInstallation() {
         new Uint8Array([...new Uint8Array(32).fill(19), ...publicKey])),
       custodianRecipient: { recipientEd25519Pk, signedXWingRecipient } } };
 }
+
+it.each(['custodian', 'unrelated Account'] as const)('checks the custodian signature before sealing a pressed Workflow (%s)', async signer => {
+  const { randomBytes } = await import('node:crypto');
+  const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+  const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+  const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+  const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+  const secret = new Uint8Array(32).fill(23);
+  const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session', encryption: { type: 'legacy', secret } };
+  const receiver = await createSignedFixtureInstallation();
+  let installationBinding = receiver.installation.installationBinding;
+  if (signer === 'unrelated Account') {
+    const { accountSignature: _accountSignature, ...payload } = installationBinding;
+    const recoverySecret = randomBytes(32);
+    const signed = await signMachineInstallationBindingV1({
+      payload, recoverySecret, randomBytes,
+      accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)), 'base64url'),
+    });
+    if (!signed) throw new Error('Expected the signed installation fixture');
+    installationBinding = signed;
+  }
+  const events: string[] = [];
+  const paths: string[] = [];
+  const target = await home('e2ee', events, { originalOwnAction: actionId, machineAccessClass: 'restricted',
+    sessionsWithoutSignIn: true, publishedMachineContent: true,
+    restrictedWorkflowInstallation: { ...receiver.installation, installationBinding, accessClass: 'restricted' },
+    switchedRequesterFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint,
+    requesterSettingsCiphertext: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes, payload: {},
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+      material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) } }),
+    sealCurrentness: await createAccountSealCurrentnessFixture(credentials, homeIdentityId),
+    onRequestPath: path => { if (path) paths.push(path); },
+  });
+  const runId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
+  const result = await dispatchOriginalAccountAction({ actionId, requestId: runId, authority: 'present_user',
+    target: { kind: 'machine', machineId: 'alice-machine' }, credentials, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId,
+    invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
+    input: { runId, source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [{
+      kind: 'step', id: 'check', document: { text: 'Read the project', references: [], attachments: [] },
+      input: [], result: { kind: 'text' },
+    }] } } },
+  });
+
+  const seen = JSON.stringify({ result, events, paths });
+  expect(events, seen).toContain('home-authorized');
+  if (signer === 'unrelated Account') {
+    expect(result, seen).toMatchObject({ ok: false, errorCode: 'admission_unavailable', effectAttempted: false,
+      failureCause: { phase: 'dispatch.restricted_spawn_recipient' } });
+    expect(paths).not.toContain(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1);
+    expect(events).not.toContain('dispatch');
+    expect(target.readReceived()).toBeUndefined();
+    return;
+  }
+  expect(paths, seen).toContain(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1);
+  expect(events, seen).toContain('dispatch');
+  const { executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+  if (!executionAuthorization) throw new Error('Expected the delivered Workflow authorization');
+  const opened = await openManagedControllerActionCodecV1({ authorization: executionAuthorization, includeInvocation: true, installationXWing: receiver.opener,
+    machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId });
+  expect(opened?.restrictedWorkflowBirth?.birth).toMatchObject({
+    runDataKey: expect.any(String), dataEncryptionKey: expect.any(String), questionKey: expect.any(String),
+  });
+});
 
 it.each([
   { enabled: false },
@@ -1918,6 +1981,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   omitMachineAccessClass?: boolean;
   /** Home signs an encrypted Review for this other person's Machine. */
   reviewInstallation?: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
+  /** Home binds an encrypted pressed Workflow to the custodian-signed installation. */
+  restrictedWorkflowInstallation?: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
   /** Home marks an encrypted background Run for this other person's Machine. */
   backgroundRunInstallation?: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
   /** The accepted start then failed on the receiving Machine. */
@@ -2396,6 +2461,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         ...(managedAdmission ? { managedAdmission } : {}),
         ...(options.encryptedBirth ? { restrictedSessionSpawnCodec: true as const,
           restrictedSpawnBeforeActionSelection: prepared.restrictedSpawnBeforeActionSelection } : {}),
+        ...(options.restrictedWorkflowInstallation ? { restrictedTarget: true, restrictedWorkflowStart: true,
+          admittedMachineRole: 'use' as const, workflowRequesterConfirmation: prepared.workflowRequesterConfirmation } : {}),
         ...(options.backgroundRunInstallation ? { fullRequesterStart: true as const, admittedMachineRole: 'use' as const } : {}),
         ...(options.reviewInstallation ? { restrictedReviewStartCodec: true as const, admittedMachineRole: 'manage' as const,
           ...(prepared.sessionActionOrigin ? { sessionActionOrigin: prepared.sessionActionOrigin,
@@ -2419,7 +2486,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         installationXWingPublicKey: options.restrictedProfile?.installationXWingPublicKey
           ?? encodeBase64(new Uint8Array(1216).fill(22), 'base64url'),
       };
-      const markedInstallation = options.reviewInstallation ?? options.backgroundRunInstallation;
+      const markedInstallation = options.reviewInstallation ?? options.restrictedWorkflowInstallation ?? options.backgroundRunInstallation;
       if (markedInstallation) authorization.installationRecipient = markedInstallation;
       if (options.mutateRoot) authorization.binding.requestId = 'different-request';
       if (options.deliverInstallationAction) deliveredRoot = authorization;

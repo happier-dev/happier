@@ -66,6 +66,7 @@ import {
 } from "@/app/automations/automationCrudService";
 import {
     claimAutomationRun,
+    selectPressedWorkflowClaimTarget,
     heartbeatAutomationRun,
     listDirectRunClaimDeadlines,
     toAutomationV3WorkerClaimResponse,
@@ -1203,8 +1204,17 @@ export function registerAutomationV3Routes(
             ? resolveWorkflowAutomationWorkerPublisher({ ...publisherInput, purpose: 'claim', captureVerifiedMachine: true })
             : resolveExactAutomationWorkerPublisher({ ...publisherInput, captureVerifiedMachine: true }));
         if (!publisher || publisher.kind !== "publisherProof") return reply.code(401).send(null);
-        const accountId = request.userId;
         const hostedRestrictedClaim = request.restrictedMachineRunAdmission?.hostedClaim;
+        const pressedClaim = request.restrictedMachineRunAdmission?.pressedClaim;
+        const claimRequest = {
+            machineInstallationId: publisher.machineInstallationId,
+            nonce: publisher.requestNonce,
+            expiresAt: publisher.proofExpiresAt,
+        };
+        const pressedTarget = pressedClaim ? await selectPressedWorkflowClaimTarget({
+            ...pressedClaim, machineId: body.machineId, claimRequest,
+        }) : undefined;
+        const accountId = pressedTarget?.accountId ?? request.userId;
         const includeWorkflowSnapshot = !hostedRestrictedClaim
             && request.headers[AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER] === '1';
         const result = await claimAutomationRun({
@@ -1216,11 +1226,8 @@ export function registerAutomationV3Routes(
             ...(hostedRestrictedClaim ? { hostedRestrictedClaim } : {}),
             ...(publisher.verifiedMachine ? { verifiedMachine: publisher.verifiedMachine } : {}),
             ...(includeWorkflowSnapshot ? { includeInitialWorkflowSnapshot: true } : {}),
-            claimRequest: {
-                machineInstallationId: publisher.machineInstallationId,
-                nonce: publisher.requestNonce,
-                expiresAt: publisher.proofExpiresAt,
-            },
+            claimRequest,
+            ...(pressedClaim ? { pressedRestrictedClaim: { ...pressedClaim, runId: pressedTarget?.runId } } : {}),
         });
         if (result.hostedClaimRefusal) return reply.code(409).send({ error: result.hostedClaimRefusal });
         const claim = toAutomationV3WorkerClaimResponse(result, accountId);
@@ -1236,7 +1243,7 @@ export function registerAutomationV3Routes(
             return { ...claim, workflowSnapshot: result.workflowSnapshot };
         }
         try {
-            const snapshot = await getWorkflowRun({ accountId: request.userId, runId: claim.run.id });
+            const snapshot = await getWorkflowRun({ accountId, runId: claim.run.id });
             if (snapshot.run.revision === claim.run.revision && snapshot.run.state === 'claimed'
                 && snapshot.acceptedEnvelope === claim.run.workflowAcceptedSnapshotEnvelope
                 && snapshot.checkpointEnvelope === null && snapshot.resultEnvelope === null && snapshot.rootProgress === null) {

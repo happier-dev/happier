@@ -6,6 +6,7 @@ import { projectWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protoc
 import { isHomeKeptRunStartV1, isApiTokenSessionInputInvocationCoveredV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { openInstalledControllerCodec, withInstallationXWing } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { needsDaemonDeploymentActionDeps } from './deploymentActionDeps';
+import { retainPressedWorkflowMaterial } from '@/daemon/workflows/restrictedWorkflowRunClaimPlaintext';
 import { projectRequesterReviewKey, retainRequesterReviewKey, retainRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readReviewRunKeyRefusal } from './reviewRunKeyRefusal';
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
@@ -38,7 +39,7 @@ import { isFleetVitalsSummaryChildRootV1, isReviewedMachineSetupChildRootV1 } fr
 import { isManagedCreatorLifecycleInvocationV1, isSessionAgentReadinessRootActionIdV1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 
-import { ExternalActionActionIdV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, externalActionTargetsEqualV1, isExternalActionRequestWithinLimit, isExternalActionRequestVersionAllowedForAccountModeV1, projectExternalActionExecutionResultV1, readExternalActionProtectedRequestId } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionActionIdV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, externalActionTargetsEqualV1, isRestrictedWorkflowStartBindingV1, isExternalActionRequestWithinLimit, isExternalActionRequestVersionAllowedForAccountModeV1, projectExternalActionExecutionResultV1, readExternalActionProtectedRequestId } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectExternalActionRunNowIdempotencyKeyV1, projectExternalActionApprovalDecisionAdmissionV1,
   projectRegistryAppUpdateAdmissionV1, projectExternalActionManagedAdmissionV1, projectExternalActionManagedAdmissionOperandV1,
@@ -441,6 +442,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let rootAdmittedTarget: ExternalActionTargetV1 | undefined;
   const rootBinding = executionAuthorization?.success ? executionAuthorization.data.binding : undefined;
   const requesterConfirmation = rootBinding?.workflowRequesterConfirmation;
+  const pressedWorkflowStart = rootBinding !== undefined && isRestrictedWorkflowStartBindingV1(rootBinding);
+  if (pressedWorkflowStart && input.receivingFullMachine) {
+    return refuseExternalActionEnvelope(envelope.data, 'requester_prepare_unavailable');
+  }
   const externalSessionCloudPat = apiTokenPrincipal && executionAuthorization?.success
     && readExternalSessionCloudActionScopeV1(actionId.data, envelope.data) === true;
   if (externalSessionCloudPat && executionAuthorization.data.binding.accountId !== executionAuthorization.data.binding.custodianAccountId) {
@@ -461,6 +466,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let envelopeCodecMaterial: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }> | null = null;
   let openedCodec: Parameters<typeof admitOwnAccountAction>[0]['openedCodec'];
   let controllerInvocation: import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').ExternalActionRequesterInvocationV1 | undefined;
+  let restrictedWorkflowBirth: Parameters<typeof retainPressedWorkflowMaterial>[1]['birth'];
   let restrictedReviewBirth: import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').RestrictedReviewBirthV1 | undefined;
   let reviewRunner: Pick<Parameters<typeof retainRequesterReviewKey>[1], 'runSignIns' | 'reviewRoles'> | undefined;
   let restrictedSessionStart: Parameters<typeof retainRestrictedSessionBirthCarrier>[1] | undefined;
@@ -490,6 +496,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     if (opened) openedCodec = { provenRequest: opened.provenRequest };
     controllerInvocation = opened?.invocation;
     restrictedReviewBirth = opened?.restrictedReviewBirth;
+    restrictedWorkflowBirth = opened?.restrictedWorkflowBirth;
+    if (opened && pressedWorkflowStart && !restrictedWorkflowBirth) {
+      return refuseExternalActionEnvelope(envelope.data, 'managed_controller_codec_unopenable');
+    }
     if (opened?.runSignIns) {
       if (!input.receivingFullMachine) return refuseExternalActionEnvelope(envelope.data, 'managed_controller_codec_unopenable');
       reviewRunner = { runSignIns: opened.runSignIns, reviewRoles: opened.reviewRoles };
@@ -566,7 +576,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   };
   const prepareOwnAccount = executionAuthorization?.success && input.prepareRequesterAccountContext !== undefined
     // A Restricted computer holds nobody's sign-in, its owner's included: their start runs without one, like a guest's.
-    && !matchesInstalledRestrictedSpawnScope(undefined, executionAuthorization.data)
+    && !pressedWorkflowStart && !matchesInstalledRestrictedSpawnScope(undefined, executionAuthorization.data)
     && (externalSessionCloudPat || isOriginalOwnAccountActionCustody(executionAuthorization.data.binding)
       || isRetainedSessionAccountActionCustody(executionAuthorization.data.binding)
       || isGuestApiTokenActionCustody(executionAuthorization.data.binding)
@@ -1481,7 +1491,16 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   // The executor reads the opened start from the authorization object it is handed, so store it on the final one.
   if (admittedAuthorization && restrictedSessionStart) retainRestrictedSessionBirthCarrier(admittedAuthorization, restrictedSessionStart);
   // Their Before rules and Action settings were applied where they started, or by Home for their API key.
-  const scopedStart = admittedAuthorization !== undefined && (restrictedSessionStart !== undefined || restrictedReviewBirth !== undefined
+  const plainPressedStart = pressedWorkflowStart && rootBinding.accountEncryptionMode === 'plain' && envelope.data.v === 1
+    ? envelope.data : undefined;
+  const pressedActionChoices = pressedWorkflowStart
+    ? restrictedWorkflowBirth?.birth.launchFacts.actionChoices ?? plainPressedStart?.workflowRunActionChoices : undefined;
+  if (admittedAuthorization && pressedWorkflowStart) {
+    const sources = restrictedWorkflowBirth?.sources ?? plainPressedStart?.workflowRunSources;
+    retainPressedWorkflowMaterial(admittedAuthorization, { ...(restrictedWorkflowBirth ? { birth: restrictedWorkflowBirth } : {}),
+      ...(sources ? { sources } : {}) });
+  }
+  const scopedStart = admittedAuthorization !== undefined && (pressedWorkflowStart || restrictedSessionStart !== undefined || restrictedReviewBirth !== undefined
     || matchesInstalledRestrictedSpawnScope(undefined, admittedAuthorization));
   if (admittedAuthorization?.binding.accountEncryptionMode === 'plain' && scopedStart
     && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && envelope.data.v === 1 && envelope.data.startValues) {
@@ -1609,6 +1628,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let context: RpcActionExecutorContext = {
     ...(admitOpenedManagedPresetShare ? { admitOpenedManagedPresetShare } : {}),
     ...(apiTokenPrincipal && requesterContext?.actionsSettings ? { actionsSettings: requesterContext.actionsSettings } : {}),
+    ...(pressedActionChoices ? { actionsSettings: pressedActionChoices } : {}),
+    ...(plainPressedStart?.workflowRunApprovalProfiles
+      ? { pressedWorkflowApprovalProfiles: plainPressedStart.workflowRunApprovalProfiles } : {}),
+    ...(admittedAuthorization && plainPressedStart?.workflowRunProviderSignIns ? { pressedWorkflowEnvelope: plainPressedStart } : {}),
     // The steps of a Team Preset's start follow the same person's choices, which came with it.
     ...((delegatedPresetStart || guestDeploymentRead || restrictedDeploymentCarrier) && requesterPolicy?.actionChoices
       ? { actionsSettings: requesterPolicy.actionChoices.settings } : {}),

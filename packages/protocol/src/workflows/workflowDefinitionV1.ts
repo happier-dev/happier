@@ -63,6 +63,7 @@ import { SessionSpawnNewSelectionV2Schema } from '../sessions/creation/sessionSp
 import { ActionRequestAttributionV1Schema, ActionRequestRequesterV1Schema } from '../actions/actionRequestAttributionV1.js';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { ActionsSettingsV1Schema } from '../actions/actionSettings.js';
+import { SessionApprovalProfilePolicyV1Schema } from '../actions/approvalProfileActionRowV1.js';
 import { ApprovalProfileIdV1Schema, OutsideWorkflowStartSourceKindV1Schema, WorkflowApprovalProfileSourceV1Schema } from '../actions/approvalProfileIdV1.js';
 import { ActionRequiredAuthoritySchema, ActionSurfaceSchema } from '../actions/metadata.js';
 import { WorkflowDiscussionOriginV1Schema, WorkflowResultDeliveryV1Schema } from './workflowDestinationsV1.js';
@@ -332,6 +333,7 @@ export const WorkflowAcceptedOriginV1Schema = lazyZodSchema(() => z.strictObject
     surface: z.optional(z.keyof(ActionSurfaceSchema)),
     authority: ActionRequiredAuthoritySchema,
     actionsSettings: z.optional(ActionsSettingsV1Schema),
+    pressedWorkflowApprovalProfiles: z.optional(z.array(SessionApprovalProfilePolicyV1Schema)),
     approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
     approvalProfileSource: z.optional(WorkflowApprovalProfileSourceV1Schema),
     approvalProfileTeamOrGroupDerived: z.optional(z.boolean()),

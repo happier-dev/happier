@@ -3833,13 +3833,17 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }) : null;
     const automationId = currentRun.origin.kind === 'automation' ? currentRun.origin.automationId : undefined;
     const prepareHeldAction = async ([actionId, input, context, options]: Parameters<WorkflowActionExecutor['executor']['prepare']>,
-      review?: Parameters<NonNullable<WorkflowActionExecutor['prepareStep']>>[3]) => (
-          (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && context && sessionStartup
-            ? (await import('./heldWorkflowSessionStart')).prepareHeldSessionAction({ credentials: params.execution.credentials, runId: claim.runId,
-              serverId: params.execution.serverId, machineId: params.machineId, workDepth: accepted.workDepth,
-              directory: accepted.workspaceTarget.project.directory, machineAdmissionTransport: params.execution.machineAdmissionTransport,
-              sessionStartup, runStartupScope }, input, context) : null)
-          // Only an Action step is signed. What an Agent or Code step asks for on its way needs the ordinary answer.
+      review?: Parameters<NonNullable<WorkflowActionExecutor['prepareStep']>>[3]) => {
+      const prepareSession = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && context && sessionStartup
+        ? (await import('./heldWorkflowSessionStart')).prepareHeldSessionAction : undefined;
+      const session = prepareSession && sessionStartup ? (actionContext: ActionExecutorContext) => prepareSession({
+        credentials: params.execution.credentials, runId: claim.runId, serverId: params.execution.serverId,
+        machineId: params.machineId, workDepth: accepted.workDepth, directory: accepted.workspaceTarget.project.directory,
+        machineAdmissionTransport: params.execution.machineAdmissionTransport, sessionStartup, runStartupScope,
+      }, input, actionContext) : undefined;
+      const pressed = params.execution.enrolledRunAdmission?.pressed;
+      // Only an Action step is signed. What an Agent or Code step asks for on its way needs the ordinary answer.
+      return (!pressed && context ? session?.(context) : null)
           ?? (context && materializedLeaves.some(leaf => leaf.kind === 'action' && leaf.actionId === actionId)
             ? await (await import('./heldWorkflowAction')).prepareEnrolledRunAction({
             credentials: params.execution.credentials, runId: claim.runId, serverId: params.execution.serverId,
@@ -3847,13 +3851,15 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             ...(params.execution.enrolledRunAdmission ? { admission: params.execution.enrolledRunAdmission } : {}),
             isAcceptedStep: (creationKey, stepActionId) => isAcceptedWorkflowStep({ runId: claim.runId, creationKey, actionId: stepActionId,
               materializedLeaves, readRecordedStep: durableStore.readCommittedBindingRow }),
-            prepare: (signed, reviewOptions) => params.execution.action!.executor.prepare(actionId, input, signed, reviewOptions ?? options)
+            prepare: (signed, reviewOptions) => params.execution.action!.executor.prepare(actionId, input, signed, reviewOptions ?? options),
+            ...(pressed && session ? { prepareScopedSessionStart: session } : {}),
           }, actionId, input, context, review) : null)
-          ?? await params.execution.action!.executor.prepare(actionId, input, context, options));
+          ?? await params.execution.action!.executor.prepare(actionId, input, context, options);
+    };
     const action = params.execution.action && { ...params.execution.action,
-      ...(sessionStartup && params.execution.credentials.heldWorkflowRun ? {
+      ...(sessionStartup && (params.execution.credentials.heldWorkflowRun || params.execution.enrolledRunAdmission?.pressed) ? {
         executor: { ...params.execution.action.executor, prepare: (...args) => prepareHeldAction(args) },
-        ...(params.execution.credentials.heldWorkflowRun.stepApprovalAccountMlDsa65Pk ? {
+        ...(params.execution.enrolledRunAdmission?.pressed || params.execution.credentials.heldWorkflowRun?.stepApprovalAccountMlDsa65Pk ? {
           prepareStep: (actionId, input, context, review) => prepareHeldAction([actionId, input, context], review),
         } : {}),
       } satisfies Partial<WorkflowActionExecutor> : {}),

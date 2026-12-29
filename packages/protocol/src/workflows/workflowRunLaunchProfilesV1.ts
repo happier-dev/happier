@@ -4,7 +4,7 @@ import type { prepareRestrictedStartContentOmissionsV1 } from '../sessions/creat
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '../account/settings/connectedServicesSettings.js';
 import type { MaterializedWorkflowLeafV1 } from '../account/settings/admitAgentStartV1.js';
 import type { ReadKeptWorkflowSignInsV1 } from '../automations/automationArmedWorkflowMaterialV1.js';
-import { EXECUTION_RUN_START_ACTION_ID_V1, isExecutionRunStartActionIdV1, isReviewAgentRunActionIdV1, isSessionSpawnNewActionIdV1 } from '../actions/actionIds.js';
+import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isExecutionRunStartActionIdV1, isReviewAgentRunActionIdV1, isSessionSpawnNewActionIdV1 } from '../actions/actionIds.js';
 import { projectActionWorkflowSelectionInputV1, resolveActionAgentStartRequestsV1 } from '../actions/executor/agentStartAdmission.js';
 import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
 import { backendTargetKeysMatch, buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
@@ -23,13 +23,15 @@ import type { ArmedWorkflowCopyV1 } from './armedWorkflowCopyV1.js';
 import { readBackgroundRunSignInNeedsV1, readWorkflowStepDefaultAccountAgentV1, type WorkflowSignInNeeds } from './workflowRunSignInsV1.js';
 import { getBuiltInApprovalProfileV1, resolveWorkflowApprovalProfileSelectionV1, workflowStepWritesIntoExistingSessionV1,
   type WorkflowApprovalProfileSelectionV1 } from '../actions/approvalProfiles.js';
+import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
+import { readExternalActionRequesterAccountContentDemandV1 } from '../actions/actionSpecs.js';
 import { isAgentStartActionV1 } from '../actions/agentStartActions.js';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import { SecretReferenceOverlayV1Schema } from '../profiles/secretReferenceOverlayV1.js';
 import { SessionSpawnEnvironmentVariablesV2Schema } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
-import { readWorkflowFullReplayRequestV1, WorkflowRunSourceV1Schema, type WorkflowRunStartRequestV1 } from './actionsV1.js';
+import { readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, WorkflowRunSourceV1Schema, type WorkflowRunStartRequestV1 } from './actionsV1.js';
 import { resolveBuiltinWorkflowDefinitionV1 } from './builtins/catalog.js';
 import { bindWorkflowLeafInputsV1 } from './materializeWorkflowAcceptedSnapshotV1.js';
 import { WorkflowDefinitionArtifactBodyV1ReadSchema, type WorkflowMaterializedLeafV1 } from './workflowDefinitionV1.js';
@@ -102,12 +104,36 @@ function readWorkflowRunDefinitionChoicesV1(input: Readonly<{
       : address?.kind === 'builtin' ? resolveBuiltinWorkflowDefinitionV1(address.id)?.definition : undefined;
   };
   const parsed = WorkflowRunSourceV1Schema.safeParse(input.request.source);
-  const source = parsed.data;
+  const source = parsed.data && readWorkflowRunMaterializationSourceV1(parsed.data);
   if (source && readWorkflowFullReplayRequestV1(source)) return undefined;
   const root = source?.kind === 'saved' ? saved.get(source.definitionId)
     : source?.kind === 'catalog' ? read(source.workflow)
     : WorkflowDefinitionV1Schema.safeParse(readRecord(input.request.source).definition ?? input.request.source).data;
   return root ? { root, inputs: input.request.inputs, read } : undefined;
+}
+
+/** The Home mints authored Actions and the Session birth performed by an Agent step. */
+export function listRestrictedWorkflowStepActionIdsV1({ root, read }: Pick<WorkflowDefinitionChoices, 'root' | 'read'>): readonly string[] {
+  const definitions = new Set([root]);
+  const actionIds = new Set<string>();
+  for (const definition of definitions) {
+    for (const leaf of collectWorkflowLeavesV1(definition)) {
+      if (leaf.kind === 'step') actionIds.add(SESSION_SPAWN_NEW_ACTION_ID_V1);
+      if (leaf.kind === 'action') actionIds.add(leaf.actionId);
+      if (leaf.kind === 'workflow') {
+        const child = read(leaf.workflowRef);
+        if (child) definitions.add(child);
+      }
+    }
+  }
+  return [...actionIds].sort();
+}
+
+export function readRestrictedWorkflowRunStepActionIdsV1(
+  input: Parameters<typeof readWorkflowRunDefinitionChoicesV1>[0],
+): readonly string[] | undefined {
+  const choices = readWorkflowRunDefinitionChoicesV1(input);
+  return choices && listRestrictedWorkflowStepActionIdsV1(choices);
 }
 
 export function readWorkflowRunApprovalProfileIdsV1(input: Parameters<typeof readWorkflowRunDefinitionChoicesV1>[0]): readonly string[] {
@@ -149,7 +175,8 @@ export function readWorkflowDefinitionApprovalProfileIdsV1(
 
 /** The runnable operands whose choices are already known on the sending device. */
 function visitWorkflowDefinitionStartChoicesV1({ root, inputs, read }: WorkflowDefinitionChoices,
-  consume: (definition: WorkflowDefinitionV1, choice: WorkflowStartChoice, leafPath: readonly string[]) => void): void {
+  consume: (definition: WorkflowDefinitionV1, choice: WorkflowStartChoice, leafPath: readonly string[]) => void,
+  inspectAction?: (step: { blockId: string; actionId: string; input: WorkflowMaterializedLeafV1['actionInput'] }) => void): void {
   const visit = (definition: WorkflowDefinitionV1, supplied: Readonly<Record<string, JsonValue>>, parents: ReadonlySet<WorkflowDefinitionV1>, parentPath: readonly string[]) => {
     const inputs = { ...Object.fromEntries(definition.inputs.flatMap(field => field.default === undefined ? [] : [[field.name, field.default]])), ...supplied };
     const existing = new Set<string>();
@@ -167,14 +194,17 @@ function visitWorkflowDefinitionStartChoicesV1({ root, inputs, read }: WorkflowD
       if (leaf.kind !== 'step' && leaf.kind !== 'action') continue;
       const defaults = definition.defaults;
       const selection = { defaults, step: leaf.execution, inputs };
-      if (leaf.kind === 'action' && isAgentStartActionV1(leaf.actionId)) {
+      if (leaf.kind === 'action') {
         const actionId = leaf.actionId;
-        for (const input of bindWorkflowLeafInputsV1(definition, leaf, { inputs }, 'definition')) {
-          consume(definition, { kind: 'action', actionId, input, selection }, leafPath);
+        const startsAgent = isAgentStartActionV1(actionId);
+        if (inspectAction || startsAgent) {
+          for (const input of bindWorkflowLeafInputsV1(definition, leaf, { inputs }, 'definition')) {
+            if (startsAgent) consume(definition, { kind: 'action', actionId, input, selection }, leafPath);
+            else inspectAction?.({ blockId: leaf.id, actionId, input });
+          }
         }
         continue;
       }
-      if (leaf.kind !== 'step') continue;
       const participant = leaf.execution?.participant ?? defaults.participant;
       if (participant) {
         const values = participant.kind === 'input' ? [inputs[participant.name]]
@@ -210,6 +240,23 @@ function visitWorkflowDefinitionStartChoicesV1({ root, inputs, read }: WorkflowD
     return parsed.success ? [[name, parsed.data]] : [];
   }));
   visit(root, supplied, new Set(), []);
+}
+
+/** Check known Action operands while the requester can still select a computer with Account access. */
+export function readRestrictedWorkflowActionRefusalV1(
+  input: Parameters<typeof readWorkflowRunDefinitionChoicesV1>[0] & { machineId: string },
+): ActionExecuteFailure | undefined {
+  const choices = readWorkflowRunDefinitionChoicesV1(input);
+  if (!choices) return undefined;
+  let refusal: ActionExecuteFailure | undefined;
+  const target = { kind: 'machine' as const, machineId: input.machineId };
+  visitWorkflowDefinitionStartChoicesV1(choices, () => {}, step => {
+    if (refusal || !readExternalActionRequesterAccountContentDemandV1({ ...step, target })) return;
+    refusal = { ok: false, errorCode: 'requester_account_material_unavailable',
+      error: `Workflow step "${step.blockId}" needs your Account. Choose your own computer with Full access.`,
+      effectAttempted: false, details: { blockId: step.blockId, actionId: step.actionId } };
+  });
+  return refusal;
 }
 
 /** The selections of new Sessions and detached Runs, drawn from the operands that start them. */

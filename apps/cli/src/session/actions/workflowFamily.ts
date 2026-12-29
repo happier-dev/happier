@@ -8,6 +8,7 @@ import { readRequesterAccountActionContext, readRequesterAccountActionTransportC
 import { readRequesterAccountEncryptionMaterialSnapshot, readSignedRequesterContentRefusal, requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { ACTION_INVOKE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, resolveHostStampedAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
+import { bindPressedRestrictedStartToCredentials, readPressedWorkflowMaterial } from '@/daemon/workflows/restrictedWorkflowRunClaimPlaintext';
 import { WorkflowRunStartRequestV1Schema, workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { projectWorkspaceRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -57,7 +58,7 @@ import type { CombinedMachineSetupInvocationRead } from '@/machines/setup/compos
 import { createWorkflowActorConsentPortV1, readWorkflowTriggerSessionCapabilities } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
 import type { WorkflowActionAutomationChecksV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import type { createCommittedInputTypeDeps } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
-import { createCredentialedWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection, projectWorkflowOriginRoleSelection } from './workflowMaterializationHost';
+import { createCredentialedWorkflowMaterializationHostV1, createRestrictedWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection, projectWorkflowOriginRoleSelection } from './workflowMaterializationHost';
 import type { createWorkflowApprovedOperationReader } from '@/daemon/workflows/workflowApprovedOperation';
 import { createCredentialedWorkflowRunEncryptionResolver, createWorkflowActionAdmissionReader } from '@/daemon/workflows/workflowActionAdmission';
 import { createWorkflowActionContextResolver, readWorkflowActionPolicyContext } from '@/daemon/workflows/workflowActionContext';
@@ -91,7 +92,7 @@ import type { SessionPullRequestBindingResultV1 } from '@happier-dev/channels-pr
 import type { WorkflowIngressContextV1 } from '@happier-dev/protocol';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import { readSessionLegacyMetadata } from './cliActionDeps/sessionStateReaders';
-import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isRestrictedWorkflowStartBindingV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 
 
@@ -232,14 +233,16 @@ export function createCliWorkflowFamily(
   };
 
   const actorAccountId = params.credentials ? readAccountIdFromToken(params.credentials.token) : null;
-  const workflowDefinitions: ReturnType<typeof createWorkflowDefinitionActions> | null = params.credentials
+  const createDefinitions = (pressedAuthorization?: NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>) => params.credentials
     ? createWorkflowDefinitionActions({ referenceServerId: params.serverId ?? projectHomeId, artifactStore: {
       ...roleArtifactStore!,
       read: async (artifactId, options) => {
         // An encrypted guest's sign-in can't open its saved Workflows here; its own device sent the ones this start uses.
-        const held = params.credentials?.heldWorkflowRun?.savedSources?.find(source => source.artifactId === artifactId);
+        const sources = pressedAuthorization ? readPressedWorkflowMaterial(pressedAuthorization)?.sources : params.credentials?.heldWorkflowRun?.savedSources;
+        const held = sources?.find(source => source.artifactId === artifactId);
         // That device checked who wrote them before it sealed them, and left out a name it couldn't vouch for.
         if (held) return { ...held, authoredBy: 'account', ...(held.provenance ? { bodyWrittenBy: held.provenance.savedBy.accountId } : {}) };
+        if (pressedAuthorization) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
         return await roleArtifactStore!.read(artifactId, {
           ...(options?.signal ? { signal: options.signal } : {}),
           prepareRecipients: false,
@@ -272,6 +275,7 @@ export function createCliWorkflowFamily(
       } })
     : null;
 
+  const workflowDefinitions = createDefinitions();
   const resolveWorkflowMaterializer: ReturnType<typeof createCredentialedWorkflowMaterializationHostV1> | null = params.credentials && workflowDefinitions
     ? createCredentialedWorkflowMaterializationHostV1({
       credentials: params.credentials, ...(readRoleSources ? { readRoleSources } : {}),
@@ -445,7 +449,15 @@ export function createCliWorkflowFamily(
     const authorization = context.externalActionExecutionAuthorization;
     const requester = readRequesterAccountActionContext(authorization);
     const requesterHttp = requester ? undefined : authorization?.requesterHttpProjection;
-    const credentials = approvalRunCredentials ?? requester?.credentials ?? params.credentials;
+    const pressed = authorization && isRestrictedWorkflowStartBindingV1(authorization.binding);
+    const birth = readPressedWorkflowMaterial(authorization)?.birth;
+    const credentials = pressed && authorization && params.credentials
+      ? bindPressedRestrictedStartToCredentials(params.credentials, authorization.binding.workflowRequesterConfirmation!.runId,
+          authorization.binding.accountId, birth ?? null)
+      : approvalRunCredentials ?? requester?.credentials ?? params.credentials;
+    if (pressed && authorization?.binding.accountEncryptionMode === 'e2ee' && !birth) {
+      throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
+    }
     // A signed root for another Account that carries neither custody nor an
     // admitted projection never borrows this executor's Account material.
     if (!credentials || authorization && !requester && !requesterHttp
@@ -473,7 +485,7 @@ export function createCliWorkflowFamily(
           ...(currentnessSignal ? { signal: currentnessSignal } : {}) };
         return readAccountEncryptionCurrentnessForRead({ ...scope, credentials });
       },
-      resolveAccountEncryptionMaterial: async () => requesterHttp && !host.sealsWithOwnSignIn
+      resolveAccountEncryptionMaterial: async () => pressed ? null : requesterHttp && !host.sealsWithOwnSignIn
         ? readRequesterAccountEncryptionMaterialSnapshot(authorization)
         : createAutomationAccountEncryptionMaterialSnapshotV1(credentials),
     }), credentials.heldWorkflowRun);
@@ -570,6 +582,12 @@ export function createCliWorkflowFamily(
     ? async (args: Pick<WorkflowActionArgs, 'actionId' | 'context' | 'pluginOrigin'>, combined?: WorkflowCombinedRunStartV1, retainedRequesterContext?: ActionExecutorContext,
       approvalRunCredentials?: ApprovalRunCredentials) => {
       const { pluginOrigin } = args;
+      const root = args.context.externalActionExecutionAuthorization;
+      const pressed = root && isRestrictedWorkflowStartBindingV1(root.binding) ? root : undefined;
+      const definitions = pressed ? createDefinitions(pressed)! : workflowDefinitions;
+      const pressedCredentials = pressed && bindPressedRestrictedStartToCredentials(params.credentials!,
+        pressed.binding.workflowRequesterConfirmation!.runId, pressed.binding.accountId, readPressedWorkflowMaterial(pressed)?.birth ?? null);
+
       // Each invocation retains its original proof; concurrent Session calls
       // must never spend another caller's authority through a shared closure.
       // A combined Run spends its retained parent's currentness purpose, not
@@ -716,7 +734,7 @@ export function createCliWorkflowFamily(
             }],
           };
         },
-        definitions: workflowDefinitions,
+        definitions,
         ...(workflowTriggers ? { triggers: workflowTriggers } : {}),
         runs: (() => {
           const sessionRequester = params.requesterSessionBootstrap;
@@ -725,7 +743,7 @@ export function createCliWorkflowFamily(
           const owner = createWorkflowRunActionOwner({
           ...(host.listContributedActionDefinitions ? { listContributedActionDefinitions: host.listContributedActionDefinitions } : {}),
           ...(combinedRun ? { readCombinedRunHost } : {}),
-          ...(roleArtifactStore ? { isWorkflowSharedWithTeam: roleArtifactStore.isSharedWithTeam } : {}),
+          ...(!pressed && roleArtifactStore ? { isWorkflowSharedWithTeam: roleArtifactStore.isSharedWithTeam } : {}),
           approveRepositoryReview: async (review, context) => {
             const approval = context.presentUserApproval;
             if (!review.trust || approval?.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1) return;
@@ -784,6 +802,7 @@ export function createCliWorkflowFamily(
             return result;
           },
           resolveRunReportPolicy: async ({ context }) => {
+            if (pressed) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
             const [{ readRequesterAccountActionContext }, { createSessionRunReportPolicyReader }] = await Promise.all([import("@/daemon/sessionEncryption/requesterAccountActionContext"), import("@/api/sessionFollowCreationPreferences")]);
             const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
             const credentials = requester?.credentials ?? params.credentials;
@@ -803,6 +822,21 @@ export function createCliWorkflowFamily(
           sessionRead,
           inputTypeDeps: createCommittedInputTypeDeps(),
           resolveMaterializationContext: async (args, target, readAgentStartContext) => {
+            if (pressedCredentials) {
+              const transport = params.machineActionDirectTargetTransport;
+              if (!transport) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+              const materialize = createRestrictedWorkflowMaterializationHostV1({ credentials: pressedCredentials,
+                machineTransport: transport, serverId: projectHomeId, serverIdentityId: params.serverIdentityId,
+                serverHttpBaseUrl: workflowRunServerHttpBaseUrl,
+                readHostActionContract: createWorkflowHostActionContractReader({ ...params, credentials: pressedCredentials }, host.readLocalActionSpec),
+                readWorkflowDefinition: (ref, signal) => resolveWorkflowDefinitionRefV1(formatWorkflowDefinitionRefV1(ref), {
+                  readPluginWorkflows: definitions.readPluginWorkflows,
+                  readArtifact: (definitionId, readSignal) => definitions.read({ definitionId, signal: readSignal, requireAccountAuthorship: true }),
+                  ...(signal ? { signal } : {}),
+                }),
+              });
+              return await materialize({ ...target, signal: args.context.signal });
+            }
             if (!resolveWorkflowMaterializer) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
             const startTarget = { ...target, signal: args.context.signal,
               ...(resolveHostStampedAuthority(args.context) === 'account_automation' ? { requireAccountAuthorship: true as const } : {}) };
@@ -885,9 +919,9 @@ export function createCliWorkflowFamily(
             });
           },
           storage: workflowRunStorage,
-          definitions: workflowDefinitions,
+          definitions,
           acquireWorkflowPlacement: params.acquireWorkflowPlacement,
-          readPluginWorkflows: workflowDefinitions.readPluginWorkflows,
+          readPluginWorkflows: definitions.readPluginWorkflows,
           resolveEncryption: (signal) => resolveWorkflowRunEncryption(encryptionCaller, signal, approvalRunCredentials),
           observeRecovery: async ({ run, progress, signal }) => {
             const { observeWorkflowInvocationRecoveryEvidence, resolveWorkflowAuthorizedSession } = await import("@/daemon/workflows/invocationRecoveryObserver");

@@ -43,7 +43,7 @@ import { isValidEd25519PublicKey } from '../../crypto/ed25519.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { SessionHandoffPrepareTargetPrivateRequestV1Schema, SessionHandoffExistingStateCheckRequestV3Schema } from '../control/handoff/handoffSchemas.js';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionManagedContinuationV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionTargetV1Schema,
-  isExternalActionRequestVersionAllowedForAccountModeV1, externalActionTargetsEqualV1, isForeignProviderDescribeBindingV1, startsEncryptedForeignRunV1,
+  isExternalActionRequestVersionAllowedForAccountModeV1, externalActionTargetsEqualV1, isForeignProviderDescribeBindingV1, isRestrictedWorkflowStartBindingV1, startsEncryptedForeignRunV1,
   type ExternalActionExecutionAuthorizationV1, type ExternalActionManagedAdmissionV1, type ReviewedActionChildHttpProofV1,
   type ExternalActionRequestEnvelope, type ExternalActionRequestEnvelopeV2 } from '../../actions/externalActionApi.js';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../../actions/externalActionExecutionAuthorization.js';
@@ -54,7 +54,7 @@ import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDig
 import { ManagedWakeTargetV1Schema, type ManagedWakeTargetV1 } from '../../machines/managed/managedIntentV1.js';
 import type { AccessibleMachineAccessV1 } from '../../machines/machineAccessV1.js';
 import { SessionOwnerMetadataEnvelopeV1Schema } from '../metadata/sessionMetadataSchemasV1.js';
-import { SessionRequesterBootstrapCredentialsV1Schema, SessionRequesterInstallationSealedBootstrapV1Schema } from './sessionRequesterBootstrapSchemasV1.js';
+import { RequesterBootstrapPublicKeyV1Schema, SessionRequesterBootstrapCredentialsV1Schema, SessionRequesterInstallationSealedBootstrapV1Schema } from './sessionRequesterBootstrapSchemasV1.js';
 import { ExternalActionPrivateRequesterCallerV1Schema, ExternalActionRequesterInvocationBaseV1Schema } from './externalActionRequesterInvocationBaseV1.js';
 import { PrivateMountedSelectedActionInputV1Schema } from '../../plugins/ui/selectedActionInput.js';
 import { isSessionPresetMadeByHomeV1 } from '../../auth/apiTokenGrantSchemaV1.js';
@@ -554,6 +554,19 @@ const WorkflowReplaySourceKeyV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type WorkflowReplaySourceKeyV1 = Readonly<z.infer<typeof WorkflowReplaySourceKeyV1Schema>>;
 
+const RestrictedWorkflowBirthV1Schema = lazyZodSchema(() => z.strictObject({
+  birth: WorkflowRunBirthV1Schema,
+  accountXWingPublicKey: RequesterBootstrapPublicKeyV1Schema,
+  accountXWingPublicKeyFingerprint: ContentPublicKeyFingerprintSchema,
+  stepApprovalAccountMlDsa65Pk: z.optional(z.string()),
+  sources: z.optional(z.array(WorkflowRunSavedSourceV1Schema)),
+  replaySourceKey: z.optional(WorkflowReplaySourceKeyV1Schema),
+}).check(z.refine(({ birth: { signIns } }) => signIns === undefined || (
+  Object.keys(signIns.defaultsByAgentTargetKey).length === 0 && signIns.accounts.length === 0
+  && signIns.pools === undefined && signIns.ownAgents === undefined && signIns.reviewChoicesReceipt === undefined
+))));
+export type RestrictedWorkflowBirthV1 = Readonly<z.infer<typeof RestrictedWorkflowBirthV1Schema>>;
+
 const reviewDataKeyShape = () => ({
   dataEncryptionKey: z.string().check(z.refine(value => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG)),
   reviewDataKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)),
@@ -693,11 +706,14 @@ const ManagedControllerCodecPlaintextV1Schema = lazyZodSchema(() => z.strictObje
   telemetryEnvironmentContentKey: z.optional(z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32))),
   restrictedSessionBirth: z.optional(RestrictedSessionBirthV1Schema),
   restrictedReviewBirth: z.optional(RestrictedReviewBirthV1Schema),
+  restrictedWorkflowBirth: z.optional(RestrictedWorkflowBirthV1Schema),
   runSignIns: z.optional(WorkflowRunSignInsV1Schema),
   reviewRoles: z.optional(RequesterRolesV1Schema),
   startValues: z.optional(RestrictedSessionStartValuesV1Schema),
   workspaceSyncRows: z.optional(WorkspaceSyncRequestRowsV1Schema),
-}).check(z.refine(admitsWorkspaceSyncRowsV1), z.refine(({ authorization, restrictedReviewBirth }) =>
+}).check(z.refine(admitsWorkspaceSyncRowsV1), z.refine(({ authorization: { binding }, restrictedWorkflowBirth }) =>
+  (isRestrictedWorkflowStartBindingV1(binding) && binding.accountEncryptionMode === 'e2ee') === (restrictedWorkflowBirth !== undefined)),
+z.refine(({ authorization, restrictedReviewBirth }) =>
   (authorization.binding.restrictedReviewStartCodec === true) === (restrictedReviewBirth !== undefined)),
 z.refine(({ authorization: { binding }, restrictedReviewBirth, runSignIns, reviewRoles }) =>
   runSignIns === undefined && reviewRoles === undefined
@@ -1073,6 +1089,7 @@ export function readRestrictedDeploymentDatabaseWriteRefusalV1(binding: External
 /** Account roots and reviewed Setup leaves carry this codec; ordinary PAT roots use their own transport. */
 export function isManagedControllerCodecRootV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
   return binding.restrictedSessionSpawnCodec === true || binding.restrictedReviewStartCodec === true || binding.telemetryCollectorCodec === true
+    || isRestrictedWorkflowStartBindingV1(binding) && binding.accountEncryptionMode === 'e2ee'
     || binding.requesterOperationRead === true || isDelegatedPresetStartV1(binding) || isRestrictedDeploymentCarrierCodecV1(binding)
     || readRestrictedSessionShellTargetV1(binding) !== undefined
     || isManagedControllerCodecActionV1(binding)
@@ -1084,6 +1101,7 @@ export function usesManagedControllerExternalActionCodecV1(binding: ExternalActi
   return (binding.accountId !== binding.custodianAccountId
     // A Restricted computer opens its own person's start with this codec too. A step it starts itself was never sealed.
     || binding.restrictedSessionSpawnCodec === true && !binding.enrolledWorkflowRunStep
+    || isRestrictedWorkflowStartBindingV1(binding)
     || isRestrictedDeploymentReadCodecV1(binding)
     || binding.requesterOperationRead === true
     || binding.telemetryCollectorCodec === true
@@ -1219,6 +1237,7 @@ export function sealManagedControllerActionCodecV1(input: InstallationRecipientV
   machineSetupAppBlockIds?: readonly string[];
   restrictedSessionBirth?: RestrictedSessionBirthV1;
   restrictedReviewBirth?: RestrictedReviewBirthV1;
+  restrictedWorkflowBirth?: RestrictedWorkflowBirthV1;
   runSignIns?: WorkflowRunSignInsV1;
   reviewRoles?: RequesterRolesV1;
   startValues?: RestrictedSessionStartValuesV1;
@@ -1259,6 +1278,7 @@ export function sealManagedControllerActionCodecV1(input: InstallationRecipientV
     ...(input.machineSetupAppBlockIds ? { machineSetupAppBlockIds: input.machineSetupAppBlockIds } : {}),
     ...(input.restrictedSessionBirth ? { restrictedSessionBirth: input.restrictedSessionBirth } : {}),
     ...(input.restrictedReviewBirth ? { restrictedReviewBirth: input.restrictedReviewBirth } : {}),
+    ...(input.restrictedWorkflowBirth ? { restrictedWorkflowBirth: input.restrictedWorkflowBirth } : {}),
     ...(input.runSignIns ? { runSignIns: input.runSignIns } : {}),
     ...(input.reviewRoles ? { reviewRoles: input.reviewRoles } : {}),
     ...(input.startValues ? { startValues: input.startValues } : {}),
@@ -1649,6 +1669,7 @@ export type ManagedControllerOpenedActionCodec = Readonly<{
   telemetryEnvironmentContentKey?: Uint8Array;
   restrictedSessionBirth?: RestrictedSessionBirthV1;
   restrictedReviewBirth?: RestrictedReviewBirthV1;
+  restrictedWorkflowBirth?: RestrictedWorkflowBirthV1;
   runSignIns?: WorkflowRunSignInsV1;
   reviewRoles?: RequesterRolesV1;
   startValues?: RestrictedSessionStartValuesV1;
@@ -1671,6 +1692,7 @@ export function openManagedControllerActionCodecV1(input: OpenManagedControllerA
     ...(plaintext.machineSetupAppBlockIds ? { machineSetupAppBlockIds: plaintext.machineSetupAppBlockIds } : {}),
     ...(plaintext.restrictedSessionBirth ? { restrictedSessionBirth: plaintext.restrictedSessionBirth } : {}),
     ...(plaintext.restrictedReviewBirth ? { restrictedReviewBirth: plaintext.restrictedReviewBirth } : {}),
+    ...(plaintext.restrictedWorkflowBirth ? { restrictedWorkflowBirth: plaintext.restrictedWorkflowBirth } : {}),
     ...(plaintext.runSignIns ? { runSignIns: plaintext.runSignIns } : {}),
     ...(plaintext.reviewRoles ? { reviewRoles: plaintext.reviewRoles } : {}),
     ...(plaintext.startValues ? { startValues: plaintext.startValues } : {}),

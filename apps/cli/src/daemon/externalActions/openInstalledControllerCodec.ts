@@ -22,7 +22,12 @@ export async function withInstallationXWing<T>(installation: InstalledKeys,
 
 export async function withInstallationXWingIdentity<T>(installation: Pick<MachineInstallationIdentityV1, 'installationId' | 'publicKey'>,
   open: (installationXWing: InstallationXWingOpenerV1) => T): Promise<T> {
-  const seed = await readOrCreateInstallationXWingSeed(installation);
+  return withInstallationXWingSeed(() => readOrCreateInstallationXWingSeed(installation), open);
+}
+
+export async function withInstallationXWingSeed<T>(loadSeed: () => Promise<Uint8Array>,
+  open: (installationXWing: InstallationXWingOpenerV1) => T): Promise<T> {
+  const seed = await loadSeed();
   try {
     const recipient = await createXWingDraft11Recipient(seed);
     try {

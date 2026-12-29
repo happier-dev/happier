@@ -164,6 +164,11 @@ export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
   startContentOmissions: z.optional(RunStartContentOmissionsV1Schema),
 }));
 export type WorkflowRunSignInsV1 = Readonly<z.infer<typeof WorkflowRunSignInsV1Schema>>;
+export const WorkflowRunProviderSignInsV1Schema = lazyZodSchema(() => z.strictObject({
+  providers: WorkflowRunSignInsV1Schema.shape.providers,
+  providerKeys: WorkflowRunSignInsV1Schema.shape.providerKeys,
+}));
+export type WorkflowRunProviderSignInsV1 = z.infer<typeof WorkflowRunProviderSignInsV1Schema>;
 
 export type WorkflowSignInNeeds = Readonly<{
   agentTargets: ReadonlyMap<string, AgentExecutionTargetV1>;

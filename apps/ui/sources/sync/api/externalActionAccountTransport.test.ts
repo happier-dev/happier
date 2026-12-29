@@ -2949,9 +2949,14 @@ describe('captured Account Action response decoding', () => {
             agentTarget: { kind: 'agent', identity: { pluginId: ownCodex.service.pluginId, localId: 'codex' } },
             modelSelection: { v: 2, updatedAt: 1, ref: { source: 'account_provider_connection',
                 agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId, modelId: 'guest-model' } },
-        } } : { kind: 'action', id: 'list', actionId: 'session.list', input: {} };
+        } } : occurrenceReplay ? { kind: 'step', id: 'accepted-reviewer', document: { text: 'Write it' },
+            execution: { roleId: replayRole.roleId } } : { kind: 'action', id: 'list', actionId: 'session.list', input: {} };
         const savedWorkflow = { artifactId: savedWorkflowId, revision: { headerVersion: 2, bodyVersion: 3 }, header: { kind: 'workflow-definition.v1' },
-            body: JSON.stringify({ kind: 'workflow-definition.v1', definition: { version: 1, defaults: {}, inputs: [], blocks: [savedStep] } }),
+            body: JSON.stringify({ kind: 'workflow-definition.v1', definition: { version: 1, defaults: {}, inputs: [],
+                ...(occurrenceReplay ? { roles: [replayRole] } : {}), blocks: [savedStep,
+                    ...(occurrenceReplay ? [{ kind: 'action', id: 'saved-session', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+                        input: { sessionId: { kind: 'literal', value: 'own-here' }, message: { kind: 'literal', value: 'Go' } } }] : []),
+                ] } }),
             access: 'owner' as const };
         const savedArtifact = { ...savedWorkflow, storageMode: 'e2ee' as const };
         vi.spyOn(captured.workflowArtifacts, 'read').mockImplementation(async id => id === savedWorkflowId ? savedArtifact : null);
@@ -3586,7 +3591,9 @@ describe('captured Account Action response decoding', () => {
                 defaultsByAgentTargetKey: {}, accounts, ownAgents, pools: [{ service: ownCodex.service, groupId: 'pool', accountId: 'own-account' }],
             };
             if (occurrenceReplay) {
-                expect(opened.workflowRunBirth.signIns).toMatchObject(expectedSignIns);
+                expect(opened.workflowRunBirth.signIns).toMatchObject({ defaultsByAgentTargetKey: {}, accounts: [] });
+                expect(opened.workflowRunBirth.signIns).not.toHaveProperty('ownAgents');
+                expect(opened.workflowRunBirth.signIns).not.toHaveProperty('pools');
                 if (occurrenceReplayWithNewRoles) expect(opened.workflowRunBirth.signIns?.providers).toBeUndefined();
                 else expect(opened.workflowRunBirth.signIns?.providers).toMatchObject([
                     { connectionId: providerConnectionId, content: { catalog: { connections: [{ id: providerConnectionId }] } } },
@@ -3609,7 +3616,7 @@ describe('captured Account Action response decoding', () => {
             expect(opened.workflowRunBirth.namedSessions).toBeUndefined();
         } else {
             // A replay uses the accepted Workflow with the new input if the person supplied one.
-            expect(askedSessions).toHaveBeenCalledExactlyOnceWith(replay
+            expect(askedSessions).toHaveBeenCalledExactlyOnceWith(replay || occurrenceReplay
                 ? [namedSessionId] : ['own-elsewhere', 'own-here', 'own-other-key', 'shared-by-carol']);
             expect(opened.workflowRunBirth).toMatchObject({ namedSessions: [{ sessionId: namedSessionId,
                 dataKey: encodeBase64(sessionKeys.get(namedSessionId)!) }] });
@@ -5918,6 +5925,205 @@ it.each([
             ? { code: 'target_unavailable', reason: 'workspace_unavailable', errorCode: WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1 }
             : diagnostic });
     expect(homes.requestsFor(actionPath)).toHaveLength(0);
+});
+
+async function answerPressedWorkflowReplay(params: {
+    account: NonNullable<typeof account>; machineId: string; secret?: Uint8Array;
+}) {
+    const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
+    const { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } =
+        await import('@happier-dev/protocol/workflows/workflowStoredContentV1');
+    const { sealOwnResourceDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+    const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+    const { machineId, secret } = params;
+    const ownerAccountId = params.account.accountId;
+    const runId = 'ada793c2-d4ee-4ee9-8938-d4619c526ee0';
+    const providerConnectionId = 'pc_pressed_replay';
+    const roleId = 'replay-writer';
+    const targetKey = 'agent:happier.agent.codex/codex';
+    const roleOverrides = [{ roleId, engine: { agentTargetKey: targetKey, providerConnectionId, modelId: 'writer-model' } }];
+    const definition = { version: 1, defaults: {}, inputs: [],
+        roles: [{ roleId, name: 'Writer', instructions: [], runsAs: { kind: 'session' }, engine: { agentTargetKey: targetKey } }],
+        blocks: [{ kind: 'step', id: 'check', document: { text: 'Write it' }, execution: { roleId } }],
+    };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({
+        definition, roleOverrides, admission: { kind: 'user' },
+        context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+            workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+            origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+        effects: { resolveTargetAvailability: async () => true },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const contentRoot = secret && deriveAccountContentRootV2(secret);
+    const runDataKey = contentRoot && getRandomBytes(32);
+    const dataEncryptionKey = contentRoot && runDataKey
+        ? encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'workflow-run', contentRoot, dataKey: runDataKey, randomBytes: getRandomBytes }))
+        : null;
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        ...(runDataKey ? { mode: 'e2ee' as const, runDataKey, randomBytes: getRandomBytes } : { mode: 'plain' as const }),
+        acceptedSnapshot: accepted.snapshot, binding: { v: 1, purpose: 'accepted_snapshot', accountId: ownerAccountId, runId },
+    }));
+    const mode = secret ? 'e2ee' : 'plain';
+    homes.answer(serverId, 'POST /v3/automations/runs/workflow-storage', { body: {
+        run: createWorkflowRunSummaryFixture({ id: runId, ownerAccountId, machineId }), acceptedEnvelope,
+        checkpointEnvelope: null, resultEnvelope: null,
+        keyCensus: { runId, ownerAccountId, visibleTeamId: null, encryptionMode: mode, access: 'owner',
+            ownerAccountCurrentness: { mode, version: 1, contentKeyFingerprint: secret
+                ? createAccountEncryptionCurrentnessFixtureForCredentials(params.account.credentials).contentKeyFingerprint : null },
+            dataEncryptionKey, callerDataEncryptionKey: dataEncryptionKey, recipients: [] },
+    } });
+    const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+        connections: [{ v: 1, id: providerConnectionId, source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
+            role: 'named', displayName: 'Writer connection', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+        machineGrants: [{ v: 1, connectionId: providerConnectionId, machineId,
+            connectionSecurityFingerprint: 'connection', endpointSetFingerprint: 'endpoints', confirmedAt: 1 }],
+    });
+    homes.answer(serverId, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, { body: { status: 'present', revision: 1,
+        content: sealProviderConnectionsContentV1(secret
+            ? { mode: 'e2ee', catalog, material: { type: 'legacy', secret },
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) }
+            : { mode: 'plain', catalog, material: null, writePolicy: admitAccountWritePolicy({ mode: 'plain' }) }),
+    } });
+    return { runId, runDataKey, providerConnectionId, definition };
+}
+
+it('sends the accepted Provider sign-in for a plain pressed full replay', async () => {
+    if (!account) throw new Error('Expected the plain Account');
+    const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+    const actionPath = `/v1/actions/${actionId}`;
+    const machineId = 'machine-1';
+    const installationId = 'plain-replay-installation';
+    const custodian = { accountId: 'custodian' };
+    const requestId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
+    const root = { ...binding, actionId, requestId };
+    const replay = await answerPressedWorkflowReplay({ account, machineId });
+    homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'plain', v: {} } } });
+    await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
+    homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
+        const { envelope, workflowRequesterConfirmation } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        return { body: { v: 1, token: 'home-plain-replay-proof', binding: { ...root, machineId, installationId,
+            custodianAccountId: custodian.accountId, admittedMachineRole: 'use', accountEncryptionMode: 'plain',
+            restrictedTarget: true, restrictedWorkflowStart: true, workflowRequesterConfirmation,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
+    } });
+    homes.answer(serverId, actionPath, { body: {} });
+    const result = await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding: root,
+        authority: 'present_user', input: { runId: requestId, source: { kind: 'inline', replay: { runId: replay.runId },
+            definition: { version: 1, defaults: {}, blocks: [{ kind: 'step', id: 'placeholder', document: { text: 'Replay' } }] } } },
+        machineCustody: { accountMode: 'plain', installationId, custodian, accessClass: 'restricted', sessionStart: 'scoped' },
+    });
+    const delivered = homes.requestsFor(actionPath);
+    expect(delivered, JSON.stringify(result)).toHaveLength(1);
+    const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(delivered[0]?.input);
+    expect(envelope).toMatchObject({ workflowRunProviderSignIns: { providers: [
+        { connectionId: replay.providerConnectionId, content: { catalog: { connections: [{ id: replay.providerConnectionId }] } } },
+    ] } });
+});
+
+it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay'] as const)(
+    'checks the custodian signature before sealing a pressed Workflow (%s)', async signer => {
+    const { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } = await import('@happier-dev/protocol/account/encryptionMode');
+    const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+    const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+    const { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+    const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+    const secret = getRandomBytes(32);
+    const captured = await captureEncryptedActionHome(secret, 1);
+    const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+    await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
+    homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'encrypted',
+        c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+            material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) }, payload: {} }) } } });
+    homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows: [] } });
+    const homeId = binding.serverIdentityId;
+    const ownerCurrentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId, accountId: captured.accountId });
+    homes.answer(serverId, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, { body: ownerCurrentness });
+    const machineId = 'machine-1';
+    const installationId = 'restricted-workflow-installation';
+    const custodian = { accountId: 'custodian' };
+    const installedEd = nacl.sign.keyPair.fromSeed(getRandomBytes(32));
+    const installation = installationRecipientAnswerFixture(installedEd, installationId);
+    const custodianSecret = getRandomBytes(32);
+    const { projection: custodianRecipient } = await makeSignedAccountResourceRecipient({
+        homeId, accountId: custodian.accountId, recoverySecret: custodianSecret,
+        incumbentSigningSeed: custodianSecret, pqSigningSeed: deriveAccountSigningSeedV2(custodianSecret),
+    });
+    const recoverySecret = signer === 'unrelated Account' ? getRandomBytes(32) : custodianSecret;
+    const installationBinding = await signMachineInstallationBindingV1({
+        recoverySecret, randomBytes: getRandomBytes,
+        accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)), 'base64url'),
+        payload: { v: 1, homeId, accountId: custodian.accountId, machineId, installationId,
+            installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey },
+    });
+    if (!installationBinding) throw new Error('Expected the signed installation fixture');
+    const runId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
+    const replay = signer === 'encrypted occurrence replay'
+        ? await answerPressedWorkflowReplay({ account: captured, machineId, secret }) : undefined;
+    const root = { ...binding, actionId, requestId: runId };
+    const actionPath = `/v1/actions/${actionId}`;
+    const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
+    const randomBytes = vi.spyOn(await import('@/platform/cryptoRandom'), 'getRandomBytes');
+    onTestFinished(() => { randomBytes.mockRestore(); });
+    homes.answer(serverId, mintPath, { select: body => {
+        const { envelope, workflowRequesterConfirmation } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        expect(workflowRequesterConfirmation).toMatchObject({ runId,
+            requesterDisclosure: { custodianAccountId: custodian.accountId, effectiveAccessClass: 'restricted' } });
+        // The mint envelope already used randomness. Observe the Run handover from here.
+        randomBytes.mockClear();
+        return { body: { v: 1, token: 'home-restricted-workflow', installationRecipient: {
+            ...installation, accessClass: 'restricted', installationBinding, custodianRecipient,
+        }, binding: { ...root, machineId, installationId, admittedMachineRole: 'use',
+            accountEncryptionMode: 'e2ee', custodianAccountId: custodian.accountId, restrictedTarget: true,
+            restrictedWorkflowStart: true, workflowRequesterConfirmation,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
+        } };
+    } });
+    homes.answer(serverId, actionPath, { body: {} });
+
+    const result = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
+        binding: root, authority: 'present_user', input: { runId, source: { kind: 'inline',
+            ...(replay ? { sourceArtifactId: '5b0c0f7e-8f43-4a53-9f5f-0b2a7a4b8c11', replay: {
+                runId: replay.runId, intent: 'from_occurrence', fromOccurrencePath: { scope: [], blockId: 'check' },
+                sourceAttemptId: 'check-attempt',
+            } } : {}),
+            definition: replay?.definition ?? {
+            version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'check',
+                document: { text: 'Read the project', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+        } } },
+        machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installedEd.publicKey, custodian,
+            accessClass: 'restricted', sessionStart: 'scoped' },
+    });
+
+    expect(homes.requestsFor(mintPath), JSON.stringify(result)).toHaveLength(1);
+    const delivered = homes.requestsFor(actionPath);
+    if (signer === 'unrelated Account') {
+        expect(result).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+        expect(randomBytes).not.toHaveBeenCalled();
+        expect(homes.requestsFor(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1)).toHaveLength(0);
+        expect(delivered).toHaveLength(0);
+        return;
+    }
+    expect(delivered, JSON.stringify(result)).toHaveLength(1);
+    expect(randomBytes).toHaveBeenCalled();
+    const { executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(delivered[0]?.input);
+    if (!executionAuthorization) throw new Error('Expected the delivered Workflow authorization');
+    const opened = await openManagedControllerActionCodecV1({ authorization: executionAuthorization, includeInvocation: true,
+        installationXWing: installationXWingFixture(installedEd.secretKey), machineId, installationId, serverIdentityId: homeId });
+    expect(opened?.restrictedWorkflowBirth?.birth).toMatchObject({
+        runDataKey: expect.any(String), dataEncryptionKey: expect.any(String), questionKey: expect.any(String),
+    });
+    if (replay) {
+        if (!replay.runDataKey) throw new Error('Expected the encrypted replay fixture');
+        expect(opened?.restrictedWorkflowBirth).toMatchObject({
+            replaySourceKey: { runId: replay.runId, runDataKey: encodeBase64(replay.runDataKey) },
+            birth: { signIns: { providers: [{ connectionId: replay.providerConnectionId }] } },
+        });
+    }
 });
 
 it.each([true, false])('keeps closed cause but binds encrypted diagnostic adoption to the issued request (%s)', async correlated => {

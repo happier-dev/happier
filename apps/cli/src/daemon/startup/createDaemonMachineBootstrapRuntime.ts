@@ -871,7 +871,7 @@ export function createDaemonMachineBootstrapRuntime(
         const scope = restrictedMachineScope;
         const createCoordinator = params.createWorkflowRunCoordinatorForMachine;
         const installation = readInstallationIdentityIfExistsSync();
-        if (!scope?.managedEnrollment || !automationApiMachine || !createCoordinator || !automationAccountId
+        if (!scope || !automationApiMachine || !createCoordinator || !automationAccountId
           || scope.machineId !== runtimeMachineId || installation?.installationId !== scope.installationId
           || scope.homeId !== await params.resolveCurrentServerIdentityId?.()) return null;
         const [
@@ -881,7 +881,7 @@ export function createDaemonMachineBootstrapRuntime(
           { createAutomationClaimClient },
           { readConfirmedRestrictedMachineInstallation },
           { resolveAutomationPollingConfig },
-          { bindRestrictedStartToCredentials },
+          { bindPressedRestrictedStartToCredentials, bindRestrictedStartToCredentials },
         ] = await Promise.all([
           import('../workflows/runInstalledRestrictedWorkflowFirstStart'),
           import('../machineIdentity/machineRegistrationStore'),
@@ -894,67 +894,83 @@ export function createDaemonMachineBootstrapRuntime(
         const isCurrent = () => !params.isShuttingDown() && connectedApiMachine === automationApiMachine
           && configuration.activeServerId === automationHomeId;
         const verifyMachineAdmissionCurrent = async () => isCurrent();
-        const confirmedInstallation = await readConfirmedRestrictedMachineInstallation({
+        const confirmedInstallation = scope.managedEnrollment ? await readConfirmedRestrictedMachineInstallation({
           scope, token: params.credentials.token, serverId: automationHomeId,
-        });
+        }) : null;
         if (!isCurrent()) return null;
         const claimClient = createAutomationClaimClient({ token: params.credentials.token });
-        const worker = createInstalledRestrictedWorkflowFirstStartWorker({
+        type EnrolledAdmission = NonNullable<Parameters<typeof createCoordinator>[0]['enrolledRunAdmission']>;
+        const coordinate = async (claim: import('../workflows/worker').WorkflowClaimForCoordination,
+          enrolledRunAdmission: EnrolledAdmission, credentials: StoredCredentials,
+          launchFacts?: import('@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1').RestrictedWorkflowFirstStart['launchFacts']) => {
+          if (!isCurrent()) throw new Error('restricted_run_placement_unavailable');
+          const restrictedAdmission = enrolledRunAdmission.machineAdmission;
+          const requesterWorkAttributionV1 = Object.freeze({ serverId: automationHomeId, accountId: restrictedAdmission.actorAccountId,
+            machineId: runtimeMachineId, installationId: installation.installationId });
+          const runCredentials = { kind: 'requester' as const, attribution: requesterWorkAttributionV1, credentials };
+          const copyScheduledProjectFiles = enrolledRunAdmission.pressed ? undefined : params.createScheduledProjectWorkspaceCopy?.({
+            client: automationApiMachine, homeId: scope.homeId, accountId: restrictedAdmission.actorAccountId,
+            machineId: runtimeMachineId, installation, runCredentials,
+            ...(confirmedInstallation?.hostedDelegation?.delegate.kind === 'home'
+              && confirmedInstallation.hostedInstallationBinding && scope.managedEnrollment && launchFacts ? { hosted: {
+                binding: confirmedInstallation.hostedInstallationBinding, managedId: scope.managedEnrollment.managedId, launchFacts,
+              } } : {}),
+          });
+          const run = await createCoordinator({
+            machineId: runtimeMachineId, requesterWorkAttributionV1, enrolledRunAdmission,
+            ...(copyScheduledProjectFiles ? { copyScheduledProjectFiles } : {}),
+            onCommittedTransition: releaseCompletedWorkflowRuns,
+            ...(confirmedInstallation?.hostedDelegation?.delegate.kind === 'home' ? { homeMadeOwnComputer: true as const } : {}),
+            runCredentials,
+            machineAdmissionTransport: (request, options) => automationApiMachine.enqueueSessionPendingByMachine(request, options),
+            machineActionDirectTargetTransport: {
+              machineId: runtimeMachineId,
+              invoke: (method, request, options) => automationApiMachine.invokeLocalMachineAction(method, request, {
+                ...options,
+                rpcContext: options?.rpcContext ?? { ...enrolledRunAdmission, callerAuthority: 'account_automation' as const },
+                admissionResult: options?.admissionResult ?? { ok: true, admittedHostWorkflowRequester: restrictedAdmission },
+              }),
+            },
+          });
+          return await run(claim);
+        };
+        type WorkerOptions = Parameters<typeof createInstalledRestrictedWorkflowFirstStartWorker>[0];
+        const installed = {
           serverId: automationHomeId, homeId: scope.homeId, accountId: automationAccountId,
-          machineId: scope.machineId, installationId: scope.installationId, managedEnrollment: scope.managedEnrollment,
+          machineId: scope.machineId, installationId: scope.installationId,
           leaseDurationMs: resolveAutomationPollingConfig(process.env).leaseDurationMs,
+          loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(installation),
+          claimRun: claimClient.claimRun, heartbeatRun: claimClient.heartbeatRun, failRun: claimClient.failRun,
+          canStart: isCurrent,
+          reportResult: (result => reportRestrictedWorkflowFirstStartResult(result, scope.managedEnrollment?.requestId)) satisfies WorkerOptions['reportResult'],
+          reportError: (error => logger.warnLocalFile('[Workflow] The Run\'s start broke off on this computer', {
+            runId: scope.managedEnrollment?.requestId, ...describeRestrictedStartError(error),
+          })) satisfies WorkerOptions['reportError'],
+        };
+        const worker = scope.managedEnrollment ? createInstalledRestrictedWorkflowFirstStartWorker({
+          ...installed, managedEnrollment: scope.managedEnrollment,
           ...(confirmedInstallation?.hostedDelegation ? {
             hostedDelegation: confirmedInstallation.hostedDelegation,
             installationPublicFacts: confirmedInstallation.installationPublicFacts,
           } : { readGrant: readInstalledRestrictedRunGrant }),
-          loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(installation),
-          claimRun: claimClient.claimRun, heartbeatRun: claimClient.heartbeatRun, failRun: claimClient.failRun,
           finishCreationSetup: async setup => {
             const { finishArmedCreationSetup } = await import('@/machines/setup/armedCreationSetup');
             return await finishArmedCreationSetup({ ...setup, homeId: scope.homeId, machineId: scope.machineId,
               accountId: automationAccountId, installationId: scope.installationId, host: automationApiMachine });
           },
-          canStart: isCurrent,
-          coordinate: async (claim, start) => {
-            if (!isCurrent()) throw new Error('restricted_run_placement_unavailable');
-            const requesterWorkAttributionV1 = Object.freeze({ serverId: automationHomeId, accountId: automationAccountId,
-              machineId: runtimeMachineId, installationId: installation.installationId });
-            const restrictedAdmission = { actorAccountId: automationAccountId, custodianAccountId: automationAccountId, machineId: runtimeMachineId, installationId: installation.installationId, role: 'manage' as const, encryptionMode: claim.accountCurrentness.mode };
-            const enrolledRunAdmission = { machineAdmission: restrictedAdmission, verifyMachineAdmissionCurrent };
-            const runCredentials = { kind: 'requester' as const, attribution: requesterWorkAttributionV1,
-              credentials: bindRestrictedStartToCredentials(params.credentials, claim.runId, start) };
-            const copyScheduledProjectFiles = params.createScheduledProjectWorkspaceCopy?.({
-              client: automationApiMachine, homeId: scope.homeId, accountId: automationAccountId,
-              machineId: runtimeMachineId, installation, runCredentials,
-              ...(confirmedInstallation?.hostedDelegation?.delegate.kind === 'home'
-                && confirmedInstallation.hostedInstallationBinding && scope.managedEnrollment ? { hosted: {
-                  binding: confirmedInstallation.hostedInstallationBinding,
-                  managedId: scope.managedEnrollment.managedId, launchFacts: start.launchFacts,
-                } } : {}),
-            });
-            const coordinate = await createCoordinator({
-              machineId: runtimeMachineId, requesterWorkAttributionV1, enrolledRunAdmission,
-              ...(copyScheduledProjectFiles ? { copyScheduledProjectFiles } : {}),
-              onCommittedTransition: releaseCompletedWorkflowRuns,
-              ...(confirmedInstallation?.hostedDelegation?.delegate.kind === 'home' ? { homeMadeOwnComputer: true as const } : {}),
-              // The sealed start is the person's part in this Run. Its steps run as for a guest, never as this computer's Account.
-              runCredentials,
-              machineAdmissionTransport: (request, options) => automationApiMachine.enqueueSessionPendingByMachine(request, options),
-              machineActionDirectTargetTransport: {
-                machineId: runtimeMachineId,
-                invoke: (method, request, options) => automationApiMachine.invokeLocalMachineAction(method, request, {
-                  ...options,
-                  rpcContext: options?.rpcContext ?? { ...enrolledRunAdmission, callerAuthority: 'account_automation' as const },
-                  admissionResult: options?.admissionResult ?? { ok: true, admittedHostWorkflowRequester: restrictedAdmission },
-                }),
-              },
-            });
-            return await coordinate(claim);
-          },
-          reportResult: result => reportRestrictedWorkflowFirstStartResult(result, scope.managedEnrollment?.requestId),
-          reportError: error => logger.warnLocalFile('[Workflow] The Run\'s start broke off on this computer', {
-            runId: scope.managedEnrollment?.requestId, ...describeRestrictedStartError(error),
-          }),
+          coordinate: async (claim, start) => await coordinate(claim, {
+            machineAdmission: { actorAccountId: automationAccountId, custodianAccountId: automationAccountId,
+              machineId: runtimeMachineId, installationId: installation.installationId, role: 'manage', encryptionMode: claim.accountCurrentness.mode },
+            verifyMachineAdmissionCurrent,
+          }, bindRestrictedStartToCredentials(params.credentials, claim.runId, start), start.launchFacts),
+        }) : createInstalledRestrictedWorkflowFirstStartWorker({
+          ...installed,
+          coordinate: async (claim, { machineAdmission, birth, providerSignIns }) => await coordinate(claim, {
+            machineAdmission,
+            verifyMachineAdmissionCurrent: async () => !claim.signal?.aborted && isCurrent(),
+            pressed: { runId: claim.runId, accountCurrentness: claim.accountCurrentness,
+              ...(birth ? { recipientFingerprint: birth.accountXWingPublicKeyFingerprint } : {}) },
+          }, bindPressedRestrictedStartToCredentials(params.credentials, claim.runId, machineAdmission.actorAccountId, birth, providerSignIns)),
         });
         params.onAutomationWorkerStarted?.(worker);
         return worker;

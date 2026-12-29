@@ -868,6 +868,18 @@ describe('workflow project target control', () => {
         expect(onChange).toHaveBeenCalledWith({ machineId: 'machine-2', directory: '/home/me/service' });
     });
 
+    it('selects an existing Restricted Machine for a pressed Workflow', async () => {
+        const onChange = vi.fn();
+        const restricted = { ...MACHINES[1]!, accessClass: 'restricted' as const };
+        const screen = await renderControl({ purpose: 'workflow', machines: [MACHINES[0]!, restricted],
+            target: { machineId: 'machine-1', directory: '/repo/payments' }, onChange });
+
+        await screen.pressByTestIdAsync('agent-input-machine-chip');
+        await screen.pressByTestIdAsync('workflow-editor-machine-option:machine-2');
+
+        expect(onChange).toHaveBeenCalledWith({ machineId: 'machine-2', directory: '/home/me/service' });
+    });
+
     it('shows a Restricted Machine with its reason and never takes it', async () => {
         const onChange = vi.fn();
         const restricted = { ...MACHINES[1]!, accessClass: 'restricted' as const };
