@@ -118,7 +118,9 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
     const targetReceipt = candidate && openedHistoryReceipts.get(candidate);
     const providerDeploymentId = targetReceipt && targetReceipt.content.platform?.observation.providerDeploymentId;
     return { needsOlderPages, facts: { previousVersion,
-        retainedPreviousCount: completeMachineHistory ? retained.length : null,
+        // A full retention is counted: older pages can't add to it.
+        retainedPreviousCount: completeMachineHistory
+            || input.placement === 'machine' && retained.length >= input.retainPreviousDeployments ? retained.length : null,
         retainedRollbackTarget: distinct && available ? { deploymentId: distinct.candidate.id, revision: distinct.source,
             ...(providerDeploymentId ? { hostedPrior: { environmentId: distinct.candidate.environmentId,
                 deploymentId: distinct.candidate.id, expectedRevision: distinct.candidate.revision, providerDeploymentId } } : {}) } : null,

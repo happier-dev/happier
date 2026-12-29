@@ -321,6 +321,10 @@ describe('receipt facts', () => {
         expect(selectDeploymentReceiptRetainedHistoryV1({ receipt: current, items: [current], complete: false,
             runtime, targetLinks: [runtime], retainPreviousDeployments: 1, placement: 'machine' }))
             .toEqual({ previousVersion: undefined, retainedPreviousCount: null, retainedRollbackTarget: null });
+        // Older pages can't add to a full retention, so a long history still says how many it keeps.
+        expect(selectDeploymentReceiptRetainedHistoryV1({ receipt: current, items, complete: false,
+            runtime, targetLinks: [runtime], retainPreviousDeployments: 1, placement: 'machine' }))
+            .toEqual({ previousVersion, retainedPreviousCount: 1, retainedRollbackTarget: previousVersion });
     });
     it('reports the settled serving release after a failed attempt, without treating the nearest older receipt as serving', () => {
         const receipt = createDeploymentReceiptHeaderV1({ id: 'failed', state: 'failed', requestedAtMs: 3000,

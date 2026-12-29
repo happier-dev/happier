@@ -384,7 +384,7 @@ describe('deployment React demand', () => {
             await flushHookEffects();
             expect(cursors).toEqual([undefined, 'page-2']);
             expect(page.getCurrent().receipt.snapshot.value?.facts).toMatchObject({
-                previousVersion: { deploymentId: 'previous' }, retainedPreviousCount: nextCursor === null ? retain : null,
+                previousVersion: { deploymentId: 'previous' }, retainedPreviousCount: retain,
                 retainedRollbackTarget: retain === 0 ? null : { deploymentId: viewed === 'older' ? current.deployment.id : 'previous' },
             });
             expect(page.getCurrent().history.snapshot.value).toMatchObject({ hasNextPage: true });
