@@ -488,7 +488,8 @@ it.each([
 function healthSetupFixture(serverId = 'health-setup', serverIdentityId = 'srv_health_setup', native = false,
     contribution = { eventId: 'health-check-failed', actionId: 'health-check-failed/setup' }, authoredManifest: unknown = PLUGIN_MANIFEST,
     machineId = 'eadc2422-b42b-478d-97b1-af9b530d5f08', includeCheckNowAction = false,
-    publication = { generation: 1, occurrenceId: 'machine-services-current' }) {
+    publication: Readonly<{ generation: number; occurrenceId: string; gitMaterializationId?: string }>
+        = { generation: 1, occurrenceId: 'machine-services-current' }) {
     // Source publication admits authored bytes before they can become eligible Events.
     const admitted = ingestPluginManifestV2(authoredManifest);
     expect(admitted.ok, admitted.ok ? undefined : JSON.stringify(admitted.diagnostics)).toBe(true);
@@ -496,8 +497,12 @@ function healthSetupFixture(serverId = 'health-setup', serverIdentityId = 'srv_h
     const { id: pluginId, version } = admitted.manifest;
     // The daemon projects a package's name as resolved text, whatever form the manifest wrote it in.
     const displayName = resolvePluginLocalizedStringV2Text(admitted.manifest.displayName);
-    const sourceCustody = { kind: 'development', registeredRootId: 'machine-services-source' } as const;
-    const origin = { serverIdentityId, sourceRef: { machineId, pluginId, sourceCustody } };
+    const materializationRef = { machineId, pluginId, materializationId: publication.gitMaterializationId ?? 'machine-services-observer' };
+    const sourceCustody = publication.gitMaterializationId
+        ? { kind: 'managed', immutableGenerationId: 'git-generation', installSource: 'git' } as const
+        : { kind: 'development', registeredRootId: 'machine-services-source' } as const;
+    const origin = sourceCustody.kind === 'managed' ? { serverIdentityId, materializationRef }
+        : { serverIdentityId, sourceRef: { machineId, pluginId, sourceCustody } };
     const { occurrenceId, generation } = publication;
     const action = admitted.manifest.contributes.actions?.find(row => row.id === contribution.actionId);
     const declaration = admitted.manifest.contributes.events?.find(row => row.id === contribution.eventId);
@@ -513,7 +518,7 @@ function healthSetupFixture(serverId = 'health-setup', serverIdentityId = 'srv_h
         setupAction: { id: `${pluginId}/${action.id}`, identity: { pluginId, localId: action.id },
             occurrenceId, title: resolvePluginLocalizedStringV2Text(action.title), description: null,
             inputSchema: action.inputSchema, inputHints: inputHints ?? null },
-        observationBinding: { executionOrigin: origin, materializationRef: { machineId, pluginId, materializationId: 'machine-services-observer' } },
+        observationBinding: { executionOrigin: origin, materializationRef },
         ...(native && setupRenderer ? { setupSurface: {
             contribution: { pluginId, localId: declaration.id }, occurrenceId, projectionGeneration: generation,
             rendererChain: [{ pluginId, localId: setupRenderer }],
@@ -2523,6 +2528,7 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
 // an Event says why with a way forward instead of an empty picker.
 it.each([
     { catalog: 'events' },
+    { catalog: 'gitEvent' },
     { catalog: 'empty' },
     { catalog: 'noMachine' },
     { catalog: 'savedCheckFrom' },
@@ -2532,11 +2538,24 @@ it.each([
     const { t } = await import('@/text');
     const accountId = `event-runs-on-${catalog}`;
     const serverIdentityId = `srv_event_runs_on_${catalog}`;
-    const http = createHomeHubArtifactHttpBoundary(accountId);
+    const gitInstallation = catalog === 'gitEvent';
+    const gitMaterialization = {
+        serverIdentityId, machineId: 'eadc2422-b42b-478d-97b1-af9b530d5f09',
+        pluginId: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version, materializationId: 'git-installation',
+        sourceClass: 'gitRepository', portableRelease: false, enabled: true, trustState: 'trusted', uiArtifacts: [], observedAt: 1,
+    } as const;
+    const http = createHomeHubArtifactHttpBoundary(accountId, undefined, gitInstallation ? {
+        pluginMaterializations: { availabilityCursor: 1, snapshots: [{
+            serverIdentityId, machineId: gitMaterialization.machineId, materializations: [gitMaterialization],
+        }] },
+    } : undefined);
+    const features = createRootLayoutFeaturesResponse(gitInstallation ? {
+        features: { plugins: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId } },
+    } : undefined);
     const connection = await restoreServerAccountForTest({ serverUrl: `https://event-runs-on-${catalog}.test`,
         serverIdentityId, accountId, request: async (input, init) => {
             const path = new URL(String(input)).pathname;
-            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
             return http.request(input, init);
         } });
     const { storage } = await import('@/sync/domains/state/storage');
@@ -2549,14 +2568,18 @@ it.each([
     const { event, fresh, projection, inputs, machineId, pluginId } = catalog === 'savedCheckFrom'
         ? healthSetupFixture(connection.serverId, serverIdentityId, true,
             { eventId: HEALTH_CHECK_EVENT_REFS_V1.status.localId, actionId: 'health/setup' })
-        : healthSetupFixture(connection.serverId, serverIdentityId);
+        : gitInstallation ? healthSetupFixture(connection.serverId, serverIdentityId, false, undefined, undefined,
+            gitMaterialization.machineId, false, { generation: 1, occurrenceId: 'git-current', gitMaterializationId: gitMaterialization.materializationId })
+            : healthSetupFixture(connection.serverId, serverIdentityId);
     const sourceFacts = readPluginUiExecutionOriginCandidates({ pluginId, projection: inputs.pluginUiProjection,
         members: [{ machineId, serverId: connection.serverId, serverIdentityId,
-            projection: inputs.pluginUiProjection, phase: 'current', interactionEnabled: true }] });
+            projection: inputs.pluginUiProjection, phase: 'current', interactionEnabled: true,
+            ...(gitInstallation ? { materializationsByPluginId: { [pluginId]: gitMaterialization } } : {}) }] });
     const disposeProjection = publishCommittedAppShellPluginUiProjection(() => inputs.pluginUiProjection,
         id => id === pluginId ? sourceFacts : null);
     rpc.respond = request => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
-        ? { protocolVersion: 1, projection, automationEligibleEvents: catalog === 'events' || catalog === 'savedCheckFrom' ? [event] : [] } : undefined;
+        ? { protocolVersion: 1, projection,
+            automationEligibleEvents: gitInstallation || catalog === 'events' || catalog === 'savedCheckFrom' ? [event] : [] } : undefined;
     let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
     try {
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
@@ -2608,11 +2631,13 @@ it.each([
             expect(screen.findAllHostsByTestId('automation-event-add-from-store')).not.toHaveLength(0);
             return;
         }
-        await act(async () => { model().selectEvent(event); });
+        const listedEvent = model().eligibleEvents.find(row => row.event.id === event.event.id);
+        expect(listedEvent).toBeDefined();
+        await act(async () => { model().selectEvent(listedEvent!); });
         // The person never opened the watcher picker: the Runs on Machine's installation is already chosen.
         await waitForHomeGovernance(() => expect(model().selectedWatcherOrigin, JSON.stringify({
             watcherCandidates: model().watcherCandidates, watcherFailures: model().watcherFailures,
-        })).toMatchObject({ sourceRef: { machineId } }));
+        })).toEqual(fresh.origin));
     } finally {
         await screen?.unmount();
         disposeProjection();
