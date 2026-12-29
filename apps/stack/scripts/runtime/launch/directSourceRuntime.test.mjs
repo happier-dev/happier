@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { writeFileSync } from 'node:fs';
-import fs, { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
+import fs, { mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { delimiter, join, sep } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -137,10 +137,14 @@ test('a direct Home and daemon wait while the generated files are behind the lan
   const wait = options => waitForGeneratedFiles({ ...sourceRuntimeOptions,
     logger: { log: line => said.push(line), warn: line => said.push(line) }, sayAfterMs: 0, ...options });
 
+  const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' });
+  const generatorHasHad = commit => git('update-ref', 'refs/p03/generated-current', commit);
+  git('commit', '-q', '--allow-empty', '-m', 'before');
+  generatorHasHad('HEAD');
   await mkdir(fixture.path('packages/plugins/deploy'), { recursive: true });
   await writeFile(fixture.path('packages/plugins/deploy/manifest.ts'), '');
   for (const args of [['add', 'packages/plugins'], ['commit', '-qm', 'feat(deploy): add a field\n\nLane: SOMEBODY']]) {
-    execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
+    git(...args);
   }
   await behind('["@happier-dev/plugins-deploy target: missing field"]');
   await wait();
@@ -161,6 +165,23 @@ test('a direct Home and daemon wait while the generated files are behind the lan
   await Promise.all(waits);
   assert.equal(await readFile(note, 'utf8'), '# Now\n- a line of somebody else\n');
   assert.equal(said.filter(line => line.includes('deploy target: missing field')).length, 1);
+
+  await behind('["@happier-dev/plugins-deploy target: missing field"]');
+  const asked = wait({ retryMs: 60_000 });
+  while (!/deploy target: missing field/u.test(await readFile(note, 'utf8'))) await new Promise(resolve => setTimeout(resolve, 20));
+  await mkdir(fixture.path('stack'), { recursive: true });
+  await writeFile(fixture.path('stack/reload-now'), '');
+  await asked;
+  assert.match(said.at(-1), /starting all the same: reload-now/u);
+  await rm(fixture.path('stack/reload-now'));
+
+  const landing = wait();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  generatorHasHad('HEAD');
+  await landing;
+  assert.match(said.at(-1), /missing field.*starting all the same: .*not landed/u, 'an edit that has not landed gets no generated files');
+  assert.equal(await readFile(note, 'utf8'), '# Now\n- a line of somebody else\n');
+  generatorHasHad('HEAD~1');
 
   await writeFile(fixture.path(check), 'throw new Error("cannot load");');
   await wait();

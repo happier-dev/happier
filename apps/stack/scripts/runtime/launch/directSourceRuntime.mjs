@@ -92,7 +92,8 @@ export function resolveDirectSourceRuntimeLaunch({ repoDir, component, stackBase
 const GENERATED_FILES_CHECK = 'apps/cli/scripts/build-owned/bundledPlugins/actionSurfaceParity.ts';
 
 /** A landing's generated files follow it some minutes later. A process started in between serves broken plugin pages, so
- * its preparation waits here and the one that runs stays. Only the shared folder, which has the note, gets them. */
+ * its preparation waits here and the one that runs stays. Only the shared folder, which has the note, gets them. An edit
+ * that hasn't landed gets none, so once the generator has had every landing the start goes on, as it does for `reload-now`. */
 export async function waitForGeneratedFiles({ repoDir, stackBaseDir, env = process.env, signal, logger = console,
   retryMs = 60_000, sayAfterMs = 10 * 60_000 }) {
   const note = join(repoDir, '.project/tmp/P03-ASSESS-1223/NOW.md');
@@ -104,6 +105,9 @@ export async function waitForGeneratedFiles({ repoDir, stackBaseDir, env = proce
     console.log(JSON.stringify(readBundledManifestFindings()));`;
   const mark = `${basename(stackBaseDir)} (writes this line itself):`;
   const startedAt = Date.now();
+  const git = async (...args) => (await runCapture('git', args, { cwd: repoDir, env, signal })).trim();
+  const wish = join(stackBaseDir, 'reload-now');
+  let landed;
   let waiting = false;
   try {
     for (;;) {
@@ -120,15 +124,33 @@ export async function waitForGeneratedFiles({ repoDir, stackBaseDir, env = proce
       }
       if (!findings.length) return;
       const behind = `the generated files are behind the landed sources (${findings[0]}${findings.length > 1 ? `, ${findings.length - 1} more` : ''})`;
+      let goOn = existsSync(wish) && 'reload-now asks for it';
+      if (!goOn) {
+        try {
+          landed ??= await git('rev-parse', 'HEAD');
+          if (!await git('rev-list', '-1', '--invert-grep', '--grep=^chore(generated)', landed, '^refs/p03/generated-current', '--', 'packages')) {
+            goOn = 'the generator has had every landing, so an edit that has not landed causes it';
+          }
+        } catch (error) {
+          signal?.throwIfAborted();
+          goOn = `Git does not say what the generator has had: ${error.err?.trim() || error.message}`;
+        }
+      }
+      if (goOn) {
+        logger.warn(`[local] ${behind}; starting all the same: ${goOn}`);
+        return;
+      }
       if (!waiting) logger.log(`[local] ${behind}; waiting for the generator, what runs stays up`);
       waiting = true;
       if (Date.now() - startedAt >= sayAfterMs) {
         const plugin = /^@happier-dev\/plugins-(\S+)/u.exec(findings[0])?.[1];
-        const landing = plugin && (await runCapture('git', ['log', '-1', '--no-merges', '--format=%h %s (Lane: %(trailers:key=Lane,valueonly,separator=%x2C))',
-          '--', `packages/plugins/${plugin}`], { cwd: repoDir, env, signal }).catch(() => '')).trim();
+        const landing = plugin && await git('log', '-1', '--no-merges', '--format=%h %s (Lane: %(trailers:key=Lane,valueonly,separator=%x2C))',
+          '--', `packages/plugins/${plugin}`).catch(() => '');
         writeOwnLine(note, mark, `not started anew since ${new Date(startedAt).toISOString().slice(11, 16)}Z: ${behind}${landing ? `. Last landing in that plugin: ${landing}` : ''}`);
       }
-      await delay(retryMs, undefined, { signal }).catch(() => signal.throwIfAborted());
+      for (const again = Date.now() + retryMs; Date.now() < again && !existsSync(wish);) {
+        await delay(Math.min(retryMs, 1_000), undefined, { signal }).catch(() => signal.throwIfAborted());
+      }
     }
   } finally {
     if (waiting) writeOwnLine(note, mark);
