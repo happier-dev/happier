@@ -17,6 +17,11 @@ export class HttpStatusError extends Error {
   }
 }
 
+/** Request timeouts and rate limits describe availability. */
+export function isHomeHttpRefusal(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
 export function isAuthenticationStatus(status: number | null | undefined): status is 401 | 403 {
   return status === 401 || status === 403;
 }

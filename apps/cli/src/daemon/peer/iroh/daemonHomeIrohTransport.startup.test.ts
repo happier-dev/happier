@@ -326,7 +326,7 @@ describe('daemon saved sign-in route', () => {
     }
   });
 
-  it.each(['different Home', 'missing', 'expired', 'rejected'] as const)(
+  it.each(['different Home', 'missing'] as const)(
     'uses Iroh when bare startup finds the announced route down and the saved route fails with %s',
     async failure => {
       const address = failure === 'different Home' ? saved : 'https://saved.example.test';
@@ -360,6 +360,114 @@ describe('daemon saved sign-in route', () => {
       } finally {
         await transport.release();
       }
+    },
+  );
+
+  it.each([
+    ['expired', new HomeClientCertificateUnavailableError('expired')],
+    ['key mismatch', new HomeClientCertificateUnavailableError('key_mismatch')],
+    ['rejected', new HomeClientCertificateUnavailableError('rejected')],
+  ] as const)('reports a protected saved gateway failure at bare startup (%s) and retries there', async (_label, refusal) => {
+    const address = 'https://saved.example.test';
+    await signInAt(address, true);
+    const observeUnavailable = vi.fn();
+    const fetchBoundary = vi.fn<typeof fetch>(async url => {
+      if (String(url) === address + '/v1/features' && !observeUnavailable.mock.calls.length) throw refusal;
+      return features();
+    });
+    vi.stubGlobal('fetch', fetchBoundary);
+    axiosGet.mockResolvedValue({ status: 200 });
+    const ensureHomeTunnel = vi.fn(async () => ({
+      runtimeOrigin: nativeOrigin, observedPath: 'direct' as const,
+      homeServerIdentityId: 'srv_expected', endpointId: 'a'.repeat(64), status: 'ready' as const,
+      isConnectionActive: async () => true, release: async () => {},
+    }));
+    const transport = await prepareDaemonHomeIrohTransport({
+      token, applicationCarrierEligibility: 'automatic', profile: await resolveCurrentDaemonHomeProfile(),
+      runtime: { ensureHomeTunnel }, observeUnavailable,
+    });
+    try {
+      expect(observeUnavailable).toHaveBeenCalledWith(expect.objectContaining({
+        failure: expect.objectContaining({ code: refusal.code, reason: refusal.reason }),
+      }));
+      expect(transport.carrier).toBe('standard');
+      expect(fetchBoundary.mock.calls.map(([url]) => url)).toEqual([
+        address + '/v1/features', address + '/v1/features',
+      ]);
+      expect(ensureHomeTunnel).not.toHaveBeenCalled();
+      expect(axiosGet.mock.calls.map(([url]) => url)).toEqual([address + '/v1/auth/ping']);
+    } finally {
+      await transport.release();
+    }
+  });
+
+  it.each([400, 401, 403, 'different Home'] as const)(
+    'stays at the configured saved HTTPS address on bare startup refusal (%s)',
+    async reply => {
+      const fixture = await createEphemeralTlsServerFixture();
+      onTestFinished(fixture.cleanup);
+      const originalCAs = getCACertificates('default');
+      const [key, cert, ca] = await Promise.all([
+        readFile(fixture.privateKeyPath),
+        readFile(fixture.leafCertificatePath),
+        readFile(fixture.caCertificatePath, 'utf8'),
+      ]);
+      setDefaultCACertificates([...originalCAs, ca]);
+      onTestFinished(() => setDefaultCACertificates(originalCAs));
+      const savedRequests: string[] = [];
+      const listener = createHttpsServer({ key, cert }, (request, response) => {
+        savedRequests.push(request.url ?? '');
+        if (typeof reply === 'number') {
+          response.writeHead(reply, { 'content-type': 'text/plain' }).end('Gateway refusal');
+        } else {
+          response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+            features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_wrong' } },
+          }));
+        }
+      });
+      await new Promise<void>(resolve => listener.listen(0, '127.0.0.1', resolve));
+      onTestFinished(() => new Promise<void>((resolve, reject) => {
+        listener.close(error => error ? reject(error) : resolve());
+        listener.closeAllConnections();
+      }));
+      const bound = listener.address();
+      if (!bound || typeof bound === 'string') throw new Error('Expected the saved HTTPS listener');
+      const address = `https://127.0.0.1:${bound.port}`;
+      await signInAt(address, true, {
+        origin: address, certificatePath: fixture.leafCertificatePath, keyPath: fixture.privateKeyPath,
+      });
+      const fetchBoundary = vi.fn<typeof fetch>(async url => String(url) === announced + '/v1/features'
+        ? new Response('', { status: 503 }) : features());
+      vi.stubGlobal('fetch', fetchBoundary);
+      axiosGet.mockResolvedValue({ status: 200 });
+      const ensureHomeTunnel = vi.fn(async () => ({
+        runtimeOrigin: nativeOrigin, observedPath: 'direct' as const,
+        homeServerIdentityId: 'srv_expected', endpointId: 'a'.repeat(64), status: 'ready' as const,
+        isConnectionActive: async () => true, release: async () => {},
+      }));
+      const cancellation = new AbortController();
+      const observeUnavailable = vi.fn<NonNullable<Parameters<typeof prepareDaemonHomeIrohTransport>[0]['observeUnavailable']>>((readiness) => {
+        if (readiness.status === 'server_unreachable' && readiness.failure?.code === 'home_readiness_refused') cancellation.abort();
+      });
+      const startup = prepareDaemonHomeIrohTransport({
+        token, applicationCarrierEligibility: 'automatic', profile: await resolveCurrentDaemonHomeProfile(),
+        runtime: { ensureHomeTunnel }, signal: cancellation.signal, observeUnavailable,
+      });
+      void startup.then(transport => { onTestFinished(transport.release); }, () => {});
+      if (typeof reply === 'number') {
+        await expect(startup).rejects.toThrow('Home transport is released');
+        expect(observeUnavailable).toHaveBeenCalledWith(expect.objectContaining({
+          failure: expect.objectContaining({ code: 'home_readiness_refused', status: reply, retryable: true }),
+        }));
+      } else {
+        await expect(startup).rejects.toMatchObject({
+          probe: { status: 'auth_failed', reasonCode: 'home_identity_mismatch' },
+        });
+      }
+      expect(savedRequests).toEqual(['/v1/features']);
+      expect(fetchBoundary).not.toHaveBeenCalled();
+      expect(ensureHomeTunnel).not.toHaveBeenCalled();
+      expect(axiosGet).not.toHaveBeenCalled();
     },
   );
 

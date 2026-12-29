@@ -16,6 +16,7 @@ import { readMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
@@ -779,6 +780,33 @@ describe('runWithRunnerHomeTransport', () => {
     expect(boundary.listeners.size).toBe(0);
     expect(boundary.endpoints.size).toBe(0);
   });
+
+  it.each(['missing', 'expired', 'key_mismatch', 'rejected'] as const)(
+    'stops a fresh Session Host on a protected certificate failure (%s) before dialing', async reason => {
+      const descriptor = HomeConnectionDescriptorV1Schema.parse({ ...DESCRIPTOR, endpoints: [
+        { kind: 'https', url: DESCRIPTOR.canonicalServerUrl }, ...DESCRIPTOR.endpoints,
+      ] });
+      await updateSettings(settings => ({ ...settings, servers: { ...settings.servers, [SERVER_ID]: {
+        ...settings.servers![SERVER_ID], homeConnectionDescriptor: descriptor,
+      } } }));
+      reloadConfiguration();
+      vi.stubGlobal('fetch', vi.fn(async input => {
+        if (String(input) === DESCRIPTOR.canonicalServerUrl + '/v1/features') {
+          throw new HomeClientCertificateUnavailableError(reason);
+        }
+        return new Response(JSON.stringify({ features: {}, capabilities: {
+          serverIdentity: { serverIdentityId: DESCRIPTOR.homeServerIdentityId },
+        } }));
+      }));
+      const run = vi.fn(async () => 'must-not-run');
+
+      await expect(runWithRunnerHomeTransport(run)).rejects.toMatchObject({
+        probe: { failure: { code: 'client_certificate_unavailable', reason } },
+      });
+      expect(run).not.toHaveBeenCalled();
+      expect(boundary.openedTunnels()).toBe(0);
+    },
+  );
 
   it('settles an unavailable Iroh-only Home with its typed error and releases the endpoint', async () => {
     const unavailable = new IrohError('home_unreachable', 'Home unavailable at native boundary');

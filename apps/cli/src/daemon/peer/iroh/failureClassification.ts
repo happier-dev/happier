@@ -2,6 +2,7 @@ import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 import { classifyIrohHomeCarrierFailure, IrohError } from '@happier-dev/iroh-native/node';
 import type { HomeCarrierPolicyFailureClassification } from '@happier-dev/cli-common/homeEnrollment';
 
+import { allowsHomeCarrierFallbackAfterApplicationProbe } from '@/api/connection/classifyTransportErrorToProbeResult';
 import { logger } from '@/ui/logger';
 
 type FailedReadinessProbeResult = Exclude<ReadinessProbeResult, Readonly<{ status: 'ready' }>>;
@@ -27,8 +28,7 @@ export function isMissingDaemonHomeCertificate(error: unknown): error is DaemonH
 /** Adapt daemon readiness outcomes; native failure policy stays shared. */
 export function classifyDaemonHomeCarrierFailure(error: unknown): HomeCarrierPolicyFailureClassification {
   if (error instanceof DaemonHomeReadinessError) {
-    return { fallbackAllowed: error.probe.status !== 'auth_failed'
-      && !(error.probe.status === 'server_unreachable' && error.probe.failure) };
+    return { fallbackAllowed: allowsHomeCarrierFallbackAfterApplicationProbe(error, error.probe) };
   }
   const classification = classifyIrohHomeCarrierFailure(error);
   if (classification.fallbackAllowed) {

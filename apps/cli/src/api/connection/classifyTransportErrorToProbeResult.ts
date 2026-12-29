@@ -1,3 +1,4 @@
+import { HomeCarrierPolicyError } from '@happier-dev/cli-common/homeEnrollment';
 import type { ManagedConnectionFailure, ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 
 import { readAuthenticationStatus, readHomeRefusalCode } from '@/api/client/httpStatusError';
@@ -57,4 +58,13 @@ export function classifyTransportErrorToProbeResult(
     ...(reasonCode ? { reasonCode } : {}),
     errorMessage: error instanceof Error ? error.message : 'Authentication failed',
   };
+}
+
+/** Only an availability failure allows another carrier to acquire the Home. */
+export function allowsHomeCarrierFallbackAfterApplicationProbe(
+  error: unknown,
+  readiness?: Exclude<ReadinessProbeResult, Readonly<{ status: 'ready' }>>,
+): boolean {
+  if (!readiness) return error instanceof HomeCarrierPolicyError && error.code === 'unavailable';
+  return readiness.status === 'retry_later' || (readiness.status === 'server_unreachable' && !readiness.failure);
 }

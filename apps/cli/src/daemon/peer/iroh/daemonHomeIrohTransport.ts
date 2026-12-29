@@ -503,7 +503,7 @@ async function prepareDaemonHomeIrohTransportOnce(
     }
   };
 
-  const verifySavedOrigin = async (savedOrigin: string, named: boolean): Promise<boolean> => {
+  const verifySavedOrigin = async (savedOrigin: string, named: boolean, certificateConfigured: boolean): Promise<boolean> => {
     try {
       await verifyDirectOrigin(savedOrigin);
       return true;
@@ -514,10 +514,14 @@ async function prepareDaemonHomeIrohTransportOnce(
         ? error.probe.failure : undefined;
       const retriesHere = failure?.retryable === true && failure.reason !== 'handshake_closed'
         && (failure.code === 'client_certificate_unavailable' || failure.code === 'home_readiness_refused');
-      if (!named && !(wasInUse && retriesHere)) return false;
-      if (error instanceof DaemonHomeReadinessError
+      const identityMismatch = error instanceof DaemonHomeReadinessError
         && ((error.probe.status === 'auth_failed' && error.probe.reasonCode === HOME_IDENTITY_MISMATCH_FAILURE_CODE)
-          || error.code === HOME_IDENTITY_MISMATCH_FAILURE_CODE)) return false;
+          || error.code === HOME_IDENTITY_MISMATCH_FAILURE_CODE);
+      const requiresSavedCertificateRepair = failure?.code === 'client_certificate_unavailable'
+        && (failure.reason === 'rejected' || failure.reason === 'expired' || failure.reason === 'key_mismatch');
+      if (certificateConfigured && (failure?.code === 'home_readiness_refused' || identityMismatch)) throw error;
+      if (!named && !(wasInUse && retriesHere) && !requiresSavedCertificateRepair) return false;
+      if (identityMismatch) return false;
       if (classifyDaemonHomeCarrierFailure(error).fallbackAllowed) return false;
       throw error;
     }
@@ -538,12 +542,13 @@ async function prepareDaemonHomeIrohTransportOnce(
       && matchesServerProfileAddress({ serverUrl: savedOrigin }, process.env.HAPPIER_SERVER_URL ?? ''));
     const namesCanonicalOrigin = namesSavedOrigin && savedKey === createServerAddressComparableKey(descriptor.canonicalServerUrl);
     const named = usesSavedOrigin || (namesSavedOrigin && !namesCanonicalOrigin);
+    const savedCertificateConfigured = savedOrigin !== undefined && hasConfiguredHomeCertificateForUrl(savedOrigin);
     const preferSavedOrigin = named || Boolean(savedOrigin && (
-      hasConfiguredHomeCertificateForUrl(savedOrigin)
+      savedCertificateConfigured
         || (!namesCanonicalOrigin && readExplicitServerTlsOrigin(savedOrigin))
     ));
     const directOrigin = usesSavedOrigin ? declaredRoute : runtimeOrigin;
-    if (savedOrigin && preferSavedOrigin && await verifySavedOrigin(savedOrigin, named)) return savedOrigin;
+    if (savedOrigin && preferSavedOrigin && await verifySavedOrigin(savedOrigin, named, savedCertificateConfigured)) return savedOrigin;
     try {
       await verifyDirectOrigin(directOrigin);
     } catch (error) {
@@ -551,13 +556,13 @@ async function prepareDaemonHomeIrohTransportOnce(
       if (input.runner && (error.probe.status === 'auth_failed' || error.code === HOME_IDENTITY_MISMATCH_FAILURE_CODE)) {
         throw new IrohError('identity_mismatch', error.probe.errorMessage ?? 'Declared HTTPS origin does not report the selected Home');
       }
-      if ((options.initialSelection || recoversSelectedPeer) && input.runtime?.ensureHomeTunnel
+      if (((options.initialSelection && !input.runner) || recoversSelectedPeer) && input.runtime?.ensureHomeTunnel
         && createServerAddressComparableKey(profile.serverUrl) === createServerAddressComparableKey(descriptor.canonicalServerUrl)
         && readExplicitServerTlsOrigin(directOrigin) === readExplicitServerTlsOrigin(applicationOrigin)
         && isAnnounced && isMissingDaemonHomeCertificate(error)) {
         missingCertificate = error;
       } else if (savedOrigin && !preferSavedOrigin && classifyDaemonHomeCarrierFailure(error).fallbackAllowed
-        && await verifySavedOrigin(savedOrigin, named)) {
+        && await verifySavedOrigin(savedOrigin, named, savedCertificateConfigured)) {
         return savedOrigin;
       }
       throw error;

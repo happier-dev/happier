@@ -5,7 +5,7 @@ import { z } from 'zod/mini';
 import { readRetryLaterHints, type ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 
-import { isAuthenticationStatus, isHomeRefusalBody } from '@/api/client/httpStatusError';
+import { isAuthenticationStatus, isHomeHttpRefusal, isHomeRefusalBody } from '@/api/client/httpStatusError';
 import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
 import { configuration } from '@/configuration';
 import { resolveConnectedServicesServerApiTimeoutMs } from '@/api/client/connectedServicesServerApiTimeout';
@@ -17,10 +17,6 @@ import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readTerminalAuthHomeIdentity, TerminalAuthEnrollmentVerificationError } from '@/auth/terminalAuthEnrollmentClient';
 import { readProtectedHomeReadinessFailure } from './classifyTransportErrorToProbeResult';
 import { fetchHomeConnectionObservation, readConfiguredHomeGatewayRefusal } from '@/utils/proxy/resolveHomeTransportForUrl';
-
-function isHomeHttpRefusal(status: number): boolean {
-  return status >= 400 && status < 500 && status !== 408 && status !== 429;
-}
 
 /** A Home that is down for a moment or limits its requests can name when to come back. */
 function isHomeRetryLaterStatus(status: number | undefined): boolean {
