@@ -19,7 +19,7 @@ describe('shared theme connected-device picker', () => {
                 ? request.input.clientId : undefined;
             if (!target || target === 'self') return request.execute();
             targets.push(String(target));
-            if (target === 'gone') return { ok: false as const, errorCode: 'client_not_connected', error: 'client_not_connected' };
+            if (target === 'gone' && targets.filter(id => id === target).length === 1) return { ok: false as const, errorCode: 'client_not_connected', error: 'client_not_connected' };
             return { ok: true as const, result: ThemeActionOutputSchemas[THEME_ACTION_IDS.apply].parse({
                 applied: { clientId: target, mode: 'dark' }, undoHandle: 'remote',
             }) };
@@ -42,9 +42,8 @@ describe('shared theme connected-device picker', () => {
             requireActionSuccess(result);
             return ThemeActionOutputSchemas[id].parse(result.result) as ThemeActionOutput<Id>;
         }
-        const distributed = vi.fn();
         const props: ThemeDevicePickerInput = { enabled: false, theme: { reference: null, name: 'Base', mode: 'dark' },
-            currentClientId: 'self', unnamedDeviceLabel: 'Unnamed device', onDismiss: () => {}, onDistribution: distributed };
+            currentClientId: 'self', onDismiss: () => {} };
         const hook = await renderHook(input => useThemeDevicePicker(input, execute), { initialProps: props });
         expect(reads).toEqual([]);
         await hook.rerender({ ...props, enabled: true });
@@ -55,9 +54,12 @@ describe('shared theme connected-device picker', () => {
         expect(hook.getCurrent().rows.find(row => row.current)?.checked).toBe(false);
         await act(async () => hook.getCurrent().onUse());
         await vi.waitFor(() => expect(hook.getCurrent().dispatching).toBe(false));
-        expect(targets.sort()).toEqual(['gone', 'phone']);
+        expect(targets).toEqual(['phone', 'gone']);
         expect(hook.getCurrent().rows.find(row => row.id === 'gone')?.outcome).toBe('disconnected');
-        expect(distributed).toHaveBeenCalledWith({ applied: ['Phone'], failed: [{ label: expect.any(String), reason: 'disconnected' }] });
+        await act(async () => hook.getCurrent().onUse());
+        await vi.waitFor(() => expect(hook.getCurrent().dispatching).toBe(false));
+        expect(targets).toEqual(['phone', 'gone', 'gone']);
+        expect(hook.getCurrent().rows.filter(row => row.outcome === 'applied').map(row => row.id)).toEqual(['phone', 'gone']);
         expect(state.writes()).toBe(0);
         await hook.rerender(props);
         expect(reads).toEqual(['list']);

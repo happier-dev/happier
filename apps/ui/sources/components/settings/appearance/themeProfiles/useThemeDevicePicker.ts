@@ -4,15 +4,18 @@ import type { ThemeProfileMode, ThemeReference } from '@/theme/profiles/themePro
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ThemeDevicePickerRow, ThemeDevicePickerViewProps } from './themeDevicePickerViewTypes';
 import type { ThemeUiActionExecute } from './useThemeActionExecution';
-import type { ThemeResultDistribution } from '@/components/tools/renderers/system/themeActionResultViewTypes';
+export type ThemeDeviceOutcome = Pick<ThemeDevicePickerRow, 'id' | 'label'> & Readonly<{
+    outcome: Exclude<ThemeDevicePickerRow['outcome'], null | 'applying'>;
+}>;
+
+type ThemeDeviceOutcomes = readonly ThemeDeviceOutcome[];
 
 export type ThemeDevicePickerInput = Readonly<{
     enabled: boolean;
     theme: Readonly<{ reference: ThemeReference | null; name: string; mode: ThemeProfileMode }>;
     currentClientId: string;
-    unnamedDeviceLabel: string;
     onDismiss: () => void;
-    onDistribution?: (result: ThemeResultDistribution) => void;
+    outcomes?: readonly [ThemeDeviceOutcomes, React.Dispatch<React.SetStateAction<ThemeDeviceOutcomes>>];
 }>;
 
 /** One discovery per open or explicit retry; no device history, polling or library writes. */
@@ -22,6 +25,13 @@ export function useThemeDevicePicker(input: ThemeDevicePickerInput, execute: The
     const [rows, setRows] = React.useState<readonly ThemeDevicePickerRow[]>([]);
     const [dispatching, setDispatching] = React.useState(false);
     const [retry, setRetry] = React.useState(0);
+    const localOutcomes = React.useState<ThemeDeviceOutcomes>([]);
+    const [outcomes, setOutcomes] = input.outcomes ?? localOutcomes;
+    const settled = React.useMemo(() => new Map(outcomes.map(result => [result.id, result.outcome])), [outcomes]);
+    const visibleRows = React.useMemo(() => rows.map(row => {
+        const outcome = row.outcome ?? settled.get(row.id) ?? null;
+        return outcome === row.outcome ? row : { ...row, outcome };
+    }), [rows, settled]);
     React.useEffect(() => {
         if (!input.enabled) return;
         const controller = new AbortController();
@@ -41,13 +51,13 @@ export function useThemeDevicePicker(input: ThemeDevicePickerInput, execute: The
         return () => controller.abort();
     }, [execute, input.enabled, input.currentClientId, retry]);
     const onToggle = React.useCallback((id: string) => {
-        if (dispatching) return;
-        setRows(previous => previous.map(row => row.id === id && !row.current && row.outcome !== 'applied'
+        if (dispatching || settled.get(id) === 'applied') return;
+        setRows(previous => previous.map(row => row.id === id && !row.current
             ? { ...row, checked: !row.checked } : row));
-    }, [dispatching]);
+    }, [dispatching, settled]);
     const onUse = React.useCallback(() => {
         if (dispatching) return;
-        const targets = rows.filter(row => row.checked && !row.current && row.outcome !== 'applied');
+        const targets = visibleRows.filter(row => row.checked && !row.current && row.outcome !== 'applied');
         if (!targets.length) return;
         const targetIds = new Set(targets.map(row => row.id));
         setDispatching(true);
@@ -60,22 +70,16 @@ export function useThemeDevicePicker(input: ThemeDevicePickerInput, execute: The
             } catch (error) {
                 outcome = readActionErrorCodeV1(error) === 'client_not_connected' ? 'disconnected' : 'failed';
             }
-            return { row, outcome };
+            return { id: row.id, label: row.label, outcome };
         })).then(results => {
-            const outcomes = new Map(results.map(result => [result.row.id, result.outcome]));
-            setRows(previous => previous.map(row => {
-                const outcome = outcomes.get(row.id);
-                return outcome ? { ...row, outcome } : row;
-            }));
-            input.onDistribution?.({
-                applied: results.filter(result => result.outcome === 'applied').map(result => result.row.label ?? input.unnamedDeviceLabel),
-                failed: results.filter(result => result.outcome !== 'applied').map(result => ({
-                    label: result.row.label ?? input.unnamedDeviceLabel,
-                    reason: result.outcome === 'disconnected' ? 'disconnected' : 'failed',
-                })),
+            setOutcomes(previous => {
+                const byId = new Map(previous.map(result => [result.id, result]));
+                for (const result of results) byId.set(result.id, result);
+                return Array.from(byId.values());
             });
+            setRows(previous => previous.map(row => row.outcome === 'applying' ? { ...row, outcome: null } : row));
         }).finally(() => setDispatching(false));
-    }, [dispatching, rows, execute, input.theme, input.onDistribution, input.unnamedDeviceLabel]);
-    return { themeName: input.theme.name, mode: input.theme.mode, state, failure, rows, dispatching,
+    }, [dispatching, visibleRows, execute, input.theme, setOutcomes]);
+    return { themeName: input.theme.name, mode: input.theme.mode, state, failure, rows: visibleRows, dispatching,
         onToggle, onUse, onRetry: () => setRetry(value => value + 1), onDismiss: input.onDismiss };
 }

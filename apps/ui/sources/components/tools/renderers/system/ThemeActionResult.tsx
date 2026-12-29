@@ -1,11 +1,12 @@
 import * as React from 'react';
 import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { ThemeDevicePickerHost } from '@/components/settings/appearance/themeProfiles/ThemeDevicePickerHost';
 import { getThemePresetSourceReferenceId } from '@/components/settings/appearance/themeProfiles/themeProfilePresetOptions';
 import { useThemeActionExecution } from '@/components/settings/appearance/themeProfiles/useThemeActionExecution';
-import type { ThemeDevicePickerInput } from '@/components/settings/appearance/themeProfiles/useThemeDevicePicker';
+import type { ThemeDeviceOutcome, ThemeDevicePickerInput } from '@/components/settings/appearance/themeProfiles/useThemeDevicePicker';
 import type { ThemeActionCardPresentation } from '@/components/sessions/transcript/references/transcriptThemeAction';
 import { useThemeLibraryEntry, useThemeProfileDocument, useThemeProfileReferenceSelection } from '@/sync/store/useThemeProfiles';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -49,10 +50,36 @@ export const ThemeActionResult = React.memo(function ThemeActionResult({ present
     // One card retains its initial comparison facts while Keep changes the selected appearance.
     const before = React.useRef(currentSelection);
     if (!before.current && currentSelection) before.current = currentSelection;
-    const [target, setTarget] = React.useState<ThemeDevicePickerInput['theme'] | null>(null);
-    const [distribution, setDistribution] = React.useState<ThemeResultDistribution | null>(null);
+    const [devices, setDevices] = React.useState<Readonly<{
+        theme: ThemeDevicePickerInput['theme'];
+        open: boolean;
+        outcomes: readonly ThemeDeviceOutcome[];
+    }> | null>(null);
     const anchorRef = React.useRef<unknown>(null);
-    const dismiss = React.useCallback(() => setTarget(null), []);
+    const dismiss = React.useCallback(() => setDevices(previous => previous && { ...previous, open: false }), []);
+    const openDevices = React.useCallback((theme: ThemeDevicePickerInput['theme']) => {
+        setDevices(previous => previous?.theme.mode === theme.mode && sameStrictJsonValue(previous.theme.reference, theme.reference)
+            ? { ...previous, open: true } : { theme, open: true, outcomes: [] });
+    }, []);
+    const deviceTheme = devices?.theme;
+    const setOutcomes = React.useCallback<NonNullable<ThemeDevicePickerInput['outcomes']>[1]>(update => {
+        setDevices(previous => previous && previous.theme === deviceTheme
+            ? { ...previous, outcomes: typeof update === 'function' ? update(previous.outcomes) : update }
+            : previous);
+    }, [deviceTheme]);
+    const outcomes = devices?.outcomes;
+    const unnamedDevice = t('themeDevices.unnamed');
+    const distribution = React.useMemo<ThemeResultDistribution | null>(() => {
+        if (!outcomes?.length) return null;
+        const applied: string[] = [];
+        const failed: ThemeResultDistribution['failed'][number][] = [];
+        for (const { label, outcome } of outcomes) {
+            const deviceLabel = label ?? unnamedDevice;
+            if (outcome === 'applied') applied.push(deviceLabel);
+            else failed.push({ label: deviceLabel, reason: outcome });
+        }
+        return { applied, failed };
+    }, [outcomes, unnamedDevice]);
     const onEdit = React.useCallback((target: ThemeActionCardEdit) => {
         if (target.kind === 'entry') {
             router.push({ pathname: '/settings/appearance/themes/[profileId]', params: { profileId: getThemePresetSourceReferenceId(target.entry.reference) } });
@@ -70,11 +97,11 @@ export const ThemeActionResult = React.memo(function ThemeActionResult({ present
         created,
         here: t('themeDevices.here'), before: presentation.replayTry ? before.current : undefined,
         onEdit,
-        onUseOtherDevices: setTarget }, execute);
+        onUseOtherDevices: openDevices }, execute);
     if (!facts) return fallback ?? null;
     return <>
         <ThemeActionResultView {...facts} testID="theme-action-result" devicesAnchorRef={anchorRef} distribution={distribution} />
-        {target ? <ThemeDevicePickerHost theme={target} anchorRef={anchorRef} execute={execute}
-            onDismiss={dismiss} onDistribution={setDistribution} /> : null}
+        {devices?.open ? <ThemeDevicePickerHost theme={devices.theme} anchorRef={anchorRef} execute={execute}
+            onDismiss={dismiss} outcomes={[devices.outcomes, setOutcomes]} /> : null}
     </>;
 });

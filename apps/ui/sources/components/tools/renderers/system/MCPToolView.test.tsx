@@ -201,6 +201,97 @@ describe('MCPToolView', () => {
         }
     });
 
+    it('keeps the laptop success when the picker is reopened to retry only the phone', async () => {
+        const { THEME_ACTION_IDS, ThemeActionOutputSchemas } = await import('@happier-dev/protocol/actions/themeActionFamily');
+        const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { apiSocket } = await import('@/sync/api/session/apiSocket');
+        const { ThemeDevicePickerPopover } = await import('@/components/settings/appearance/themeProfiles/ThemeDevicePickerPopover');
+        const { ThemeDevicePickerView } = await import('@/components/settings/appearance/themeProfiles/ThemeDevicePickerView');
+        const homes = createHomeGovernanceHarness();
+        const serverUrl = 'https://theme-device-retry.test';
+        const accountId = 'theme-device-retry';
+        const serverIdentityId = 'srv_theme-device-retry';
+        const previous = storage.getState();
+        const serverId = await homes.addHome({ name: 'Theme Home', serverUrl, serverIdentityId, accountId, currentAccount: true });
+        homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+        const connection = await restoreServerAccountForTest({ serverUrl, accountId,
+            credentials: { token: homes.findByServerUrl(serverUrl)!.token! },
+            request: (input, init) => homes.request(input, init) });
+        installHomeGovernanceBoundaries(homes);
+        const scope = { serverId, accountId };
+        storage.getState().applySettingsForScope(scope, storage.getState().settings, 1);
+        storage.getState().activateProfileScope(scope);
+        await publishMachineInventoryForTest(scope, [createMachineFixture({
+            id: 'theme-carrier', active: true, activeAt: Date.now(), presenceProtocolVersion: 1,
+            access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+        })]);
+
+        const targets: string[] = [];
+        let phoneConnected = false;
+        const socketId = vi.spyOn(apiSocket, 'getSocketId').mockReturnValue('here');
+        const dispatch = vi.spyOn(apiSocket, 'callClientAction').mockImplementation(async ({ request, answeringClient }) => {
+            if (request.actionId === THEME_ACTION_IDS.list) return {
+                result: { v: 1, execution: { ok: true, result: { themes: [] } } },
+                answeringClients: [{ id: 'laptop', deviceLabel: 'Laptop' }, { id: 'phone', deviceLabel: 'Phone' }],
+            };
+            const id = answeringClient?.clientId;
+            if (request.actionId !== THEME_ACTION_IDS.apply || !id) throw new Error('Expected a targeted theme apply');
+            targets.push(id);
+            if (id === 'phone' && !phoneConnected) return { result: { v: 1, execution: {
+                ok: false, errorCode: 'client_not_connected', error: 'client_not_connected',
+            } } };
+            return { result: { v: 1, execution: { ok: true, result: ThemeActionOutputSchemas[THEME_ACTION_IDS.apply].parse({
+                applied: { clientId: id, mode: 'dark' }, undoHandle: 'remote',
+            }) } } };
+        });
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            screen = await renderScreen(<ThemeActionResult presentation={{ cardId: 'retry-theme', visible: true,
+                options: [], replayTry: null, call: { actionId: THEME_ACTION_IDS.apply,
+                    input: { ref: null, mode: 'dark' }, output: { applied: { mode: 'dark' }, undoHandle: 'local' },
+                } }} />);
+            const picker = (): React.ComponentProps<typeof ThemeDevicePickerView> | undefined => screen!.findAllByType(ThemeDevicePickerView)[0]?.props;
+            const summary = () => screen!.findAllByType(ThemeActionResultView)[0].props.distribution;
+            expect(dispatch).not.toHaveBeenCalled();
+            await screen.pressByTestIdAsync('theme-action-result:devices');
+            await vi.waitFor(() => expect(picker()?.state).toBe('ready'));
+            await act(async () => picker()!.onUse());
+            await vi.waitFor(() => expect(summary()).toEqual({
+                applied: ['Laptop'], failed: [{ label: 'Phone', reason: 'disconnected' }],
+            }));
+            await act(async () => screen!.findAllByType(ThemeDevicePickerPopover)[0].props.onDismiss());
+            expect(picker()).toBeUndefined();
+
+            phoneConnected = true;
+            await screen.pressByTestIdAsync('theme-action-result:devices');
+            await vi.waitFor(() => expect(picker()?.state).toBe('ready'));
+            const laptopOnReopen = picker()!.rows.find(row => row.id === 'laptop');
+            // Retry only the phone even if the picker lets the laptop be selected again.
+            if (laptopOnReopen?.checked && laptopOnReopen.outcome !== 'applied') {
+                await act(async () => picker()!.onToggle('laptop'));
+            }
+            await act(async () => picker()!.onUse());
+            await vi.waitFor(() => expect(summary()).toEqual({ applied: ['Laptop', 'Phone'], failed: [] }));
+            expect(targets).toEqual(['laptop', 'phone', 'phone']);
+            expect(laptopOnReopen?.outcome).toBe('applied');
+            await act(async () => screen!.findAllByType(ThemeDevicePickerPopover)[0].props.onDismiss());
+            expect(screen.findByTestId('theme-action-result:failed-devices')).toBeNull();
+            expect(screen.getTextContent()).toContain('Laptop');
+            expect(screen.getTextContent()).toContain('Phone');
+        } finally {
+            await screen?.unmount();
+            socketId.mockRestore();
+            dispatch.mockRestore();
+            await connection.dispose();
+            await homes.reset();
+            storage.setState(previous, true);
+        }
+    });
+
     it('hosts four streamed theme proposals on the final tool and skips unrelated arrivals', async () => {
         const { THEME_ACTION_IDS } = await import('@happier-dev/protocol/actions/themeActionFamily');
         const { themeActionDocument } = await import('@/dev/testkit/harness/themeActionHarness');
