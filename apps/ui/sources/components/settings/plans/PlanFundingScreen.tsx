@@ -51,10 +51,11 @@ type Charge = Readonly<{
 
 function lowestAddOnPrice(offers: PlanOffers) {
   const alwaysOn = offers.alwaysOn;
-  const amountMinor = alwaysOn?.managedServers.unitPriceCents;
   const currency = alwaysOn?.alwaysOn.currency;
-  let lowest = amountMinor && currency ? { amountMinor, currency } : null;
-  for (const offer of [...(offers.voicePacks ?? []), ...(offers.backupVault ?? [])]) {
+  const alwaysOnPrices = [alwaysOn?.managedServers.unitPriceCents, alwaysOn?.serverMonitors.packPriceCents]
+    .flatMap(amountMinor => amountMinor && currency ? [{ amountMinor, currency }] : []);
+  let lowest: Readonly<{ amountMinor: number; currency: string }> | null = null;
+  for (const offer of [...alwaysOnPrices, ...(offers.voicePacks ?? []), ...(offers.backupVault ?? [])]) {
     if (!lowest || offer.amountMinor < lowest.amountMinor) lowest = offer;
   }
   return lowest;

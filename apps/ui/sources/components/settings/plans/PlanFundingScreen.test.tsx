@@ -249,6 +249,31 @@ describe('PlanFundingScreen', () => {
     }
   });
 
+  it('uses the monitor pack price when it is the least expensive Home add-on', async () => {
+    offers = () => Response.json({ offers: [] });
+    plan = () => Response.json({
+      plan: null,
+      limits: { sessionRetentionDays: 60, subagentRetentionDays: 7, toolOutputRetentionDays: null,
+        pinnedSessions: 50, artifactStorageBytes: null },
+      usage: { pinnedSessions: 0, artifactStorageBytes: null },
+      supporter: { active: false, since: null, number: null, recurringSince: null },
+      supporterRing: false,
+      offers: {
+        baseLimits: null, graceDays: 0, supporter: null, plans: [], teams: null, portalUrl: null,
+        alwaysOn: {
+          homeKind: 'cloud', homeName: 'Test Home',
+          alwaysOn: { status: 'active', monthlyPriceCents: 500, currency: 'usd' },
+          managedServers: { active: 0, included: 1, addOnUnits: 0, unitPriceCents: 499 },
+          serverMonitors: { active: 0, included: 0, addOnUnits: 0, addOnPackSize: 25, packPriceCents: 273 },
+        },
+      },
+    });
+    const screen = await renderScreen(<PlanFundingScreen />);
+    await flush();
+
+    expect(chargeText(screen, 'addOns')).toContain('$2.73');
+  });
+
   it.each(['ios', 'android'] as const)('names what Happier charges for without web prices on %s', async (os) => {
     offers = () => Response.json({ offers: [] });
     const usd = (amountMinor: number) => ({ interval: 'month', amountMinor, currency: 'usd' });
