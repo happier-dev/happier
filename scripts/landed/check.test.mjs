@@ -481,7 +481,9 @@ test('lands generated files unless somebody changed them since, and points the r
   assert.deepEqual(['a.json', 'b.json', 'c.json'].map(path => git('show', `${made}:${path}`)), ['kept\nmade\n', 'kept\nmade\n', 'made\n'], 'all files as they were made, and nothing that landed since');
   assert.deepEqual([at(`${made}^1`), at(`${made}^2`)], [sha, first], 'after its source and after the one before, so that Git only moves it forward');
   assert.match(execFileSync('git', ['reflog', 'show', 'refs/p03/generated-current'], { cwd: repo, encoding: 'utf8' }), new RegExp(made.slice(0, 7), 'u'), 'its reader watches the reflog');
-  assert.match(await land({}, landed, home, true, false), /generated-current stays: not every generator ran/u);
+  assert.match(await land({}, landed, home, true, { needed: ['plugins.ts'], site: [] }), /generated-current stays: not every generator ran/u);
+  assert.match(await land({}, landed, home, true, { needed: [], site: ['route-meta.mjs'] }), /generated-current is at \w+, made of \w+, with older files of route-meta\.mjs$/u);
+  assert.equal(at(`${current()[0]}^1`), landed, 'a website text holds up no package');
 });
 
 test('keeps the failed generated landing visible at the same revision', async t => {

@@ -145,7 +145,10 @@ async function generated({ entry, sha, tell }) {
   if (safe.length) git('reset', '--quiet');
   const failures = new Map(failed.map(({ name, reason, file }) => [`${name}: ${reason}`, { file: file ?? /(?:apps|packages|scripts)\/[\w./@-]+\.\w+/u.exec(reason)?.[0], text: `generator ${name}: ${reason}` }]));
   const events = compare(entry, { failures }, sha, 'generated');
-  Object.assign(entry, { sha, notes: [`${safe.length} generated files were out of date`, `${Math.round((Date.now() - started) / 1000)} s${longest ? `, longest ${longest[2]} ${longest[1]} s` : ''}`] });
+  // The website and the docs are built from these files alone. No package or app needs them.
+  const ofSite = ({ writes }) => writes.every(start => /^apps\/(?:website|docs)\//u.test(start));
+  const missing = { needed: failed.filter(one => !ofSite(one)).map(({ name }) => name), site: [...new Set(failed.filter(ofSite).map(({ name }) => name))] };
+  Object.assign(entry, { sha, missing, notes: [`${safe.length} generated files were out of date`, `${Math.round((Date.now() - started) / 1000)} s${longest ? `, longest ${longest[2]} ${longest[1]} s` : ''}`] });
   tell({ events, patches });
 }
 
@@ -1133,7 +1136,7 @@ async function follow(folder) {
       if (run.code !== 0) state[name] = { failures: {}, ...state[name], stopped: tail(readFileSync(errors, 'utf8')) || run.reason };
       let still = run.code !== 0 && state[name].stopped;
       if (run.code === 0 && patches) {
-        landing = await land(patches, state[name].sha, folder, lands, !Object.keys(state[name].failures).length).catch(error => `generated files NOT landed: ${error.message}`);
+        landing = await land(patches, state[name].sha, folder, lands, state[name].missing).catch(error => `generated files NOT landed: ${error.message}`);
         if (/not landed/iu.test(landing)) state[name].notLanded = `${landing} (${Object.keys(patches).join(', ')})`.replace(/\s*\n\s*/gu, ' | ');
         else {
           state[name].landed = state[name].sha;
@@ -1175,8 +1178,8 @@ const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
 /** Points CURRENT, on origin and in this checkout where repo-dev reads it, at a source with the generated files made from it.
  *  The landed commit is no such thing: others land source while the files are made. So this makes a commit of its own. The one
  *  before is its second parent, and without force Git only moves the ref forward. */
-async function moveCurrent(patches, sha, folder, complete) {
-  if (!complete) return `; ${CURRENT} stays: not every generator ran`;
+async function moveCurrent(patches, sha, folder, { needed, site }) {
+  if (needed.length) return `; ${CURRENT} stays: not every generator ran`;
   const patch = join(folder, 'generated.all.patch');
   writeFileSync(patch, Object.values(patches).join(''));
   const run = await sh(`set -e
@@ -1190,12 +1193,12 @@ async function moveCurrent(patches, sha, folder, complete) {
     git push -q --no-follow-tags origin "$made:${CURRENT}"
     git -c core.logAllRefUpdates=always fetch -q --no-tags --no-write-fetch-head --no-auto-maintenance origin ${CURRENT}:${CURRENT}
     echo "$made"`, { env: { GIT_INDEX_FILE: join(folder, 'generated.index') } });
-  return run.code === 0 ? `; ${CURRENT} is at ${run.output.trim().slice(-40, -29)}, made of ${sha.slice(0, 11)}` : `; ${CURRENT} stays: ${(run.output.trim() || run.reason).replace(/\s*\n\s*/gu, ' | ').slice(0, 600)}`;
+  return run.code === 0 ? `; ${CURRENT} is at ${run.output.trim().slice(-40, -29)}, made of ${sha.slice(0, 11)}${site.length ? `, with older files of ${site.join(', ')}` : ''}` : `; ${CURRENT} stays: ${(run.output.trim() || run.reason).replace(/\s*\n\s*/gu, ' | ').slice(0, 600)}`;
 }
 
 /** Lands the generated files that nobody changed since they were made. The next revision makes the others again. */
-export async function land(patches, sha, folder, really = true, complete = true) {
-  const current = really ? await moveCurrent(patches, sha, folder, complete) : '';
+export async function land(patches, sha, folder, really = true, missing = { needed: [], site: [] }) {
+  const current = really ? await moveCurrent(patches, sha, folder, missing) : '';
   if (!Object.keys(patches).length) return `the generated files were current at ${sha.slice(0, 11)}${current}`;
   git('fetch', '-q', '--no-tags', 'origin', `+refs/heads/v0.3:${NEWEST}`);
   const moved = new Set(lines(git('diff', '--no-renames', '--name-only', sha, NEWEST)));
