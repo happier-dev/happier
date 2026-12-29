@@ -1605,20 +1605,31 @@ describe('TeamAuthEntrySurface', () => {
         expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(1);
     });
 
-    it('retries an outcome-unknown invitation acceptance without requiring a second Join confirmation', async () => {
+    it.each([
+        { authority: 'token', answer: { status: 502 }, expectedFailure: 'unknown', outcome: 'already_member' },
+        { authority: 'token', answer: { status: 503 }, expectedFailure: 'unknown', outcome: 'already_member' },
+        { authority: 'token', answer: { dispatchThenFail: true }, expectedFailure: 'outcome_unknown', outcome: 'already_member' },
+        { authority: 'continuation', answer: { dispatchThenFail: true }, expectedFailure: 'outcome_unknown', outcome: 'already_member' },
+        { authority: 'token', answer: { status: 403, body: { error: 'team_forbidden' } }, expectedFailure: 'forbidden', outcome: 'joined' },
+    ] as const)('offers Try again for an invitation acceptance failure ($authority, $answer) and reopens the same offer', async ({
+        authority, answer, expectedFailure, outcome,
+    }) => {
         entryScope = 'invitation';
-        // The request crosses the network before its response is lost; real
-        // transport classification must produce outcome_unknown and permit recovery.
-        acceptHttpResponse
-            .mockReturnValueOnce({ dispatchThenFail: true })
-            .mockReturnValueOnce({ body: TeamInvitationAcceptResultV1Schema.parse({ outcome: 'already_member', teamId: 'team-1' }) });
+        acceptHttpResponse.mockReturnValueOnce(answer).mockReturnValueOnce({
+            body: TeamInvitationAcceptResultV1Schema.parse({ outcome, teamId: 'team-1' }),
+        });
+        if (authority === 'continuation') {
+            entryInvitationPreview = activePreview();
+            authorityFetch.mockImplementation(async () => readyResponse('invitation', 'verification_required'));
+        }
+        const admission = authority === 'continuation'
+            ? { continuation: { v: 1, kind: 'post_auth_invitation', reference: 'oauth_pending_exact_1', teamId: 'team-1' } as const }
+            : { token: 'C'.repeat(43) };
+        const accountScope = { serverId: homeId, accountId: 'account-1' };
         const onAdmissionComplete = vi.fn();
         const screen = await renderScreen(
             <TeamAuthEntrySurface
-                invitation={{
-                    token: 'C'.repeat(43),
-                    accountScope: { serverId: homeId, accountId: 'account-1' },
-                }}
+                invitation={{ ...admission, accountScope }}
                 target={target}
                 onSelectAction={() => {}}
                 onAdmissionComplete={onAdmissionComplete}
@@ -1626,18 +1637,20 @@ describe('TeamAuthEntrySurface', () => {
         );
         await waitForTestId(screen, 'team-auth-entry-ready');
         await screen.pressByTestIdAsync('team-auth-entry-join');
-        const unknown = await waitForTestId(screen, 'team-auth-entry-admission-failure-outcome_unknown');
-        expect(unknown.props.accessibilityLiveRegion).toBe('polite');
-        expect(screen.getTextContent()).toContain('We could not confirm whether you joined');
-        await screen.pressByTestIdAsync('team-auth-entry-admission-failure-outcome_unknown-action');
+        const failureId = `team-auth-entry-admission-failure-${expectedFailure}`;
+        const failure = await waitForTestId(screen, failureId);
+        expect(failure.props.accessibilityLiveRegion).toBe('polite');
+        expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(1);
+        await screen.pressByTestIdAsync(`${failureId}-action`);
 
-        expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(2);
         await waitForTestId(screen, 'team-auth-entry-admission-complete');
+        expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(2);
+        for (const request of home.requestsFor(ACCEPT_PATH)) {
+            expect(request).toMatchObject({ serverUrl: 'https://home.example.test', input: { v: 1, ...admission } });
+            expect(request.token && parseToken(request.token)).toBe(accountScope.accountId);
+        }
         await screen.pressByTestIdAsync('team-auth-entry-admission-complete-action');
-        expect(onAdmissionComplete).toHaveBeenCalledWith({
-            outcome: 'already_member',
-            teamId: 'team-1',
-        });
+        expect(onAdmissionComplete).toHaveBeenCalledWith({ outcome, teamId: 'team-1' });
     });
 
     describe('account-service sign-in handoff', () => {

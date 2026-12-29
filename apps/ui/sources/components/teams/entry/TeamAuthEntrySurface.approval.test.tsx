@@ -206,14 +206,14 @@ describe('TeamAuthEntrySurface admission confirmation', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId('team-join-preview-role')).not.toBeNull());
     });
 
-    it('presents a reachable admission request failure without claiming the Home is offline', async () => {
+    it('offers a retry after a server error without claiming the Home is offline', async () => {
         const { t } = await import('@/text');
         const serverId = await addTeamHome(false);
         harness.answer(serverId, ACCEPT_PATH, { status: 500, body: { error: 'internal_error' } });
         const screen = await renderJoin(serverId, () => {});
         await screen.pressByTestIdAsync('team-auth-entry-join');
         await waitForHomeGovernance(() => expect(screen.findByTestId('team-auth-entry-admission-failure-unknown')).not.toBeNull());
-        expect(screen.getTextContent()).toContain(t('common.error'));
+        expect(screen.getTextContent()).toContain(t('errors.serverError'));
         expect(screen.getTextContent()).not.toContain(t('teams.join.offlineTitle'));
         expect(screen.getTextContent()).not.toContain(t('teams.join.offlineBody'));
 

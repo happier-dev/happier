@@ -277,7 +277,7 @@ function admissionFailureTitle(failure: HomeDomainFailure): string {
         case 'unreachable':
             return t('teams.join.offlineTitle');
         case 'unknown':
-            return t('common.error');
+            return t('errors.serverError');
         case 'unsupported':
         case 'invalid':
             return t('teams.join.updateRequiredTitle');
@@ -1111,11 +1111,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                 reason={admissionState.failure.kind === 'unreachable'
                     ? t('teams.join.offlineBody')
                     : undefined}
-                action={(admissionState.failure.retryable
-                    || admissionState.failure.kind === 'outcome_unknown') ? {
-                    label: t('teams.join.retry'),
-                    onPress: retryAdmission,
-                } : undefined}
+                action={{ label: t('teams.join.retry'), onPress: retryAdmission }}
                 accessibilitySemantics="status"
             />
         ) : admissionState.kind === 'approval_refused' ? (
@@ -1290,11 +1286,11 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                 title={named?.title ?? (updateRequired
                     ? t('teams.join.updateRequiredTitle')
                     : isOffline
-                        ? t('common.error')
+                        ? t('teams.errors.loadFailed')
                         : isIncompatible
                             ? t('teams.unavailable.title')
                             : t('teams.errors.notFound'))}
-                subtitle={named?.body ?? (isOffline ? t('teams.errors.loadFailed') : undefined)}
+                subtitle={named?.body}
                 onBack={() => router.replace('/')}
                 primary={retryableTerminal ? { testID: `${testID}-action`, label: t('common.retry'), onPress: retry } : undefined}
                 leave={{ testID: `${testID}-secondary-action` }}
