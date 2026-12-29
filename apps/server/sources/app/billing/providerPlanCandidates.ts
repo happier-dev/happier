@@ -402,13 +402,15 @@ export function projectProviderQueueFacts(value: string | undefined): ProviderQu
     const hasCandidate = !!snapshot?.candidates.length;
     if (!queue) return { state: "recovery_needed", polar: null, revenueCat: null, hasCandidate, duplicateSubscriptions: false };
     const polarCount = queue.polar?.livePlanSubscriptionCount ?? 0;
-    const storeCount = queue.revenueCat?.livePlanSubscriptionCount;
-    // The RevenueCat snapshot can prove a production store plan is live without
-    // enumerating every billed subscription. That one plan still counts against Polar.
-    const storeVerifiedAt = queue.revenueCat ? Date.parse(queue.revenueCat.lastVerifiedAt) : null;
-    const hasStorePlan = storeVerifiedAt !== null && snapshot?.candidates.some(candidate =>
-        isProductionStorePlan(candidate) && (candidate.endsAtMs === null || candidate.endsAtMs > storeVerifiedAt));
-    const duplicateSubscriptions = polarCount + (storeCount ?? Number(Boolean(hasStorePlan))) > 1;
+    // Snapshots written before Store counts could demonstrate one live Store plan alongside Polar.
+    const storeHealth = queue.revenueCat;
+    let storeCount = storeHealth?.livePlanSubscriptionCount ?? 0;
+    if (storeHealth && storeHealth.livePlanSubscriptionCount === null) {
+        const verifiedAt = Date.parse(storeHealth.lastVerifiedAt);
+        storeCount = Number(snapshot?.candidates.some(candidate => isProductionStorePlan(candidate)
+            && (candidate.endsAtMs === null || candidate.endsAtMs > verifiedAt)));
+    }
+    const duplicateSubscriptions = polarCount + storeCount > 1;
     return { state: "verified", polar: queue.polar, revenueCat: queue.revenueCat, hasCandidate, duplicateSubscriptions };
 }
 

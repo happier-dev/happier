@@ -170,6 +170,7 @@ export function deriveRevenueCatFacts(
     planCandidates: readonly DerivedPlanFacts[]; subscriberTerms: readonly SubscriberTerm[];
     paid: DerivedPaidPlans; refundedPaidPlans: readonly PaidPlan[]; standaloneSupporterPurchasedAt: number | null;
     refundedStandaloneSupporterPurchaseDates: readonly number[];
+    queue: Readonly<{ livePlanSubscriptionCount: number; cancelling: boolean; cancelAt: string | null }>;
 } {
     const sandboxEarns = options.sandboxEarnsSupporter === true;
     const planOrder = plans.map(({ id }) => id);
@@ -177,6 +178,9 @@ export function deriveRevenueCatFacts(
     const planCandidates: DerivedPlanFacts[] = [];
     const lastPeriodByStore = new Map<string, number>();
     const subscriberTerms: SubscriberTerm[] = [];
+    const liveOwnedStores = new Set<"app_store" | "play">();
+    let cancelling = false;
+    let cancelAt: Date | null = null;
     const paidPlans: PaidPlan[] = [];
     const refundedPaidPlans: PaidPlan[] = [];
     let standaloneSupporterPurchasedAt: number | null = null;
@@ -243,6 +247,11 @@ export function deriveRevenueCatFacts(
         if (candidate && (live || unconfirmed)) planCandidates.push(candidate);
         if (candidate && endsAt) lastPeriodByStore.set(candidate.source, Math.max(endsAt.getTime(), lastPeriodByStore.get(candidate.source) ?? 0));
         const ownPurchase = plan && !sandbox && subscription?.ownership_type?.toLowerCase() !== "family_shared" ? subscription : null;
+        if (ownPurchase && live) liveOwnedStores.add(store);
+        if (plan && live && !sandbox && subscription?.unsubscribe_detected_at) {
+            cancelling = true;
+            if (endsAt && (!cancelAt || endsAt < cancelAt)) cancelAt = endsAt;
+        }
         if (ownPurchase && live && (expiry === null || expiry > now)) subscriberTerms.push({ planId: kind, endsAt: expiry });
         if (ownPurchase) {
             if (!live) paidEnds.push(ownPurchase.refunded_at ? new Date(ownPurchase.refunded_at) : endsAt);
@@ -273,5 +282,6 @@ export function deriveRevenueCatFacts(
         ...combineBillingFacts(facts, planOrder), planCandidates: currentCandidates, subscriberTerms,
         paid: { plans: paidPlans, endedAt: latestDate(paidEnds) }, refundedPaidPlans, standaloneSupporterPurchasedAt,
         refundedStandaloneSupporterPurchaseDates,
+        queue: { livePlanSubscriptionCount: liveOwnedStores.size, cancelling, cancelAt: cancelAt?.toISOString() ?? null },
     };
 }

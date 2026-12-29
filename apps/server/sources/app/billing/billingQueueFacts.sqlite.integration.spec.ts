@@ -84,7 +84,7 @@ describe("Billing queue facts", () => {
         await reconcileBillingForRef(account.id, { env, revenueCat, now: () => now });
         const [row] = await inTx(tx => readBillingQueueFactsInTx(tx, { accountIds: [account.id] }));
         expect(row?.provider).toMatchObject({ state: "verified", polar: null, revenueCat: {
-            lastVerifiedAt: now.toISOString(), statuses: null, livePlanSubscriptionCount: null,
+            lastVerifiedAt: now.toISOString(), statuses: null, livePlanSubscriptionCount: 1,
             pastDue: null, cancelling: true, cancelAt: expires,
         } });
         expect(row?.issueReasons).not.toContain("duplicate_subscriptions");
@@ -114,6 +114,65 @@ describe("Billing queue facts", () => {
         await reconcileBillingForRef(account.id, { env, polar, revenueCat, now: () => now });
         const [doubleBilled] = await inReadSnapshot(tx => readBillingQueueFactsInTx(tx, { accountIds: [account.id] }));
         expect(doubleBilled?.issueReasons).toContain("duplicate_subscriptions");
+    });
+
+    it("puts verified plans owned in both stores in the duplicate subscription queue", async () => {
+        const now = new Date("2026-12-04T20:00:00Z");
+        const appleProduct = "plus.monthly";
+        const playProduct = "pro:monthly";
+        const vaultProduct = "vault.monthly";
+        const env = { HAPPIER_PLANS__CONFIG: JSON.stringify({
+            ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
+            plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.map(plan => ({
+                ...plan, prices: plan.prices.map(price => ({
+                    ...price, storeProductId: plan.id === "plus" ? appleProduct : playProduct,
+                })),
+            })),
+        }) };
+        const account = await db.account.create({ data: { id: randomUUID(), publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        const term = {
+            purchase_date: now.toISOString(), expires_date: "2027-01-04T20:00:00Z",
+            is_sandbox: false, ownership_type: "PURCHASED", refunded_at: null,
+            grace_period_expires_date: null, unsubscribe_detected_at: null,
+        };
+        const google = { ...term, store: "play_store" };
+        const baseSubscriber = {
+            entitlements: {
+                plus: { product_identifier: appleProduct }, pro: { product_identifier: playProduct },
+                backup_vault: { product_identifier: vaultProduct },
+            },
+            subscriptions: { [appleProduct]: { ...term, store: "app_store" }, [vaultProduct]: google },
+            non_subscriptions: {},
+        };
+        let reads = 0;
+        const reconcile = async (subscription?: typeof google) => {
+            await reconcileBillingForRef(account.id, { env, now: () => now, revenueCat: {
+                readSubscriber: async () => {
+                    reads++;
+                    return { ...baseSubscriber, subscriptions: {
+                        ...baseSubscriber.subscriptions, ...(subscription ? { [playProduct]: subscription } : {}),
+                    } };
+                },
+            } });
+            const [row] = await inReadSnapshot(tx => readBillingQueueFactsInTx(tx, { accountIds: [account.id] }));
+            return row;
+        };
+        const duplicate = await reconcile(google);
+        expect(duplicate?.issueReasons).toContain("duplicate_subscriptions");
+        expect(duplicate?.provider).toMatchObject({ polar: null, revenueCat: {
+            livePlanSubscriptionCount: 2, statuses: null, pastDue: null,
+        } });
+        const queuePage = await inReadSnapshot(tx => readBillingQueueIssueFactsInTx(tx, { take: 100, selection: "duplicate_subscriptions" }));
+        expect(queuePage.find(row => row.accountId === account.id)?.issueReasons).toContain("duplicate_subscriptions");
+
+        for (const other of [undefined, { ...google, ownership_type: "FAMILY_SHARED" },
+            { ...google, is_sandbox: true }, { ...google, expires_date: "2026-12-04T19:00:00Z" },
+            { ...google, store: "app_store" }]) {
+            const row = await reconcile(other);
+            expect(row?.provider.revenueCat?.livePlanSubscriptionCount).toBe(1);
+            expect(row?.issueReasons).not.toContain("duplicate_subscriptions");
+        }
+        expect(reads).toBe(6);
     });
 
     it("pages readBillingQueueIssueFactsInTx with bounded reads and chunks readBillingQueueFactsInTx above 1,000 IDs", async () => {

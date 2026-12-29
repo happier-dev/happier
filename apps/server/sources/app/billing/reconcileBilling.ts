@@ -34,7 +34,7 @@ import {
     settlePolarCustomerReferralCreditsInTx,
 } from './customerReferralRewards';
 import { isReversedPolarReferralOrder } from "./polarOrderCorrections";
-import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs, isMonthlyRevenueCatPlanProduct, readStoreCoverageEnd, isStoreRenewalUnresolved, isPolarSubscriptionPastDue, readPolarPlanSubscriptionState, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, pickPaidSubscription, qualifiesForSupporterPack, type DerivedPaidPlans, type PaidPlan } from "./billingFacts";
+import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs, isStoreRenewalUnresolved, isPolarSubscriptionPastDue, readPolarPlanSubscriptionState, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, pickPaidSubscription, qualifiesForSupporterPack, type DerivedPaidPlans, type PaidPlan } from "./billingFacts";
 import { isOccupyingPolarSubscription, type SubscriberTerm } from "./subscriberIntake";
 import { latestDate, settleTransferredSubscriberPeriodInTx } from "./subscriberPeriods";
 import { acceptBillingReconcileEpochInTx, clearBillingReconcileEpochInTx, issueBillingReconcileEpochInTx, supersedeBillingReconcileEpochInTx } from "./reconcileEpoch";
@@ -235,42 +235,22 @@ export function deriveBillingFacts(input: Readonly<{
     };
 }
 
-/** Queue health comes from the same raw provider response that Billing just reconciled. */
-function deriveQueueProviderFacts(input: Readonly<{
-    subscriptions: readonly PolarSubscription[]; subscriber: RevenueCatSubscriber | null;
-    polarVerifiedAt: Date | null; revenueCatVerifiedAt: Date | null;
-    plans: PlansConfigV1['plans']; now: Date;
-}>): QueueProviderFacts {
-    const earliest = (values: readonly (string | null | undefined)[]) => values
-        .map(toDate).filter((value): value is Date => value !== null)
-        .sort((left, right) => left.getTime() - right.getTime())[0]?.toISOString() ?? null;
-    const planSubscriptions = input.subscriptions.filter(subscription => readPolarAccountPlanFacts(subscription, input.plans) !== null);
+function derivePolarQueueHealth(
+    subscriptions: readonly PolarSubscription[], plans: PlansConfigV1['plans'], verifiedAt: Date,
+): QueueProviderHealth {
+    const planSubscriptions = subscriptions.filter(subscription => readPolarAccountPlanFacts(subscription, plans) !== null);
     const live = planSubscriptions.filter(subscription => LIVE_SUBSCRIPTION_STATUSES.has(subscription.status));
-    const polar: QueueProviderHealth | null = input.polarVerifiedAt ? {
-        lastVerifiedAt: input.polarVerifiedAt.toISOString(), statuses: [...new Set(planSubscriptions.map(subscription => subscription.status))].sort(),
+    const cancelling = live.filter(subscription => subscription.cancel_at_period_end === true);
+    const cancelAt = cancelling.map(subscription => toDate(subscription.current_period_end))
+        .filter((value): value is Date => value !== null)
+        .sort((left, right) => left.getTime() - right.getTime())[0]?.toISOString() ?? null;
+    return {
+        lastVerifiedAt: verifiedAt.toISOString(), statuses: [...new Set(planSubscriptions.map(subscription => subscription.status))].sort(),
         livePlanSubscriptionCount: live.length,
         pastDue: live.some(isPolarSubscriptionPastDue),
-        cancelling: live.some(subscription => subscription.cancel_at_period_end === true),
-        cancelAt: earliest(live.filter(subscription => subscription.cancel_at_period_end === true)
-            .map(subscription => subscription.current_period_end)),
-    } : null;
-    const storeSubscriptions = Object.entries(input.subscriber?.entitlements ?? {})
-        .flatMap(([kind, { product_identifier: productId }]) => {
-            const plan = input.plans.find(({ id }) => id === kind);
-            const subscription = input.subscriber?.subscriptions[productId];
-            return plan && subscription && !subscription.is_sandbox && !subscription.refunded_at
-                && isMonthlyRevenueCatPlanProduct(plan, subscription.store, productId) ? [subscription] : [];
-        });
-    const cancellingStore = storeSubscriptions.flatMap(subscription => {
-        const endsAt = readStoreCoverageEnd(subscription);
-        return subscription.unsubscribe_detected_at && (!endsAt || endsAt > input.now) ? [{ endsAt }] : [];
-    });
-    const revenueCat: QueueProviderHealth | null = input.revenueCatVerifiedAt ? {
-        lastVerifiedAt: input.revenueCatVerifiedAt.toISOString(), statuses: null, livePlanSubscriptionCount: null, pastDue: null,
-        cancelling: cancellingStore.length > 0,
-        cancelAt: earliest(cancellingStore.map(({ endsAt }) => endsAt?.toISOString())),
-    } : null;
-    return { polar, revenueCat };
+        cancelling: cancelling.length > 0,
+        cancelAt,
+    };
 }
 
 export function activePlanGrantWhere(accountId: string, now: Date) {
@@ -431,9 +411,9 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         } : null;
         const backupVault = isAccountIdForStorageKey(id) && backupVaultConfig && deps.polar
             ? readPolarBackupVaultSubscription(subscriptions, backupVaultConfig) : undefined;
-        const queue = deriveQueueProviderFacts({ subscriptions, subscriber, plans, now,
-            polarVerifiedAt: polarRead?.verifiedAt ?? null, revenueCatVerifiedAt: storeRead?.verifiedAt ?? null });
-        return { id, polar: deriveBillingFacts({ subscriptions, orders, plans }), queue,
+        const polarHealth = polarRead ? derivePolarQueueHealth(subscriptions, plans, polarRead.verifiedAt) : null;
+        const revenueCatVerifiedAt = storeRead?.verifiedAt ?? null;
+        return { id, polar: deriveBillingFacts({ subscriptions, orders, plans }), polarHealth, revenueCatVerifiedAt,
             addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber, checkoutOrder, customer };
     };
     const [first, ...rest] = refs;
@@ -473,7 +453,13 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             sandboxEarnsSupporter: sandboxSupporterRefs.has(id),
             supporterRefunds,
         });
-        return { ...snapshot, revenueCat, polarSupporter: polar.supporter,
+        const queue: QueueProviderFacts = {
+            polar: snapshot.polarHealth,
+            revenueCat: snapshot.revenueCatVerifiedAt ? {
+                lastVerifiedAt: snapshot.revenueCatVerifiedAt.toISOString(), statuses: null, pastDue: null, ...revenueCat.queue,
+            } : null,
+        };
+        return { ...snapshot, revenueCat, queue, polarSupporter: polar.supporter,
             subscriberFacts: {
                 terms: [...polar.subscriberTerms, ...revenueCat.subscriberTerms],
                 paid: pickPaidSubscription([polar.paid, revenueCat.paid], table.planOrder),
