@@ -9,6 +9,7 @@ import test from 'node:test';
 
 import { allocateAvailableLocalhostPort } from './testkit/core/ephemeral_port.mjs';
 import { spawnTestProcess } from './testkit/core/spawn_test_process.mjs';
+import { buildStubHappierServerSetSource } from './testkit/core/stub_happier_cli_server_set.mjs';
 import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 import { SOURCE_REVISION_TREE_MARKER, resolveSourceRevisionCliRuntimeFlags } from '../../../packages/cli-common/sourceRuntimeDependencies.mjs';
 import { resolveStackCredentialPaths } from './utils/auth/credentials_paths.mjs';
@@ -128,6 +129,8 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+const args = process.argv.slice(2);
+${buildStubHappierServerSetSource()}
 const launch = () => spawn(process.execPath, ${JSON.stringify([
     ...resolveSourceRevisionCliRuntimeFlags(entrypoint), entrypoint, 'daemon', 'start-sync',
   ])}, { stdio: 'ignore' }).unref();
