@@ -3344,13 +3344,12 @@ Pending approval is not a submitted report; a refusal does not open a fallback
 that could bypass the decision. A headless caller cannot manufacture the client
 host or diagnostic collection for another Home.
 
-The existing draft validator still requires `acceptedPrivacyNotice: true` when
-diagnostics are included, even if approval is explicitly waived. That operand
-records an acknowledgement, not proof of who supplied it. Review shows the
-diagnostic selection and acknowledgement; raw submission operands and pasted
-diagnostics use the existing live-only approval custody. Crash reporting and
-replay retain their separate preference. These are unreleased development-source
-contracts; registration does not establish loaded-client or released availability.
+The report form explains who receives the report and diagnostics. The Action
+review shows the diagnostic selection, and the answering client sets the legacy
+`acceptedPrivacyNotice` field for diagnostic submissions after policy admits the
+send. Raw submission operands and pasted diagnostics use the existing live-only
+approval custody. Crash reporting and replay retain their separate preference.
+These are unreleased development-source contracts.
 
 ### Home and Team administration workflows (development)
 

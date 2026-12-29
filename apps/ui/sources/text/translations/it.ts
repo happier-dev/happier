@@ -5003,17 +5003,13 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       },
       consent: {
         title: "Prima di inviare",
-        understandTitle: "Condividi questa segnalazione e i dati diagnostici selezionati",
         understandSubtitle: "Il testo della segnalazione è pubblico. Gli allegati diagnostici vengono inviati privatamente ai manutentori di Happier. I log della sessione possono includere estratti delle conversazioni.",
       },
       validation: {
         titleTooShort: ({ min }: { min: number }) => `Il titolo deve contenere almeno ${min} caratteri.`,
         summaryTooShort: ({ min }: { min: number }) => `Il riepilogo deve contenere almeno ${min} caratteri.`,
-        privacyRequired: 'Per includere la diagnostica serve il consenso sulla privacy.',
         missingTitle: 'Titolo mancante',
         incompleteReport: 'Segnalazione incompleta',
-        privacyRequiredTitle: 'Consenso sulla privacy richiesto',
-        privacyRequiredMessage: 'Conferma l’informativa sulla privacy per includere diagnostica e log.',
       },
       submit: {
         requiredFieldsHint:

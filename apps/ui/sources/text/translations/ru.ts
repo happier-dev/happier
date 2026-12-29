@@ -4532,17 +4532,13 @@ export const ru: TranslationStructure = {
       },
       consent: {
         title: "Перед отправкой",
-        understandTitle: "Поделиться этим отчётом и выбранными диагностическими данными",
         understandSubtitle: "Текст отчёта общедоступен. Диагностические вложения отправляются приватно сопровождающим Happier. Логи сессии могут содержать фрагменты разговоров.",
       },
       validation: {
         titleTooShort: ({ min }: { min: number }) => `Заголовок должен содержать не менее ${min} символов.`,
         summaryTooShort: ({ min }: { min: number }) => `Описание должно содержать не менее ${min} символов.`,
-        privacyRequired: 'Чтобы приложить диагностику, нужно согласие на обработку данных.',
         missingTitle: 'Нет заголовка',
         incompleteReport: 'Отчёт не заполнен',
-        privacyRequiredTitle: 'Требуется согласие на обработку данных',
-        privacyRequiredMessage: 'Подтвердите уведомление о конфиденциальности, чтобы приложить диагностику и журналы.',
       },
       submit: {
         requiredFieldsHint:

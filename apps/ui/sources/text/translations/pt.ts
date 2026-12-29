@@ -4860,17 +4860,13 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       },
       consent: {
         title: "Antes de enviar",
-        understandTitle: "Compartilhar este relato e os diagnósticos selecionados",
         understandSubtitle: "O texto do relato é público. Os anexos de diagnóstico são enviados de forma privada aos mantenedores do Happier. Os logs de sessão podem incluir trechos de conversas.",
       },
       validation: {
         titleTooShort: ({ min }: { min: number }) => `O título deve ter pelo menos ${min} caracteres.`,
         summaryTooShort: ({ min }: { min: number }) => `O resumo deve ter pelo menos ${min} caracteres.`,
-        privacyRequired: 'É necessário o consentimento de privacidade para incluir diagnósticos.',
         missingTitle: 'Título em falta',
         incompleteReport: 'Relatório incompleto',
-        privacyRequiredTitle: 'Consentimento de privacidade necessário',
-        privacyRequiredMessage: 'Confirme o aviso de privacidade para incluir diagnósticos e registos.',
       },
       submit: {
         requiredFieldsHint:

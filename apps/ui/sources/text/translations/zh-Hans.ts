@@ -4600,17 +4600,13 @@ export const zhHans: TranslationStructure = {
       },
       consent: {
         title: "发送前",
-        understandTitle: "分享此报告和所选诊断信息",
         understandSubtitle: "报告文字会公开。诊断附件会以非公开方式发送给 Happier 维护者。会话日志可能包含对话片段。",
       },
       validation: {
         titleTooShort: ({ min }: { min: number }) => `标题至少需要 ${min} 个字符。`,
         summaryTooShort: ({ min }: { min: number }) => `摘要至少需要 ${min} 个字符。`,
-        privacyRequired: '包含诊断信息需要同意隐私声明。',
         missingTitle: '缺少标题',
         incompleteReport: '报告不完整',
-        privacyRequiredTitle: '需要同意隐私声明',
-        privacyRequiredMessage: '请确认隐私声明，以包含诊断信息和日志。',
       },
       submit: {
         requiredFieldsHint: "填写必填项后才能提交。",

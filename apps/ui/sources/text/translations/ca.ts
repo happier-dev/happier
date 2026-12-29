@@ -4619,17 +4619,13 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             },
             consent: {
                 title: "Abans d’enviar",
-                understandTitle: "Comparteix aquest informe i els diagnòstics seleccionats",
                 understandSubtitle: "El text de l’informe és públic. Els adjunts de diagnòstic s’envien de manera privada als mantenidors de Happier. Els registres de sessió poden incloure fragments de converses.",
             },
             validation: {
               titleTooShort: ({ min }: { min: number }) => `El títol ha de tenir almenys ${min} caràcters.`,
               summaryTooShort: ({ min }: { min: number }) => `El resum ha de tenir almenys ${min} caràcters.`,
-              privacyRequired: 'Cal el consentiment de privadesa per incloure diagnòstics.',
               missingTitle: 'Falta el títol',
               incompleteReport: 'Informe incomplet',
-              privacyRequiredTitle: 'Cal el consentiment de privadesa',
-              privacyRequiredMessage: 'Confirma l’avís de privadesa per incloure diagnòstics i registres.',
             },
             submit: {
                 requiredFieldsHint: 'Completa els camps obligatoris per habilitar l’enviament.',

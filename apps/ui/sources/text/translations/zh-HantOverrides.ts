@@ -3738,7 +3738,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         composer: {
             consent: {
                 title: "送出前",
-                understandTitle: "分享此回報與選取的診斷資訊",
                 understandSubtitle: "回報文字會公開。診斷附件會以非公開方式傳送給 Happier 維護者。工作階段記錄可能包含對話片段。",
             },
             issueDetails: {

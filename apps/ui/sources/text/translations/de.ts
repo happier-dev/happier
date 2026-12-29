@@ -4454,17 +4454,13 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             },
             consent: {
                 title: "Vor dem Senden",
-                understandTitle: "Diesen Bericht und die ausgewählten Diagnosedaten teilen",
                 understandSubtitle: "Der Berichtstext ist öffentlich. Diagnoseanhänge werden privat an die Happier-Maintainer gesendet. Session-Logs können Gesprächsauszüge enthalten.",
             },
             validation: {
               titleTooShort: ({ min }: { min: number }) => `Der Titel muss mindestens ${min} Zeichen lang sein.`,
               summaryTooShort: ({ min }: { min: number }) => `Die Zusammenfassung muss mindestens ${min} Zeichen lang sein.`,
-              privacyRequired: 'Für Diagnosedaten ist die Datenschutz-Zustimmung erforderlich.',
               missingTitle: 'Titel fehlt',
               incompleteReport: 'Bericht unvollständig',
-              privacyRequiredTitle: 'Datenschutz-Zustimmung erforderlich',
-              privacyRequiredMessage: 'Bestätige den Datenschutzhinweis, um Diagnosedaten und Protokolle einzuschließen.',
             },
             submit: {
                 requiredFieldsHint: 'Fülle die Pflichtfelder aus, um senden zu können.',

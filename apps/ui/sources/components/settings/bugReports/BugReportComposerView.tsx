@@ -219,11 +219,7 @@ export const BugReportComposerView = React.memo(function BugReportComposerView(p
         onPreviewDiagnostics={model.handlePreviewDiagnostics}
         previewDisabled={model.previewDisabled}
       />
-      <BugReportConsentSection
-        acceptedPrivacyNotice={model.acceptedPrivacyNotice}
-        onAcceptedPrivacyNoticeChange={model.setAcceptedPrivacyNotice}
-        errorText={model.includeDiagnostics ? model.fieldErrors.privacy : undefined}
-      />
+      <BugReportConsentSection />
       <ItemGroup surface="none">
         <SectionContentRow showDivider={false}>
           <View style={submitRowStyle}>

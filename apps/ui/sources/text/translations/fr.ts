@@ -4637,17 +4637,13 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       },
       consent: {
         title: "Avant l’envoi",
-        understandTitle: "Partager ce rapport et les diagnostics sélectionnés",
         understandSubtitle: "Le texte du rapport est public. Les pièces jointes de diagnostic sont envoyées en privé aux mainteneurs de Happier. Les logs de session peuvent contenir des extraits de conversation.",
       },
       validation: {
         titleTooShort: ({ min }: { min: number }) => `Le titre doit contenir au moins ${min} caractères.`,
         summaryTooShort: ({ min }: { min: number }) => `Le résumé doit contenir au moins ${min} caractères.`,
-        privacyRequired: 'Le consentement de confidentialité est requis pour inclure les diagnostics.',
         missingTitle: 'Titre manquant',
         incompleteReport: 'Rapport incomplet',
-        privacyRequiredTitle: 'Consentement de confidentialité requis',
-        privacyRequiredMessage: 'Confirme l’avis de confidentialité pour inclure les diagnostics et les journaux.',
       },
       submit: {
         requiredFieldsHint:

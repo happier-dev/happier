@@ -5160,17 +5160,13 @@ export const ja: TranslationStructure = {
       },
       consent: {
         title: "送信する前に",
-        understandTitle: "この報告と選択した診断情報を共有する",
         understandSubtitle: "報告の文章は公開されます。診断の添付ファイルは Happier のメンテナーに非公開で送信されます。セッションログには会話の抜粋が含まれることがあります。",
       },
       validation: {
         titleTooShort: ({ min }: { min: number }) => `タイトルは${min}文字以上で入力してください。`,
         summaryTooShort: ({ min }: { min: number }) => `要約は${min}文字以上で入力してください。`,
-        privacyRequired: '診断情報を含めるには、プライバシーへの同意が必要です。',
         missingTitle: 'タイトルがありません',
         incompleteReport: 'レポートが未完成です',
-        privacyRequiredTitle: 'プライバシーへの同意が必要です',
-        privacyRequiredMessage: '診断情報とログを含めるには、プライバシー通知を確認してください。',
       },
       submit: {
         requiredFieldsHint: "必須項目を入力すると送信できるようになります。",

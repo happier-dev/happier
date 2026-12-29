@@ -59,7 +59,7 @@ describe('bug report Submit Action admission', () => {
     } as unknown as ActionExecutorDeps;
     const executor = createActionExecutor(deps);
     const privateInput = { ...input, pastedCliDoctorSnapshotJson: 'private diagnostic text',
-      draft: { ...draft, includeDiagnostics: true, diagnosticsKinds: ['daemon'], acceptedPrivacyNotice: true,
+      draft: { ...draft, includeDiagnostics: true, diagnosticsKinds: ['daemon'], acceptedPrivacyNotice: false,
         title: 'Confidential customer acquisition', summary: 'Unannounced contractual terms',
         currentBehavior: 'private form detail' } };
     const pending = executor.execute('bugreport.submit', privateInput, { surface: 'agent', authority: 'account_automation',
@@ -72,7 +72,9 @@ describe('bug report Submit Action admission', () => {
     const review = describeApprovalActionFields({ actionId: request.actionId, actionArgs: request.actionArgs, preview: request.preview });
     expect(review.unrepresentable).toBeNull();
     expect(request.actionArgs).toMatchObject({ destination: input.destination, draft: {
-      acceptedPrivacyNotice: true, diagnosticsKinds: ['daemon'] }, pastedCliDoctorSnapshotJson: '[supplied privately]' });
+      diagnosticsKinds: ['daemon'] }, pastedCliDoctorSnapshotJson: '[supplied privately]' });
+    expect.soft(request.actionArgs).not.toHaveProperty('draft.acceptedPrivacyNotice');
+    expect.soft(review.rows.map(row => row.path)).not.toContain('draft.acceptedPrivacyNotice');
     if (decision === 'canceled') await coordinator.resolveBlockingDecision({ artifactId: 'submit-approval',
       request: { ...settleApprovalRequestReplayInputs(request), status: 'canceled' }, decision: 'reject' });
     else await coordinator.resolveBlockingDecision({ artifactId: 'submit-approval', request,

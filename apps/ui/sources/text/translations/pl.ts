@@ -4662,17 +4662,13 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       },
       consent: {
         title: "Przed wysłaniem",
-        understandTitle: "Udostępnij to zgłoszenie i wybrane dane diagnostyczne",
         understandSubtitle: "Treść zgłoszenia jest publiczna. Załączniki diagnostyczne są wysyłane prywatnie do opiekunów Happier. Logi sesji mogą zawierać fragmenty rozmów.",
       },
       validation: {
         titleTooShort: ({ min }: { min: number }) => `Tytuł musi mieć co najmniej ${min} znaki.`,
         summaryTooShort: ({ min }: { min: number }) => `Podsumowanie musi mieć co najmniej ${min} znaki.`,
-        privacyRequired: 'Dołączenie diagnostyki wymaga zgody dotyczącej prywatności.',
         missingTitle: 'Brak tytułu',
         incompleteReport: 'Niepełne zgłoszenie',
-        privacyRequiredTitle: 'Wymagana zgoda dotycząca prywatności',
-        privacyRequiredMessage: 'Potwierdź informację o prywatności, aby dołączyć diagnostykę i logi.',
       },
       submit: {
         requiredFieldsHint:

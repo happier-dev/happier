@@ -4110,17 +4110,13 @@ const enBugReports = {
     },
     consent: {
       title: "Before sending",
-      understandTitle: "Share this report and the selected diagnostics",
       understandSubtitle: "Report text is public. Diagnostic attachments are sent privately to Happier maintainers. Session logs can include conversation excerpts.",
     },
     validation: {
       titleTooShort: ({ min }: { min: number }) => `Title must be at least ${min} characters.`,
       summaryTooShort: ({ min }: { min: number }) => `Summary must be at least ${min} characters.`,
-      privacyRequired: 'Privacy consent is required when including diagnostics.',
       missingTitle: 'Missing title',
       incompleteReport: 'Incomplete report',
-      privacyRequiredTitle: 'Privacy consent required',
-      privacyRequiredMessage: 'Please confirm the privacy notice to include diagnostics and logs.',
     },
     submit: {
       requiredFieldsHint: 'Complete the required fields to enable submission.',
