@@ -543,7 +543,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     title: 'Update supporter profile',
     description: 'Update the name shown on the Supporter wall and in Credits, or change the issue label. Set the name or saved legacy link to null to withdraw it. Agents ask for approval by default.',
     safety: 'safe',
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: true,
     approval: { result: 'required' },
     approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['agent', 'mcp'], uiConfirmation: 'direct' },
     mcpToolName: 'supporter_profile_update',
