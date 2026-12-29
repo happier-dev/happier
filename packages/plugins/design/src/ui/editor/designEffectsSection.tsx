@@ -939,6 +939,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
           <DesignGradingRow
             tree={tree}
             layerId={layerId}
+            tokens={tokens}
             onBatch={batch}
             onPreview={props.onPreviewGrading}
             resolveAsset={props.resolveAsset}
@@ -1411,5 +1412,5 @@ ${DESIGN_SWITCH_CSS}
 .dce-well{display:flex;align-items:center;gap:8px;min-width:0}
 .dce-well .x{display:flex;flex-direction:column;min-width:0}
 .dce-well .x b{font-weight:var(--dce-regular)}
-.dce-well .x span{font-size:var(--dce-meta-size);color:var(--dce-text3)}
+.dce-well .x span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--dce-meta-size);color:var(--dce-text3)}
 `;

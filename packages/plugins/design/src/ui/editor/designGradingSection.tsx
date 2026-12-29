@@ -9,7 +9,8 @@ import type {
   DesignLayerTreeV1,
 } from '../../artifacts/designWorkV1.js';
 import type { DesignFilterPart } from './designEffects.js';
-import { DesignColorWell } from './designColorControls.js';
+import { DesignColorWell, DesignTokenPicker, swatchOf, tokenOf } from './designColorControls.js';
+import { isColor } from './designEditorParts.js';
 import {
   EffectRow,
   numberField,
@@ -189,12 +190,14 @@ const clamp = (value: number, min: number, max: number) =>
 export function DesignGradingRow({
   tree,
   layerId,
+  tokens,
   onBatch,
   onPreview,
   resolveAsset,
 }: {
   tree: DesignLayerTreeV1;
   layerId: string;
+  tokens: Readonly<Record<string, string>>;
   onBatch: Batch;
   /** Paints a drag's grading on the canvas without writing it; `null` ends it. */
   onPreview?: ((operations: readonly DesignLayerEditV1[] | null) => void) | undefined;
@@ -222,6 +225,10 @@ export function DesignGradingRow({
     onCommit: (value: number) => { setHeld(null); onPreview?.(null); set(at(value)); },
   });
   const disabled = !onBatch;
+  const colorTokens = grading.kind === 'duotone' && !disabled
+    ? Object.entries(tokens).filter(([, value]) => isColor(value))
+    : [];
+  const paint = (value: string) => swatchOf(value, tokens) ?? value;
   return (
     <EffectRow
       icon="grade"
@@ -352,27 +359,34 @@ export function DesignGradingRow({
           <div
             className="dce-ramp"
             style={{
-              background: `linear-gradient(90deg, ${grading.shadows}, ${grading.highlights})`,
+              background: `linear-gradient(90deg, ${paint(grading.shadows)}, ${paint(grading.highlights)})`,
             }}
           />
           <div className="dce-wells">
-            {(['shadows', 'highlights'] as const).map((tone) => (
-              <div key={tone} className="dce-well">
-                {disabled ? (
-                  <span className="sw" style={{ background: grading[tone] }} />
-                ) : (
-                  <DesignColorWell
-                    name={tone === 'shadows' ? say('plugins.design.ui.shadows', 'Shadows') : say('plugins.design.ui.highlights', 'Highlights')}
-                    colour={grading[tone]}
-                    onPick={(colour) => set({ ...grading, [tone]: colour })}
-                  />
-                )}
-                <span className="x">
-                  <b>{tone === 'shadows' ? say('plugins.design.ui.shadows', 'Shadows') : say('plugins.design.ui.highlights', 'Highlights')}</b>
-                  <span className="mono">{grading[tone].toUpperCase()}</span>
-                </span>
-              </div>
-            ))}
+            {(['shadows', 'highlights'] as const).map((tone) => {
+              const name = tone === 'shadows' ? say('plugins.design.ui.shadows', 'Shadows') : say('plugins.design.ui.highlights', 'Highlights');
+              const value = grading[tone];
+              const colour = paint(value);
+              const label = tokenOf(value) ?? value.toUpperCase();
+              return (
+                <div key={tone} className="dce-well">
+                  {disabled ? (
+                    <span className="sw" style={{ background: colour }} />
+                  ) : (
+                    <DesignColorWell name={name} colour={colour}
+                      onPick={(picked) => set({ ...grading, [tone]: picked })} />
+                  )}
+                  <span className="x">
+                    <b>{name}</b>
+                    <span className="mono" title={label}>{label}</span>
+                  </span>
+                  {colorTokens.length ? (
+                    <DesignTokenPicker name={name} value={value} tokens={colorTokens}
+                      onPick={(token) => set({ ...grading, [tone]: `var(${token})` })} />
+                  ) : null}
+                </div>
+              );
+            })}
           </div>
         </>
       )}

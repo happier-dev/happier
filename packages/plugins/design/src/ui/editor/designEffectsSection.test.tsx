@@ -3,6 +3,9 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { inlineDesignCascade } from '../../artifacts/designCode.js';
+import { exportDesignCode } from '../../artifacts/designExport.js';
+import { attachDesignFrameRenderer } from '../../render/renderDesignFrame.js';
+import { designGradingOf } from './designGrading.js';
 import {
   DesignWorkV1Schema,
   editDesignWorkLayers,
@@ -118,7 +121,7 @@ function mount(
   roots.push({ root, container });
   const onEdit =
     vi.fn<(frameId: string, operations: DesignLayerEditV1[]) => void>();
-  const render = (next: DesignWorkV1 = work) => {
+  const render = (next: DesignWorkV1 = work, tokens = { '--sc-shadow-ink': '#1c1b18' }) => {
     const styles = inlineDesignCascade(next.frames.slide!).get(layerId)!;
     act(() =>
       root.render(
@@ -127,7 +130,7 @@ function mount(
           frameId="slide"
           layerId={layerId}
           styles={styles}
-          tokens={{ '--sc-shadow-ink': '#1c1b18' }}
+          tokens={tokens}
           onEdit={onEdit}
           {...extra}
         />,
@@ -393,6 +396,58 @@ describe('Inspector v2 Effects', () => {
       .toBe(inlineDesignCascade(reopened.frames.slide!).get('glass')?.filter);
     const redo = editDesignWorkLayers(undo.work, 'slide', undo.inverse, 6).work;
     expect(inlineDesignCascade(redo.frames.slide!).get('glass')?.filter).toBe('contrast(112%)');
+  });
+
+  it('keeps a Duotone shadow linked when the current Design colour changes', () => {
+    let saved = launchCard();
+    const { container, onEdit, render } = mount(saved, 'blob');
+    const light = { '--sc-shadow-ink': '#563cd1' };
+    const dark = { '--sc-shadow-ink': '#7f99ee' };
+    const edited = { '--sc-shadow-ink': '#214135' };
+    const saveAndReopen = (revision: number) => {
+      saved = DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(
+        editDesignWorkLayers(saved, 'slide', onEdit.mock.calls.at(-1)![1], revision).work,
+      )));
+      render(saved, light);
+    };
+
+    click(byLabel(container, 'Add effect'));
+    click(menuItem('Color grading'));
+    saveAndReopen(2);
+    click([...byLabel(container, 'Grading')!.querySelectorAll('button')].find(button => button.textContent === 'Duotone'));
+    saveAndReopen(3);
+    const picker = byLabel(container, 'Shadows token');
+    expect(picker).not.toBeNull();
+    click(picker);
+    click(document.querySelector('[role="menuitemradio"]'));
+    saveAndReopen(4);
+
+    const host = document.createElement('div');
+    const reader = attachDesignFrameRenderer(host);
+    try {
+      const frame = saved.frames.slide!;
+      expect(designGradingOf(frame.layerTree, 'blob')).toMatchObject({
+        shadows: 'var(--sc-shadow-ink)', highlights: '#f3b48f',
+      });
+      for (const tokens of [light, dark, edited]) {
+        render(saved, tokens);
+        expect((byLabel(container, 'Shadows colour') as HTMLInputElement).value).toBe(tokens['--sc-shadow-ink']);
+        expect((byLabel(container, 'Highlights colour') as HTMLInputElement).value).toBe('#f3b48f');
+
+        reader.render({ frame, width: 390, height: 600, tokens });
+        const scene = host.shadowRoot!.querySelector<HTMLElement>('[data-sc-frame]')!;
+        expect(scene.style.getPropertyValue('--sc-shadow-ink')).toBe(tokens['--sc-shadow-ink']);
+        expect([...scene.querySelectorAll('feFlood')].map(node => node.getAttribute('flood-color')))
+          .toEqual(['var(--sc-shadow-ink)', '#f3b48f']);
+
+        const { code } = exportDesignCode('svg', { frame, tokens, nodeId: 'blob', viewport: { width: 390, height: 600 } });
+        expect(code).toContain(`--sc-shadow-ink:${tokens['--sc-shadow-ink']}`);
+        expect(code).toContain('flood-color="var(--sc-shadow-ink)"');
+        expect(code).toContain('flood-color="#f3b48f"');
+      }
+    } finally {
+      reader.dispose();
+    }
   });
 
   it('on a phone Add effect is a page in the sheet that leads back to Style', () => {
