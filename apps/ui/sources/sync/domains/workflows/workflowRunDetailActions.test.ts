@@ -115,7 +115,7 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
         const inputs = home.requestsFor(route).map(request => request.input);
         expect(inputs).toHaveLength(2);
         expect(inputs).toEqual([
-            { operation: 'get', runId: run.id, includeUsage: true },
+            { operation: 'get', runId: run.id, includeUsage: true, retainedHistory: true },
             expect.objectContaining({ operation: 'invocations.list', runId: run.id, progressEnvelopes: true }),
         ]);
 
@@ -132,7 +132,7 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
         expect(fromSummary.run.usageSummary).toEqual({ inputTokens: 120, outputTokens: 30, costUsd: 0.04 });
         const summaryStart = inputs.length;
         expect(home.requestsFor(route).slice(summaryStart).map(request => request.input)).toEqual([
-            { operation: 'get', runId: run.id, includeUsage: true },
+            { operation: 'get', runId: run.id, includeUsage: true, retainedHistory: true },
         ]);
 
         // UI summary_only skips client invocation pagination when usageSummary is omitted (E2EE / older Home).
@@ -145,7 +145,7 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
         const summaryOnly = await actions.getRun(run.id, undefined, undefined, { workflowRunUsageMode: 'summary_only' });
         expect(summaryOnly.usage).toBeUndefined();
         expect(home.requestsFor(route).slice(summaryStart + 1).map(request => request.input)).toEqual([
-            { operation: 'get', runId: run.id, includeUsage: true },
+            { operation: 'get', runId: run.id, includeUsage: true, retainedHistory: true },
         ]);
 
         const withoutUsage = await actions.getRun(run.id, undefined, { includeUsage: false });
@@ -153,7 +153,7 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
         expect(withoutUsage.usage).toBeUndefined();
         expect(withoutUsage.triggerEventValues).toEqual(result.triggerEventValues);
         expect(home.requestsFor(route).slice(summaryStart + 2).map(request => request.input)).toEqual([
-            { operation: 'get', runId: run.id },
+            { operation: 'get', runId: run.id, retainedHistory: true },
         ]);
     });
 
