@@ -269,8 +269,9 @@ describe('Personalize responsive route', () => {
             settingsScope: { serverId: 'home-a', accountId: 'alice' } });
         const screen = await renderScreen(route(false));
         const flow = (): PersonalizeFlow => screen.root.findAllByType(PersonalizeStepBody).at(-1)!.props.flow;
-        await act(async () => { flow().update({ toolChrome: 'cards' }); flow().setStyle('detail'); flow().open('summary'); });
+        await act(async () => { flow().setStyle('detail'); flow().open('summary'); });
         await act(async () => { flow().open('tools'); });
+        await act(async () => { flow().update({ toolChrome: 'cards' }); });
         for (const width of [390, 1440, 390]) {
             boundary.width = width;
             await act(async () => { screen.update(route(width === 390)); });
