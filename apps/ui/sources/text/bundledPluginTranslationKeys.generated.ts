@@ -10001,8 +10001,25 @@ export type BundledPluginTranslationKey =
     | 'plugins.telemetry.capture.route'
     | 'plugins.telemetry.capture.routeActions'
     | 'plugins.telemetry.capture.traces'
+    | 'plugins.telemetry.comparison.collectorUnavailable'
+    | 'plugins.telemetry.comparison.deploymentSourceUnavailable'
+    | 'plugins.telemetry.comparison.emptyWindow'
+    | 'plugins.telemetry.comparison.httpStatusMissing'
+    | 'plugins.telemetry.comparison.incompatibleMeasurements'
+    | 'plugins.telemetry.comparison.incompatibleWindows'
+    | 'plugins.telemetry.comparison.incompleteMeasurements'
     | 'plugins.telemetry.comparison.inconclusive'
+    | 'plugins.telemetry.comparison.metricsDisabled'
+    | 'plugins.telemetry.comparison.missingCoverage'
+    | 'plugins.telemetry.comparison.mixedVersions'
+    | 'plugins.telemetry.comparison.multipleGaugeSeries'
+    | 'plugins.telemetry.comparison.noTraffic'
+    | 'plugins.telemetry.comparison.previousDeploymentRequired'
+    | 'plugins.telemetry.comparison.previousWindowIncomplete'
+    | 'plugins.telemetry.comparison.reset'
+    | 'plugins.telemetry.comparison.sampledTraffic'
     | 'plugins.telemetry.comparison.unavailable'
+    | 'plugins.telemetry.comparison.zeroBaseline'
     | 'plugins.telemetry.exceptions.assignees'
     | 'plugins.telemetry.exceptions.assignees.none'
     | 'plugins.telemetry.exceptions.assignees.unnamed'
@@ -21958,8 +21975,25 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.telemetry.capture.route",
   "plugins.telemetry.capture.routeActions",
   "plugins.telemetry.capture.traces",
+  "plugins.telemetry.comparison.collectorUnavailable",
+  "plugins.telemetry.comparison.deploymentSourceUnavailable",
+  "plugins.telemetry.comparison.emptyWindow",
+  "plugins.telemetry.comparison.httpStatusMissing",
+  "plugins.telemetry.comparison.incompatibleMeasurements",
+  "plugins.telemetry.comparison.incompatibleWindows",
+  "plugins.telemetry.comparison.incompleteMeasurements",
   "plugins.telemetry.comparison.inconclusive",
+  "plugins.telemetry.comparison.metricsDisabled",
+  "plugins.telemetry.comparison.missingCoverage",
+  "plugins.telemetry.comparison.mixedVersions",
+  "plugins.telemetry.comparison.multipleGaugeSeries",
+  "plugins.telemetry.comparison.noTraffic",
+  "plugins.telemetry.comparison.previousDeploymentRequired",
+  "plugins.telemetry.comparison.previousWindowIncomplete",
+  "plugins.telemetry.comparison.reset",
+  "plugins.telemetry.comparison.sampledTraffic",
   "plugins.telemetry.comparison.unavailable",
+  "plugins.telemetry.comparison.zeroBaseline",
   "plugins.telemetry.exceptions.assignees",
   "plugins.telemetry.exceptions.assignees.none",
   "plugins.telemetry.exceptions.assignees.unnamed",
