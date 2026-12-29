@@ -1586,7 +1586,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         secondaryAction: action ? openRun : null,
         recovery: railpackFix?.editor,
         ...(failedRunningSource ? { caption: {
-          text: `${t('browseActivityRunningNow')} · ${deploymentRevisionLabel(failedRunningSource)}`,
+          text: `${t('projects.deployments.servingNow')} · ${deploymentRevisionLabel(failedRunningSource)}`,
         } } : {}),
       };
     })();
