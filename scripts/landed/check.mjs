@@ -671,18 +671,18 @@ export async function tests({ entry, sha, tell, only, patience = 30 }) {
     if (kind !== 'node') return `sh -c ${quote(RUN_TESTS)} sh --config ${setups[setup]} --maxWorkers=2 --passWithNoTests ${files}`;
     const node = `node --conditions=happier-source --import ./${posix.relative(folder, 'packages/cli-common/registerSourceRuntime.mjs')}`;
     return folder === 'apps/stack'
-      ? `NODE_OPTIONS="$NODE_OPTIONS --test-reporter=\\"$PWD/../../scripts/landed/check.mjs\\"" ${node} scripts/test_ci.mjs ${files}`
+      ? `sh -c ${quote(`NODE_OPTIONS="$NODE_OPTIONS --test-reporter=\\"$PWD/../../scripts/landed/check.mjs\\"" exec ${node} scripts/test_ci.mjs "$@"`)} sh ${files}`
       : `${node} --test --test-concurrency=2 --test-reporter=./scripts/landed/check.mjs ${files}`;
   };
   const finish = (one, run) => {
     let { group } = one;
     const { folder, setups, setup, kind } = one;
-    const { code, output, reports: [report], reason } = run;
+    const { code, output, reports, reason } = run;
     const leftOut = [];
     const seen = new Set();
     const skipped = new Set();
     const failures = new Map();
-    if (!report) {
+    if (!reports.length) {
       // The report comes at the end, but each file has its line: `✓ file (3 tests) 5ms`, with more in the brackets when a case failed or was skipped.
       const plain = output.replace(/\u001b\[[\d;]*m/gu, '');
       const passed = new Set([...plain.matchAll(/^ *✓ (?:\|[^|]*\| )?(\S+) \(\d+ tests?\) /gmu)].map(([, file]) => file));
@@ -694,25 +694,28 @@ export async function tests({ entry, sha, tell, only, patience = 30 }) {
       leave(ended.get(true) ?? [], `finished, but their run did not: ${reason}`, 'round');
     }
     else {
-      const suites = report.testResults;
+      const suites = reports.flatMap(({ testResults }) => testResults); // the Stack's command runs two batches
       const strays = strayErrors(output);
       const belongsTo = (stray, file) => `/${stray.file}`.endsWith(`/${posix.relative(folder, file)}`);
       const unassigned = strays.filter(stray => !group.some(file => belongsTo(stray, file)));
       entry.notRun = entry.notRun.filter(line => !line.startsWith(`tests of ${folder}: `));
       if (unassigned.length) entry.notRun.push(`tests of ${folder}: ${unassigned.map(({ text }) => cause(text)).join(' | ')}`);
-      const healthy = code === 0 || kind === 'node' && code === 1 && report.numFailedTests > 0 || suites.some(suite => suite.status === 'failed') || suites.length > 0 && strays.length > 0;
+      const healthy = code === 0 || kind === 'node' && code === 1 && reports.some(({ numFailedTests }) => numFailedTests > 0) || suites.some(suite => suite.status === 'failed') || suites.length > 0 && strays.length > 0;
       // What failed did fail. Nothing else is known, not even that an earlier failure is gone.
       const lost = code === 137 ? `a part of the run was killed: ${reason}` : code === 124 ? reason : healthy ? '' : !suites.length && strays.length ? `no test ran: ${strays.map(({ text }) => cause(text)).join(' | ')}` : `no test failed, but the run did: ${reason}`;
       // A copy of the sources has no built packages and no released version beside it. A case that needs one didn't run; GitHub, which has them, answers.
-      const unbuilt = /(?:Cannot find module '[^']*\/|entrypoint modules: )dist\/|require native preparation of the target artifacts|The released checkout was not found/u.test(output);
+      const unbuilt = /(?:Cannot find module '[^']*\/|entrypoint modules: )dist\/|require native preparation of the target artifacts|The released checkout was not found/u;
+      // Vitest shortens the message in its report, not in what it prints: a block for each error, headed by the cases that had it.
+      const blocks = output.replace(/\u001b\[[\d;]*m/gu, '').split(/^⎯+\[\d+\/\d+\]⎯$/mu);
+      const heads = (block, title) => lines(block).some(line => / FAIL {2}(?:\|[^|]*\| )?(.*)$/u.exec(line)?.[1].replaceAll(' > ', ' ') === title);
+      const said = (file, { fullName, failureMessages = [] }) => [...failureMessages, ...blocks.filter(block => heads(block, `${posix.relative(folder, file)} ${fullName}`))].join('\n');
       for (const file of group) {
         const suite = suites.find(({ name }) => name.endsWith(`/${file}`));
-        const failed = (suite?.assertionResults ?? []).filter(({ status }) => status === 'failed');
-        if (unbuilt && failed.some(({ failureMessages }) => /internal\/modules\/esm\/resolve|\bdist\/|require native preparation|The released checkout was not found/u.test(failureMessages?.join('\n')))) {
-          for (const one of failed) one.status = 'unbuilt';
-          suite.status = 'passed';
-        }
-        const red = (suite?.assertionResults ?? []).filter(({ status }) => status === 'failed');
+        const cases = suite?.assertionResults ?? [];
+        const lacking = cases.filter(one => one.status === 'failed' && unbuilt.test(said(file, one)));
+        for (const one of lacking) one.status = 'unbuilt';
+        const red = cases.filter(({ status }) => status === 'failed');
+        if (lacking.length && !red.length) suite.status = 'passed';
         if (lost) leave([file], lost, 'round');
         if (lost && !red.length) continue;
         if (!suite) { leftOut.push(file); continue; }

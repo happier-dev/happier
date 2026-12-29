@@ -841,6 +841,15 @@ test('a case that needs a built package did not run, and an older failure of it 
   file('released', "it('sees the released version', () => { throw new Error('The released checkout was not found beside this one.'); }); it('is one', () => expect(value).toBe(1));");
   commit('test: compare with the released version', 'RELEASED');
   assert.deepEqual((await tests()).failures, {});
+  // Each case answers for itself: what really fails beside it stays red.
+  file('beside', `${imports}${start('/a/dist/index.js')} it('is two', () => expect(value).toBe(2)); it('names a folder', () => { throw new Error('wrote to dist/ twice'); });`);
+  commit('test: fail beside the built one', 'BESIDE');
+  const beside = await tests();
+  assert.deepEqual(Object.keys(beside.failures), ['packages/a/src/beside.test.ts is two', 'packages/a/src/beside.test.ts names a folder']);
+  assert.equal(beside.open['packages/a/src/beside.test.ts'].next, 'part');
+  file('beside', "it('is one', () => expect(value).toBe(1));");
+  commit('test: repair it', 'REPAIRED');
+  assert.deepEqual((await tests()).failures, {});
   // The same when no case of the file is left that ran.
   const only = path => imports + start(path).replace(/ it\('is one'.*$/u, '');
   file('three', only('/src/gone.js'));
@@ -1219,16 +1228,20 @@ test('runs edited tests and retries red and interrupted files without a new land
 });
 
 test('runs changed Stack and repository Node tests in the ordinary batch and retries failed or unfinished files', async t => {
-  const { repo, write, commit, file, tests } = await repositoryWithTests(t);
+  const { repo, write, commit, file, tests, entry } = await repositoryWithTests(t);
   const stack = 'apps/stack/scripts/example.test.mjs';
   const integration = 'apps/stack/scripts/example.integration.test.mjs';
   const tooling = 'scripts/git/example.test.mjs';
   const unfinished = 'apps/stack/tests/unfinished.test.mjs';
   const cut = 'apps/stack/tests/cut.test.mjs';
   // The worker has no built Stack packages. Keep its Node execution real.
+  // Like the real one it runs two batches, here by folder, each with a report of its own.
   write('apps/stack/scripts/test_ci.mjs', `import { spawnSync } from 'node:child_process';
-    const result = spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...process.argv.slice(2)], { stdio: 'inherit' });
-    process.exitCode = result.status ?? 1;`);
+    for (const folder of ['tests/', 'scripts/']) {
+      const files = process.argv.slice(2).filter(file => file.startsWith(folder));
+      const { status = 0 } = files.length ? spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...files], { stdio: 'inherit' }) : {};
+      process.exitCode ||= status ?? 1;
+    }`);
   write('packages/cli-common/registerSourceRuntime.mjs', '');
   write(stack, "import test from 'node:test'; test('is red', () => { throw new Error('wanted another value'); });");
   write(integration, "throw new Error('needs integration setup');");
@@ -1257,6 +1270,14 @@ test('runs changed Stack and repository Node tests in the ordinary batch and ret
   const askedAgain = readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').at(-1);
   for (const retried of [stack, cut, unfinished]) assert.ok(askedAgain.includes(retried.replace('apps/stack/', '')));
   for (const excluded of [tooling, integration]) assert.ok(!askedAgain.includes(excluded));
+
+  // One that needs more memory gets a run of its own.
+  write(stack, "import test from 'node:test'; test('runs', () => {});");
+  commit('test: repair the Stack test', 'THREE');
+  Object.assign(entry.open, { [stack]: { reason: 'memory', next: 'round', large: true } });
+  entry.sha = first.sha;
+  const large = await tests();
+  assert.deepEqual([large.ran[stack], large.failures], [large.sha, {}], large.page);
 });
 
 test('runs core journeys with their own configuration and leaves the slow ones to GitHub', async t => {
