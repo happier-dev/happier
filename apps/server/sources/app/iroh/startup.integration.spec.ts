@@ -317,10 +317,10 @@ describe('Home Iroh startup through real publication, HTTP and persistence', () 
             const holderDescriptor = published.authenticated;
             if (!holderDescriptor) throw new Error('Holder descriptor is required for the signed login fixture');
             const holderJoin = await holder.readJoin();
-            expect(holderJoin).toMatchObject({ serverId: published.authenticated.homeServerIdentityId, homeTarget: expect.any(String) });
+            expect(holderJoin).toMatchObject({ serverId: holderDescriptor.homeServerIdentityId, homeTarget: expect.any(String) });
             const signer = await import('@/app/accountDirectory/accountDirectorySigner');
             const signing = signer.accountDirectorySigningKeyMetadata(process.env);
-            const serverId = published.authenticated.homeServerIdentityId;
+            const serverId = holderDescriptor.homeServerIdentityId;
             await db.accountDirectoryLink.create({ data: {
                 accountId: owner.id, issuerServerIdentityId: serverId, issuerSubjectId: owner.id,
                 issuerSigningKeyId: signing.keyId,
@@ -400,7 +400,7 @@ describe('Home Iroh startup through real publication, HTTP and persistence', () 
                     for (const value of [
                         '{',
                         JSON.stringify(published.authenticated),
-                        JSON.stringify({ ...moved.authenticated, endpoints: published.authenticated.endpoints }),
+                        JSON.stringify({ ...moved.authenticated, endpoints: holderDescriptor.endpoints }),
                     ]) {
                         await db.simpleCache.update({ where: copyWhere, data: { value } });
                         expect.soft(await follower.read(movedUrl), 'unreadable, old or content-mismatched copy').toEqual(omitted);
