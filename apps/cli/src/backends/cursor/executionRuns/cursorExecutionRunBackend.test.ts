@@ -1015,57 +1015,90 @@ describe('cursor execution-run backend factory', () => {
         },
       });
 
+      // Strictly shorter than CursorAvailableModelsContribution's 5_000ms discovery timeout so
+      // blocking on cursor/list_available_models fails this test rather than timing out quietly.
+      const STARTUP_BEFORE_DISCOVERY_DEADLINE_MS = 3_500;
+      const withDeadline = async <T>(work: Promise<T>, label: string): Promise<T> => {
+        let timerId: ReturnType<typeof setTimeout> | null = null;
+        try {
+          return await Promise.race([
+            work,
+            new Promise<never>((_, reject) => {
+              timerId = setTimeout(
+                () => reject(new Error(`${label} exceeded ${STARTUP_BEFORE_DISCOVERY_DEADLINE_MS}ms deadline (blocked on model discovery)`)),
+                STARTUP_BEFORE_DISCOVERY_DEADLINE_MS,
+              );
+            }),
+          ]);
+        } finally {
+          if (timerId !== null) clearTimeout(timerId);
+        }
+      };
+
       try {
-        // cursor/list_available_models stays blocked by availableModelsGateFile; startSession
-        // must still resolve and dispatch session/prompt after mode + model options apply.
-        const started = await backend.startSession('Do not wait for cursor/list_available_models.');
-        expect(started.sessionId).toBe('cursor-exec-session-1');
+        try {
+          // cursor/list_available_models stays blocked by availableModelsGateFile; startSession
+          // and session/prompt dispatch must both settle well before discovery's 5s timeout.
+          await withDeadline(
+            (async () => {
+              const started = await backend.startSession('Do not wait for cursor/list_available_models.');
+              expect(started.sessionId).toBe('cursor-exec-session-1');
 
-        await vi.waitFor(() => {
-          expect(existsSync(tracePath)).toBe(true);
-          const trace = JSON.parse(readFileSync(tracePath, 'utf8')) as RecordedCursorAgentTrace;
-          expect(trace.promptCalls).toHaveLength(1);
-          const lastConfigIdx = trace.methods.lastIndexOf('session/set_config_option');
-          const promptIdx = trace.methods.indexOf('session/prompt');
-          expect(lastConfigIdx).toBeGreaterThan(-1);
-          expect(promptIdx).toBeGreaterThan(lastConfigIdx);
-        }, { timeout: 5_000 });
-      } finally {
-        await backend.dispose();
-      }
+              await vi.waitFor(() => {
+                expect(existsSync(tracePath)).toBe(true);
+                const trace = JSON.parse(readFileSync(tracePath, 'utf8')) as RecordedCursorAgentTrace;
+                expect(trace.promptCalls).toHaveLength(1);
+                const lastConfigIdx = trace.methods.lastIndexOf('session/set_config_option');
+                const promptIdx = trace.methods.indexOf('session/prompt');
+                expect(lastConfigIdx).toBeGreaterThan(-1);
+                expect(promptIdx).toBeGreaterThan(lastConfigIdx);
+              }, { timeout: STARTUP_BEFORE_DISCOVERY_DEADLINE_MS });
+            })(),
+            'factory backend startSession(initialPrompt)',
+          );
+        } finally {
+          await backend.dispose();
+        }
 
-      // Direct CursorAcpBackend (default awaitAvailableModelsOnSessionOpen: true) must also
-      // resolve startSession(initialPrompt) without waiting on cursor/list_available_models.
-      const directTracePath = join(dir, 'direct-prompt-before-discovery-trace.json');
-      const directBin = writeFakeCursorAcpShim({
-        dir,
-        name: 'cursor-direct-prompt-before-discovery',
-        tracePath: directTracePath,
-        availableModelsGateFile,
-      });
-      const directBackend = createCursorBackend({
-        cwd: dir,
-        permissionMode: 'read-only',
-        permissionHandler: createApprovedPermissionHandler(),
-        accountSettings: { cursorBinaryPath: directBin },
-        trustWorkspace: true,
-      });
-      try {
-        const started = await directBackend.startSession('Direct initial prompt without waiting for discovery.');
-        expect(started.sessionId).toBe('cursor-exec-session-1');
+        // Direct CursorAcpBackend (default awaitAvailableModelsOnSessionOpen: true) must also
+        // resolve startSession(initialPrompt) without waiting on cursor/list_available_models.
+        const directTracePath = join(dir, 'direct-prompt-before-discovery-trace.json');
+        const directBin = writeFakeCursorAcpShim({
+          dir,
+          name: 'cursor-direct-prompt-before-discovery',
+          tracePath: directTracePath,
+          availableModelsGateFile,
+        });
+        const directBackend = createCursorBackend({
+          cwd: dir,
+          permissionMode: 'read-only',
+          permissionHandler: createApprovedPermissionHandler(),
+          accountSettings: { cursorBinaryPath: directBin },
+          trustWorkspace: true,
+        });
+        try {
+          await withDeadline(
+            (async () => {
+              const started = await directBackend.startSession('Direct initial prompt without waiting for discovery.');
+              expect(started.sessionId).toBe('cursor-exec-session-1');
 
-        await vi.waitFor(() => {
-          expect(existsSync(directTracePath)).toBe(true);
-          const trace = JSON.parse(readFileSync(directTracePath, 'utf8')) as RecordedCursorAgentTrace;
-          expect(trace.promptCalls).toHaveLength(1);
-          const modeIdx = trace.methods.indexOf('session/set_config_option');
-          const promptIdx = trace.methods.indexOf('session/prompt');
-          expect(modeIdx).toBeGreaterThan(-1);
-          expect(promptIdx).toBeGreaterThan(modeIdx);
-        }, { timeout: 5_000 });
+              await vi.waitFor(() => {
+                expect(existsSync(directTracePath)).toBe(true);
+                const trace = JSON.parse(readFileSync(directTracePath, 'utf8')) as RecordedCursorAgentTrace;
+                expect(trace.promptCalls).toHaveLength(1);
+                const modeIdx = trace.methods.indexOf('session/set_config_option');
+                const promptIdx = trace.methods.indexOf('session/prompt');
+                expect(modeIdx).toBeGreaterThan(-1);
+                expect(promptIdx).toBeGreaterThan(modeIdx);
+              }, { timeout: STARTUP_BEFORE_DISCOVERY_DEADLINE_MS });
+            })(),
+            'direct CursorAcpBackend startSession(initialPrompt)',
+          );
+        } finally {
+          await directBackend.dispose();
+        }
       } finally {
         writeFileSync(availableModelsGateFile, 'release', 'utf8');
-        await directBackend.dispose();
       }
     });
   }, 20_000);
