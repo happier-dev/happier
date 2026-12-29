@@ -24379,6 +24379,7 @@ settingsSession: {
         ownerPrivate: "所有者専用です。ここではあなたのセッションはこれを読みません。",
         unreadable: "現在読み込めません。ここのセッションはこれを読みません。",
         removeTitle: ({ document }: { document: string }) => `${document} を外しますか？`,
+        removed: ({ document }: { document: string }) => `${document} を外しました`,
         removeBody: "ここのセッションはこれを読まなくなります。ドキュメントはライブラリに残ります。",
         conflict: "このプロジェクトのコンテキストは別の場所で変更されました。もう一度お試しください。",
         refused: "このプロジェクトのコンテキストを変更できませんでした。失われたものはありません。",

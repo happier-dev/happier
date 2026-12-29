@@ -24581,6 +24581,7 @@ settingsSession: {
         ownerPrivate: "Nur für die Eigentümerin oder den Eigentümer. Deine Sessions hier überspringen es.",
         unreadable: "Lässt sich gerade nicht lesen. Sessions hier überspringen es.",
         removeTitle: ({ document }: { document: string }) => `${document} entfernen?`,
+        removed: ({ document }: { document: string }) => `${document} entfernt`,
         removeBody: "Sessions hier lesen es nicht mehr. Das Dokument bleibt in deiner Bibliothek.",
         conflict: "Der Kontext dieses Projekts wurde woanders geändert. Versuche es noch einmal.",
         refused: "Der Kontext dieses Projekts konnte nicht geändert werden. Nichts ging verloren.",

@@ -24283,6 +24283,7 @@ settingsSession: {
         ownerPrivate: "Tylko właściciela. Twoje sesje tutaj go pomijają.",
         unreadable: "Nie da się teraz odczytać. Sesje tutaj go pomijają.",
         removeTitle: ({ document }: { document: string }) => `Usunąć ${document}?`,
+        removed: ({ document }: { document: string }) => `Usunięto ${document}`,
         removeBody: "Sesje tutaj przestaną go czytać. Dokument zostaje w twojej bibliotece.",
         conflict: "Kontekst tego projektu zmienił się gdzie indziej. Spróbuj ponownie.",
         refused: "Nie udało się zmienić kontekstu tego projektu. Nic nie przepadło.",

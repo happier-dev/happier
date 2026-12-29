@@ -18284,7 +18284,8 @@ const it: typeof en = {
     delete: {
         action: 'Elimina bozza',
         confirmTitle: 'Eliminare questa bozza?',
-        confirmDescription: 'La bozza viene rimossa dai tuoi dispositivi sincronizzati.',
+        confirmDescription: 'Non potrai recuperarla.',
+        deleted: 'Bozza eliminata',
         failedTitle: 'Impossibile eliminare questa bozza',
         launchInCustody: 'Questa bozza sta avviando una sessione. Potrai eliminarla al termine dell’avvio.',
     },

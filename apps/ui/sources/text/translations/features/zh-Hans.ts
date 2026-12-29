@@ -18165,7 +18165,8 @@ const zhHans: typeof en = {
     delete: {
         action: '删除草稿',
         confirmTitle: '删除此草稿？',
-        confirmDescription: '这会从你所有已同步的设备上移除该草稿。',
+        confirmDescription: '之后无法恢复。',
+        deleted: '草稿已删除',
         failedTitle: '无法删除此草稿',
         launchInCustody: '此草稿正在启动会话。启动完成后即可删除。',
     },

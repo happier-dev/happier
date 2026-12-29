@@ -18175,7 +18175,8 @@ const es: typeof en = {
     delete: {
         action: 'Eliminar borrador',
         confirmTitle: '¿Eliminar este borrador?',
-        confirmDescription: 'Esto quita el borrador de tus dispositivos sincronizados.',
+        confirmDescription: 'No podrás recuperarlo.',
+        deleted: 'Borrador eliminado',
         failedTitle: 'No se pudo eliminar este borrador',
         launchInCustody: 'Este borrador está iniciando una sesión. Podrás eliminarlo cuando termine el inicio.',
     },

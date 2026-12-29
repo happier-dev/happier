@@ -2335,6 +2335,7 @@ const enContextPages = {
     ownerPrivate: "Only the owner’s. Your sessions here skip it.",
     unreadable: "Can’t be read right now. Sessions here skip it.",
     removeTitle: ({ document }: { document: string }) => `Remove ${document}?`,
+    removed: ({ document }: { document: string }) => `${document} removed`,
     removeBody: "Sessions here stop reading it. The document stays in your library.",
     conflict: "This project’s context changed somewhere else. Try again.",
     refused: "Couldn’t change this project’s context. Nothing was lost.",

@@ -18818,6 +18818,7 @@ settingsSession: {
         ownerPrivate: "僅擁有者可見。你在此處的工作階段會略過它。",
         unreadable: "暫時無法讀取。此處的工作階段會略過它。",
         removeTitle: ({ document }: { document: string }) => `要移除 ${document} 嗎？`,
+        removed: ({ document }: { document: string }) => `已移除 ${document}`,
         removeBody: "此處的工作階段將不再讀取它。文件仍保留在你的資料庫中。",
         conflict: "此專案的脈絡已在別處變更。請再試一次。",
         refused: "無法變更此專案的脈絡。沒有遺失任何內容。",

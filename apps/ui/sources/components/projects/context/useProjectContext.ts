@@ -9,8 +9,8 @@ import * as React from 'react';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { retryServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import { useProjectAccountRows, type ProjectAccountRowsSnapshot } from '@/sync/domains/workspaces/projectAccountRows';
+import { storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { readCurrentProjectAccountRows, useProjectAccountRows, type ProjectAccountRowsSnapshot } from '@/sync/domains/workspaces/projectAccountRows';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 
 import { readSourceTeamId } from '../sources/projectSourceGroups';
@@ -103,20 +103,22 @@ export function useProjectContext(workspaceRef: WorkspaceRefV1): ProjectContextM
         else retryServerCredentialAccountScope(serverId);
     }, [binding, controller, serverId]);
 
-    const revision = row?.revision ?? 'absent';
     const accountId = scope?.accountId ?? null;
     const personalStatus = !scope ? 'unavailable'
         : rows?.status === 'error' || rows?.status === 'locked' || rows?.status === 'refused' ? 'unavailable'
             : rows?.status === 'ready' && (row !== null || rows.coverage === 'complete') ? 'ready' : 'loading';
     const updatePersonal = React.useCallback(async (intent: ProjectContextIntentV1): Promise<ProjectContextOutcome> => {
         if (!accountId || personalStatus !== 'ready') return 'refused';
+        // Read at the call: an Undo makes two changes in a row, and the second one starts from the first one's revision.
+        const current = readCurrentProjectAccountRows(storage.getState())?.organizations
+            .find(({ key }) => key.serverId === project.serverId && key.projectKey === project.projectKey);
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         return readPersonalOutcome(await createDefaultActionExecutor().execute('projects.context.update', {
             target: { serverId: project.serverId, projectKey: project.projectKey },
-            expectedRevision: revision,
+            expectedRevision: current?.revision ?? 'absent',
             intent,
         }, { surface: 'ui', authority: 'present_user', serverId: project.serverId, expectedAccountId: accountId }));
-    }, [accountId, personalStatus, project.projectKey, project.serverId, revision]);
+    }, [accountId, personalStatus, project.projectKey, project.serverId]);
 
     const sharedStatus: ProjectContextSharedStatus = !sourceId ? 'none'
         : source ? 'ready'

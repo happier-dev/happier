@@ -24090,6 +24090,7 @@ settingsSession: {
         ownerPrivate: "仅所有者可见。你在此处的会话会跳过它。",
         unreadable: "暂时无法读取。此处的会话会跳过它。",
         removeTitle: ({ document }: { document: string }) => `移除 ${document}？`,
+        removed: ({ document }: { document: string }) => `已移除 ${document}`,
         removeBody: "此处的会话将不再读取它。文档仍保留在你的资料库中。",
         conflict: "此项目的上下文已在别处更改。请重试。",
         refused: "无法更改此项目的上下文。没有丢失任何内容。",

@@ -18225,7 +18225,8 @@ const ja: typeof en = {
     delete: {
         action: '下書きを削除',
         confirmTitle: 'この下書きを削除しますか？',
-        confirmDescription: '同期されているすべての端末からこの下書きが削除されます。',
+        confirmDescription: '元に戻すことはできません。',
+        deleted: '下書きを削除しました',
         failedTitle: '下書きを削除できませんでした',
         launchInCustody: 'この下書きはセッションを開始中です。開始が終わったら削除できます。',
     },

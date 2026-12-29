@@ -18270,7 +18270,8 @@ const pt: typeof en = {
     delete: {
         action: 'Eliminar rascunho',
         confirmTitle: 'Eliminar este rascunho?',
-        confirmDescription: 'Isto remove o rascunho dos seus dispositivos sincronizados.',
+        confirmDescription: 'Não será possível recuperá-lo.',
+        deleted: 'Rascunho eliminado',
         failedTitle: 'Não foi possível eliminar este rascunho',
         launchInCustody: 'Este rascunho está a iniciar uma sessão. Pode eliminá-lo quando o início terminar.',
     },

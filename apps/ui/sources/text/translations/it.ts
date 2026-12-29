@@ -24469,6 +24469,7 @@ settingsSession: {
         ownerPrivate: "Solo del proprietario. Le tue sessioni qui lo saltano.",
         unreadable: "Al momento non si può leggere. Le sessioni di qui lo saltano.",
         removeTitle: ({ document }: { document: string }) => `Rimuovere ${document}?`,
+        removed: ({ document }: { document: string }) => `Hai rimosso ${document}`,
         removeBody: "Le sessioni di qui smettono di leggerlo. Il documento resta nella tua libreria.",
         conflict: "Il contesto di questo progetto è cambiato altrove. Riprova.",
         refused: "Impossibile modificare il contesto di questo progetto. Non è andato perso nulla.",

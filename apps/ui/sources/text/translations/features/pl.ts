@@ -18307,7 +18307,8 @@ const pl: typeof en = {
     delete: {
         action: 'Usuń szkic',
         confirmTitle: 'Usunąć ten szkic?',
-        confirmDescription: 'Szkic zostanie usunięty ze wszystkich zsynchronizowanych urządzeń.',
+        confirmDescription: 'Nie da się go odzyskać.',
+        deleted: 'Szkic usunięty',
         failedTitle: 'Nie udało się usunąć szkicu',
         launchInCustody: 'Ten szkic uruchamia sesję. Możesz go usunąć, gdy uruchamianie się zakończy.',
     },

@@ -13,6 +13,7 @@ import {
   promptStackEntryTitle,
   isPromptStackEntryUnavailable, usePromptStackEntryPresentations,
 } from '@/components/settings/prompts/stacks/promptStackEntryPresentation';
+import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { usePrivateAttachedDocumentShareOffer } from '@/components/sharing/documents/usePrivateAttachedDocumentShareOffer';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import {
@@ -147,35 +148,57 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
 
   const openShare = shareOffers.open;
 
+  const latest = React.useRef({ shared, personal });
+  React.useLayoutEffect(() => { latest.current = { shared, personal }; }, [personal, shared]);
+  // Undo writes through this page's Source reader, so it leaves with the page.
+  const removedNotice = `project-context-removed:${projectRef.serverId}:${projectRef.projectKey}`;
+  React.useEffect(() => () => retirePresentationNotice(removedNotice), [removedNotice]);
+
+  /** Attaches the same entry again, with its switch and budget, in front of the document it stood before. */
+  const restore = React.useCallback(async (layer: Layer, entry: PromptStackEntryV1, nextId: string | undefined): Promise<ProjectContextOutcome> => {
+    const attached = layer === 'shared'
+      ? await latest.current.shared.update({ kind: 'attach', attachment: { purpose: 'context', entry } })
+      : await latest.current.personal.update({ kind: 'attach', entry });
+    if (attached !== 'applied' || !nextId || !latest.current[layer].entries.some(({ id }) => id === nextId)) return attached;
+    return layer === 'shared'
+      ? latest.current.shared.update({ kind: 'reorder', attachmentId: entry.id, beforeId: nextId })
+      : latest.current.personal.update({ kind: 'reorder', entryId: entry.id, siblingId: nextId, position: 'before' });
+  }, []);
+
   const remove = React.useCallback(
     (layer: Layer, entry: PromptStackEntryV1, title: string) => {
+      // Only a document this viewer can read can be attached again, so only then does Undo take the question's place.
+      const restorable = presentations.status(entry) === 'ready';
+      const { entries: before } = layer === 'shared' ? shared : personal;
+      const nextId = before[before.findIndex(({ id }) => id === entry.id) + 1]?.id;
       fireAndForget(
         (async () => {
-          const confirmed = await Modal.confirm(
+          if (!restorable && !await Modal.confirm(
             t('contextPages.project.removeTitle', { document: title }),
             t('contextPages.project.removeBody'),
             {
               confirmText: t('common.remove'),
               destructive: true,
             },
-          );
-          if (!confirmed) return;
+          )) return;
           shareOffers.clear(entry.ref.artifactId);
-          settle(
-            layer === 'shared'
-              ? shared.update({
-                  kind: 'detach',
-                  purpose: 'context',
-                  attachmentId: entry.id,
-                })
-              : personal.update({ kind: 'detach', entryId: entry.id }),
-            'ProjectContext.detach',
-          );
+          const removal = layer === 'shared'
+            ? shared.update({
+                kind: 'detach',
+                purpose: 'context',
+                attachmentId: entry.id,
+              })
+            : personal.update({ kind: 'detach', entryId: entry.id });
+          settle(removal, 'ProjectContext.detach');
+          if (await removal !== 'applied' || !restorable) return;
+          publishPresentationNotice({ key: removedNotice, severity: 'info', emphasis: title,
+            message: t('contextPages.project.removed', { document: title }),
+            undo: { label: t('common.undo'), run: () => settle(restore(layer, entry, nextId), 'ProjectContext.undoRemove') } });
         })(),
         { tag: 'ProjectContext.remove' },
       );
     },
-    [personal, settle, shareOffers.clear, shared],
+    [personal, presentations, removedNotice, restore, settle, shareOffers.clear, shared],
   );
 
   const move = React.useCallback(

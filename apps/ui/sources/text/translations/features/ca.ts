@@ -18276,7 +18276,8 @@ const ca: typeof en = {
     delete: {
         action: 'Suprimeix l’esborrany',
         confirmTitle: 'Voleu suprimir aquest esborrany?',
-        confirmDescription: 'Això elimina l’esborrany dels vostres dispositius sincronitzats.',
+        confirmDescription: 'No el podreu recuperar.',
+        deleted: 'Esborrany eliminat',
         failedTitle: 'No s’ha pogut suprimir aquest esborrany',
         launchInCustody: 'Aquest esborrany està iniciant una sessió. El podreu suprimir quan acabi l’inici.',
     },

@@ -18277,7 +18277,8 @@ const de: typeof en = {
     delete: {
         action: 'Entwurf löschen',
         confirmTitle: 'Diesen Entwurf löschen?',
-        confirmDescription: 'Damit wird der Entwurf von deinen synchronisierten Geräten entfernt.',
+        confirmDescription: 'Du kannst ihn nicht zurückholen.',
+        deleted: 'Entwurf gelöscht',
         failedTitle: 'Entwurf konnte nicht gelöscht werden',
         launchInCustody: 'Dieser Entwurf startet gerade eine Session. Du kannst ihn löschen, sobald der Start abgeschlossen ist.',
     },

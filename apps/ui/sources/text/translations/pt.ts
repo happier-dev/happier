@@ -24564,6 +24564,7 @@ settingsSession: {
         ownerPrivate: "Só do proprietário. Suas sessões aqui o ignoram.",
         unreadable: "Não é possível ler agora. As sessões daqui o ignoram.",
         removeTitle: ({ document }: { document: string }) => `Remover ${document}?`,
+        removed: ({ document }: { document: string }) => `Você removeu ${document}`,
         removeBody: "As sessões daqui param de lê-lo. O documento continua na sua biblioteca.",
         conflict: "O contexto deste projeto mudou em outro lugar. Tente de novo.",
         refused: "Não foi possível alterar o contexto deste projeto. Nada foi perdido.",

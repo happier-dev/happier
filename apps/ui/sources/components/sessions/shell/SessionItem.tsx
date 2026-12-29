@@ -994,18 +994,8 @@ const SessionItemContent = React.memo(
             if (!contextMenuOpen && !moreMenuOpen) return [];
             return [createSessionCopyMenuItem({ iconColor: rowActionIconColor, information: resolveSessionDebugInformation() })];
         }, [contextMenuOpen, moreMenuOpen, resolveSessionDebugInformation, rowActionIconColor]);
-        const confirmDeleteDraft = React.useCallback(async () => {
+        const deleteDraft = React.useCallback(async () => {
             if (!draft || !onDeleteDraft) return;
-            const confirmed = await Modal.confirm(
-                t('sessionDrafts.delete.confirmTitle'),
-                t('sessionDrafts.delete.confirmDescription'),
-                {
-                    confirmText: t('common.delete'),
-                    cancelText: t('common.cancel'),
-                    destructive: true,
-                },
-            );
-            if (!confirmed) return;
             try {
                 await onDeleteDraft();
             } catch {
@@ -1095,7 +1085,7 @@ const SessionItemContent = React.memo(
                 return true;
             }
             if (itemId === SESSION_DELETE_DRAFT_MENU_ITEM_ID) {
-                await confirmDeleteDraft();
+                await deleteDraft();
                 return true;
             }
             if (isSessionCopyActionId(itemId)) {
@@ -1112,7 +1102,7 @@ const SessionItemContent = React.memo(
                 return true;
             }
             return false;
-        }, [closeRowMenus, confirmDeleteDraft, copyFeedback, mention, mentionScope, openForkFlow, organize, resolvedSession.id, resolveSessionDebugInformation, writeClipboard, serverId, sessionNameResolved, workspaceOpen]);
+        }, [closeRowMenus, copyFeedback, deleteDraft, mention, mentionScope, openForkFlow, organize, resolvedSession.id, resolveSessionDebugInformation, writeClipboard, serverId, sessionNameResolved, workspaceOpen]);
 
         const handleEnterSelectionMode = React.useCallback(() => {
             if (!resolvedSelectionKey) return;
@@ -1275,12 +1265,12 @@ const SessionItemContent = React.memo(
                     onMoveToWorkspaceRoot?.();
                     break;
                 case 'deleteDraft':
-                    void confirmDeleteDraft();
+                    void deleteDraft();
                     break;
                 default:
                     break;
             }
-        }, [confirmDeleteDraft, onMoveDown, onMoveToFolder, onMoveToWorkspaceRoot, onMoveUp]);
+        }, [deleteDraft, onMoveDown, onMoveToFolder, onMoveToWorkspaceRoot, onMoveUp]);
 
         const canSettle = Boolean(rowLayout && settle);
         const canSnooze = Boolean(rowLayout && reminderMenu?.submenu);

@@ -18312,7 +18312,8 @@ const fr: typeof en = {
     delete: {
         action: 'Supprimer le brouillon',
         confirmTitle: 'Supprimer ce brouillon ?',
-        confirmDescription: 'Cela retire le brouillon de tes appareils synchronisés.',
+        confirmDescription: 'Tu ne pourras pas le récupérer.',
+        deleted: 'Brouillon supprimé',
         failedTitle: 'Impossible de supprimer ce brouillon',
         launchInCustody: 'Ce brouillon est en train de démarrer une session. Tu pourras le supprimer une fois le démarrage terminé.',
     },
