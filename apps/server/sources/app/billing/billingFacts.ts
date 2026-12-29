@@ -253,7 +253,7 @@ export function deriveRevenueCatFacts(
         const live = Boolean(subscription && isLiveStoreSubscription(subscription, endsAt, now));
         const store = subscription?.store === "play_store" ? "play" : "app_store";
         const productionSubscription = plan && qualifies && subscription && (sandboxEarns || !sandbox) ? subscription : null;
-        const dates = purchases.map((item) => Date.parse(item.purchase_date));
+        const dates = (activePurchases.length > 0 ? activePurchases : purchases).map((item) => Date.parse(item.purchase_date));
         if (productionSubscription) dates.push(Date.parse(productionSubscription.purchase_date));
         // A production period can finish before the Store confirms its renewal. Retain its
         // existing period for recovery, while only a live period may grant access.

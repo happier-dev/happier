@@ -2171,7 +2171,7 @@ describe("Polar billing end to end on a real database", () => {
         const app = await buildApp(CLOUD_ENV, polar.fetchImpl);
         const { accountId } = await createAccountWithSessions(0);
         const sub = subscription(accountId, "plus");
-        const paid = order(accountId, "plus", "paid");
+        const paid = { ...order(accountId, "plus", "paid"), created_at: "2025-05-01T10:00:00.000Z" };
         polar.state.subscriptions.push(sub);
         polar.state.orders.push(paid);
         const refresh = async () => (await app.inject({ method: "POST", url: "/v1/billing/refresh", headers: { "x-test-user-id": accountId } })).statusCode;
@@ -2214,10 +2214,55 @@ describe("Polar billing end to end on a real database", () => {
         expect(await refresh()).toBe(200);
         expect((await readPlan()).supporter).toEqual(refunded.supporter);
 
-        polar.state.orders.push(order(accountId, "supporter", "paid"));
+        const repurchasedAt = new Date("2025-06-01T10:00:00.000Z");
+        const repurchase = { ...order(accountId, "supporter", "paid"), created_at: repurchasedAt.toISOString() };
+        polar.state.orders.push(paid, repurchase);
         expect(await refresh()).toBe(200);
-        expect((await readPlan()).supporter).toMatchObject({ active: true, number });
+        expect((await readPlan()).supporter).toMatchObject({ active: true, number, since: repurchasedAt.getTime() });
+
+        polar.state.orders.reverse();
+        expect(await refresh()).toBe(200);
+        expect((await readPlan()).supporter).toMatchObject({ active: true, number, since: repurchasedAt.getTime() });
         await app.close();
+    });
+
+    it("dates a restored Supporter number to the new Store purchase when the refunded one stays listed", async () => {
+        const { accountId } = await createAccountWithSessions(0);
+        const product = "supporter-once";
+        const original = { id: "original", purchase_date: "2025-05-01T10:00:00.000Z", store: "app_store", is_sandbox: false };
+        const refunded = { ...original, refunded_at: "2025-05-02T10:00:00.000Z" };
+        const repurchase = { ...original, id: "repurchase", purchase_date: "2025-06-01T10:00:00.000Z" };
+        let purchases: Array<typeof original & { refunded_at?: string }> = [original];
+        const polar = createFakePolar();
+        const app = await buildApp({ ...CLOUD_ENV, REVENUECAT_SECRET_KEY: "fixture" }, (input, init) => {
+            if (new URL(String(input)).hostname !== "api.revenuecat.com") return polar.fetchImpl(input, init);
+            return Promise.resolve(Response.json({ subscriber: {
+                entitlements: { supporter: { product_identifier: product } },
+                subscriptions: {},
+                non_subscriptions: { [product]: purchases },
+            } }));
+        });
+        const headers = { "x-test-user-id": accountId };
+        const refresh = async () => {
+            const response = await app.inject({ method: "POST", url: "/v1/billing/refresh", headers });
+            expect(response.statusCode).toBe(200);
+            return AccountPlanResponseV1Schema.parse((await app.inject({ method: "GET", url: "/v1/account/plan", headers })).json()).supporter;
+        };
+        try {
+            const originalSupporter = await refresh();
+            expect(originalSupporter).toMatchObject({ active: true, since: Date.parse(original.purchase_date) });
+            expect(originalSupporter.number).toEqual(expect.any(Number));
+
+            purchases = [refunded];
+            expect(await refresh()).toMatchObject({ active: false, number: null, since: null });
+
+            purchases = [refunded, repurchase];
+            expect(await refresh()).toMatchObject({
+                active: true, number: originalSupporter.number, since: Date.parse(repurchase.purchase_date),
+            });
+        } finally {
+            await app.close();
+        }
     });
 
     it("the highest live plan wins, and an unbacked manual column expires when no source is live", async () => {

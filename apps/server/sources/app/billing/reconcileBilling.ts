@@ -210,9 +210,10 @@ export function deriveBillingFacts(input: Readonly<{
     if (supportSubscriptions.some(({ kind }) => kind === POLAR_SUPPORTER_PRODUCT_KIND)) kind = "supporter_monthly";
     else if (supportOrders.some(({ kind }) => kind === POLAR_SUPPORTER_PRODUCT_KIND)) kind = "supporter_once";
 
+    const earned = paidOrders.length > 0 || liveSupportSubscriptions.length > 0;
     const purchaseDates = [
-        ...supportOrders.map(({ item }) => toDate(item.created_at)),
-        ...supportSubscriptions.map(({ payment }) => payment.paid?.startedAt ?? null),
+        ...(earned ? paidOrders : refundedOrders).map(({ item }) => toDate(item.created_at)),
+        ...liveSupportSubscriptions.map(({ payment }) => payment.paid?.startedAt ?? null),
     ].filter((date): date is Date => date !== null);
     const recurringDates = liveSupportSubscriptions.flatMap(({ payment }) => {
         const startedAt = payment.paid?.startedAt;
@@ -227,8 +228,8 @@ export function deriveBillingFacts(input: Readonly<{
         subscriberTerms,
         paid: { plans: paidPlans, endedAt: latestDate(paidEnds) },
         supporter: {
-            earned: paidOrders.length > 0 || liveSupportSubscriptions.length > 0,
-            revoked: refundedOrders.length > 0 && paidOrders.length === 0 && liveSupportSubscriptions.length === 0,
+            earned,
+            revoked: !earned && refundedOrders.length > 0,
             recurringActive: liveSupportSubscriptions.length > 0,
             kind,
             firstPurchaseAt: purchaseDates.length > 0 ? new Date(Math.min(...purchaseDates.map((date) => date.getTime()))) : null,
