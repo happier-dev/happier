@@ -9,6 +9,7 @@ import { startSocket } from "@/app/api/socket";
 import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { auth } from "@/app/auth/auth";
+import { deriveSessionSystemRecordAddressKeys } from "@/app/session/systemRecords/sessionSystemRecordAddressKeys";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -271,8 +272,25 @@ describe("authRoutes (Account erasure) (integration)", () => {
                 { bodyVersion: 1, body: Buffer.from('{}'), bodyWrittenBy: author.id },
             ] } },
         } });
+        const boardItemEditedAt = new Date("2026-01-02T03:04:05.000Z");
+        for (const writer of [author, owner]) {
+            const address = { ownerKind: "host" as const, pluginId: null, namespace: "surface", localId: `written-by-${writer.id}` };
+            await db.sessionSystemRecord.create({ data: {
+                accountId: owner.id, contentWriterAccountId: writer.id, sessionId: surviving.id, ...address,
+                ...deriveSessionSystemRecordAddressKeys(address), kind: "item.v1",
+                content: { t: "encrypted", c: "sealed-item" }, updatedAt: boardItemEditedAt,
+            } });
+        }
 
         await expect(deleteAccountForErasure({ accountId: author.id })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
+        const boardItems = await db.sessionSystemRecord.findMany({
+            where: { sessionId: surviving.id }, select: { localId: true, contentWriterAccountId: true, updatedAt: true },
+        });
+        expect(boardItems).toHaveLength(2);
+        expect(boardItems).toEqual(expect.arrayContaining([
+            { localId: `written-by-${author.id}`, contentWriterAccountId: null, updatedAt: boardItemEditedAt },
+            { localId: `written-by-${owner.id}`, contentWriterAccountId: owner.id, updatedAt: boardItemEditedAt },
+        ]));
         await expect.soft(db.sessionGrant.findUnique({ where: { principalKind: 'account', id: authored.id } })).resolves.toMatchObject({
             createdByAccountId: owner.id, accountId: recipient.id, accessLevel: "edit",
             canApprovePermissions: true, createdAt: authored.createdAt,

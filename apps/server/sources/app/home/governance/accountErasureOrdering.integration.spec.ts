@@ -13,6 +13,7 @@ import type { Tx } from "@/storage/inTx";
 import { createLocalPrivateFilesBackend, resolveLocalPrivateFilesDir } from "@/storage/privateFiles/privateFilesLocal";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { deriveSessionSystemRecordAddressKeys } from "@/app/session/systemRecords/sessionSystemRecordAddressKeys";
 import { TEAM_CHANGE_ENTITY_ID } from "@/app/teams/teamChanges";
 
 // Object storage is the one genuine system boundary here. Every Home
@@ -133,6 +134,7 @@ afterEach(async () => {
     await db.uploadedFile.deleteMany({});
     await db.team.deleteMany({});
     await db.communityIndexListing.deleteMany({ where: { slug: { startsWith: "erasure-" } } });
+    await db.session.deleteMany({});
     // A real sign-in files an account notice Artifact, which has no cascade from its Account.
     await db.artifact.deleteMany({});
     await db.account.deleteMany({});
@@ -363,11 +365,19 @@ describe("Account erasure ordering against Home ownership", () => {
         const change = () => db.accountChange.findUnique({ where: { accountId_kind_entityId: {
             accountId: viewerId, kind: "account", entityId: TEAM_CHANGE_ENTITY_ID,
         } } });
+        const session = await db.session.create({ data: { accountId: viewerId, tag: "erased-board-writer", metadata: "{}" } });
+        const address = { ownerKind: "host" as const, pluginId: null, namespace: "surface", localId: "written-by-erased" };
+        const boardItem = await db.sessionSystemRecord.create({ data: {
+            accountId: viewerId, contentWriterAccountId: accountId, sessionId: session.id, ...address,
+            ...deriveSessionSystemRecordAddressKeys(address), kind: "item.v1", content: { t: "encrypted", c: "sealed-item" },
+        } });
         failBlobDeletion = true;
         const erase = () => deleteAccountForErasure({ accountId,
             actor: { kind: "home_administration", actorAccountId: homeOwnerId },
         });
         expect(await erase()).toEqual({ status: "disabled_pending_completion" });
+        await expect(db.sessionSystemRecord.findUnique({ where: { id: boardItem.id } }))
+            .resolves.toEqual({ ...boardItem, contentWriterAccountId: null });
         const retiredChange = await change();
         expect(retiredChange).toMatchObject({ hint: null });
         expect(retiredChange!.cursor).toBeGreaterThan(viewerSeqBefore);

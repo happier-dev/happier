@@ -2478,6 +2478,7 @@ model SessionSystemRecord {
     @@unique([accountId, sessionId, recordAddressKey], map: "SessionSystemRecord_account_session_record_key")
     @@index([accountId, sessionId, namespaceAddressKey, kind, updatedAt, id], map: "SessionSystemRecord_account_namespace_kind_updated_idx")
     @@index([sessionId], map: "SessionSystemRecord_sessionId_idx")
+    @@index([contentWriterAccountId])
 }
 
 model SessionSubagentCustody {

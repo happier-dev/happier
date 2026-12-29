@@ -1413,6 +1413,9 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             await publicationTx.$executeRaw(sql.sql`UPDATE ${identifier("Artifact")} SET ${identifier("bodyWrittenBy")} = NULL
                 WHERE ${identifier("bodyWrittenBy")} = ${deletedAccountId}`);
             await publicationTx.artifactRevision.updateMany({ where: { bodyWrittenBy: deletedAccountId }, data: { bodyWrittenBy: null } });
+            // Board items likewise keep their place in other people's Sessions.
+            await publicationTx.$executeRaw(sql.sql`UPDATE ${identifier("SessionSystemRecord")} SET ${identifier("contentWriterAccountId")} = NULL
+                WHERE ${identifier("contentWriterAccountId")} = ${deletedAccountId}`);
             await deleteErasedAccountRunsInTx(publicationTx, deletedAccountId);
             const teamIds = (await publicationTx.teamMembership.findMany({ where: { accountId: deletedAccountId }, select: { teamId: true } }))
                 .map(({ teamId }) => teamId);
