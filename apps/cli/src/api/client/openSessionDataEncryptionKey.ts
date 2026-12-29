@@ -176,6 +176,27 @@ export async function sessionDataKeyAgreesWithServedOwnerMetadata(params: Readon
   return sessionKeyAgreesWithOwnerMetadataV1(ownerMetadata, sessionId, dataKey, provenance);
 }
 
+/**
+ * A served envelope alone only shows that somebody knew the Account's public key. This key is the
+ * Session's when the Account's own key opens the Session, or its sealed owner metadata names the key.
+ */
+export async function isSessionDataKeyNamedByOwner(params: Readonly<{
+  credential: StoredCredentials;
+  session: ServedSessionKeyRow;
+  sessionId: string;
+  dataKey: Uint8Array;
+}>): Promise<boolean> {
+  const { credential, session, sessionId, dataKey } = params;
+  if (session.dataEncryptionKey == null) return true;
+  const { readSessionOwnerMetadataWithHistory } = await import('@/session/transport/encryption/sessionEncryptionContext');
+  const ownerMetadata = await readSessionOwnerMetadataWithHistory({
+    credentials: credential, rawSession: session, accountEncryptionMode: 'e2ee',
+  });
+  // A digest without the Session's id only repeats the key the Home served for an older Session.
+  return ownerMetadata?.sessionId === sessionId && ownerMetadata.sessionKeyDigest !== undefined
+    && sessionKeyAgreesWithOwnerMetadataV1(ownerMetadata, sessionId, dataKey);
+}
+
 function proveServedSessionDataKey(session: ServedSessionKeyRow, dataKey: Uint8Array | null): ProvenSessionDataKey | null {
   if (!dataKey || typeof session.metadata !== 'string') return null;
   let decryptedMetadata: unknown;

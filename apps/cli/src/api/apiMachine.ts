@@ -145,6 +145,7 @@ import { resolveMachinePendingResetStartCapability, resolveMachineSessionInputAd
 import { createCurrentMachineExecutionOriginContextResolver } from './machine/resolveCurrentMachineExecutionOriginContext';
 import { assertResolvedHomeTargetIdentity, HomeTargetResolutionError } from '@happier-dev/cli-common/homeTarget';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
+import { isSessionDataKeyNamedByOwner } from '@/api/client/openSessionDataEncryptionKey';
 import { WorkspaceSyncPhysicalEndpointV1Schema, type WorkspaceSyncPhysicalEndpointV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { installationKeyRefusedMessage } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { ProjectWorkerDependencyV1Schema } from '@happier-dev/protocol/workspaces/projectWorkerExecutionV1';
@@ -2226,8 +2227,12 @@ export class ApiMachineClient {
                 return live && live !== 'not_local' && live.mode === 'e2ee' && isCurrent() ? live : null;
             }
             if (!transport.ok || transport.sessionId !== sessionId || !isCurrent()) return null;
-            if (transport.mode === 'e2ee' || (birth?.accountEncryptionMode ?? transport.accountEncryptionCurrentness?.mode) === 'plain') {
-                return transport;
+            if (transport.mode === 'e2ee'
+                ? await isSessionDataKeyNamedByOwner({
+                    credential: credentials, session: transport.rawSession, sessionId, dataKey: transport.ctx.encryptionKey,
+                })
+                : (birth?.accountEncryptionMode ?? transport.accountEncryptionCurrentness?.mode) === 'plain') {
+                return isCurrent() ? transport : null;
             }
             const live = await readLive();
             if (!isCurrent()) return null;

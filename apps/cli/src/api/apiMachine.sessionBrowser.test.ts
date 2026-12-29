@@ -13,6 +13,8 @@ import { ApprovalRequestV2Schema, buildApprovalRequesterConfirmationV1 } from '@
 import { registerApprovalRpcHandlers } from '@/rpc/handlers/approvals';
 import { resolveSessionRpcContent } from '@/session/transport/rpc/sessionRpc';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { configuration } from '@/configuration';
 import { encodeStoredCredentials, type StoredCredentials } from '@/persistence';
 import { createMachineContentCodec } from './machine/machineStoredContent';
@@ -106,7 +108,10 @@ it.each(['plain', 'e2ee'] as const)('uses retained guest custody for shared Brow
     const client = new ApiMachineClient(boundary.credentials.token, { id: machineId, encryptionMode: 'plain',
         metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 }, undefined, { requesterSessionRuntime: {
             serverId, resolve, release: async context => { releases++; await releaseUnretainedRequesterSessionRuntimeContext(context,
-                [...trackedSessions.values()].map(tracked => tracked.requesterSessionRuntimeContext)); } } });
+                [...trackedSessions.values()].map(tracked => tracked.requesterSessionRuntimeContext)); } },
+        // The guest's running Session answers for its own key.
+        readLiveSessionRpcEncryption: async ({ requesterBootstrap }) => requesterBootstrap !== bootstrap.admitted ? 'not_local'
+            : mode === 'plain' ? { mode } : { mode, ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' } } });
     onTestFinished(() => client.shutdown());
     const manager = Reflect.get(client, 'rpcHandlerManager') as RpcHandlerManager;
     manager.registerHandler(RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT, input => input);
@@ -194,6 +199,62 @@ it.each([
     } else {
         expect(decision?.content.mode).toBe(scenario.decision);
     }
+});
+
+it.each([
+    { name: 'the Session key its owner named', named: true, sealed: 'session', local: 'not_local', answers: 'session' },
+    { name: 'a key somebody sealed to the Account', named: true, sealed: 'other', local: 'running', answers: 'session' },
+    { name: 'a key somebody sealed to the Account', named: true, sealed: 'other', local: 'not_local', answers: 'session_not_running' },
+    { name: 'a key somebody sealed to the Account', named: true, sealed: 'other', local: 'unavailable', answers: null },
+    { name: 'a key an older owner record does not name', named: false, sealed: 'other', local: 'running', answers: 'session' },
+    { name: 'a key an older owner record does not name', named: false, sealed: 'session', local: 'not_local', answers: 'session_not_running' },
+    { name: 'a key an owner record repeats without naming the Session', named: 'without id', sealed: 'other', local: 'not_local', answers: 'session_not_running' },
+    { name: 'a key named only in a readable owner record', named: 'readable', sealed: 'other', local: 'not_local', answers: 'session_not_running' },
+] as const)('answers with the key of the Session itself when Home serves $name ($local)', async scenario => {
+    const machineKey = new Uint8Array(32).fill(3), sessionKey = new Uint8Array(32).fill(5), otherKey = new Uint8Array(32).fill(7);
+    const publicKey = libsodiumPublicKeyFromSecretKey(machineKey);
+    const pair = tweetnacl.sign.keyPair();
+    boundary.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
+        publicKey: Buffer.from(pair.publicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
+    boundary.credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.fixture`,
+        encryption: { type: 'dataKey', machineKey, publicKey } };
+    const sessionId = 'c' + '6'.repeat(24), machineId = 'machine';
+    const served = scenario.sealed === 'session' ? sessionKey : otherKey;
+    const envelope = Buffer.concat([Buffer.alloc(1), libsodiumEncryptForPublicKey(served, publicKey)]);
+    const { sessionId: namedId, ...digest } = nameSessionInOwnerMetadataV1(sessionId, scenario.named === true ? sessionKey : otherKey);
+    const named = { v: 1 as const, ...(scenario.named ? digest : {}), ...(scenario.named && scenario.named !== 'without id' ? { sessionId: namedId } : {}) };
+    const ownerMetadata = scenario.named === 'readable' ? { t: 'plain' as const, v: named } : sealSessionOwnerMetadataEnvelopeV1({
+        material: { type: 'dataKey', machineKey }, ownerMetadata: named, randomBytes: tweetnacl.randomBytes,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ features: {},
+        capabilities: { serverIdentity: { serverIdentityId: 'srv_browser_home' } } }), { status: 200 })));
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const path = new URL(String(url)).pathname;
+        if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: createSessionRecordFixture({
+            id: sessionId, active: true, encryptionMode: 'e2ee', metadataLayoutVersion: 1, share: null, ownerMetadata,
+            metadata: createMachineContentCodec({ encryptionKey: served, encryptionVariant: 'dataKey' }).encodeStored({ v: 1 }),
+            dataEncryptionKey: envelope.toString('base64') }) } };
+        if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+            mode: 'e2ee', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+        throw new Error(`Unexpected Home read ${path}`);
+    });
+    const client = new ApiMachineClient(boundary.credentials.token, { id: machineId, encryptionMode: 'e2ee',
+        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, encryptionKey: machineKey, encryptionVariant: 'dataKey',
+    }, undefined, { readLiveSessionRpcEncryption: async () => scenario.local === 'not_local' ? 'not_local' : scenario.local === 'unavailable' ? null
+        : { mode: 'e2ee', ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' } } });
+    onTestFinished(() => client.shutdown());
+    const manager = Reflect.get(client, 'rpcHandlerManager') as RpcHandlerManager;
+    const input = { authorization: { sessionId, authentication: {} }, signal: new AbortController().signal };
+    const decision = await Reflect.get(manager, 'resolveSessionDecisionContext')(input);
+    const browser = await Reflect.get(manager, 'resolveSessionBrowserContent')(input);
+    if (scenario.answers !== 'session') {
+        const refusal = scenario.answers && { errorCode: scenario.answers };
+        expect([decision, browser]).toEqual([refusal, refusal]);
+        return;
+    }
+    const sent = createMachineContentCodec({ encryptionKey: sessionKey, encryptionVariant: 'dataKey' }).encodeRpc({ decision: 'approve' });
+    expect(await decision.content.cipher.decryptRaw(sent)).toEqual({ decision: 'approve' });
+    expect(browser.decodeRpc(sent)).toEqual({ decision: 'approve' });
 });
 
 const fixtureSource = new URL('../../../../packages/tests/src/testkit/actionExecutorBoundary.ts', import.meta.url).href;
