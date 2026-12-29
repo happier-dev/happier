@@ -391,7 +391,8 @@ async function admitChannelComment(input: Readonly<{
       }, { connection, actor: actor.label === undefined ? { id: actor.id } : { id: actor.id, label: actor.label } }, { signal }))
       : {};
     const observation = projectGithubIssueCommentIngress({
-      config, transport: { kind: 'webhook', providerDeliveryId: input.providerDeliveryId }, unsupportedEdit: comment.isUnsupportedEdit, ...permission,
+      config, transport: { kind: 'webhook', providerDeliveryId: input.providerDeliveryId }, unsupportedEdit: comment.isUnsupportedEdit,
+      authorEdit: comment.isAuthorEdit && comment.endpointKind === 'pullRequest', ...permission,
       issue: {
         id: comment.issueId, number: comment.issueNumber, title: comment.issueTitle,
         kind: comment.endpointKind === 'pullRequest' ? 'githubPullRequest' : 'githubIssue',

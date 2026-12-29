@@ -565,7 +565,9 @@ has linked a GitHub account that can read the repository. Other members receive
 
 For durable push, point the GitHub App's `issue_comment` webhook at the
 Channel's Webhook endpoint using that endpoint's signing secret. It carries
-issue comments and top-level pull request comments. The Channel owner’s
+issue comments and top-level pull request comments. When a person changes their
+own pull request comment, the new text arrives as separate feedback. A change by
+somebody else doesn't. The Channel owner’s
 machine obtains a short-lived credential scoped to the selected repository.
 Replies use the App's bot account and Channels drops the App's own comments.
 

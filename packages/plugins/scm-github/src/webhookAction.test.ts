@@ -772,7 +772,8 @@ describe('GitHub webhook Action', () => {
         return;
       }
       expect(action.pluginId).toBe('happier.scm.forge.github');
-      expect(value).toMatchObject({ connection: { credentialRef }, actor: { id: '99', label: 'octocat' } });
+      expect(value).toMatchObject({ connection: { credentialRef } });
+      expect((value as { actor: { id: string } }).actor.id).not.toBe('102');
       return { repositoryWriteAccess };
     });
     const body = JSON.parse(new TextDecoder().decode(issueCommentRawBody));
@@ -792,6 +793,43 @@ describe('GitHub webhook Action', () => {
         scopedTriggerKind: 'prComment', actor: { principalId: '99', repositoryWriteAccess: writeAccess },
       } } },
     })));
+
+    admissions.length = 0;
+    const author = body.comment.user;
+    const deliver = (action: 'created' | 'edited', minute: number, sender: unknown, user: unknown = author) => {
+      const changed = Buffer.from(JSON.stringify({ ...body, action, sender,
+        comment: { ...body.comment, user, body: `Text of minute ${minute}`, updated_at: action === 'created' ? body.comment.created_at : `2026-08-10T12:0${minute}:00Z` } }));
+      return handler({ ...delivery,
+        request: { ...delivery.request, rawBodyBytes: changed.length, rawBodyBase64: changed.toString('base64') } }, contextWithActions(execute));
+    };
+    const maintainer = { id: 102, login: 'maintainer', type: 'User' };
+    const reviewBot = { id: 103, login: 'status[bot]', type: 'Bot' };
+    await deliver('created', 0, author);
+    await deliver('edited', 1, author);
+    await deliver('edited', 1, author);
+    await deliver('edited', 2, author);
+    await deliver('edited', 3, maintainer);
+    await expect(deliver('edited', 4, maintainer, { id: 98, login: 'channels-team[bot]', type: 'Bot' }))
+      .resolves.toEqual({ kind: 'settled', disposition: 'ignored' });
+    await deliver('edited', 5, reviewBot, reviewBot);
+    const base = 'github:repository:77:issue-comment:444';
+    expect(admissions.map(admission => {
+      const { observation } = (admission as { entry: { observation: { observation: {
+        occurrenceId: string; actor: { principalId: string }; message: { text: string } } } } }).entry.observation;
+      return [observation.occurrenceId.replace(/:edit:.*/, ':edit'), observation.actor.principalId, observation.message.text];
+    })).toEqual([
+      [base, '99', 'Text of minute 0'],
+      [`${base}:edit`, '99', 'Text of minute 1'],
+      [`${base}:edit`, '99', 'Text of minute 1'],
+      [`${base}:edit`, '99', 'Text of minute 2'],
+      // Somebody else's change stays with the comment that was already taken in.
+      [base, '99', 'Text of minute 3'],
+      [base, '103', 'Text of minute 5'],
+    ]);
+    const occurrences = admissions.map(admission => (admission as { entry: { observation: { observation: { occurrenceId: string } } } })
+      .entry.observation.observation.occurrenceId);
+    expect(occurrences[1]).toBe(occurrences[2]);
+    expect(occurrences[1]).not.toBe(occurrences[3]);
   });
 
   it('reports the canonical durable-push source health the pull twin already reports', async () => {
