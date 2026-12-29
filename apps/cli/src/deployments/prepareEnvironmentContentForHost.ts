@@ -236,19 +236,38 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 let resolvedDefinitionInput = definitionInput?.from === 'repository' || definitionInput?.from === 'folder'
                     ? undefined : definitionInput;
                 if (serviceEditInput !== undefined) {
-                    if (!currentReference || definitionInput !== undefined || previousDefinition.kind !== 'stored') {
+                    if (!currentReference || definitionInput !== undefined) {
                         return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
                     }
-                    const merged = await applyDeploymentServiceDefinitionEditV1(previousDefinition.document, serviceEditInput);
-                    if (!merged.ok) return { ok: false, errorCode: merged.error, error: merged.error, details: { reason: merged.reason } };
-                    resolvedDefinitionInput = {
-                        from: 'compose',
-                        document: merged.document,
-                        profiles: previousDefinition.profiles,
-                        services: previousDefinition.services,
-                        ...(previousDefinition.primaryService ? { primaryService: previousDefinition.primaryService } : {}),
-                        ...(previousDefinition.publicFiles ? { publicFiles: previousDefinition.publicFiles } : {}),
-                    };
+                    if (previousDefinition.kind === 'repository' && previousDefinition.compose
+                        && serviceEditInput.change.kind === 'copiesPerComputer') {
+                        const { service, change: { copies } } = serviceEditInput;
+                        const compose = previousDefinition.compose;
+                        const counts = compose.copiesPerComputer ?? [];
+                        const existing = counts.find(entry => entry.service === service);
+                        if (existing?.copies !== copies) {
+                            const copiesPerComputer = existing
+                                ? counts.map(entry => entry === existing ? { service, copies } : entry)
+                                : [...counts, { service, copies }];
+                            candidate = { ...candidate, content: { ...candidate.content,
+                                definition: { ...previousDefinition, compose: { ...compose, copiesPerComputer } } } };
+                            preparedContent = { input: request.input, environment: loaded.environment };
+                        }
+                    } else {
+                        if (previousDefinition.kind !== 'stored') {
+                            return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
+                        }
+                        const merged = await applyDeploymentServiceDefinitionEditV1(previousDefinition.document, serviceEditInput);
+                        if (!merged.ok) return { ok: false, errorCode: merged.error, error: merged.error, details: { reason: merged.reason } };
+                        resolvedDefinitionInput = {
+                            from: 'compose',
+                            document: merged.document,
+                            profiles: previousDefinition.profiles,
+                            services: previousDefinition.services,
+                            ...(previousDefinition.primaryService ? { primaryService: previousDefinition.primaryService } : {}),
+                            ...(previousDefinition.publicFiles ? { publicFiles: previousDefinition.publicFiles } : {}),
+                        };
+                    }
                 }
                 if (resolvedDefinitionInput !== undefined) {
                     if (!currentReference) return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };

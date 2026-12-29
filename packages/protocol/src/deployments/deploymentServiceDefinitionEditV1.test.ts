@@ -18,6 +18,34 @@ import {
 import { PluginUiOpenDeploymentRequestV1Schema } from '../plugins/ui/hostApiRequests.js';
 
 describe('DeploymentServiceDefinitionEditV1', () => {
+  it('updates both Compose count spellings while preserving resources shared through a YAML anchor', async () => {
+    const document = `services:
+  web:
+    image: nginx
+    scale: 2
+    deploy:
+      replicas: 2
+      resources: &limits
+        limits:
+          cpus: '1'
+  worker:
+    image: nginx
+    deploy:
+      replicas: 1
+      resources: *limits
+`;
+    const edit = { service: 'web', change: { kind: 'copiesPerComputer', copies: 4 } } as const;
+    const saved = await applyDeploymentServiceDefinitionEditV1(document, edit);
+    expect(saved).toMatchObject({ ok: true, changed: true });
+    if (!saved.ok) return;
+    expect(YAML.parse(saved.document)).toEqual({ services: {
+      web: { image: 'nginx', scale: 4, deploy: { replicas: 4, resources: { limits: { cpus: '1' } } } },
+      worker: { image: 'nginx', deploy: { replicas: 1, resources: { limits: { cpus: '1' } } } },
+    } });
+    await expect(applyDeploymentServiceDefinitionEditV1(saved.document, edit))
+      .resolves.toEqual({ ok: true, changed: false, document: saved.document });
+  });
+
   it('merges postgresSharedPreloadLibraries into absent, array, existing-preload, and string Compose commands idempotently', async () => {
     const edit = DeploymentServiceDefinitionEditV1Schema.parse({
       service: 'database',

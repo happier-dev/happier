@@ -360,6 +360,23 @@ describe('own-server target at the Action host boundary', () => {
             content: receipt.content, context: {} })).rejects.toMatchObject({ code: 'target_mismatch' });
         expect(effects().runtimeAcquisitions).toBe(0);
     });
+    it('keeps rollback tied to the serving receipt when the saved Compose copy count changes', async () => {
+        const { target, request, environment, receipt, effects } = fixture('succeeded');
+        environment.targetLinks[0].targetLink.activeDeploymentId = receipt.deployment.id;
+        const captured = receipt.content.sourceIntent;
+        if (captured.kind !== 'repository' || !captured.compose) throw new Error('Expected a captured repository Compose release');
+        const compose = { ...captured.compose, copiesPerComputer: [{ service: 'app', copies: 4 }] };
+        environment.content.definition = { kind: 'repository', ref: 'main', compose };
+        const input = { ...request.input, deploymentId: receipt.deployment.id };
+
+        await expect(target.review({ actionId: 'deployments.rollback', input,
+            content: { ...receipt.content, sourceIntent: { ...captured, compose } }, context: {} }))
+            .rejects.toMatchObject({ code: 'target_mismatch' });
+        expect(effects()).toEqual({ runtimeAcquisitions: 0, transitions: 0 });
+        await expect(target.review({ actionId: 'deployments.rollback', input, content: receipt.content, context: {} }))
+            .rejects.toThrow('Unexpected native acquisition');
+        expect(effects()).toEqual({ runtimeAcquisitions: 1, transitions: 0 });
+    });
     it('binds stored deploy review to the sole Environment definition writer before acquiring native custody', async () => {
         const { target, request, environment, receipt, effects } = fixture();
         const document = 'services: {app: {image: example/app}}';

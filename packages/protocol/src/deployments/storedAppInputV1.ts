@@ -125,9 +125,10 @@ export const DeploymentStoredDefinitionV1Schema = lazyZodSchema(() => z.strictOb
 const DeploymentComposeFileSelectionV1Schema = lazyZodSchema(() => z.strictObject({
     path: ScmRepositoryContainedSubdirV1Schema, ...DeploymentComposeSelectorsV1Schema.shape,
 }));
+export const DeploymentCopiesPerComputerV1Schema = z.number().check(z.int(), z.minimum(1));
 export const DeploymentServiceCopiesPerComputerV1Schema = lazyZodSchema(() => z.array(z.strictObject({
     service: DeploymentTextV1Schema,
-    copies: z.number().check(z.int(), z.minimum(1)),
+    copies: DeploymentCopiesPerComputerV1Schema,
 })).check(z.refine(entries => new Set(entries.map(entry => entry.service)).size === entries.length, {
     message: 'Set one copy count per Compose service.',
 })));
