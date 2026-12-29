@@ -11,6 +11,8 @@ import { Icon } from '@/components/ui/icons/Icon';
 export function SourceControlSessionInactiveState(props: {
     machineReachable: boolean;
     onOpenSession?: () => void;
+    /** What the button does here: resume the Session, or open it first. */
+    actionLabel?: string;
 }): React.ReactElement {
     const { theme } = useUnistyles();
     const titleKey = props.machineReachable ? 'session.inactiveResumable' : 'session.inactiveMachineOffline';
@@ -53,7 +55,7 @@ export function SourceControlSessionInactiveState(props: {
 
             {props.onOpenSession && (
                 <View style={{ marginTop: theme.space.s6 }}>
-                    <RoundButton size="normal" title={t('common.continue')} onPress={props.onOpenSession} />
+                    <RoundButton size="normal" title={props.actionLabel ?? t('common.continue')} onPress={props.onOpenSession} />
                 </View>
             )}
         </View>

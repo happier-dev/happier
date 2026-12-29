@@ -24,7 +24,8 @@ import { CheckoutUnreachableState } from '@/components/workspaces/reachability/c
 import { RepositoryTreeRootErrorState } from '@/components/workspaces/files/repositoryTree/RepositoryTreeRootErrorState';
 import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { useSessionResumeAction } from '@/components/sessions/model/SessionResumeContext';
-import { emitSessionResumeRequest } from '@/components/sessions/model/sessionResumeRequests';
+import { emitSessionResumeRequest, useSessionResumeRequestAvailable } from '@/components/sessions/model/sessionResumeRequests';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useScmCommitHistory } from '@/hooks/session/files/useScmCommitHistory';
 import { useFilesScmOperations } from '@/hooks/session/files/useFilesScmOperations';
@@ -141,6 +142,11 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
             tag: 'SessionRightPanelGitView.resumeSession',
         });
     }, [props.sessionId, props.serverId]);
+    // Beside another page (a commit, a file) no open Session listens for a resume; opening the Session is then the way on.
+    const resumeHere = useSessionResumeRequestAvailable(props.sessionId, props.serverId) || resumeSession != null;
+    const openSessionToResume = React.useCallback(() => {
+        router.push(buildScopedSessionRouteHref({ sessionId: props.sessionId, serverId: props.serverId }));
+    }, [props.serverId, props.sessionId, router]);
     const { activeGitSubTab, setActiveGitSubTab } = useWorkspaceScmTabState(scmTabPane);
     // The commit message lives on the session's one draft owner, narrowed to commitMessage so PR draft edits do not re-render this pane.
     const scmDraft = useSessionScmCommitMessageDraft({ sessionId: props.sessionId, serverId: props.serverId });
@@ -247,7 +253,8 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     const startingLabel = inactiveUi.inactiveStatusTextKey === 'newSession.startingSession'
         ? t(inactiveUi.inactiveStatusTextKey) : undefined;
     const resumeGitSession = inactiveUi.resumeBlockedWhileStarting ? undefined
-        : resumeSession ?? (session && canStartSession(session) ? requestSessionResume : undefined);
+        : resumeSession ?? (session && canStartSession(session) ? resumeHere ? requestSessionResume : openSessionToResume : undefined);
+    const resumeLabel = resumeHere ? t('sessionGitPane.paused.resume') : t('runs.openSession');
     const checkoutReachability = useSessionCheckoutReachability(props.sessionId, props.serverId);
     const { blocked: branchWritesBlocked, sessionPaused } = useSessionBranchWritesBlocked(props.sessionId, props.serverId);
     const maxIntervalMs = SCM_VISIBLE_FILES_REFRESH_MAX_INTERVAL_MS;
@@ -694,6 +701,7 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
                 <SourceControlSessionInactiveState
                     machineReachable={machineReachable}
                     onOpenSession={resumeGitSession}
+                    actionLabel={resumeLabel}
                 />
             );
         }
@@ -734,7 +742,7 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
             testID="session-rightpanel-git-paused"
             asOf={effectiveScmSnapshot.fetchedAt}
             reason={startingLabel ?? t('sessionGitPane.paused.reason')}
-            action={resumeGitSession ? { label: t('sessionGitPane.paused.resume'), onPress: resumeGitSession } : undefined}
+            action={resumeGitSession ? { label: resumeLabel, onPress: resumeGitSession } : undefined}
         />
     ) : (
         <SourceControlStaleSnapshotNotice

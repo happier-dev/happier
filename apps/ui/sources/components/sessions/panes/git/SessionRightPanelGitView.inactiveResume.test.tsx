@@ -92,6 +92,15 @@ describe('SessionRightPanelGitView (inactive session resume)', () => {
         expect(otherHomeResume).not.toHaveBeenCalled();
     });
 
+    it('opens the Session when nothing here can resume it', async () => {
+        const screen = await render(null);
+        expect(screen.getTextContent()).toContain('runs.openSession');
+        expect(screen.getTextContent()).not.toContain('sessionGitPane.paused.resume');
+        await screen.pressByTestIdAsync('session-rightpanel-git-paused-action');
+        const { router } = await import('expo-router');
+        expect(router.push).toHaveBeenCalledWith(expect.stringContaining('/session/s1'));
+    });
+
     it('uses the enclosing Session resume action for paused recovery', async () => {
         const { SessionRightPanelGitView } = await import('./SessionRightPanelGitView');
         const resume = vi.fn(async () => true);
