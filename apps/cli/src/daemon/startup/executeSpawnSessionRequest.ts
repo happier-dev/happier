@@ -848,7 +848,7 @@ export async function executeSpawnSessionRequest(
         }) : undefined;
         const pluginRuntimeLease = createSpawnPluginRuntimeLease(launchResourceScope, async registry => {
             const enablement = requesterRuntime
-                ? withAccountPluginProjectScopes({}, await (await import('@/plugins/runtime/accountPluginActivationSource')).readCurrentAccountPluginEnablementIntents({
+                ? withAccountPluginProjectScopes({}, await (await import('@/plugins/availability/accountReads')).readCurrentAccountPluginEnablementIntents({
                     credentials: params.credentials, serverUrl: operationContext?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
                     pluginIds: (registry.contributes.pluginDeclarations ?? []).map(plugin => plugin.pluginId), signal: params.signal,
                 }))

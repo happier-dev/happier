@@ -206,6 +206,10 @@ function runProgram(): void {
         const { tryPrintFamilyHelp } = await import('./cli/familyHelp');
         if (await tryPrintFamilyHelp(args)) return;
       }
+      const { announceAgentStart, runOnWarmProcess } = await import('./terminal/lent/lender');
+      announceAgentStart(args);
+      const exitCode = await runOnWarmProcess(args);
+      if (exitCode !== null) process.exit(exitCode);
       return runBootstrap();
     };
     void dispatch().catch((error) => {

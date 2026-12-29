@@ -9730,6 +9730,25 @@ Session opened can stay after its last hold or Session ends and serve the next o
 The policy uses the existing Machine readings and events instead of an idle
 lifetime timer.
 
+On Linux and macOS, a command that opens an Agent in a terminal
+(`happier claude`, `happier resume`, and the other Agents) runs in this waiting
+process instead of loading the CLI again. The typed command
+([`lender.ts`](../apps/cli/src/terminal/lent/lender.ts)) loads only a few small
+modules, listens on an owner-only socket and asks the daemon to lend it the idle
+host. The host stops admitting Sessions, opens the terminal in place of its
+standard streams, takes the shell's environment, working directory and umask, and
+runs the ordinary CLI dispatch
+([`borrower.ts`](../apps/cli/src/terminal/lent/borrower.ts)): sign-in, admission
+and records have no second path. The Agent itself starts as a child of the typed
+command, so job control, signals, terminal size and a closed window reach it as
+from any shell command. A host that has a Session or a hold is never lent, and a
+lent process never hosts another Session. The command runs in its own process
+when no idle host exists, the daemon runs another version, the shell sets a
+`HAPPIER_*`, `HAPPY_*`, `NODE_*` or `DEBUG` value the host read differently, or the
+standard streams are not one terminal. Windows consoles also use their own process.
+After the first loan the daemon loads the runtime ahead in each next waiting host,
+once the Agent runs.
+
 When Memory Guard is enabled, its existing sustained-scarcity planner can reclaim
 a measured idle host before acting on user resources. The daemon observes
 idleness over the peer-checked local endpoint. That same host rechecks for

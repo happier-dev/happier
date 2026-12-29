@@ -18,6 +18,7 @@ import {
   hasLocalSessionHostEndpoint,
   handOverLocalSessionHost,
   holdLocalSessionHost,
+  lendIdleLocalSessionHost,
   listLocalSessionHostPids,
   publishLocalSessionHostAccountCurrentness,
   readIdleLocalSessionHost,
@@ -108,6 +109,13 @@ export type DaemonSessionHost = Readonly<{
   setIdleWarmth(enabled: boolean, canAllocate?: () => boolean): Promise<void>;
   /** Read the current host through its own admission owner for automatic memory reclaim. */
   readIdleHost(signal: AbortSignal): Promise<Readonly<{ pid: number; stop(signal: AbortSignal): Promise<boolean> }> | undefined>;
+  /**
+   * Hand the unused warm host to a command typed in a terminal: that process becomes the command and never
+   * hosts again. False when there is none: the command then runs in its own process at once.
+   */
+  lendIdleHost(socketPath: string): Promise<boolean>;
+  /** The Agent of a lent process runs: start the next warm process. */
+  warmAfterLoan(): void;
   /** Daemon shutdown retires an idle host. Live Sessions keep their host for reattachment. */
   stopIdleHost(): Promise<void>;
   /**
@@ -498,7 +506,7 @@ export function createDaemonSessionHost(params: Readonly<{
     }
     // The hold starts the credential-free preload and is released as soon as
     // the host acknowledges it.
-    const hold = holdLocalSessionHost({ hostPid: host.pid, kind: 'warmth' });
+    const hold = holdLocalSessionHost({ hostPid: host.pid, kind: lentToTerminal ? 'terminal' : 'warmth' });
     releaseWarmHold = hold.release;
     const held = await hold.held;
     releaseWarmHold = null;
@@ -510,6 +518,8 @@ export function createDaemonSessionHost(params: Readonly<{
     }
   };
 
+  // A person starts Agents in terminals here: the next waiting process loads all of a Session's start ahead.
+  let lentToTerminal = false;
   const requestWarmth = (): Promise<void> => {
     warmthWork = warmthWork.then(reconcileIdleWarmth).catch((error: unknown) => {
       logger.warnLocalFile('[DAEMON RUN] Idle Session host reconciliation failed', {
@@ -605,6 +615,12 @@ export function createDaemonSessionHost(params: Readonly<{
       releaseProtectedCurrentness?.();
       return cancelled;
     }
+    if (currentHost?.host !== host) {
+      // Lent to a typed command before this Session was sent to it.
+      releaseProtectedCurrentness?.();
+      return { status: 'closing', result: { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+        errorMessage: `Session host PID ${host.pid} no longer admits Sessions` } };
+    }
     usedHosts.add(host);
     const session = addLocalSessionHostSession({ hostPid: host.pid, request });
     onAddSent();
@@ -692,6 +708,31 @@ export function createDaemonSessionHost(params: Readonly<{
         return stopping;
       } };
     },
+    lendIdleHost: async (socketPath) => {
+      const launch = currentHost;
+      const host = launch?.host;
+      if (!host?.isRunning() || usedHosts.has(host)) return false;
+      // Forgotten before it is asked: its next report is a terminal Session's own, and an App Session
+      // that arrives meanwhile starts another host.
+      const wasStandby = standby === host;
+      currentHost = null;
+      if (wasStandby) standby = null;
+      const lent = await lendIdleLocalSessionHost({ hostPid: host.pid, socketPath });
+      if (lent) {
+        lentToTerminal = true;
+        // Without an Agent in it (a question answered with no), its end is when the next one may start.
+        void host.exited?.then(() => { if (warmEnabled) void requestWarmth(); });
+        return true;
+      }
+      if (currentHost) {
+        void stopIdleLocalSessionHost(host.pid);
+      } else {
+        currentHost = launch;
+        if (wasStandby) standby = host;
+      }
+      return false;
+    },
+    warmAfterLoan: () => { if (warmEnabled) void requestWarmth(); },
     stopIdleHost: async () => {
       warmEnabled = false;
       releaseWarmHold?.();
@@ -733,7 +774,8 @@ export function createDaemonSessionHost(params: Readonly<{
         return adoptedHost;
       };
       let adopted = 0;
-      for (const tracked of trackedSessions) {
+      // A host that became a typed command runs that one terminal Session, and hosts no others.
+      for (const tracked of trackedSessions.filter(({ startedBy }) => startedBy !== 'terminal')) {
         if (!tracked.reattachedFromDiskMarker || tracked.hostedSession || !isSessionHostProcessCommand(tracked.processCommand)) continue;
         const { host, reconciled } = adoptHost(tracked);
         const watched = watchLocalSessionHostSession({ hostPid: host.pid, trackingKey: tracked.trackingKey });
@@ -858,6 +900,8 @@ export function createSessionHostPlacement(params: Readonly<{
   adoptReattachedSessions: DaemonSessionHost['adoptReattachedSessions'];
   setIdleWarmth: DaemonSessionHost['setIdleWarmth'];
   readIdleHost: DaemonSessionHost['readIdleHost'];
+  lendIdleHost: DaemonSessionHost['lendIdleHost'];
+  warmAfterLoan: DaemonSessionHost['warmAfterLoan'];
   stopIdleHost: DaemonSessionHost['stopIdleHost'];
 }> {
   let host: DaemonSessionHost | null = null;
@@ -873,6 +917,8 @@ export function createSessionHostPlacement(params: Readonly<{
       else await host?.setIdleWarmth(false);
     },
     readIdleHost: async signal => await host?.readIdleHost(signal),
+    lendIdleHost: async socketPath => await host?.lendIdleHost(socketPath) ?? false,
+    warmAfterLoan: () => host?.warmAfterLoan(),
     stopIdleHost: async () => { await host?.stopIdleHost(); },
   };
 }

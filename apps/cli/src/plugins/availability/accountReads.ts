@@ -2,7 +2,7 @@ import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import type { StoredCredentials } from '@/persistence';
-import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import {
     PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionOutputV1Schema, PluginAvailabilityIntentsListActionOutputV1Schema,
@@ -24,7 +24,9 @@ export async function postAvailability(input: AccountReadBinding, path: string, 
     input.signal?.throwIfAborted();
     // The Home answers a Restricted computer only with this installation's signature too.
     const installationProof = readRestrictedMachineCredentialScope(input.credentials.token)
-        ? await createDefaultPluginInstallationPublisherHeader({ method: 'POST', path, body }) : null;
+        ? await (await import('@/plugins/installations/publisherProof'))
+            .createDefaultPluginInstallationPublisherHeader({ method: 'POST', path, body })
+        : null;
     const response = await axios.post(`${input.serverUrl.replace(/\/+$/, '')}${path}`, body, {
         headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${input.credentials.token}`,
             ...(installationProof ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: installationProof } : {}) },
@@ -85,6 +87,22 @@ export async function readNamedAccountPluginIntentReads(input: AccountReadBindin
         throw new Error('plugin_account_execution_unavailable');
     }
     return reads;
+}
+
+/** Exact admitted intent facts for Machine and Session contribution availability. */
+export async function readCurrentAccountPluginEnablementIntents(input: AccountReadBinding & Readonly<{
+    pluginIds: readonly string[];
+    onDeclarationCensus?: (census: AccountPluginDeclarationCensus) => void;
+    failedPluginIds?: Set<string>;
+}>) {
+    const reads = await readNamedAccountPluginIntentReads({ ...input,
+        includeDeclarationIdentities: input.onDeclarationCensus !== undefined });
+    input.onDeclarationCensus?.({
+        accountScopeKey: resolveAccountSettingsScopeKey(input.credentials),
+        serverUrl: input.serverUrl,
+        reads,
+    });
+    return new Map([...reads].map(([pluginId, read]) => [pluginId, read.intent]));
 }
 
 /** Admits one validated page; callers that require a complete result refuse any failed read. */

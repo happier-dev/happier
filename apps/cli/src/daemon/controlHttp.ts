@@ -2,7 +2,9 @@ import { stat } from 'node:fs/promises';
 import { loadUndici } from '@/utils/loadUndici';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 
-export const DAEMON_CONTROL_TOKEN_HEADER = 'x-happier-daemon-token';
+import { DAEMON_CONTROL_TOKEN_HEADER, resolveDaemonControlTimeoutMs } from './controlTokenHeader';
+
+export { DAEMON_CONTROL_TOKEN_HEADER };
 export const DAEMON_CONTROL_HOME_PROFILE_HEADER = 'x-happier-home-profile';
 
 // Only this client can report that it never dispatched the request.
@@ -224,7 +226,7 @@ async function resolveTimeout(path: string, options: Pick<DaemonControlRequestOp
     const raw = env.HAPPIER_DAEMON_SPAWN_HTTP_TIMEOUT;
     return positiveTimeout(raw?.trim() ? raw : env.HAPPIER_DAEMON_HTTP_TIMEOUT, DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS, 300_000);
   }
-  return positiveTimeout(env.HAPPIER_DAEMON_HTTP_TIMEOUT, 10_000, 300_000);
+  return resolveDaemonControlTimeoutMs(env);
 }
 
 async function logControlError(message: string): Promise<void> {

@@ -2409,6 +2409,10 @@ export const BUNDLED_FIRST_PARTY_PROVIDER_PLUGIN_IDS: readonly string[] = Object
   "happier.provider.zai",
 ]);
 
+export const BUNDLED_FIRST_PARTY_SYSTEM_TOOL_LAUNCH_PLUGIN_IDS: readonly string[] = Object.freeze([
+  "happier.scm.forge.github",
+]);
+
 /** Narrow build-time projection; executable and schema graphs remain demand-loaded. */
 import type { BundledPluginCommandMetadata } from '../../../../cli/commandDescriptors';
 export const BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA: readonly BundledPluginCommandMetadata[] = Object.freeze(

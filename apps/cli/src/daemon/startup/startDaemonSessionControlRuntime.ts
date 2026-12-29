@@ -14889,6 +14889,8 @@ export async function startDaemonSessionControlRuntime(
       get machineId() { return params.machineId; },
       runtimeId: params.runtimeId ?? '',
       readDoctorResourceVitals: params.readDoctorResourceVitals,
+      lendIdleSessionHost: sessionHostPlacement.lendIdleHost,
+      warmAfterLoan: sessionHostPlacement.warmAfterLoan,
       ...(params.readPluginCatalogProjection ? { readPluginCatalogProjection: params.readPluginCatalogProjection } : {}),
       stopSession: (sessionId, intent, signal) => intent === 'explicit_stop'
         ? stopSessionExplicit(sessionId, signal) : stopSession(sessionId),

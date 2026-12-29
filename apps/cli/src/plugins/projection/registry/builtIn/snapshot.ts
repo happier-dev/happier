@@ -50,7 +50,7 @@ export async function readCurrentBundledPluginEnablement(params?: Readonly<{
     if (!credentials && params?.pluginIds) return {};
     if (credentials) {
       const { resolveServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
-      const { readCurrentAccountPluginEnablementIntents } = await import('@/plugins/runtime/accountPluginActivationSource');
+      const { readCurrentAccountPluginEnablementIntents } = await import('@/plugins/availability/accountReads');
       const serverUrl = params?.accountStorageDependencies?.resolveBaseUrl?.() ?? resolveServerHttpBaseUrl();
       const intents = await readCurrentAccountPluginEnablementIntents({ credentials, serverUrl,
         pluginIds, failedPluginIds: failedAccountPluginIds, onDeclarationCensus: params?.onDeclarationCensus, signal: params?.signal });

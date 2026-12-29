@@ -21,6 +21,7 @@ import { readHostedSessionScope, runAddedHostedSession, saveHostedSessionForHand
 import { registerRunnerTerminationHandlers, requestHostedSessionTermination, type RunnerTerminationHandlerRegistration } from './runnerTerminationHandlers';
 import { computeRunnerTerminationOutcome, type RunnerTerminationEvent } from './runnerTerminationOutcome';
 import type { ProcessBirthWitness } from '@/daemon/processIdentity';
+import type { OfferedCommand } from '@/terminal/lent/borrower';
 
 export { SESSION_HOST_READY_LINE } from '@/session/transport/rpc/localSessionRpcChannel';
 
@@ -34,6 +35,8 @@ export type SessionHost = Readonly<{
   handOver(): boolean;
   /** Keep the host for a Session about to be created (see `LocalSessionHostAdmission.hold`). */
   hold(): () => void;
+  /** Settles with the typed command this process stopped hosting for. */
+  whenLent: Promise<OfferedCommand>;
   /** Settles after idle retirement or process termination. */
   whenEnded: RunnerTerminationHandlerRegistration['whenTerminated'];
 }>;
@@ -64,6 +67,8 @@ export async function startSessionHost(params: Readonly<{
   preloadSessionRunner?: () => Promise<unknown>;
   /** Loads the rest of what a Session starts with, once a person is about to start one. */
   preloadSessionRuntime?: () => Promise<unknown>;
+  /** Loads what an Agent start typed in a terminal needs besides, in a host that waits for one. */
+  preloadTypedCommand?: () => Promise<unknown>;
   process?: Pick<EventEmitter, 'on' | 'removeListener'>;
   exit?: (code: number) => void;
 }>): Promise<SessionHost> {
@@ -94,6 +99,7 @@ export async function startSessionHost(params: Readonly<{
   let pendingAdmissions = 0;
   let runnerPreload: Promise<void> | undefined;
   let runtimePreload: Promise<void> | undefined;
+  let typedCommandPreload: Promise<void> | undefined;
   let pendingPreloads = 0;
   let idleReclaim: import('node:inspector').Session | null = null;
   let reclaimUnavailable = false;
@@ -166,6 +172,23 @@ export async function startSessionHost(params: Readonly<{
     closing = true;
     termination.requestTermination({ kind: 'signal', signal: 'SIGTERM' });
     return true;
+  };
+
+  const lent = Promise.withResolvers<OfferedCommand>();
+  const lendIfIdle = async (socketPath: string): Promise<(() => void) | null> => {
+    if (!isIdle()) return null;
+    const { readOfferedCommand } = await import('@/terminal/lent/borrower');
+    const offered = await readOfferedCommand(socketPath);
+    if (!offered) return null;
+    if (!isIdle()) {
+      offered.socket.destroy();
+      return null;
+    }
+    closing = true;
+    disconnectIdleReclaim();
+    // The typed command installs its own signal and failure handling.
+    termination.dispose();
+    return () => { void Promise.resolve(retireEndpoint?.()).then(() => lent.resolve(offered), lent.reject); };
   };
 
   const finishAccountRetirement = (): void => {
@@ -275,15 +298,17 @@ export async function startSessionHost(params: Readonly<{
   const hold: LocalSessionHostAdmission['hold'] = (kind) => {
     if (closing) throw new SessionHostClosingError('The session host is ending');
     holds += 1;
-    const speculative = kind === 'intent' || kind === 'warmth';
+    const speculative = kind === 'intent' || kind === 'warmth' || kind === 'terminal';
     if (!speculative) pendingAdmissions += 1;
     disconnectIdleReclaim();
     // A Spawn or an Add already admitted to this endpoint takes priority over speculative work.
     if (speculative && pendingAdmissions === 0) {
       if (params.preloadSessionRunner) runnerPreload ??= preload(params.preloadSessionRunner);
-      if (kind === 'intent' && params.preloadSessionRuntime) {
+      if (kind !== 'warmth' && params.preloadSessionRuntime) {
         const { preloadSessionRuntime } = params;
         runtimePreload ??= Promise.resolve(runnerPreload).then(() => preload(preloadSessionRuntime));
+        const { preloadTypedCommand } = params;
+        if (kind === 'terminal' && preloadTypedCommand) typedCommandPreload ??= runtimePreload.then(() => preload(preloadTypedCommand));
       }
     }
     let released = false;
@@ -357,7 +382,7 @@ export async function startSessionHost(params: Readonly<{
 
   try {
     retireEndpoint = await serveLocalSessionHost({ addSession, endSession, watchSession, readSessionLiveWork, handOver, hold,
-      isIdle, stopIfIdle,
+      isIdle, stopIfIdle, lendIfIdle,
       holdAccountCurrentness: params.holdAccountCurrentness,
       holdHomeFeatures: params.holdHomeFeatures,
       readTrustedCaller: params.readTrustedCaller });
@@ -372,6 +397,7 @@ export async function startSessionHost(params: Readonly<{
     watchSession,
     handOver,
     hold: () => hold('intent'),
+    whenLent: lent.promise,
     whenEnded: termination.whenTerminated,
   };
 }

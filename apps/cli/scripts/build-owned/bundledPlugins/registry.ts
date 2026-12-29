@@ -151,6 +151,15 @@ export function renderCliBundledPluginManifestEntriesTs(params: Readonly<{
   }
   lines.push(']);');
   lines.push('');
+  lines.push('export const BUNDLED_FIRST_PARTY_SYSTEM_TOOL_LAUNCH_PLUGIN_IDS: readonly string[] = Object.freeze([');
+  for (const entry of params.pluginPackages) {
+    if (readManifestContributionArray(entry.manifest, 'systemTools').some(tool =>
+      typeof tool === 'object' && tool !== null && 'connectedAccountLaunch' in tool)) {
+      lines.push(`  ${JSON.stringify(entry.pluginId)},`);
+    }
+  }
+  lines.push(']);');
+  lines.push('');
   lines.push('/** Narrow build-time projection; executable and schema graphs remain demand-loaded. */');
   lines.push("import type { BundledPluginCommandMetadata } from '../../../../cli/commandDescriptors';");
   lines.push('export const BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA: readonly BundledPluginCommandMetadata[] = Object.freeze(');

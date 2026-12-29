@@ -33,6 +33,7 @@ const census = vi.hoisted(() => ({
   /** Runner-code preloads the hosts performed (a prestarted host loads the runner before its first Session). */
   runnerPreloads: 0,
   runtimePreloads: 0,
+  typedCommandPreloads: 0,
   /** The environment each session host was launched with. */
   hostLaunchEnvironments: [] as Array<Record<string, string | undefined>>,
   startHost: null as null | (() => Promise<EventEmitter>),
@@ -267,6 +268,7 @@ async function createHarness(startupFailure?: Error,
       readTrustedCaller,
       preloadSessionRunner: async () => { census.runnerPreloads += 1; },
       preloadSessionRuntime: async () => { census.runtimePreloads += 1; },
+      preloadTypedCommand: async () => { census.typedCommandPreloads += 1; },
       process: hostProcess,
       exit: hostExit,
     });
@@ -1132,6 +1134,128 @@ describe('session host placement decision', () => {
     } finally {
       Object.defineProperty(process, 'platform', originalPlatform);
     }
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('a warm host for a command typed in a terminal', () => {
+  /** The typed command's side: it offers its command line to whoever connects. */
+  const offerCommand = async (env: Record<string, string>) => {
+    const { createServer: createSocketServer } = await import('node:net');
+    const { sendFrame } = await import('@/terminal/lent/frames');
+    const directory = await mkdtemp(join(testHome, 'offer-'));
+    const path = join(directory, 's');
+    const server = createSocketServer(socket => {
+      socket.on('error', () => undefined);
+      sendFrame(socket, { type: 'command', command: { args: ['claude'], cwd: directory, umask: 0o022, tty: '/dev/null',
+        exitCodeFile: join(directory, 'exit'), env } });
+    });
+    await new Promise<void>(resolve => server.listen(path, resolve));
+    return { path, close: () => server.close() };
+  };
+  const shell = (extra: Record<string, string> = {}) => ({ HOME: process.env.HOME!, HAPPIER_HOME_DIR: testHome, ...extra });
+
+  it('gives an App Session that arrives with the typed command a process of its own', { timeout: 120_000 }, async () => {
+    const harness = await createHarness();
+    const offer = await offerCommand(shell());
+    try {
+      await harness.sessionHost.setIdleWarmth(true, () => harness.hosts.length === 0);
+      const warm = harness.hosts[0]!;
+      const startHost = census.startHost!;
+      // Both "processes" of this test are one, with one endpoint: the second takes it once the first has left.
+      census.startHost = async () => { await warm.host.whenLent; liveInProcessHosts.delete(warm); return await startHost(); };
+      const [lent, app] = await Promise.all([harness.sessionHost.lendIdleHost(offer.path), harness.spawnSession('app-session')]);
+      expect(lent).toBe(true);
+      expect((await warm.host.whenLent).command.args).toEqual(['claude']);
+      expect(app.result).toMatchObject({ type: 'success' });
+      expect(harness.hosts).toHaveLength(2);
+      expect(warm.host.watchSession(app.record.trackingKey)).toBeNull();
+      expect(harness.hosts[1]!.host.watchSession(app.record.trackingKey)).not.toBeNull();
+      // Hosting again, this process would put an App Session into the person's terminal.
+      expect(await harness.sessionHost.lendIdleHost(offer.path)).toBe(false);
+    } finally {
+      offer.close();
+      harness.releaseAll();
+      // A daemon that still wants a warm host would start one into the next test.
+      await harness.sessionHost.setIdleWarmth(false);
+    }
+  });
+
+  it('moves an App Session that had this process already, but was not in it yet, to a process of its own', { timeout: 120_000 }, async () => {
+    const harness = await createHarness();
+    const offer = await offerCommand(shell());
+    try {
+      await harness.sessionHost.setIdleWarmth(true, () => harness.hosts.length === 0);
+      const warm = harness.hosts[0]!;
+      const startHost = census.startHost!;
+      census.startHost = async () => { await warm.host.whenLent; liveInProcessHosts.delete(warm); return await startHost(); };
+      let lent: Promise<boolean> | undefined;
+      const trackingKey = mintSessionTrackingKey();
+      const added = await harness.sessionHost.addSession({ trackingKey, argv: ['codex'], env: {}, cwd: testHome }, {
+        scope: { accountId: 'account', serverId: 'server', credentialEpoch: 0 },
+        // The Session has its host and now waits for the host's answer about the Account.
+        subscribe: () => { lent ??= harness.sessionHost.lendIdleHost(offer.path); return () => undefined; },
+      });
+      expect(await lent).toBe(true);
+      expect(added.status).toBe('added');
+      expect(harness.hosts).toHaveLength(2);
+      expect(warm.host.watchSession(trackingKey)).toBeNull();
+      expect(harness.hosts[1]!.host.watchSession(trackingKey)).not.toBeNull();
+    } finally {
+      offer.close();
+      harness.releaseAll();
+      // A daemon that still wants a warm host would start one into the next test.
+      await harness.sessionHost.setIdleWarmth(false);
+    }
+  });
+
+  it('has the next warm process ready for a terminal once the Agent of this one runs', { timeout: 120_000 }, async () => {
+    const harness = await createHarness();
+    const offer = await offerCommand(shell());
+    try {
+      await harness.sessionHost.setIdleWarmth(true);
+      const warm = harness.hosts[0]!;
+      const { runtimePreloads, typedCommandPreloads } = census;
+      expect(await harness.sessionHost.lendIdleHost(offer.path)).toBe(true);
+      await warm.host.whenLent;
+      liveInProcessHosts.delete(warm);
+      expect(harness.hosts).toHaveLength(1);
+      harness.sessionHost.warmAfterLoan();
+      await vi.waitFor(() => expect(census.typedCommandPreloads).toBe(typedCommandPreloads + 1), { timeout: 30_000 });
+      expect(census.runtimePreloads).toBe(runtimePreloads + 1);
+      expect(harness.hosts).toHaveLength(2);
+    } finally {
+      offer.close();
+      harness.releaseAll();
+      // A daemon that still wants a warm host would start one into the next test.
+      await harness.sessionHost.setIdleWarmth(false);
+    }
+  });
+
+  it('keeps hosting when the typed shell sets something this process read differently', { timeout: 120_000 }, async () => {
+    const harness = await createHarness();
+    const offer = await offerCommand(shell({ HAPPIER_ONLY_IN_THIS_SHELL: '1' }));
+    try {
+      await harness.sessionHost.setIdleWarmth(true);
+      expect(await harness.sessionHost.lendIdleHost(offer.path)).toBe(false);
+      const { result, record } = await harness.spawnSession('after-refusal');
+      expect(result).toMatchObject({ type: 'success' });
+      expect(harness.hosts).toHaveLength(1);
+      expect(harness.hosts[0]!.host.watchSession(record.trackingKey)).not.toBeNull();
+    } finally {
+      offer.close();
+      harness.releaseAll();
+      // A daemon that still wants a warm host would start one into the next test.
+      await harness.sessionHost.setIdleWarmth(false);
+    }
+  });
+
+  it('leaves an open terminal Session alone when a restarted daemon looks for its host', async () => {
+    const harness = await createHarness();
+    const typed = { trackingKey: mintSessionTrackingKey(), pid: process.pid, startedBy: 'terminal', reattachedFromDiskMarker: true,
+      processCommand: HOST_COMMAND, happySessionId: 'typed-session' } as TrackedSession;
+    expect(harness.adoptReattached([typed])).toBe(0);
+    expect(typed.hostedSession).toBeUndefined();
+    expect(harness.sessionHost.isRunning?.()).toBe(false);
   });
 });
 

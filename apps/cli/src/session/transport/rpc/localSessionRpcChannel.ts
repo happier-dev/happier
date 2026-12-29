@@ -368,7 +368,7 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
     || request.url === HOST_HANDOVER_PATH || request.url === HOST_HOLD_PATH || request.url === HOST_LIVE_WORK_PATH
     || request.url === HOST_ACCOUNT_CURRENTNESS_PATH
     || request.url === HOST_HOME_FEATURES_PATH
-    || request.url === HOST_IDLE_PATH || request.url === HOST_STOP_IF_IDLE_PATH)) {
+    || request.url === HOST_IDLE_PATH || request.url === HOST_STOP_IF_IDLE_PATH || request.url === HOST_LEND_PATH)) {
     await handleSessionHostRequest(current, request, response);
     return;
   }
@@ -1024,6 +1024,7 @@ const HOST_ADD_PATH = '/v1/session-host/add';
 const HOST_END_PATH = '/v1/session-host/end';
 const HOST_IDLE_PATH = '/v1/session-host/idle';
 const HOST_STOP_IF_IDLE_PATH = '/v1/session-host/stop-if-idle';
+const HOST_LEND_PATH = '/v1/session-host/lend';
 /** A restarted daemon re-observes a running Session's end (the add request's body, re-attached). */
 const HOST_WATCH_PATH = '/v1/session-host/watch';
 /** A newer daemon moves this host's Sessions to a current host: the host hands over and exits. */
@@ -1183,12 +1184,18 @@ export type LocalSessionHostAdmission = Readonly<{
   /** Retire only if the host still has no Session or hold. */
   stopIfIdle(): boolean;
   /**
+   * Give this process, if it still has no Session or hold, to a command typed in a terminal. The host has
+   * stopped admitting when this settles; the command starts with the returned call. Null when the host is in
+   * use or the command needs a process of its own: it goes on hosting.
+   */
+  lendIfIdle?(socketPath: string): Promise<(() => void) | null>;
+  /**
    * Keep the host alive until the returned release is called. `warmth` (a host waiting unused) also
    * preloads the runner; `intent` (a person is about to start a Session) preloads all a Session starts
    * with, which a host at rest leaves out for its memory. Throws `SessionHostClosingError` when the host
    * no longer admits.
    */
-  hold(kind: 'add' | 'intent' | 'spawn' | 'warmth'): () => void;
+  hold(kind: 'add' | 'intent' | 'spawn' | 'warmth' | 'terminal'): () => void;
   /** The daemon that launched this host (or adopted it after a restart): the only caller admitted. */
   readTrustedCaller(): Promise<ProcessBirthWitness | null>;
 }>;
@@ -1354,6 +1361,14 @@ async function handleSessionHostRequest(current: Ingress, request: IncomingMessa
     reply(response, 200, { stopping: host.stopIfIdle() });
     return;
   }
+  if (request.url === HOST_LEND_PATH) {
+    const socketPath = (body as { socketPath?: unknown } | null)?.socketPath;
+    const start = typeof socketPath === 'string' ? await host.lendIfIdle?.(socketPath) : null;
+    // The endpoint closes with this process's time as a host: the daemon has its answer first.
+    if (start) response.once('close', start);
+    reply(response, 200, { lent: Boolean(start) });
+    return;
+  }
   if (request.url === HOST_HANDOVER_PATH) {
     reply(response, 200, { handingOver: host.handOver() });
     return;
@@ -1368,7 +1383,7 @@ async function handleSessionHostRequest(current: Ingress, request: IncomingMessa
     const requested = (body as { kind?: unknown } | null)?.kind;
     let release: () => void;
     try {
-      release = host.hold(requested === 'spawn' || requested === 'warmth' ? requested : 'intent');
+      release = host.hold(requested === 'spawn' || requested === 'warmth' || requested === 'terminal' ? requested : 'intent');
     } catch (error) {
       if (!(error instanceof SessionHostClosingError)) throw error;
       reply(response, 503, { error: error.message, errorCode: SESSION_HOST_CLOSING });
@@ -1657,7 +1672,7 @@ function openLocalSessionHostSession(input: Readonly<{ hostPid: number; path: st
  * Hold the session host `hostPid`. `held` is true once the host admitted the hold; it lasts until
  * `release()` (or this process ends) closes the connection. `closed` settles when the connection is gone.
  */
-export function holdLocalSessionHost(input: Readonly<{ hostPid: number; kind?: 'intent' | 'spawn' | 'warmth' }>): Readonly<{
+export function holdLocalSessionHost(input: Readonly<{ hostPid: number; kind?: 'intent' | 'spawn' | 'warmth' | 'terminal' }>): Readonly<{
   held: Promise<boolean>;
   closed: Promise<void>;
   release(): void;
@@ -1700,6 +1715,11 @@ export async function stopIdleLocalSessionHost(hostPid: number): Promise<'stoppi
   const result = await callLocalSessionHost(hostPid, HOST_STOP_IF_IDLE_PATH, {});
   if (result?.errorCode === LOCAL_SESSION_PEER_REFUSED) return LOCAL_SESSION_PEER_REFUSED;
   return result?.stopping === true ? 'stopping' : 'not_stopping';
+}
+
+/** Ask the peer-checked host to become the typed command that listens on `socketPath`, if it is unused. */
+export async function lendIdleLocalSessionHost(input: Readonly<{ hostPid: number; socketPath: string }>): Promise<boolean> {
+  return (await callLocalSessionHost(input.hostPid, HOST_LEND_PATH, { socketPath: input.socketPath }))?.lent === true;
 }
 
 /**

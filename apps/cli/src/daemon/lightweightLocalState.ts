@@ -202,8 +202,36 @@ export function resolveLightweightActiveServerContext(
   }
 }
 
+/**
+ * Where the running service of the selected Home keeps its state, without the Home's addresses: what a
+ * Home published about its own address never moves that file. Null when more than the saved selection
+ * decides which Home this command uses.
+ */
+export function resolveLightweightDaemonStateLocation(
+  env: NodeJS.ProcessEnv = process.env,
+  argv: readonly string[] = process.argv,
+): Pick<LightweightActiveServerContext, 'daemonStateFile' | 'publicReleaseRing'> | null {
+  try {
+    if (hasInstalledOrganizationPolicySourceSync()) return null;
+    if ([env.HAPPIER_SERVER_URL, env.HAPPIER_LOCAL_SERVER_URL, env.HAPPIER_PUBLIC_SERVER_URL, env.HAPPIER_WEBAPP_URL,
+      env.HAPPIER_ACTIVE_SERVER_ID, env.HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID,
+      env.HAPPIER_BUILD_DEFAULT_PROFILE_JSON, env.EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON].some(value => value?.trim())) return null;
+    const publicReleaseRing = readCliProcessReleaseRing(env, argv);
+    const happyHomeDir = resolveCliHappyHomeDirForLightweightRead(env, publicReleaseRing);
+    if (happyHomeDir === null) return null;
+    const { serversDir, settingsFile } = resolveCliHomeStoragePaths(happyHomeDir);
+    const settings = JSON.parse(readFileSync(settingsFile, 'utf8')) as { activeServerId?: unknown; servers?: Record<string, { id?: unknown } | undefined> } | null;
+    const savedId = sanitizeServerIdLightweight(String(settings?.activeServerId ?? ''), '');
+    const saved = settings?.servers?.[savedId];
+    if (!saved) return null;
+    return { publicReleaseRing, daemonStateFile: join(serversDir, sanitizeServerIdLightweight(String(saved.id ?? savedId)), CANONICAL_DAEMON_STATE_BASENAME) };
+  } catch {
+    return null;
+  }
+}
+
 export function readLightweightDaemonStateSync(
-  ctx: LightweightActiveServerContext,
+  ctx: Pick<LightweightActiveServerContext, 'daemonStateFile' | 'publicReleaseRing'>,
 ): Readonly<{ ok: true; state: DaemonLocallyPersistedState | null }> | Readonly<{ ok: false }> {
   const daemonLifecycleDir = dirname(ctx.daemonStateFile);
   const candidates = resolveDaemonStateCandidatePaths({

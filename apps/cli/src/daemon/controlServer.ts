@@ -67,6 +67,7 @@ import {
   BrowserRuntimeActionControlRequestSchema,
   BrowserRuntimeActionControlResponseSchema,
 } from './browser/actions/controlTransport';
+import { LEND_TERMINAL_PATH, LENT_TERMINAL_READY_PATH } from './controlTokenHeader';
 import { getDaemonAgentInstallJobOwner } from '@/capabilities/installJobs/agentInstallJobOwner';
 import { DaemonAgentInstallStartRequestSchema, DaemonAgentInstallStartResponseSchema, DaemonAgentInstallReadRequestSchema, DaemonAgentInstallReadResponseSchema, DaemonAgentInstallCancelRequestSchema, DaemonAgentInstallCancelResponseSchema, DaemonAgentInstallListRequestSchema, DaemonAgentInstallListResponseSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { isUnattestedPublicV1RunnerRolloutMutation } from './plannedRunnerRestart/restartSessionRunnerOnCurrentRuntime';
@@ -781,6 +782,8 @@ export function createDaemonControlApp({
   machineId,
   runtimeId = '',
   readDoctorResourceVitals,
+  lendIdleSessionHost,
+  warmAfterLoan,
   prepareStopSession,
   stopSession,
   spawnSession,
@@ -857,6 +860,8 @@ export function createDaemonControlApp({
   machineId: string;
   runtimeId?: string;
   readDoctorResourceVitals?: () => DoctorSnapshotResourceVitals;
+  lendIdleSessionHost?: (socketPath: string) => Promise<boolean>;
+  warmAfterLoan?: () => void;
   readPluginCatalogProjection?: () => import('@/plugins/daemon/catalogProjection').DaemonPluginCatalogProjection;
   prepareStopSession?: (trackedSession: TrackedSession) => Promise<void> | void;
   stopSession: (sessionId: string, intent: SessionStopIntent, signal?: AbortSignal) => Promise<StopSessionResult>;
@@ -1364,6 +1369,17 @@ export function createDaemonControlApp({
     onRequest: requireAuth,
     schema: { body: z.strictObject({}), response: { 200: z.nullable(DoctorSnapshotResourceVitalsSchema) } },
   }, async () => readDoctorResourceVitals?.() ?? null);
+  typed.post(LEND_TERMINAL_PATH, {
+    onRequest: requireAuth,
+    schema: { body: z.strictObject({ socketPath: z.string() }), response: { 200: z.strictObject({}), 409: z.strictObject({}) } },
+  }, async (request, response) => await response.code(await lendIdleSessionHost?.(request.body.socketPath) ? 200 : 409).send({}));
+  typed.post(LENT_TERMINAL_READY_PATH, {
+    onRequest: requireAuth,
+    schema: { body: z.strictObject({}), response: { 200: z.strictObject({}) } },
+  }, async () => {
+    warmAfterLoan?.();
+    return {};
+  });
   typed.post('/agents/install/start', {
     onRequest: requireAuth,
     schema: { body: DaemonAgentInstallStartRequestSchema, response: { 200: DaemonAgentInstallStartResponseSchema } },
@@ -4968,6 +4984,8 @@ export function startDaemonControlServer({
   machineId,
   runtimeId = '',
   readDoctorResourceVitals,
+  lendIdleSessionHost,
+  warmAfterLoan,
   prepareStopSession,
   stopSession,
   spawnSession,
@@ -5044,6 +5062,8 @@ export function startDaemonControlServer({
   machineId: string;
   runtimeId?: string;
   readDoctorResourceVitals?: () => DoctorSnapshotResourceVitals;
+  lendIdleSessionHost?: (socketPath: string) => Promise<boolean>;
+  warmAfterLoan?: () => void;
   readPluginCatalogProjection?: () => import('@/plugins/daemon/catalogProjection').DaemonPluginCatalogProjection;
   prepareStopSession?: (trackedSession: TrackedSession) => Promise<void> | void;
   stopSession: (sessionId: string, intent: SessionStopIntent, signal?: AbortSignal) => Promise<StopSessionResult>;
@@ -5193,6 +5213,8 @@ export function startDaemonControlServer({
       machineId,
       runtimeId,
       readDoctorResourceVitals,
+      lendIdleSessionHost,
+      warmAfterLoan,
       prepareStopSession,
       stopSession,
       spawnSession,

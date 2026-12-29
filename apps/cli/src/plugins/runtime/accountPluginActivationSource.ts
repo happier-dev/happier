@@ -14,8 +14,8 @@ import type { PluginUiArtifactsManifestEntryV2 } from '@happier-dev/protocol/plu
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import {
-    assertIntentPage, postAvailability, readCurrentAccountPluginIntent, readNamedAccountPluginIntentReads,
-    type AccountReadBinding, type AccountPluginDeclarationCensus,
+    assertIntentPage, postAvailability, readCurrentAccountPluginEnablementIntents, readCurrentAccountPluginIntent,
+    readNamedAccountPluginIntentReads, type AccountReadBinding,
 } from '@/plugins/availability/accountReads';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { StoredCredentials } from '@/persistence';
@@ -102,22 +102,6 @@ export async function readCurrentAccountPluginEnablements(input: AccountReadBind
 }>): Promise<ReadonlyMap<string, boolean>> {
     const intents = await readCurrentAccountPluginEnablementIntents(input);
     return new Map(input.pluginIds.map(pluginId => [pluginId, intents.get(pluginId)?.enabled ?? true]));
-}
-
-/** Exact admitted intent facts for Machine and Session contribution availability. */
-export async function readCurrentAccountPluginEnablementIntents(input: AccountReadBinding & Readonly<{
-    pluginIds: readonly string[];
-    onDeclarationCensus?: (census: AccountPluginDeclarationCensus) => void;
-    failedPluginIds?: Set<string>;
-}>) {
-    const reads = await readNamedAccountPluginIntentReads({ ...input,
-        includeDeclarationIdentities: input.onDeclarationCensus !== undefined });
-    input.onDeclarationCensus?.({
-        accountScopeKey: resolveAccountSettingsScopeKey(input.credentials),
-        serverUrl: input.serverUrl,
-        reads,
-    });
-    return new Map([...reads].map(([pluginId, read]) => [pluginId, read.intent]));
 }
 
 /** Cold discovery uses Account custody without loading or activating a daemon module. */
