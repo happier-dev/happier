@@ -26,7 +26,7 @@ import { easeInOutCubic } from '@/components/ui/motion/stepMotion/stepMotionChor
 import { stepMotionTiming } from '@/components/ui/motion/stepMotion/stepMotionTiming';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
-import { FirstOpenWelcomeEpoch, useFirstOpenWelcomePlanet } from '@/components/onboarding/firstOpen/FirstOpenWelcomeModelContext';
+import { FirstOpenWelcomeEpoch, FirstOpenWelcomeModelContext, useFirstOpenWelcomePlanet } from '@/components/onboarding/firstOpen/FirstOpenWelcomeModelContext';
 
 type WelcomePoseMove = Readonly<{ from: WelcomePlanetGeometry; startS: number }>;
 
@@ -60,6 +60,10 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
   const arrivalEpoch = React.useContext(FirstOpenWelcomeEpoch);
   const openingPaint = useFirstOpenWelcomePlanet();
   const replicaPaints = openingPaint !== null && openingPaint.onPainted === undefined;
+  const awaitsDesktopOpening = React.useContext(FirstOpenWelcomeModelContext) !== null;
+  const underOpening = openingPaint !== null || arrivalEpoch !== null || awaitsDesktopOpening;
+  // The page opened on Welcome: its dots drift once. A page that opens on a later step continues a sign-in.
+  const [arriving, setArriving] = React.useState(props.stepId === 'welcome');
   const [pane, setPane] = React.useState<Readonly<{
     width: number;
     height: number;
@@ -99,7 +103,7 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
   const mode = !pane || replicaPaints ? 'off' : reducedMotion || !viewed || arrivalEpoch !== null ? 'still' : 'animated';
   const { layer: fieldLayer, epoch, readDurationS, settle, stir, paintReadiness } = useHomeGlyphField({
     mode,
-    arriving: false,
+    arriving: arriving && !underOpening,
     host: props.host,
     nativeTap: props.nativeTap,
     quiet,
@@ -133,6 +137,7 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
   const settlePoseAndField = React.useCallback(() => {
     poseMove.current = null;
     settle();
+    setArriving(false);
   }, [settle]);
   // Home is ready: this planet goes on from where it stands to its place in Home (`homeArrival`), drawn by both pages.
   const homeArrival = useHomeArrival();

@@ -381,6 +381,11 @@ describe('UnauthenticatedSplitShell', () => {
             };
             await act(async () => { surface().onReady?.('ready'); });
             const welcomeY = centreY(0);
+            // The page's own arrival calms first.
+            await act(async () => {
+                const arrival = surface().motion;
+                if (arrival?.kind === 'field-calm') arrival.onSettled?.();
+            });
             expect(surface().motion).toBeNull();
             await screen.update(entry('approve'));
             const first = surface().motion;
