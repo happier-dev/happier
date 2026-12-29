@@ -187,8 +187,10 @@ export function renderSessionInputProviderPrompt(input: SessionInputProviderProm
   } = {}): string {
   const context = input.resolvedContext;
   const rendered = renderSessionInputContextPromptV1({
-    ...(input.prompt.inputContextBlock ? { provenanceBlock: input.prompt.inputContextBlock } : {}),
-    inputProvenance: input.prompt.inputProvenance,
+    ...(input.providerNativeCommand ? {} : {
+      provenanceBlock: input.prompt.inputContextBlock,
+      inputProvenance: input.prompt.inputProvenance,
+    }),
     returnedAnswer: input.prompt.returnedAnswer,
     ...context.promptContext,
     ...(input.prompt.forgeEvidence ? { forgeEvidence: input.prompt.forgeEvidence } : {}),

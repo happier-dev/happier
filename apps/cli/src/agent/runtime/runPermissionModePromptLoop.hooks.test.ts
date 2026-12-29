@@ -1484,7 +1484,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     expect(transformAgentContextBeforeDispatch).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps a provider-native command before its provenance without agent context transformation', async () => {
+  it('passes a provider-native command without host provenance in its arguments', async () => {
     const session = createMutableApiSessionClientFixture<Metadata>({
       overrides: { sessionId: 'session-attributed-provider-command' },
     });
@@ -1536,7 +1536,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
 
     expect(transformAgentContextBeforeDispatch).not.toHaveBeenCalled();
     expect(runtime.sendTurnPrompt).toHaveBeenCalledWith(
-      `/goal fix authentication\n\n${inputContextBlock}`,
+      '/goal fix authentication',
       { localId: 'local-attributed-goal', localIds: ['local-attributed-goal'] },
     );
   });
