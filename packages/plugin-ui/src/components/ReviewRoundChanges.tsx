@@ -5,8 +5,8 @@ import { Text } from './Text.js';
 
 export type HappierReviewRoundChangesProps = Readonly<{
   reviewId: string;
-  /** The round the subject is bound to. */
-  roundOrdinal: number;
+  /** The round the subject is bound to; left out, the Review's current round opens. */
+  roundOrdinal?: number;
   /** A pull request's current head: the head decider then opens the newest round that reviewed it, as the Review card does. */
   observedHead?: string;
   testID?: string;
@@ -23,5 +23,5 @@ export function HappierReviewRoundChanges(props: HappierReviewRoundChangesProps)
       tone="secondary" valueKey="happier.plugin-ui.review.unavailable"
       fallback="Review unavailable" />;
   }
-  return <>{host.renderReviewRoundChanges({ reviewId: props.reviewId, roundOrdinal: props.roundOrdinal, observedHead: props.observedHead })}</>;
+  return <>{host.renderReviewRoundChanges({ reviewId: props.reviewId, ...(props.roundOrdinal === undefined ? {} : { roundOrdinal: props.roundOrdinal }), observedHead: props.observedHead })}</>;
 }

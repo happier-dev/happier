@@ -362,10 +362,10 @@ it.each([
             } });
             const round = { reviewId: retained.reviewRound.reviewId, roundOrdinal: retained.reviewRound.roundOrdinal, observedHead: comparison.endpoints.after ?? undefined };
             const view = fixture;
-            const openFilesAndFindSavedFinding = async () => {
+            const openFilesAndFindSavedFinding = async (props: React.ComponentProps<typeof HappierReviewRoundChanges>) => {
                 const panel = await view.render(
                     <PluginUiPresentationHostProviderInternal host={host}>
-                        <HappierReviewRoundChanges {...round} />
+                        <HappierReviewRoundChanges {...props} />
                     </PluginUiPresentationHostProviderInternal>,
                 );
                 try {
@@ -415,8 +415,9 @@ it.each([
                     await panel.unmount();
                 }
             };
-            await openFilesAndFindSavedFinding();
-            await openFilesAndFindSavedFinding();
+            await openFilesAndFindSavedFinding(round);
+            // A Review opened as its own entry names no round: its current one opens.
+            await openFilesAndFindSavedFinding({ reviewId: round.reviewId });
             expect(fixture.requests.some(request => request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE)).toBe(true);
             expect(fixture.requests.some(request => request.method === RPC_METHODS.SCM_DIFF_FILE)).toBe(true);
             return;
