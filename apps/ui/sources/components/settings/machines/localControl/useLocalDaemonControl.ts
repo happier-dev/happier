@@ -176,16 +176,24 @@ export function readLocalDaemonStatusData(result: SystemTaskResult | null): Loca
     };
 }
 
-/**
- * Reads this computer's status once and shares it with every surface describing this computer —
- * for a change made outside the app's own controls (the tray's native Start / Restart / Stop). A
- * read that fails leaves the last shared status in place.
- */
-export async function refreshLocalDaemonStatus(runner: SystemTaskRunner, options: Readonly<{
+type LocalDaemonStatusRefreshOptions = Readonly<{
     scope?: LocalDaemonServiceScope;
     signal?: AbortSignal;
     isCurrent?: () => boolean;
-}> = {}): Promise<void> {
+}>;
+
+/** Publishes a follow-up status read without replacing the outcome of the service operation. */
+export async function refreshLocalDaemonStatus(runner: SystemTaskRunner, options: LocalDaemonStatusRefreshOptions = {}): Promise<void> {
+    try {
+        await readAndPublishLocalDaemonStatus(runner, options);
+    } catch (error) {
+        if (!options.signal?.aborted) {
+            console.warn('Failed to refresh this computer:', error instanceof Error ? error.name : typeof error);
+        }
+    }
+}
+
+async function readAndPublishLocalDaemonStatus(runner: SystemTaskRunner, options: LocalDaemonStatusRefreshOptions): Promise<void> {
     if (runner.mode === 'unavailable') return;
     throwIfAborted(options.signal);
     if (options.isCurrent?.() === false) return;

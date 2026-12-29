@@ -94,6 +94,29 @@ describe('local daemon service Actions through the native task owner', () => {
         expect(readLocalDaemonSharedState<LocalDaemonStatusData>(manual.runner).status?.daemonRunning).toBe(true);
     });
 
+    it('keeps a successful disconnect outcome when status subscription fails and still reports standalone failure', async () => {
+        const { serverId, manual, executor, context } = await fixture();
+        const subscribe = manual.bridge.subscribe.getMockImplementation();
+        if (!subscribe) throw new Error('Expected the native fixture subscription');
+        manual.bridge.subscribe.mockImplementation(async (taskId, listeners) => {
+            if (taskId !== 'personal-home-task-1') throw new Error('Native status subscription unavailable');
+            return await subscribe(taskId, listeners);
+        });
+        const diagnostic = vi.spyOn(console, 'warn');
+        try {
+            const disconnect = executor.execute('machines.local.service.disconnect', { serverId }, context);
+            await vi.waitFor(() => expect(manual.bridge.subscribe).toHaveBeenCalledOnce());
+            const taskId = 'personal-home-task-1';
+            manual.emitResult(taskId, { protocolVersion: 1, taskId, ok: true, data: { outcome: 'removed' } });
+            await expect(disconnect).resolves.toMatchObject({ ok: true, result: { outcome: 'removed' } });
+            expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining('refresh this computer'), expect.any(String));
+            const statusResult = await executor.execute('machines.local.service.status', { serverId }, context);
+            expect(statusResult).toMatchObject({ ok: false });
+        } finally {
+            diagnostic.mockRestore();
+        }
+    });
+
     it('refuses explicit Settings refresh when the displayed Account differs from the Home credential', async () => {
         const { serverId, manual } = await fixture();
         storage.setState({ profileScope: { serverId, accountId: 'bob' },
