@@ -95,12 +95,6 @@ function parseAvailableModel(value: unknown): CursorAvailableModel | null {
   return out;
 }
 
-export const cursorAvailableModelConfigOptionSchema: PlainValidator<CursorAvailableModelConfigOption> =
-  createPlainValidator(parseConfigOption, 'CursorAvailableModelConfigOption');
-
-export const cursorAvailableModelSchema: PlainValidator<CursorAvailableModel> =
-  createPlainValidator(parseAvailableModel, 'CursorAvailableModel');
-
 export const cursorListAvailableModelsResponseSchema: PlainValidator<{ models: CursorAvailableModel[] }> =
   createPlainValidator((value) => {
     if (!isObjectRecord(value) || !Array.isArray(value.models) || value.models.length > 512) return null;
