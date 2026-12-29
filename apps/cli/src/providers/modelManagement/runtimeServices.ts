@@ -1423,6 +1423,18 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             ? 'picker' : undefined,
         ...(request.currentSelection ? { currentSelection: request.currentSelection } : {}),
       });
+      if (!savedConnectionsRouteConsumer && !sourceConnectionId && !request.includeDirectMaterialization
+          && request.mode !== 'management') {
+        // A whole picker can omit an ungranted source's rows. Keep its Machine recovery visible.
+        for (const { connectionId, authorization, sourceKind } of catalogs) {
+          if (!authorization.authorized && authorization.errorCode === 'provider_not_enabled_on_machine'
+              && !placedProjections.has(connectionId) && hasPickerDemand(connectionId, sourceKind)) {
+            refreshFailures.push({ connectionId, error: createProviderErrorV1(authorization.errorCode, {
+              connectionId, machineId: request.machineId,
+            }) });
+          }
+        }
+      }
       const catalogByConnectionId = new Map(
         catalogs.map((catalog) => [catalog.connectionId, catalog] as const),
       );
