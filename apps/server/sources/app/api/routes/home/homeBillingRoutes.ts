@@ -27,6 +27,22 @@ function polarMutationError(error: PolarRequestError) {
     return { statusCode: 503 as const, body: { error: 'home_billing_provider_unavailable' as const } };
 }
 
+/** Returns whether Home still needs a provider read after a Polar plan operation. */
+async function reconcileHomePolarBilling(accountId: string, { billingConfig, env, polar }: Readonly<{
+    billingConfig: ReturnType<typeof readBillingConfig>;
+    env: NodeJS.ProcessEnv;
+    polar: ReturnType<typeof createPolarClient>;
+}>): Promise<boolean> {
+    try {
+        const revenueCat = billingConfig.revenueCat ? createRevenueCatClient(billingConfig.revenueCat.secret) : null;
+        const reconciled = await reconcileBillingForRef(accountId, { env, polar, revenueCat });
+        return reconciled.providerRecoveryNeeded === true;
+    } catch (error) {
+        if (!(error instanceof PolarRequestError || error instanceof RevenueCatRequestError)) throw error;
+        return true;
+    }
+}
+
 const billingReadForbiddenResponse = z.union([HomeGovernanceErrorV1Schema, PresentUserRequiredResponseSchema]);
 
 /** Billing administration enters through the canonical Home Action transport. */
@@ -182,17 +198,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                 return await reply.code(503).send({ error: 'home_billing_provider_unavailable' as const });
             }
             const polar = createPolarClient(billingConfig.polar);
-            /** Returns whether the person's billing still needs a provider read. */
-            const reconcile = async (): Promise<boolean> => {
-                try {
-                    const revenueCat = billingConfig.revenueCat ? createRevenueCatClient(billingConfig.revenueCat.secret) : null;
-                    const reconciled = await reconcileBillingForRef(accountId, { env, polar, revenueCat });
-                    return reconciled.providerRecoveryNeeded === true;
-                } catch (error) {
-                    if (!(error instanceof PolarRequestError || error instanceof RevenueCatRequestError)) throw error;
-                    return true;
-                }
-            };
+            const reconcile = () => reconcileHomePolarBilling(accountId, { billingConfig, env, polar });
             let subscription: { subscriptionId: string; customerId: string | null };
             try {
                 if (retrySubscriptionId) {
@@ -290,21 +296,18 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                 }
                 throw error;
             }
+            const reconcile = () => reconcileHomePolarBilling(accountId, { billingConfig, env, polar });
             if (mutation.status === 'plan_changed' || mutation.status === 'none') {
+                // The client reopens the billing review from the stored projection.
+                await reconcile().catch((error: unknown) => {
+                    request.log.error({ errorType: error instanceof Error ? error.name : 'Error' }, 'Home billing read deferred');
+                });
                 return await reply.code(409).send({ error: 'home_billing_plan_changed' as const });
             }
             if (mutation.status !== 'changed' && mutation.status !== 'unchanged') {
                 return await reply.code(409).send({ error: 'home_billing_provider_managed' as const });
             }
-            let providerRecoveryNeeded = false;
-            try {
-                const revenueCat = billingConfig.revenueCat ? createRevenueCatClient(billingConfig.revenueCat.secret) : null;
-                const reconciled = await reconcileBillingForRef(accountId, { env, polar, revenueCat });
-                providerRecoveryNeeded = reconciled.providerRecoveryNeeded === true;
-            } catch (error) {
-                if (!(error instanceof PolarRequestError || error instanceof RevenueCatRequestError)) throw error;
-                providerRecoveryNeeded = true;
-            }
+            const providerRecoveryNeeded = await reconcile();
             await inTx((tx) => recordHomeAdministrationEventInTx(tx, {
                 actor: { kind: 'account', accountId: request.userId },
                 target: { kind: 'account', id: accountId },

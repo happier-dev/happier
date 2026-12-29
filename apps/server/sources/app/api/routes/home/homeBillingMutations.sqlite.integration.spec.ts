@@ -855,15 +855,15 @@ describe("Home billing mutations", () => {
             const stalePaid = await post(ownerToken, { planId: "plus", effectiveAt: "now", reviewedSource: shown });
             expect(stalePaid.statusCode, stalePaid.body).toBe(409);
             expect(stalePaid.json()).toEqual({ error: "home_billing_plan_changed" });
-            expect(fetchImpl.mock.calls.map(([, init]) => init?.method ?? "GET")).toEqual(["GET"]);
+            expect(fetchImpl.mock.calls.map(([input, init]) => `${init?.method ?? "GET"} ${new URL(String(input)).pathname}`)).toEqual([
+                "GET /v1/subscriptions/", "GET /v1/subscriptions/", "GET /v1/orders/",
+            ]);
             expect(await db.planGrant.count({ where: { accountId: target.id } })).toBe(0);
-            liveProduct = yearlyPlusProduct;
-            liveKind = "plus";
-            const samePlan = await app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
-                headers: { authorization: `Bearer ${await token(owner.id)}` },
-                payload: { accountId: target.id, planId: "plus", effectiveAt: "now", reviewedSource: shown },
-            });
-            expect(samePlan.statusCode, samePlan.body).toBe(200);
+            const currentPayer = await reviewedPayer();
+            expect(currentPayer).toMatchObject({ subscriptionId: "polar-live", planId: "pro", interval: "month" });
+            expect(liveProduct).toBe(proProduct);
+            const retriedPlan = await post(ownerToken, { planId: "plus", effectiveAt: "now", reviewedSource: currentPayer });
+            expect(retriedPlan.statusCode, retriedPlan.body).toBe(200);
             const firstPatch = fetchImpl.mock.calls.find(([input, init]) =>
                 new URL(String(input)).pathname === "/v1/subscriptions/polar-live" && init?.method === "PATCH");
             expect(JSON.parse(String(firstPatch?.[1]?.body))).toMatchObject({ product_id: plusProduct });

@@ -185,13 +185,13 @@ describe("Polar billing end to end on a real database", () => {
         });
         polar.state.subscriptions.push(sub);
         const writes: unknown[] = [];
-        const providerMethods: string[] = [];
+        const providerRequests: string[] = [];
         const app = await buildApp({ ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: JSON.stringify({
             v: 1, graceDays: 0, teams: null, supporter: null,
             plans: [{ ...PLUS, prices }, { ...PLUS, id: "pro", name: "Pro",
                 prices: [{ interval: "month", amountMinor: 1900, currency: "usd", polarProductId: products.pro }] }],
         }) }, async (input, init) => {
-            providerMethods.push(init?.method ?? "GET");
+            providerRequests.push(`${init?.method ?? "GET"} ${new URL(String(input)).pathname}`);
             if (new URL(String(input)).pathname === '/v1/subscriptions/' + sub.id && init?.method === "PATCH") {
                 const change = JSON.parse(String(init.body));
                 writes.push(change);
@@ -222,11 +222,14 @@ describe("Polar billing end to end on a real database", () => {
                 interval: other, endsAt: plan?.endsAt, renews: plan?.renews };
             const original = { ...sub };
             const expectChangedSource = async (source?: object) => {
-                providerMethods.length = 0;
+                providerRequests.length = 0;
                 const refused = await change("reviewed", source);
                 expect(refused.statusCode, refused.body).toBe(409);
                 expect(refused.json()).toEqual({ error: "plan_changed" });
-                expect(new Set(providerMethods)).toEqual(new Set(["GET"]));
+                expect(providerRequests).toEqual([
+                    "GET /v1/subscriptions/", // One decision read.
+                    "GET /v1/subscriptions/", "GET /v1/orders/", // Fresh projection after the decision.
+                ]);
             };
             Object.assign(sub, { product_id: products.pro, recurring_interval: "month", amount: 1900,
                 product: { metadata: { happier_kind: "pro" } } });
