@@ -1261,7 +1261,7 @@ export async function executeAccountHomeCloudAction(params: Readonly<{
             const sessionId = params.input.initialTriggers?.preparedFinalSessionId
                 ?? (creationTag ? `cloud-start-${creationTag.slice(SESSION_CREATION_TAG_V1_PREFIX.length)}` : undefined);
             const ref = readHomeCloudCredentialRef(params.input);
-            const signed = await signHomeCloudPress({ account, actionId, input, ref, sessionId, signal });
+            const signed = await signHomeCloudPress({ account, actionId: params.actionId, input, ref, sessionId, signal });
             if (signed.kind === 'unavailable') return { ...failure('broker_signer_unavailable'), effectAttempted: false };
             if (await account.resolveAccountMode(signal) === 'e2ee') {
                 const refusal = await readHomeCloudDisclosureRefusal({ account, ref, context, signal,
