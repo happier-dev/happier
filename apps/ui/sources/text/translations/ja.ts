@@ -9263,7 +9263,8 @@ localTailscale: {
       machineOperationUnsupported: "選択したマシンではこの操作に対応していません。別のマシンを選んでください。",
       restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `制限付きマシンでは利用できません。この操作にはアカウントキーが必要ですが、${machine} には渡されません。`,
       restrictedMachineOperationUnsupported: "このマシンでは利用できません。制限付きマシンです。",
-      signupDisabled: "このHomeでは新規アカウントの作成が無効になっています。既存のアカウントでサインインするか、Home管理者に登録の有効化を依頼してください。",
+      signupDisabled: "この Home では新しいアカウントを作成できません。お持ちのアカウントでサインインするか、Home の所有者に招待を依頼するか、自分の Home を運用してください。",
+      signupNotOpenYet: "ここではまだ新しいアカウントを作成できません。自分の Home は今日から運用できます。",
       accountDisabled: ({ home }: { home: string }) => `このアカウントは ${home} で無効になっているか、削除中です。無効の場合は、Home の管理者が再度有効にできます。`,
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `${home} にこの復元キーを使うアカウントはありません。キーと、正しい Home かどうかを確認してください。`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
@@ -18761,6 +18762,7 @@ settingsSession: {
 
     // Welcome step footer links
     welcomeRunYourOwnHome: "自分の Home を運用する",
+    runYourOwnHomeSubtitle: "初めてですか？自分のコンピューターやサーバーで始められます。",
     welcomeTrustLine: "エンドツーエンド暗号化 · オープンソース · セルフホスト可能",
     welcomeTrustLinePlain: "オープンソース · セルフホスト可能",
     welcomeFooterDocsAction: "ドキュメント",

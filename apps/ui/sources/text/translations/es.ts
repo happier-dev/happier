@@ -8947,7 +8947,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       machineOperationUnsupported: "La máquina seleccionada no admite esta acción. Elige otra máquina.",
       restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `No está disponible en una máquina restringida. ${machine} no recibe la clave de tu cuenta, que se necesita para esto.`,
       restrictedMachineOperationUnsupported: "No está disponible en esta máquina. Está restringida.",
-      signupDisabled: "Este Home tiene desactivada la creación de cuentas nuevas. Inicia sesión con una cuenta existente o pide al administrador del Home que active los registros.",
+      signupDisabled: "Este Home no admite cuentas nuevas. Inicia sesión con tu cuenta, pide una invitación a quien lo gestiona o ejecuta tu propio Home.",
+      signupNotOpenYet: "Aquí todavía no se pueden crear cuentas nuevas. Ya puedes ejecutar tu propio Home.",
       accountDisabled: ({ home }: { home: string }) => `Esta cuenta está desactivada en ${home} o se está eliminando. Si está desactivada, una administración del Home puede volver a activarla.`,
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `Ninguna cuenta en ${home} usa esta clave de recuperación. Revisa la clave o que este sea el Home correcto.`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
@@ -18475,6 +18476,7 @@ settingsSession: {
 
     // Welcome step footer links
     welcomeRunYourOwnHome: "Ejecuta tu propia Home",
+    runYourOwnHomeSubtitle: "¿Primera vez aquí? Empieza en tu ordenador o servidor.",
     welcomeTrustLine: "Cifrado de extremo a extremo · Código abierto · Autoalojable",
     welcomeTrustLinePlain: "Código abierto · Autoalojable",
     welcomeFooterDocsAction: "Documentación",

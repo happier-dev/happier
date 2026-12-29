@@ -456,6 +456,26 @@ describe('useAuthEntryOptions', () => {
         expect(calls('/v1/features')).toHaveLength(1);
     });
 
+    it('says after ten seconds that a silent Home does not answer, and still takes its late answer', async () => {
+        const pending = createDeferred<Response>();
+        features = () => pending.promise;
+        entry = () => pending.promise.then(() => new Response('', { status: 404 }));
+        vi.useFakeTimers();
+        const hook = await mount();
+        await settle();
+        await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
+        expect(hook.getCurrent().serverAvailability).toBe('loading');
+        await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+        expect(hook.getCurrent().serverAvailability).toBe('unavailable');
+        await act(async () => hook.getCurrent().retryServerCheck());
+        expect(hook.getCurrent().serverAvailability).toBe('loading');
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_500); });
+        expect(hook.getCurrent().serverAvailability).toBe('unavailable');
+        pending.resolve(Response.json(keyFeatures()));
+        await settle();
+        expect(hook.getCurrent()).toMatchObject({ serverAvailability: 'ready', showAuthActions: true });
+    });
+
     it('issues both probes concurrently and keeps the observed feature catalog when auth-entry is unavailable', async () => {
         const pending = createDeferred<Response>();
         features = () => pending.promise;

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
+import { isHappierCloudHomeOrigin, isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { getOrganizationPolicySignInMethodPreference } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { readOrganizationTeamSignIn } from '@/components/teams/entry/organizationTeamSignIn';
@@ -261,6 +261,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
         homeCertificate,
         homeCertificateProblem,
         hasHome,
+        isHappierCloud: isHappierCloudHomeOrigin(options.serverUrlForCopy),
         serviceName,
         serviceRefusal: accountServiceEntry?.refusal,
         canRetryService: accountServiceEntry != null,
@@ -301,6 +302,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
             case 'open_organization_team':
                 if (organizationTeam) router.push(organizationTeam.href);
                 return;
+            case 'run_own_home': return props.onChangeRelay();
             case 'create_personal_home': return props.onCreatePersonalHome?.();
             case 'use_service_as_home':
                 presentUseServiceAsHomeSheet({ serviceName: action.name, serviceUrl: action.url });

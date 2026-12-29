@@ -3,6 +3,9 @@
  */
 export const SERVER_PEER_LIVENESS_WINDOW_MS = 15_000 + 45_000;
 
+/** When a sign-in page still waiting for its Home says that it doesn't answer (owner 2026-12-29). The read goes on. */
+export const SIGN_IN_SILENT_HOME_NOTICE_MS = 10_000;
+
 /**
  * Avoid an extra dial when the incumbent answers promptly. Loopback Socket.IO
  * with 10 and 30 ms of latency per direction gave median ACKs of 21 and 61 ms

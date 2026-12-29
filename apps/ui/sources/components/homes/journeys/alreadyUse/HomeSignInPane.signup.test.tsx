@@ -27,6 +27,7 @@ const { AuthProvider } = await import('@/auth/context/AuthContext');
 const profiles = await import('@/sync/domains/server/serverProfiles');
 const { setRuntimeFetch, resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { HomeSignInPane } = await import('./HomeSignInPane');
+const { t } = await import('@/text');
 const { lastSignInMethodState, onboardingAuthHistoryState } = await import('@/sync/domains/state/onboardingUiState');
 const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 
@@ -327,4 +328,32 @@ it.each([
     expect(crashes).toEqual([]);
     await screen.pressByTestIdAsync('welcome-home-key');
     await vi.waitFor(() => expect(screen.findByTestId('restore-manual-secret-input')).toBeTruthy());
+});
+
+it.each([
+    { origin: 'https://api-alpha.happier.dev', says: 'errors.signupNotOpenYet' },
+    { origin: 'https://closed-signup.example.test', says: 'errors.signupDisabled' },
+] as const)('says at $origin what somebody without an Account can do', async ({ origin, says }) => {
+    const identity = `srv_closed_${new URL(origin).hostname.replace(/[^a-z]/gu, '_')}`;
+    const profile = await profiles.upsertServerProfile({ serverUrl: origin, name: 'Typed Home' });
+    await profiles.setServerProfileIdentityForUrl(profile.serverUrl, identity);
+    const base = createRootLayoutFeaturesResponse();
+    const features = createRootLayoutFeaturesResponse({
+        capabilities: {
+            server: { canonicalServerUrl: origin },
+            serverIdentity: { serverIdentityId: identity },
+            auth: { ...base.capabilities.auth, methods: [{ id: 'key_challenge', actions: [{ id: 'login', enabled: true, mode: 'keyed' }] }] },
+        },
+    });
+    setRuntimeFetch(async (input) => {
+        const url = new URL(String(input));
+        return url.origin === origin && url.pathname === '/v1/features' ? Response.json(features) : new Response(null, { status: 404 });
+    });
+    const screen = await renderScreen(
+        <AuthProvider initialCredentials={null}>
+            <HomeSignInPane profile={profiles.getServerProfileById(identity)!} onBack={() => {}} onDone={() => {}} />
+        </AuthProvider>,
+    );
+    await vi.waitFor(() => expect(screen.findByTestId('welcome-signup-disabled')).toBeTruthy());
+    expect(screen.getTextContent()).toContain(t(says));
 });

@@ -118,7 +118,9 @@ describe('composeWelcomeEntryModel', () => {
             placement: { hasHome: false, canConnectDirectly: true, platform: 'phone', canScanQr: true, canShowQr: false },
         } as const;
         const firstRun = composeWelcomeEntryModel(input);
-        expect(firstRun.actions[0]?.action).toEqual({ kind: 'scan_or_paste_home', labelRole: 'login' });
+        // Nothing signs up here, so a new person's way in, a Home of their own, leads.
+        expect(firstRun.actions[0]?.action).toEqual({ kind: 'run_own_home' });
+        expect(firstRun.actions[1]?.action).toEqual({ kind: 'scan_or_paste_home', labelRole: 'login' });
         expect(firstRun.restore).toEqual({ title: 'welcome.welcomeSecondaryButton', subtitle: 'welcome.welcomeSecondarySubtitle', icon: 'qr-code' });
         expect(firstRun.homeCorner).toEqual({ kind: 'default' });
 
@@ -131,6 +133,19 @@ describe('composeWelcomeEntryModel', () => {
         });
         expect(returning.restore).toEqual({ title: 'welcome.welcomeReturningLoginButton', subtitle: 'welcome.loginSubtitleKeyFirst', icon: 'qr-code' });
         expect(returning.homeCorner).toEqual({ kind: 'default' });
+    });
+
+    it('offers a new person a Home of their own beside the way in of a Home that takes no new Accounts', () => {
+        const closed = { ...ownHome, target: { kind: 'none' }, homePairingAvailable: true, homeMethods: [method('key_challenge', 'login', 'keyed')] } as const;
+        const kinds = (input: Parameters<typeof composeWelcomeEntryModel>[0]) => composeWelcomeEntryModel(input).actions
+            .map(({ action, emphasis }) => `${action.kind}:${emphasis}`);
+        expect(kinds(closed).slice(0, 2)).toEqual(['scan_or_paste_home:primary', 'run_own_home:secondary']);
+        for (const other of [ownHome, { ...closed, userHistory: 'returning' },
+            { ...closed, allowedNavigation: { ...closed.allowedNavigation, changeHome: false } },
+            { ...closed, allowedNavigation: { ...closed.allowedNavigation, createPersonalHome: true } },
+            { ...closed, serviceCatalogState: { kind: 'loading' } }] as const) {
+            expect(kinds(other).some((kind) => kind.startsWith('run_own_home'))).toBe(false);
+        }
     });
 
     it('keeps Home actions live while optional service discovery is loading', () => {

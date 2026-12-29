@@ -1609,4 +1609,17 @@ describe('WelcomeDecisionPanel', () => {
         expect(screen.getTextContent()).toContain(t('personalHome.auth.signupClosed'));
         expect(screen.getTextContent()).not.toContain(t('errors.signupDisabled'));
     });
+
+    it.each([
+        { serverUrlForCopy: 'https://api-alpha.happier.dev', text: 'errors.signupNotOpenYet' },
+        { serverUrlForCopy: 'https://home.example.test', text: 'errors.signupDisabled' },
+    ] as const)('says what a new person can do where no new Account can be made ($serverUrlForCopy)', async ({ serverUrlForCopy, text }) => {
+        const { callbacks, screenPromise } = renderPanel({ authenticationActions: [], serverUrlForCopy, requestedHomeTarget: undefined });
+        const screen = await screenPromise;
+        expect(screen.getTextContent()).toContain(t(text));
+        // One way to a Home of their own, among the doors and not repeated at the page's edge.
+        expect(screen.getTextContent().split(t('welcome.welcomeRunYourOwnHome'))).toHaveLength(2);
+        await screen.pressByTestIdAsync('welcome-self-hosting');
+        expect(callbacks.onChangeRelay).toHaveBeenCalledOnce();
+    });
 });

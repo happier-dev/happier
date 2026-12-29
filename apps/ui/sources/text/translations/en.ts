@@ -9311,8 +9311,8 @@ const enErrors = {
   machineOperationUnsupported: "The selected machine doesn’t support this action. Choose another machine.",
   restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `Not available on a Restricted Machine. ${machine} doesn't get your Account key, which this needs.`,
   restrictedMachineOperationUnsupported: "Not available on this Machine. It's Restricted.",
-  signupDisabled:
-    'This Home has new account sign-ups disabled. Sign in with an existing account, or ask the Home admin to enable sign-ups.',
+  signupDisabled: "New Accounts aren’t open on this Home. Sign in with an Account you have, ask its owner for an invitation, or run your own Home.",
+  signupNotOpenYet: "New Accounts aren’t open here yet. You can run your own Home today.",
   accountDisabled: ({ home }: { home: string }) =>
     `This account is disabled on ${home}, or it is being deleted. If it is disabled, a Home administrator can re-enable it.`,
   recoveryKeyAccountNotFound: ({ home }: { home: string }) => `No Account on ${home} uses this recovery key. Check the key, or that this is the right Home.`,
@@ -20732,6 +20732,7 @@ const enWelcome = {
 
   // Welcome step footer links
   welcomeRunYourOwnHome: "Run your own Home",
+  runYourOwnHomeSubtitle: "New here? Use your own computer or server.",
   welcomeTrustLine: "End-to-end encrypted · Open source · Self-hostable",
   welcomeTrustLinePlain: "Open source · Self-hostable",
   welcomeFooterDocsAction: 'Docs',

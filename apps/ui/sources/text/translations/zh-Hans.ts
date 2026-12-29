@@ -8673,7 +8673,8 @@ export const zhHans: TranslationStructure = {
       machineOperationUnsupported: "所选机器不支持此操作。请选择其他机器。",
       restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `受限机器上不支持此操作。此操作需要你的账户密钥，但 ${machine} 不会收到它。`,
       restrictedMachineOperationUnsupported: "这台机器上不支持此操作。它是受限机器。",
-      signupDisabled: "该Home已禁用新账户注册。请使用现有账户登录，或联系Home管理员开启注册。",
+      signupDisabled: "此 Home 不开放新账户。请使用已有账户登录，向 Home 所有者索取邀请，或运行你自己的 Home。",
+      signupNotOpenYet: "这里尚未开放新账户。你现在就可以运行自己的 Home。",
       accountDisabled: ({ home }: { home: string }) => `此账户在 ${home} 上已被停用，或正在删除。如果只是停用，Home 管理员可以重新启用。`,
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `${home} 上没有使用此恢复密钥的账户。请检查密钥，或确认这是正确的 Home。`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
@@ -17988,6 +17989,7 @@ settingsSession: {
 
     // Welcome step footer links
     welcomeRunYourOwnHome: "运行你自己的 Home",
+    runYourOwnHomeSubtitle: "第一次使用？在你自己的电脑或服务器上开始。",
     welcomeTrustLine: "端到端加密 · 开源 · 可自托管",
     welcomeTrustLinePlain: "开源 · 可自托管",
     welcomeFooterDocsAction: "文档",

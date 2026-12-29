@@ -8441,7 +8441,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         machineOperationUnsupported: "La màquina seleccionada no admet aquesta acció. Tria una altra màquina.",
         restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `No està disponible en una màquina restringida. ${machine} no rep la clau del teu compte, que és necessària per fer-ho.`,
         restrictedMachineOperationUnsupported: "No està disponible en aquesta màquina. És restringida.",
-        signupDisabled: 'Aquest Home té la creació de comptes nous desactivada. Inicia sessió amb un compte existent o demana a l\'administrador del Home que activi els registres.',
+        signupDisabled: "Aquest Home no admet comptes nous. Inicia sessió amb el teu compte, demana una invitació a qui el gestiona o executa el teu propi Home.",
+        signupNotOpenYet: "Aquí encara no es poden crear comptes nous. Ja pots executar el teu propi Home.",
         accountDisabled: ({ home }: { home: string }) => `Aquest compte està desactivat a ${home} o s’està eliminant. Si està desactivat, una administració del Home el pot tornar a activar.`,
         recoveryKeyAccountNotFound: ({ home }: { home: string }) => `Cap compte de ${home} fa servir aquesta clau de recuperació. Comprova la clau, o que aquest sigui el Home correcte.`,
         homeIdentityMismatch: ({ home }: { home: string }) =>
@@ -17560,6 +17561,7 @@ settingsSession: {
 
         // Welcome step footer links
         welcomeRunYourOwnHome: "Executa la teva pròpia Home",
+        runYourOwnHomeSubtitle: "Primera vegada aquí? Comença al teu ordinador o servidor.",
         welcomeTrustLine: "Xifrat d’extrem a extrem · Codi obert · Autoallotjable",
         welcomeTrustLinePlain: "Codi obert · Autoallotjable",
         welcomeFooterDocsAction: 'Documentació',

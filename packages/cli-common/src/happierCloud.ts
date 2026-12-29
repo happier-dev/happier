@@ -20,17 +20,16 @@ function readBuildDefaultProfileEnv(): string | undefined {
 }
 
 const ALPHA_API_URL = 'https://api-alpha.happier.dev';
+const ALPHA_WEBAPP_URL = 'https://alpha.happier.dev';
 
 export function resolveBuildDefaultProfile(
   raw?: string,
   releaseChannel = typeof process === 'undefined' ? undefined : process.env.EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL,
 ): BuildDefaultProfile {
   if (raw === undefined && releaseChannel === 'alpha') {
-    return {
-      accountService: { url: ALPHA_API_URL },
-      home: { url: ALPHA_API_URL, webappUrl: 'https://alpha.happier.dev' },
-      personalHome: { value: 'offer' },
-    };
+    // Happier Cloud takes no new Accounts in the alpha yet: the App and the CLI start with a Home of one's own. When
+    // sign-up opens there, name it again: accountService { url: ALPHA_API_URL }, home { url: ALPHA_API_URL, webappUrl }.
+    return { personalHome: { value: 'offer' } };
   }
   const profileJson = raw ?? readBuildDefaultProfileEnv() ?? BAKED_BUILD_DEFAULT_PROFILE_JSON;
   if (!profileJson?.trim()) return {};
@@ -67,6 +66,11 @@ export function isHappierCloudHomeOrigin(serverUrl: string): boolean {
   }
 }
 
+/** The alpha's hosted App. It serves pages only and is no Home itself. */
+export function isHappierCloudAlphaWebapp(origin: string): boolean {
+  return origin === ALPHA_WEBAPP_URL;
+}
+
 /** Retained export for Cloud-specific consumers; custom and unconfigured builds have none. */
 export const DEFAULT_HAPPIER_CLOUD_SERVER_URL = isHappierCloudServerUrl(resolveBuildDefaultProfile().home?.url ?? '')
   ? HAPPIER_CLOUD_ORIGIN : '';
@@ -77,6 +81,7 @@ export function resolveDefaultWebappUrl(serverUrl: string, profile?: BuildDefaul
   if (!normalized) return '';
   const home = (profile ?? resolveBuildDefaultProfile()).home;
   if (home?.url === normalized && home.webappUrl) return home.webappUrl;
+  if (normalized === ALPHA_API_URL) return ALPHA_WEBAPP_URL;
   try { return new URL(normalized).origin; }
   catch { return normalized; }
 }

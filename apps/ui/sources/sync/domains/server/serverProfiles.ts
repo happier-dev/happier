@@ -6,7 +6,7 @@ import { isHomeApplicationTransportDowngrade, isHttpHomeApplicationUrl, isPrivat
 import { HomeConnectionDescriptorV1Schema, StoredHomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { normalizeServerIdentityIdCapability, areServerProfileIdentifiersEquivalent as areProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { resolveHomeCertificateTarget, type HomeCertificateTarget } from '@happier-dev/cli-common/homeTarget';
-import { DEFAULT_HAPPIER_CLOUD_SERVER_URL, isHappierCloudServerUrl, resolveBuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
+import { DEFAULT_HAPPIER_CLOUD_SERVER_URL, isHappierCloudAlphaWebapp, isHappierCloudServerUrl, resolveBuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { homeTransportFields, type HomeCarrier, type HomeTransportFields } from '@/sync/runtime/homeCarrier';
@@ -1733,6 +1733,7 @@ function getWebSameOriginServerUrl(): string | null {
         if (home?.webappUrl && new URL(home.webappUrl).origin === parsed.origin) {
             return home.url;
         }
+        if (isHappierCloudAlphaWebapp(parsed.origin)) return null;
         // In stack context, the UI can be served by an Expo/Metro dev server (e.g. http://localhost:8081).
         // Do not treat the UI origin as a relay server. Only allow same-origin fallback for stack-served
         // hosts (happier-<stack>.localhost).

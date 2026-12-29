@@ -1,3 +1,4 @@
+import { SIGN_IN_SILENT_HOME_NOTICE_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import * as React from 'react';
 import type { FeaturesResponse } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import type { ProjectedAuthenticationCatalog } from '@happier-dev/cli-common/authentication/authMethodCatalog';
@@ -355,6 +356,7 @@ export function useAuthEntryOptions(): AuthEntryOptions {
     React.useEffect(() => {
         let mounted = true;
         let authEntryController: AbortController | null = null;
+        let silentHomeNotice: ReturnType<typeof setTimeout> | undefined;
         const enrollmentPolicyController = new AbortController();
         let enrollmentTransport: HomeEnrollmentTransport | null = null;
         let directAdmission: Awaited<ReturnType<typeof acquireHomeAuthenticationTransport>> | null = null;
@@ -377,6 +379,7 @@ export function useAuthEntryOptions(): AuthEntryOptions {
             : cachedObservationRef.current;
         const commitUsableObservation = (observation: UsableAuthEntryObservation, preserveRetention = false) => {
             if (!mounted) return;
+            clearTimeout(silentHomeNotice);
             lastUsableObservationRef.current = { key: activeObservationKey, observation };
             setOptions((current) => preserveRetention
                 ? { ...observation.options, retentionDisclosure: current.retentionDisclosure }
@@ -397,6 +400,7 @@ export function useAuthEntryOptions(): AuthEntryOptions {
             certificateFailure?: AuthEntryOptions['certificateFailure'],
         ) => {
             if (!mounted) return;
+            clearTimeout(silentHomeNotice);
             // A closed code only: never the address, a body or an id.
             if (incompatibleCause) log.log(`[auth-entry] Home incompatible: ${incompatibleCause}`);
             lastUsableObservationRef.current = null;
@@ -426,6 +430,7 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                     if (retainedObservation) {
                         commitUsableObservation(retainedObservation);
                     } else if (mounted) {
+                        silentHomeNotice = setTimeout(() => commitTerminalUnavailable('unavailable'), SIGN_IN_SILENT_HOME_NOTICE_MS);
                         setServerAvailability('loading');
                         setOptions(createUnobservedAuthEntryOptions());
                     }
@@ -653,6 +658,7 @@ export function useAuthEntryOptions(): AuthEntryOptions {
 
         return () => {
             mounted = false;
+            clearTimeout(silentHomeNotice);
             retryAuthEntry.current = null;
             authEntryController?.abort('welcome-auth-entry-unmounted');
             releaseDiscoveryTransport();

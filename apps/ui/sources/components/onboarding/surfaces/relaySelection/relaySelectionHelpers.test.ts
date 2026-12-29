@@ -19,7 +19,9 @@ vi.mock('@/sync/domains/server/setup/setupSurfacePolicy', () => ({
     resolveSetupSurfacePolicy: vi.fn(() => ({ relay: { allowHappierCloud: true } })),
 }));
 
-import { resolveTrueLocalRelayRuntimeBindUrl } from './relaySelectionHelpers';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { resolveSetupSurfacePolicy } from '@/sync/domains/server/setup/setupSurfacePolicy';
+import { buildDefaultRelaySelection, resolveTrueLocalRelayRuntimeBindUrl } from './relaySelectionHelpers';
 
 describe('resolveTrueLocalRelayRuntimeBindUrl', () => {
     it('accepts every valid IPv4 loopback bind address', () => {
@@ -28,4 +30,14 @@ describe('resolveTrueLocalRelayRuntimeBindUrl', () => {
             activeLocalRelayUrl: 'http://127.0.0.2:3005',
         })).toBe('http://127.0.0.2:3005');
     });
+});
+
+it.each([
+    { ownHomeAvailable: true, choiceId: 'thisComputer' },
+    { ownHomeAvailable: false, choiceId: 'customUrl' },
+])('without Happier Cloud preselects $choiceId when a Home of one\'s own is possible: $ownHomeAvailable', ({ ownHomeAvailable, choiceId }) => {
+    vi.mocked(getActiveServerSnapshot).mockReturnValue({ serverId: '', serverUrl: '', generation: 0 } as ReturnType<typeof getActiveServerSnapshot>);
+    const policy = vi.mocked(resolveSetupSurfacePolicy);
+    policy.mockReturnValue({ relay: { allowHappierCloud: false } } as ReturnType<typeof resolveSetupSurfacePolicy>);
+    expect(buildDefaultRelaySelection({ preselectCurrentHome: false, ownHomeAvailable })).toMatchObject({ choiceId });
 });

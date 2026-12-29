@@ -8941,7 +8941,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         machineOperationUnsupported: "Der ausgewählte Rechner unterstützt diese Aktion nicht. Wähle einen anderen Rechner.",
         restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `Auf einem eingeschränkten Rechner nicht verfügbar. ${machine} erhält deinen Kontoschlüssel nicht, der dafür nötig ist.`,
         restrictedMachineOperationUnsupported: "Auf diesem Rechner nicht verfügbar. Er ist eingeschränkt.",
-        signupDisabled: 'Auf diesem Home sind neue Registrierungen deaktiviert. Melde dich mit einem bestehenden Konto an oder bitte die Home-Administration, Registrierungen zu aktivieren.',
+        signupDisabled: "Auf diesem Home können gerade keine neuen Konten erstellt werden. Melde dich mit deinem Konto an, bitte die Person, die es betreibt, um eine Einladung, oder betreibe ein eigenes Home.",
+        signupNotOpenYet: "Neue Konten sind hier noch nicht möglich. Dein eigenes Home kannst du schon heute betreiben.",
         accountDisabled: ({ home }: { home: string }) => `Dieses Konto ist auf ${home} deaktiviert oder wird gerade gelöscht. Ist es deaktiviert, kann die Home-Administration es wieder aktivieren.`,
         recoveryKeyAccountNotFound: ({ home }: { home: string }) => `Kein Konto auf ${home} nutzt diesen Wiederherstellungsschlüssel. Prüfe den Schlüssel oder ob dies das richtige Home ist.`,
         homeIdentityMismatch: ({ home }: { home: string }) =>
@@ -18570,6 +18571,7 @@ settingsSession: {
 
         // Welcome step footer links
         welcomeRunYourOwnHome: "Eigene Home betreiben",
+        runYourOwnHomeSubtitle: "Neu hier? Starte auf deinem eigenen Computer oder Server.",
         welcomeTrustLine: "Ende-zu-Ende-verschlüsselt · Open Source · Selbst hostbar",
         welcomeTrustLinePlain: "Open Source · Selbst hostbar",
         welcomeFooterDocsAction: 'Doku',

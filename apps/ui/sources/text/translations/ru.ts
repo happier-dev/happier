@@ -8693,7 +8693,8 @@ export const ru: TranslationStructure = {
       machineOperationUnsupported: "Выбранная машина не поддерживает это действие. Выберите другую машину.",
       restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `Недоступно на машине с ограниченным доступом. Машина ${machine} не получает ключ вашего аккаунта, необходимый для этого действия.`,
       restrictedMachineOperationUnsupported: "Недоступно на этой машине. У неё ограниченный доступ.",
-      signupDisabled: "На этом Home отключено создание новых аккаунтов. Войдите в существующий аккаунт или попросите администратора Home включить регистрацию.",
+      signupDisabled: "На этом Home нельзя создать новый аккаунт. Войдите в свой аккаунт, попросите приглашение у владельца или запустите собственный Home.",
+      signupNotOpenYet: "Создание новых аккаунтов здесь ещё не открыто. Собственный Home можно запустить уже сегодня.",
       accountDisabled: ({ home }: { home: string }) => `Эта учётная запись отключена в ${home} или сейчас удаляется. Если она отключена, администрация Home может включить её снова.`,
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `В ${home} нет аккаунта с этим ключом восстановления. Проверьте ключ или что это нужный Home.`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
@@ -18300,6 +18301,7 @@ settingsSession: {
 
     // Welcome step footer links
     welcomeRunYourOwnHome: "Запустить свою Home",
+    runYourOwnHomeSubtitle: "Впервые здесь? Начните на своём компьютере или сервере.",
     welcomeTrustLine: "Сквозное шифрование · Открытый код · Можно разместить у себя",
     welcomeTrustLinePlain: "Открытый код · Можно разместить у себя",
     welcomeFooterDocsAction: "Документация",

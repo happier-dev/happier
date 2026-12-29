@@ -8769,7 +8769,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       machineOperationUnsupported: "La machine sélectionnée ne prend pas en charge cette action. Choisissez une autre machine.",
       restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `Indisponible sur une machine restreinte. ${machine} ne reçoit pas la clé de ton compte, qui est nécessaire pour cette action.`,
       restrictedMachineOperationUnsupported: "Indisponible sur cette machine. Elle est restreinte.",
-      signupDisabled: "Les inscriptions de nouveaux comptes sont désactivées sur ce Home. Connecte-toi avec un compte existant ou demande à l’administrateur du Home d’activer les inscriptions.",
+      signupDisabled: "Ce Home n’accepte pas de nouveaux comptes. Connecte-toi avec ton compte, demande une invitation à la personne qui le gère ou héberge ton propre Home.",
+      signupNotOpenYet: "Les nouveaux comptes ne sont pas encore ouverts ici. Tu peux déjà héberger ton propre Home.",
       accountDisabled: ({ home }: { home: string }) => `Ce compte est désactivé sur ${home} ou en cours de suppression. S’il est désactivé, une administration du Home peut le réactiver.`,
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `Aucun compte sur ${home} n’utilise cette clé de récupération. Vérifie la clé, ou qu’il s’agit du bon Home.`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
@@ -18350,6 +18351,7 @@ settingsSession: {
 
     // Welcome step footer links
     welcomeRunYourOwnHome: "Héberger ta propre Home",
+    runYourOwnHomeSubtitle: "Première fois ici ? Commence sur ton ordinateur ou ton serveur.",
     welcomeTrustLine: "Chiffré de bout en bout · Open source · Auto-hébergeable",
     welcomeTrustLinePlain: "Open source · Auto-hébergeable",
     welcomeFooterDocsAction: "Documents",

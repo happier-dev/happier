@@ -2046,6 +2046,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
                     ...(preservedClosedSignup ? { AUTH_ANONYMOUS_SIGNUP_ENABLED: '0' } : {}),
                 },
                 baseEnv: existingEnv,
+                releaseChannel: params.channel,
             })
             : null;
         // Home device approval is owned by the Home auth/enrollment path. It is

@@ -7773,7 +7773,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         machineOperationUnsupported: "所選機器不支援此操作。請選擇其他機器。",
         restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `受限機器上不支援此操作。此操作需要你的帳戶金鑰，但 ${machine} 不會收到它。`,
         restrictedMachineOperationUnsupported: "這台機器上不支援此操作。它是受限機器。",
-        signupDisabled: '此Home已停用新帳號註冊。請使用現有帳號登入，或聯絡Home管理員開啟註冊。',
+        signupDisabled: "此 Home 不開放新帳號。請使用現有帳號登入，向 Home 擁有者索取邀請，或執行你自己的 Home。",
+        signupNotOpenYet: "這裡尚未開放新帳號。你現在就可以執行自己的 Home。",
         accountDisabled: ({ home }: { home: string }) => `此帳戶在 ${home} 上已停用，或正在刪除。如果只是停用，Home 管理員可以重新啟用。`,
         recoveryKeyAccountNotFound: ({ home }: { home: string }) => `${home} 上沒有使用此復原金鑰的帳號。請檢查金鑰，或確認這是正確的 Home。`,
         homeIdentityMismatch: ({ home }: { home: string }) =>
@@ -15488,6 +15489,7 @@ settingsSession: {
 
         // Welcome step footer links
         welcomeRunYourOwnHome: "執行你自己的 Home",
+        runYourOwnHomeSubtitle: "第一次使用？在你自己的電腦或伺服器上開始。",
         welcomeTrustLine: "端對端加密 · 開源 · 可自行託管",
         welcomeTrustLinePlain: "開源 · 可自行託管",
         welcomeFooterDocsAction: '文件',

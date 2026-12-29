@@ -12,8 +12,6 @@ const argvSnapshot = [...process.argv];
 describe('first-run release ring endpoints', () => {
   const cloud = 'https://api.happier.dev';
   const cloudWebapp = 'https://cloud.happier.dev';
-  const alpha = 'https://api-alpha.happier.dev';
-  const alphaWebapp = 'https://alpha.happier.dev';
 
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -22,8 +20,9 @@ describe('first-run release ring endpoints', () => {
   });
 
   it.each([
-    ['halpha', undefined, alpha, alphaWebapp],
-    ['happier', 'alpha', alpha, alphaWebapp],
+    // Happier Cloud takes no new Accounts in the alpha yet: nothing is chosen for the person.
+    ['halpha', undefined, '', ''],
+    ['happier', 'alpha', '', ''],
     ['happier', 'stable', cloud, cloudWebapp],
     ['hprev', 'preview', cloud, cloudWebapp],
     ['hdev', 'dev', cloud, cloudWebapp],
@@ -44,11 +43,12 @@ describe('first-run release ring endpoints', () => {
       expect(cliConfiguration.configuration).toMatchObject({ serverUrl, apiServerUrl: serverUrl, webappUrl });
       const { readSettings, writeSettings } = await import('./persistence');
       const settings = await readSettings();
-      expect(settings.servers?.[settings.activeServerId ?? '']).toMatchObject({ serverUrl, webappUrl });
+      if (serverUrl) expect(settings.servers?.[settings.activeServerId ?? '']).toMatchObject({ serverUrl, webappUrl });
+      else expect(Object.keys(settings.servers ?? {})).toEqual([]);
       await writeSettings(settings);
       cliConfiguration.reloadConfiguration();
       expect(cliConfiguration.configuration).toMatchObject({ serverUrl, webappUrl });
-      if (serverUrl === alpha) {
+      if (!serverUrl) {
         vi.stubEnv('HAPPIER_SERVER_URL', 'https://another-home.example.test');
         vi.stubEnv('HAPPIER_WEBAPP_URL', 'https://another-app.example.test');
         cliConfiguration.reloadConfiguration();

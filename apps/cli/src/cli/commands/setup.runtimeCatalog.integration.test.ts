@@ -133,6 +133,8 @@ function withoutAgentCliPathOverrides(): () => void {
   });
 
   beforeEach(() => {
+    // As shipped: the build names a sign-in service.
+    process.env.HAPPIER_BUILD_DEFAULT_PROFILE_JSON = JSON.stringify({ accountService: { url: 'https://api.happier.dev' } });
     output.restore();
     output = captureConsoleLogAndMuteStdout();
     validateStoredAuthTokenAgainstActiveServerMock.mockReset();
@@ -1275,6 +1277,30 @@ function withoutAgentCliPathOverrides(): () => void {
       expect(accountServiceEntry).not.toHaveBeenCalled();
       expect(stripAnsi(prompts.join('\n'))).toContain('How would you like to set up this computer?');
       expect(stripAnsi(prompts.join('\n'))).not.toContain('Create a Personal Home on this computer now?');
+    });
+  });
+
+  it('starts with a Home on this computer when the build names no sign-in service', async () => {
+    await withTempDir('happier-setup-own-home-first-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined,
+        HAPPIER_BUILD_DEFAULT_PROFILE_JSON: undefined });
+      const { handleSetupCommand } = await importHandleSetupCommand();
+      const calls: string[][] = [];
+      const prompts: string[] = [];
+      const accountServiceEntry = vi.fn(async () => ({ kind: 'account_connected_no_homes' as const }));
+
+      await handleSetupCommand(['--skip-providers'], {
+        readCredentialsFn: async () => null,
+        readMachineRegistrationFn: async () => ({}),
+        isInteractiveTerminalFn: () => true,
+        promptInputFn: async (prompt) => { prompts.push(stripAnsi(prompt)); return ''; },
+        runAccountServiceHomeEntryFn: accountServiceEntry,
+        runHappyCliStepFn: async (argv) => { calls.push([...argv]); return 0; },
+      });
+
+      expect(calls).toEqual([['home', 'create']]);
+      expect(accountServiceEntry).not.toHaveBeenCalled();
+      expect(prompts.join('\n')).not.toContain('linked Homes');
     });
   });
 

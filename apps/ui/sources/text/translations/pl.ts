@@ -8794,7 +8794,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       machineOperationUnsupported: "Wybrana maszyna nie obsługuje tej akcji. Wybierz inną maszynę.",
       restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `Niedostępne na maszynie z ograniczonym dostępem. ${machine} nie otrzymuje klucza Twojego konta, który jest niezbędny do tej operacji.`,
       restrictedMachineOperationUnsupported: "Niedostępne na tej maszynie. Ma ograniczony dostęp.",
-      signupDisabled: "Ten Home ma wyłączone zakładanie nowych kont. Zaloguj się na istniejące konto lub poproś administratora Home o włączenie rejestracji.",
+      signupDisabled: "Ten Home nie przyjmuje nowych kont. Zaloguj się na swoje konto, poproś osobę, która go prowadzi, o zaproszenie albo uruchom własny Home.",
+      signupNotOpenYet: "Nowych kont nie można tu jeszcze zakładać. Własny Home możesz uruchomić już dziś.",
       accountDisabled: ({ home }: { home: string }) => `To konto jest wyłączone w ${home} albo jest właśnie usuwane. Jeśli jest wyłączone, administracja Home może je ponownie włączyć.`,
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `Żadne konto w ${home} nie używa tego klucza odzyskiwania. Sprawdź klucz lub czy to właściwy Home.`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
@@ -18301,6 +18302,7 @@ settingsSession: {
 
     // Welcome step footer links
     welcomeRunYourOwnHome: "Uruchom własną Home",
+    runYourOwnHomeSubtitle: "Pierwszy raz tutaj? Zacznij na własnym komputerze lub serwerze.",
     welcomeTrustLine: "Szyfrowanie end-to-end · Open source · Możliwość self-hostingu",
     welcomeTrustLinePlain: "Open source · Możliwość self-hostingu",
     welcomeFooterDocsAction: "Dokumentacja",

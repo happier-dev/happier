@@ -9179,7 +9179,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       machineOperationUnsupported: "La macchina selezionata non supporta questa azione. Scegli un’altra macchina.",
       restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `Non disponibile su una macchina con accesso limitato. ${machine} non riceve la chiave del tuo account, necessaria per questa operazione.`,
       restrictedMachineOperationUnsupported: "Non disponibile su questa macchina. Ha accesso limitato.",
-      signupDisabled: "Questo Home ha disattivato la creazione di nuovi account. Accedi con un account esistente o chiedi all'amministratore dell’Home di attivare le registrazioni.",
+      signupDisabled: "Questo Home non accetta nuovi account. Accedi con il tuo account, chiedi un invito a chi lo gestisce oppure gestisci un tuo Home.",
+      signupNotOpenYet: "Qui non si possono ancora creare nuovi account. Puoi già gestire il tuo Home.",
       accountDisabled: ({ home }: { home: string }) => `Questo account è disattivato su ${home} oppure è in corso di eliminazione. Se è disattivato, un’amministrazione del Home può riattivarlo.`,
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `Nessun account su ${home} usa questa chiave di recupero. Controlla la chiave, o che questo sia l’Home giusto.`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
@@ -18699,6 +18700,7 @@ settingsSession: {
 
     // Welcome step footer links
     welcomeRunYourOwnHome: "Gestisci la tua Home",
+    runYourOwnHomeSubtitle: "Prima volta qui? Inizia sul tuo computer o server.",
     welcomeTrustLine: "Crittografia end-to-end · Open source · Self-hosting",
     welcomeTrustLinePlain: "Open source · Self-hosting",
     welcomeFooterDocsAction: "Documentazione",

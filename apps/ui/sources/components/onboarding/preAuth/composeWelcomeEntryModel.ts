@@ -39,7 +39,8 @@ export type WelcomeAction =
     | Readonly<{ kind: 'open_terminal_link' }>
     | Readonly<{ kind: 'use_service_as_home'; name: string; url: string }>
     | Readonly<{ kind: 'open_organization_team'; organization: string }>
-    | Readonly<{ kind: 'create_personal_home' }>;
+    | Readonly<{ kind: 'create_personal_home' }>
+    | Readonly<{ kind: 'run_own_home' }>;
 
 export type WelcomeEntryModel = Readonly<{
     heading: 'first_time' | 'returning';
@@ -215,7 +216,7 @@ function withoutSameServerDuplicates(
 
 /** A door someone walks through stays a card; everything else is a quiet way in beneath the doors. */
 function emphasisOf(action: WelcomeAction, hasAuthentication: boolean): 'secondary' | 'tertiary' {
-    if (action.kind === 'create_personal_home' || action.kind === 'open_organization_team') return 'secondary';
+    if (action.kind === 'create_personal_home' || action.kind === 'run_own_home' || action.kind === 'open_organization_team') return 'secondary';
     if ((action.kind === 'authenticate' || action.kind === 'scan_or_paste_home') && action.labelRole !== 'method') return 'secondary';
     if (!hasAuthentication && (action.kind === 'choose_home' || action.kind === 'choose_sign_in_service')) return 'secondary';
     return 'tertiary';
@@ -398,6 +399,11 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         unique.unshift(pairingLogin);
         if (placement.serviceHome) unique.push({ kind: 'use_service_as_home', ...placement.serviceHome });
     }
+    // Nobody new can start here: a Home of one's own is a door then, not the corner. It leads where no Home is known yet.
+    if (placement && firstTime && input.context.kind === 'home' && input.allowedNavigation.changeHome
+        && newHere.length + createPersonalHome.length === 0 && !catalogPending && input.serviceCatalogState.kind !== 'loading') {
+        unique.splice(hasHome ? 1 : 0, 0, { kind: 'run_own_home' });
+    }
     if (dominantActionId) {
         const dominantIndex = unique.findIndex((action) => actionIdentity(action) === dominantActionId);
         if (dominantIndex > 0) unique.unshift(unique.splice(dominantIndex, 1)[0]!);
@@ -433,7 +439,7 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
             hasUsableHomeMethods: input.homeMethods.length > 0,
         };
 
-    const hasAuthentication = unique.some((action) => action.kind === 'authenticate');
+    const hasAuthentication = unique.some((action) => action.kind === 'authenticate' || action.kind === 'run_own_home');
     const leadWithLink = placement?.platform === 'phone';
     const qrAvailable = leadWithLink && (placement.canScanQr || placement.canShowQr);
     return {

@@ -589,11 +589,11 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
 
     const addHomePaths = React.useMemo(() => resolveAddHomePaths({
         entry: 'signed_out',
-        cloudAvailable: setupPolicy.relay.allowHappierCloud,
+        cloudAvailable: canonicalCloudUrl !== '',
         localAvailable: props.isDesktopShell ? canCreatePersonalHome : setupPolicy.relay.allowLocalRelayHost,
         sshAvailable: wizardCapabilities.allowRemoteSshRelayChoice,
         directAvailable: canConnectHomeByAddress(setupPolicy),
-    }), [canCreatePersonalHome, props.isDesktopShell, setupPolicy, wizardCapabilities.allowRemoteSshRelayChoice]);
+    }), [canCreatePersonalHome, canonicalCloudUrl, props.isDesktopShell, setupPolicy, wizardCapabilities.allowRemoteSshRelayChoice]);
 
     const { relayProfileId, locked: isWhereLocked } = state.context.relaySelection;
     const selectedSavedRelayProfile = stepId === 'relay_select' && relayProfileId && relayProfileId !== 'active'
@@ -809,11 +809,14 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                 return;
             }
             if (!state.context.relaySelection.locked) {
-                dispatch({ type: 'wizard/setRelaySelection', relaySelection: buildDefaultRelaySelection({ preselectCurrentHome: false }) });
+                dispatch({ type: 'wizard/setRelaySelection', relaySelection: buildDefaultRelaySelection({
+                    preselectCurrentHome: false,
+                    ownHomeAvailable: addHomePaths.some((path) => path.id === 'server_home' && path.place === 'thisComputer'),
+                }) });
             }
             dispatch({ type: 'wizard/goToStep', stepId: 'relay_select' });
         } });
-    }, [homeRouter, setupPolicy.relay.allowRelaySelection, state.context.relaySelection.locked]);
+    }, [addHomePaths, homeRouter, setupPolicy.relay.allowRelaySelection, state.context.relaySelection.locked]);
 
     const handleOpenRelaySelectionPreservingSelection = React.useCallback(() => {
         if (!setupPolicy.relay.allowRelaySelection) {

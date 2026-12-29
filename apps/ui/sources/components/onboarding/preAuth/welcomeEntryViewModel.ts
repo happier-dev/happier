@@ -100,6 +100,9 @@ export type WelcomeEntryViewModel = Readonly<{
     selfHosting?: Readonly<{ display: Action }>;
 }>;
 
+/** The one door to a Home of one's own, among the doors or in the corner. */
+const RUN_OWN_HOME_DOOR = { testID: 'welcome-self-hosting', iconName: 'hard-drives' } as const;
+
 function lastTimeSubtitle(execution: WelcomeAuthenticationMethod['execution'], provider: string): string {
     if (execution.kind === 'email_password') return t('welcome.lastTimeEmail');
     if (execution.kind === 'mtls') return t('welcome.lastTimeCertificate');
@@ -142,6 +145,8 @@ function describeAction(
         case 'open_organization_team':
             return { ...frame, testID: 'welcome-organization-team', title: t('organizationPolicy.teamDoorTitle', { organization: action.organization }),
                 subtitle: t('organizationPolicy.teamDoorSubtitle'), iconName: 'users' };
+        case 'run_own_home':
+            return { ...frame, ...RUN_OWN_HOME_DOOR, title: t('welcome.welcomeRunYourOwnHome'), subtitle: t('welcome.runYourOwnHomeSubtitle') };
         case 'create_personal_home':
             return { ...frame, testID: 'welcome-create-personal-home', title: t('setupOnboarding.setupNewRelayAction'),
                 subtitle: t('setupOnboarding.personalHomeOfferSubtitle'), iconName: 'laptop' };
@@ -245,6 +250,8 @@ export function projectWelcomeEntryViewModel(
         /** This welcome is one exact Home's own (reached by address), not the focused Home's greeting. */
         place?: WelcomeEntryViewModel['context'];
         hasHome: boolean;
+        /** The focused Home is Happier Cloud, where sign-up opens later and nobody is asked for an invitation. */
+        isHappierCloud?: boolean;
         serviceName: string | null;
         serviceRefusal?: HomeAuthEntryRefusal;
         canRetryService: boolean;
@@ -285,7 +292,8 @@ export function projectWelcomeEntryViewModel(
         && options.authenticationActions && !options.authenticationActions.some(({ action }) => action.id === 'provision');
     if (signupClosed) {
         notices.push({ slot: 'signup', testID: 'welcome-signup-disabled', kind: 'unavailable',
-            title: t(options.isPersonalHome ? 'personalHome.auth.signupClosed' : 'errors.signupDisabled') });
+            title: t(options.isPersonalHome ? 'personalHome.auth.signupClosed'
+                : input.isHappierCloud ? 'errors.signupNotOpenYet' : 'errors.signupDisabled') });
     }
     // On one Home's own welcome another Home is chosen on the step before, not locked here.
     if (model.homeChangeLocked && !input.place && input.policy?.kind !== 'invalid'
@@ -317,7 +325,8 @@ export function projectWelcomeEntryViewModel(
                 chooseHome: model.homeCorner ? { label: t('welcome.chooseAnotherHome') } : undefined,
                 othersLead: t('welcome.startDifferently'),
                 // Every other way in keeps the order it had as a door, now under the Home.
-                others: [...doors, ...quietWays].sort((a, b) => a.index - b.index),
+                others: [...doors, ...quietWays].filter(({ display }) => display.testID !== RUN_OWN_HOME_DOOR.testID)
+                    .sort((a, b) => a.index - b.index),
             };
             doors.length = 0;
             quietWays.length = 0;
@@ -386,12 +395,11 @@ export function projectWelcomeEntryViewModel(
         ...(ways ? { ways } : {}),
         notices,
         ...(homeBlocked ? { homeBlocked } : {}),
-        selfHosting: model.homeCorner ? {
+        selfHosting: model.homeCorner && !doors.some(({ display }) => display.testID === RUN_OWN_HOME_DOOR.testID) ? {
             display: {
-                testID: 'welcome-self-hosting',
+                ...RUN_OWN_HOME_DOOR,
                 title: model.homeCorner.kind === 'selected' ? model.homeCorner.address : t('welcome.welcomeRunYourOwnHome'),
                 presentation: 'pill',
-                iconName: 'hard-drives',
             },
         } : undefined,
     };

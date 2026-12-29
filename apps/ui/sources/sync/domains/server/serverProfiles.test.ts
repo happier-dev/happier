@@ -3278,7 +3278,7 @@ describe('serverProfiles', () => {
         expect(profiles.getActiveServerUrl()).not.toBe('https://api.happier.dev');
     });
 
-    it.each(['native', 'desktop', 'hosted-web', 'docker-web'])('selects alpha endpoints on fresh %s startup', (surface) => {
+    it.each(['native', 'desktop', 'hosted-web', 'docker-web'])('starts a fresh alpha %s without a Home nobody chose', (surface) => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
         vi.stubEnv('EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL', 'alpha');
         vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify({
@@ -3293,9 +3293,10 @@ describe('serverProfiles', () => {
         if (surface === 'docker-web') {
             stubWebRuntimeWithRuntimeConfig('https://alpha.happier.dev', { serverUrl: 'https://docker-home.example.test' });
         }
-        const expectedHome = surface === 'docker-web' ? 'https://docker-home.example.test' : 'https://api-alpha.happier.dev';
-        expect(profiles.getActiveServerUrl()).toBe(expectedHome);
-        expect(profiles.listServerProfiles().map((profile) => profile.serverUrl)).toEqual([expectedHome]);
+        const homes = surface === 'docker-web' ? ['https://docker-home.example.test'] : [];
+        expect(profiles.getActiveServerUrl()).toBe(homes[0] ?? '');
+        expect(profiles.listServerProfiles().map((profile) => profile.serverUrl)).toEqual(homes);
+        expect(profiles.resolveSelectedAccountServiceEndpoint().url).toBe('');
     });
 
     it.each([

@@ -825,16 +825,24 @@ export async function handleSetupCommand(
 
     if (!planMode && !relayNamedOnCommandLine && !assumeYesFlag) {
         if (initialDecision?.kind === 'select-home') {
+            // Linked Homes are found through a sign-in service: without one there is nothing to look in.
+            const policy = configuration.organizationPolicy.status === 'loaded' ? configuration.organizationPolicy.policy : undefined;
+            const canFindHomes = Boolean(policy?.accountService ?? configuration.buildDefaultProfile.accountService);
             const firstChoice = {
                 question: 'How would you like to set up this computer?',
                 description: 'A Home keeps your Happier account, sessions, and settings together.',
                 choices: [
-                    { id: 'find', key: 'f', label: 'Find my linked Homes (recommended)', description: 'Sign in through your sign-in service', isDefault: true },
-                    { id: 'existing', key: 'e', label: 'Connect to an existing Home' },
-                    { id: 'create', key: 'c', label: 'Create a Personal Home on this computer' },
+                    ...(canFindHomes ? [
+                        { id: 'find', key: 'f', label: 'Find my linked Homes (recommended)', description: 'Sign in through your sign-in service', isDefault: true },
+                        { id: 'existing', key: 'e', label: 'Connect to an existing Home' },
+                        { id: 'create', key: 'c', label: 'Create a Personal Home on this computer' },
+                    ] : [
+                        { id: 'create', key: 'c', label: 'Create a Personal Home on this computer (recommended)', isDefault: true },
+                        { id: 'existing', key: 'e', label: 'Connect to an existing Home' },
+                    ]),
                     { id: 'exit', key: 'x', label: 'Exit' },
                 ],
-            } as const;
+            };
             const setupChoicePrompt = setupWelcomeRendered
                 ? createSetupSubmenuPrompt(firstChoice)
                 : createSetupChoicePrompt({
@@ -845,13 +853,13 @@ export async function handleSetupCommand(
             const choice = await promptMultipleChoice(
                 setupChoicePrompt.message,
                 [
-                    { id: 'find', keys: ['f', 'find', ''], short: 'f' },
+                    ...(canFindHomes ? [{ id: 'find', keys: ['f', 'find', ''], short: 'f' }] as const : []),
                     { id: 'existing', keys: ['e', 'existing'], short: 'e' },
-                    { id: 'create', keys: ['c', 'create'], short: 'c' },
+                    { id: 'create', keys: ['c', 'create', ...(canFindHomes ? [] : [''])], short: 'c' },
                     { id: 'exit', keys: ['x', 'exit'], short: 'x' },
                 ] as const,
                 {
-                    defaultId: 'find',
+                    defaultId: canFindHomes ? 'find' : 'create',
                     maxAttempts: 3,
                     promptInputFn,
                     ...('renderMessage' in setupChoicePrompt && setupChoicePrompt.renderMessage

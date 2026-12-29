@@ -74,10 +74,10 @@ function hasInstalledOrganizationPolicySourceSync(): boolean {
   return true;
 }
 
-function resolveDefaultWebappUrlLightweight(serverUrl: string, defaultHomeUrl: string, defaultWebappUrl: string): string {
+function resolveDefaultWebappUrlLightweight(serverUrl: string): string {
   const normalized = normalizeUrl(serverUrl);
   if (!normalized) return '';
-  if (defaultHomeUrl && normalized === defaultHomeUrl && defaultWebappUrl) return defaultWebappUrl;
+  if (normalized === ALPHA_API_URL) return ALPHA_WEBAPP_URL;
   try {
     return new URL(normalized).origin;
   } catch {
@@ -129,9 +129,6 @@ export function resolveLightweightActiveServerContext(
       return null;
     }
 
-    const defaultHomeUrl = publicReleaseRing === 'alpha' ? ALPHA_API_URL : '';
-    const defaultWebappUrl = publicReleaseRing === 'alpha' ? ALPHA_WEBAPP_URL : '';
-
     let activeServerId: string;
     let serverUrl: string;
     let apiServerUrl: string;
@@ -140,7 +137,7 @@ export function resolveLightweightActiveServerContext(
     if (envCanonicalServerUrl && envActiveServerId) {
       apiServerUrl = envLocalServerUrl || (envPublicServerUrl ? envServerUrl : '') || envCanonicalServerUrl;
       serverUrl = envCanonicalServerUrl;
-      webappUrl = envWebappUrl || resolveDefaultWebappUrlLightweight(envCanonicalServerUrl, defaultHomeUrl, defaultWebappUrl);
+      webappUrl = envWebappUrl || resolveDefaultWebappUrlLightweight(envCanonicalServerUrl);
       activeServerId = sanitizeServerIdLightweight(envActiveServerId, 'cloud');
     } else {
       let persistedActive: Record<string, unknown> | null = null;
@@ -170,12 +167,10 @@ export function resolveLightweightActiveServerContext(
         apiServerUrl = envLocalServerUrl || local || canonical;
         webappUrl = envWebappUrl || persistedWebapp;
       } else {
-        // Whether the default applies depends on what the settings record; the full selection decides.
-        if (defaultHomeUrl) return null;
         activeServerId = sanitizeServerIdLightweight(envActiveServerId ?? '', 'cloud');
         serverUrl = '';
         apiServerUrl = '';
-        webappUrl = envWebappUrl || resolveDefaultWebappUrlLightweight('', defaultHomeUrl, defaultWebappUrl);
+        webappUrl = envWebappUrl;
       }
     }
 

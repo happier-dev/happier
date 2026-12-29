@@ -873,3 +873,32 @@ it('lets a saved Home without a certificate choose again after an unreachable ch
         await screen.unmount();
     }
 });
+
+it('says after ten seconds that a silent address does not answer, and still takes its late answer', async () => {
+    await account.restore({ machines: [], currentAccount: false });
+    try {
+        const answer = createDeferred<void>();
+        setRuntimeFetch(async (input) => {
+            await answer.promise;
+            return new URL(String(input)).pathname === '/v1/features'
+                ? Response.json(createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: 'srv_silent_then_late' } } }))
+                : Response.json({ ok: true });
+        });
+        const connected = vi.fn();
+        const screen = await renderScreen(<DirectHomePathPane initialAddress="https://silent-home.example.test" onHomeConnected={connected} onLeave={() => {}} />);
+        const connect = 'already-use-happier.home-connect';
+        await vi.waitFor(() => expect(screen.findHostByTestId(connect)?.props.accessibilityState?.disabled).toBe(false));
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        await screen.pressByTestIdAsync(connect);
+        await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
+        expect(screen.getTextContent()).not.toContain(t('homesJourneys.homeUnreachable'));
+        await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+        expect(screen.getTextContent()).toContain(t('homesJourneys.homeUnreachable'));
+        expect(connected).not.toHaveBeenCalled();
+        await act(async () => { answer.resolve(); });
+        vi.useRealTimers();
+        await vi.waitFor(() => expect(connected).toHaveBeenCalledOnce());
+    } finally {
+        vi.useRealTimers();
+    }
+});

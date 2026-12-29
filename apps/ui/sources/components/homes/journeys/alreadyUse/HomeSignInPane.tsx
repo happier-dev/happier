@@ -1,3 +1,4 @@
+import { isHappierCloudHomeOrigin } from '@happier-dev/cli-common/happierCloud';
 import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { getOrganizationPolicySignInMethodPreference } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
@@ -117,6 +118,7 @@ export function HomeSignInPane(props: Readonly<{
         terminalWaiting: false,
         returningGreeting: NO_RETURNING_GREETING,
         hasHome: true,
+        isHappierCloud: isHappierCloudHomeOrigin(profile.serverUrl),
         serviceName: null,
         homeCertificate,
         homeCertificateProblem,
