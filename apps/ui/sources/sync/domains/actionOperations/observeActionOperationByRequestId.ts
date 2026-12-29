@@ -64,7 +64,7 @@ export function observeActionOperation(input: OperationObservation & (
             // The finite owner may answer before its push reaches this client.
             // Publish that same complete result before a continuation consumes it.
             if (operation) actionOperationStore.mergeSnapshots({ serverId: input.serverId,
-                snapshots: [operation], snapshotComplete });
+                snapshots: [operation], ...(snapshotComplete ? { snapshotComplete } : {}) });
             resolve(operation);
         };
         const read = async () => {

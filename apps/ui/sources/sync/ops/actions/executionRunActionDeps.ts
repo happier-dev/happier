@@ -66,6 +66,11 @@ type UiExecutionRunActionDeps = Required<Pick<
 
 type ExecutionRunOptions = Parameters<NonNullable<UiExecutionRunActionDeps['executionRunStart']>>[2];
 
+/** Deleting a Run's Session and answering its permission arrive with the executor's context, not with Run options. */
+function readContextRunOptions({ actionRequestId, defaultSessionMachineId, causalPermissionAuthority: _authority, ...context }: ActionExecutorContext): NonNullable<ExecutionRunOptions> {
+    return { ...context, ...(actionRequestId ? { actionRequestId } : {}), ...(defaultSessionMachineId ? { defaultSessionMachineId } : {}) };
+}
+
 function normalizeId(value: unknown): string | null {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
@@ -311,7 +316,7 @@ export function createUiExecutionRunActionDeps(
     return {
         detachedSessionDelete: ({ input, context }) => withActionAccountRequestSignal(account, context.signal,
             async signal => {
-                const opts = { ...context, targetMachineId: input.machineId, signal };
+                const opts = { ...readContextRunOptions(context), targetMachineId: input.machineId, signal };
                 if (await holdsDetachedWorkKey(opts)) return await requesterRunAction(SESSION_DELETE_ACTION_ID_V1, input, opts);
                 return await machineRpcWithServerScope({
                     machineId: input.machineId, method: SESSION_RPC_METHODS.SESSION_DELETE, payload: input,
@@ -448,7 +453,7 @@ export function createUiExecutionRunActionDeps(
                 serverId: context.serverId,
             });
             if (!machineId) return executionRunFailure('execution_run_target_not_selected');
-            const opts = { ...context, targetMachineId: machineId, originSessionId: context.defaultSessionId };
+            const opts = { ...readContextRunOptions(context), targetMachineId: machineId, originSessionId: context.defaultSessionId };
             if (await holdsDetachedWorkKey(opts)) {
                 return await requesterRunAction(EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, request, opts);
             }

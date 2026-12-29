@@ -218,7 +218,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                             testID="settings-api-tokens-create-submit"
                             disabled={!canSubmit}
                             loading={state.createPending}
-                            action={props.controller.createToken}
+                            action={() => props.controller.createToken()}
                         />
                     )}
                 </>
