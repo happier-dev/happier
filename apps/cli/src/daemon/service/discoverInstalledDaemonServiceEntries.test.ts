@@ -853,6 +853,39 @@ describe('discoverInstalledDaemonServiceEntries', () => {
     });
   });
 
+  it('uses the registered Windows definition without querying unused task activity', async () => {
+    await withTempDir('happier-discover-installed-task-', async (homeDir) => {
+      const label = 'Happier\\happier-daemon.default';
+      const wrapper = 'C:\\Users\\tester\\.happier\\services\\happier-daemon.default.ps1';
+      const queries: string[] = [];
+      spawnSyncMock.mockImplementation((command, args) => {
+        if (isHappierTaskFolderListing(command, args)) {
+          queries.push('registered names');
+          return happierTaskFolderListing(['\\' + label]);
+        }
+        if (command === 'schtasks' && args?.includes('/XML')) {
+          queries.push('registered definition');
+          return {
+            status: 0,
+            stdout: `<Task><Actions><Exec><Command>powershell.exe</Command><Arguments>-File "${wrapper}"</Arguments></Exec></Actions></Task>`,
+            stderr: '',
+          } as never;
+        }
+        queries.push('activity');
+        return { status: 0, stdout: '[]', stderr: '' } as never;
+      });
+      const entries = await discoverInstalledDaemonServiceEntries({
+        platform: 'win32',
+        mode: 'user',
+        userHomeDir: homeDir,
+        happierHomeDir: join(homeDir, '.happier'),
+        serversById: {},
+      });
+      expect(entries).toEqual([expect.objectContaining({ path: wrapper, label, targetMode: 'default-following' })]);
+      expect(queries).toEqual(['registered names', 'registered definition']);
+    });
+  });
+
   it('names an unreadable Windows task instead of claiming an empty inventory', async () => {
     await withTempDir('happier-discover-service-entry-windows-unresolved-task-', async (homeDir) => {
       const happierHomeDir = join(homeDir, '.happier');

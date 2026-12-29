@@ -274,7 +274,10 @@ export async function discoverInstalledDaemonServiceEntries(params: Readonly<{
     deadlineMs: params.deadlineMs,
     roots: [{ path: servicesDir, scope: params.mode }],
     deep: true,
-    ...(params.platform === 'win32' ? { windowsLauncher: resolveDaemonWindowsServiceLauncherInstallSpec() } : {}),
+    ...(params.platform === 'win32' ? {
+      windowsLauncher: resolveDaemonWindowsServiceLauncherInstallSpec(),
+      includeWindowsTaskStatus: false,
+    } : {}),
   });
 
   return services.flatMap((service): InstalledDaemonServiceEntry[] => {

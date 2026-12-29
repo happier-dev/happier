@@ -501,6 +501,8 @@ export async function discoverHappierServices(params: Readonly<{
     commands?: DiscoverCommandRunner;
     deep?: boolean;
     windowsLauncher?: WindowsServiceLauncherInstallSpec;
+    /** Installed definitions can be discovered without reading task activity. */
+    includeWindowsTaskStatus?: false;
     /** The user whose launchd `gui/<uid>` domain holds user agents; defaults to this process's. */
     uid?: number | null;
     /** A caller's containing operation budget; standalone discovery adds no POSIX deadline. */
@@ -608,7 +610,7 @@ export async function discoverHappierServices(params: Readonly<{
     }
 
     services.sort((left, right) => left.label.localeCompare(right.label) || left.definitionPath.localeCompare(right.definitionPath));
-    if (platform !== 'win32') return { services };
+    if (platform !== 'win32' || params.includeWindowsTaskStatus === false) return { services };
 
     const taskNames = services.map(({ label }) => label.startsWith('Happier\\') ? label : `Happier\\${label}`);
     const statuses = readWindowsScheduledTaskStatuses(taskNames, {
