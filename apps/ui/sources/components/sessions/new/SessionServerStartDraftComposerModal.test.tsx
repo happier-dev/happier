@@ -459,6 +459,14 @@ describe('mounted Session server-start recipe composer', () => {
             .toMatchObject({ kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } }));
     });
 
+    it('starts a recipe that names no folder in the folder last used on that Machine', async () => {
+        await act(async () => storage.setState(state => ({ ...state, authoringMemory: { ...state.authoringMemory,
+            recentMachinePaths: [{ machineId: 'another', path: '/elsewhere' }, { machineId: 'machine-1', path: '/work/repo' }] } })));
+        const screen = await renderScreen(<SessionServerStartDraftRecipeEditor seed={{}}
+            target={{ serverId, machineId: 'machine-1' }} accountLifetime={fixtureAccountLifetime()} onResolve={vi.fn()} />);
+        await waitForHomeGovernance(() => expect(screen.findByType(SessionServerStartDraftComposerBody).props.model.directory).toBe('/work/repo'));
+    });
+
     it("names the model of a Provider connection as the connection does", async () => {
         const modelId = 'deepseek/deepseek-v4.1-flash';
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 2, agentsById: { opencode: { id: 'opencode',
