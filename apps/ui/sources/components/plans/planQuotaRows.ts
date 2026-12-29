@@ -153,8 +153,9 @@ export function resolvePlanLimitState(
   limit: number | null,
   atCap: 'full' | 'near',
 ): PlanLimitState {
-  if (limit === null || limit <= 0) return 'ok';
+  if (limit === null || limit < 0) return 'ok';
   if (used > limit) return 'over';
+  if (limit === 0) return 'ok';
   if (used === limit) return atCap;
   return (1 - used / limit) * 100 <= QUOTA_REMAINING_WARNING_THRESHOLD_PCT
     ? 'near'

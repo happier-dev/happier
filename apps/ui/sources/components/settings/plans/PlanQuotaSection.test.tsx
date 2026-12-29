@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { StyleSheet } from 'react-native';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
@@ -86,6 +87,27 @@ describe('PlanQuotaSection', () => {
     // A meter the plan neither includes nor raised is left out.
     expect(screen.findHostByTestId('plan-quota-row-growth_crawl_pages')).toBeNull();
     expect(text(screen, 'plan-quota-month')).toContain('Resets Jan 1');
+  });
+
+  it('marks measured use over a zero quota while leaving an unnamed limit neutral', async () => {
+    const screen = await renderScreen(<PlanQuotaSection data={pro({
+      period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z',
+      meters: [
+        meter('hosted_ingress_events', 5, 0),
+        meter('growth_crawl_pages', 0, 0),
+        meter('analytics_events', 5, null),
+        meter('voice_seconds', 120, 60),
+      ],
+    })} />);
+
+    const valueColor = (metric: Meter['metric']) => {
+      const row = screen.findHostByTestId(`plan-quota-row-${metric}`)!;
+      const value = row.findAll(node => node.props.tabularNumbers === true)[0]!;
+      return StyleSheet.flatten(value.props.style).color;
+    };
+    expect(screen.findHostByTestId('plan-quota-row-growth_crawl_pages')).toBeNull();
+    expect(valueColor('analytics_events')).not.toBe(valueColor('voice_seconds'));
+    expect(valueColor('hosted_ingress_events')).toBe(valueColor('voice_seconds'));
   });
 
   it('reads the live counts against their limits, the Vault as its measured day, and the cloud computer hours left', async () => {
