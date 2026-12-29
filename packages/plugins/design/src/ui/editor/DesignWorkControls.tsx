@@ -781,16 +781,21 @@ export function DesignImproveSheet({ setup, models, onClose }: Readonly<{
       setStartFailed(message);
     });
   };
+  const dismiss = () => { if (!starting) onClose(); };
   const start = sayCount(rounds, ['plugins.design.ui.start1Round', 'Start 1 round'], ['plugins.design.ui.startRounds', 'Start {count} rounds']);
   return (
     <div className="dce-libmodal dce-improve" role="dialog" aria-modal="true" aria-labelledby={`${ids}-title`}
-      onKeyDown={(event) => { if (event.key === 'Escape') onClose(); }}
-      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape') return;
+        event.stopPropagation();
+        dismiss();
+      }}
+      onClick={(event) => { if (event.target === event.currentTarget) dismiss(); }}>
       <DesignForm className="dce-libsave" onSubmit={submit}>
         <div className="dce-libsave-head">
           <h2 id={`${ids}-title`}>{say('plugins.design.ui.keepImproving2', 'Keep improving {name}?', { name: setup.name })}</h2>
           <p>{say('plugins.design.ui.eachRoundRedrawsTheBest', 'Each round redraws the best version so far, and the review compares the two. Every round stays in the card.')}</p>
-          <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.close', 'Close')} onClick={onClose}><DesignIcon name="x" /></button>
+          <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.close', 'Close')} disabled={starting} onClick={dismiss}><DesignIcon name="x" /></button>
         </div>
         <div className="dce-libsave-body">
           {engines === null ? (
@@ -820,7 +825,7 @@ export function DesignImproveSheet({ setup, models, onClose }: Readonly<{
         </div>
         <div className="dce-libsave-foot">
           {sessionRow ? <span className="note">{say('plugins.design.ui.yourSessionStaysOn', 'Your session stays on {label}', { label: sessionRow.label })}</span> : <span className="sp" />}
-          <button type="button" className="dce-btn ghost" onClick={onClose}>{say('plugins.design.ui.cancel', 'Cancel')}</button>
+          <button type="button" className="dce-btn ghost" disabled={starting} onClick={dismiss}>{say('plugins.design.ui.cancel', 'Cancel')}</button>
           <button type="submit" className="dce-btn primary" disabled={!ready}>
             {starting ? <i className="dce-spin" /> : <DesignIcon name="improve" />}{start}
           </button>

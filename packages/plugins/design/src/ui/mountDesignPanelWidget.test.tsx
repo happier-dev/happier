@@ -820,6 +820,35 @@ describe('mounted Design panel result', () => {
         expect(execute.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.panelStart)).toBe(false);
     });
 
+    it('keeps the card setup open until the admitted Keep improving action settles', async () => {
+        const started = Promise.withResolvers<unknown>();
+        const execute = vi.fn(async (id: string) => {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: summary });
+            if (id === 'action.options.resolve') return { options: [{ value: 'agent:happier.agent.codex/codex', label: 'Codex' }] };
+            if (id === DESIGN_ACTION_IDS.panelStart) return started.promise;
+            throw new Error(id);
+        });
+        const panel = await fixture(execute);
+        const open = async () => {
+            await act(async () => panel.button('More').click());
+            await act(async () => panel.element.querySelector<HTMLButtonElement>('[role=menuitem]')!.click());
+        };
+        await open();
+        const dialog = () => panel.element.querySelector<HTMLElement>('.dce-improve');
+        await act(async () => dialog()!.querySelector<HTMLButtonElement>('button[type=submit]')!.click());
+        expect(execute).toHaveBeenCalledWith(DESIGN_ACTION_IDS.panelStart, expect.objectContaining({
+            improve: expect.objectContaining({ ref: expect.objectContaining({ artifactId: centered.artifactId }) }),
+        }), expect.anything());
+        await act(async () => panel.button('Cancel').click());
+        expect.soft(dialog()?.textContent ?? '').toContain('Centered headline');
+        await act(async () => started.resolve({ kind: 'started' }));
+        expect(dialog()).toBeNull();
+
+        await act(async () => panel.tab(2).click());
+        await open();
+        expect(dialog()?.textContent).toContain('Pricing comparison');
+    });
+
     it('shows evicted Keep improving rounds without retrying and still lets a transient read retry', async () => {
         const { revision, ...ref } = centered;
         const draft = createPricingHeroResult();

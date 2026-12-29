@@ -69,6 +69,38 @@ describe('Keep improving setup', () => {
         await act(async () => root.unmount());
     });
 
+    it.each(['Escape', 'Cancel', 'Close', 'backdrop'])('keeps the submitted setup through %s until the start settles', async (dismiss) => {
+        const container = document.createElement('div');
+        document.body.append(container);
+        containers.push(container);
+        const root = createRoot(container);
+        const pending = Promise.withResolvers<void>();
+        const start = vi.fn<controls.DesignImproveSetup['start']>()
+            .mockReturnValueOnce(pending.promise).mockResolvedValueOnce(undefined);
+        const onClose = vi.fn();
+        try {
+            await act(async () => root.render(<controls.DesignImproveSheet setup={{ name: 'Plan picker', start }}
+                models={{ engines: ENGINES, failed: undefined, retry: vi.fn() }} onClose={onClose} />));
+            const dialog = container.querySelector<HTMLElement>('[role=dialog]')!;
+            await act(async () => button('Start 3 rounds')!.click());
+            expect(button('Start 3 rounds')?.disabled).toBe(true);
+            await act(async () => {
+                if (dismiss === 'Escape') dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+                else if (dismiss === 'backdrop') dialog.click();
+                else button(dismiss)!.click();
+            });
+            expect.soft(onClose).not.toHaveBeenCalled();
+            await act(async () => pending.reject(new Error('The model could not start.')));
+            expect(dialog.querySelector('[role=alert]')?.textContent).toContain('The model could not start.');
+            expect(button('Start 3 rounds')?.disabled).toBe(false);
+            expect(button('Cancel')?.disabled).toBe(false);
+            await act(async () => button('Start 3 rounds')!.click());
+            expect(onClose).toHaveBeenCalledTimes(1);
+        } finally {
+            await act(async () => root.unmount());
+        }
+    });
+
     it('waits for the catalog after a reconnect and submits only usable model choices', async () => {
         const container = document.createElement('div');
         document.body.append(container);

@@ -91,6 +91,32 @@ async function mount(
 }
 
 describe('DesignCanvasEditor', () => {
+  it('keeps Details setup and its refusal visible when Escape is pressed during start', async () => {
+    const pending = Promise.withResolvers<void>();
+    const start = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce(undefined);
+    const editor = await mount({
+      work: createPricingWork(), chrome: 'details',
+      keepImproving: {
+        setup: () => ({ name: 'Pricing hero', start }),
+        listEngines: async () => [{ value: 'agent:happier.agent.codex/codex', label: 'Codex' }],
+        watchReconnect: undefined,
+      },
+    });
+    const dialog = () => editor.container.querySelector<HTMLElement>('.dce-improve');
+    try {
+      await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-dfoot [aria-label=More]')!.click());
+      await act(async () => editor.container.querySelector<HTMLButtonElement>('[role=menuitem]')!.click());
+      await act(async () => editor.button('Start 3 rounds')!.click());
+      expect(start).toHaveBeenCalledTimes(1);
+      await act(async () => dialog()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+      expect.soft(dialog()?.textContent ?? '').toContain('Pricing hero');
+      await act(async () => pending.reject(new Error('Details could not start.')));
+      expect(dialog()?.querySelector('[role=alert]')?.textContent ?? '').toContain('Details could not start.');
+      await act(async () => editor.button('Start 3 rounds')!.click());
+      expect(dialog()).toBeNull();
+    } finally { await editor.unmount(); }
+  });
+
   it('leaves Space to the export pane button and temporarily pans from the canvas', async () => {
     const editor = await mount({ work: createPricingWork(), chrome: 'studio', canEdit: true });
     const tool = () => editor.container.querySelector('.dce-tools .tb[aria-pressed=true]')?.getAttribute('aria-label');
