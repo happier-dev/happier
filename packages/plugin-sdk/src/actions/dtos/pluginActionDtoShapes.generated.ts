@@ -11308,24 +11308,6 @@ export type ActionDtoShape_2c165cb87cb8afd4 = [
 export type ActionDtoShape_2c19e3ff1d6a92e5 = [
     undefined | ActionDtoShape_523a2284137b7d51 | ActionDtoShape_283275430c536177
 ][0];
-export type ActionDtoShape_2c209cce8beff6d1 = [
-    {
-        tokenId: string;
-        label: ActionDtoShape_98f3482cd560c75b;
-        displayPrefix: string;
-        createdAt: string;
-        lastUsedAt: null | string;
-        expiresAt: null | string;
-        hasEncryptionAccess: boolean;
-        hasUnattendedTeamAccess: boolean;
-        grant: ActionDtoShape_e724b72bf1dba148;
-        parentTokenId: null | string;
-        activeChildCount: number;
-        embedConfig: ActionDtoShape_64e5153098ecacd0;
-        labelSource?: 'app' | 'person' | undefined;
-        embedSessionRecipient?: ActionDtoShape_31071a83ad52f627;
-    }
-][0];
 export type ActionDtoShape_2c20c236bf81c475 = [
     {
         sourceRevision: string;
@@ -21660,6 +21642,25 @@ export type ActionDtoShape_5521bd56447f0c5c = [
     {
         posix: string[];
         win32: string[];
+    }
+][0];
+export type ActionDtoShape_5527a5fb18b4c75c = [
+    {
+        tokenId: string;
+        label: ActionDtoShape_98f3482cd560c75b;
+        displayPrefix: string;
+        createdAt: string;
+        lastUsedAt: null | string;
+        expiresAt: null | string;
+        hasEncryptionAccess: boolean;
+        hasUnattendedTeamAccess: boolean;
+        grant: ActionDtoShape_e724b72bf1dba148;
+        parentTokenId: null | string;
+        activeChildCount: number;
+        embedConfig: ActionDtoShape_64e5153098ecacd0;
+        labelSource?: 'app' | 'person' | undefined;
+        keyMissing?: true | undefined;
+        embedSessionRecipient?: ActionDtoShape_31071a83ad52f627;
     }
 ][0];
 export type ActionDtoShape_5527b1c29545edd0 = [
@@ -49254,11 +49255,6 @@ export type ActionDtoShape_c0f482fa486ff8f2 = [
         };
     }
 ][0];
-export type ActionDtoShape_c0fec8e002fbbd5c = [
-    {
-        apiToken: ActionDtoShape_2c209cce8beff6d1;
-    }
-][0];
 export type ActionDtoShape_c1128b4039a91955 = [
     undefined | {
         definitionId: string;
@@ -51456,6 +51452,11 @@ export type ActionDtoShape_c9a0354bf5e1af97 = [
         service: string;
         reason: 'deployment_image_not_found' | 'deployment_image_pull_denied' | 'deployment_image_rate_limited' | 'deployment_network_unavailable' | 'native_compose_command_failed';
         reference?: string | undefined;
+    }
+][0];
+export type ActionDtoShape_c9a2ba729a195846 = [
+    {
+        apiToken: ActionDtoShape_5527a5fb18b4c75c;
     }
 ][0];
 export type ActionDtoShape_c9a8751d99b9179f = [

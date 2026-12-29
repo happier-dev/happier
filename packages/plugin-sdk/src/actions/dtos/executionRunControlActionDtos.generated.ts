@@ -396,6 +396,7 @@ export type ExecutionRunControlActionResultById = {
     readonly "execution.run.list": {
         [x: string]: unknown;
         runs: ActionDtoShape_74d1c8f666aa7301[];
+        runsOmittedForProof?: number | undefined;
     };
     readonly "execution.run.get": ActionDtoShape_3add2a67c17772cb;
     readonly "execution.run.send": {
