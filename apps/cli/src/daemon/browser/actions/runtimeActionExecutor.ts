@@ -1,6 +1,7 @@
 import { ACTION_ID_FAMILIES_V1, isBrowserBridgeActionIdV1, isBrowserExtensionActionIdV1, isBrowserProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
 import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actions/browserMachineRole';
+import { isBrowserHarActionIdV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { MACHINE_ROLE_INACTIVE_ERROR_CODE } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 import { executeBrowserProfileAction } from '../profiles/actions';
 import type { BrowserExtensionActionInputV1 } from '@happier-dev/protocol/actions';
@@ -21,6 +22,7 @@ import type { BrowserDiagnosticsActionRoutes } from '../diagnostics/actionRoutes
 import type { BrowserRecordingActionRoutes } from '../recording/actionRoutes';
 import type { BrowserDaemonFeatureGate } from '../featureGate';
 import { executeManagedChromiumSandboxInstall } from '../sidecar/sandbox';
+import { harFailure } from '../diagnostics/saveHar';
 import type {
   BrowserRecordingAttachToComposerInput,
   BrowserRecordingAttachToComposerResult,
@@ -357,11 +359,19 @@ export function createBrowserDaemonRuntimeActionExecutor(
       ? args.input as Record<string, unknown> : {};
     const recording = BROWSER_RECORDING_ACTION_IDS.has(args.actionId) && typeof actionInput.recordingId === 'string'
       ? await input.recording?.getRecordingStatus?.({ recordingId: actionInput.recordingId }) : undefined;
-    const browserSessionId = recording?.browserSessionId ?? actionInput.browserSessionId;
+    const control = input.control ?? input.resolveControl?.();
+    const harAction = isBrowserHarActionIdV1(args.actionId);
+    const harScope = harAction ? browserCommandScope(args.context) : undefined;
+    const harRunId = args.context.executionRunWorkflowRunId;
+    const harCaller = harRunId ? ['run', harRunId]
+      : harScope?.callerSessionId ? ['session', harScope.callerSessionId] : undefined;
+    const harAccount = harScope?.requester?.actorAccountId ?? args.context.runtimeAccountId;
+    const harOwner = harAction && harCaller && harAccount ? JSON.stringify([harAccount, ...harCaller]) : undefined;
+    const browserSessionId = recording?.browserSessionId ?? actionInput.browserSessionId
+      ?? (harOwner ? control?.har?.browserForOwner(harOwner) : undefined);
     const sessionBrowserMismatch = Boolean(sessionId && typeof browserSessionId === 'string' && browserSessionId !== sessionId);
     // Control dispatch and discovery already consume this owner's decision. All
     // other session-owned Browser Actions must do so before their route effects.
-    const control = input.control ?? input.resolveControl?.();
     if (!BROWSER_CONTROL_ACTION_IDS.has(args.actionId)) {
       const targets = BROWSER_CONTEXT_ACTION_IDS.has(args.actionId) && input.context?.resolveAccessTargets
         ? input.context.resolveAccessTargets(args.actionId, args.input)
@@ -410,6 +420,24 @@ export function createBrowserDaemonRuntimeActionExecutor(
     if (BROWSER_DIAGNOSTICS_ACTION_IDS.has(args.actionId)) {
       if (!featureGate.isEnabled('browser.diagnostics')) {
         return browserRuntimeActionDisabledResult('browser_diagnostics_route_unavailable');
+      }
+      if (harAction) {
+        if (sessionBrowserMismatch && !harRunId) return sessionAccessDeniedResult;
+        if (!harOwner || !control?.har || typeof browserSessionId !== 'string') return harFailure('browser_har_unavailable');
+        if (args.actionId === 'browser.har.record.start') {
+          const { origins } = args.input as PublicActionInputById['browser.har.record.start'];
+          return await control.har.start(browserSessionId, origins, harOwner)
+            ? { ok: true } : harFailure('browser_har_unavailable');
+        }
+        if (args.actionId === 'browser.har.record.stop') {
+          const reviewed = await control.har.stop(browserSessionId, harOwner);
+          return reviewed ? { entries: reviewed.entries, partial: reviewed.partial } : harFailure('browser_har_unavailable');
+        }
+        const reviewed = await control.har.review(browserSessionId, harOwner);
+        const { recordingFile } = args.input as PublicActionInputById['browser.har.record.save'];
+        return reviewed && control.saveReviewedHar
+          ? await control.saveReviewedHar({ recordingFile, bytes: reviewed.bytes }, args.context)
+          : harFailure('browser_har_unavailable');
       }
       if ((MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS as readonly string[]).includes(args.actionId)) {
         const view = args.input as Readonly<{ browserSessionId: string; viewId: string }>;

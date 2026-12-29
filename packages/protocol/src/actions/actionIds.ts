@@ -457,6 +457,7 @@ import {
   BROWSER_EXTENSION_ACTION_IDS,
   BROWSER_PROFILE_ACTION_IDS,
   BROWSER_DIAGNOSTICS_INTERACTION_ACTION_IDS,
+  BROWSER_HAR_ACTION_IDS,
   BROWSER_NAVIGATION_ACTION_IDS,
 } from './actionIdsBrowser.js';
 export {
@@ -1346,6 +1347,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     ...BROWSER_NAVIGATION_ACTION_IDS,
   ],
   browser_diagnostics: [
+    ...BROWSER_HAR_ACTION_IDS,
     'browser.diagnostics.snapshot',
     'browser.diagnostics.clear',
     ...BROWSER_DIAGNOSTICS_INTERACTION_ACTION_IDS,

@@ -64,7 +64,7 @@ function numberField(value: unknown): number | undefined {
     return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-function headersField(value: unknown): Record<string, string | readonly string[]> | undefined {
+export function headersField(value: unknown): Record<string, string | readonly string[]> | undefined {
     const headers = record(value);
     if (!headers) return undefined;
     const out: Record<string, string | readonly string[]> = {};

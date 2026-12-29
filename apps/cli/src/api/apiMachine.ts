@@ -34,7 +34,7 @@ import { isMachineFirewallOn, settleMachineCaddyFirewallForHost, settleMachinePr
 import { observeOwnDaemonReachability } from '@/machines/reachability/observeOwnDaemonReachability';
 import { PluginWebhookHeartbeatReceiptEphemeralV1Schema, type PluginWebhookHeartbeatReceiptHintV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import type { AutomationEventSourcesInvalidatedHostEventV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { receiveAcquiredFileUpload } from '@/machines/transfer/receiveAcquiredFileUpload';
 import { admitDeploymentArchiveFilesystemForHost } from '@/deployments/targets/ownServer/archiveFilesystemAdmission';
 import type { ExecutionRunMachineActivityV1 } from '@happier-dev/protocol/execution/runs/activityV1';
@@ -3753,6 +3753,65 @@ export class ApiMachineClient {
     /** The addressed workspace: chosen by the mounted RPC, otherwise here for a signed Action. */
     private async selectActionWorkspaceSource(context: RpcActionExecutorContext, request: unknown) {
         return boundWorkspaceSource() ?? await this.filesystemEffectAdmission.selectWorkspaceSource(context, request);
+    }
+
+    async saveReviewedBrowserHar(input: Readonly<{ recordingFile: string; bytes: string }>, context: RpcActionExecutorContext) {
+        const { harFailure, writeReviewedHar } = await import('@/daemon/browser/diagnostics/saveHar');
+        if (context.workspaceWrites === 'deny') return harFailure('access_denied');
+        const signal = context.signal ?? new AbortController().signal;
+        const run = context.executionRunWorkflowRunId;
+        const baseline = context.agentStartContext?.baseline;
+        const origin = context.defaultSessionId;
+        const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization) ?? context.requesterSessionBootstrap;
+        const accountId = readFilesystemEffectRequesterAccountId(context) ?? context.runtimeAccountId;
+        let rootPath: string | undefined;
+        let requiresManagedTarget = false;
+        if (run) {
+            if (baseline?.machineId === this.machine.id) rootPath = baseline.directory;
+        } else if (origin && accountId) {
+            const runtime = requester ?? await this.resolveInstalledAccountRuntime(signal, accountId);
+            if (runtime) {
+                const { readOwnSessionMachineWorkspace } = await import('@/session/machineControlLocality');
+                const workspace = await readOwnSessionMachineWorkspace({
+                    credentials: runtime.credentials, serverHttpBaseUrl: runtime.serverHttpBaseUrl,
+                    sessionId: origin, machineId: this.machine.id, signal, useRetainedFolder: true,
+                    currentMachineHost: this.machine.metadata?.host ?? '', currentMachineHomeDir: this.machine.metadata?.homeDir ?? '',
+                });
+                rootPath = workspace?.rootPath;
+                requiresManagedTarget = workspace?.requiresManagedTarget === true;
+            }
+        }
+        if (!rootPath || !isAbsolute(rootPath)) return harFailure('workspace_target_unavailable');
+        const source = await this.selectActionWorkspaceSource(context, { rootPath });
+        if (source.kind === 'local') {
+            if (requiresManagedTarget) return harFailure('workspace_target_unavailable');
+            const placement = await this.filesystemEffectAdmission.resolveActionEffectPlacement?.(context);
+            if (!placement) return harFailure('workspace_target_unavailable');
+            if (placement.kind === 'unavailable') return { ok: false, ...placement.failure };
+            if (placement.kind === 'native') {
+                const channel = await this.openNativeFilesystemChannel({
+                    releaseRequester: placement.requester.dispose, identity: placement.identity, signal,
+                    operationKey: context.operationAcceptance?.operationId ?? context.actionRequestId ?? '',
+                    ingress: { ...context, signal, callerAuthority: context.authority,
+                        callerInputAuthorization: context.externalActionExecutionAuthorization },
+                });
+                try {
+                    const { FilesystemWriteFileOutputSchema } = await import('@happier-dev/protocol/actions/filesystemActionFamily');
+                    const result = FilesystemWriteFileOutputSchema.parse(await channel.request({
+                        kind: 'action', actionId: 'daemon.filesystem.writeFile',
+                        input: { rootPath, path: input.recordingFile, expectedHash: null, content: Buffer.from(input.bytes).toString('base64') },
+                    }));
+                    return result.success ? { recordingFile: input.recordingFile, hash: result.hash }
+                        : harFailure(result.errorCode ?? 'file_replace_failed', result.error);
+                } finally {
+                    await closeFilesystemEffectAfterResult(channel.dispose, context.actionRequestId);
+                }
+            }
+        } else {
+            const failure = await this.filesystemEffectAdmission.action(context, undefined, source);
+            if (failure) return { ok: false, ...failure };
+        }
+        return await runWithWorkspaceSourceDemand(source, () => writeReviewedHar({ ...input, rootPath, signal }));
     }
 
     /** Preview reads locally after admission rather than re-entering its registered RPC. */

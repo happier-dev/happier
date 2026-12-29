@@ -16,6 +16,8 @@ import type { BrowserExtensionService } from '../extensions/service';
 import type { BrowserBridgeActionHandler } from '../extensionBridge/extensionBridgeActionHandler';
 import { projectBrowserDaemonViews } from './viewDiscovery';
 import type { BrowserProfileStore } from '../profiles/store';
+import type { SaveReviewedHar } from '../diagnostics/saveHar';
+import type { BrowserSidecarHarSurface } from '../sidecar/diagnostics/har';
 
 type ImportPasskeys = (input: BrowserProfilePasskeyActivation & Readonly<{ principalAccountId?: string }>) => Promise<BrowserProfileLoginsImportResultV1>;
 
@@ -31,6 +33,8 @@ export type BrowserDaemonControlRoutes = Readonly<{
   extensions?: BrowserExtensionService;
   profiles?: BrowserProfileStore;
   bridge?: BrowserBridgeActionHandler;
+  har?: BrowserSidecarHarSurface;
+  saveReviewedHar?: SaveReviewedHar;
 }>;
 
 /** The input owner's reason, in the same codes the Automation Actions use, with what helps next. */
@@ -53,6 +57,8 @@ export function createBrowserDaemonControlRoutes(input: Readonly<{
   extensions?: BrowserExtensionService;
   profiles?: BrowserProfileStore;
   bridge?: BrowserBridgeActionHandler;
+  har?: BrowserSidecarHarSurface;
+  saveReviewedHar?: SaveReviewedHar;
 }>): BrowserDaemonControlRoutes {
   async function dispatchToBroker(command: BrowserCommandV1, context?: Parameters<BrowserDaemonControlRoutes['dispatchCommand']>[1]): Promise<BrowserCommandDispatchResultV1> {
     return input.broker.dispatchCommand(command, browserCommandScope(context));
@@ -75,6 +81,8 @@ export function createBrowserDaemonControlRoutes(input: Readonly<{
     ...(input.extensions ? { extensions: input.extensions } : {}),
     ...(input.profiles ? { profiles: input.profiles } : {}),
     ...(input.bridge ? { bridge: input.bridge } : {}),
+    har: input.har,
+    saveReviewedHar: input.saveReviewedHar,
     listViews(browserSessionId, context) {
       return projectBrowserDaemonViews(input.broker.listViews?.(browserSessionId, browserCommandScope(context)) ?? [], input.captureRegistry);
     },

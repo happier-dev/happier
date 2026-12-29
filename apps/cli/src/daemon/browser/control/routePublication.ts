@@ -815,6 +815,10 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
               });
             }
             browserControlRoutes = createBrowserDaemonControlRoutes({
+              har: browserSidecarControlAdapterResult.har,
+              saveReviewedHar: (review, context) =>
+                params.getApiMachineForSessions()?.saveReviewedBrowserHar(review, context)
+                ?? Promise.resolve({ ok: false, errorCode: 'workspace_target_unavailable', error: 'Workspace is unavailable' }),
               profiles: browserProfileStore,
               extensions: createBrowserExtensionService({ profileStore: browserProfileStore,
                 runtime: browserSidecarControlAdapterResult.extensions }),

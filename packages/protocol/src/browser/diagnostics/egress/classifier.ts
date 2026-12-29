@@ -1,3 +1,4 @@
+import { isBaseCredentialDiagnosticKey, normalizeTelemetryDataKey } from '../../../common/sensitiveKeys.js';
 import type { BrowserDiagnosticEventKindV1, BrowserDiagnosticEventV1, BrowserDiagnosticRedactionLevelV1 } from '../v1.js';
 
 /**
@@ -33,6 +34,15 @@ const ALWAYS_STRIP_FIELD_NAMES: ReadonlySet<string> = new Set([
   'cookies',
   'authorization',
 ]);
+
+/** Credentials whose values cannot cross browser egress, including recorded HTTP exchanges. */
+export function isBrowserDiagnosticCredentialName(name: string): boolean {
+  const normalized = normalizeFieldName(name);
+  return ALWAYS_STRIP_FIELD_NAMES.has(normalized)
+    || normalized === 'sec-websocket-protocol'
+    || isBaseCredentialDiagnosticKey(name)
+    || normalizeTelemetryDataKey(name).replaceAll('-', '').endsWith('token');
+}
 
 /**
  * Per-eventKind allowlists for `injectedPage`-fidelity events. This is the SSOT the protocol schema

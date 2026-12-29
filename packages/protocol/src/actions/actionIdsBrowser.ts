@@ -40,6 +40,11 @@ export function isBrowserDiagnosticsInteractionActionIdV1(actionId: string): act
   return (BROWSER_DIAGNOSTICS_INTERACTION_ACTION_IDS as readonly string[]).includes(actionId);
 }
 
+export const BROWSER_HAR_ACTION_IDS = ['browser.har.record.start', 'browser.har.record.stop', 'browser.har.record.save'] as const;
+export function isBrowserHarActionIdV1(actionId: string): actionId is typeof BROWSER_HAR_ACTION_IDS[number] {
+  return (BROWSER_HAR_ACTION_IDS as readonly string[]).includes(actionId);
+}
+
 /** Companion browser extension bridge actions (distinct from managed-profile browser.extensions.*). */
 export const BROWSER_BRIDGE_ATTACH_TAB_ACTION_ID = 'browser.bridge.attachTab';
 export const BROWSER_BRIDGE_CONTROL_ACTION_IDS = [
@@ -118,6 +123,7 @@ export function readBrowserVoiceActionBindingV1(actionId: string):
  * per Session. Files, the clipboard, secrets, sign-ins, extensions and taking control back from the person ask for themselves.
  */
 const BROWSER_STEP_ACTION_IDS: ReadonlySet<string> = new Set([
+  ...BROWSER_HAR_ACTION_IDS,
   'browser.workspace.open', 'browser.view.open', 'browser.view.close', 'browser.view.focus', 'browser.view.setViewport',
   'browser.target.set', ...BROWSER_NAVIGATION_ACTION_IDS,
   'browser.context.capturePage', 'browser.context.captureScreenshot', 'browser.context.captureSelectedElement',

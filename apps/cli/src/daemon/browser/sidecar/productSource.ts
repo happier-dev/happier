@@ -35,6 +35,7 @@ import { resolveManagedBrowserSidecarCandidate } from './source';
 import type { BrowserSidecarInteractions } from './interactions';
 import { inspectLocalBrowserWindowHost, type LocalBrowserWindowHost } from './localWindow';
 import { renderFiniteDocuments, type FiniteRenderFrame, type FiniteRenderResult } from './finiteRender';
+import { beginBrowserHarRecording } from './diagnostics/har';
 
 type CreateLaunchOwnerFactory = (
     input: BrowserSidecarLaunchOwnerControlAdapterFactoryInput,
@@ -89,6 +90,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
         type OpenViewCommand = NonNullable<BrowserDaemonViewV1['closedAfterRestart']>;
         type Launched = Extract<BrowserSidecarControlAdapterFactoryResult, { ok: true }>;
         type SessionLaunch = { promise?: Promise<BrowserSidecarControlAdapterFactoryResult>; result?: Launched;
+            har?: { owner?: string; recording: ReturnType<typeof beginBrowserHarRecording> };
             stop: () => Promise<void>; closing: boolean; pendingCommands: number;
             terminalViews: readonly BrowserDaemonViewV1[]; retainedPage?: OpenViewCommand;
             profileId: string; extensionDirectories: readonly string[]; presentation: 'headless' | 'window' };
@@ -290,6 +292,8 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             let stopping: Promise<void> | undefined;
             const stop = (): Promise<void> => {
                 session.closing = true;
+                void session.har?.recording.then(recording => recording?.dispose());
+                session.har = undefined;
                 // Cancel an unfinished launch. Established engines finish orderly
                 // disposal before cancellation closes their native transport.
                 if (!session.result) cancellation.abort();
@@ -554,6 +558,43 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
         return {
             ok: true,
             renderFiniteBatch,
+            har: {
+                async start(browserSessionId, origins, owner) {
+                    const session = sessions.get(browserSessionId);
+                    const capture = session?.result?.contextCapture;
+                    if (!session || session.closing || !capture) return false;
+                    if (owner !== undefined && [...sessions.values()].some(other =>
+                        other !== session && other.har?.owner === owner)) return false;
+                    if (session.har) {
+                        const previous = session.har;
+                        if (previous.owner !== owner || !(await previous.recording)?.review()
+                            || session.har !== previous || session.closing) return false;
+                    }
+                    const adapter = session.result?.adapter;
+                    const views = adapter?.listViews?.(browserSessionId)
+                        .filter(view => !adapter.isCaptureView?.(view)) ?? [];
+                    const recording = beginBrowserHarRecording({
+                        origins, capture, views, resolveInputControl: view => factoryInput.resolveInputControl?.(view),
+                    });
+                    session.har = { owner, recording };
+                    const started = Boolean(await recording) && !session.closing;
+                    if (!started && session.har?.recording === recording) session.har = undefined;
+                    return started;
+                },
+                async stop(browserSessionId, owner) {
+                    const session = sessions.get(browserSessionId);
+                    if (!session?.har || session.closing || session.har.owner !== owner) return null;
+                    return await (await session.har.recording)?.stop() ?? null;
+                },
+                async review(browserSessionId, owner) {
+                    const session = sessions.get(browserSessionId);
+                    if (!session?.har || session.closing || session.har.owner !== owner) return null;
+                    return await (await session.har.recording)?.review() ?? null;
+                },
+                browserForOwner(owner) {
+                    return [...sessions].find(([, session]) => !session.closing && session.har?.owner === owner)?.[0];
+                },
+            },
             stopSession: async browserSessionId => {
                 await sessions.get(browserSessionId)?.stop();
                 sessions.delete(browserSessionId);

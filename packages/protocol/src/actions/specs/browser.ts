@@ -154,6 +154,23 @@ const RuntimeBrowserViewEffectInputSchema = lazyZodSchema(() => z.strictObject({
   ...RuntimeBrowserViewInputSchema.shape,
 }));
 
+const BrowserHarStartInputSchema = lazyZodSchema(() => z.strictObject({
+  browserSessionId: RuntimeBrowserViewInputSchema.shape.browserSessionId,
+  origins: z.array(z.string().check(z.refine(value => {
+    try {
+      const url = new URL(value);
+      return (url.protocol === 'https:' || url.protocol === 'http:') && url.origin === value;
+    } catch { return false; }
+  }, 'Expected an exact HTTP or HTTPS origin'))).check(z.minLength(1)),
+}));
+const BrowserHarStopInputSchema = lazyZodSchema(() => z.strictObject({
+  browserSessionId: z.optional(RuntimeBrowserViewInputSchema.shape.browserSessionId),
+}));
+const BrowserHarSaveInputSchema = z.strictObject({ recordingFile: z.string().check(z.refine(isPortableRelativePath)) });
+const BrowserHarStartOutputSchema = z.strictObject({ ok: z.literal(true) });
+const BrowserHarStopOutputSchema = z.strictObject({ entries: z.array(z.json()), partial: z.boolean() });
+const BrowserHarSaveOutputSchema = z.strictObject({ recordingFile: z.string(), hash: z.string() });
+
 const RuntimeBrowserContextActionInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(RuntimeBrowserViewInputSchema, {
   navigationGeneration: z.optional(z.number().check(z.int(), z.nonnegative())),
   contextId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
@@ -279,6 +296,9 @@ export const BROWSER_RUNTIME_ACTION_TITLES: Readonly<Partial<Record<RuntimeActio
   'browser.stop': 'Stop browser load',
   'browser.diagnostics.snapshot': 'Get browser diagnostics snapshot',
   'browser.diagnostics.clear': 'Clear browser diagnostics',
+  'browser.har.record.start': 'Start recording browser answers',
+  'browser.har.record.stop': 'Review recorded browser answers',
+  'browser.har.record.save': 'Save reviewed browser answers',
   'browser.diagnostics.pause': 'Pause browser diagnostics',
   'browser.diagnostics.resume': 'Resume browser diagnostics',
   'browser.diagnostics.eval': 'Evaluate browser diagnostics expression',
@@ -413,6 +433,9 @@ export const BROWSER_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record<Runtim
   'browser.recording.attachToComposer': 'Return the attachment ID for a browser recording already saved in the Session.',
   'browser.diagnostics.snapshot': 'Read what the browser view has logged so far: console messages, errors and network requests.',
   'browser.diagnostics.clear': 'Empty the collected console and network log of a browser view.',
+  'browser.har.record.start': 'Capture requests to the selected origins in an open Browser.',
+  'browser.har.record.stop': 'Stop recording and review the masked requests and answers.',
+  'browser.har.record.save': 'Write the reviewed HAR to a new file in the current Workspace.',
   'browser.diagnostics.pause': 'Stop collecting console and network activity for a browser view for now.',
   'browser.diagnostics.resume': 'Start collecting console and network activity for a browser view again.',
   'browser.diagnostics.eval': 'Run a piece of JavaScript in the page and read the result.',
@@ -470,6 +493,9 @@ export const BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS = Object.freeze({
   'browser.stop': BrowserStopCommandV1Schema,
   'browser.diagnostics.snapshot': RuntimeBrowserViewInputSchema,
   'browser.diagnostics.clear': RuntimeBrowserViewInputSchema,
+  'browser.har.record.start': BrowserHarStartInputSchema,
+  'browser.har.record.stop': BrowserHarStopInputSchema,
+  'browser.har.record.save': BrowserHarSaveInputSchema,
   'browser.diagnostics.pause': RuntimeBrowserViewInputSchema,
   'browser.diagnostics.resume': RuntimeBrowserViewInputSchema,
   'browser.diagnostics.eval': lazyZodSchema(() => z.strictObject({ ...BrowserDiagnosticsEvalRequestV1Schema.shape, browserSessionId: RuntimeBrowserViewInputSchema.shape.browserSessionId })),
@@ -550,6 +576,9 @@ const browserRuntimeOutputGeneralSchemas: Readonly<typeof BROWSER_EXTENSION_ACTI
   'browser.stop': typeof BrowserCommandDispatchResultV1Schema;
   'browser.diagnostics.snapshot': typeof BrowserDiagnosticsSnapshotV1Schema;
   'browser.diagnostics.clear': typeof BrowserDiagnosticsClearResultV1Schema;
+  'browser.har.record.start': typeof BrowserHarStartOutputSchema;
+  'browser.har.record.stop': typeof BrowserHarStopOutputSchema;
+  'browser.har.record.save': typeof BrowserHarSaveOutputSchema;
   'browser.diagnostics.pause': typeof BrowserDiagnosticsPauseResultV1Schema;
   'browser.diagnostics.resume': typeof BrowserDiagnosticsResumeResultV1Schema;
   'browser.diagnostics.eval': typeof BrowserDiagnosticsEvalResultV1Schema;
@@ -596,6 +625,9 @@ const browserRuntimeOutputGeneralSchemas: Readonly<typeof BROWSER_EXTENSION_ACTI
   'browser.stop': BrowserCommandDispatchResultV1Schema,
   'browser.diagnostics.snapshot': BrowserDiagnosticsSnapshotV1Schema,
   'browser.diagnostics.clear': BrowserDiagnosticsClearResultV1Schema,
+  'browser.har.record.start': BrowserHarStartOutputSchema,
+  'browser.har.record.stop': BrowserHarStopOutputSchema,
+  'browser.har.record.save': BrowserHarSaveOutputSchema,
   'browser.diagnostics.pause': BrowserDiagnosticsPauseResultV1Schema,
   'browser.diagnostics.resume': BrowserDiagnosticsResumeResultV1Schema,
   'browser.diagnostics.eval': BrowserDiagnosticsEvalResultV1Schema,
@@ -730,6 +762,7 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
     'browser.extensions.list': 'none',
     'browser.view.list': 'none',
     'browser.diagnostics.snapshot': 'screen_capture',
+    'browser.har.record.stop': 'screen_capture',
     'browser.diagnostics.getProperties': 'screen_capture',
     'browser.automation.status': 'none',
     'browser.automation.snapshot': 'screen_capture',
@@ -748,6 +781,8 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
     ...browserRecording.confirmationFacts,
   },
   approvalPolicies: {
+    'browser.har.record.stop': { agentDefault: 'egress' },
+    'browser.har.record.save': { agentDefault: 'authority' },
     'browser.profile.create': { agentDefault: 'authority', uiConfirmation: 'direct' },
     'browser.profile.select': { agentDefault: 'authority', uiConfirmation: 'direct' },
     'browser.profile.delete': { agentDefault: 'authority', uiConfirmation: 'direct' },

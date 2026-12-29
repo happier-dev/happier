@@ -139,6 +139,7 @@ export type BrowserSidecarControlAdapterFactoryResult =
         stopSession?: (browserSessionId: string) => Promise<void>;
         dispose?: () => void | Promise<void>;
         contextCapture?: BrowserSidecarContextCaptureSurface;
+        har?: import('./diagnostics/har').BrowserSidecarHarSurface;
         renderFiniteBatch?: (frames: readonly import('./finiteRender').FiniteRenderFrame[], scope?: BrowserSidecarCdpCommandScope) =>
             Promise<import('./finiteRender').FiniteRenderResult>;
         readProcessRoots?: () => readonly HappierProcessRootSource[];

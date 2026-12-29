@@ -50,6 +50,28 @@ export type BrowserDiagnosticsRequestDetailInput = Readonly<{
     browserSessionId: string; viewId: string; navigationGeneration: number; requestId: string;
 }>;
 
+type Body = Extract<BrowserDiagnosticsRequestDetailV1, { status: 'available' }>['requestBody'];
+type DispatchPageCommand = (input: BrowserSidecarCdpPageHandle & Readonly<{
+    method: string; params?: Record<string, unknown>;
+}>) => Promise<unknown>;
+
+export async function readSidecarNetworkBody(
+    handle: BrowserSidecarCdpPageHandle,
+    requestId: string,
+    kind: 'request' | 'response',
+    dispatch: DispatchPageCommand,
+): Promise<Body> {
+    const method = kind === 'request' ? 'Network.getRequestPostData' : 'Network.getResponseBody';
+    try {
+        const result = record(await dispatch({ ...handle, method, params: { requestId } }));
+        const text = kind === 'request' ? result.postData : result.body;
+        if (typeof text === 'string') return { status: 'available', text, encoding: result.base64Encoded === true ? 'base64' : 'utf8' };
+    } catch {
+        // CDP errors may contain page content; only this stable cause crosses the boundary.
+    }
+    return { status: 'unavailable', reason: 'body_unavailable' };
+}
+
 export async function readSidecarRequestDetail(input: BrowserDiagnosticsRequestDetailInput, deps: Readonly<{
     store: Pick<BrowserDiagnosticsDaemonStore, 'getPrivateNetworkRequest'>;
     resolvePageHandle(view: Readonly<{ browserSessionId: string; viewId: string }>): BrowserSidecarCdpPageHandle | null;
@@ -60,21 +82,10 @@ export async function readSidecarRequestDetail(input: BrowserDiagnosticsRequestD
     const handle = deps.resolvePageHandle(input);
     if (!handle) return { status: 'unavailable', reason: 'page_unavailable' };
     const { event, privateRequest } = retained;
-    type Body = Extract<BrowserDiagnosticsRequestDetailV1, { status: 'available' }>['requestBody'];
-    const body = async (method: string, field: string): Promise<Body> => {
-        try {
-            const result = record(await deps.dispatchPageCommand({ ...handle, method, params: { requestId: privateRequest.requestId } }));
-            if (typeof result[field] !== 'string') return { status: 'unavailable', reason: 'body_unavailable' };
-            return { status: 'available', text: result[field], encoding: result.base64Encoded === true ? 'base64' : 'utf8' };
-        } catch {
-            // CDP errors may contain page content; only this stable cause crosses the boundary.
-            return { status: 'unavailable', reason: 'body_unavailable' };
-        }
-    };
     const requestBody: Body = event.data.hasPostData === true
-        ? await body('Network.getRequestPostData', 'postData') : { status: 'unavailable', reason: 'not_captured' };
+        ? await readSidecarNetworkBody(handle, privateRequest.requestId, 'request', deps.dispatchPageCommand) : { status: 'unavailable', reason: 'not_captured' };
     const responseBody: Body = event.kind === 'network.finished'
-        ? await body('Network.getResponseBody', 'body') : { status: 'unavailable', reason: 'not_finished' };
+        ? await readSidecarNetworkBody(handle, privateRequest.requestId, 'response', deps.dispatchPageCommand) : { status: 'unavailable', reason: 'not_finished' };
     return { status: 'available', requestId: input.requestId, requestBody, responseBody,
         requestExtraInfo: [...privateRequest.requestExtraInfo ?? []], responseExtraInfo: [...privateRequest.responseExtraInfo ?? []] };
 }
