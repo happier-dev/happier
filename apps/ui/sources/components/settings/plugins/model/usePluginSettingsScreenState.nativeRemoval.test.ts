@@ -1031,7 +1031,7 @@ describe('My plugins presented demand and shared Add continuation', () => {
     });
 
     it('hands an Agent plugin payload to the same exact listing continuation without installing from the Agent picker', async () => {
-        const { actionRequests, catalog } = await renderRemovalOwner('disable', [], { catalog: true });
+        const { actionRequests, catalog, scope, machine } = await renderRemovalOwner('disable', [], { catalog: true });
         const { AgentAddModal } = await import('../../agents/add/agentAddModalConfig');
         const screen = await renderSettingsView(React.createElement(AgentAddModal, { onClose: () => {}, onAddedStay: () => {},
             params: { sourceId: catalog.source.id, onOpenDefinition: () => {}, onOpenAgent: () => {} } }),
@@ -1044,6 +1044,7 @@ describe('My plugins presented demand and shared Add continuation', () => {
         await act(async () => { screen.pressByTestId('agents.add:primary'); });
         await waitForHomeGovernance(() => expect(boundary.push).toHaveBeenCalledWith(expect.objectContaining({ params: {
             sourceId: catalog.source.id, pluginId: 'example.compute', itemId: 'example.compute', version: '1.2.3',
+            machine: JSON.stringify({ serverId: scope.serverId, machineId: machine.id }),
         } })));
         expect(actionRequests).toEqual([]);
     });
