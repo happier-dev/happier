@@ -241,8 +241,10 @@ describe('workspace Action intent adapter', () => {
             createId: () => 'new', onChange: () => {} });
         const handoff = createFileFindSeedHandoff();
         let current = true;
+        let endAfterFirstCheck = false;
         const authority: ServerAccountScopeLifetime = { scope: { serverId: 'home-a', accountId: 'account' },
-            isCurrent: () => current, onRetire: () => ({ dispose() {} }) };
+            isCurrent: () => { const answer = current; if (endAfterFirstCheck) current = false; return answer; },
+            onRetire: () => ({ dispose() {} }) };
         const execute = createWorkspaceActionAdapter({ getState: () => state, navigation, readCanvas: () => null,
             createId: () => 'new', chatFind: { handoff, resolveAuthority: serverId => serverId === 'home-a' ? authority : null } });
         const request = { href: '/session/a?serverId=home-a', find: { query: 'needle',
@@ -254,6 +256,9 @@ describe('workspace Action intent adapter', () => {
                 agentId: 'claude', remoteSessionId: 'native', directItemId: 'item' })}` } });
         expect(JSON.stringify(state)).not.toContain('needle');
         expect(handoff.takeChatCurrent(destination)).toBeNull();
+        endAfterFirstCheck = true;
+        expect(execute('workspace.tabs.open', request)).toMatchObject({ ok: false, errorCode: 'workspace_find_unavailable' });
+        endAfterFirstCheck = false;
         current = false;
         const before = state;
         expect(execute('workspace.tabs.open', request)).toMatchObject({ ok: false, errorCode: 'workspace_find_unavailable' });

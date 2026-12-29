@@ -484,7 +484,7 @@ export function createWorkspaceActionAdapter(input: Readonly<{
                             { query: data.find.query, options: data.find.options ?? { matchCase: false, regex: false },
                                 target: { kind: 'file', path: findTarget.path, ...(findTarget.anchor ? { anchor: findTarget.anchor } : {}) } }, authority);
                         }
-                        if (!authority.isCurrent()) { cancelFind(); return workspaceActionFailure('workspace_find_unavailable'); }
+                        if (!authority.isCurrent()) { cancelFind?.(); return workspaceActionFailure('workspace_find_unavailable'); }
                     }
                     try {
                         if (data.present === false) {
