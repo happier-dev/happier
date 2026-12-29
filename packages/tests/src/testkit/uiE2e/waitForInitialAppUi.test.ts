@@ -103,8 +103,7 @@ describe('waitForInitialAppUi', () => {
   it('returns when provider-based welcome actions are visible', async () => {
     const page = createFakePage({
       testIdCounts: {
-        'welcome-signup-provider': [1],
-        'welcome-restore': [1],
+        'welcome-login-provider-github': [1],
       },
     });
 

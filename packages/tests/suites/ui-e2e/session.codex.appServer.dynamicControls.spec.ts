@@ -12,6 +12,7 @@ import {
     openNewSessionPathSelection,
     selectCurrentPathCheckoutIfPresent,
 } from '../../src/testkit/uiE2e/createSessionFromNewSessionComposer';
+import { clickWelcomeSignupProvider } from '../../src/testkit/uiE2e/clickWelcomeSignupProvider';
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
 import { enableEnhancedSessionWizard } from '../../src/testkit/uiE2e/enableEnhancedSessionWizard';
@@ -191,16 +192,7 @@ async function ensureSignedIn(page: Page, uiBaseUrl: string): Promise<void> {
         await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/new`).catch(() => {});
         await waitForInitialAppUi({ page, timeoutMs: 30_000 }).catch(() => {});
 
-        const createAccountButtons = page.getByTestId('welcome-create-account')
-            .or(page.getByTestId('welcome-signup-provider'))
-            .or(page.getByRole('button', { name: 'Create account' }))
-            .first();
-        if ((await createAccountButtons.count()) > 0) {
-            await createAccountButtons.click().catch(() => {});
-            await page.waitForTimeout(750);
-            continue;
-        }
-
+        await clickWelcomeSignupProvider({ page, timeoutMs: 1_000 }).catch(() => {});
         await page.waitForTimeout(750);
     }
 
