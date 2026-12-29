@@ -69,13 +69,21 @@ function claimResult(issue?: TaskIssueLink): WorkflowActionLeafV1['input'][strin
     deploymentProjectSource(settlementScope)] };
 }
 
+/** What a person reads for a starter's input; the App translates it by key. */
+const inputCopy = (key: string, title: string, description: string) => ({ presentation: {
+  title: { key: `workflows.examples.${key}.title`, fallback: title },
+  description: { key: `workflows.examples.${key}.description`, fallback: description },
+} });
+/** An empty field shows no description under it, so one a person types in says itself what goes there. */
+const typedInputCopy = (...copy: Parameters<typeof inputCopy>) => {
+  const { presentation } = inputCopy(...copy);
+  return { presentation: { ...presentation, placeholder: presentation.description } };
+};
+
 const postTaskResultInput: WorkflowDefinitionV1['inputs'][number] = {
   name: 'postResult', valueType: 'boolean', required: false, default: false,
-  presentation: {
-    title: { key: 'workflows.examples.taskResultPost.title', fallback: 'Post the result on the issue or pull request' },
-    description: { key: 'workflows.examples.taskResultPost.description',
-      fallback: 'After the Task is ready for review, post a short summary and pull request link to its linked GitHub issue or pull request.' },
-  },
+  ...inputCopy('taskResultPost', 'Post the result on the issue or pull request',
+    'After the Task is ready for review, post a short summary and pull request link to its linked GitHub issue or pull request.'),
 };
 
 function taskResultPosting(settlementSteps: readonly WorkflowActionLeafV1[]): WorkflowActionLeafV1[] {
@@ -172,9 +180,11 @@ function taskWork(address: TaskAddress, steps: WorkflowBlock[], issueLink?: Task
 }
 
 const reviewInputs = (optionsSourceId = 'review.engines.available'): WorkflowDefinitionV1['inputs'] => [
-  { name: 'base', valueType: 'string', required: true, description: 'The pull request base branch.' },
+  { name: 'base', valueType: 'string', required: true, description: 'The pull request base branch.',
+    ...typedInputCopy('pullRequestBase', 'Base branch', 'The branch the pull request goes into.') },
   { name: 'reviewEngine', valueType: 'string', required: true, optionsSourceId,
-    description: 'The independent review engine.' },
+    description: 'The independent review engine.',
+    ...inputCopy('independentReviewer', 'Reviewer', 'Reviews the work before the pull request opens.') },
 ];
 const fix = {
   ...agent('fix', 'Fix the issue', 'builder',
@@ -337,14 +347,17 @@ const incidentTaskWork = taskWork({ taskId: input('taskId'), ownerAccountId: inp
 export const FIX_AN_INCIDENT_EXAMPLE_V1: WorkflowDefinitionV1 = {
   version: 1, defaults: { conversation: { kind: 'fresh' } },
   inputs: [
-    { name: 'taskId', valueType: 'string', required: true, description: 'The incident Task ID.' },
-    { name: 'ownerAccountId', valueType: 'string', required: true, description: 'The Account that owns the incident Task.' },
+    { name: 'taskId', valueType: 'string', required: true, description: 'The incident Task ID.',
+      ...typedInputCopy('incidentTask', 'Task', 'The ID of the incident Task.') },
+    { name: 'ownerAccountId', valueType: 'string', required: true, description: 'The Account that owns the incident Task.',
+      ...typedInputCopy('incidentTaskOwner', 'Task owner', 'The Account ID of the Task’s owner. It’s filled in when you start from a Task.') },
     { name: 'taskEntry', valueType: 'json', required: false },
     { name: 'environment', valueType: 'json', multiple: false, required: true,
       optionsSourceId: DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1,
       presentation: { title: { key: 'plugins.telemetry.text.environment', fallback: 'Environment' } } },
     { name: 'watchCiDeadlineMs', valueType: 'number', required: false,
-      description: 'The CI watch deadline in Unix milliseconds.' },
+      description: 'The CI watch deadline in Unix milliseconds.',
+      ...typedInputCopy('watchCiUntil', 'Stop watching CI at', 'A time in Unix milliseconds.') },
     ...reviewInputs(REVIEW_REPOSITORY_TRANSCRIPT_ENGINES_OPTIONS_SOURCE_ID_V1),
     postTaskResultInput,
   ],

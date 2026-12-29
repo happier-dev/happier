@@ -352,6 +352,13 @@ describe('built-in workflow catalog', () => {
     });
   });
 
+  it.each(['work-a-labelled-queue', 'fix-an-incident'] as const)('names every input a person fills in for %s', key => {
+    const starter = catalog.getWorkflowStarterExamplesV1().find(example => example.key === key)!;
+    // `taskEntry` is structured: the start from a Task fills it and no form asks for it.
+    const asked = starter.definition.inputs.filter(field => field.name !== 'taskEntry');
+    expect(asked.filter(field => field.presentation?.title === undefined).map(field => field.name)).toEqual([]);
+  });
+
   it.each(['work-a-labelled-queue', 'fix-an-incident'] as const)('offers opt-in Task result posting in %s', key => {
     const example = catalog.getWorkflowStarterExamplesV1().find(entry => entry.key === key);
     if (!example) throw new Error('missing_task_workflow');

@@ -13,6 +13,7 @@ export type Copy = Readonly<{
     weeklyDependencyCheck: ExampleCopy; investigateNewSentryIssue: ExampleCopy;
     dailySelfRepair: ExampleCopy; repoHygieneSweep: ExampleCopy;
     workALabelledQueue: ExampleCopy; fixAnIncident: ExampleCopy; taskResultPost: ExampleCopy;
+    incidentTask: ExampleCopy; incidentTaskOwner: ExampleCopy; watchCiUntil: ExampleCopy; pullRequestBase: ExampleCopy; independentReviewer: ExampleCopy;
     checkFirstCiFailure: ExampleCopy; checkFirstSentryRegression: ExampleCopy;
     checkFirstDeploymentHealth: ExampleCopy; checkFirstDependencyAdvisory: ExampleCopy;
     checkFirstFlakyTestEvidence: ExampleCopy;
@@ -41,6 +42,11 @@ export const workflowExamplesTranslationsEnglish: Pick<Record<'en'|'de'|'es'|'fr
         repoHygieneSweep: { title: 'Repo hygiene sweep', description: 'Run a whole-repository Hunt with the reviewers and checks you choose.' },
         workALabelledQueue: { title: 'Work a labelled queue', description: 'Claim Tasks labelled agent-ok, review the fix, and open a pull request.' },
         taskResultPost: { title: 'Post the result on the issue or pull request', description: 'After the Task is ready for review, post a short summary and pull request link to its linked GitHub issue or pull request.' },
+        incidentTask: { title: 'Task', description: 'The ID of the incident Task.' },
+        incidentTaskOwner: { title: 'Task owner', description: 'The Account ID of the Task’s owner. It’s filled in when you start from a Task.' },
+        watchCiUntil: { title: 'Stop watching CI at', description: 'A time in Unix milliseconds.' },
+        pullRequestBase: { title: 'Base branch', description: 'The branch the pull request goes into.' },
+        independentReviewer: { title: 'Reviewer', description: 'Reviews the work before the pull request opens.' },
         fixAnIncident: { title: 'Fix an incident', description: 'Choose an incident Task, get an independent review of the investigation, and open a pull request with the fix.' },
         checkFirstCiFailure: { title: 'Check-first CI failure', description: 'Run a quiet check for failing CI jobs first; wake an agent only when something actually fails.' },
         checkFirstSentryRegression: { title: 'Check-first Sentry regression', description: 'Filter Sentry regressions with a quiet code check and wake an agent only when triage is needed.' },
