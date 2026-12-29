@@ -120,12 +120,12 @@ Every material row ends `PASS`, `FAIL`, `BLOCKED`, `UNREACHABLE`, `OUT_OF_SCOPE`
 
 Use subagents when independent, lane-sized work improves depth or throughput—not to perform parallelism theatrically.
 
-- Default mechanical, cartography, code-tracing, test, and QA lanes to minimal inherited conversation context (`fork_turns="none"` in Codex).
+- Give each lane only the conversation context it needs, using `fork_turns="none"` where supported.
 - Give a detailed self-contained lane brief: target/basis, intent, exact paths/symbols, observed evidence, risks, in/out scope, deciding checks, output path, and stop conditions.
 - Point to exact shared skill/reference paths instead of pasting the full review doctrine into every prompt.
 - Coordinate actual same-hunk edits, conceptual seam decisions, generated outputs, and exclusive runtime resources in fix mode. A dirty or previously touched file is not reserved; inspect its current content and layer compatible in-scope changes without overwriting concurrent work.
 - Lane agents own only their assigned reports/evidence when a durable workspace exists. The orchestrator alone updates the main tracking document and adjudicates findings.
-- Split live QA by independently observable surface or journey on a shared READY stack. Each lane gets its own managed browser session and target fixture, and the stack keeps one lifecycle owner. Serialize only conflicting fixture effects (same-target writes, Account policy, membership, lifecycle) and measurements that need a quiet workload. Reuse the program's existing QA rows and route failures to their canonical owners. When the UI producer is down, park only rendered-UI rows; API and CLI rows continue.
+- Split live QA by independently observable surface or journey on a shared READY stack. Each lane gets its own managed browser session and target fixture, and the stack keeps one lifecycle owner. Serialize only conflicting fixture effects (same-target writes, Account policy, membership, lifecycle) and measurements that need a quiet workload. Reuse existing QA rows and follow [happier-testing](../happier-testing/SKILL.md#live-validation-gates) for live failures. When the UI producer is down, park only rendered-UI rows; API and CLI rows continue.
 - Do not create a cartography pass when the orchestrator can map the scope cheaply.
 - Do not launch another reviewer merely to turn a hunch into consensus; require an independent evidence path.
 
@@ -137,11 +137,7 @@ Review changed behavior first, while reading as much unchanged corridor code as 
 
 Review may begin against moving, dirty, partial, or completed work. Record a concise observed basis: applicable plan revision, relevant paths/symbols/flows, checks run, and runtime artifact when relevant; add a commit hash or dirty-state note only when a claim depends on it. Advisory review can report defects, emerging split-brains, incomplete wiring, unsafe direction, or plan drift without claiming completeness. Boundary and ship verdicts reconcile only materially affected observations that changed during the review; never freeze, hash, lease, manifest, or globally snapshot the worktree for review orchestration.
 
-Authors perform compact in-place self-review during implementation without creating a formal review program. Formal independent review is normally batched at substantial integrated boundaries, explicit user-requested review points, and high-risk triggers that cannot safely wait—not after every lane, commit, gate, or microchange.
-
-For ongoing multi-lane programs, run a boundary review roughly every 40 lanes or daily, whichever comes first, using the existing review workspace and reviewing the integrated delta since the previous boundary. This cadence does not postpone a high-risk review that is already due.
-
-Scale review depth with reachability, user impact, reversibility, and silence of failure—not with the number of mechanisms or files. Dormant code receives one architecture/activation assessment; do not exhaustively harden it as if it were shipping. Live behavior, schema/data, security, compatibility, release, and user-visible gates retain independent risk-appropriate review.
+Follow root [Adversarial review and handoff](../../../AGENTS.md#adversarial-review-and-handoff) for review boundaries. Before landing database, encryption, cross-person access, payment or release changes, have an independent reader review the affected boundary. Review as often and as deeply as reachability, impact, reversibility and silence of failure require.
 
 For any flow-affecting change, require a before/after request census delta on the same workload. Inspect changes by endpoint, origin and purpose, including added or removed requests and a measured zero delta where applicable. Hunt the [eight flow census patterns](../happier-performance/SKILL.md#december-5-flow-census-patterns) in the new code and its callees. Check for re-reads before actions, per-process re-establishment, migrations or cleanup inside reads, rescans on broad signals, per-item fan-out, polling with push available, background work on the critical path, and unused or over-broad reads. Flag handlers that decrypt or iterate all rows on change, startup or reconnect. Trace the producer's changed keys or scoped recovery work set before adjudicating the hit.
 
@@ -165,7 +161,7 @@ For a finding whose proposed response adds a check, state, code, retry or guard,
 
 Every review output states the net mechanism delta of the reviewed change (checks, states, error codes, timers, retries, files: `+added / −removed`) and, for touched flows with shape-contract tests in `.agents/skills/happier-performance/references/flow-budgets.md`, their counts before and after. An addition without its one-line justification (harm, how reachable, evidence, owner) is a finding.
 
-After accepted fixes, review only the finding delta and the paths needed to verify its fix and regressions. Restart a full round only when the approved contract, architecture, scope, review boundary, or risk materially changed. After three fixes on one owner, use `intent` mode before a fourth patch.
+After accepted fixes, follow the finding-delta and full-review rules in root [Adversarial review and handoff](../../../AGENTS.md#adversarial-review-and-handoff).
 
 When a fix introduces or extends an owner (an operation, status, admission or lifecycle owner), the delta review lists every pre-existing entry point and consumer of that concept and states, for each, whether it now goes through the owner. One reachable entry point that still decides on its own is a finding: it is the split-brain itself, so it needs no separate scenario.
 
@@ -193,7 +189,7 @@ Before a non-trivial boundary or ship verdict:
 1. run `.agents/skills/attack-conclusion`'s self-simplification pass on the reviewed change (callers and machinery first, hunks traced, would-I-still-build-this, split-brain and provenance, falsifiers, test value, net delta from the diff);
 2. use `.agents/skills/verify-claims` for decision-material delegated claims consolidated at this boundary;
 3. use autoreview only when the approved boundary, explicit user request, or risk-selected closeout calls for an advisory independent diff reviewer—not automatically after each vertical or microchange;
-4. require a reviewer different from the author of the reviewed vertical for release, schema/data, security-critical, and user-visible ship gates; require a wholly separate validation session only when release or security policy says so;
+4. apply the independent-review rules above and in root `AGENTS.md`;
 5. audit whether the QA ledger itself omitted any affected material flow—not only whether existing rows passed.
 
 Route explicit release sign-off to the release-validation owner; do not recreate its release evidence protocol here.
