@@ -110,6 +110,7 @@ describe('mapThisComputerSetupExecutionToStages', () => {
         });
 
         expect(execution['setup.thisComputer.stage.backgroundService']?.status).toBe('running');
+        expect(execution['setup.thisComputer.stage.registerComputer']?.status).toBe('queued');
         expect(execution['setup.thisComputer.stage.backgroundService']?.logs).toEqual([
             { ts: 20, level: 'info', message: 'Replace background services?' },
         ]);
@@ -137,6 +138,7 @@ describe('mapThisComputerSetupExecutionToStages', () => {
         });
 
         expect(execution['setup.thisComputer.stage.backgroundService']?.status).toBe('running');
+        expect(execution['setup.thisComputer.stage.registerComputer']?.status).toBe('queued');
         expect(execution['setup.thisComputer.stage.backgroundService']?.logs).toEqual([
             { ts: 20, level: 'warn', message: 'Take over the current manual relay runtime?' },
         ]);
