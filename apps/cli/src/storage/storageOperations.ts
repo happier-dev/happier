@@ -83,6 +83,11 @@ function summarySuggestionPreview(suggestions: readonly StorageItemV1[]) {
     };
 }
 
+/** A process that works in a folder above a log says nothing about the log: one always works at the root. A running Session and a used path still hold it. */
+function agentSessionItemPaths(item: Pick<StorageCleanupItem, 'path' | 'additionalPaths'>): readonly string[] {
+    return [item.path, ...(item.additionalPaths ?? [])];
+}
+
 function classifiedItemVerdict(item: StorageCleanupItem, classification: StoragePathClassification): StorageCategoryVerdict {
     const verdict = item.verdict === 'forbidden' || classification.tier === 'forbidden' ? 'forbidden'
         : item.verdict === 'keep' || classification.tier === 'keep' ? 'keep'
@@ -169,9 +174,10 @@ export function createStorageOperations(input: Readonly<{
             volumeRoots: deps.readVolumes().map(volume => volume.mount), trashRoots,
             mainCheckouts: projectRootsRequiringCheckoutProtection(projectRoots, discovered),
             inUsePaths: [...new Set(use?.paths ?? [])], inUseCwds: [...new Set(use?.cwdPaths)],
-            cwdExemptWorktreePaths: discovered.filter(item => item.categoryId === 'worktrees' && item.repositoryRoot
+            cwdExemptPaths: discovered.flatMap(item => item.categoryId === 'agentSessions' ? agentSessionItemPaths(item)
+                : item.categoryId === 'worktrees' && item.repositoryRoot
                 && item.retirementKind !== 'main' && item.retirementKind !== 'common'
-                && !canonicalAbsolutePathsEqual(item.repositoryRoot, item.path)).map(item => item.path),
+                && !canonicalAbsolutePathsEqual(item.repositoryRoot, item.path) ? [item.path] : []),
             inUseSessions: use?.sessions ?? [], userProtectedFolders: policy().protectedFolders.map(folder => folder.path),
             agentHomes: discovered.filter(item => item.categoryId === 'agentHomes' && item.verdict === 'keep').map(item => item.path),
             cloudSyncedFolders: [...(environment?.cloudSyncedFolders ?? []), process.env.OneDrive, process.env.OneDriveConsumer, process.env.OneDriveCommercial]
@@ -238,7 +244,7 @@ export function createStorageOperations(input: Readonly<{
         for (const item of discovered) {
             if (item.itemId === ref.itemId && canonicalAbsolutePathsEqual(await physicalPathWithoutFollowingLeaf(item.path), physical)) {
                 assertStorageItemVisible(item, actor);
-                return { item, fingerprint: item.fingerprint, fingerprintRequired: item.fingerprintRequired,
+                return { item, indexedSize: item.indexedSize, fingerprint: item.fingerprint, fingerprintRequired: item.fingerprintRequired,
                     ownFingerprint: item.ownFingerprint,
                     retirementChildren: retirementChildren(item, discovered, actor) };
             }
@@ -547,10 +553,12 @@ export function createStorageOperations(input: Readonly<{
         },
         async projectAgentSessionItems(rows: readonly AgentSessionInventoryItem[]): Promise<readonly Readonly<{ item: StorageItemV1; ref: StorageItemRefV1 } | null>[]> {
             const snapshot = await protectionSnapshot([], []);
-            const classify = createStoragePathClassifier(snapshot.facts);
             const context = { inUseIndex: indexStoragePathUse(snapshot.use), sessions: deps.catalog.readTrackedSessions?.() ?? [] };
-            return Promise.all(rows.map(async row => {
-                const item = await projectAgentSessionCategoryItem(row, context);
+            const items = await Promise.all(rows.map(row => projectAgentSessionCategoryItem(row, context)));
+            const classify = createStoragePathClassifier({ ...snapshot.facts,
+                cwdExemptPaths: items.flatMap(item => item ? agentSessionItemPaths(item) : []) });
+            return Promise.all(rows.map(async (row, index) => {
+                const item = items[index];
                 if (!item) return null;
                 const verdict = await classifyItem(item, item.path, classify);
                 const size = { allocatedBytes: row.sizeBytes ?? 0, freesBytes: 0, sharedBytes: 0, sharedExtentsUnmeasured: true, atLeast: row.sizeBytes === null };

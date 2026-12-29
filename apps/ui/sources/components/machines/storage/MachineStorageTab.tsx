@@ -335,7 +335,7 @@ function StorageMainView(
   const due = useLocalHistoryDue(target, keptReviewDate);
   const history = { target, totals, due };
 
-  if (props.agentSessions) return <StorageAgentSessionsPage serverId={props.serverId}
+  if (props.agentSessions) return <StorageAgentSessionsPage serverId={props.serverId} machineId={props.machineId}
     machineName={props.machineName} storage={storage} history={history} dueAt={keptReviewDate}
     onBack={props.onBack} />;
 

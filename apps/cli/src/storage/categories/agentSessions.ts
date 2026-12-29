@@ -71,6 +71,8 @@ export async function projectAgentSessionCategoryItem(row: AgentSessionInventory
     return {
         ...item(CATEGORY, primary.path, verdict, { title: row.title || row.remoteSessionId, lastChangedAt: row.updatedAtMs }),
         additionalPaths: paths.slice(1),
+        ...(row.sizeBytes === null ? {} : { indexedSize: { allocatedBytes: row.sizeBytes, freesBytes: row.sizeBytes,
+            sharedBytes: 0, sharedExtentsUnmeasured: true, atLeast: false } }),
         fingerprint: createHash('sha256').update(JSON.stringify([row.updatedAtMs, members])).digest('hex'),
         referenceOwnerData: { members: members.map(member => ({ path: member.path, identity: member.identity })) },
     };

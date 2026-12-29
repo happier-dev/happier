@@ -505,6 +505,209 @@ describe('MachineStorageTab', () => {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(periodText(365)));
     });
 
+    describe('Session logs a person can remove', () => {
+        const pi = { agentId: 'pi', sourceKey: 'native' };
+        const codex = { agentId: 'codex', sourceKey: 'native' };
+        const logRow = (id: string, source: typeof pi, verdict: StorageItemV1['verdict'], code: StorageItemV1['reason']['code'],
+            extra: Partial<LocalHistorySessionRowV1> = {}): LocalHistorySessionRowV1 => {
+            const entry: StorageItemV1 = { ...item(id, id, 64, verdict, code), categoryId: 'agentSessions', path: `/Users/leeroy/logs/${id}.jsonl` };
+            return { source, remoteSessionId: id, title: id, project: null, updatedAtMs: SUMMARY.sizedAt, sizeBytes: 64, subagentTranscripts: 0,
+                linkedSessionId: null, leavesAtMs: null, kept: false, ref: { itemId: entry.itemId, path: entry.path }, item: entry, ...extra };
+        };
+        const files = { storage: 'files' as const, canKeep: false, retention: null, olderThanDays: null, count: 5, sizeBytes: 320 };
+        const allowed = { bulkRemove: { allowed: true as const }, cleanup: { allowed: true as const } };
+        const codexHeld = { allowed: false as const, reason: 'codex_retained_by_rule' as const };
+        const piRows = () => [logRow('old-one', pi, 'caution', 'not_rebuildable'), logRow('old-two', pi, 'caution', 'not_rebuildable')];
+        const cleanupId = 'local-history-retention-pi-native-cleanup';
+
+        /** The machine as this page meets it: its lists, pile and Trash; what a test adds is answered first. */
+        async function mountLogs(input: Readonly<{ sources: LocalHistoryStatusResultV1['sources']; rows: LocalHistorySessionRowV1[]; answer?: (rpc: Rpc) => unknown }>) {
+            const calls: Rpc[] = [];
+            let pile: Array<Record<string, unknown>> = [];
+            let trashed: string[] = [];
+            let revision = 1;
+            const pileSummary = () => ({ count: pile.length, freesBytes: pile.length * 64, droppedSinceLastView: [] });
+            viewport.count = 20;
+            const mounted = await mount({ id: 'storage', page: 'agentSessions' }, {}, rpc => {
+                calls.push(rpc);
+                const answered = input.answer?.(rpc);
+                if (answered !== undefined) return answered;
+                switch (rpc.method) {
+                    case RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET: return { ...SUMMARY, agentSessionsAvailable: true, pile: pileSummary() };
+                    case LOCAL_HISTORY_ACTION.status: return { sources: input.sources, keptDueAtMs: null };
+                    case LOCAL_HISTORY_ACTION.list: {
+                        const rows = input.rows.filter(row => !trashed.includes(row.remoteSessionId));
+                        return { rows, nextCursor: null, totalCount: rows.length };
+                    }
+                    case RPC_METHODS.DAEMON_STORAGE_PILE_GET: return { revision, items: pile, summary: pileSummary() };
+                    case RPC_METHODS.DAEMON_STORAGE_PILE_SET: {
+                        revision += 1;
+                        const remove = (rpc.payload?.remove as string[] | undefined) ?? [];
+                        pile = [...pile.filter(entry => !remove.includes(String(entry.itemId))),
+                            ...((rpc.payload?.add as Array<Record<string, unknown>> | undefined) ?? []).map(resolved)];
+                        return { revision, items: pile, summary: pileSummary() };
+                    }
+                    case RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK: return {
+                        items: pile.map(ref => ({ ref, expect: `expect-${String(ref.itemId)}`, verdict: 'caution', reason: { code: 'not_rebuildable' }, size: size(64), absorbs: [] })),
+                        staying: [], countedOnceBytes: 0, totalFreesBytes: pile.length * 64, trashVolumes: [{ volumeId: 'mac', trashAvailable: true }] };
+                    case RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE: {
+                        trashed = (rpc.payload?.items as Array<{ ref: { itemId: string } }>).map(entry => entry.ref.itemId);
+                        pile = pile.filter(entry => !trashed.includes(String(entry.itemId)));
+                        return { batchId: 'batch-logs', mode: 'trash', inTrashBytes: trashed.length * 64, freedBytes: 0,
+                            trashEntryIds: trashed.map(id => `e-${id}`), outcomes: trashed.map(itemId => ({ itemId, status: 'moved' })) };
+                    }
+                    case RPC_METHODS.DAEMON_STORAGE_TRASH_RESTORE: {
+                        const back = trashed;
+                        trashed = [];
+                        return { outcomes: back.map(id => ({ entryId: `e-${id}`, status: 'restored', path: `/Users/leeroy/logs/${id}.jsonl` })) };
+                    }
+                    default: return undefined;
+                }
+            });
+            return { ...mounted, calls };
+        }
+        const seen = (assert: () => void) => vi.waitFor(async () => { await act(async () => {}); assert(); }, { timeout: 5_000 });
+        afterEach(() => { viewport.count = 3; });
+
+        it('ticks two Sessions, reviews them, moves them to Trash and puts them back', async () => {
+            const { screen, calls } = await mountLogs({ sources: [{ source: pi, label: 'Pi', ...files, ...allowed }], rows: piRows() });
+            for (const id of ['old-one', 'old-two']) {
+                await seen(() => expect(screen.findByTestId(`local-history-session-${id}-collect`)?.props.accessibilityLabel)
+                    .toBe(t('machineStorage.pile.collectLabel', { title: id })));
+                await act(async () => { screen.pressByTestId(`local-history-session-${id}-collect`); });
+            }
+            await seen(() => expect(screen.findByTestId('machine-storage-pile-review')).not.toBeNull());
+            await seen(() => expect(calls.filter(call => call.method === RPC_METHODS.DAEMON_STORAGE_PILE_SET)).toHaveLength(2));
+            await act(async () => { screen.pressByTestId('machine-storage-pile-review'); });
+            const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
+            const Sheet = shown.component;
+            const setChrome = vi.fn();
+            const sheet = await renderScreen(<Sheet {...shown.props} onClose={vi.fn()} setChrome={setChrome} />);
+            for (const id of ['old-one', 'old-two']) {
+                await seen(() => expect(sheet.findByTestId(`machine-storage-review-row-${id}`)).not.toBeNull());
+                await act(async () => { sheet.pressByTestId(`machine-storage-review-row-${id}`); });
+            }
+            // Once all are ticked, the title no longer says that some stay.
+            expect.soft(setChrome.mock.calls.at(-1)?.[0]).toMatchObject({ title: t('machineStorage.review.title', { count: 2 }) });
+            const footer = await renderScreen(setChrome.mock.calls.at(-1)?.[0].footer as React.ReactElement);
+            await act(async () => { footer.pressByTestId('machine-storage-review-confirm'); });
+
+            // The list follows the Trash both ways without being left and opened again.
+            await seen(() => expect(screen.findByTestId('local-history-session-old-one')).toBeNull());
+            expect(calls.find(call => call.method === RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE)?.payload)
+                .toMatchObject({ items: [{ ref: { itemId: 'old-one' }, claimedVerdict: 'caution' }, { ref: { itemId: 'old-two' }, claimedVerdict: 'caution' }] });
+            await seen(() => expect(screen.findByTestId('machine-storage-pile-undo')).not.toBeNull());
+            await act(async () => { screen.pressByTestId('machine-storage-pile-undo'); });
+            await seen(() => expect(screen.findByTestId('local-history-session-old-two')).not.toBeNull());
+        });
+
+        it('gives a Session that stays no box and says why, and offers Codex and database Agents no control', async () => {
+            const { screen } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files, ...allowed },
+                    { source: codex, label: 'Codex', ...files, bulkRemove: codexHeld, cleanup: codexHeld }],
+                rows: [...piRows(), logRow('running', pi, 'forbidden', 'in_use'), logRow('kept', pi, 'forbidden', 'always_kept'),
+                    logRow('linked', pi, 'forbidden', 'facts_unavailable', { linkedSessionId: 'happier-1' }),
+                    logRow('unchecked', pi, 'forbidden', 'facts_unavailable'), logRow('codex-log', codex, 'caution', 'not_rebuildable')],
+            });
+            await seen(() => expect(screen.findByTestId('local-history-session-old-one-collect')).not.toBeNull());
+            for (const id of ['running', 'kept', 'linked', 'unchecked', 'codex-log']) {
+                expect(screen.findByTestId(`local-history-session-${id}`)).not.toBeNull();
+                expect(screen.findAllHostsByTestId(`local-history-session-${id}-collect`)).toHaveLength(0);
+            }
+            const text = screen.getTextContent();
+            for (const why of ['inUse', 'staysKept', 'staysLinked', 'staysUnchecked', 'cleanupOff'] as const) {
+                expect(text).toContain(t(`machineStorage.localHistory.${why}`));
+            }
+            expect(screen.findByTestId(`${cleanupId}.trigger`)).not.toBeNull();
+            expect(screen.findByTestId('local-history-retention-codex-native-cleanup.trigger')).toBeNull();
+        });
+
+        it('turns cleanup on only after the first batch is confirmed and shows the batch again when it changed', async () => {
+            let batches = 0;
+            const previews: unknown[] = [];
+            const writes: unknown[] = [];
+            const { screen } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files, ...allowed }], rows: piRows(),
+                answer: rpc => {
+                    if (rpc.method === LOCAL_HISTORY_ACTION.preview) {
+                        previews.push(rpc.payload);
+                        batches += 1;
+                        return { count: batches, bytes: batches * 64, reviewedBatch: `batch-${batches}` };
+                    }
+                    if (rpc.method !== LOCAL_HISTORY_ACTION.setCleanup) return undefined;
+                    writes.push(rpc.payload);
+                    // Another Session became due while the person read the second preview.
+                    if (writes.length === 1) throw new RpcError('The due Sessions changed', 'local_history_batch_changed');
+                    return { olderThanDays: rpc.payload?.olderThanDays, applied: rpc.payload?.olderThanDays === 90
+                        ? { batchId: 'cleanup-1', mode: 'trash', inTrashBytes: 192, freedBytes: 0, trashEntryIds: ['e-old-one'], outcomes: [{ itemId: 'old-one', status: 'moved' }] } : null };
+                },
+            });
+            const choose = async (id: string) => {
+                await seen(() => expect(screen.findByTestId(`${cleanupId}.trigger`)).not.toBeNull());
+                await screen.pressByTestIdAsync(`${cleanupId}.trigger`);
+                await seen(() => expect(screen.findByTestId(`${cleanupId}:${id}`)).not.toBeNull());
+                await screen.pressByTestIdAsync(`${cleanupId}:${id}`);
+            };
+            const days = t('machineStorage.localHistory.days', { days: 90 });
+            const body = (count: number) => t('machineStorage.localHistory.cleanupPreview', { count, size: formatMachineBytes(count * 64, 'storage'), days });
+            const confirm = modal.current!.spies.confirm;
+            confirm.mockClear();
+
+            confirm.mockResolvedValueOnce(false);
+            await choose('90');
+            await seen(() => expect(confirm).toHaveBeenCalledTimes(1));
+            expect(confirm.mock.calls[0]?.slice(0, 2)).toEqual([t('machineStorage.localHistory.cleanupTitle', { label: 'Pi' }), body(1)]);
+            expect(writes).toEqual([]);
+
+            confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+            await choose('90');
+            await seen(() => expect(writes).toHaveLength(2));
+            expect(confirm.mock.calls.slice(1).map(call => call[1])).toEqual([body(2), body(3)]);
+            expect(writes).toMatchObject([{ agentId: 'pi', olderThanDays: 90, reviewedBatch: 'batch-2' }, { olderThanDays: 90, reviewedBatch: 'batch-3' }]);
+            // The moved batch offers Undo where every other move to Trash does.
+            await seen(() => expect(screen.findByTestId('machine-storage-pile-undo')).not.toBeNull());
+        });
+
+        it('switches cleanup off at once without asking', async () => {
+            const writes: unknown[] = [];
+            const { screen } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files, ...allowed, olderThanDays: 90 }], rows: piRows(),
+                answer: rpc => {
+                    if (rpc.method !== LOCAL_HISTORY_ACTION.setCleanup) return undefined;
+                    writes.push(rpc.payload);
+                    return { olderThanDays: null, applied: null };
+                },
+            });
+            modal.current!.spies.confirm.mockClear();
+            await seen(() => expect(screen.findByTestId(`${cleanupId}.trigger`)).not.toBeNull());
+            expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.cleanupOn', { days: t('machineStorage.localHistory.days', { days: 90 }) }));
+            await screen.pressByTestIdAsync(`${cleanupId}.trigger`);
+            await seen(() => expect(screen.findByTestId(`${cleanupId}:off`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`${cleanupId}:off`);
+            await seen(() => expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.cleanupAvailable')));
+            expect(writes).toMatchObject([{ agentId: 'pi', olderThanDays: null, expectedCurrentDays: 90 }]);
+            expect(modal.current!.spies.confirm).not.toHaveBeenCalled();
+        });
+
+        it('shows the page as before on a computer that refuses the cleanup question', async () => {
+            const { screen, calls } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files }],
+                rows: piRows().map(row => ({ ...row, item: row.item && { ...row.item, verdict: 'forbidden', reason: { code: 'facts_unavailable' }, collectable: false } })),
+                answer: rpc => {
+                    if (rpc.method === LOCAL_HISTORY_ACTION.status && rpc.payload?.includeCleanupCapabilities) throw new RpcError('Invalid input', 'action_failed');
+                    return undefined;
+                },
+            });
+            await seen(() => expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.cleanupOff')));
+            await seen(() => expect(screen.findByTestId('local-history-session-old-one')).not.toBeNull());
+            expect(screen.findAllHostsByTestId('local-history-session-old-one-collect')).toHaveLength(0);
+            expect(screen.findByTestId(`${cleanupId}.trigger`)).toBeNull();
+            expect(screen.findByTestId('machine-storage-pile-review')).toBeNull();
+            expect(screen.getTextContent()).not.toContain(t('machineStorage.localHistory.staysUnchecked'));
+            expect(calls.filter(call => call.method === LOCAL_HISTORY_ACTION.status)).toHaveLength(2);
+        });
+    });
+
     it('shows a source refusal alongside healthy Local History entries', async () => {
         const claude = { agentId: 'claude', sourceKey: 'native' };
         const opencode = { agentId: 'opencode', sourceKey: 'managed' };

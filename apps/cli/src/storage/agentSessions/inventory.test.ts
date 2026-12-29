@@ -78,11 +78,14 @@ describe('local history inventory', () => {
                 expect(candidates).toEqual([{ remoteSessionId: 'session', paths: [path] }]);
                 return [{ remoteSessionId: 'session', exists: true, sizeBytes: 2, subagentTranscripts: 1, paths: [path, companion], mtimeMs: 200 }];
             },
+            async hydrate(candidates) { return candidates.map(candidate => ({ ...candidate, title: 'Fix the invoice total' })); },
         };
         const inventory = createAgentSessionsInventory({ discover: async () => [source], readKept: async () => [] });
         expect(await inventory.find([companion])).toMatchObject([{
-            remoteSessionId: 'session', paths: [path, companion], updatedAtMs: 200, annotation: 'unknown',
+            remoteSessionId: 'session', paths: [path, companion], updatedAtMs: 200, annotation: 'unknown', title: null,
         }]);
+        // The pile, Review and Trash name a Session the way the page does.
+        expect(await inventory.find([companion], true)).toMatchObject([{ remoteSessionId: 'session', title: 'Fix the invoice total' }]);
     });
 
     it('enumerates metadata once for a watched view and enriches only the selected page', async () => {

@@ -58,7 +58,7 @@ describe('storage physical path protection', () => {
       inUsePaths: [child, other, parent], inUseCwds: [parent],
       inUseSessions: [{ path: child, sessionId: 'first' }, { path: other, sessionId: 'second' },
         { path: parent, sessionId: 'third' }, { path: parent, sessionId: 'cwd', tree: false }],
-      cwdExemptWorktreePaths: [directory] };
+      cwdExemptPaths: [directory] };
     const candidate = platform === 'linux' ? directory : path('/WORK/CAFE\u0301');
     const result = classifyPhysicalPath(candidate, facts);
     expect(result).toEqual({ tier: 'keep', inUse: true,
@@ -114,7 +114,7 @@ describe('storage physical path protection', () => {
     const path = (value: string) => platform === 'win32' ? `C:${value.replaceAll('/', '\\')}` : value;
     const cwd = path('/workspace/parent');
     const child = path('/workspace/parent/.dev/worktree/unused');
-    const facts = { platform, homeDir: path('/people/alice'), inUseCwds: [cwd], cwdExemptWorktreePaths: [child] };
+    const facts = { platform, homeDir: path('/people/alice'), inUseCwds: [cwd], cwdExemptPaths: [child] };
     for (const candidate of [cwd, path('/workspace'), path('/workspace/parent/ordinary'),
       path('/workspace/parent/.dev/worktree'), `${child}-sibling`, path('/workspace/parent/.dev/worktree/unused/ordinary')]) {
       expect(classifyPhysicalPath(candidate, facts), candidate).toMatchObject({ tier: 'keep' });

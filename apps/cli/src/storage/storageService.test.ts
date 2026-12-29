@@ -6,7 +6,7 @@ import * as filesystem from 'node:fs/promises';
 import { once } from 'node:events';
 import { chmod, link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, parse, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createProcessCustodyFixture } from '@/testkit/processCustodyFixture';
@@ -243,6 +243,8 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         let annotation: 'clear' | 'linked_without_transcript' | 'unknown' = 'clear';
         let keptAtMs: number | null = null;
         let usedPaths: string[] = [];
+        // A computer always has a process at its root, and an Agent runs in a folder above its own logs.
+        let cwdPaths = [parse(root).root, root];
         let agentId = 'claude';
         let scopedReads = 0;
         type TestCatalog = StorageServiceDeps['catalog'];
@@ -259,7 +261,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         };
         const catalog = {
             happyHomeDir: home, activeServerDir: home, tempRoot: join(root, 'absent-temp'),
-            readProjects: () => ({ status: 'ready' as const, projects: [] }), readInUsePaths: () => ({ reliable: true, paths: usedPaths }),
+            readProjects: () => ({ status: 'ready' as const, projects: [] }), readInUsePaths: () => ({ reliable: true, paths: usedPaths, cwdPaths }),
             agentSessions: provider,
             readTrackedSessions: () => [{ sessionId: 'happier-session', cwd: root, running,
                 agentId: 'claude', nativeSessionId: 'external-session' }],
@@ -289,8 +291,15 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             agentId = 'codex';
             expect((await service.itemsCheck([ref], { actor })).staying).toHaveLength(1);
             agentId = 'claude';
-            await service.pileSet({ machineId: 'machine', add: [ref] }, { actor });
+            cwdPaths = [attachments];
+            expect((await service.itemsCheck([ref], { actor })).items).toMatchObject([{ verdict: 'keep' }]);
+            cwdPaths = [parse(root).root, root];
+            expect(await service.pileSet({ machineId: 'machine', add: [ref] }, { actor }))
+                .toMatchObject({ summary: { count: 1, freesBytes: 18 } });
+            expect(await service.projectAgentSessionItems(await provider.find([log])))
+                .toMatchObject([{ item: { verdict: 'caution' } }]);
             const reviewed = (await service.itemsCheck([ref], { actor })).items[0];
+            expect(reviewed.verdict).toBe('caution');
             const moved = await service.trashMove({ machineId: 'machine', items: [{ ref: reviewed.ref, expect: reviewed.expect,
                 claimedVerdict: reviewed.verdict }] }, { actor });
             expect(moved.outcomes).toMatchObject([{ status: 'moved' }]);

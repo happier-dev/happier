@@ -1,11 +1,14 @@
 import * as React from 'react';
 import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import {
+    LocalHistoryCleanupPreviewResultV1Schema,
+    LocalHistoryCleanupSetResultV1Schema,
     LocalHistoryDueListResultV1Schema,
     LocalHistoryItemsResultV1Schema,
     LocalHistoryRetentionSetResultV1Schema,
     LocalHistorySessionsListResultV1Schema,
     LocalHistoryStatusResultV1Schema,
+    type LocalHistoryCleanupSetInputV1,
     type LocalHistoryItemV1,
     type LocalHistoryRetentionSetInputV1,
     type LocalHistorySessionsListInputV1,
@@ -23,6 +26,7 @@ type WithoutTarget<T> = Omit<T, 'machineId' | 'serverId'>;
 export type LocalHistoryQuery = WithoutTarget<LocalHistorySessionsListInputV1>;
 type RetentionQuery = WithoutTarget<LocalHistoryStatusInputV1>;
 type RetentionChange = WithoutTarget<LocalHistoryRetentionSetInputV1>;
+type CleanupChange = WithoutTarget<LocalHistoryCleanupSetInputV1>;
 
 export function readLocalHistoryStatus(target: MachineStorageReadInput, query: RetentionQuery) {
     return requestMachineStorageAction(target, LOCAL_HISTORY_ACTION.status, query, LocalHistoryStatusResultV1Schema);
@@ -58,6 +62,11 @@ export function useMachineLocalHistory(target: MachineStorageHookInput) {
                 requestMachineStorageAction({ ...key, reviewedByPerson: true }, LOCAL_HISTORY_ACTION.letGo, { items }, LocalHistoryItemsResultV1Schema),
             previewRetention: (source: LocalHistorySourceV1, days: number) => readLocalHistoryStatus(key, { retentionPreview: { source, days } }),
             setRetention,
+            previewCleanup: (agentId: string, olderThanDays: number) => requestMachineStorageAction(
+                key, LOCAL_HISTORY_ACTION.preview, { agentId, olderThanDays }, LocalHistoryCleanupPreviewResultV1Schema),
+            /** Turning cleanup on or shortening it carries the batch the person confirmed; the machine refuses another one. */
+            setCleanup: (change: CleanupChange, reviewedByPerson = false) => requestMachineStorageAction(
+                { ...key, reviewedByPerson }, LOCAL_HISTORY_ACTION.setCleanup, change, LocalHistoryCleanupSetResultV1Schema),
             setNever: (source: LocalHistorySourceV1) => setRetention({ source, days: 'never' }),
         };
     }, [enabled, key, offline]);
@@ -111,7 +120,12 @@ function useLocalHistoryRead<T>(
 }
 
 const TOTALS_QUERY = { includeTotals: true } as const;
-const readTotals = (input: MachineStorageReadInput) => readLocalHistoryStatus(input, TOTALS_QUERY);
+/** A computer from before Session cleanup refuses the unknown field without a code of its own; it is asked again as before. */
+async function readTotals(input: MachineStorageReadInput) {
+    const read = await readLocalHistoryStatus(input, { ...TOTALS_QUERY, includeCleanupCapabilities: true });
+    const refusedInput = !read.ok && read.reason === 'request_failed' && (!read.errorCode || read.errorCode === 'action_failed');
+    return refusedInput && !input.signal?.aborted ? readLocalHistoryStatus(input, TOTALS_QUERY) : read;
+}
 const DUE_IDENTITY = {};
 
 export function useLocalHistoryTotals(target: ReturnType<typeof useMachineLocalHistory>, revision: number | null) {

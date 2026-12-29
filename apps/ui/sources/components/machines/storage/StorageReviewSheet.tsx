@@ -292,7 +292,7 @@ function StorageReviewBody(props: ReviewProps) {
   // checked, as the Going and Staying sections and the action do.
   const title = stayingCount > 0
     ? t('machineStorage.review.titleGoing', { going: planCount, checked: planCount + stayingCount })
-    : undefined;
+    : planCount > 0 ? t('machineStorage.review.title', { count: planCount }) : undefined;
   const chrome = React.useMemo(() => ({ kind: 'card' as const, footer, ...(title ? { title } : {}) }), [footer, title]);
   useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);

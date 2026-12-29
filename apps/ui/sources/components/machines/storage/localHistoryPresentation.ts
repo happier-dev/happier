@@ -1,9 +1,10 @@
-import type { LocalHistoryStatusResultV1 } from '@happier-dev/protocol/storage/localHistoryV1';
+import type { LocalHistorySessionRowV1, LocalHistoryStatusResultV1 } from '@happier-dev/protocol/storage/localHistoryV1';
 
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import type { MachineStorageFailure } from '@/sync/domains/machines/storage/machineRpc';
 import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
 import { t } from '@/text';
+import { formatStorageDay } from './storageCategoryText';
 import { describeStorageFailure } from './storageViewModel';
 
 export type LocalHistorySourceStatus = LocalHistoryStatusResultV1['sources'][number];
@@ -79,8 +80,24 @@ export function describeAgentRetention(row: LocalHistorySourceStatus): string {
         });
     }
     if (row.storage === 'database') return t('machineStorage.localHistory.cleanupDatabase');
-    return row.olderThanDays === null ? t('machineStorage.localHistory.cleanupOff')
-        : t('machineStorage.localHistory.cleanupOn', { days: formatLocalHistoryDays(row.olderThanDays) });
+    if (row.olderThanDays === null) {
+        return t(row.cleanup?.allowed ? 'machineStorage.localHistory.cleanupAvailable' : 'machineStorage.localHistory.cleanupOff');
+    }
+    return t('machineStorage.localHistory.cleanupOn', { days: formatLocalHistoryDays(row.olderThanDays) });
+}
+
+/** When a Session's log leaves this machine or, where Happier could move it to Trash, why it stays. */
+export function describeLocalHistoryStay(row: LocalHistorySessionRowV1, removable: boolean): string {
+    const held = row.item?.verdict === 'forbidden' ? row.item.reason.code : null;
+    if (held === 'in_use') return t('machineStorage.localHistory.inUse');
+    if (row.leavesAtMs !== null) {
+        return t(row.kept ? 'machineStorage.localHistory.keptUntil' : 'machineStorage.localHistory.leavesOn', { date: formatStorageDay(row.leavesAtMs) });
+    }
+    if (removable && held === 'always_kept') return t('machineStorage.localHistory.staysKept');
+    if (removable && held === 'facts_unavailable') {
+        return t(row.linkedSessionId ? 'machineStorage.localHistory.staysLinked' : 'machineStorage.localHistory.staysUnchecked');
+    }
+    return t('machineStorage.localHistory.stays');
 }
 
 export function describeAgentSessionFootprint(row: LocalHistorySourceStatus): string {

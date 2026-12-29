@@ -228,6 +228,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
     async function enrich(
         selected: readonly InventoryEntry[],
         options: Readonly<{
+            /** hydrate: a page's rows, releasing stale Keeps. annotate: only the links and titles a move to Trash needs. */
             hydrate: boolean; annotate?: boolean; signal?: AbortSignal; records?: readonly KeptSession[];
             dates?: ReadonlyMap<LocalHistorySource, ReadLeavesAt>;
             onSourceFailure?: (outcome: SourceFailure) => void;
@@ -246,7 +247,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
                 const original = rows.map(row => row.candidate);
                 const outcome = await readLocalHistorySource(source, () => Promise.all([
                     source.describe(original.map(candidateLocator), options.signal),
-                    options.hydrate ? source.hydrate?.(original, options.signal) ?? original : original,
+                    options.hydrate || options.annotate ? source.hydrate?.(original, options.signal) ?? original : original,
                 ]), options.signal);
                 if ('failure' in outcome) {
                     if (!options.onSourceFailure) throw outcome.failure;
