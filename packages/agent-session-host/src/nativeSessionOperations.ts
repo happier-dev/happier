@@ -47,7 +47,7 @@ import { createCloudTranscriptObservation } from './cloudTranscriptObservation.j
 import type { NativeAgentSessionPublications } from './nativeAgentSessionPublications.js';
 import { createNativeAgentRuntimeEndedError, NATIVE_AGENT_RUNTIME_ENDED_CODE, projectBoundProviderKeyRefusal, projectPublicNativeAgentRuntimeEvent } from './nativeRuntimeDiagnostic.js';
 import type { AgentSessionCapabilities, NativeAgentSessionCancellation, NativeAgentSessionCompaction, NativeAgentSessionConfiguration } from './nativeSessionCapabilities.js';
-import { applyNativeAgentConfigurationUpdate, diagnosticMessage, toHostConfigurationOutcome } from './nativeSessionConfiguration.js';
+import { applyNativeAgentConfigurationUpdate, diagnosticMessage, toHostConfigurationOutcome, type DiscardedProviderReasoningEffort } from './nativeSessionConfiguration.js';
 import {
     copyCausalPermissionAuthorityForNativeRuntime,
     createNativeAgentTurnAdmissionWitness,
@@ -150,6 +150,8 @@ export type NativeAgentSessionInteractionLifecycle = Readonly<{
     readRollbackTurnEndSeq?(turnIds: readonly string[], signal: AbortSignal): Promise<number | null>;
     publishControlsMetadata?(projection: SessionControlMetadataProjection): Promise<void>;
     publishAvailableCommands?(commands: SlashCommandDetail[]): void;
+    readProviderReasoningEffortIntent?(): AgentSessionConfigurationSnapshot['options'][string] | undefined;
+    publishDiscardedReasoningEffort?(intent: DiscardedProviderReasoningEffort): Promise<void>;
     /** Records the ranges a rollback removed, through the daemon when this runner can't write owner metadata. */
     publishRollbackRanges?(ranges: readonly SessionRollbackRangeV1[]): Promise<void | 'kept' | 'not_kept'>;
     onRollbackBoundary?(input: RuntimeRollbackBoundaryObservation): void | Promise<void>;
@@ -2760,8 +2762,13 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             }
             const { providerBinding: requestedBinding, ...controls } = update;
             // A model change repeats the Provider an Agent was just reopened with. Most Agents take it only when they open.
-            const nextConfiguration = applyNativeAgentConfigurationUpdate(configuration,
-                isDeepStrictEqual(requestedBinding, providerBinding) ? controls : update, directFacets.getWorkspaceWrites, providerBinding);
+            const changedBinding = requestedBinding !== undefined && !isDeepStrictEqual(requestedBinding, providerBinding);
+            const effortIntent = changedBinding ? interactionLifecycle?.readProviderReasoningEffortIntent?.() : undefined;
+            const currentConfiguration = effortIntent ? { ...configuration, options: {
+                ...configuration.options, [PROVIDER_REASONING_EFFORT_OPTION_ID]: effortIntent,
+            } } : configuration;
+            const nextConfiguration = applyNativeAgentConfigurationUpdate(currentConfiguration,
+                changedBinding ? update : controls, directFacets.getWorkspaceWrites, providerBinding);
             if (isNativeAgentSessionModeUnavailable(nextConfiguration.snapshot, publications)) {
                 return reportOutcome({ status: 'failed', reason: 'native_agent_session_mode_unavailable' }, 'native_agent_session_mode_unavailable');
             }
@@ -2774,6 +2781,9 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             if (result.status === 'applied' || result.status === 'deferred') {
                 configuration = nextConfiguration.snapshot;
                 providerBinding = update.providerBinding ?? providerBinding;
+                if (nextConfiguration.discardedReasoningEffort) {
+                    await interactionLifecycle?.publishDiscardedReasoningEffort?.(nextConfiguration.discardedReasoningEffort);
+                }
             }
             return reportOutcome(toHostConfigurationOutcome(result), 'diagnostic' in result ? result.diagnostic.code : undefined, result.status);
         },

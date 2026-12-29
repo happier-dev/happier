@@ -38,28 +38,38 @@ export function projectNativeAgentProviderBindingConfiguration(
     return resolveNativeAgentProviderBindingConfiguration(configuration, providerBinding, 'start').configuration;
 }
 
+export type DiscardedProviderReasoningEffort = Readonly<{ value: string | number | boolean; updatedAt: number }>;
+
 export function resolveNativeAgentProviderBindingConfiguration(
     intent: AgentSessionConfigurationSnapshot,
     providerBinding: AgentSessionOpenRequest['providerBinding'],
     phase: 'start' | 'existing' | 'current',
-): Readonly<{ intent: AgentSessionConfigurationSnapshot; configuration: AgentSessionConfigurationSnapshot }> {
+): Readonly<{
+    intent: AgentSessionConfigurationSnapshot;
+    configuration: AgentSessionConfigurationSnapshot;
+    discardedReasoningEffort?: DiscardedProviderReasoningEffort;
+}> {
     // The host refuses unlisted tools when the Agent asks. Where no tool is listed, no mode may act without asking.
     const allowsNoTool = intent.unlistedTools === 'deny' && !intent.allowedTools?.length;
     const source = providerBinding?.source?.kind === 'team_resource' ? providerBinding.source : undefined;
     const choice = intent.options[PROVIDER_REASONING_EFFORT_OPTION_ID];
     let options = intent.options;
+    let discardedReasoningEffort: DiscardedProviderReasoningEffort | undefined;
     // On a replacement or reopen, a preference carries only where the bound model offers it.
     if (phase === 'existing' && providerBinding && choice?.value != null
         && !offersModelReasoningEffort(providerBinding.model.modelOptions, choice.value)) {
         const { [PROVIDER_REASONING_EFFORT_OPTION_ID]: _unavailable, ...remaining } = options;
         options = remaining;
+        discardedReasoningEffort = { value: choice.value, updatedAt: choice.updatedAtMs };
     }
-    const defaultEffort = source?.reasoningEffortAtAdmission ?? source?.reasoningEffortDefault;
+    const effortOption = providerBinding && readProviderReasoningEffortOption(providerBinding.model);
+    const defaultEffort = source?.reasoningEffortAtAdmission ?? source?.reasoningEffortDefault
+        ?? (discardedReasoningEffort && effortOption ? effortOption.currentValue : undefined);
     // The first open uses the Home's exact admission. After that, a surviving member choice takes precedence.
     const effort = (phase === 'start' ? source?.reasoningEffortAtAdmission : undefined)
         ?? (defaultEffort !== undefined
             && options[PROVIDER_REASONING_EFFORT_OPTION_ID]?.value == null
-            && providerBinding && readProviderReasoningEffortOption(providerBinding.model)?.options?.some(option => option.value === defaultEffort)
+            && effortOption && effortOption.options?.some(option => option.value === defaultEffort)
             ? defaultEffort : undefined);
     const snapshot = {
         ...intent, options,
@@ -68,6 +78,7 @@ export function resolveNativeAgentProviderBindingConfiguration(
     };
     return {
         intent: snapshot,
+        ...(discardedReasoningEffort ? { discardedReasoningEffort } : {}),
         configuration: effort === undefined ? snapshot : { ...snapshot, options: { ...options,
             [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: effort, updatedAtMs: intent.model.updatedAtMs },
         } },
@@ -82,6 +93,7 @@ export function applyNativeAgentConfigurationUpdate(
 ): Readonly<{
     snapshot: AgentSessionConfigurationSnapshot;
     request: AgentSessionConfigurationUpdate;
+    discardedReasoningEffort?: DiscardedProviderReasoningEffort;
 }> {
     const updatedAtMs = Date.now();
     const configOption = update.configOption;
@@ -122,6 +134,7 @@ export function applyNativeAgentConfigurationUpdate(
     );
     return {
         snapshot: applied.intent,
+        ...(applied.discardedReasoningEffort ? { discardedReasoningEffort: applied.discardedReasoningEffort } : {}),
         request: {
             ...applied.configuration,
             ...(update.providerBinding ? { providerBinding: update.providerBinding } : {}),
@@ -319,6 +332,7 @@ function resolveApplicableSessionConfigOptionOverrides(
     models?: AgentSessionModelsSnapshot;
     providerModelOptions?: ProviderModelOptions | null;
     runModelChosenAt?: number;
+    deferProviderReasoningEffort?: boolean;
   }>,
   candidates: readonly ConfigOptionOverrideCandidate[],
 ): ConfigOptionOverrideCandidate[] {
@@ -329,8 +343,9 @@ function resolveApplicableSessionConfigOptionOverrides(
     opts.models,
     opts.providerModelOptions ?? undefined,
   );
-  return candidates.filter(candidate => !unavailable.has(candidate.configId)
-    && !isEffortOfEarlierProviderModel(opts.metadata, candidate, opts.providerModelOptions, opts.runModelChosenAt));
+  return candidates.filter(candidate => (opts.deferProviderReasoningEffort && candidate.configId === PROVIDER_REASONING_EFFORT_OPTION_ID)
+    || (!unavailable.has(candidate.configId)
+      && !isEffortOfEarlierProviderModel(opts.metadata, candidate, opts.providerModelOptions, opts.runModelChosenAt)));
 }
 
 export function resolveApplicableSessionConfigOptionOverridesFromMetadataSnapshot(opts: Readonly<{
@@ -376,6 +391,8 @@ export function projectAgentSessionConfigurationFromMetadataSnapshot(opts: Reado
   models?: AgentSessionModelsSnapshot;
   /** Exact admitted Provider descriptor options, null when it lists none; absent remains intentionally unknown. */
   providerModelOptions?: ProviderModelOptions | null;
+  /** An existing Session's binding resolver decides whether its exact effort intent carries. */
+  deferProviderReasoningEffort?: boolean;
   /** Runs use only their admitted overrides; Session projection keeps metadata intent. */
   includeMetadataConfigurationOptions?: boolean;
   configurationOptions?: AcpConfigOptionOverridesV1;
@@ -398,6 +415,7 @@ export function projectAgentSessionConfigurationFromMetadataSnapshot(opts: Reado
   const options = Object.fromEntries(
     resolveApplicableSessionConfigOptionOverrides({
       metadata,
+      ...(opts.deferProviderReasoningEffort ? { deferProviderReasoningEffort: true } : {}),
       ...(opts.modelSelection !== undefined ? { modelSelection: opts.modelSelection } : {}),
       ...(opts.models ? { models: opts.models } : {}),
       ...(opts.providerModelOptions !== undefined ? { providerModelOptions: opts.providerModelOptions } : {}),

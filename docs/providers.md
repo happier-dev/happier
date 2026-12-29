@@ -4145,6 +4145,12 @@ share limits reasoning effort, Home admits the requested value or the share's
 default if the member leaves it unset. The first request uses that effort and
 the sealed key without contacting the lender or probing the model again.
 
+When a Session changes Provider models, its Thinking choice carries forward if
+the new model offers it. Otherwise the Session drops that choice and the Agent
+uses the newly bound model’s default, including the share’s default for a Team
+model. This applies when the change runs in the current Agent or opens another
+Agent runtime.
+
 After Direct delivery, the running Session uses its execution Machine's accepted
 source context and existing in-session model publication path. An Agent's model
 observation replaces the prior declared list in the Session picker, including a

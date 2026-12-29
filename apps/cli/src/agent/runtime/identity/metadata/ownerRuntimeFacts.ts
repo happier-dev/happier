@@ -7,6 +7,8 @@ import { SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/met
 import { SessionCapabilityAgentFactsV1Schema } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
 import { SessionActiveModelSelectionSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { SessionStateAcpConfigOptionValueSchema } from '@happier-dev/protocol/sessions/state/valueSchemas/acpConfigOption';
 import {
   SessionWorkStateItemKindV1Schema,
   SessionWorkStateItemV1Schema,
@@ -25,6 +27,7 @@ import {
   applyAcpSessionModeIntentSessionMetadata,
   applyPermissionModeIntentSessionMetadata,
   applyProviderSessionIdSessionMetadata,
+  clearAcpConfigOptionIntentSessionMetadata,
   clearModelIntentSessionMetadata,
   createModelIntentMetadataCasCandidate,
   createModelIntentV2MetadataCasCandidate,
@@ -82,6 +85,8 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
     activeSelectionV1: z.nullable(asHostProtocolZod(SessionActiveModelSelectionSchema)),
     sessionBindingMetadata: z.nullable(asHostProtocolZod(SessionProviderBindingMetadataV1Schema)),
   })),
+  /** The exact effort intent the new Provider model could not carry. */
+  discardedReasoningEffort: z.optional(asHostProtocolZod(z.pick(SessionStateAcpConfigOptionValueSchema, { value: true, updatedAt: true }))),
   /** Native observations are merged against the retained owner catalog at the writer. */
   nativeModes: z.optional(z.strictObject({
     agentId: asHostProtocolZod(SessionOwnerModeCatalogV2Schema.shape.agentId),
@@ -352,6 +357,7 @@ export function applySessionOwnerRuntimeFacts(
   publishedTurn?: PublishedTurn,
 ): Metadata {
   let metadata = current;
+  if (facts.discardedReasoningEffort) metadata = clearDiscardedSessionReasoningEffort(metadata, facts.discardedReasoningEffort);
   if (facts.lifecycleExit) metadata = applySessionLifecycleExit(metadata, facts.lifecycleExit);
   if (facts.nativeResumeIdentity) metadata = applySessionNativeResumeIdentity(metadata, facts.nativeResumeIdentity);
   if (facts.terminalRetirement) metadata = applySessionTerminalRetirement(metadata, facts.terminalRetirement);
@@ -382,6 +388,13 @@ export function applySessionOwnerRuntimeFacts(
   }
   if (facts.capabilitySelectionApply) next = applyCapabilitySelectionApply(next, facts.capabilitySelectionApply);
   return next;
+}
+
+export function clearDiscardedSessionReasoningEffort(
+  metadata: Metadata,
+  intent: NonNullable<SessionOwnerRuntimeFacts['discardedReasoningEffort']>,
+): Metadata {
+  return clearAcpConfigOptionIntentSessionMetadata(metadata, { configId: PROVIDER_REASONING_EFFORT_OPTION_ID, ...intent });
 }
 
 /**

@@ -78,7 +78,8 @@ import { resolveLinkedExternalSessionAuthorityV1, resolveLinkedExternalSessionMe
 import { SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { SessionActivityHeadlineBundleV1Schema } from '@happier-dev/protocol/sessions/work/sessionActivityHeadlineBundleV1';
 import type { ExternalSessionsSource, SessionEnvOverlayV1, SessionRuntimeIssueV1, PluginMachineMaterializationRefV1, PluginSourceCustodyV1, CodingPromptBehaviorV1 } from '@happier-dev/protocol';
-import { resolveNativeAgentProviderBindingConfiguration } from '@happier-dev/agent-session-host/nativeSessionConfiguration';
+import { resolveNativeAgentProviderBindingConfiguration, type DiscardedProviderReasoningEffort } from '@happier-dev/agent-session-host/nativeSessionConfiguration';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import {
     getAgentLocalControlCapability,
     getAgentCatalogDefinition,
@@ -90,7 +91,7 @@ import {
 import { readRuntimeDescriptorV1ForAgent } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { projectRuntimeDescriptorForAgentSurface, readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
 import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
-import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { readAcpConfigOptionIntentFromMetadata, readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
 import { resolveCanonicalToolNameAliasV2 } from '@happier-dev/protocol/tools/v2/aliases';
 import { projectAgentSessionConfigurationFromMetadataSnapshot } from '@/agent/runtime/sessionConfigOptionOverrideSync';
@@ -285,7 +286,7 @@ import { consumeRuntimeTranscriptSourceFact } from '@/agent/runtime/session/tran
 import { publishRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
 import { createExternalSessionTerminalFollowProjector } from '@/session/external/terminalFollowProjection';
 import { publishNativeAgentTerminalHostBinding } from '@/agent/runtime/session/terminal/terminalHostBinding';
-import { appendSessionRollbackRanges, applySessionActivityHeadlines, applySessionPermissionModeIntent, applySessionTerminalRetirement, createPermissionModeIntentFact, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { appendSessionRollbackRanges, applySessionActivityHeadlines, applySessionPermissionModeIntent, applySessionTerminalRetirement, clearDiscardedSessionReasoningEffort, createPermissionModeIntentFact, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { reportSessionToDaemonIfRunning } from '@/agent/runtime/startupSideEffects';
 import { normalizeUnsetEnvKeys } from '@/utils/processEnv/buildScopedProcessEnv';
 import { readSessionRuntimeFailureCause, projectSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
@@ -1252,6 +1253,7 @@ function buildNativeAgentSessionOpenInputs(
         runtimeDescriptorV1: AgentSessionOpenRequest['runtimeDescriptorV1'];
         admittedModelSelection?: SessionModelSelection;
         allowPendingProviderBinding?: boolean;
+        openingExistingBinding?: boolean;
         nativeSignIn?: Parameters<typeof omitNativeSignInStandIns>[1];
         admittedPermissionIntent?: AgentSessionConfigurationSnapshot['permissionIntent'];
         sessionConnectedAccounts?: NonNullable<AgentSessionOpenRequest['connectedAccounts']>;
@@ -1316,6 +1318,9 @@ function buildNativeAgentSessionOpenInputs(
         ...(configurationModelSelection ? { modelSelection: configurationModelSelection } : {}),
         ...(providerModelOptions !== undefined
             ? { providerModelOptions }
+            : {}),
+        ...(buildOptions.openingExistingBinding && (admittedBinding || buildOptions.allowPendingProviderBinding)
+            ? { deferProviderReasoningEffort: true }
             : {}),
         ...(input.runtimePreferences.configurationOptions
             ? { configurationOptions: input.runtimePreferences.configurationOptions }
@@ -2271,6 +2276,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             if (startupInstructions && !canApplyNativeStartup) {
                 throw new PluginError({ code: 'agent_session_startup_instructions_unsupported', retryable: false });
             }
+            const openingExistingBinding = replacementReason === 'runtime_recovery'
+                || (!replacementReason && (openIntent.kind === 'resume' || sessionInput.resume.existingSessionId !== undefined));
             const replacementSelection = hostRuntimeParams.replacementPersonalModelSelection;
             const modelSelection = replacementSelection ?? resolvePublicSessionModelSelection({
                 sessionInput,
@@ -2560,7 +2567,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     hostRuntimeParams.getPermissionMode(),
                     hostRuntimeParams.getWorkspaceWrites,
                     { agent: params.agent, runtimeDescriptorV1, idleCompaction, admittedPermissionIntent,
-                        admittedModelSelection: replacementSelection, nativeSignIn,
+                        admittedModelSelection: replacementSelection, nativeSignIn, openingExistingBinding,
                         allowPendingProviderBinding: useRunnerManagedProviderBinding || paidByTeam,
                         ...(resolvedLateSessionConnectedAccounts ? { sessionConnectedAccounts: resolvedLateSessionConnectedAccounts } : {}) },
                 );
@@ -3101,6 +3108,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         runtimeDescriptorV1,
                         idleCompaction,
                         admittedPermissionIntent,
+                        openingExistingBinding,
                         ...(resolvedLateSessionConnectedAccounts ? {
                             sessionConnectedAccounts:
                                 resolvedLateSessionConnectedAccounts,
@@ -3193,8 +3201,6 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     ...(liveTeamCredentialOpen ? { providerBindingDeliveryMode: liveTeamCredentialOpen.deliveryMode } : {}),
                 })
                 : null;
-            const openingExistingBinding = replacementReason === 'runtime_recovery'
-                || (!replacementReason && (openIntent.kind === 'resume' || sessionInput.resume.existingSessionId !== undefined));
             const bindingConfiguration = resolveNativeAgentProviderBindingConfiguration(
                 projectToolListForAgent(openInputs.configuration), openInputs.providerBinding, openingExistingBinding ? 'existing' : 'start',
             );
@@ -3235,6 +3241,20 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         { exec: services.exec, signal },
                     )
                     : null;
+            const publishDiscardedReasoningEffort = async (discardedReasoningEffort: DiscardedProviderReasoningEffort) => {
+                try {
+                    await writeSessionOwnerRuntimeFacts({
+                        session: { canWriteOwnerMetadata: () => hostRuntimeParams.session.canWriteOwnerMetadata?.() ?? true,
+                            hasOwnerMetadataAuthority: () => hostRuntimeParams.session.hasOwnerMetadataAuthority?.() ?? true },
+                        facts: { discardedReasoningEffort },
+                        writeLocally: () => hostRuntimeParams.session.updateMetadata((current) =>
+                            clearDiscardedSessionReasoningEffort(current, discardedReasoningEffort)),
+                        publishToDaemon: publishOwnerRuntimeFactsAfterOpen,
+                    });
+                } catch {
+                    logger.infoFile('[NativeAgentSession] Could not clear the discarded Thinking choice', { sessionId });
+                }
+            };
             // The one rollback-range publication: the live rewind and the reopen recovery both use it.
             const publishSessionRollbackRanges = (ranges: readonly SessionRollbackRangeV1[]) => writeSessionOwnerRuntimeFacts({
                 session: { canWriteOwnerMetadata: () => hostRuntimeParams.session.canWriteOwnerMetadata?.() ?? true,
@@ -4296,6 +4316,13 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     hasOwnerMetadataAuthority: hostRuntimeParams.session.hasOwnerMetadataAuthority?.bind(hostRuntimeParams.session),
                     publishOwnerRuntimeFacts: publishOwnerRuntimeFactsAfterOpen,
                     publishRollbackRanges: publishSessionRollbackRanges,
+                    readProviderReasoningEffortIntent: () => {
+                        const intent = readAcpConfigOptionIntentFromMetadata(
+                            hostRuntimeParams.session.getMetadataSnapshot() ?? {}, PROVIDER_REASONING_EFFORT_OPTION_ID,
+                        );
+                        return intent ? { value: intent.value, updatedAtMs: intent.updatedAt } : undefined;
+                    },
+                    publishDiscardedReasoningEffort,
                     // Without the turn store the rewind can't record its marks, so it reports the range as not recorded.
                     onRollbackApplied: enqueueSessionTurnMutation
                         ? input => enqueueSessionTurnMutation({
@@ -4342,6 +4369,9 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     : undefined,
                 runtimeIncarnationId,
             );
+            if (!unavailableSavedModel && !signal.aborted && bindingConfiguration.discardedReasoningEffort) {
+                await publishDiscardedReasoningEffort(bindingConfiguration.discardedReasoningEffort);
+            }
             disposeOnScopeAbort = () => {
                 void operations.resetOrDisposeRuntime('runtime_recovery').catch(() => {
                     // Retirement is already authoritative; disposal failure cannot revive this runtime.
