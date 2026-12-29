@@ -68,6 +68,8 @@ export type NativeSessionGoalOptions = Readonly<{
     setter?: Readonly<{ accountId: string; objective?: string }>;
     /** The control is accepted and applies when the running turn ends. The Agent may be calling from inside that turn. */
     onWaitsForTurn?: () => void;
+    /** Return a typed refusal at the write boundary after any incumbent turn settles. */
+    checkCurrentGoal?: () => string | undefined;
 }>;
 
 export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{

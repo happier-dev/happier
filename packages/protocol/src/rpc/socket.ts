@@ -228,6 +228,7 @@ export function isSessionActionRpcMethodV1(method: string): boolean {
     || unscoped === 'skills.read'
     || unscoped === SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE
     || unscoped === SESSION_RPC_METHODS.SESSION_GOAL_SET
+    || unscoped === SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT
     || unscoped === RPC_METHODS.SESSION_USER_ACTION_ANSWER
     || unscoped === SESSION_RPC_METHODS.SESSION_MESSAGE_REPLY
     || unscoped === SESSION_RPC_METHODS.SESSION_ROLES_CONFIGURATION_SET

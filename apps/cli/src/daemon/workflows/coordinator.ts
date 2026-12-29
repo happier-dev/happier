@@ -879,6 +879,11 @@ function createResolutionRuntime(
     ...(frame.item ? { item: frame.item } : {}),
     ...(frame.iteration ? { iteration: frame.iteration } : {}),
     resolveResult: async (producer) => await resultOf(await readResultProducer(producer)),
+    resolveProducerInput: async (producer) => {
+      const row = await readResultProducer(producer);
+      if (row?.lifecycle !== 'completed') throw new WorkflowInputResolutionError('invalid_reference_scope');
+      return row.input?.input ?? [];
+    },
     resolveResultSource: async (producer, path) => {
       const record = await readResultProducer(producer);
       if (!record) throw new WorkflowInputResolutionError('missing_reference');

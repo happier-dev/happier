@@ -509,12 +509,14 @@ export const WorkflowTriggerRemoveRequestV1Schema = lazyZodSchema(() => z.strict
   automationId: asProtocolZod(AutomationIdV1Schema),
   /** Omission removes the Account trigger set; a child id removes only that trigger. */
   triggerId: zMini.optional(AutomationTriggerIdSchema),
+  expectedRevision: zMini.optional(Revision),
   /**
    * The person was told that the private Broker a Workflow is signed for can't be told of this. It counts only
    * where this device has the Account's key and still can't open the content, so nobody can turn it off first.
    */
   mayStillStart: zMini.optional(z.literal(true)),
-}));
+}).check(z.refine(input => input.expectedRevision === undefined || input.triggerId !== undefined,
+  { message: 'A trigger revision requires a trigger ID' })));
 /** Admits the retained Automation's manual occurrence; it does not edit or convert the definition. */
 export const WorkflowTriggerRunNowRequestV1Schema = lazyZodSchema(() => z.strictObject({
   automationId: asProtocolZod(AutomationIdV1Schema),

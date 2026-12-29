@@ -389,6 +389,7 @@ async function executeGoalControl(params: Readonly<{
   raw: unknown;
   deps?: RegisterMachineSessionGoalRpcHandlersDeps;
   wakeEpoch?: boolean;
+  guarded?: boolean;
   context?: RpcHandlerContext;
 }>): Promise<unknown> {
   if (params.operation === 'get') {
@@ -413,6 +414,8 @@ async function executeGoalControl(params: Readonly<{
     ? DaemonSessionGoalSetRequestV2Schema.safeParse(params.raw)
     : DaemonSessionGoalSetRequestV1Schema.safeParse(params.raw);
   if (!parsed.success) return invalidParameters();
+  const expectedRevision = 'expectedRevision' in parsed.data ? parsed.data.expectedRevision : undefined;
+  if (params.guarded && expectedRevision === undefined) return invalidParameters();
   return await withActionDeps({ sessionId: parsed.data.sessionId, access: 'control', deps: params.deps, context: params.context }, async resolved => {
     if (!resolved.actionDeps.sessionGoalSet) {
       return { ok: false, errorCode: 'action_not_supported', error: 'action_not_supported' };
@@ -421,6 +424,7 @@ async function executeGoalControl(params: Readonly<{
       sessionId: resolved.sessionId,
       ...(typeof parsed.data.objective === 'string' ? { objective: parsed.data.objective } : {}),
       ...(typeof parsed.data.status === 'string' ? { status: parsed.data.status } : {}),
+      ...(expectedRevision === undefined ? {} : { expectedRevision }),
       ...(Object.prototype.hasOwnProperty.call(parsed.data, 'tokenBudget') ? { tokenBudget: parsed.data.tokenBudget } : {}),
       resumeInactiveWithInitialGoal: params.wakeEpoch === true,
     };
@@ -715,6 +719,9 @@ export function registerMachineSessionGoalRpcHandlers(params: Readonly<{
   ));
   params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_GOAL_SET_V2, async (raw: unknown, context) => (
     await executeGoalControl({ operation: 'set', raw, deps: params.deps, wakeEpoch: true, context })
+  ));
+  params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_GOAL_SET_IF_CURRENT, async (raw: unknown, context) => (
+    await executeGoalControl({ operation: 'set', raw, deps: params.deps, guarded: true, context })
   ));
   params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_GOAL_CLEAR, async (raw: unknown, context) => (
     await executeGoalControl({ operation: 'clear', raw, deps: params.deps, context })

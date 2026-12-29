@@ -64,7 +64,8 @@ export function createCliGoalActionDeps(
         ...(options?.serverId ? { serverId: options.serverId } : {}),
         method: machineOperation === 'get' ? RPC_METHODS.DAEMON_SESSION_GOAL_GET
           : machineOperation === 'clear' ? RPC_METHODS.DAEMON_SESSION_GOAL_CLEAR
-            : resumeInactiveWithInitialGoal ? RPC_METHODS.DAEMON_SESSION_GOAL_SET_V2 : RPC_METHODS.DAEMON_SESSION_GOAL_SET,
+            : goalRequest?.expectedRevision !== undefined ? RPC_METHODS.DAEMON_SESSION_GOAL_SET_IF_CURRENT
+              : resumeInactiveWithInitialGoal ? RPC_METHODS.DAEMON_SESSION_GOAL_SET_V2 : RPC_METHODS.DAEMON_SESSION_GOAL_SET,
         request: { sessionId, ...goalRequest, ...(resumeInactiveWithInitialGoal ? { resumeInactiveWithInitialGoal: true } : {}) },
         ...(options?.context ? { context: options.context, authority, authorization: options.context.rpcSessionAuthorization } : {}),
         ...(signal ? { signal } : {}), effectActionId: `session.goal.${machineOperation}`,
@@ -72,7 +73,8 @@ export function createCliGoalActionDeps(
     const agentGoalContext = operation === 'set' && options?.context?.actionCaller?.kind === 'session'
       ? options.context : undefined;
     const method = operation === 'get' ? SESSION_RPC_METHODS.SESSION_GOAL_GET
-      : operation === 'clear' ? SESSION_RPC_METHODS.SESSION_GOAL_CLEAR : SESSION_RPC_METHODS.SESSION_GOAL_SET;
+      : operation === 'clear' ? SESSION_RPC_METHODS.SESSION_GOAL_CLEAR
+        : request?.expectedRevision !== undefined ? SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT : SESSION_RPC_METHODS.SESSION_GOAL_SET;
     const invokeBoundSessionRpc = params.invokeBoundSessionRpc;
     if (sessionId === params.sessionId && invokeBoundSessionRpc) {
       const metadata = params.getCurrentSessionMetadata?.() ?? null;
@@ -164,10 +166,11 @@ export function createCliGoalActionDeps(
       return await callRoutedSessionGoalControl(sessionId, 'get', {}, options);
     },
 
-    sessionGoalSet: async ({ sessionId, objective, status, tokenBudget, ...options }) => {
+    sessionGoalSet: async ({ sessionId, objective, status, tokenBudget, expectedRevision, ...options }) => {
       return await callRoutedSessionGoalControl(sessionId, 'set', {
         ...(typeof objective === 'string' ? { objective } : {}),
         ...(status ? { status } : {}),
+        ...(expectedRevision !== undefined ? { expectedRevision } : {}),
         ...(typeof tokenBudget !== 'undefined' ? { tokenBudget: tokenBudget ?? null } : {}),
       }, options);
     },

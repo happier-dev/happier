@@ -59,6 +59,8 @@ export const SessionWorkStateItemV1Schema = lazyZodSchema(() => z.looseObject({
     progress: z.optional(z.number().check(z.minimum(0), z.maximum(1))),
     statusReason: z.optional(SessionWorkStateStatusReasonV1Schema),
     goalCapabilities: z.optional(SessionWorkStateGoalCapabilitiesV1Schema),
+    /** Changes with the Goal's criteria, independently of its progress and limits. */
+    revision: z.optional(SessionWorkStateIdentifierV1Schema),
     tokenBudget: z.optional(z.nullable(z.number().check(z.positive()))),
     tokensUsed: z.optional(z.number().check(z.int(), z.nonnegative())),
     timeUsedSeconds: z.optional(z.number().check(z.nonnegative())),

@@ -1,7 +1,18 @@
 import { z } from '../../../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { SessionWorkStateItemV1Schema, type SessionWorkStateWriteItemV1 } from './sessionWorkStateV1.js';
+import { SessionWorkStateItemV1Schema, type SessionWorkStateV1, type SessionWorkStateWriteItemV1 } from './sessionWorkStateV1.js';
+
+export const SESSION_GOAL_REVISION_CONFLICT = 'goal_revision_conflict';
+
+export function readSessionWorkStatePrimaryGoalV1(workState: SessionWorkStateV1 | null) {
+  return workState ? readSessionWorkStatePrimaryItemV1(workState.items.filter(item => item.kind === 'goal'), workState.primaryItemId) : null;
+}
+
+export function matchesSessionGoalRevisionV1(workState: SessionWorkStateV1 | null, expectedRevision: string | null): boolean {
+  const goal = readSessionWorkStatePrimaryGoalV1(workState);
+  return goal !== null && (goal.revision ?? null) === expectedRevision;
+}
 
 export const SessionWorkDisplayItemV1Schema = lazyZodSchema(() => z.strictObject(z.pick(SessionWorkStateItemV1Schema, {
   id: true, kind: true, title: true, status: true, statusReason: true,

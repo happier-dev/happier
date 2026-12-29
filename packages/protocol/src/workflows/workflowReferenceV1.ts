@@ -214,6 +214,7 @@ export type WorkflowValueReference =
   | Readonly<{ kind: 'discussion_context'; scope: 'addressing_message' | 'so_far' }>
   | Readonly<{ kind: 'session_context'; recentTurns: number }>
   | Readonly<{ kind: 'session_context_field'; field: 'usage.tokensUsed' | 'goal.tokenBudget' }>
+  | Readonly<{ kind: 'session_context_field'; field: 'goal.revision'; producer: WorkflowAuthoredProducerRef }>
   | Readonly<{ kind: 'item'; field: 'value' | 'index' | 'position' | 'count'; path?: (string | number)[] }>
   | Readonly<{ kind: 'iteration'; field: 'index' | 'position' | 'count' | 'stopReason' }>
   | Readonly<{ kind: 'metric_series_range'; granularity: 'hour' | 'day' | 'week';
@@ -247,7 +248,11 @@ export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference>
   WorkflowLoopTrailingCountReferenceSchema,
   z.strictObject({ kind: z.literal('discussion_context'), scope: z.enum(['addressing_message', 'so_far']) }),
   z.strictObject({ kind: z.literal('session_context'), recentTurns: z.number().check(z.int(), z.nonnegative(), z.int()) }),
-  z.strictObject({ kind: z.literal('session_context_field'), field: z.enum(['usage.tokensUsed', 'goal.tokenBudget']) }),
+  z.discriminatedUnion('field', [
+    z.strictObject({ kind: z.literal('session_context_field'), field: z.enum(['usage.tokensUsed', 'goal.tokenBudget']) }),
+    z.strictObject({ kind: z.literal('session_context_field'), field: z.literal('goal.revision'),
+      producer: WorkflowAuthoredProducerRefSchema }),
+  ]),
   z.strictObject({ kind: z.literal('item'), field: z.enum(['value', 'index', 'position', 'count']),
     path: z.optional(WorkflowResultPathSchema._zod.def.innerType) }).check(z.superRefine((reference, ctx) => {
       if (reference.path !== undefined && reference.field !== 'value') {

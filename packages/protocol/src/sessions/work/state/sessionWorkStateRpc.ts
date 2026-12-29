@@ -17,7 +17,7 @@ import {
 import { SessionUsageLimitRecoveryResumePromptModeV1Schema } from '../../state/valueSchemas/usageLimitRecovery.js';
 import { ConnectedAccountServiceKeyIngressSchema } from '../../../connect/connectedServiceBindings.js';
 import { ConnectedServiceQuotaSnapshotV1Schema } from '../../../connect/connectedServiceSchemas.js';
-import { SessionWorkStateStatusV1Schema, SessionWorkStateV1Schema } from './sessionWorkStateV1.js';
+import { SessionWorkStateIdentifierV1Schema, SessionWorkStateStatusV1Schema, SessionWorkStateV1Schema } from './sessionWorkStateV1.js';
 import { PendingLocalIdSchema } from '../../pending/pendingLocalId.js';
 
 export const SessionWorkStateGetRequestV1Schema = lazyZodSchema(() => z.looseObject({}));
@@ -67,10 +67,13 @@ const sessionGoalMutationHasField = (value: Readonly<{
   || Object.prototype.hasOwnProperty.call(value, 'tokenBudget')
 );
 
+export const SessionGoalExpectedRevisionV1Schema = lazyZodSchema(() => z.nullable(SessionWorkStateIdentifierV1Schema));
+
 const SessionGoalMutationFieldsV1Schema = lazyZodSchema(() => z.looseObject({
     objective: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(4000))),
     status: z.optional(SessionWorkStateStatusV1Schema),
     tokenBudget: z.optional(z.nullable(z.number().check(z.positive()))),
+    expectedRevision: z.optional(SessionGoalExpectedRevisionV1Schema),
   }).check(z.refine(sessionGoalMutationHasField, { message: 'At least one goal mutation field is required' })));
 
 export const SessionGoalSetRequestV1Schema = SessionGoalMutationFieldsV1Schema;
@@ -433,6 +436,7 @@ export const DaemonSessionGoalSetRequestV1Schema = lazyZodSchema(() => z.looseOb
     objective: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(4000))),
     status: z.optional(SessionWorkStateStatusV1Schema),
     tokenBudget: z.optional(z.nullable(z.number().check(z.positive()))),
+    expectedRevision: z.optional(SessionGoalExpectedRevisionV1Schema),
   }).check(z.refine(sessionGoalMutationHasField, { message: 'At least one goal mutation field is required' })));
 export type DaemonSessionGoalSetRequestV1 = z.infer<typeof DaemonSessionGoalSetRequestV1Schema>;
 

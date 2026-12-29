@@ -29,6 +29,8 @@ import { ConnectedAccountSessionModelRefV2Schema } from '../../../providers/sele
 import { PERMISSION_INTENT_LIMITS_DESCRIPTION } from '../../executionRunActionPermissionMode.js';
 import { SESSION_PERMISSION_INTENT_INPUTS, SessionPermissionModeInputSchema } from '../../../sessions/metadata/sessionPermissionModes.js';
 import { SessionTasksSetInputV1Schema, SessionWorkStateStatusV1Schema, type SessionWorkStateStatusV1 } from '../../../sessions/work/state/sessionWorkStateV1.js';
+import { SessionGoalExpectedRevisionV1Schema } from '../../../sessions/work/state/sessionWorkStateRpc.js';
+import { WorkflowTriggerRemoveRequestV1Schema } from '../../../workflows/triggers/workflowTriggerActionsV1.js';
 import { SESSION_RPC_METHODS } from '../../../rpc/methods.js';
 import { SessionSectionSetInputV1Schema, SessionSectionSetResultV1Schema } from '../../sessionFolders.js';
 import { TeamCredentialProviderModelSelectionV1Schema } from '../../../teams/credentials/resourceV1.js';
@@ -126,6 +128,12 @@ export const SessionGoalSetInputSchema = lazyZodSchema(() => z.looseObject({
   sessionId: SessionTargetV1Schema,
   objective: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(4000))),
   status: z.optional(SessionWorkStateStatusV1Schema),
+  expectedRevision: z.optional(SessionGoalExpectedRevisionV1Schema),
+  expectedContinuation: z.optional(z.strictObject({
+    automationId: WorkflowTriggerRemoveRequestV1Schema.shape.automationId,
+    triggerId: WorkflowTriggerRemoveRequestV1Schema.shape.triggerId._zod.def.innerType,
+    expectedRevision: WorkflowTriggerRemoveRequestV1Schema.shape.expectedRevision._zod.def.innerType,
+  })),
   tokenBudget: z.optional(z.nullable(z.number().check(z.positive()))),
   resumeInactiveWithInitialGoal: z.optional(z.boolean()),
 }).check(z.refine((value) => (

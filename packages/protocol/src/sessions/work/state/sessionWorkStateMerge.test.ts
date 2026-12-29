@@ -99,6 +99,7 @@ describe('mergeSessionWorkStateMetadataV1', () => {
         origin: 'vendor',
         status: 'active',
         title: 'Current goal',
+        revision: expect.any(String),
         updatedAt: 100,
       },
     ]);

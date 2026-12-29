@@ -618,7 +618,9 @@ describe('workflow input materialization', () => {
         evidence: { scheduledFor: 1_714_000_000_000 },
       }),
       openedEvidence: null,
-    })).toEqual({ automationId: 'automation-1', scheduledFor: 1_714_000_000_000, triggerId: 'trigger-1', occurrenceKey: deriveAutomationOccurrenceKeyV1({
+    })).toEqual({ automationId: 'automation-1', scheduledFor: 1_714_000_000_000, triggerId: 'trigger-1',
+      firingTrigger: { automationId: 'automation-1', triggerId: 'trigger-1', expectedRevision: 4 },
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({
       triggerId: 'trigger-1', evidence: { v: 1, kind: 'schedule', scheduledFor: 1_714_000_000_000 },
     }) });
   });
@@ -632,7 +634,8 @@ describe('workflow input materialization', () => {
     const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'action', triggerId: 'trigger-1',
       triggerRevision: 1, occurredAt: 42, evidence, occurrenceKey });
     const seed = resolveAutomationWorkflowOccurrenceSeed({ automationId: 'automation-1', cause, openedEvidence: null });
-    expect(seed).toEqual({ automationId: 'automation-1', ...evidence, triggerId: 'trigger-1', occurrenceKey });
+    expect(seed).toEqual({ automationId: 'automation-1', ...evidence, triggerId: 'trigger-1', occurrenceKey,
+      firingTrigger: { automationId: 'automation-1', triggerId: 'trigger-1', expectedRevision: 1 } });
     expect(bindAutomationWorkflowInputs({ definition: { inputs: [] }, evidence: seed })).toEqual({});
     expect(bindAutomationWorkflowInputs({ definition: { inputs: [
       { name: 'requestId', valueType: 'string', required: true },
@@ -893,7 +896,9 @@ describe('workflow input materialization', () => {
       }),
       openedEvidence: null,
     });
-    expect(seed).toEqual({ automationId: 'automation-1', scheduledFor, triggerId: 'trigger-1', occurrenceKey: deriveAutomationOccurrenceKeyV1({
+    expect(seed).toEqual({ automationId: 'automation-1', scheduledFor, triggerId: 'trigger-1',
+      firingTrigger: { automationId: 'automation-1', triggerId: 'trigger-1', expectedRevision: 4 },
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({
       triggerId: 'trigger-1', evidence: { v: 1, kind: 'schedule', scheduledFor },
     }) });
     const definition = { version: 1 as const, inputs: [], defaults: {}, blocks: [] };

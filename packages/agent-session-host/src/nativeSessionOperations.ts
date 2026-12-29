@@ -577,6 +577,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         /** null clears the Goal. */
         readonly mutation: AgentSessionGoalMutation | null;
         readonly setter?: NativeSessionGoalOptions['setter'];
+        readonly checkCurrentGoal?: NativeSessionGoalOptions['checkCurrentGoal'];
         ended?: 'replaced' | 'turn-stopped';
     };
     // Goals accepted during a turn, applied when it ends.
@@ -1438,6 +1439,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     ): Promise<AgentSessionGoalMutationResult> => {
         let goal = requested;
         const waitForTurn = (): void => {
+            if (goal.checkCurrentGoal) return;
             if (waitingGoals.has(goal)) return;
             // The Agent takes one Goal when the turn ends. A status or budget alone changes the Goal
             // that waits, not the older one still shown.
@@ -1480,10 +1482,12 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 if (!directFacets) throw new Error('Native Agent direct-facet context is unavailable');
                 const context = createControlContext('active');
                 try {
-                    await directFacets.prepareNativeGoalOwner?.(context.signal);
+                    if (!goal.checkCurrentGoal) await directFacets.prepareNativeGoalOwner?.(context.signal);
                 } catch (error) {
                     return { status: 'rejected', diagnostic: { code: readActionErrorCodeV1(error) ?? 'action_failed', severity: 'error' }, retryable: false };
                 }
+                const refusal = goal.checkCurrentGoal?.();
+                if (refusal) return { status: 'rejected', diagnostic: { code: refusal, severity: 'error' }, retryable: false };
                 const apply = () => effect(goal, Object.freeze({
                     ...context,
                     goalSource: directFacets.context.workState.publisher(directFacets.capabilities.goals!.source),
@@ -1763,7 +1767,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                                 diagnostic: { code: 'native_goal_mutation_required' },
                             });
                         }
-                        const result = await runGoalMutation({ mutation, setter: options?.setter }, options?.onWaitsForTurn, async (goal, context) => {
+                        const result = await runGoalMutation({ mutation, setter: options?.setter,
+                            checkCurrentGoal: options?.checkCurrentGoal }, options?.onWaitsForTurn, async (goal, context) => {
                             const confirmSetter = directFacets.goalTurnAuthority?.beginWrite(goal.setter);
                             const result = await liveGoals.set(goal.mutation ?? mutation, context, { signal: context.signal });
                             if (result.status === 'applied' || result.status === 'unchanged') confirmSetter?.();

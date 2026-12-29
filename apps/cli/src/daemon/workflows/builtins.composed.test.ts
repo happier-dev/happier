@@ -118,6 +118,7 @@ import { ExecutionRunResultContractV1Schema } from '@happier-dev/protocol/execut
 import { routeSessionGoalControl } from '@/session/goalControls/sessionGoalControlRouter';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { SessionGoalSetRequestV1Schema, type SessionGoalSetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { createWorkflowTriggerActions, type WorkflowTriggerActionsDependencies } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
 import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
@@ -245,6 +246,7 @@ type Fixtures = {
   reviewVerdicts?: readonly ReviewVerdictV1[];
   serverId?: string;
   happierGoal?: boolean;
+  completeGoalUnavailable?: boolean;
   checks?: readonly JsonValue[];
   rawAgentOutput?: (value: JsonValue) => string;
   agentResult?: JsonValue;
@@ -668,10 +670,14 @@ function harness(fixtures: Fixtures = {}) {
     },
     sessionGoalSet: async (input) => {
       goals.push({ sessionId: input.sessionId, status: input.status });
+      if (fixtures.completeGoalUnavailable && input.status === 'complete') {
+        return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      }
       if (fixtures.happierGoal) {
         expect(input.sessionId).toBe('origin');
         return await goalControl('set', SessionGoalSetRequestV1Schema.parse({
           objective: input.objective, status: input.status, tokenBudget: input.tokenBudget,
+          expectedRevision: input.expectedRevision,
         }));
       }
       return { ok: true };
@@ -840,6 +846,7 @@ function harness(fixtures: Fixtures = {}) {
     } }),
     sessionContext: fixtures.sessionContext ?? {
       resolveSessionContext: async (recentTurns) => ({
+        goal: readSessionWorkStateV1FromMetadata(goalMetadata)?.items.find(item => item.kind === 'goal'),
         usage: { kind: 'unavailable' },
         turns: recentTurns > 0 && fixtures.recentSessionTurn
           ? [{ initiator: 'user', text: fixtures.recentSessionTurn }] : [],
@@ -889,6 +896,7 @@ function harness(fixtures: Fixtures = {}) {
     readReviewTransportCounts: reviewRecords.readTransportCounts,
     readReview: (reviewId: string) => reviewRecords.read(reviewId),
     readRunUsage, runRetained, openRetainedSnapshot, executeAction: executor.execute.bind(executor), readGoal: () => goalControl('get'),
+    saveGoal: (request: SessionGoalSetRequestV1) => goalControl('set', request),
     admitReview: (reviewInput: ReviewStartInput) => reviewRecords.start({ reviewId: 'review', title: 'Review',
       subjectKind: 'repository', sourceKind: 'workflow', reviewerIds: reviewReviewerIdsForStartV1(reviewInput), startedAt: 1 })
       .then(({ reviewRound }) => reviewRound),
@@ -1660,10 +1668,10 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.goals).toEqual([{ sessionId: 'origin', status: 'complete' }, { sessionId: 'origin', status: 'complete' }]);
     expect(removals).toEqual([firing.triggerId]);
     expect(rows.get(firing.automationId)?.triggers).toEqual([]);
-    // A caller-supplied id without the corresponding claim must still fail,
-    // even after the legitimate trigger has gone.
-    await expect(h.run(builtin('keep-going'), { automationId: firing.automationId, triggerId: 'unrelated-trigger' }, true, 'coalesced-occurrence'))
-      .rejects.toThrow();
+    // An unrelated trigger is still refused after the legitimate trigger is gone.
+    // The failed detach stays visible while the Run follows its continue policy.
+    expect(await h.run(builtin('keep-going'), { automationId: firing.automationId, triggerId: 'unrelated-trigger' }, true, 'coalesced-occurrence'))
+      .toMatchObject({ state: 'succeeded' });
     expect(h.store.list().find(row => row.blockId === 'detach'))
       .toMatchObject({ lifecycle: 'failed', reason: 'approvals_not_supported' });
     expect(removals).toEqual([firing.triggerId]);
@@ -1681,6 +1689,44 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(removals).toEqual([firing.triggerId]);
     expect(h.events).toEqual(['check', 'continue', 'check']);
     expect(h.goals).toEqual([{ sessionId: 'origin', status: 'complete' }]);
+  });
+  it.each(['sentence', 'trigger', 'unreachable', 'neither'] as const)('settles an opinion for %s', async (edit) => {
+    const { rows, removals, firing, workflowAction } = await firingGoalFixture();
+    const h = harness({ happierGoal: true, checks: [{ verdict: 'done' }], workflowAction,
+      completeGoalUnavailable: edit === 'unreachable',
+      observeNativeStart: async (_sessionId, request) => {
+        if (typeof request.instructions !== 'string' || !request.instructions.includes('Before this goal')) return;
+        if (edit === 'sentence') {
+          expect(await h.saveGoal({ objective: 'Finish the revised objective' }))
+            .toMatchObject({ workState: { items: [{ title: 'Finish the revised objective' }] } });
+        }
+        if (edit === 'trigger') {
+          const row = rows.get(firing.automationId)!;
+          rows.set(row.id, { ...row, templateVersion: row.templateVersion + 1,
+            triggers: row.triggers.map(trigger => ({ ...trigger, revision: trigger.revision + 1 })) });
+        }
+      },
+    });
+    expect(await h.run(builtin('keep-going'), { automationId: firing.automationId, triggerId: firing.triggerId,
+      firingTrigger: { automationId: firing.automationId, triggerId: firing.triggerId, expectedRevision: 0 },
+      secondOpinion: true }, true, 'first-occurrence'))
+      .toMatchObject({ state: 'succeeded' });
+    expect(h.store.list().find(row => row.blockId === 'second-opinion' && row.lifecycle === 'completed')?.result)
+      .toMatchObject({ verdict: 'agree' });
+    expect(await h.readGoal()).toMatchObject({ workState: { items: [{
+      title: edit === 'sentence' ? 'Finish the revised objective' : 'Finish the objective',
+      status: edit === 'neither' ? 'complete' : 'active',
+    }] } });
+    expect(removals).toEqual(edit === 'neither' ? [firing.triggerId] : []);
+    if (edit !== 'neither') {
+      expect(h.store.list().find(row => row.blockId === 'complete-goal')).toMatchObject({
+        lifecycle: 'failed',
+        reason: { sentence: 'goal_revision_conflict', trigger: 'currentness_conflict', unreachable: 'target_unavailable' }[edit],
+      });
+      expect(h.store.list()).not.toContainEqual(expect.objectContaining({ blockId: 'detach', lifecycle: 'completed' }));
+    }
+    expect(rows.get(firing.automationId)?.triggers.map(trigger => trigger.revision))
+      .toEqual(edit === 'neither' ? [] : [edit === 'trigger' ? 1 : 0]);
   });
   it.each(['keep-going', 'review-and-converge'])('refuses %s without an origin before native effects', async (id) => {
     const h = harness();

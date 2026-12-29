@@ -62,6 +62,16 @@ export function mergeSessionWorkStateV1(params: Readonly<{
 }>): SessionWorkStateWriteSnapshotV1 {
   const nextOwned = SessionWorkStateV1Schema.parse(params.nextOwned);
   const existing = readExistingSnapshot(params.existing);
+  const nextItems = nextOwned.items.map(item => {
+    if (item.kind !== 'goal') return item;
+    const previous = asRecord(existing?.items.find(candidate => {
+      const record = asRecord(candidate);
+      return record?.id === item.id && record.kind === 'goal';
+    }));
+    const { revision: _incoming, ...fields } = item;
+    const revision = previous?.title === item.title ? previous.revision : globalThis.crypto.randomUUID();
+    return typeof revision === 'string' ? { ...fields, revision } : fields;
+  });
   const preferItemIds = nextOwned.primaryItemId
     ? [nextOwned.primaryItemId]
     : nextOwned.items.map((item) => item.id);
@@ -70,8 +80,9 @@ export function mergeSessionWorkStateV1(params: Readonly<{
     // canonically so a goal-only vs task-only snapshot agree with the merged rule.
     return {
       ...nextOwned,
+      items: nextItems,
       primaryItemId: resolveSessionWorkStatePrimaryItemId(
-        nextOwned.items,
+        nextItems,
         readPrimaryItemId(nextOwned.primaryItemId),
         { preferItemIds },
       ),
@@ -92,7 +103,7 @@ export function mergeSessionWorkStateV1(params: Readonly<{
     })
     .flatMap((item): SessionWorkStateWriteItemV1[] => isRecord(item) ? [item] : []);
 
-  const mergedItems = [...preservedItems, ...nextOwned.items];
+  const mergedItems = [...preservedItems, ...nextItems];
 
   // MED-2: resolve the primary ONCE over the MERGED item set using ONE canonical
   // rule, instead of letting whichever source published last (`nextOwned`) force

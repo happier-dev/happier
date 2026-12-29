@@ -2,7 +2,7 @@ import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import * as z from 'zod/mini';
 import axios from '@/api/client/credentialAxios';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
-import { readSessionWorkStatePrimaryItemV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
+import { readSessionWorkStatePrimaryGoalV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { SessionTurnInitiatorV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
@@ -76,7 +76,7 @@ export function createProductionWorkflowSessionContextReader(params: ContextRead
         rawSession: target.rawSession, accountEncryptionMode: target.accountEncryptionCurrentness.mode });
       if (!metadata || metadata.machineId !== params.machineId) throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
       const workState = readSessionWorkStateV1FromMetadata(metadata);
-      const goalItem = workState ? readSessionWorkStatePrimaryItemV1(workState.items.filter((item) => item.kind === 'goal'), workState.primaryItemId) : null;
+      const goalItem = readSessionWorkStatePrimaryGoalV1(workState);
       // Project known goal fields through the existing owner schema and exclude native usage.
       const goal = goalItem ? StrippedWorkflowSessionContextGoalSchema.parse({ ...goalItem,
         ...(goalItem.goalCapabilities ? { goalCapabilities: StrippedWorkflowSessionContextGoalCapabilitiesSchema.parse(goalItem.goalCapabilities) } : {}),

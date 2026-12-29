@@ -1,5 +1,8 @@
 import { normalizeId } from '../inputReading.js';
 import { SESSION_TASKS_SET_ACTION_ID_V1, SESSION_WAKE_SCHEDULE_ACTION_ID_V1 } from '../../actionIds.js';
+import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID } from '../../workflowTriggerActionIds.js';
+import type { SessionGoalSetInputSchema } from '../../specs/session/state.js';
+import type { z } from '../../../zodRuntimePolicy.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../../../connect/connectedAccountPurposeIdentity.js';
 import { QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema } from '../../../connect/connectedAccountPurposeBindings.js';
 import { resolveServerIdForSession } from '../sessionScope.js';
@@ -7,7 +10,6 @@ import { completeActionResult } from '../resultProjection.js';
 import { isAgentCaller } from '../callerContext.js';
 import { parseAgentPermissionIntentV1Alias } from '../../../runtime/permissionIntentV1.js';
 import type { SessionStatusPendingRequestSelectorV1 } from '../../../sessions/control/contract.js';
-import type { SessionGoalSetRequestV1 } from '../../../sessions/work/state/sessionWorkStateRpc.js';
 import type { SessionTasksSetInputV1 } from '../../../sessions/work/state/sessionWorkStateV1.js';
 import { WorkflowTriggerListResultV1Schema } from '../../../workflows/triggers/workflowTriggerActionsV1.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
@@ -81,11 +83,19 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
         }
 
         if (actionId === 'session.goal.set') {
-          const goalMutation = parsed.data as SessionGoalSetRequestV1;
+          const goalMutation = parsed.data as z.infer<typeof SessionGoalSetInputSchema>;
           const sessionId = normalizeId(data.sessionId);
           if (!sessionId) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
           if (!deps.sessionGoalSet) {
             return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.goal.set' };
+          }
+          if (goalMutation.expectedContinuation) {
+            if (!deps.workflowAction?.prepareTriggerMutation) {
+              return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+            }
+            const checked = await deps.workflowAction.prepareTriggerMutation({ actionId: WORKFLOW_TRIGGER_REMOVE_ACTION_ID,
+              input: goalMutation.expectedContinuation, context: ctx, checkFiringTriggerForSessionId: sessionId });
+            if (checked && 'ok' in checked) return checked;
           }
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
           const tokenBudget = data.tokenBudget;
@@ -93,6 +103,7 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
             sessionId,
             ...(typeof data.objective === 'string' ? { objective: data.objective } : {}),
             ...(typeof goalMutation.status === 'string' ? { status: goalMutation.status } : {}),
+            ...(goalMutation.expectedRevision === undefined ? {} : { expectedRevision: goalMutation.expectedRevision }),
             ...(Object.prototype.hasOwnProperty.call(data, 'tokenBudget') && (typeof tokenBudget === 'number' || tokenBudget === null)
               ? { tokenBudget }
               : {}),

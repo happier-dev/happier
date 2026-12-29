@@ -1824,6 +1824,9 @@ type WorkflowActionExecuteArgsV1 = {
   } : TActionId extends 'workflow.trigger.list' ? {
     /** Host-private: list Session trigger sets without pull request links, optionally limited to Goal continuation. */
     triggerSetsOnly?: true | 'keepGoing';
+  } : TActionId extends typeof import('../workflowTriggerActionIds.js').WORKFLOW_TRIGGER_REMOVE_ACTION_ID ? {
+    /** A Goal completion checks its admitted firing trigger without removing it. */
+    checkFiringTriggerForSessionId?: string;
   } : {})>
 }[WorkflowActionIdV1];
 
@@ -3520,6 +3523,7 @@ export type ActionExecutorDeps = Readonly<{
     sessionId: string;
     objective?: string;
     status?: SessionGoalSetRequestV1['status'];
+    expectedRevision?: SessionGoalSetRequestV1['expectedRevision'];
     tokenBudget?: number | null;
     serverId?: string | null;
     resumeInactiveWithInitialGoal?: boolean;

@@ -1,6 +1,7 @@
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { randomUUID } from 'node:crypto';
-import { SessionWorkStateV1Schema as SessionStateWorkStateValueSchema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { readSessionWorkStateV1FromMetadata, SessionWorkStateV1Schema as SessionStateWorkStateValueSchema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { matchesSessionGoalRevisionV1, SESSION_GOAL_REVISION_CONFLICT } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { SessionInitialGoalRequestV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import type { ActionExecutorContext, SessionGoalSetRequestV1 } from '@happier-dev/protocol';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -114,11 +115,12 @@ function readMetadataResult(value: unknown): Record<string, unknown> | null {
   return metadata as Record<string, unknown>;
 }
 
-function shouldFallbackFromLiveSessionGoalRpc(result: unknown): boolean {
+function shouldFallbackFromLiveSessionGoalRpc(result: unknown, guarded: boolean): boolean {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return false;
   const raw = result as Record<string, unknown>;
   const errorCode = typeof raw.errorCode === 'string' ? raw.errorCode : '';
   const error = typeof raw.error === 'string' ? raw.error : '';
+  if (guarded) return errorCode === 'unsupported_session_runtime_method';
   // Only definitive missing-method signals admit the declared inactive facet.
   // A transport failure may follow an accepted live effect; invoking another
   // writer would duplicate it. Keep that uncertain result with the caller.
@@ -178,7 +180,7 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
   if (params.rawSession.active === true) {
     const liveResult = await params.callLiveSessionRpc();
     phase('live_rpc');
-    if (!shouldFallbackFromLiveSessionGoalRpc(liveResult)) {
+    if (!shouldFallbackFromLiveSessionGoalRpc(liveResult, params.operation === 'set' && params.request?.expectedRevision !== undefined)) {
       return liveResult;
     }
   }
@@ -258,11 +260,20 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
   if (!params.request || typeof adapter.setGoal !== 'function') {
     return stableError('session_goal_control_unsupported');
   }
+  if (params.request.expectedRevision !== undefined
+    && !matchesSessionGoalRevisionV1(readSessionWorkStateV1FromMetadata(metadata), params.request.expectedRevision)) {
+    return stableError(SESSION_GOAL_REVISION_CONFLICT);
+  }
   result = await adapter.setGoal({
     ...adapterParams,
     request: params.request,
   });
   phase('native_control');
+  if (params.request.expectedRevision !== undefined && result && typeof result === 'object'
+    && 'status' in result && (result.status === 'pending' || result.status === 'scheduledForResume')) {
+    await persistAdapterMetadataResult(params, result);
+    return stableError('session_goal_completion_unconfirmed');
+  }
   const needsLiveGoal = initialGoal?.success === true && result !== null && typeof result === 'object'
     && 'status' in result && result.status === 'unsupported'
     && 'errorCode' in result && result.errorCode === 'inactive_agent_control_unsupported';

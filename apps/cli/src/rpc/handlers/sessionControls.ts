@@ -19,7 +19,8 @@ import { SessionTerminalComposerClearRequestV1Schema, SessionTerminalComposerCle
 import { SessionPendingInputInterruptAndRunRequestV1Schema, SessionPendingInputInterruptAndRunResultV1Schema, buildUnsupportedSessionPendingInputInterruptAndRunResult } from '@happier-dev/protocol/sessions/control/pendingInputInterruptAndRunV1';
 import { SessionInputCancelExactTurnRequestV1Schema, SessionInputCancelExactTurnResultV1Schema, buildUnsupportedSessionInputCancelExactTurnResultV1 } from '@happier-dev/protocol/sessions/control/exactTurnCancellationV1';
 import type { SessionUsageLimitRecoveryResumePromptModeV1, SessionConnectedServiceAuthApplyGenerationRequestV1, SessionConnectedServiceAuthReadRuntimeIdentityRequestV1, ComposerContentHandleV1, SessionPendingMessageComposerAdmissionAcceptedRequestV1 } from '@happier-dev/protocol';
-import { SessionWorkStateV1Schema, readDisplayableSessionWorkStateV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { readDisplayableSessionWorkStateV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { matchesSessionGoalRevisionV1, readSessionWorkStatePrimaryGoalV1, SESSION_GOAL_REVISION_CONFLICT } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { SessionMediaMessageMetaV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
@@ -212,7 +213,7 @@ function malformedRuntimeControlResult(): Readonly<{ ok: false; errorCode: strin
   };
 }
 
-function readWorkState(getSessionMetadata?: (() => Metadata | null) | null): unknown {
+function readWorkState(getSessionMetadata?: (() => Metadata | null) | null) {
   const metadata = getSessionMetadata?.();
   if (!metadata || typeof metadata !== 'object') return null;
   return readDisplayableSessionWorkStateV1((metadata as Record<string, unknown>).sessionWorkStateV1);
@@ -241,14 +242,7 @@ function goalAnswer(outcome: unknown, workState: ReturnType<typeof readWorkState
 }
 
 function readCurrentGoalObjective(getSessionMetadata?: (() => Metadata | null) | null): string | null {
-  const workState = readWorkState(getSessionMetadata);
-  const parsed = SessionWorkStateV1Schema.safeParse(workState);
-  if (!parsed.success) return null;
-
-  const primary = parsed.data.primaryItemId
-    ? parsed.data.items.find((item) => item.id === parsed.data.primaryItemId && item.kind === 'goal')
-    : null;
-  const goal = primary ?? parsed.data.items.find((item) => item.kind === 'goal') ?? null;
+  const goal = readSessionWorkStatePrimaryGoalV1(readWorkState(getSessionMetadata));
   const title = goal?.title.trim();
   return title ? title : null;
 }
@@ -480,32 +474,44 @@ export function registerSessionControlHandlers(
     return { workState: readWorkState(opts.getSessionMetadata) };
   });
 
-  rpc.registerHandler(SESSION_RPC_METHODS.SESSION_GOAL_SET, async (raw: unknown, context) => {
-    const parsed = SessionGoalSetRequestV1Schema.safeParse(raw);
-    if (!parsed.success) return invalidInput();
-    if (typeof opts.sessionRuntimeControls?.setGoal !== 'function') {
-      const ready = await opts.waitForSessionRuntimeControls?.(context?.signal);
-      context?.signal.throwIfAborted();
-      if (ready === false) return unsupported(SESSION_RPC_METHODS.SESSION_GOAL_SET);
-    }
-    if (typeof opts.sessionRuntimeControls?.setGoal !== 'function') {
-      return unsupported(SESSION_RPC_METHODS.SESSION_GOAL_SET);
-    }
-    const origin = context?.sessionActionOrigin;
-    const setterAccountId = origin ? origin.actionRequestAttributionV1?.requester?.accountId : context?.actingAccountId;
-    const objective = parsed.data.objective ?? readCurrentGoalObjective(opts.getSessionMetadata) ?? undefined;
-    const outcome = await awaitGoalAcknowledgement(() => opts.sessionRuntimeControls!.setGoal!(objective, {
-      ...(parsed.data.status ? { status: parsed.data.status } : {}),
-      ...(setterAccountId ? { setter: {
-        accountId: setterAccountId,
-        ...(parsed.data.objective === undefined ? {} : { objective: parsed.data.objective }),
-      } } : {}),
-      ...(Object.prototype.hasOwnProperty.call(parsed.data, 'tokenBudget')
-        ? { tokenBudget: parsed.data.tokenBudget ?? null }
-        : {}),
-    }), context?.signal);
-    return readRuntimeControlErrorResult(outcome) ?? goalAnswer(outcome, readWorkState(opts.getSessionMetadata));
-  });
+  for (const method of [SESSION_RPC_METHODS.SESSION_GOAL_SET, SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT]) {
+    rpc.registerHandler(method, async (raw: unknown, context) => {
+      const parsed = SessionGoalSetRequestV1Schema.safeParse(raw);
+      if (!parsed.success) return invalidInput();
+      const expectedRevision = parsed.data.expectedRevision;
+      if (method === SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT && expectedRevision === undefined) return invalidInput();
+      if (typeof opts.sessionRuntimeControls?.setGoal !== 'function') {
+        const ready = await opts.waitForSessionRuntimeControls?.(context?.signal);
+        context?.signal.throwIfAborted();
+        if (ready === false) return unsupported(method);
+      }
+      if (typeof opts.sessionRuntimeControls?.setGoal !== 'function') {
+        return unsupported(method);
+      }
+      const origin = context?.sessionActionOrigin;
+      const setterAccountId = origin ? origin.actionRequestAttributionV1?.requester?.accountId : context?.actingAccountId;
+      const objective = expectedRevision === undefined
+        ? parsed.data.objective ?? readCurrentGoalObjective(opts.getSessionMetadata) ?? undefined
+        : parsed.data.objective;
+      const outcome = await awaitGoalAcknowledgement(() => opts.sessionRuntimeControls!.setGoal!(objective, {
+        ...(expectedRevision === undefined ? {} : { checkCurrentGoal: () =>
+          matchesSessionGoalRevisionV1(readWorkState(opts.getSessionMetadata), expectedRevision) ? undefined : SESSION_GOAL_REVISION_CONFLICT }),
+        ...(parsed.data.status ? { status: parsed.data.status } : {}),
+        ...(setterAccountId ? { setter: {
+          accountId: setterAccountId,
+          ...(parsed.data.objective === undefined ? {} : { objective: parsed.data.objective }),
+        } } : {}),
+        ...(Object.prototype.hasOwnProperty.call(parsed.data, 'tokenBudget')
+          ? { tokenBudget: parsed.data.tokenBudget ?? null }
+          : {}),
+      }), context?.signal);
+      if (expectedRevision !== undefined && outcome && typeof outcome === 'object'
+        && 'status' in outcome && (outcome.status === 'pending' || outcome.status === 'scheduledForResume')) {
+        return { ok: false, errorCode: 'session_goal_completion_unconfirmed', error: 'session_goal_completion_unconfirmed' };
+      }
+      return readRuntimeControlErrorResult(outcome) ?? goalAnswer(outcome, readWorkState(opts.getSessionMetadata));
+    });
+  }
 
   rpc.registerHandler(SESSION_RPC_METHODS.SESSION_GOAL_CLEAR, async (raw: unknown, context) => {
     const parsed = SessionGoalClearRequestV1Schema.safeParse(raw);

@@ -483,6 +483,12 @@ function joinsSharedChecksUnnamed(row: Pick<AutomationDefinitionDetail, 'deploym
 function refuse(code: string, details?: unknown): never {
   throw Object.assign(new Error(code), { code, ...(details === undefined ? {} : { details }) });
 }
+
+function selectTriggerForRemoval(row: Pick<AutomationDefinitionDetail, 'triggers'> | null, input: WorkflowTriggerRemoveRequestV1) {
+  const trigger = row?.triggers.find(item => item.id === input.triggerId);
+  if (input.expectedRevision !== undefined && trigger?.revision !== input.expectedRevision) refuse('currentness_conflict');
+  return trigger;
+}
 type TriggerWorkflowSource = Awaited<ReturnType<WorkflowTriggerActionsDependencies['resolveWorkflow']>>;
 
 /** A computer that opens no Library runs the Workflow, and those inside it, exactly as this save read them. */
@@ -1932,6 +1938,18 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           changesProfile: 'subject' in input.trigger && input.trigger.subject?.kind === 'approvalProfile'
             || await letsStrangersStartUnasked(input.trigger) } };
       }
+      if (args.actionId === WORKFLOW_TRIGGER_REMOVE_ACTION_ID && args.checkFiringTriggerForSessionId !== undefined) {
+        const input = parseWorkflowActionInput(WorkflowTriggerRemoveRequestV1Schema, args.input);
+        const caller = args.context.actionCaller;
+        const firing = caller?.kind === 'workflowRun' || caller?.kind === 'automationRun'
+          ? await deps.resolveRunTrigger?.(caller.runId) : undefined;
+        if (input.expectedRevision === undefined || !firing || firing.automationId !== input.automationId
+          || firing.triggerId !== input.triggerId || firing.sessionId !== args.checkFiringTriggerForSessionId) refuse('run_access_denied');
+        const row = await findRetained(input.automationId, args.context);
+        if (row && row.scopeSessionId !== firing.sessionId) refuse('run_access_denied');
+        selectTriggerForRemoval(row, input);
+        return {};
+      }
       const update = args.actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID
         ? parseWorkflowActionInput(WorkflowTriggerUpdateRequestV1Schema, args.input) : undefined;
       const input = update ?? parseWorkflowActionInput(WorkflowTriggerRemoveRequestV1Schema, args.input);
@@ -2994,7 +3012,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     remove: async (raw: WorkflowTriggerRemoveRequestV1 & { triggerId: string }, sessionId?: string, caller?: Caller) => {
       const input = WorkflowTriggerRemoveRequestV1Schema.parse(raw);
       const row = await read(input.automationId, sessionId, caller);
-      const trigger = row.triggers.find((item) => item.id === input.triggerId);
+      const trigger = selectTriggerForRemoval(row, input);
       if (!trigger) return writeResult(row, input.triggerId);
       let removedGscSchedule: PrivateGscSchedule | undefined;
       const current = row.executionRecipe?.v === 2 && row.cloudGscSchedule?.issuer === 'private_broker'

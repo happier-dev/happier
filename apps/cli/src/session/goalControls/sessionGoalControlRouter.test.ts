@@ -1,9 +1,11 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import * as z from 'zod/mini';
 
 import type { Credentials, StoredCredentials } from '@/persistence';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { buildTestCodexRuntimeDescriptorV1 as buildCodexAgentRuntimeDescriptor } from '@/testkit/runtimeDescriptorFixtures';
 import { SessionWorkStateGetResponseV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { SessionWorkStateItemV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 
 const mocks = vi.hoisted(() => ({
   fetchAccountMachineReplacements: vi.fn(),
@@ -76,7 +78,8 @@ describe('routeSessionGoalControl', () => {
       runtimeDescriptorV1: { v: 1, agentId: 'custom-acp', agent: { definitionId: 'configured-test' } },
       acpConfiguredBackendV1: { v: 1, updatedAt: 1, backendId: 'configured-test', title: 'Configured Agent' },
     };
-    const route = (operation: 'get' | 'set' | 'clear', request?: { objective?: string; status?: 'complete' }) => routeSessionGoalControl({
+    const route = (operation: 'get' | 'set' | 'clear',
+      request?: { objective?: string; status?: 'complete'; tokenBudget?: number; expectedRevision?: string }) => routeSessionGoalControl({
       token: 'token', credentials: createTokenOnlyCredentials(), sessionId: 'sess_1',
       rawSession: createRawSession({ active: true }), metadata, currentMachineId: 'machine-local',
       operation, ...(request ? { request } : {}),
@@ -91,11 +94,26 @@ describe('routeSessionGoalControl', () => {
     await expect(route('get')).resolves.toMatchObject({ nativeGoalOwner: false,
       workState: { items: [expect.objectContaining({ title: 'Finish the work' })] } });
     // This is the exact consumer used by UI Goal operations, not a copied response DTO.
-    expect(SessionWorkStateGetResponseV1Schema.parse(await route('get')).workState?.items[0]?.origin).toBe('happier');
+    const saved = SessionWorkStateGetResponseV1Schema.parse(await route('get')).workState!;
+    const { revision } = saved.items[0]!;
+    expect(revision).toEqual(expect.any(String));
+    // Older readers used the same loose item shape, without a revision declaration.
+    const olderItem = z.omit(SessionWorkStateItemV1Schema, { revision: true });
+    metadata = { ...metadata, sessionWorkStateV1: { ...saved, items: saved.items.map(item => olderItem.parse(item)) } };
+    await expect(route('set', { tokenBudget: 500 })).resolves.toMatchObject({
+      workState: { items: [expect.objectContaining({ revision, tokenBudget: 500 })] },
+    });
     await expect(route('set', { status: 'complete' })).resolves.toMatchObject({
-      workState: { items: [expect.objectContaining({ status: 'complete', completedAt: expect.any(Number) })] },
+      workState: { items: [expect.objectContaining({ revision, status: 'complete', completedAt: expect.any(Number) })] },
     });
     await expect(route('clear')).resolves.toMatchObject({ workState: { items: [] } });
+    await route('set', { objective: 'Finish the work' });
+    await expect(route('set', { status: 'complete', expectedRevision: revision })).resolves.toMatchObject({
+      ok: false, errorCode: 'goal_revision_conflict',
+    });
+    await expect(route('get')).resolves.toMatchObject({
+      workState: { items: [{ title: 'Finish the work', status: 'active' }] },
+    });
   });
 
   it('FIX75 refuses a host Goal write without durable work-state wiring', async () => {

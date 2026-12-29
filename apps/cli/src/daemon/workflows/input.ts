@@ -59,6 +59,9 @@ export function resolveAutomationWorkflowOccurrenceSeed(params: Readonly<{
 }>): Readonly<Record<string, WorkflowJsonValue>> {
   // Run admission owns this identity; opaque event payloads and trigger constants cannot replace it.
   const admittedEvidence = { automationId: params.automationId,
+    ...(params.cause.kind === 'trigger' ? { firingTrigger: {
+      automationId: params.automationId, triggerId: params.cause.triggerId, expectedRevision: params.cause.triggerRevision,
+    } } : {}),
     ...(params.diffFingerprint === undefined ? {} : { diffFingerprint: params.diffFingerprint }) };
   if (params.cause.kind === 'manual') {
     if (params.openedEvidence !== null) throw new WorkflowInputResolutionError('invalid_input');
@@ -155,6 +158,7 @@ export type WorkflowValueResolutionRuntime = Readonly<{
     producer: WorkflowAuthoredProducerRef,
   ) => Promise<Readonly<{ directory: string; checkoutRootPath: string }>>;
   resolveProducerSession?: (producer: WorkflowAuthoredProducerRef) => Promise<Readonly<{ serverId: string; sessionId: string }>>;
+  resolveProducerInput?: (producer: WorkflowAuthoredProducerRef) => Promise<readonly WorkflowJsonValue[]>;
   resolveLoopTrailingCount?: (
     reference: Extract<WorkflowValueReference, { kind: 'loop_trailing_count' }>,
   ) => Promise<number>;
@@ -253,6 +257,14 @@ export async function resolveWorkflowValueReference(
       return WorkflowSessionContextV1Schema.parse(await runtime.resolveSessionContext(reference.recentTurns));
     }
     case 'session_context_field': {
+      if (reference.field === 'goal.revision') {
+        if (!runtime.resolveProducerInput) throw new WorkflowInputResolutionError('invalid_reference_scope');
+        for (const value of await runtime.resolveProducerInput(reference.producer)) {
+          const context = WorkflowSessionContextV1Schema.safeParse(value);
+          if (context.success) return context.data.goal?.revision ?? null;
+        }
+        throw new WorkflowInputResolutionError('invalid_reference_scope');
+      }
       if (!runtime.resolveSessionContextField) throw new WorkflowInputResolutionError('invalid_reference_scope');
       return await runtime.resolveSessionContextField(reference.field);
     }

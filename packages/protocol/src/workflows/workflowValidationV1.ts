@@ -501,6 +501,16 @@ function validateValueReference(
         'Conversation context is only available in Agent or Action input bindings.', blockId));
       return;
     case 'session_context_field':
+      if (reference.field === 'goal.revision') {
+        if (!options?.allowProducerSession) {
+          state.issues.push(issue('invalid_reference_scope', path,
+            'A judged Goal revision is available only in Action input bindings.', blockId));
+        } else {
+          validateValueReference(state, { kind: 'result', producer: reference.producer, path: [] }, path, blockId,
+            { conversationProducer: true });
+        }
+        return;
+      }
       if (!options?.conditionOperand) state.issues.push(issue('invalid_reference_scope', path,
         'Session context fields are only available in conditions.', blockId));
       return;
@@ -656,8 +666,9 @@ function isDeclaredNumberOperand(state: WalkState, reference: WorkflowValueRefer
     case 'literal':
       return typeof reference.value === 'number';
     case 'loop_trailing_count':
-    case 'session_context_field':
       return true;
+    case 'session_context_field':
+      return reference.field !== 'goal.revision';
     case 'input': {
       const input = state.workflowInputByName.get(reference.name);
       return input?.valueType === 'number' && !input.multiple && !reference.path?.length;
