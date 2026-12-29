@@ -9,7 +9,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
-import { createMachineFixture, createSessionFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createSessionFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createSessionPendingHttpBoundary } from '@/dev/testkit/harness/sessionPendingHttpBoundary';
 import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -38,11 +38,13 @@ const pending = createSessionPendingHttpBoundary('s1');
 let rejectPending = false;
 const rejectedPending = vi.fn();
 let snapshot: ScmWorkingSnapshot;
+let fetchProgressResponse: Promise<{ success: true }> | undefined;
 let fetchUpstreamOid: string | undefined;
 let actionsSettings: ReturnType<typeof normalizeActionsSettingsV1> | undefined;
 let answerUndoDescription: (() => unknown) | undefined;
 const rpc = vi.fn(async (method: string, _input: unknown) => {
     if (method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot };
+    if (method === RPC_METHODS.SCM_REMOTE_FETCH && fetchProgressResponse) return fetchProgressResponse;
     if (method === RPC_METHODS.SCM_BACKEND_DESCRIBE && answerUndoDescription) return answerUndoDescription();
     if (method === RPC_METHODS.SCM_REMOTE_FETCH && fetchUpstreamOid) {
         snapshot = { ...snapshot, fetchedAt: snapshot.fetchedAt + 1, branch: { ...snapshot.branch, upstreamOid: fetchUpstreamOid } };
@@ -128,6 +130,7 @@ async function render() {
 
 beforeEach(() => {
     answerUndoDescription = undefined;
+    fetchProgressResponse = undefined;
     fetchUpstreamOid = undefined;
     actionsSettings = undefined;
     snapshot = createSnapshot();
@@ -333,6 +336,24 @@ describe('SessionRightPanelGitView (remote action visibility)', () => {
         await screen.pressByTestIdAsync('session-git-header-action:publish');
         await flushHookEffects({ cycles: 3, turns: 3 });
         expect(rpc.mock.calls.some(([method]) => method === RPC_METHODS.SCM_REMOTE_PUBLISH)).toBe(true);
+    });
+
+    it('shows Fetch progress after its menu closes while the Machine has yet to reply', async () => {
+        const fetch = createDeferred<{ success: true }>();
+        fetchProgressResponse = fetch.promise;
+        const screen = await renderHeader();
+        try {
+            expect(screen.findHostByTestId('session-git-header-action:push')).not.toBeNull();
+            await screen.pressByTestIdAsync('session-git-header-action-menu');
+            await vi.waitFor(() => expect(screen.findHostByTestId('session-git-action-menu:fetch')).not.toBeNull());
+            await screen.pressByTestIdAsync('session-git-action-menu:fetch');
+            await vi.waitFor(() => expect(rpc.mock.calls.some(([method]) => method === RPC_METHODS.SCM_REMOTE_FETCH)).toBe(true));
+            expect(screen.findHostByTestId('session-git-action-menu:fetch')).toBeNull();
+            expect(screen.getTextContent()).toContain('sessionGitPane.flow.action.fetching');
+        } finally {
+            await act(async () => { fetch.resolve({ success: true }); });
+            await screen.unmount();
+        }
     });
 
     it('keeps Push secondary when a selected change and persisted message make commit ready', async () => {

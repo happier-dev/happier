@@ -63,7 +63,7 @@ export type GitOutcomeRecovery = Readonly<{
 const SUCCESS_LINE_VISIBLE_MS = 6_000;
 
 /** Actions whose progress already lives in the control that started them (the header action, the commit button). */
-const PROGRESS_SHOWN_IN_CONTROL: ReadonlySet<ScmProjectOperationKind> = new Set(['commit', 'fetch', 'create_pr']);
+const PROGRESS_SHOWN_IN_CONTROL: ReadonlySet<ScmProjectOperationKind> = new Set(['commit', 'create_pr']);
 
 /**
  * The Git pane's one outcome (Git lab C/S/SX): progress for work that has no control of its own, one quiet line
@@ -363,6 +363,7 @@ const RETRYABLE: ReadonlySet<ScmProjectOperationKind> = new Set(['push', 'pull',
 
 function runningTitle(action: ScmProjectOperationKind): string {
     switch (action) {
+        case 'fetch': return t('sessionGitPane.flow.action.fetching');
         case 'commit_undo': return t('sessionGitPane.flow.undo.running');
         case 'branch_switch': return t('sessionGitPane.flow.running.branchSwitch');
         case 'branch_create': return t('sessionGitPane.flow.running.branchCreate');
