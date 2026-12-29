@@ -92,7 +92,8 @@ function pathSetKey(paths: readonly string[]): string {
     return [...paths].sort().join('\0');
 }
 
-type ReadPatchIds = (commits: Iterable<string>) => Promise<ScmExecResult>;
+type PatchIds = ReadonlyMap<string, string>;
+type ReadPatchIds = (commits: readonly string[]) => Promise<PatchIds | null>;
 
 function shareRead<T>(reads: Map<string, Promise<T>>, key: string, read: () => Promise<T>): Promise<T> {
     const existing = reads.get(key);
@@ -105,7 +106,7 @@ function shareRead<T>(reads: Map<string, Promise<T>>, key: string, read: () => P
 /** One comparison batch owns these reads, including results Git is still producing. */
 export function createPatchIdBaseReads() {
     const metadata = new Map<string, Promise<ReadonlyMap<string, string> | null>>();
-    const patches = new Map<string, Promise<ScmExecResult>>();
+    const patches = new Map<string, Promise<PatchIds | null>>();
     return {
         candidates(readNames: ReadNames, range: string, anchors: readonly string[], wantedPaths: ReadonlySet<string>) {
             const orderedAnchors = [...anchors].sort();
@@ -119,9 +120,39 @@ export function createPatchIdBaseReads() {
                 return complete ? candidates : null;
             });
         },
-        patchIds(readPatchIds: ReadPatchIds, commits: Iterable<string>) {
-            const orderedCommits = [...commits].sort();
-            return shareRead(patches, JSON.stringify(orderedCommits), () => readPatchIds(orderedCommits));
+        async patchIds(readPatchIds: ReadPatchIds, baseCommits: Iterable<string>, branchCommits: readonly string[] = []) {
+            const commits = [...baseCommits].sort();
+            const unread = commits.filter(commit => !patches.has(commit));
+            // The first comparison reads its branch and uncached base patches in one Git pipeline.
+            const ownRead = unread.length || branchCommits.length
+                ? readPatchIds([...branchCommits, ...unread]).then(result => {
+                    if (!result) for (const commit of unread) patches.delete(commit);
+                    return result;
+                })
+                : undefined;
+            for (const commit of unread) patches.set(commit, ownRead!);
+            const reads = commits.map(commit => patches.get(commit)!);
+
+            const own = await ownRead;
+            if (own === null) return null;
+            const patchIds = new Map(own);
+            const unavailable: string[] = [];
+            for (const [index, result] of (await Promise.all(reads)).entries()) {
+                const commit = commits[index]!;
+                if (!result) unavailable.push(commit);
+                else {
+                    const id = result.get(commit);
+                    if (id !== undefined) patchIds.set(commit, id);
+                }
+            }
+            if (unavailable.length) {
+                // A failed mixed read may be specific to the other branch. Make this
+                // comparison's own request for the base patches it couldn't borrow.
+                const recovered = await readPatchIds(unavailable);
+                if (!recovered) return null;
+                for (const [commit, id] of recovered) patchIds.set(commit, id);
+            }
+            return patchIds;
         },
     };
 }
@@ -151,17 +182,12 @@ async function matchesRebasedCommits(
     if (!basePaths) return undefined;
     if (!basePaths.size) return false;
 
-    const result = await readPatchIds([...branchPaths.keys(), ...basePaths.keys()]);
-    if (!commandSucceeded(result)) return undefined;
+    const patchIds = await baseReads.patchIds(readPatchIds, basePaths.keys(), [...branchPaths.keys()]);
+    if (!patchIds) return undefined;
     const equivalent = new Map<string, Set<string>>();
-    const patchIds = new Map<string, string>();
-    for (const line of result.stdout.split(/\r?\n/u)) {
-        const patchId = parseSinglePatchId(line);
+    for (const [commit, key] of basePaths) {
+        const patchId = patchIds.get(commit);
         if (!patchId) continue;
-        const commit = line.trim().split(/\s+/u)[1] ?? '';
-        patchIds.set(commit, patchId);
-        const key = basePaths.get(commit);
-        if (key === undefined) continue;
         const ids = equivalent.get(key) ?? new Set<string>();
         ids.add(patchId);
         equivalent.set(key, ids);
@@ -217,9 +243,19 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
     let unmerged = commandSucceeded(cherryResult) ? UNMERGED : UNMERGED_INCOMPLETE;
     const branchRange = `${mergeBase}..${headRef}`;
     const baseRange = `${mergeBase}..${input.baseRef}`;
-    const readPatchIds = (commits: Iterable<string>) => runGitPatchId({ ...commandOptions, args: [
-        'log', '--no-walk=unsorted', '--no-merges', '-p', ...PATCH_FLAGS, '--format=commit %H', '--stdin',
-    ], stdin: `${[...commits].join('\n')}\n` });
+    const readPatchIds: ReadPatchIds = async commits => {
+        const result = await runGitPatchId({ ...commandOptions, args: [
+            'log', '--no-walk=unsorted', '--no-merges', '-p', ...PATCH_FLAGS, '--format=commit %H', '--stdin',
+        ], stdin: `${commits.join('\n')}\n` });
+        if (!commandSucceeded(result)) return null;
+        const ids = new Map<string, string>();
+        for (const line of result.stdout.split(/\r?\n/u)) {
+            const id = parseSinglePatchId(line);
+            const commit = line.trim().split(/\s+/u)[1];
+            if (id && commit) ids.set(commit, id);
+        }
+        return ids;
+    };
 
     // Rebase or cherry-pick candidates start with `- `. Cherry omits merge commits,
     // so only use these candidates for branches without merges.
@@ -259,8 +295,8 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
         runGitPatchId({ ...commandOptions, args: ['diff', ...PATCH_FLAGS, branchRange] }),
         baseReads.patchIds(readPatchIds, candidates.keys()),
     ]);
-    if (!commandSucceeded(branchPatch) || !commandSucceeded(basePatches)) return UNMERGED_INCOMPLETE;
+    if (!commandSucceeded(branchPatch) || !basePatches) return UNMERGED_INCOMPLETE;
     const branchPatchId = parseSinglePatchId(branchPatch.stdout);
-    return branchPatchId && basePatches.stdout.split(/\r?\n/u).some(line => parseSinglePatchId(line) === branchPatchId)
+    return branchPatchId && [...basePatches.values()].includes(branchPatchId)
         ? MERGED_BY_PATCH_ID : unmerged;
 }
