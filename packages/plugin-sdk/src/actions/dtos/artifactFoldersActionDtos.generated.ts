@@ -102,8 +102,8 @@ export type ArtifactFoldersActionResultById = {
         inheritedAudience?: ActionDtoShape_540300a739c9ecaf;
     };
     readonly "artifact.folders.shared.placement.preview": {
-        currentFolderId: null | string;
         accessLost: ActionDtoShape_2402f203e473da75[];
+        currentFolderId?: null | string | undefined;
         accessGained?: ActionDtoShape_51e44b046fa86428;
         accessWaiting?: ActionDtoShape_51e44b046fa86428;
         insideOthersFolder?: boolean | undefined;
