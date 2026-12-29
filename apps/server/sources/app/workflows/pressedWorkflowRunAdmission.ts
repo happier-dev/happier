@@ -35,6 +35,10 @@ export function storePressedWorkflowRunAssignment(
     return { ...pressedWorkflowStart, providerSignInsCiphertext };
 }
 
+export function isPressedWorkflowRunAssignment(raw: unknown): boolean {
+    return readRecord(readRecord(raw).binding).restrictedWorkflowStart === true;
+}
+
 /** The existing assignment is the custody record for this accepted direct Run. */
 export function pressedWorkflowRunAssignmentWhere(placement: Readonly<{ machineId: string; installationId: string }>) {
     return {
