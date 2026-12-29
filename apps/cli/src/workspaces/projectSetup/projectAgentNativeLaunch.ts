@@ -144,6 +144,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
             const needsSetup = (outcome: Extract<ProjectAgentLaunchPreparation, { kind: 'prepared' }>['outcome']) => outcome.kind === 'pendingApproval'
                 || outcome.kind === 'prepared' && !outcome.previousSuccess && outcome.plan.commands.length > 0;
             if (prepared.kind === 'prepared' && input.onlyAgreedSetup && prepared.outcome.kind === 'pendingApproval') {
+                setupLeftOut = prepared.outcome.plan.commands.length > 0;
                 leavesSetupOut = true;
                 prepared = await read();
             }

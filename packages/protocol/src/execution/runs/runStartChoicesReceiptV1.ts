@@ -1,7 +1,10 @@
 import { deriveRunStartChoicesReceiptKeyV1 } from '../../crypto/keyDerivation.js';
 import { decryptSecretStringV1, encryptSecretStringV1 } from '../../crypto/settingsSecretStringsV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { PromptStackEntryV1Schema } from '../../prompts/library/promptStacksV1.js';
+import { SessionCapabilitySelectionV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
 import { RunStartEnvironmentSelectorV1Schema } from '../../workflows/workflowRunSignInsV1.js';
+import { readReviewEngineRunSelectionV1 } from '../../actions/executor/review/engineRunSelection.js';
 import { deriveExecutionRunIdFromActionRequestId } from './runPrimitives.js';
 import { ReviewReviewerChangeV1Schema, type ReviewEngineReviewerSelectionV1 } from '../../reviews/reviewStart.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -15,7 +18,17 @@ export type RunStartChoiceV1 = z.infer<typeof choiceSchema>;
 const reviewChoiceSchema = lazyZodSchema(() => z.object({
   reviewId: z.string().check(z.minLength(1)),
 }));
-const reviewerChoiceSchema = lazyZodSchema(() => z.strictObject({ reviewer: ReviewReviewerChangeV1Schema }));
+const reviewStartSelectionShape = {
+  cwd: z.optional(z.nullable(z.string())),
+  capabilitySelection: z.optional(SessionCapabilitySelectionV1Schema),
+  promptStack: z.optional(z.array(PromptStackEntryV1Schema)),
+};
+const reviewStartSelectionSchema = lazyZodSchema(() => z.strictObject(reviewStartSelectionShape));
+export type ReviewStartSelectionV1 = z.input<typeof reviewStartSelectionSchema>;
+const reviewerChoiceSchema = lazyZodSchema(() => z.strictObject({
+  reviewer: ReviewReviewerChangeV1Schema,
+  start: z.optional(reviewStartSelectionSchema),
+}));
 const choicesSchema = lazyZodSchema(() => z.array(z.union([choiceSchema, reviewChoiceSchema, reviewerChoiceSchema])));
 type ReceiptChoice = z.infer<typeof choicesSchema>[number];
 type ReceiptScope = Parameters<typeof deriveRunStartChoicesReceiptKeyV1>[1];
@@ -39,10 +52,39 @@ export function sealReviewRunnerChoiceV1(
   admission: Omit<ReceiptScope, 'runId'> & Readonly<{ requestId: string }>,
   reviewer: ReviewEngineReviewerSelectionV1,
   randomBytes: (length: number) => Uint8Array,
+  start?: ReviewStartSelectionV1,
 ): string {
   return sealRunStartChoicesReceiptV1(contentRoot,
     { ...admission, runId: deriveExecutionRunIdFromActionRequestId(admission.requestId) },
-    [{ reviewer }], randomBytes);
+    [{ reviewer, ...(start ? { start: reviewStartSelectionSchema.parse({
+      cwd: start.cwd, capabilitySelection: start.capabilitySelection, promptStack: start.promptStack,
+    }) } : {}) }], randomBytes);
+}
+
+/** Read the choices for the preceding Run and resolve the selected reviewer for a new one. */
+export function readReviewRoundStartSelectionV1(
+  contentRoot: Uint8Array,
+  scope: ReceiptScope,
+  receipt: string | undefined,
+  override: ReviewEngineReviewerSelectionV1 | undefined,
+) {
+  const choices = receipt ? openRunStartChoicesReceiptV1(contentRoot, scope, receipt) : null;
+  const choice = choices?.length === 1 ? choices[0] : undefined;
+  const previous = choice && 'reviewer' in choice ? choice : undefined;
+  const reviewer = override ?? previous?.reviewer;
+  if (!reviewer) return undefined;
+  const selection = readReviewEngineRunSelectionV1(reviewer.engineId, reviewer);
+  if (!selection) return undefined;
+  // What the chosen reviewer brings wins; the earlier round fills in the rest.
+  const cwd = reviewer.cwd ?? previous?.start?.cwd;
+  const capabilitySelection = selection.capabilitySelection ?? previous?.start?.capabilitySelection;
+  const promptStack = previous?.start?.promptStack;
+  const start: ReviewStartSelectionV1 = {
+    ...(cwd === undefined ? {} : { cwd }),
+    ...(capabilitySelection === undefined ? {} : { capabilitySelection }),
+    ...(promptStack === undefined ? {} : { promptStack }),
+  };
+  return { reviewer, start, input: { ...selection, ...start } };
 }
 
 export function openRunStartChoicesReceiptV1(

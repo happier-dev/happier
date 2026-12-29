@@ -256,9 +256,10 @@ export async function readBackgroundRunSignInsInContext(account: LazyActionAccou
 
 /** Lend the choices of the direct runner the person chose for a new detached Review. */
 export async function readInitialReviewRunSignInsInContext(account: LazyActionAccountContext, input: unknown,
-    computer: OtherComputer, signal?: AbortSignal): Promise<{ reviewer: ReviewEngineReviewerSelectionV1; signIns: WorkflowRunSignInsV1 } | undefined> {
+    computer: OtherComputer, signal?: AbortSignal): Promise<{ reviewer: ReviewEngineReviewerSelectionV1; signIns: WorkflowRunSignInsV1;
+      selection: NonNullable<ReturnType<typeof readInitialDetachedReviewEngineRunSelectionV1>>['selection'] } | undefined> {
     const choice = readInitialDetachedReviewEngineRunSelectionV1(input);
-    return choice ? { reviewer: choice.reviewer, signIns: await readReviewRunSignIns(account, choice.selection, computer, signal) } : undefined;
+    return choice ? { reviewer: choice.reviewer, selection: choice.selection, signIns: await readReviewRunSignIns(account, choice.selection, computer, signal) } : undefined;
 }
 
 export async function readReviewRunnerSignInsInContext(account: LazyActionAccountContext, reviewer: ReviewEngineReviewerSelectionV1,

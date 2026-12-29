@@ -99,7 +99,7 @@ import { createWorkflowRunBirthKeysV1 } from '@happier-dev/protocol/workflows/wo
 import { ReviewNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { deriveExecutionRunIdFromActionRequestId, isAttachedExecutionRunStartV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { openRunStartChoicesReceiptV1, sealReviewRunnerChoiceV1, sealRunStartChoicesReceiptV1,
+import { openRunStartChoicesReceiptV1, readReviewRoundStartSelectionV1, sealReviewRunnerChoiceV1, sealRunStartChoicesReceiptV1,
     type RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import { projectArmedWorkflowLaunchFactsV1, projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { readWorkflowStartRunIdV1, requiresWorkflowRunBirthV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
@@ -2184,20 +2184,23 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     if (round?.success && 'target' in round.data && round.data.target.kind === 'detached'
                         && installationRecipient.accessClass === 'full' && !root.sessionActionOrigin && !root.sessionActionSource && !root.workflowActionOrigin) {
                         const contentRoot = await readRunStartChoicesContentRoot(account, params.signal);
-                        const receipt = params.reviewNewRoundChoicesReceipt;
-                        const choices = !round.data.reviewer && receipt && contentRoot
-                            ? openRunStartChoicesReceiptV1(contentRoot, { ...root, runId: round.data.runId }, receipt) : null;
-                        const choice = choices?.length === 1 ? choices[0] : undefined;
-                        const reviewer = round.data.reviewer ?? (choice && 'reviewer' in choice ? choice.reviewer : undefined);
-                        if (!reviewer) return { ...failure('requester_agent_credential_isolation_unavailable'),
-                            error: t('reviewWalkthrough.start.chooseOwnAgentSignIn'), effectAttempted: false };
                         if (!contentRoot) return failure('requester_account_material_unavailable');
+                        const selected = readReviewRoundStartSelectionV1(contentRoot, { ...root, runId: round.data.runId },
+                            params.reviewNewRoundChoicesReceipt, round.data.reviewer);
+                        if (!selected) return { ...failure('requester_agent_credential_isolation_unavailable'),
+                            error: t('reviewWalkthrough.start.chooseOwnAgentSignIn'), effectAttempted: false };
+                        const { reviewer, start, input: startInput } = selected;
                         const { readReviewRunnerSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
                         runSignIns = await readReviewRunnerSignInsInContext(account, reviewer,
                             { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal);
                         if (!runSignIns) return { ...failure('requester_account_material_unavailable'), effectAttempted: false };
                         roundRoles = await readReviewerRoles();
-                        runSignIns = { ...runSignIns, reviewChoicesReceipt: sealReviewRunnerChoiceV1(contentRoot, root, reviewer, getRandomBytes) };
+                        const { content, omissions } = await prepareRestrictedRunStartContentV1(startInput, root.machineId,
+                            createUiRunStartContentPorts(account, root, params.signal, readRequesterGitIdentity));
+                        runSignIns = { ...runSignIns,
+                            ...(content ? { startContent: { kind: 'direct', content } } : {}),
+                            ...(omissions ? { startContentOmissions: omissions } : {}),
+                            reviewChoicesReceipt: sealReviewRunnerChoiceV1(contentRoot, root, reviewer, getRandomBytes, start) };
                     } else if (!runTeamSelection) {
                         const { readBackgroundRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
                         runSignIns = await readBackgroundRunSignInsInContext(account, params.input,
@@ -2271,8 +2274,12 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         const reviewSignIns = await readInitialReviewRunSignInsInContext(account, params.input,
                             { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal);
                         if (reviewSignIns) {
+                            const { content, omissions } = await prepareRestrictedRunStartContentV1(reviewSignIns.selection, root.machineId,
+                                createUiRunStartContentPorts(account, root, params.signal, readRequesterGitIdentity));
                             reviewRunner = { runSignIns: { ...reviewSignIns.signIns,
-                                reviewChoicesReceipt: sealReviewRunnerChoiceV1(contentRoot, root, reviewSignIns.reviewer, getRandomBytes) },
+                                ...(content ? { startContent: { kind: 'direct', content } } : {}),
+                                ...(omissions ? { startContentOmissions: omissions } : {}),
+                                reviewChoicesReceipt: sealReviewRunnerChoiceV1(contentRoot, root, reviewSignIns.reviewer, getRandomBytes, reviewSignIns.selection) },
                                 reviewRoles: await readReviewerRoles() };
                         }
                     }

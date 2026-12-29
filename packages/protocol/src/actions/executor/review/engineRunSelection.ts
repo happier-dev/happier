@@ -48,7 +48,7 @@ export function readInitialDetachedReviewEngineRunSelectionV1(input: unknown) {
   const choice = ReviewReviewerChangeV1Schema.parse({ kind: reviewer.kind, engineId: reviewer.engineId,
     runnerAgentTarget: reviewer.runnerAgentTarget, connectedServices: selection.connectedServices,
     modelId: selection.modelId, modelSelection: selection.modelSelection, teamCredentialModel: selection.teamCredentialModel });
-  return { reviewer: choice, selection };
+  return { reviewer: choice, selection: { ...selection, cwd: reviewer.cwd ?? review.data.cwd } };
 }
 
 /** Selected Providers for a plain detached start, which cannot lend a personal Connected Account. */

@@ -3072,11 +3072,25 @@ describe('captured Account Action response decoding', () => {
         const actionPath = `/v1/actions/${actionId}`;
         const authorizationPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
         const input = {
-            target: { kind: 'detached' }, instructions: 'Review the repository.',
+            target: { kind: 'detached' }, instructions: 'Review the repository.', cwd: '/guest-review',
             reviewers: [{ kind: 'engine', engineId: 'codex', connectedServices: null,
                 ...(saved === 'machine sign-in' ? {} : { runnerAgentTarget: { kind: 'agent',
                     identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }) }],
         };
+        const projectHome = { serverId: root.serverIdentityId, rootPath: input.cwd, createdAtMs: 1 };
+        const thisProject = { ...projectHome, id: 'guest-review-project', machineId };
+        const otherProject = { ...projectHome, id: 'different-machine-project', machineId: 'machine-own' };
+        const projectCipher = createProjectAccountRowCipherV1({ mode: 'e2ee',
+            material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) }, randomBytes: getRandomBytes,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+        });
+        homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete',
+            rows: [thisProject, otherProject].map(value => {
+                const key = { kind: 'workspace-ref' as const, serverId: root.serverIdentityId, id: value.id };
+                return { key, revision: 1, content: projectCipher.seal({ key, value }) };
+            }),
+        } });
+        homes.answer(serverId, `${PROJECT_TRUST_ROUTE_V1}/list`, { body: { rows: [] } });
         await answerChangedReviewer(saved === 'unreadable' ? new Uint8Array(32).fill(83) : secret, {
             reviewer: saved === 'left out' ? { ...changedReviewer, instructionsOverride: [{
                 kind: 'reference', id: 'guest-doc', scope: 'user_prompt', ref: { kind: 'doc', artifactId: 'guest-doc' }, enabled: true,
@@ -3117,13 +3131,20 @@ describe('captured Account Action response decoding', () => {
             expect(opened.restrictedReviewBirth.recipientFingerprint)
                 .toBe(projectVerifiedOtherResourceRecipientV1(signedXWingRecipient.binding).bindingFingerprint);
             const { reviewChoicesReceipt, ...runSignIns } = opened.runSignIns ?? {};
-            expect(runSignIns).toEqual({ defaultsByAgentTargetKey: {}, accounts: [] });
+            expect(runSignIns).toMatchObject({
+                defaultsByAgentTargetKey: {}, accounts: [],
+                startContent: { kind: 'direct', content: { project: {
+                    directory: input.cwd, grant: { rows: { workspaceRefs: [thisProject] } },
+                } } },
+            });
             if (!reviewChoicesReceipt) throw new Error('Expected the App-sealed reviewer receipt');
             const { openRunStartChoicesReceiptV1 } = await import('@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1');
             const { deriveExecutionRunIdFromActionRequestId } = await import('@happier-dev/protocol/execution/runs/runPrimitives');
             expect(openRunStartChoicesReceiptV1(deriveAccountContentRootV2(secret), {
                 ...root, installationId, runId: deriveExecutionRunIdFromActionRequestId(root.requestId),
-            }, reviewChoicesReceipt)).toEqual([{ reviewer: input.reviewers[0] }]);
+            }, reviewChoicesReceipt)).toEqual([{ reviewer: input.reviewers[0], start: expect.objectContaining({
+                cwd: input.cwd,
+            }) }]);
             expect(opened.reviewRoles).toEqual({ changes: { status: 'ready', overrides: { reviewer: changedReviewer } },
                 own: { status: 'ready', entries: [] }, leftOut: [] });
             received(opened.invocation?.requesterPolicy);
@@ -4364,6 +4385,10 @@ describe('captured Account Action response decoding', () => {
         const { deriveExecutionRunIdFromActionRequestId } = await import('@happier-dev/protocol/execution/runs/runPrimitives');
         const chosenReviewer = { kind: 'engine', engineId: 'codex', connectedServices: ownCodex.selection,
             runnerAgentTarget: { kind: 'agent', identity: { pluginId: ownCodex.service.pluginId, localId: 'codex' } } };
+        const directory = '/review-at-first-press';
+        const project = await answerOwnProject(machineId, directory, { PROJECT_TOKEN: 'guest-project-before-deletion' }, secret);
+        const [before] = project.rows.workspaceRefs;
+        homes.answer(serverId, `${PROJECT_TRUST_ROUTE_V1}/list`, { body: { rows: [] } });
         const firstPacket = vi.fn<(receipt: string | undefined) => void>();
         homes.answer(serverId, `/v1/actions/${first.actionId}`, { select: async body => {
             const { executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
@@ -4374,16 +4399,20 @@ describe('captured Account Action response decoding', () => {
                 serverIdentityId: first.serverIdentityId,
             });
             if (!opened?.runSignIns) throw new Error('Expected the installation to open the first reviewer sign-ins');
+            expect(opened.runSignIns.startContent).toMatchObject({ kind: 'direct', content: {
+                project: { grant: { secrets: { PROJECT_TOKEN: 'guest-project-before-deletion' } } },
+            } });
             firstPacket(opened.runSignIns.reviewChoicesReceipt);
             return { body: {} };
         } });
         const custody = { accountMode: 'e2ee' as const, installationId, installationPublicKey, custodian };
         await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
-            binding: first, input: { target: { kind: 'detached' }, instructions: 'Review the change.', reviewers: [chosenReviewer] },
+            binding: first, input: { target: { kind: 'detached' }, cwd: directory, instructions: 'Review the change.', reviewers: [chosenReviewer] },
             authority: 'present_user', machineCustody: custody });
         expect(firstPacket).toHaveBeenCalledOnce();
         expect(firstPacket).toHaveBeenCalledWith(expect.any(String));
 
+        homes.answer(serverId, 'GET /v1/account/saved-secrets/resources/materials', { body: { resources: [] } });
         const hostHeader = {
             runId: deriveExecutionRunIdFromActionRequestId(first.requestId),
             reviewChoicesReceipt: firstPacket.mock.calls[0]?.[0],
@@ -4417,6 +4446,8 @@ describe('captured Account Action response decoding', () => {
                 overrides: readRequesterRoleOverridesV1(opened.reviewRoles),
                 accounts: opened.runSignIns?.accounts.flatMap(row => 'kind' in row.content ? [row.account.accountId] : []),
                 receipt: opened.runSignIns?.reviewChoicesReceipt,
+                startContent: opened.runSignIns?.startContent,
+                omissions: opened.runSignIns?.startContentOmissions,
             });
             return { body: {} };
         } });
@@ -4438,14 +4469,19 @@ describe('captured Account Action response decoding', () => {
             input: { runId: hostHeader.runId, target: { kind: 'detached' } },
             discussionId, overrides: expect.objectContaining({ status: 'ready' }),
             accounts: ['own-account'], receipt: expect.any(String),
+            startContent: expect.objectContaining({ kind: 'direct', content: expect.objectContaining({
+                project: { directory, grant: { rows: expect.objectContaining({ workspaceRefs: [before] }) } },
+            }) }),
+            omissions: expect.arrayContaining(['project_setup']),
         }]]);
+        expect(JSON.stringify(carried.mock.calls[0]?.[0].startContent)).not.toContain('guest-project-before-deletion');
         expect(JSON.stringify(carried.mock.calls[0]?.[0].overrides)).toContain('Changed before the second round');
         const { openRunStartChoicesReceiptV1 } = await import('@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1');
         const currentRoot = deriveAccountContentRootV2(secret);
         const receipt = carried.mock.calls[0]?.[0].receipt;
         expect(openRunStartChoicesReceiptV1(currentRoot, { ...root, installationId, runId: hostHeader.runId }, receipt)).toBeNull();
         expect(openRunStartChoicesReceiptV1(currentRoot, { ...root, installationId,
-            runId: deriveExecutionRunIdFromActionRequestId(root.requestId) }, receipt)).toEqual([{ reviewer: chosenReviewer }]);
+            runId: deriveExecutionRunIdFromActionRequestId(root.requestId) }, receipt)).toEqual([{ reviewer: chosenReviewer, start: { cwd: directory } }]);
         if (!roundAuthorization) throw new Error('Expected the App’s admitted encrypted round');
         await expect(readGuestRoundRolesOnComputer({ authorization: roundAuthorization, installationPrivateKey,
             currentness: createAccountEncryptionCurrentnessFixtureForCredentials(captured.credentials) }))
@@ -4845,6 +4881,7 @@ describe('captured Account Action response decoding', () => {
             } });
         }
         const input = { machineId, intent: 'delegate', instructions: 'Go', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
+            ...(variant === 'saved default' ? { cwd: '/project' } : {}),
             ioMode: 'request_response', backendTarget: ownAgent ? { kind: 'configuredAcpBackend', backendId: variant === 'own Agent' ? 'mine' : 'borrowed' } : { kind: 'backend', backendId: 'codex' },
             ...(variant === 'named Provider' ? { modelSelection: {
                 agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId, modelId: 'fixture-model',
@@ -4921,6 +4958,9 @@ describe('captured Account Action response decoding', () => {
         expect(opened.invocation?.requesterPolicy?.projectRows).toEqual({ workspaceRefs: [here], setups: [{
             key: { kind: 'project-organization', serverId: binding.serverIdentityId, projectKey: here!.id }, value: { trustedSetup: 'steps-they-agreed-to' } }] });
         if (variant === 'saved default') {
+            expect(opened.runSignIns?.startContent).toMatchObject({ kind: 'direct', content: {
+                project: { directory: '/project', grant: { rows: { workspaceRefs: [here] } } },
+            } });
             // A Service they start there also learns where they saved that it runs. Unread, the request says nothing about it.
             const { buildWorkspaceExecutionConfigRowIdV1, WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } = await import('@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1');
             const { sealWorkspaceExecutionConfigContentV1 } = await import('@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1');

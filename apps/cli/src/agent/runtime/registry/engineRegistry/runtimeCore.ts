@@ -85,6 +85,8 @@ import { createExternalSessionTerminalFollowProjector } from '@/session/external
 import { shareSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { projectRuntimeTranscriptEvent } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { logger } from '@/ui/logger';
+import { readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRestrictedRunStartProjectV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import type { createRunnerAgentProjectLaunchInvocation } from '@/daemon/agentRuntime/runnerAgentProjectLaunch';
 import { withExecutionRunHostRuntimeCleanup } from '@/agent/runtime/bridges/executionRun/hostRuntime/cleanup';
 import { withAgentEphemeralRunIsolation } from '@/agent/runtime/bridges/executionRun/runtime/isolation';
@@ -588,7 +590,24 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 if (!captured) return await baseCreateRunInvocationServices(workflowInput);
                                 const { createRunnerAgentProjectLaunchInvocation } = await import('@/daemon/agentRuntime/runnerAgentProjectLaunch');
                                 const nativeOperation = await captured.prepareNativeOperation?.(input.cwd, input.signal, input.correlationId);
+                                const authorization = options.scope === 'detached' ? readRunRequesterAuthorization(captured.ingress) : undefined;
+                                const content = options.start?.broughtContent;
+                                const admittedProject = readRestrictedRunStartProjectV1(content, input.cwd);
+                                const requester = authorization?.requesterHttpProjection;
+                                const foreign = authorization?.binding.custodianAccountId !== authorization?.binding.accountId;
+                                const scopedRun = foreign && (admittedProject || authorization?.binding.accountEncryptionMode === 'e2ee');
                                 const invocation = createRunnerAgentProjectLaunchInvocation({ ...captured, cwd: input.cwd, signal: input.signal,
+                                    ...(authorization && requester && scopedRun ? { scopedSession: {
+                                        accountId: requester.accountId,
+                                        onlyAgreedSetup: true,
+                                        startNames: options.admittedSecretEnvironmentNames,
+                                        ...(admittedProject ? { async readProject(signal: AbortSignal) {
+                                            const host = await captured.resolveRuntime({ ...captured.ingress, signal });
+                                            if (!host) throw createExecutionRunCodedError('project_finite_execution_unavailable', 'Project native launch context is unavailable');
+                                            return { host, project: admittedProject, authorization, requester,
+                                                requesterIdentity: nativeOperation?.requesterIdentity };
+                                        } } : {}),
+                                    } } : {}),
                                     ...(projectSetupOperation ? { operation: projectSetupOperation } : {}),
                                     ...(host ? { sessionId: host.session.sessionId } : {}),
                                     readRunRequest: () => options.actionRequestAttributionV1,

@@ -2548,6 +2548,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const resolveManagedPurposeBindingIntentSelection = canUseInstalledAccount ? this.resolveManagedPurposeBindingIntentSelection : undefined;
     const start = opts.start;
     for (const value of Object.values(broughtContent?.toolKeys ?? {})) registerSessionTranscriptSecret(value);
+    for (const value of Object.values(broughtContent?.project?.grant.secrets ?? {})) registerSessionTranscriptSecret(value);
     const admittedReviewRequesterId = run?.intent === 'review' && run.runClass === 'bounded'
       ? (run.admittedAccountId === undefined ? run.requesterWorkAttributionV1?.accountId : run.admittedAccountId)
       : undefined;

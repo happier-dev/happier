@@ -6,7 +6,7 @@ import { ScmGitIdentitySchema } from '@happier-dev/protocol/scm/gitIdentity';
 import { prepareRestrictedWorkflowStartContentV1, type prepareRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { createSavedSecretComputerInContext, readSavedSecretValuesInContext, readSelectedSavedSecretRevisionsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { readMcpServerCatalogInContext } from '@/sync/api/account/apiMcpServerCatalog';
-import { readStartProjectContentOnDevice } from '@/sync/api/projects/projectRequestDevice';
+import { readStartProjectContentOnDevice, readStartProjectOnDevice } from '@/sync/api/projects/projectRequestDevice';
 import type { LazyActionAccountContext } from './actionAccountContext';
 import { createUiStartPromptPorts } from './readUiStartPrompts';
 import { readUiStartProjectKey, readUiStartSkillRules } from './readUiStartSkillRules';
@@ -37,6 +37,7 @@ export function createUiRunStartContentPorts(account: LazyActionAccountContext,
         ...createUiStartPromptPorts(account, signal),
         readSkillRules: () => readUiStartSkillRules(account, machineId, signal),
         readProjectKey: (directory: string) => readUiStartProjectKey(account, machineId, directory, signal),
+        readStartProject: (directory: string) => readStartProjectOnDevice(account, { machineId, computer }, directory, signal),
         readProjectContent: (directory: string) => readStartProjectContentOnDevice(account, machineId, directory, signal),
         readGitIdentity,
         toolServers: createUiStartToolServerReader(account, machineId, true, signal),

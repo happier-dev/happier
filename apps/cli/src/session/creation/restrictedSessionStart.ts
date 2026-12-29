@@ -222,6 +222,10 @@ export function prepareCliRestrictedRunStartContent(input: StartCapabilityContex
   requester: Pick<ReturnType<typeof createRequesterAgentReads>, 'readOperation' | 'readSavedSecretValues'>, runInput: unknown) {
   return prepareRestrictedRunStartContentV1(runInput, input.machineId, {
     ...createCliStartOmissionPorts(input, requester.readOperation, true),
+    readStartProject: async directory => {
+      const { readStartProjectOnDevice } = await import('@/workspaces/activation/projectRequestDevice');
+      return await readStartProjectOnDevice({ ...input, serverId: input.serverIdentityId }, directory, requester.readSavedSecretValues);
+    },
     readSavedSecretRevisions: createCliStartSecretRevisionReader(input),
     readSavedSecretValues: requester.readSavedSecretValues,
   });

@@ -119,7 +119,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     disposeNativeOperation?: () => Promise<void>;
     /** Another person's scoped Session. No Account here may prepare a Project for it: it has the one its start brought, or none. */
     scopedSession?: Readonly<{ accountId: string; /** The person's own Git name, when the start brought one. */ gitIdentity?: ScmGitIdentity;
-        startNames?: readonly string[]; readProject?(signal: AbortSignal): Promise<ScopedSessionProject | null> }>;
+        onlyAgreedSetup?: true; startNames?: readonly string[]; readProject?(signal: AbortSignal): Promise<ScopedSessionProject | null> }>;
     isCurrent(): boolean | Promise<boolean>;
     resolveRuntime(ingress: RpcHandlerContext): Promise<ProjectFiniteActionRuntime | null>;
     /** The native invocation's already-qualified installed Account Agent.
@@ -180,11 +180,12 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     const prepare: HostAgentNativeLaunchPreparation = async (signal, cwd, environment, prepareMemberProjectAccess) => {
         await assertCurrent();
         if (input.scopedSession?.readProject) {
-            const { gitIdentity, startNames = [], readProject } = input.scopedSession;
+            const { gitIdentity, onlyAgreedSetup, startNames = [], readProject } = input.scopedSession;
             if (!owner) {
                 const scoped = await observe('runtime_resolution', () => readProject(signal));
                 if (scoped) owner = createScopedSessionProjectLaunchOwner({ ...scoped,
                     cwd: input.cwd, signal: input.signal, startNames, environment, assertCurrent,
+                    ...(onlyAgreedSetup ? { onlyAgreedSetup } : {}),
                     ...(input.operation ? { operation: input.operation } : {}),
                     ...(input.setupAnswers ? { setupAnswers: input.setupAnswers } : {}),
                     // A Run can't put its question to another person. It starts without the steps that wait for one.

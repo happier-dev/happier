@@ -3097,11 +3097,17 @@ async function prepareOriginalAccountAction(
               import('@/session/creation/requesterAgentReads'), import('@happier-dev/protocol/prompts/roles/requesterRolesV1'),
             ]);
             const signIns = await readBackgroundRunSignIns(lender, choice.selection, root.machineId);
-            const reviewRoles = await readCliRequesterRoles({ ...lender, roleIds: 'reviewer', readOperation: createRequesterAgentReads(lender).readOperation });
+            const requesterReads = createRequesterAgentReads(lender);
+            const { prepareCliRestrictedRunStartContent } = await import('@/session/creation/restrictedSessionStart');
+            const { content, omissions } = await prepareCliRestrictedRunStartContent({ ...lender,
+              serverIdentityId: root.serverIdentityId, machineId: root.machineId }, requesterReads, choice.selection);
+            const reviewRoles = await readCliRequesterRoles({ ...lender, roleIds: 'reviewer', readOperation: requesterReads.readOperation });
             const refusal = readRequesterReviewerRoleRefusalV1(reviewRoles);
             if (refusal) return refusal;
             reviewRunner = { reviewRoles, runSignIns: { defaultsByAgentTargetKey: {}, accounts: [], ...signIns,
-              ...(fullGuestReview ? { reviewChoicesReceipt: sealReviewRunnerChoiceV1(account.material.contentRoot, root, choice.reviewer, randomBytes) } : {}),
+              ...(content ? { startContent: { kind: 'direct', content } } : {}),
+              ...(omissions ? { startContentOmissions: omissions } : {}),
+              ...(fullGuestReview ? { reviewChoicesReceipt: sealReviewRunnerChoiceV1(account.material.contentRoot, root, choice.reviewer, randomBytes, choice.selection) } : {}),
             } };
           }
         }

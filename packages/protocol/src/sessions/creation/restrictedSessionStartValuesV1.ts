@@ -25,10 +25,11 @@ import { FIRST_PROMPT_FORK_STRATEGY, readSessionInheritedTranscriptEdge } from '
 import { SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN } from '../../profiles/environmentVariables.js';
 import { listRequesterRoleIdsV1, RequesterRolesV1Schema } from '../../prompts/roles/requesterRolesV1.js';
 import { PromptStackPreparationError } from '../../prompts/library/promptStackArtifactHeaderV1.js';
-import type { PromptStackEntryV1 } from '../../prompts/library/promptStacksV1.js';
+import { PromptStackEntryV1Schema, type PromptStackEntryV1 } from '../../prompts/library/promptStacksV1.js';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '../../workspaces/workspaceSyncTopology.js';
 import { ManagedMachineForegroundCreationSetupV1Schema } from '../../machines/managed/managedMachinePresetV1.js';
-import type { StartProjectV1 } from '../../projects/projectAccountRowsV1.js';
+import { normalizeWorkspaceRootPathV1 } from '../../workspaces/workspaceRefResolutionV1.js';
+import { StartProjectV1Schema, type StartProjectV1 } from '../../projects/projectAccountRowsV1.js';
 import type { PreparedStartProjectV1 } from '../../projects/projectRequestRowsV1.js';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '../../projects/projectSetupV1.js';
 import { prepareRestrictedStartPromptsV1, RestrictedStartPromptsV1Schema, type RestrictedStartPromptPortsV1, type RestrictedStartPromptsV1 } from './restrictedStartPromptsV1.js';
@@ -239,7 +240,15 @@ export const RestrictedRunStartContentV1Schema = lazyZodSchema(() => z.strictObj
   prompts: RestrictedSessionStartValuesV1Schema.shape.prompts,
   mcp: RestrictedSessionStartValuesV1Schema.shape.mcp,
   toolKeys: z.optional(z.record(z.string(), z.string())),
+  project: z.optional(z.strictObject({ directory: z.string().check(z.minLength(1)), grant: StartProjectV1Schema })),
 }));
+export function readRestrictedRunStartProjectV1(content: RestrictedRunStartContentV1 | undefined, cwd: string): StartProjectV1 | undefined {
+  const project = content?.project;
+  if (!project) return undefined;
+  const root = normalizeWorkspaceRootPathV1(cwd);
+  return root !== null && root === normalizeWorkspaceRootPathV1(project.directory) ? project.grant : undefined;
+}
+
 export type RestrictedRunStartContentV1 = Readonly<z.infer<typeof RestrictedRunStartContentV1Schema>>;
 
 type SessionRecap = NonNullable<RestrictedSessionStartValuesV1['recap']>;
@@ -478,6 +487,7 @@ type StartContentPortsV1 = RestrictedStartPromptPortsV1 & Readonly<{
   readGitIdentity(): Promise<ScmGitIdentity | null>;
   toolServers(agentTarget: AgentExecutionTargetV1 | undefined): RestrictedStartToolServersInputV1;
   readProjectContent?(directory: string): Promise<boolean>;
+  readStartProject?(directory: string): Promise<PreparedStartProjectV1>;
 }>;
 
 type StartContentLendingPortsV1 = Readonly<{
@@ -559,7 +569,8 @@ function readRestrictedRunStartContentProbeV1(input: unknown) {
   const cwd = typeof start.cwd === 'string' ? start.cwd
     : start.intent === 'review' && typeof review.cwd === 'string' ? review.cwd : null;
   const capabilitySelection = SessionCapabilitySelectionV1Schema.safeParse(start.capabilitySelection).data;
-  return { agentTarget, cwd, capabilitySelection };
+  const promptStack = z.array(PromptStackEntryV1Schema).safeParse(start.promptStack).data;
+  return { agentTarget, cwd, capabilitySelection, promptStack };
 }
 
 export function prepareRestrictedRunStartContentV1(input: unknown, machineId: string,
@@ -567,13 +578,13 @@ export function prepareRestrictedRunStartContentV1(input: unknown, machineId: st
   return prepareSelectedRunStartContentV1(readRestrictedRunStartContentProbeV1(input), machineId, ports);
 }
 
-async function prepareSelectedRunStartContentV1({ agentTarget, cwd, capabilitySelection, promptStack, session }: StartContentProbeV1,
+async function prepareSelectedRunStartContentV1({ agentTarget, cwd, capabilitySelection, promptStack }: StartContentProbeV1,
   machineId: string, ports: StartContentPortsV1 & StartContentLendingPortsV1): Promise<Readonly<{
     content?: RestrictedRunStartContentV1; omissions?: RunStartContentOmissionsV1;
   }>> {
   let project: ReturnType<typeof ports.readProjectKey> | undefined;
   const readProjectKey = cwd ? () => project ??= ports.readProjectKey(cwd) : null;
-  const [skills, prompts, tools, unreadableGit, projectSetup] = await Promise.all([
+  const [skills, prompts, tools, unreadableGit, preparedProject] = await Promise.all([
     prepareStartSkills({ spawnInput: { agentTarget, capabilitySelection, ...(cwd ? { directory: { kind: 'path', path: cwd } } : {}) },
       readSkillArtifact: ports.readSkillArtifact,
       readSkillRules: async () => {
@@ -586,18 +597,21 @@ async function prepareSelectedRunStartContentV1({ agentTarget, cwd, capabilitySe
       directory: cwd ?? null, projectKey: readProjectKey, selection: capabilitySelection ?? {},
     }, ports),
     ports.readGitIdentity().then(() => false, () => true),
-    session && cwd ? ports.readProjectContent?.(cwd).catch(() => true) : undefined,
+    cwd ? ports.readStartProject?.(cwd).catch(() => null) : undefined,
   ]);
   const omissions: RunStartContentOmissionsV1 = [];
   if (skills.skillsIncomplete || skills.skills.some(skill => !('digest' in skill) && !FIRST_PARTY_SKILLS_V1.some(first => first.skillId === skill.skillId))) omissions.push('skill');
   if (prompts?.incomplete) omissions.push('prompt_library');
   if (tools.mcp && ('unreadable' in tools.mcp || tools.mcp.servers.some(server => !server.entry))) omissions.push('mcp_server');
   if (unreadableGit) omissions.push('git_identity');
-  if (projectSetup) omissions.push('project_setup');
-  const content = skills.skills.length || skills.skillsIncomplete || prompts || tools.mcp
+  if (preparedProject === null || preparedProject?.missingSecrets.length) omissions.push('project_setup');
+  const startProject = cwd && preparedProject?.project.rows.workspaceRefs.length
+    ? { directory: cwd, grant: preparedProject.project } : undefined;
+  const content = skills.skills.length || skills.skillsIncomplete || prompts || tools.mcp || startProject
     ? { ...(skills.skills.length ? { skills: skills.skills } : {}), ...(skills.startSkills.length ? { startSkills: skills.startSkills } : {}),
       ...(skills.skillsIncomplete ? { skillsIncomplete: true as const } : {}), ...(prompts ? { prompts } : {}),
-      ...(tools.mcp ? { mcp: tools.mcp } : {}), ...(tools.toolKeys ? { toolKeys: tools.toolKeys } : {}) }
+      ...(tools.mcp ? { mcp: tools.mcp } : {}), ...(tools.toolKeys ? { toolKeys: tools.toolKeys } : {}),
+      ...(startProject ? { project: startProject } : {}) }
     : undefined;
   return { ...(content ? { content } : {}), ...(omissions.length ? { omissions } : {}) };
 }

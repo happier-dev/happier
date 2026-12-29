@@ -245,6 +245,8 @@ export type ExecutionRunProjectLaunchContext = ExecutionRunProjectLaunchPorts & 
 }>;
 
 export type CreateCliExecutionRunBackendParams = Readonly<{
+    /** Names whose admitted launch values take precedence over Project secrets. */
+    admittedSecretEnvironmentNames?: readonly string[];
     /** The Run owner's admitted Preset values for Agent CLI selection. */
     presetAgentCliEnvironment?: Readonly<Record<string, string>>;
     functionTools?: AgentSessionOpenRequest['functionTools'];
