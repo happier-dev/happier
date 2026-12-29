@@ -1,3 +1,4 @@
+import { bindWorkflowSessionAttentionResponse } from '../authoring/bindWorkflowSessionAttentionResponse';
 import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
 import { TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
@@ -1176,6 +1177,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const before = snapshotRef.current;
         if (before === null) return false;
         const after = { ...before, ...patch };
+        if (canEditDefinition) after.draft = bindWorkflowSessionAttentionResponse(before, after);
         if (canEditDefinition && patch.projectTarget) after.draft = followWorkflowPlaceChoice(after.draft, patch.projectTarget);
         if (!resultSelected) after.draft = followLastWorkflowStep(before.draft, after.draft);
         if (!history.record(before, after, label, committed)) return false;

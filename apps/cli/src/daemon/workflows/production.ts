@@ -60,7 +60,7 @@ import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/host
 import { convertLegacyAutomationRecipeToInlineWorkflowV1 } from '@happier-dev/protocol/automations/automationLegacyWorkflowV1';
 import { isWorkflowRunStartedByOriginAgentV1, WorkflowAcceptedSnapshotV1Schema, WorkflowResolvedInputsV1Schema, type WorkflowAcceptedSnapshotV1, type WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { materializeWorkflowAcceptedSnapshotV1, workflowRequiresMachineStartCapacityV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { projectWorkflowActionTriggerEventOccurrenceV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import { projectWorkflowActionTriggerEventOccurrenceV1, projectWorkflowSessionAttentionEventOccurrenceV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import type { WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { readWorkflowInvocationMembersV1, readWorkflowInvocationRootV1 } from '@happier-dev/protocol/workflows';
 import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
@@ -2898,7 +2898,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       let created: Awaited<ReturnType<typeof materializeWorkflowAcceptedSnapshotV1>>;
       const eventOccurrence = actionEvidence
         ? projectWorkflowActionTriggerEventOccurrenceV1(actionEvidence)
-        : pluginEventOccurrence;
+        : pluginEventOccurrence ?? projectWorkflowSessionAttentionEventOccurrenceV1(claim.automationCause);
       let triggerDefaultApprovalProfileId: string | null | undefined;
       let triggerDefContent = openedContent.triggerDefinition;
       const approvalCause = claim.automationCause;

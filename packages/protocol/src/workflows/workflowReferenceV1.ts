@@ -170,7 +170,10 @@ export const WorkflowLoopTrailingCountReferenceSchema = lazyZodSchema(() => z.st
 }));
 export type WorkflowLoopTrailingCountReference = z.infer<typeof WorkflowLoopTrailingCountReferenceSchema>;
 
+export const WORKFLOW_SESSION_ATTENTION_EVENT_V1 = { kind: 'sessionLifecycle', event: 'userActionRequired' } as const;
+
 export type WorkflowTriggerEventIdentityV1 = AutomationQualifiedPluginContributionRefV1
+  | typeof WORKFLOW_SESSION_ATTENTION_EVENT_V1
   | Readonly<{ kind: 'action'; phase: AutomationActionRunEvidenceV1['phase'] }>;
 
 export const WorkflowActionTriggerEventIdentityV1Schema = lazyZodSchema(() => z.strictObject({
@@ -178,6 +181,10 @@ export const WorkflowActionTriggerEventIdentityV1Schema = lazyZodSchema(() => z.
 }));
 export const WorkflowTriggerEventIdentityV1Schema = lazyZodSchema(() => z.union([
   asProtocolZod(PluginContributionIdentityV1Schema), WorkflowActionTriggerEventIdentityV1Schema,
+  z.strictObject({
+    kind: z.literal(WORKFLOW_SESSION_ATTENTION_EVENT_V1.kind),
+    event: z.literal(WORKFLOW_SESSION_ATTENTION_EVENT_V1.event),
+  }),
 ]));
 
 export type WorkflowTriggerEventReferenceV1 = Readonly<{ kind: 'trigger_event'; event: WorkflowTriggerEventIdentityV1; path: (string | number)[] }>;

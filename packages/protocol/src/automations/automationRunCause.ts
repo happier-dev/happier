@@ -252,6 +252,13 @@ export type AutomationRunAdmissionCause = Readonly<
 /** Immutable Run provenance, including scheduled occurrences kept during migration. */
 export type AutomationRunCause = AutomationRunAdmissionCause | Readonly<z.infer<typeof AutomationRetainedScheduleRunCauseSchema>>;
 
+export function readSessionAttentionRunCauseV1(cause: AutomationRunCause | undefined) {
+  if (cause?.kind === 'trigger' && cause.triggerKind === 'sessionLifecycle' && cause.evidence.event === 'userActionRequired') {
+    return { evidence: cause.evidence, occurredAt: cause.occurredAt };
+  }
+  return undefined;
+}
+
 /**
  * The single declaration-neutral projection of `AutomationRunCause`. Public SDK
  * surfaces alias this name, so it is spelled without Protocol's identity brands

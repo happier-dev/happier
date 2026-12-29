@@ -1,6 +1,6 @@
 import { environmentTriggerKind, readEnvironmentScheduleAuthoring } from './environmentScheduleAuthoring';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
-import { createWorkflowActionTriggerEventDeclarationV1, type WorkflowTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import { createWorkflowActionTriggerEventDeclarationV1, readWorkflowSessionAttentionEventDeclarationV1, type WorkflowTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { AutomationTriggerDefinition, AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
@@ -347,6 +347,14 @@ export function projectWorkflowTriggerEvents(set: WorkflowTriggerSetV1 | null, d
         if (trigger.kind === 'action' && 'phase' in trigger) {
             triggerEvents.push(createWorkflowActionTriggerEventDeclarationV1(trigger.phase));
             intendedTriggers.push({ kind: trigger.kind, phase: trigger.phase, actionIds: trigger.actionIds });
+            continue;
+        }
+        if (trigger.kind === 'sessionLifecycle' && 'events' in trigger) {
+            const attention = readWorkflowSessionAttentionEventDeclarationV1(trigger);
+            if (attention) {
+                triggerEvents.push(attention);
+                intendedTriggers.push({ kind: trigger.kind, events: trigger.events });
+            }
             continue;
         }
         if (trigger.kind !== 'pluginEvent') continue;

@@ -1,3 +1,4 @@
+import { readSessionAttentionRunCauseV1 } from '../automations/automationRunCause.js';
 import { startsWithoutRequesterAccountKeyV1 } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_IDS, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, REVIEW_COMMENT_VERIFICATION_ACTION_IDS_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
@@ -572,15 +573,7 @@ function readRunCause(ctx: ResolveActionApprovalRoutingArgs['context']) {
 function readSessionAttentionTriggerCause(
   ctx: ResolveActionApprovalRoutingArgs['context'],
 ) {
-  const cause = readRunCause(ctx);
-  if (
-    cause?.kind === 'trigger'
-    && cause.triggerKind === 'sessionLifecycle'
-    && cause.evidence.event === 'userActionRequired'
-  ) {
-    return { evidence: cause.evidence, occurredAt: cause.occurredAt };
-  }
-  return undefined;
+  return readSessionAttentionRunCauseV1(readRunCause(ctx));
 }
 
 export function matchesSessionAttentionTriggerTarget(

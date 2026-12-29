@@ -1,3 +1,4 @@
+import { bindWorkflowSessionAttentionResponse } from './bindWorkflowSessionAttentionResponse';
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
 import * as React from 'react';
 import { randomUUID } from '@/platform/randomUUID';
@@ -142,7 +143,8 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
     const onChange = React.useCallback((draft: WorkflowEditorDraft, label = t('workflows.editor.history.edited')) => {
         const snapshot = readSnapshot();
         const edited = snapshot.nameEdited || draft.name !== snapshot.draft.name;
-        const next = edited ? draft : nameForTriggers(draft, snapshot.triggers);
+        const bound = bindWorkflowSessionAttentionResponse(snapshot, { ...snapshot, draft });
+        const next = edited ? bound : nameForTriggers(bound, snapshot.triggers);
         if (history.record(snapshot, { ...snapshot, draft: next, nameEdited: edited }, label)) {
             nameEdited.current = edited;
             source.store.set(next);
@@ -341,6 +343,7 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
                         && !pluginJsonValuesEqual(row.trigger, previousTriggers.get(row.identity.clientId)));
                     if (selectedEvent?.trigger?.kind === 'pluginEvent') nextDraft = bindPullRequestReviewSourceEventV1(nextDraft, selectedEvent.trigger.eventRef);
                 }
+                nextDraft = bindWorkflowSessionAttentionResponse(before, { draft: nextDraft, triggers: nextTriggers });
                 const after: SentenceSnapshot = { ...before, ...parsed.data.settings, triggers: nextTriggers,
                     draft: edited ? nextDraft : nameForTriggers(nextDraft, nextTriggers), nameEdited: edited };
                 if (!history.record(before, after, t('workflows.editor.history.agent'))) return { status: 'unchanged', draftRevision: revision };
@@ -361,9 +364,10 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
     const changeTriggerDraft: WorkflowSentenceDraft['changeTriggerDraft'] = (next, update) => {
         const before = readSnapshot();
         const snapshot = triggers.captureSnapshot(next);
+        const bound = bindWorkflowSessionAttentionResponse(before, { ...before, triggers: snapshot });
         const after = { ...before, triggers: snapshot,
             incompleteTriggers: update?.(before.incompleteTriggers) ?? before.incompleteTriggers,
-            draft: before.nameEdited ? before.draft : nameForTriggers(before.draft, snapshot) };
+            draft: before.nameEdited ? bound : nameForTriggers(bound, snapshot) };
         if (history.record(before, after, t('workflows.editor.history.edited'))) {
             triggers.setDraft(next);
             if (update !== undefined) restoreIncomplete(after.incompleteTriggers);

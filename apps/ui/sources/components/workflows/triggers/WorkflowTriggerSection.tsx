@@ -6,7 +6,7 @@ import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import type { JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
-import { createWorkflowActionTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import { createWorkflowActionTriggerEventDeclarationV1, readWorkflowSessionAttentionEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import type { WorkflowRunsOnTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
@@ -268,10 +268,7 @@ function readFolderTriggerHeadline(trigger: WorkflowTriggerRowModel['trigger'], 
         ? formatTriggerSummary(trigger, { form: 'clause' }) : undefined;
 }
 
-/**
- * Schedule and lifecycle starts expose no browsable Event payload. Lifecycle filter facts decide
- * matching; declared Workflow inputs are admitted separately and remain available to steps.
- */
+/** Schedules and lifecycle starts without an event declaration expose no browsable payload. */
 function hasNoBrowsableEventPayload(when: TriggerWhenValue | null): boolean {
     return when !== null && (when.kind === 'schedule' || isSessionLifecycleWhen(when));
 }
@@ -770,6 +767,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     ? presentSpentOnceSchedule(row.trigger)?.line : undefined);
                 const trigger = triggerWithFolderLabel(row);
                 const summary = formatTriggerSummary(trigger);
+                const attentionEvent = edited === undefined ? readWorkflowSessionAttentionEventDeclarationV1(row.trigger) : undefined;
                 const folderHeadline = readFolderTriggerHeadline(row.trigger, edited);
                 const title = folderHeadline ?? (edited !== undefined ? startTitle(edited) : startId === null ? summary : startTitle(when!) || summary);
                 const historyHref = row.kind === 'saved' && row.trigger.kind === 'pluginEvent' && props.set && serverId
@@ -792,9 +790,9 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                                 : summary === title || row.trigger.kind === 'runLifecycle' ? t('workflows.page.inspector.options') : summary }),
                     onSelectStart: (id) => selectStart(when, id, (next) => editRow(row, next), savedRowWhen(row, props.set)),
                     onRemove: () => removeRow(row),
-                    payloadless: hasNoBrowsableEventPayload(when),
+                    payloadless: attentionEvent === undefined && hasNoBrowsableEventPayload(when),
                     bringsSession: when !== null && isSessionLifecycleWhen(when),
-                    readInputSchema: () => readTriggerInputSchema(when, edited === undefined ? row.payloadSchema : undefined),
+                    readInputSchema: () => attentionEvent?.payloadSchema ?? readTriggerInputSchema(when, edited === undefined ? row.payloadSchema : undefined),
                     renderOutput: () => renderHistory(row),
                     historyHref,
                     renderRows: () => <>

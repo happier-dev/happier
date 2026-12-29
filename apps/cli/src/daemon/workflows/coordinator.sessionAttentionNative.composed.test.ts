@@ -8,7 +8,9 @@ import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerpr
 import { encodeBase64 } from '@/api/encryption';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { projectWorkflowSessionAttentionEventOccurrenceV1, sealWorkflowTriggerEventValuesV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import { sessionAttentionAnswers } from '../../../../../packages/protocol/src/workflows/__fixtures__/sessionAttentionAnswers.testkit';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
 import { createMutableApiSessionClientFixture, createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -182,7 +184,9 @@ function createCoordinator(native: Awaited<ReturnType<typeof createPendingNative
     },
   });
   return { store, run: (definition: WorkflowDefinitionV1 = questionDefinition) => coordinator.run({ runId: 'native-attention-run',
-    definition, inputs: { sourceSessionId: sessionId }, automationCause: native.cause, executionTarget: { kind: 'detached_run' },
+    definition, inputs: definition.inputs?.some(input => input.name === 'sourceSessionId') ? { sourceSessionId: sessionId } : {},
+    automationCause: native.cause, executionTarget: { kind: 'detached_run' },
+    triggerEventValues: sealWorkflowTriggerEventValuesV1([definition], projectWorkflowSessionAttentionEventOccurrenceV1(native.cause)),
     authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } }) };
 }
 
@@ -262,6 +266,32 @@ describe('D3 native request producer → Workflow → registered permission owne
     } finally { vi.useRealTimers(); await native.close(); }
   });
 
+  });
+
+  it.each([
+    ['question', 'user_action', 'approved'],
+    ['permission', 'permission', 'denied'],
+    ['question', 'permission', null],
+    ['permission', 'user_action', null],
+  ] as const)('runs the saved %s response on a %s occurrence', async (step, requestKind, decision) => {
+    const native = await createPendingNativeRequest(requestKind, 'e2ee');
+    try {
+      const definition = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ ...sessionAttentionAnswers[step], id: 'respond' }] });
+      const workflow = createCoordinator(native, createClassifierTransport('error').executeStep, step === 'question');
+      const result = await workflow.run(definition);
+      if (decision === null) {
+        expect(result).toMatchObject({ state: 'succeeded' });
+        expect(boundary.rpc).not.toHaveBeenCalled();
+        expect(native.session.getAgentStateSnapshot()?.requests?.['native-request']).toBeDefined();
+        return;
+      }
+      expect(result).toMatchObject({ state: 'succeeded' });
+      await expect(native.nativeResult).resolves.toMatchObject(step === 'question' ? { decision, answers: { [questionId]: [yesId] } } : { decision });
+      expect(boundary.rpc).toHaveBeenCalledWith(expect.objectContaining({
+        method: `${sessionId}:${sessionAttentionAnswers[step].actionId}`,
+        request: expect.objectContaining({ id: 'native-request', turnId, requestCreatedAt: native.cause.occurredAt }),
+      }));
+    } finally { await native.close(); }
   });
 
   function permissionDefinition(decision: 'deny' | 'allow'): WorkflowDefinitionV1 {

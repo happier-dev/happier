@@ -4,7 +4,7 @@ import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
 import { GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED } from '../../automations/automationEventSetupResultV1.js';
 import { GSC_ACCESS_WITHDRAWAL_UNCONFIRMED } from '../../growth/privateGscOAuth.js';
 import { MCP_WEBHOOK_REMOVAL_UNCONFIRMED } from '../../mcp/protocol2026V1.js';
-import { collectWorkflowTriggerEventReferencesV1, createWorkflowActionTriggerEventDeclarationV1, type WorkflowTriggerEventDeclarationV1 } from '../../workflows/workflowTriggerEventReferenceV1.js';
+import { collectWorkflowTriggerEventReferencesV1, createWorkflowActionTriggerEventDeclarationV1, readWorkflowSessionAttentionEventDeclarationV1, type WorkflowTriggerEventDeclarationV1 } from '../../workflows/workflowTriggerEventReferenceV1.js';
 import type {
   AutomationArmingGrantV1, AutomationCloudDataViewTarget, AutomationCloudGrowthTarget, AutomationDefinitionCreateRequest, AutomationDefinitionDetail, AutomationExecutionDefinitionCreateRequestSchema, AutomationTriggerDetail, AutomationTriggerListItem, AutomationDefinitionListResponse,
   AutomationDefinitionDetailsResponse, AutomationTriggerEventDeclarationsRequest, AutomationTriggerEventDeclarationsResponse,
@@ -918,6 +918,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     if (declared) return declared;
     return readTriggerEventDeclarations(triggers.flatMap((trigger): (WorkflowTriggerEventDeclarationV1 | WorkflowIntendedPluginEventV1)[] => {
       if (trigger.kind === 'action' && 'phase' in trigger) return [createWorkflowActionTriggerEventDeclarationV1(trigger.phase)];
+      const attention = readWorkflowSessionAttentionEventDeclarationV1(trigger);
+      if (attention) return [attention];
       if (trigger.kind !== 'pluginEvent') return [];
       return 'observationTransport' in trigger
         ? [{ kind: 'pluginEvent', eventRef: trigger.eventRef, observationTransport: trigger.observationTransport }]
@@ -2011,13 +2013,16 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const storedEvents = rows.flatMap(row => row.triggers.flatMap(trigger => {
         const declaration = trigger.kind === 'action' && 'phase' in trigger
           ? createWorkflowActionTriggerEventDeclarationV1(trigger.phase)
-          : trigger.kind === 'pluginEvent' ? { event: trigger.eventRef, payloadSchema: trigger.payloadSchema ?? null } : undefined;
+          : trigger.kind === 'pluginEvent' ? { event: trigger.eventRef, payloadSchema: trigger.payloadSchema ?? null }
+            : readWorkflowSessionAttentionEventDeclarationV1(trigger);
         return declaration ? [{ automationId: row.id, triggerId: trigger.id, ...declaration }] : [];
       }));
       if (intendedTriggers === undefined) return storedEvents.map(({ event, payloadSchema }) => ({ event, payloadSchema }));
       const storedById = new Map(storedEvents.map(event => [JSON.stringify([event.automationId, event.triggerId]), event]));
       return readTriggerEventDeclarations(intendedTriggers.flatMap((input): (WorkflowTriggerEventDeclarationV1 | WorkflowIntendedPluginEventV1)[] => {
         if (input.kind === 'action') return [createWorkflowActionTriggerEventDeclarationV1(input.phase)];
+        const attention = readWorkflowSessionAttentionEventDeclarationV1(input);
+        if (attention) return [attention];
         if (input.kind !== 'pluginEvent') return [];
         if ('observationTransport' in input) return [input];
         const saved = storedById.get(JSON.stringify([input.automationId, input.triggerId]));

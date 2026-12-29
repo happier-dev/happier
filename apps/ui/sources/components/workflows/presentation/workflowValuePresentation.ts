@@ -48,7 +48,9 @@ export function formatWorkflowReferenceScopeLabel(scope: WorkflowReferenceScope)
 /** An explicit name comes from loaded event facts; null keeps an unread Event neutral.
  * Omitted names preserve the condition category caller's existing wording until it supplies its loaded title. */
 export function formatWorkflowTriggerEventLabel(event: WorkflowTriggerEventIdentityV1, name?: string | null): string {
-    if ('kind' in event) return humanizeIdentifier(`${event.phase}Action`);
+    if ('kind' in event) {
+        return event.kind === 'action' ? humanizeIdentifier(`${event.phase}Action`) : t('workflows.triggers.kind.needsYou');
+    }
     const title = name?.trim();
     if (title) return title;
     return name === undefined ? humanizeIdentifier(event.localId)

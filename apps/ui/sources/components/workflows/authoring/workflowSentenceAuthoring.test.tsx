@@ -24,6 +24,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { readWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import { sessionAttentionAnswers } from '../../../../../../packages/protocol/src/workflows/__fixtures__/sessionAttentionAnswers.testkit';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -279,6 +280,68 @@ it('authors the mounted sentence through Actions without upgrading a refused tri
     expect(home.automations.creates).toHaveLength(0);
     expect(hook.getCurrent().failed).not.toBeNull();
     expect(hook.getCurrent().triggers.dirty).toBe(true);
+});
+
+it.each(['question', 'permission'] as const)('saves the starting request bindings for a %s response from the Session sheet', async kind => {
+    const home = await sourceHome();
+    const expected = sessionAttentionAnswers[kind];
+    const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
+    const { WorkflowTriggerSection } = await import('../triggers/WorkflowTriggerSection');
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const { AgentInputSelectionListPopover } = await import('@/components/sessions/agentInput/components/AgentInputSelectionListPopover');
+    const { WorkflowActionBlockEditor } = await import('../editor/WorkflowActionBlockEditor');
+    const subject = { kind: 'session', serverId: resolvePortableServerIdentityForRoutingId(home.lifetime.scope.serverId)!,
+        sessionId: 'lifetime-session' } as const;
+    const intent = createSessionWorkflowSentenceIntent({ name: 'Respond', session: { subject } });
+    if (intent === null) throw new Error('Expected Session intake');
+    const restorePopover = withPopoverWebGlobals();
+    try {
+        const screen = await renderScreen(<WorkflowSentenceBuilder anchorRef={createRef<View>()}
+            intent={intent} accountLifetime={home.lifetime} onRequestClose={() => {}} />, {
+            createNodeMock: element => element.type === 'View' ? {
+                addEventListener() {}, removeEventListener() {}, measureInWindow: callback => callback(0, 0, 300, 40),
+            } satisfies Pick<View, 'measureInWindow'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'> : null,
+        });
+        try {
+            const trigger = screen.findAllByType(WorkflowTriggerSection)[0]!.props.draft.adds[0]!;
+            const start = `workflow-builder-sentence-trigger:new:${trigger.clientId}-start`;
+            await screen.pressByTestIdAsync(start);
+            const starts = screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${start}-menu`)!;
+            expect(starts.props.items.map((item: { id: string }) => item.id)).toContain('session:needsYou');
+            await act(async () => starts.props.onSelect('session:needsYou'));
+            await screen.pressByTestIdAsync('workflow-builder-sentence-add-step');
+            const menu = 'workflow-builder-sentence-add-step-menu';
+            const { SelectionList } = await import('@/components/ui/selectionList');
+            const actionId = `${menu}-action:${expected.actionId}`;
+            const findAction = () => {
+                const palette = screen.findAllByType(AgentInputSelectionListPopover).find(node => node.props.testID === `${menu}-menu`);
+                const root = palette?.props.rootStep as React.ComponentProps<typeof SelectionList>['rootStep'] | undefined;
+                const actionMenu = root?.sections.flatMap(section => section.kind === 'static' ? section.options : [])
+                    .find(item => item.id === `${menu}-action`)?.openStep;
+                return typeof actionMenu === 'function' ? undefined : actionMenu?.sections
+                    .flatMap(section => section.kind === 'static' ? section.options : []).find(item => item.id === actionId);
+            };
+            await vi.waitFor(() => expect(findAction(), screen.getTextContent()).toBeDefined(), { timeout: 5000 });
+            await act(async () => { findAction()!.onSelect?.(); });
+            const editor = screen.findAllByType(WorkflowActionBlockEditor)[0]!;
+            expect(editor.props.block.input).toMatchObject({ requestId: expected.input.requestId });
+            const insert = `${editor.props.testIDPrefix}-action-${editor.props.block.id}-field-requestId-insert`;
+            const choices = screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${insert}-list`)!;
+            expect(choices.props.items.map((item: { id: string }) => item.id)).toEqual(expect.arrayContaining(
+                ['sourceSessionId', 'sourceTurnId', 'requestId', 'requestKind', 'occurredAt'].map(field =>
+                    JSON.stringify({ ...expected.input.requestId, path: [field] })),
+            ));
+            const answer: WorkflowActionLeafV1['input'] = kind === 'question' ? { answers: { kind: 'literal' as const, value: [{ question: 'native-question', values: ['native-yes'] }] } }
+                : { decision: { kind: 'literal' as const, value: 'deny' } };
+            await act(async () => editor.props.onChangeBlock({ ...editor.props.block, input: { ...editor.props.block.input, ...answer } }));
+            await screen.pressByTestIdAsync('workflow-builder-save');
+            await vi.waitFor(() => expect(home.automations.creates, screen.getTextContent()).toHaveLength(1));
+            const definitionId = home.automations.creates[0]?.workflowDefinitionId;
+            expect(definitionId).toBeTruthy();
+            const saved = await getWorkflowDefinition({ definitionId: definitionId!, accountLifetime: home.lifetime });
+            expect(saved.definition.blocks).toMatchObject([{ ...expected, id: editor.props.block.id }]);
+        } finally { await screen.unmount(); }
+    } finally { restorePopover(); }
 });
 
 it('undoes and redoes each Quick Sentence Decision filter as one authored row', async () => {
