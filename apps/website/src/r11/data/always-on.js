@@ -151,12 +151,12 @@ export default {
       type: 'custom',
       id: 'where',
       title: 'Leave your own light on.<br>Or use the street lamp.',
-      lede: 'Run it on your own machine, or let Happier Cloud run it. The same channels, webhooks, monitors and automations come either way, and you can switch whenever you&nbsp;like.',
+      lede: 'Run it on your own machine, or let Happier Cloud run it. The same webhooks, monitors and automations come either way, and you can switch whenever you&nbsp;like.',
       ...scene(moths, [
         ['Your own always-on machine', 'A Mac mini, home server or VPS you keep on. It listens while that machine is on, at no cost and with no limits.'],
         ['Everything stays with you', 'Run Happier there and keep every trigger, monitor and credential on your own hardware, tokens and secrets too.'],
         ['Let Happier Cloud run it', 'Happier keeps listening around the clock, even while every machine sleeps, and wakes the cloud machine you choose.'],
-        ['Nothing to maintain', 'No box to keep online, no setup, no ports to open and no ingress to maintain. Your Workflows stay the same.'],
+        ['Nothing to maintain', 'No box to keep online, no ports to open and no ingress to maintain. Your Workflows stay the same.'],
       ]),
     },
 
@@ -195,7 +195,7 @@ export default {
         ],
         [
           'Can I switch between running it myself and letting Happier Cloud run it?',
-          'Yes. Your workflows, channels, and provider connections follow the same Happier configuration. You can move the listener onto your own machine or hand it to Happier Cloud without rebuilding your automations.',
+          'Yes. Your workflows, channels, and provider connections follow the same Happier configuration. You can move the listener onto your own machine or hand it to Happier Cloud without rebuilding your automations. Your own Slack app or Discord bot is the exception: it only hears messages while a computer of yours is on. To have messages wake a cloud machine, connect Slack or Discord through your Home’s app, or Telegram with a bot.',
         ],
       ],
     },
