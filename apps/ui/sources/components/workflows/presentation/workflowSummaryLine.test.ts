@@ -8,6 +8,7 @@ vi.mock('@/text', async () => {
   });
 });
 
+import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { createWorkflowEditorDraft, type WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { formatWorkflowConditionSentence } from './workflowConditionPresentation';
 import { formatWorkflowSummaryLine, formatWorkflowSummaryStepName } from './workflowSummaryLine';
@@ -31,6 +32,12 @@ describe('formatWorkflowSummaryLine', () => {
     const draft = createWorkflowEditorDraft({ draftId: 'd', name: 'Review', blocks: [block] });
     expect(formatWorkflowSummaryLine(draft, { trigger: null })).toBe(label);
     expect(formatWorkflowSummaryStepName(block)).toBe(label);
+  });
+
+  it('names a mentioned file as its chip does and does not end the sentence inside its name', () => {
+    const file = { kind: MENTION_KIND_V1.file, ref: buildMentionRefForKindV1(MENTION_KIND_V1.file, 'docs/launch-plan.md'), token: '@docs/launch-plan.md', label: 'launch-plan.md' };
+    const block = step('update', undefined, `Update ${file.token} with the dates. Keep it short.`);
+    expect(formatWorkflowSummaryStepName({ ...block, document: { ...block.document, references: [file] } })).toBe('update launch-plan.md with the dates');
   });
 
   it('reads when it runs, then each top-level step, as one line', () => {

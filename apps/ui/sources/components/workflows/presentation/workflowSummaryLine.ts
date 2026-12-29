@@ -44,7 +44,7 @@ function readSummaryPart(block: WorkflowBlock): string | null {
     const name = block.name?.trim();
     if (name) return name;
     if (block.kind === 'step' || block.kind === 'wait') {
-        return readWorkflowPromptPreview(block.document.text, 'firstSentence');
+        return readWorkflowPromptPreview(block.document, 'firstSentence');
     }
     return workflowBlockReferenceLabel(block);
 }

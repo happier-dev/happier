@@ -502,7 +502,7 @@ function WorkflowBlockList(
         // A summary shows the written prompt (up to three lines at rest); an unwritten one keeps its composer.
         const summary =
           summarized(block) && (block.kind === 'step' || block.kind === 'wait')
-            ? readWorkflowPromptPreview(block.document.text, 'full')
+            ? readWorkflowPromptPreview(block.document, 'full')
             : null;
         const container =
           block.kind === 'parallel' ||

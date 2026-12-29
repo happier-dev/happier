@@ -1,10 +1,8 @@
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import type { ArmedWorkflowFailingStepV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows';
-import { readWorkflowSetupInstallPackagesV1, workflowStepPromptLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
+import { projectWorkflowPromptLabelsV1, readWorkflowSetupInstallPackagesV1, workflowStepPromptLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
-import { scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
-import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { t } from '@/text';
 import { resolveWorkflowActionTitle } from './workflowActionPresentation';
 
@@ -134,26 +132,11 @@ export function resolveWorkflowUnnamedHeading(block: WorkflowBlock): WorkflowUnn
   }
 }
 
-/** Read the authored prompt with embedded references shown as their labels. */
-export function readWorkflowPromptPreview(text: string, extent: 'full' | 'firstSentence'): string | null {
-  const prompt = text.trim();
-  let end: number | undefined;
-  if (extent === 'firstSentence') {
-    const punctuation = /[.!?\n]/gu;
-    let boundary = punctuation.exec(prompt);
-    if (boundary !== null) {
-      // Only punctuation in the surrounding prompt can end the sentence.
-      for (const token of scanInlineReferenceTokensV1(prompt)) {
-        if (boundary === null || boundary.index < token.start) break;
-        if (boundary.index < token.end) {
-          punctuation.lastIndex = token.end;
-          boundary = punctuation.exec(prompt);
-        }
-      }
-    }
-    end = boundary?.index;
-  }
-  return projectInlineReferenceLabelsV1(prompt.slice(0, end)).trim() || null;
+/** Read the authored prompt with its mentions under their chip labels. A dot inside a word ("plan.md") ends no sentence. */
+export function readWorkflowPromptPreview(document: WorkflowStep['document'], extent: 'full' | 'firstSentence'): string | null {
+  const prompt = projectWorkflowPromptLabelsV1(document).trim();
+  const end = extent === 'firstSentence' ? prompt.search(/[.!?](?=\s|$)|\n/u) : -1;
+  return (end < 0 ? prompt : prompt.slice(0, end)).trim() || null;
 }
 
 function firstWorkflowStep(blocks: readonly WorkflowBlock[]): WorkflowStep | null {

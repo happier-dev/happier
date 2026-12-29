@@ -128,16 +128,21 @@ export function workflowStepPromptLabel(step: Pick<WorkflowStep, 'document'>): s
 function workflowPromptTextLabel(text: string, references: readonly MentionRefV1[]): string | null {
   const firstLine = text.trimStart().split(/\r?\n/u, 1)[0]!.trimEnd();
   if (!firstLine) return null;
+  const label = projectWorkflowPromptLabelsV1({ text: firstLine, references });
+  // Preserve the existing visual bound without changing the authored prompt.
+  return label.length > 60 ? `${label.slice(0, 60)}…` : label;
+}
+
+/** A prompt as a person reads it: every mention under the words its chip shows. */
+export function projectWorkflowPromptLabelsV1({ text, references }: Readonly<{ text: string; references: readonly MentionRefV1[] }>): string {
   let label = '';
   let cursor = 0;
-  for (const reference of placePositionlessComposerReferences({ text: firstLine, references })) {
-    label += projectInlineReferenceLabelsV1(firstLine.slice(cursor, reference.start));
+  for (const reference of placePositionlessComposerReferences({ text, references })) {
+    label += projectInlineReferenceLabelsV1(text.slice(cursor, reference.start));
     label += readComposerReferenceChipLabelV1(reference) ?? reference.token;
     cursor = reference.end;
   }
-  label += projectInlineReferenceLabelsV1(firstLine.slice(cursor));
-  // Preserve the existing visual bound without changing the authored prompt.
-  return label.length > 60 ? `${label.slice(0, 60)}…` : label;
+  return label + projectInlineReferenceLabelsV1(text.slice(cursor));
 }
 
 /** An unnamed Run names its first executable leaf and the remaining authored steps. */
