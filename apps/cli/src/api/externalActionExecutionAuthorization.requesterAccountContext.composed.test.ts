@@ -5047,7 +5047,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(openExternalActionRequesterAccountContextV1(address)).toBeNull();
     const opened = openExternalActionRequesterAccountContextV1({ ...address, installationXWing: receiver.opener });
     expect(opened?.credentials.token === tokenOnAliceMachine).toBe(true);
-    expect(opened?.runSignIns?.startContentOmissions).toEqual(omitted ? ['skill', 'prompt_library', 'mcp_server'] : undefined);
+    // The person's readable tool server travels with the Run; a Skill and a prompt nobody can open are named instead.
+    expect(opened?.runSignIns?.startContentOmissions).toEqual(omitted ? ['skill', 'prompt_library'] : undefined);
+    if (omitted) expect(JSON.stringify(opened?.runSignIns?.startContent)).toContain(tool.name);
     if (namesProvider) {
       expect(opened?.runSignIns?.defaultsByAgentTargetKey).toEqual({});
       expect(opened?.runSignIns?.accounts.map(({ account }) => account)).toEqual(both ? [account, poolAccount] : []);
