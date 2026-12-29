@@ -2,7 +2,7 @@ import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionE
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import type { ExternalActionSignedAuthenticationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionSignedAuthenticationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createDaemonExternalActionContributedApprovalReplay } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
@@ -515,7 +515,7 @@ it.each<SessionAskCase>([
         causalPermissionAuthority, externalActionTarget: target, actionRequestAttributionV1,
         sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'turn', via: 'action' },
         originalActionEnvelope,
-        externalActionExecutionAuthorization: { v: 1, token: 'ask-origin', binding: {
+        externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'ask-origin', binding: {
             serverIdentityId, accountId: 'custodian', custodianAccountId: 'custodian', machineId, installationId, actionId: rootActionId, requestId, target,
             authentication, accountEncryptionMode: accountMode,
             ...(originalActionEnvelope.v === 2 && originalActionEnvelope.machineRuntimeDemand
@@ -523,7 +523,7 @@ it.each<SessionAskCase>([
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope),
             sessionActionOrigin: { v: 1, caller, sourceTurnId: 'turn', callerPermissionMode: 'default', causalPermissionAuthority, requestId, actionRequestAttributionV1 },
             sessionActionSource: { machineId, installationId },
-        } },
+        } }),
         signExternalActionApprovalInput: args => signExternalActionApprovalInputV1({ ...args,
             authorizationToken: args.authorization.token, privateKey: keys.secretKey }),
     };

@@ -18,6 +18,7 @@ import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from 
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { projectConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
+import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 import { createServerScopedMachineRpcBoundaryMock } from '@/dev/testkit/mocks/serverScopedRpc';
 import { buildMachineAgentInventoryDescriptors, type MachineAgentInventoryItem } from '@happier-dev/protocol/capabilities';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -87,7 +88,9 @@ const installed: MachineAgentInventoryItem = {
 
 // What a daemon projects for the installed Codex plugin: its own manifest, so the launches are the ones it declares.
 function codexProjection(hasService: boolean) {
-  const descriptor = CODEX_MANIFEST.contributes?.connectedAccountDescriptors?.find(entry => entry.id === codexService.localId)!;
+  const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse(
+    CODEX_MANIFEST.contributes?.connectedAccountDescriptors?.find(entry => entry.id === codexService.localId),
+  );
   return PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: hasService ? {
     connectedAccounts: { family: 'connectedAccounts', entriesById: {
       'happier.agent.codex/openai-codex': projectConnectedAccountDescriptorV1({

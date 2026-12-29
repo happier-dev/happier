@@ -1039,7 +1039,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
         const response = await fetch(`http://127.0.0.1:${address.port}${request.pathAndQuery}`, {
           method: request.method,
           headers: request.headers,
-          body: request.body,
+          body: request.body && Uint8Array.from(request.body),
           // The genuine fetch boundary accepts the same native signal; its
           // installed overload uses a legacy global AbortSignal declaration.
           signal: request.signal as NonNullable<Parameters<typeof fetch>[1]>['signal'],
@@ -1742,7 +1742,7 @@ it('serves only finite GitHub watcher reads through the signed machine/1 broker 
   let nowMs = 150;
   let shared = true;
   const shareAdmission = createTeamCredentialShareAdmission({ read: async () => ({ mode: 'e2ee', shares: {
-    v: 1, kind: 'team_credential_shares', shares: shared ? [{ statement: { v: 1, teamIds: [grant.payload.teamId] },
+    v: 1, kind: 'team_credential_shares', shares: shared ? [{ statement: { v: 1, teamIds: [authority.payload.teamId] },
       resourceId: grant.payload.resourceId, source: projectTeamCredentialShareSourceV1(source), routes: ['brokered'],
       unencryptedRecipients: false }] : [] } }) });
   const runtime = await startDaemonProviderBrokerRuntime({
@@ -2778,7 +2778,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         if (options.sourceReconnectRequired?.()) throw new ConnectedAccountSourceReconnectRequiredError();
         const response = await fetch(`http://127.0.0.1:${address.port}${request.pathAndQuery}`, {
           method: request.method,
-          body: request.body,
+          body: request.body && Uint8Array.from(request.body),
           // Preserve the native signal across the legacy fetch type boundary.
           signal: request.signal as NonNullable<Parameters<typeof fetch>[1]>['signal'],
         });
@@ -3360,7 +3360,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       };
       const readOffer = (brokerModelId: string) => projectTeamCredentialCatalogModels({
         // The Home's Machine transport hands its real request to the custodian.
-        forwardRpcForUser: async ({ params }) => {
+        forwardRpcForUser: async ({ params }: { params: unknown }) => {
           const request = DaemonProviderModelProjectionRequestV1Schema.parse(params);
           if (!request.connectedPoolShare) throw new Error('Missing pool share');
           const { teamId, resourceId, modelId, sourceRevision } = request.connectedPoolShare;

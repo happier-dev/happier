@@ -641,7 +641,7 @@ describe('SessionCollaborationSurface', () => {
         const row = buildSessionListRenderableFromSession(
             createSessionFixture({ id: 'same-id', serverId: home.id, metadata }),
             undefined,
-            [{ kind: 'user-text', id: 'first', createdAt: 1, text: 'Release notes' }],
+            [{ kind: 'user-text', id: 'first', localId: null, createdAt: 1, text: 'Release notes' }],
         );
         storage.setState((state) => ({
             sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [home.id]: { 'same-id': row } },

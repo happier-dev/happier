@@ -186,7 +186,10 @@ describe('ordinary CLI private Account content after two replacements', () => {
         const operationContext = createOperation(credentials);
         if (ordinaryRead) {
           const reopened = await read(operationContext);
-          expect(reopened.status === 'ready' && reopened.content.value === value).toBe(true);
+          if (reopened.status !== 'ready' || !('value' in reopened.content)) {
+            throw new Error('Expected the reopened scalar Saved Secret');
+          }
+          expect(reopened.content.value).toBe(value);
           await expect(read(createOperation({ ...installed, credentialProvenance: 'api_token' })))
             .rejects.toMatchObject({ reason: 'reference_unavailable' });
           expect(state.historyReads).toBe(1);
