@@ -7,7 +7,6 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { readSessionModelRefProviderConnectionId, type SessionModelRef, type SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams';
-import type { TeamCredentialResourceRefV1 } from '@happier-dev/protocol/teams/credentials/resourceRefV1';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
@@ -26,6 +25,7 @@ import { projectTeamCredentialLaunchFailure, SessionTeamCredentialLaunchUnavaila
 import type { NormalizedSessionTeamCredentialLaunch } from './sessionTeamCredentialLaunch';
 
 type PoolTarget = Parameters<ReadPoolTeamModels>[0]['target'];
+type PoolMemberCredential = NonNullable<ReturnType<typeof readActiveTeamCredentialGroupMember>>['teamCredential'];
 type PurposeTarget = QualifiedConnectedAccountPurposeBindingV1['target'];
 
 /** The model choice is the person's pool itself, or a saved gateway that can spend pools. */
@@ -46,7 +46,7 @@ export async function readPoolActiveTeamCredential(input: PoolChoice & Readonly<
     /** Asked only when the choice can spend a pool. */
     openHome: () => Promise<Readonly<{ token: string; homeDomainAction: ActionExecutorDeps['homeDomainAction'] }>>;
     signal?: AbortSignal;
-}>): Promise<TeamCredentialResourceRefV1 | null> {
+}>): Promise<PoolMemberCredential | null> {
     const { ref, signal } = input;
     const connectionId = readSessionModelRefProviderConnectionId(ref);
     const connection = connectionId === null ? undefined
@@ -84,7 +84,7 @@ export async function readPoolActiveTeamCredential(input: PoolChoice & Readonly<
     }
 }
 
-async function readPoolTeamCredential(token: string, pool: Pick<PoolTarget, 'service' | 'groupId'>, signal?: AbortSignal): Promise<TeamCredentialResourceRefV1 | null> {
+async function readPoolTeamCredential(token: string, pool: Pick<PoolTarget, 'service' | 'groupId'>, signal?: AbortSignal): Promise<PoolMemberCredential | null> {
     const group = await createSpawnBindingAccountApi({ token }).readGroup({ service: pool.service, groupId: pool.groupId, ...(signal ? { signal } : {}) });
     const active = group ? readActiveTeamCredentialGroupMember(group) : undefined;
     return active && 'teamCredential' in active ? active.teamCredential : null;
@@ -184,7 +184,7 @@ export async function resolvePoolRunTeamAccount(input: Parameters<typeof readPoo
  * The pool stays their choice; the result only says what pays for this start.
  */
 export async function preparePoolTeamCredentialLaunch(input: Readonly<{
-    active: TeamCredentialResourceRefV1;
+    active: PoolMemberCredential;
     ref: SessionModelRef;
     connectedServices: ConnectedServiceBindingsV2 | null;
     lease: PluginRuntimeRegistryLease;

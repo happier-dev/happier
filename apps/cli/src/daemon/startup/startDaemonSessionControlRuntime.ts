@@ -1379,7 +1379,7 @@ export async function startDaemonSessionControlRuntime(
     openTeamCredentialProviderBinding?: (
       input: Readonly<{
         sessionId?: string;
-        teamId: string;
+        teamId: TeamCredentialProviderModelSelectionV1['teamId'];
         resourceId: string;
         expectedResourceRevision: number;
         deliveryMode: TeamCredentialProviderModelSelectionV1['deliveryMode'];
@@ -16094,7 +16094,7 @@ export async function startDaemonSessionControlRuntime(
                 finishRequesterCustody = undefined;
                 const result = await withSessionAccountHome(requester, async () => {
                   const binding = await (async (): Promise<Readonly<{
-                    teamId: string;
+                    teamId: TeamCredentialProviderModelSelectionV1['teamId'];
                     deliveryMode: TeamCredentialProviderModelSelectionV1['deliveryMode'];
                     expectedResourceRevision: number;
                     nativeDelivery?: TeamCredentialProviderModelSelectionV1['nativeDelivery'];
@@ -16121,7 +16121,7 @@ export async function startDaemonSessionControlRuntime(
                       && teamBinding.deliveryMode === 'brokered'
                       && operation.expectedResourceRevision < teamBinding.expectedResourceRevision;
                     if (teamBinding.expectedResourceRevision !== operation.expectedResourceRevision && !canRefreshRevision) return null;
-                    const teamId = teamBinding.teamId ?? tracked.spawnOptions?.primaryTeamId;
+                    const teamId = teamBinding.teamId === undefined ? tracked.spawnOptions?.primaryTeamId : teamBinding.teamId;
                     const launched = tracked.spawnOptions?.teamCredentialBindings?.find(candidate =>
                       candidate.slot.kind === 'provider_model' && candidate.resourceId === operation.resourceId
                       && (teamBinding.deliveryMode !== 'direct'
@@ -16134,7 +16134,7 @@ export async function startDaemonSessionControlRuntime(
                         && launchRef.teamId === teamId ? launchRef : undefined;
                     const selection = teamBinding.providerModelSelection ?? retainedModel
                       ?? (launched?.resourceId ? launched.providerModelSelection : undefined);
-                    if (typeof teamId !== 'string'
+                    if (teamId === undefined
                       || selection?.agentTargetKey !== operation.agentTargetKey
                       || (teamBinding.deliveryMode !== 'brokered' && selection.modelId !== operation.modelId)) return null;
                     const application = teamBinding.deliveryMode === 'direct' ? teamBinding.providerModelSelection?.application : undefined;

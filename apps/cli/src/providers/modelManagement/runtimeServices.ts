@@ -3,6 +3,7 @@ import { isSharedConnectionRefusalCodeV1 } from '@happier-dev/protocol/providers
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import type { z } from 'zod/mini';
 import { randomUUID } from 'node:crypto';
+import type { TeamCredentialResourceRefV1 } from '@happier-dev/protocol/teams/credentials/resourceRefV1';
 import { logProviderUnexpectedFailure } from '@/providers/diagnostics';
 import { isConnectedAccountSourceReconnectRequiredError, preserveConnectedAccountSourceHealthFailure } from '@/daemon/connectedServices/purposeBindings/sourceHealth';
 import { providerErrorFromRpcFailure } from '@happier-dev/protocol/providers/errors';
@@ -292,7 +293,7 @@ export type RuntimeProviderModelManagementServices = Readonly<{
   ): Promise<DaemonProviderTeamCredentialBrokerEligibilityResponseV1>;
   resolveTeamCredentialBrokerSourceSelection(request: Readonly<{
     machineId: string;
-    teamId: string;
+    teamId: TeamCredentialResourceRefV1['teamId'];
     resourceId: string;
     expectedResourceRevision: number;
     source: Extract<TeamCredentialSourceBindingV1, { kind: 'provider_connection' }>;
@@ -1692,7 +1693,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
   };
 
   /** A Home request that names a share gets the same answer the share's use would get. */
-  const admitShareForSourceRead = async (request: Readonly<{ teamId: string; resourceId: string;
+  const admitShareForSourceRead = async (request: TeamCredentialResourceRefV1 & Readonly<{
     source: TeamCredentialSourceBindingV1 }>, route: 'brokered' | null) => {
     if (!input.teamCredentialShareAdmission) return 'source_unavailable' as const;
     try {

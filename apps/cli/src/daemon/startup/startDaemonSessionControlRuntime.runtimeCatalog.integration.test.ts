@@ -5350,7 +5350,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const agentTargetKey = 'agent:acme.plugin/acme-agent';
         const parentOn = (
             resourceId: string,
-            teamId: string,
+            teamId: string | null,
             modelId: string,
         ): SpawnSessionOptions => ({
             directory: '/workspace',
@@ -5503,6 +5503,26 @@ describe('startDaemonSessionControlRuntime', () => {
                 resourceId: 'resource-c',
                 agentId: 'acme-agent',
             }));
+
+            // A selected personal share belongs to the Run independently of the Session's Team.
+            await expect(open({ ...runB, teamId: null })).resolves.toMatchObject({ ok: true });
+            expect(openTeamCredentialProviderBinding).toHaveBeenLastCalledWith(expect.objectContaining({
+                teamId: null, resourceId: 'resource-b', agentId: 'run-agent',
+            }));
+
+            // After a parent edit, an inheriting Run and a Session reopen the personal share Home accepted.
+            tracked.spawnOptions = { ...parentOn('resource-friend', null, 'model-friend'), primaryTeamId: 'team-c' };
+            const friend = { resourceId: 'resource-friend', expectedResourceRevision: 3, agentTargetKey, modelId: 'model-friend' };
+            await expect(open({ ...friend, consumer: { kind: 'execution_run', executionRunId: 'run-inherits-friend' },
+                agentId: 'acme-agent' })).resolves.toMatchObject({ ok: true });
+            expect(openTeamCredentialProviderBinding).toHaveBeenLastCalledWith(expect.objectContaining({
+                teamId: null, resourceId: 'resource-friend',
+            }));
+            await expect(open(friend)).resolves.toMatchObject({ ok: true });
+            expect(openTeamCredentialProviderBinding).toHaveBeenLastCalledWith(expect.objectContaining({
+                teamId: null, resourceId: 'resource-friend',
+            }));
+            tracked.spawnOptions = parentOn('resource-c', 'team-c', 'model-c');
 
             // The Session's own open is still decided only by the binding its Home accepted.
             const notCurrent = { code: 'team_credential_provider_selection_not_current' };

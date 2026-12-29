@@ -469,13 +469,10 @@ const PROVIDER_BINDING_OPERATIONS = [
     modelId: OpaqueIdSchema,
     consumer: z.optional(asHostProtocolZod(ProviderBrokerRuntimeConsumerV1Schema)),
     /**
-     * An Execution Run's own accepted selection (`PLAN.md` §2.3): its Team
-     * and route travel with it, because a Run selected from the Home-wide
-     * catalog need not share its parent Session's binding. Only an
-     * `execution_run` consumer may carry them, and only together; a Session,
-     * or a Run that selected nothing, is bound by its tracked Session.
+     * A Run's own selection carries its scope (null for a personal share)
+     * and route. Omission leaves the Session's accepted binding in effect.
      */
-    teamId: z.optional(OpaqueIdSchema),
+    teamId: z.optional(z.nullable(OpaqueIdSchema)),
     deliveryMode: z.optional(TeamCredentialRouteV1Schema),
     /**
      * The Agent an `execution_run` consumer runs, which need not be its

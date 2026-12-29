@@ -113,7 +113,7 @@ describe('attached Execution Run Team credential binding (composed runner → da
         reloadConfiguration();
     });
 
-    it('refuses an inheriting Run of a DIRECT Team parent typed, and never launches it natively', async () => {
+    it.each(['team-d', null])('requires an explicit Direct share for an attached Run (scope %s)', async (teamId) => {
         const journey = await composeAttachedRunJourney({
             cleanups,
             parentDeliveryMode: 'direct',
@@ -155,12 +155,15 @@ describe('attached Execution Run Team credential binding (composed runner → da
         const ownDirect = await startRun('run-own-direct', {
             kind: 'team_credential_provider_model',
             resourceId: 'resource-d',
-            teamId: 'team-d',
+            teamId,
             expectedResourceRevision: 2,
             agentTargetKey: RUN_AGENT_TARGET_KEY,
             modelId: 'model-d' as TeamCredentialProviderModelSelectionV1['modelId'],
             deliveryMode: 'direct',
         });
+        expect(runOpenOperations()).toEqual([expect.objectContaining({
+            teamId, resourceId: 'resource-d', deliveryMode: 'direct',
+        })]);
         expect(runAgent.launches.at(-1)).toMatchObject({
             runId: 'run-own-direct',
             env: { [PUBLIC_HANDOFF_AGENT_PROVIDER_ENV_KEY]: 'scoped-direct-resource-d' },

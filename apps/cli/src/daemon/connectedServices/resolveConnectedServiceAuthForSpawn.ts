@@ -7,7 +7,6 @@ import { isQualifiedConnectedAccountProfileActiveV4 } from '@happier-dev/protoco
 import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
 import type { AccountSettings, ConnectedAccountServiceKey, ConnectedServiceCredentialRecordV1, ConnectedServiceCredentialRevisionV1, ConnectedServiceId, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountServiceRef, QualifiedConnectedAccountPurposeBindingV1, RuntimeDescriptorV1 } from '@happier-dev/protocol';
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import type { TeamCredentialResourceRefV1 } from '@happier-dev/protocol/teams/credentials/resourceRefV1';
 import type { ConnectedServiceCredentialReconnectCauseV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 
 import type { CatalogAgentId } from '@/agent/catalog/ids';
@@ -668,7 +667,7 @@ async function maybeSelectGroupActiveProfileForSpawn(params: Readonly<{
 }
 
 type TeamGroupMemberAdmission = (input: Readonly<{
-  resource: TeamCredentialResourceRefV1;
+  resource: NonNullable<ReturnType<typeof readActiveTeamCredentialGroupMember>>['teamCredential'];
   service: QualifiedConnectedAccountServiceRef;
 }>) => Promise<Readonly<{
   selection: Extract<ConnectedServiceBindingSelection, { kind: 'team_resource' }>;

@@ -191,9 +191,7 @@ type TargetActionConnectedAccountOperationBinding = Readonly<{
     dispose(): void;
 }>;
 
-export type BrokeredActionCustodianGrant = Readonly<{
-    teamId: string;
-    resourceId: string;
+export type BrokeredActionCustodianGrant = import('@happier-dev/protocol/teams/credentials/resourceRefV1').TeamCredentialResourceRefV1 & Readonly<{
     purpose: import('@happier-dev/protocol').QualifiedConnectedAccountPurposeV1;
     source: import('@happier-dev/protocol/teams/credentials/sourceBindingV1').TeamCredentialSourceBindingV1;
 }>;

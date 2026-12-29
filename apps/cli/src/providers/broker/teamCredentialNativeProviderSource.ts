@@ -20,7 +20,7 @@ import {
 
 /** Host-private current Home/source facts; never accepted from an Action operand. */
 export type TeamCredentialNativeProviderSourceAuthority = Readonly<{
-  teamId: string;
+  teamId: NonNullable<TeamCredentialResourceSummaryV1['teamId']>;
   resourceId: string;
   resourceRevision: number;
   custodianAccountId: string;
