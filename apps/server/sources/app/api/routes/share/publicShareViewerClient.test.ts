@@ -1067,17 +1067,21 @@ describe("isolated public viewer browser boundary", () => {
         await vi.waitFor(() => expect(elements.find(element => element.tag === 'p')?.textContent).toContain('This link is no longer available.'));
         expect(elements.find(element => element.tag === 'h1')?.textContent).toBe('Shared content');
         expect(openedTexts(elements)).toEqual([]);
+        expect(elements.find(element => element.tag === 'button')).toBeUndefined();
         expect(fetch.mock.calls[0]?.[1]).toMatchObject({ credentials: 'omit', redirect: 'error' });
     });
 
-    it('lets a guest retry a rate-limited visit from the served browser viewer', async () => {
+    it.each([
+        [429, 'Too many requests'],
+        [504, 'The shared content could not be reached'],
+    ] as const)('lets a guest retry a first-open HTTP %s from the served browser viewer', async (status, notice) => {
         const { elements, document } = createBrowserBoundary();
         const fetch = vi.fn<BrowserFetchBoundary>()
-            .mockResolvedValueOnce(new Response('{"error":"public_share_unavailable"}', { status: 429 }))
+            .mockResolvedValueOnce(new Response(null, { status }))
             .mockResolvedValueOnce(new Response(JSON.stringify(plain)));
         runInNewContext(viewerBrowserScript, { document, location, fetch, TextEncoder, TextDecoder, URL, URLSearchParams, crypto: globalThis.crypto, Uint8Array,
             addEventListener() {} });
-        await vi.waitFor(() => expect(elements.find(element => element.tag === 'p')?.textContent).toContain('Too many requests'));
+        await vi.waitFor(() => expect(elements.find(element => element.tag === 'p')?.textContent).toContain(notice));
         const retry = elements.find(element => element.tag === 'button');
         expect(retry?.textContent).toBe('Try again');
         expect(fetch).toHaveBeenCalledOnce();

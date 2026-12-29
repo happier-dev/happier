@@ -50,7 +50,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     const document = panel.ownerDocument;
     const { client, signal } = input;
     let review: PublicShareReviewOpenV1 | null = input.review;
-    let comments: PublicShareGuestComment[] = [];
+    let comments: readonly PublicShareGuestComment[] = [];
     let nextBeforeSeq: number | null = null;
     let loaded = false;
     let anchors: ArtifactReviewAnchorsV1 | null = null;
@@ -231,8 +231,9 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             fail(failure);
             return;
         }
-        // The write refusal also covers view-only review and individual missing comments. Read the current policy.
+        // The write refusal also covers view-only review and individual missing comments. Its read supersedes any pending refresh.
         const lastReview = review;
+        refreshing = null;
         review = null;
         const result = await client.list();
         if (signal.aborted) return;
@@ -589,7 +590,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                 field.setSelectionRange(activeDraft.selectionStart, activeDraft.selectionEnd, activeDraft.selectionDirection);
             }
         }
-        if (nextBeforeSeq !== null) list.append(listButton('Load earlier comments', () => { void load(nextBeforeSeq!); }, { 'data-comments-more': '' }));
+        if (nextBeforeSeq !== null) list.append(listButton('Load earlier comments', () => { void loadEarlier(nextBeforeSeq!); }, { 'data-comments-more': '' }));
         if (!client.readable) footer.replaceChildren(element('p', { 'data-comments-note': '' }, 'Comments on this link can’t be opened with this key.'));
         else if (review?.commentMode === 'open') {
             if (composer.parentNode !== footer) footer.replaceChildren(composer);
@@ -617,12 +618,11 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         thread?.setAttribute('aria-current', 'true');
         publishPins();
     }
-    async function load(beforeSeq?: number) {
+    async function loadEarlier(beforeSeq: number) {
         const reviewAtRequest = review;
         const result = await client.list(beforeSeq);
-        if (signal.aborted || review !== reviewAtRequest || (beforeSeq !== undefined && beforeSeq !== nextBeforeSeq)) return;
-        if (!result.ok) fail(result.failure, beforeSeq === undefined ? 'newest' : 'earlier');
-        else if (beforeSeq === undefined) acceptNewest(result.value, reviewAtRequest);
+        if (signal.aborted || review !== reviewAtRequest || beforeSeq !== nextBeforeSeq) return;
+        if (!result.ok) fail(result.failure, 'earlier');
         else {
             if (typeof notice === 'object') notice = null;
             if (!sameReviewPolicy(reviewAtRequest, result.value.review)) {
@@ -637,7 +637,6 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             nextBeforeSeq = result.value.nextBeforeSeq;
             if (nextBeforeSeq === null) discardMissingDrafts();
         }
-        loaded = true;
         render();
     }
 
@@ -665,11 +664,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     }
 
     function acceptNewest(newest: PublicShareReviewPage, previous: PublicShareReviewOpenV1 | null) {
-        // The first GET can have been taken before an acknowledged POST.
-        const acknowledged = loaded ? [] : comments.filter(comment => !newest.comments.some(row => row.id === comment.id));
         const previouslyVisible = comments;
-        comments = [...newest.comments, ...acknowledged];
-        // A refused write can read the comments before the first GET answers.
+        comments = newest.comments;
         loaded = true;
         const visibilityChanged = previous?.commentVisibility !== newest.review.commentVisibility;
         const rosterTarget = panel.querySelector<HTMLDialogElement>('[data-reactor-list]')?.dataset.reactorList;
@@ -693,13 +689,11 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         retryRead = false;
     }
 
-    /** Refresh the loaded range after a tab return, a write that superseded a read, or a paging policy change. */
+    /** Read the newest page on opening, or refresh through the loaded range. */
     function refresh(replacePending = false, overlappingRows = comments) {
         const pending = refreshing;
-        if (!loaded || signal.aborted || (!replacePending && (pending || writing))) return;
-        // Let pending work settle before reading again. Its superseded response cannot replace the panel.
-        const current = Promise.allSettled([pending, writing]).then(async () => {
-            if (signal.aborted || writing || refreshing !== current) return;
+        if (signal.aborted || (!replacePending && (pending || writing))) return;
+        async function read(): Promise<void> {
             let previous = review;
             const isCurrent = () => !signal.aborted && !writing && review === previous && refreshing === current;
             const restart = (page: PublicShareReviewPage) => {
@@ -708,16 +702,29 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                 return client.list();
             };
             const first = await client.list();
+            // An opening read must still settle if an overlapping write fails without changing the review.
+            let writeNotice: typeof notice = null;
+            if (!loaded && writing) {
+                await Promise.allSettled([writing]);
+                writeNotice = notice;
+            }
             if (!isCurrent()) return;
             const result = first.ok ? await readLoadedRange(first.value, previous, overlappingRows, isCurrent, restart) : first;
             if (!result || !isCurrent()) return;
             if (!result.ok) {
+                loaded = true;
                 fail(result.failure, 'newest');
             } else {
                 acceptNewest(result.value, previous);
+                notice ??= writeNotice;
             }
             render();
-        }).finally(() => {
+        }
+        // Start the opening read immediately. Later refreshes wait for the pending read and write.
+        const result = loaded || pending || writing ? Promise.allSettled([pending, writing]).then(() => {
+            if (!signal.aborted && !writing && refreshing === current) return read();
+        }) : read();
+        const current = result.finally(() => {
             if (refreshing === current) refreshing = null;
         });
         refreshing = current;
@@ -733,8 +740,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     ) {
         const newestIds = new Set(newest.comments.map(comment => comment.id));
         let cursor = newest.nextBeforeSeq;
-        // A shared row shows that the pages join, including a row written by this guest.
-        if (previous?.commentVisibility !== newest.review.commentVisibility
+        // The opening read has no earlier range to restore. Afterwards a shared row shows that the pages join.
+        if (!loaded || previous?.commentVisibility !== newest.review.commentVisibility
             || !overlappingRows.some(comment => newestIds.has(comment.id))) return { ok: true as const, value: newest };
 
         const admitted = [...newest.comments];
@@ -750,7 +757,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         return { ok: true as const, value: { ...newest, comments: admitted, nextBeforeSeq: cursor } };
     }
     render();
-    void load();
+    void refresh();
     document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'hidden') void refresh(); }, { signal });
 
     const pick = (pin: PublicShareReviewPin, label: string) => {

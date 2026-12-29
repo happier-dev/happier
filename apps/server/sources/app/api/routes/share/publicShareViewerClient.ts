@@ -67,6 +67,10 @@ function record(value: unknown): Record<string, unknown> | null {
     return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
+function isPublicShareNetworkFailure(status: number): boolean {
+    return status === 503 || status === 504;
+}
+
 export function readPublicSessionTranscriptText(messages: readonly PublicSessionOpenedMessage[]): string {
     return readPublishedSessionTranscript(messages).messages.flatMap(message => {
         if (message.kind === 'user-text' || message.kind === 'agent-text') return [readMessageDisplayText(message)];
@@ -96,7 +100,7 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
             ...(Object.keys(headers).length > 0 ? { headers } : {}),
         });
     } catch { return { status: "network_error" }; }
-    if (response.status === 503) return { status: "network_error" };
+    if (isPublicShareNetworkFailure(response.status)) return { status: "network_error" };
     if (response.status === 429) return { status: "rate_limited" };
     let raw: unknown;
     try { raw = await response.json(); } catch { return { status: response.ok ? "invalid_content" : "unavailable" }; }
@@ -192,7 +196,7 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
                     headers: { 'x-public-share-messages-access-token': share.messagesAccessToken! }, ...(signal ? { signal } : {}) }); }
                 catch { return { status: 'network_error' }; }
                 if (response.status === 429) return { status: 'rate_limited' };
-                if (!response.ok) return { status: response.status === 503 ? 'network_error' : 'unavailable' };
+                if (!response.ok) return { status: isPublicShareNetworkFailure(response.status) ? 'network_error' : 'unavailable' };
                 try {
                     const visual = StoredContentPublicShareVisualReadResponseV1Schema.parse(await response.json());
                     if (visual.messageId !== message.id || visual.encryptionMode !== share.encryptionMode

@@ -1909,20 +1909,54 @@ it("disables a second comment action while a reply is being sent", async () => {
   }
 });
 
-it("keeps a confirmed post when the first comments read arrives later", async () => {
+it("shows the first comments and says so when a post fails while they are read", async () => {
   const panel = document.createElement("aside");
   const controller = new AbortController();
   const first = createDeferred<Response>();
+  const post = createDeferred<Response>();
+  const theirs = { ...plainComment("theirs", "Another guest", 1), mine: false };
+  const fetch: typeof globalThis.fetch = async (_url, init) => init?.method === "POST" ? post.promise : first.promise;
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    const form = panel.querySelector("form")!;
+    form.querySelector<HTMLInputElement>('input[autocomplete="name"]')!.value = "Guest";
+    const text = form.querySelector("textarea")!;
+    text.value = "Not sent yet";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    first.resolve(Response.json({ ...openReview, nextBeforeSeq: null, comments: [theirs] }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    post.resolve(Response.json({ error: "gateway_timeout" }, { status: 504 }));
+    await vi.waitFor(() => expect(panel.textContent).toContain("Another guest"));
+    expect(panel.textContent).toContain("Happier could not be reached");
+    expect(text.value).toBe("Not sent yet");
+  } finally {
+    controller.abort();
+  }
+});
+
+it.each(["post", "edit", "delete"] as const)("keeps a confirmed %s when the first comments read arrives later", async change => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const first = createDeferred<Response>();
+  const fresh = createDeferred<Response>();
   const earlier = plainComment("existing", "Earlier comment", 1);
   const posted = plainComment("posted", "Comment just posted", 2);
+  const edited = plainComment("posted", "Updated comment", 2);
+  const page = (comments: readonly (typeof posted)[]) => Response.json({ ...openReview, nextBeforeSeq: null, comments });
   let reads = 0;
   const fetch: typeof globalThis.fetch = async (_url, init) => {
     if (init?.method === "POST") {
       const body = JSON.parse(String(init.body));
       return Response.json({ comment: { ...posted, content: body.content } });
     }
-    if (++reads === 1) return first.promise;
-    return Response.json({ ...openReview, nextBeforeSeq: null, comments: [posted, earlier] });
+    if (init?.method === "PATCH" || init?.method === "DELETE") return Response.json({ success: true });
+    return ++reads === 1 ? first.promise : fresh.promise;
+  };
+  const row = () => panel.querySelector<HTMLElement>('[data-comment-thread="posted"]');
+  const expectAcknowledged = () => {
+    if (change === "delete") expect(row()).toBeNull();
+    else expect(row()?.textContent).toContain(change === "edit" ? "Updated comment" : "Comment just posted");
   };
   try {
     mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
@@ -1933,9 +1967,25 @@ it("keeps a confirmed post when the first comments read arrives later", async ()
     text.value = "Comment just posted";
     form.dispatchEvent(new Event("submit", { cancelable: true }));
     await vi.waitFor(() => expect(text.value).toBe(""));
-    first.resolve(Response.json({ ...openReview, nextBeforeSeq: null, comments: [earlier] }));
+    if (change === "edit") {
+      clickButton(row()!, "Edit");
+      const area = row()!.querySelector("textarea")!;
+      area.value = "Updated comment";
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+      clickButton(row()!, "Save");
+    } else if (change === "delete") {
+      clickButton(row()!, "Delete");
+      row()!.querySelector<HTMLButtonElement>("[data-danger]")!.click();
+    }
+    await vi.waitFor(expectAcknowledged);
+    first.resolve(page(change === "post" ? [earlier] : [posted, earlier]));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expectAcknowledged();
+
+    fresh.resolve(page(change === "edit" ? [edited, earlier] : change === "delete" ? [earlier] : [posted, earlier]));
     await vi.waitFor(() => expect(panel.textContent).toContain("Earlier comment"));
-    expect(panel.querySelectorAll('[data-comment-thread="posted"]')).toHaveLength(1);
+    expectAcknowledged();
+    expect(panel.querySelectorAll('[data-comment-thread="posted"]')).toHaveLength(change === "delete" ? 0 : 1);
   } finally {
     controller.abort();
   }
