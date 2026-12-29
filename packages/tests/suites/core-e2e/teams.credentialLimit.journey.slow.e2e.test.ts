@@ -176,6 +176,9 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
     const model = catalog.model;
     if (!model) throw new Error('Real recipient catalog has no available Team model');
     if (journey === 'direct') return;
+    const selectedApplication = model.application;
+    if (!('implementationIdentity' in selectedApplication)) throw new Error('Expected the managed Team credential application');
+    const application = selectedApplication;
     const { kind: _kind, ...teamModelRef } = model.selection;
     const spawnInput = {
       executionTarget: worker.target, directory: { kind: 'path' as const, path: worker.workspaceDir }, agentTarget,
@@ -190,7 +193,7 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
     let savedPreset: unknown;
     const readPreset = 'launch_profiles.read' as const;
     if (useSavedPreset) {
-      const declaration = resolveManagedProviderBrokerPurpose({ registry, application: model.application, service });
+      const declaration = resolveManagedProviderBrokerPurpose({ registry, application, service });
       if (!declaration) throw new Error('The loaded provider does not declare the selected connected account purpose');
       const presetId = randomUUID();
       const now = Date.now();
@@ -201,9 +204,9 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
         expectedRevision: 'absent',
         profile: {
           v: 3, id: presetId, name: 'Team review account', createdAt: now, updatedAt: now,
-          preferredAgentTargetKey: model.application.agentTargetKey,
+          preferredAgentTargetKey: application.agentTargetKey,
           preferredModelSelection: spawnInput.modelSelection,
-          connectedAccounts: [{ purpose: { consumer: model.application.implementationIdentity, purpose: declaration.purpose },
+          connectedAccounts: [{ purpose: { consumer: application.implementationIdentity, purpose: declaration.purpose },
             choice: { account: 'team', resourceId } }],
         },
       });
@@ -275,7 +278,6 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
     } : presetStart;
     const rowInstructions = 'Verify the signed provenance of the release evidence.';
     const activeFixture = fixture;
-    const { application } = model;
     async function startCrewRow() {
       const declaration = resolveManagedProviderBrokerPurpose({ registry, application, service });
       if (!declaration) throw new Error('The model application does not declare its Team account purpose');
@@ -333,7 +335,7 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
     };
     const openRequest = { v: 1, resourceId, expectedResourceRevision: resource.revision, modelId: model.selection.modelId,
       sourceRevision: model.sourceRevision, initiatorMachineId: worker.target.machineId,
-      consumer: { kind: 'session', sessionId: spawned.sessionId }, application: model.application };
+      consumer: { kind: 'session', sessionId: spawned.sessionId }, application };
     // The Home opens the route only for a Session that is present, as it is once it works on a message.
     const firstPrompt = 'Read the signed release notes using the saved setup.';
     const firstSend = await executeMember('session.message.send', { sessionId: spawned.sessionId, message: firstPrompt, reply: 'none' });
