@@ -542,7 +542,7 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
             }, close: () => pane.closeRight() },
         columnState: column => column === 'main'
             ? { visible: !mainColumn?.hidden, activeTab: mainTabId ?? 'chat', setVisible: visible => mainColumn?.setHidden(!visible) }
-            : { visible: sideVisible,
+            : { visible: sideVisible && rightPaneHiddenByDetails !== 'folded',
                 activeTab: activeTab ?? undefined, setVisible: visible => { if (visible) pane.openRight(); else pane.closeRight(); } },
         customizer: device => resolveSessionNavigationCustomizerProps({ device, detailInput,
             arrangement: placementContext.arrangement, desktopItems: rightPanelTabs,
