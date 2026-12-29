@@ -89,7 +89,7 @@ describe('presentPersonalHomeSetup', () => {
       expect(state.title).not.toBe(workingTitle);
       // One message per state: the heading and the status line never say the same thing.
       expect(state.status).not.toBe(state.title);
-      expect(state.status.length).toBeGreaterThan(0);
+      expect(state.status).toBeTruthy();
     }
     // Each choice and each failure names its own situation.
     expect(new Set(states.map((state) => state.title)).size).toBe(

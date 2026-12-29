@@ -215,6 +215,7 @@ function createScriptedRunnerHarness() {
         purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' },
         anonymousSignupEnabled: false,
         service: { active: true, enabled: true },
+        unfinishedUpdate: null,
     };
     let nextTaskNumber = 1;
     const startMock = vi.fn(async (spec: unknown) => {
@@ -313,8 +314,8 @@ function createScriptedRunnerHarness() {
         emitRelocationPrompt,
         specByKind,
         taskIdByKind,
-        setStatusResultData: (value: typeof statusResultData) => {
-            statusResultData = value;
+        setStatusResultData: (value: Omit<RelayRuntimeStatusData, 'unfinishedUpdate'> & Partial<Pick<RelayRuntimeStatusData, 'unfinishedUpdate'>>) => {
+            statusResultData = { unfinishedUpdate: null, ...value };
         },
         hasListener: (taskId: string) => listeners.has(taskId),
     };
@@ -665,7 +666,7 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
             relayUrl: 'http://127.0.0.1:43123', healthy: false,
             purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' },
             anonymousSignupEnabled: false, service: { active: false, enabled: false },
-        };
+        } as const;
         harness.setStatusResultData({
             ...stopped, unfinishedUpdate: { previous: { version: '0.3.6', dataFrom: '2026-12-28T10:00:00.000Z' } },
         });
