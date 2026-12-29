@@ -1,5 +1,5 @@
 import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { isOwnComputerDefaultCandidate, listPreferredMachineIds } from '@/components/settings/pickers/resolvePreferredMachineId';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -50,6 +50,7 @@ export async function resolveSharedSessionQuestionRunner(params: Readonly<{
         sessionAgentTargetKey: resolveSessionActionDefaultTargetKey(resolveSessionActionDefaultBackend({ session: params.session })),
         ...(params.signal ? { signal: params.signal } : {}),
     });
+    if (isActionExecuteFailure(resolution)) return resolution;
     if (resolution?.ok) return { ok: true, runner: resolution.runner };
     const errorCode = resolution?.errorCode ?? 'machine_unavailable';
     return { ok: false, errorCode, error: errorCode, ...(resolution ? { details: resolution } : {}) };

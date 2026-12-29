@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { LlmTaskPermissionMode } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 import type { LlmTaskIdV1, LlmTaskRunnerResolutionWireV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 
@@ -51,9 +52,10 @@ export function useLlmTaskRunnerAutoResolution(params: Readonly<{
             try {
                 account = await captureLazyActionAccountContext(serverId, abort.signal);
                 if (abort.signal.aborted || !lifetime.isCurrent()) return;
-                resolution = await readLlmTaskRunnerResolutionForMachine(account, {
+                const result = await readLlmTaskRunnerResolutionForMachine(account, {
                     machineId, task, choice: { v: 1, mode: 'auto', permissionMode }, sessionAgentTargetKey, signal: abort.signal,
                 });
+                resolution = isActionExecuteFailure(result) ? null : result;
             } catch {
                 resolution = null;
             } finally {

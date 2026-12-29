@@ -255,6 +255,16 @@ it("asks about another person's stopped Session on the reader's own computer, wi
     expect(homes.requests.filter(request => request.method !== 'GET' && /^\/v[12]\/sessions\/their-session(?:[/?]|$)/.test(request.path)))
         .toEqual([]);
 
+    homes.answer(serverId, 'POST /v1/actions/agents.models.list', { select: input => {
+        const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(input);
+        const refusal = projectExternalActionHttpError('requester_account_context_unavailable', request.envelope.requestId);
+        return { status: refusal.statusCode, body: refusal.payload };
+    } });
+    await expect(createFrontDoorActionExecute()('subagents.side_question.start',
+        { sessionId: 'their-session', question: 'What changed?' }, { serverId, surface: 'ui', actionCaller: { kind: 'host' } }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'requester_account_context_unavailable' });
+    expect(starts).toHaveLength(1);
+
     // Another person's computer never holds the reader's keys: it can answer about a plain Session only.
     const { chooseSharedSessionQuestionMachine } = await import('./sharedSessionSideQuestion');
     const choose = (encryptionMode: 'plain' | 'e2ee', machines: readonly (typeof mine)[]) => chooseSharedSessionQuestionMachine({
