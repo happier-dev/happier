@@ -325,8 +325,9 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     const [activeExplore, setActiveExplore] = useState(false);
     const [notice, setNotice] = useState<DesignPanelNotice>();
     const [refusal, setRefusal] = useState<{ part: string; reason: string; onRemove: () => void }>();
-    const [stale, setStale] = useState<{ candidate: DesignPanelCandidateSelection; run: OpenLatest }>();
-    const focusedStale = stale && stale.candidate.index === focusedRow?.index
+    const [staleByIndex, setStaleByIndex] = useState<ReadonlyMap<number, { candidate: DesignPanelCandidateSelection; run: OpenLatest }>>(() => new Map());
+    const stale = focusedRow && staleByIndex.get(focusedRow.index);
+    const focusedStale = stale
         && stale.candidate.ref.artifactId === focusedRef?.artifactId ? stale : undefined;
     const [improving, setImproving] = useState<DesignImproveSetup>();
     const [feedbackOn, setFeedbackOn] = useState<DesignFeedbackSubject>();
@@ -393,7 +394,18 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     async function refine(candidate: DesignPanelCandidateSelection, protection?: { part: DesignMixPart; locked: boolean }) {
         const target = improvement && candidate.retainedDraft ? await improvement.settle(candidate) : candidate;
         const run = await input.onRefine?.(target, protection);
-        setStale(run ? { candidate: target, run } : undefined);
+        setStale(run ? { candidate: target, run } : undefined, target.index);
+    }
+
+    function setStale(value: typeof stale, index = focusedRow?.index) {
+        if (index === undefined) return;
+        setStaleByIndex(previous => {
+            if (!value && !previous.has(index)) return previous;
+            const next = new Map(previous);
+            if (value) next.set(index, value);
+            else next.delete(index);
+            return next;
+        });
     }
 
     function refreshExplore() {

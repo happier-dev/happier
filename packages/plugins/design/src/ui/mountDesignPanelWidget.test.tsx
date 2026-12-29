@@ -1320,13 +1320,14 @@ describe('mounted Design panel result', () => {
         expect(started.runId).not.toBe(launchInput.panelRunId);
     });
 
-    it('shows a delayed Refine latest only under the candidate whose head changed', async () => {
+    it.each(['no B request', 'B first', 'A first'])('keeps Refine latest with its candidate when %s', async (order) => {
         const element = document.createElement('main');
         element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
         document.body.append(element);
         const lifetime = new AbortController();
         disposers.push(() => { lifetime.abort(); element.remove(); });
         const head = Promise.withResolvers<void>();
+        const headB = Promise.withResolvers<void>();
         const variantA = createPricingHeroResult();
         const variantB = createPricingHeroResult();
         variantA.frames.f1!.layerTree = importDesignHtml('<div>Design A</div>');
@@ -1337,10 +1338,10 @@ describe('mounted Design panel result', () => {
             }
             if (id === 'artifact.get') {
                 const isA = value.artifactId === centered.artifactId;
-                if (isA && !value.revision) await head.promise;
+                if (!value.revision) await (isA ? head : headB).promise;
                 return { artifact: { artifactId: value.artifactId, header: { kind: variantA.kind, title: isA ? 'Design A' : 'Design B' },
                     ownerAccountId: 'account-a', access: 'owner', body: JSON.stringify(isA ? variantA : variantB),
-                    revision: value.revision ?? { headerVersion: 3, bodyVersion: 3 }, seq: 1, createdAt: 1, updatedAt: 2 } };
+                    revision: value.revision ?? { headerVersion: 5, bodyVersion: 5 }, seq: 1, createdAt: 1, updatedAt: 2 } };
             }
             if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
             if (id === 'discussion.list') return { v: 1, serverId: session.serverId, nextCursor: null, incomplete: false, discussions: [] };
@@ -1357,13 +1358,25 @@ describe('mounted Design panel result', () => {
         await act(async () => button('Refine')!.click());
         expect(executeAction).toHaveBeenCalledWith('artifact.get', { artifactId: centered.artifactId }, expect.anything());
         await act(async () => findVariantTab(element, 2)!.click());
+        if (order !== 'no B request') await act(async () => button('Refine')!.click());
+        if (order === 'B first') {
+            await act(async () => headB.resolve());
+            expect(button('Refine latest')).toBeDefined();
+        }
         await act(async () => head.resolve());
         expect(findVariantTab(element, 2)?.getAttribute('aria-selected')).toBe('true');
-        expect.soft(button('Refine latest')).toBeUndefined();
-
-        await act(async () => findVariantTab(element, 1)!.click());
+        if (order === 'A first') {
+            expect(button('Refine latest')).toBeUndefined();
+            await act(async () => headB.resolve());
+        }
+        if (order === 'no B request') {
+            expect(button('Refine latest')).toBeUndefined();
+            await act(async () => findVariantTab(element, 1)!.click());
+        }
+        expect(button('Refine latest')).toBeDefined();
         await act(async () => button('Refine latest')!.click());
-        expect(element.querySelector('[data-dce-placement^="f1:"]')?.shadowRoot?.textContent).toContain('Design A');
+        expect(element.querySelector('[data-dce-placement^="f1:"]')?.shadowRoot?.textContent)
+            .toContain(order === 'no B request' ? 'Design A' : 'Design B');
     });
 
     it.each([
