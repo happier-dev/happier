@@ -74,14 +74,18 @@ export function subscribeLocalSettingsChanges(listener: (delta: Partial<LocalSet
             };
             const previous = parse(event.oldValue);
             const next = parse(event.newValue);
+            const stored = getPersistenceStorage().getString(localSettingsKey()) ?? null;
+            // Another write can reach storage before this event reaches the tab.
+            const current = stored === event.newValue ? next : parse(stored);
             const delta: Partial<LocalSettings> = {};
             for (const key of Object.keys(next) as Array<keyof LocalSettings>) {
-                if (!areAccountSettingsJsonValuesEqual(previous[key], next[key])) {
+                if (!areAccountSettingsJsonValuesEqual(previous[key], next[key])
+                    && (current === next || areAccountSettingsJsonValuesEqual(current[key], next[key]))) {
                     Object.assign(delta, { [key]: next[key] });
                 }
             }
             if (Object.keys(delta).length === 0) return;
-            publishLocalAttentionSettingsChange(previous, next);
+            publishLocalAttentionSettingsChange(previous, { ...previous, ...delta });
             for (const onChange of localSettingsChangeListeners) onChange(delta);
         };
         eventTarget.addEventListener('storage', onStorage);
