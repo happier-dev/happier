@@ -543,7 +543,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
   let allowedTranscriptMessageUrls: Set<string>;
   let accountConnection: Awaited<ReturnType<typeof createOpenAiVoiceRuntimeEnvironment>>['accountConnection'];
   let purposes: Awaited<ReturnType<typeof createOpenAiVoiceRuntimeEnvironment>>['purposes'];
-  const voiceRequest = vi.fn<(path: string, init?: RequestInit) => Response | undefined | Promise<Response | undefined>>();
+  const voiceRequest = vi.fn<(path: string, init: RequestInit | undefined, url: URL) => Response | undefined | Promise<Response | undefined>>();
   // Connected Account credential tests live in the nested suite below; every other
   // case composes the approved SavedSecret source.
   beforeEach(async context => {
@@ -3194,7 +3194,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
   });
 
   it.each([
-    'after readout', 'while waiting', 'beside an independent question', 'then a new question',
+    'after readout', 'while waiting', 'beside an independent question', 'after a lost Session receipt',
+    'after a lost Session receipt without a committed reply', 'then a new question',
     'with an interruption', 'with spoken Stop', 'with the Stop control', 'when the call ends', 'with Ready first',
   ] as const)('admits Session sends from one request %s', async order => {
     const { openHostedVoiceCall, settleHostedVoiceEvents } = await import('@/voice/visual/hostedVoiceCall.testkit');
@@ -3204,11 +3205,15 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const { voiceHooks } = await import('@/voice/context/voiceHooks');
     const { useVoiceTargetStore } = await import('@/voice/runtime/voiceTargetStore');
     const { getActionSpec, SessionSendMessageInputSchema } = await import('@happier-dev/protocol/actions/actionSpecs');
+    const { deriveActionRequestPendingLocalId } = await import('@happier-dev/protocol/sessions/pending/pendingLocalId');
     const { actionSpecToActionDefinitionV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
     const { serverId, serverUrl } = getActiveServerSnapshot();
     const heldReply = createDeferred<void>();
     const machineAnswered = createDeferred<void>();
     const mixed = order !== 'after readout' && order !== 'while waiting';
+    const losesReceipt = order === 'after a lost Session receipt' || order === 'after a lost Session receipt without a committed reply';
+    const hasCommittedReply = order === 'after a lost Session receipt';
+    let committedReply: { sessionId: string; localId: string; messageId: string } | undefined;
     const requests: unknown[] = [];
     const scope = { serverUrl, serverIdentityId: 'srv_realtime_send', accountId: 'openai-composed-account',
       machineId: OPENAI_CREDENTIAL_MACHINE_ID, tokenEpoch: 0 };
@@ -3219,11 +3224,14 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       async execute(input, { requestId }) {
         const message = SessionSendMessageInputSchema.parse(input);
         requests.push(message);
-        const localId = requestId;
+        const localId = hasCommittedReply ? message.localId ?? deriveActionRequestPendingLocalId(requestId) : requestId;
         if (order === 'after readout') return { status: 'accepted', localId };
         await heldReply.promise;
         machineAnswered.resolve();
         const sessionId = message.sessionId;
+        if (hasCommittedReply) {
+          committedReply = { sessionId, localId, messageId: `${sessionId}-answer` };
+        }
         return { status: 'replied', localId, outcome: { kind: 'answer',
           text: sessionId === 'willow-plan' ? 'Build passed' : 'Tests passed',
           messageRef: { kind: 'session', session: { serverId, sessionId }, messageId: `${sessionId}-answer` } } };
@@ -3242,7 +3250,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         ...(mixed && id === 'cedar-plan' ? { latestTurnStatus: 'in_progress' } : {}),
       })]);
     }
-    voiceRequest.mockImplementation(async (path, init) => {
+    voiceRequest.mockImplementation(async (path, init, url) => {
       if (path === '/v1/features' || path === '/v1/features/authenticated') {
         return Response.json(createRootLayoutFeaturesResponse({ features: { voice: { enabled: true, happierVoice: { enabled: true } } } }));
       }
@@ -3253,8 +3261,25 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       if (path === DELIVERY_MUTE_HTTP_PATHS_V1.account) return Response.json({ scopes: [] });
       if (path === '/v1/machines') return Response.json([machine]);
       if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === machine.id ? machine : null);
-      const url = new URL(path, serverUrl);
-      return await send.handle(url, init) ?? await describeSend.handle(url, init) ?? undefined;
+      if (committedReply) {
+        const { sessionId, localId, messageId } = committedReply;
+        if (url.pathname === `/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent(localId)}/reply`) {
+          return Response.json({ v: 1, status: 'available', progress: { v: 1, mode: 'wait', disposition: 'inline',
+            outcome: { kind: 'answer', result: { sessionId, messageId } } } });
+        }
+        if (path === `/v1/sessions/${sessionId}/messages` && url.searchParams.get('messageId') === messageId) {
+          return Response.json({ hasMore: false, nextBeforeSeq: null, nextAfterSeq: null, messages: [{
+            id: messageId, localId: null, seq: 2, createdAt: 2, sidechainId: null, messageRole: 'agent',
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Tests passed' } } },
+          }] });
+        }
+      }
+      const sent = await send.handle(url, init);
+      if (losesReceipt && url.pathname === '/v1/actions/session.message.send' && sent?.ok) {
+        if (hasCommittedReply) expect(committedReply).toBeDefined();
+        return new Response('', { status: 502 });
+      }
+      return sent ?? await describeSend.handle(url, init) ?? undefined;
     });
     let elapsedMs = 0;
     const readClock = Date.now.bind(Date);
@@ -3329,6 +3354,9 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         });
         await call.playForcedWords();
         await vi.waitFor(() => expect(call.replyRequests(), 'answer the person before Cedar unblocks').toBe(replyRequests + 2));
+        if (order === 'beside an independent question') {
+          expect(call.spokenTexts()).not.toContainEqual(expect.stringContaining('before you answered it'));
+        }
         expect(result('first')).toMatchObject({ status: 'awaiting_reply' });
         const spoken = async (id: string, transcript: string) => {
           const firstSource = call.speaker.sources.length;
@@ -3399,7 +3427,13 @@ describe('realtime_openai source-composed WebRTC gate', () => {
           return;
         }
         await vi.waitFor(() => expect(call.replyRequests()).toBe(beforeSettlement + 1));
-        expect(call.spokenTexts().filter(text => text.includes('Tests passed'))).toHaveLength(1);
+        if (losesReceipt && !hasCommittedReply) {
+          expect(call.spokenTexts().at(-1)).toContain('"errorCode":"outcome_unknown"');
+          expect(call.spokenTexts().filter(text => text.includes('Tests passed'))).toHaveLength(0);
+          expect(requests).toHaveLength(1);
+          return;
+        }
+        expect(call.spokenTexts().filter(text => text.includes('Tests passed')), call.spokenTexts().at(-1)).toHaveLength(1);
         await spoken('cedar_answer', 'Cedar Plan says the tests passed.');
         if (order !== 'with Ready first') await ready();
         await settleHostedVoiceEvents();

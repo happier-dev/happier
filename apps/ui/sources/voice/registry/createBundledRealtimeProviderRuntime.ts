@@ -1684,7 +1684,7 @@ export function createBundledRealtimeProviderRuntime(
           if (sent.status !== 'sent') throw new Error('voice_connection_not_open');
         }
       },
-      async continueResponse(responseId, signal, turnOrigin, personTurnSeq, hostText, continueAfterReadout) {
+      async continueResponse(responseId, signal, turnOrigin, personTurnSeq, hostText, continueAfterReadout, awaitingSessionReply) {
         abortIfRequested(signal);
         const result = runtime!.captureFollowUp(responseId);
         const toolNames = toolNamesByResponseId.get(responseId) ?? [];
@@ -1705,7 +1705,9 @@ export function createBundledRealtimeProviderRuntime(
             return;
           }
         }
-        requestFollowUp({ responseId, turnOrigin, personTurnSeq, toolNames, result });
+        requestFollowUp({ responseId, turnOrigin, personTurnSeq, toolNames, result,
+          isAwaitingSessionReplyOnCurrentTurn: awaitingSessionReply
+            ? () => decisionLedger.currentPersonTurnSeq() === personTurnSeq : undefined });
       },
     }),
     sessionLifecycle: { connected: async () => {}, ended: async () => {} },
@@ -2157,7 +2159,8 @@ export function createBundledRealtimeProviderRuntime(
   // Host text never talks over the person or Voice. The reply to a tool's result only waits for the open reply's end,
   // and stays here until it is heard: once another reply came first, it asks again as host text does.
   type FollowUp = Readonly<{ responseId: string; turnOrigin: SpokenActionTurnOrigin; personTurnSeq?: number;
-    toolNames: readonly string[]; result: VoiceToolFollowUp; afterReadout?: true }>;
+    toolNames: readonly string[]; result: VoiceToolFollowUp; afterReadout?: true;
+    isAwaitingSessionReplyOnCurrentTurn?: () => boolean }>;
   let waitingRequests: ({ attemptId: number; admit?: () => boolean } & (
     | { followUp: FollowUp }
     | { followUp?: undefined; text: string | VoiceHostTextNow; context?: string }
@@ -2195,14 +2198,15 @@ export function createBundledRealtimeProviderRuntime(
       ?? waitingRequests.find(isReady);
     for (let next = nextReady(); next; next = nextReady()) {
       if (next.followUp) {
-        const { responseId, turnOrigin, personTurnSeq, toolNames, result, afterReadout } = next.followUp;
+        const { responseId, turnOrigin, personTurnSeq, toolNames, result, afterReadout, isAwaitingSessionReplyOnCurrentTurn } = next.followUp;
         if (next.admit?.() === false) {
           result.noteTold();
           waitingRequests.splice(waitingRequests.indexOf(next), 1);
           continue;
         }
         const [first, ...rest] = afterReadout ? config.encodeTextTurn(VOICE_FINISH_AFTER_READOUT_INSTRUCTION)
-          : result.isOvertaken() ? config.encodeTextTurn(askToFinishRequest(toolNames)) : [config.encodeToolContinuation(responseId)];
+          : result.isOvertaken() && !isAwaitingSessionReplyOnCurrentTurn?.()
+            ? config.encodeTextTurn(askToFinishRequest(toolNames)) : [config.encodeToolContinuation(responseId)];
         if (afterReadout) result.noteTold();
         void runtime!.sendClientControl(first!, { turnOrigin, continuation: true, personTurnSeq, followUp: result }).then(() => sendEvents(rest))
           .catch(async () => { await runtime!.fail('voice_tool_result_delivery_unrecoverable').catch(() => {}); });

@@ -67,7 +67,7 @@ function publicBarrierResult(value: RetainedBarrierResult): RealtimeToolBarrierR
 
 export type RealtimeToolContinuation = (
   responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, personTurnSeq?: number,
-  hostText?: string, continueAfterReadout?: true,
+  hostText?: string, continueAfterReadout?: true, awaitingSessionReply?: boolean,
 ) => Promise<void>;
 
 export type BeginSessionReply = (target: SessionAddress) => ((result: VoiceRealtimeToolResultV1) => void) | undefined;
@@ -299,9 +299,10 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
         && redactedResults.every(({ result }, index) => result.status === 'success'
           && deps.doesToolSpeakItsOwnAnswer?.(result.output, record.calls[index]!));
       if (!record.stopSignal?.aborted && !answered) {
+        const [hostText, continueAfterReadout] = readHostText(redactedResults, deps.readSuccessReadoutDisposition);
         await raceWithAbort(
           () => deps.continueResponse(responseId, signal, record.turnOrigin, record.personTurnSeq,
-            ...readHostText(redactedResults, deps.readSuccessReadoutDisposition)),
+            hostText, continueAfterReadout, record.deferredSessionReply !== undefined),
           signal,
         );
       }

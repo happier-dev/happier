@@ -84,7 +84,7 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
   voice?: unknown;
   serverFeatures?: FeaturesResponse;
   serverIdentityId?: string;
-  voiceRequest?: (path: string, init?: RequestInit) => Response | undefined | Promise<Response | undefined>;
+  voiceRequest?: (path: string, init: RequestInit | undefined, url: URL) => Response | undefined | Promise<Response | undefined>;
   /** The Session's own computer answering a relayed call; undefined leaves the method unanswered. */
   sessionRpc?: (method: string, params: unknown) => unknown;
 }> = {}): Promise<OpenAiVoiceRuntimeEnvironment> {
@@ -572,7 +572,8 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
         return Response.json(options.serverFeatures);
       }
       const url = String(input);
-      const voiceResponse = await options.voiceRequest?.(new URL(url).pathname, init);
+      const requestUrl = new URL(url);
+      const voiceResponse = await options.voiceRequest?.(requestUrl.pathname, init, requestUrl);
       if (voiceResponse) return voiceResponse;
       if (new URL(url).pathname === DELIVERY_MUTE_HTTP_PATHS_V1.account && (init?.method ?? 'GET') === 'GET') {
         return Response.json({ scopes: [] });

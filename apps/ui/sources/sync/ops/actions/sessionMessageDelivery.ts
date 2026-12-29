@@ -3,7 +3,7 @@ import { MANAGED_LIFECYCLE_PENDING } from '@happier-dev/protocol/machines/manage
 import { normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
-import { ActionExecuteFailureSchema, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { supportsSessionMessageInputJsonSchema } from '@happier-dev/protocol/actions/actionInputJsonSchemaValidation';
 import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
@@ -14,6 +14,8 @@ import { isApprovalResultRouteAwayV1 } from '@happier-dev/protocol/approvals/app
 import { isHostApprovalResultInputV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
+import { readSessionMessageReply } from '@/sync/api/session/sessionMessageReplyApi';
+import { readSessionTranscriptForAction } from '@/sync/api/session/sessionTranscriptActions';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -613,6 +615,26 @@ export function createSessionMessageDelivery(params: Readonly<{
         return canWaitAtHome && args.requestedAction?.kind === 'enqueue' ? await waitAtHome() : unavailableMachine;
       }
       const failure = ActionExecuteFailureSchema.safeParse(result);
+      if (args.reply === 'wait' && localId && failure.success && failure.data.effectAttempted !== false
+        && isActionOutcomeUnknownErrorCodeV1(failure.data.errorCode)) {
+        // A lost Action receipt cannot override an answer committed for this exact input.
+        const scope = account.accountLifetime.scope;
+        const reply = await readSessionMessageReply({ scope, sessionId, localId, signal });
+        account.assertCurrent();
+        throwIfAborted(signal);
+        const outcome = reply.status === 'available' && reply.progress.mode === 'wait' ? reply.progress.outcome : undefined;
+        if (outcome?.kind === 'answer' && 'result' in outcome && outcome.result.sessionId === sessionId) {
+          const { messageId } = outcome.result;
+          const transcript = await readSessionTranscriptForAction({ context, sessionId, messageId, roles: ['assistant'], signal,
+            ...(reply.status === 'available' && reply.sidechainId ? { scope: 'sidechain', sidechainId: reply.sidechainId } : {}) }, scope);
+          account.assertCurrent();
+          throwIfAborted(signal);
+          const text = transcript.ok ? transcript.items[0]?.text : undefined;
+          if (text) return { status: 'replied', localId, outcome: { kind: 'answer', text, messageRef: {
+            kind: 'session', session: { serverId: account.serverId, sessionId }, messageId,
+          } } };
+        }
+      }
       const queued = failure.success ? await queueIfAway(failure.data.errorCode) : null;
       if (queued) return queued;
       if (failure.success && waitsAfterRefusal(failure.data)) return await waitWithFiles(machineId, asksForStart ? true : undefined, files);
