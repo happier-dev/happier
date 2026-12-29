@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'v
 import { renderScreen } from '@/dev/testkit';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { GlassPanel } from '@/components/ui/glass/GlassPanel';
+import { dispatchEscapeToLayerStack, ESCAPE_LAYER_PRIORITIES, registerEscapeLayer } from '@/keyboard/escape';
 import { TRANSCRIPT_NAVIGATION_RAIL_SOFT_EXIT_MS } from './useTranscriptNavigationRailSoftPresence';
 import { TranscriptNavigationRailPreview } from './TranscriptNavigationRailPreview';
 
@@ -595,20 +596,13 @@ describe('TranscriptNavigationRail', () => {
         expect(readStyleNumber(focusedLine?.props.style, 'opacity')).toBeGreaterThanOrEqual(0.7);
     });
 
-    it('dismisses a hover preview with Escape at the document level without rail keyboard focus', async () => {
+    it('dismisses the hover preview without dismissing the Session beneath it', async () => {
         const { TranscriptNavigationRail } = await import('./TranscriptNavigationRail');
-        const listeners = new Map<string, (event: unknown) => void>();
-        const documentStub = {
-            addEventListener: vi.fn((type: string, listener: (event: unknown) => void) => {
-                listeners.set(type, listener);
-            }),
-            removeEventListener: vi.fn((type: string) => {
-                listeners.delete(type);
-            }),
-        };
-        const hadDocument = 'document' in globalThis;
-        const previousDocument = (globalThis as { document?: unknown }).document;
-        (globalThis as { document?: unknown }).document = documentStub;
+        const dismissSession = vi.fn();
+        const unregister = registerEscapeLayer({
+            priority: ESCAPE_LAYER_PRIORITIES.pane,
+            onEscape: dismissSession,
+        });
 
         try {
             const screen = await renderScreen(<TranscriptNavigationRail {...baseProps()} />);
@@ -618,20 +612,18 @@ describe('TranscriptNavigationRail', () => {
                 marker?.props.onPointerEnter?.({ nativeEvent: { pointerType: 'mouse' } });
             });
             expect(screen.findByTestId('transcript-navigation-rail.preview')).toBeTruthy();
-            const keydown = listeners.get('keydown');
-            expect(keydown).toBeTruthy();
 
             await act(async () => {
-                keydown?.({ key: 'Escape' });
+                dispatchEscapeToLayerStack({ key: 'Escape' });
             });
             await waitForSoftExit();
+            expect(dismissSession).not.toHaveBeenCalled();
             expect(screen.findByTestId('transcript-navigation-rail.preview')).toBeNull();
+
+            dispatchEscapeToLayerStack({ key: 'Escape' });
+            expect(dismissSession).toHaveBeenCalledOnce();
         } finally {
-            if (hadDocument) {
-                (globalThis as { document?: unknown }).document = previousDocument;
-            } else {
-                delete (globalThis as { document?: unknown }).document;
-            }
+            unregister();
         }
     });
 
