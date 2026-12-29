@@ -223,7 +223,7 @@ describe('receipt facts', () => {
         expect(await read()).toMatchObject({ ok: true, deployment: { state: 'running', revision: 10 }, cancellable: false });
     });
 
-    it('only carries provider cancellation once the active deployment has an exact provider handle', async () => {
+    it('carries Cancel for a controller build and for an exact provider handle', async () => {
         const { DeploymentPlatformContentV1Schema } = await import('@happier-dev/deployments/contracts/v1');
         const deployment = createDeploymentReceiptDetailV1().deployment;
         deployment.state = 'running';
@@ -237,10 +237,13 @@ describe('receipt facts', () => {
                     purpose: { consumer: { pluginId: 'happier.deploy.cloudflare', localId: 'workers-inspect' }, purpose: 'deploy.manage' },
                     target: { kind: 'account', account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'fixture' } } },
                 providerIdentity: { providerAccountId: 'provider', providerResourceId: 'site', providerEnvironment: 'site' },
-                observation: { v: 1, state: 'running', observedAtMs: 1 } },
+                observation: { v: 1, state: 'running', observedAtMs: 1 },
+                stageLogs: [{ machineId: 'machine-a', installationId: 'installation-a', relativePath: '.happier/deploy.log' }] },
         });
         const read = () => readDeploymentReceiptActionFactsV1({ ok: true, deployment, cancellable: true },
             { deploymentId: deployment.id, projection: 'investigation' }, async () => ({ deployment, content }));
+        expect(await read()).toMatchObject({ ok: true, cancellable: true });
+        content.steps[0]!.state = 'succeeded';
         expect(await read()).toMatchObject({ ok: true, cancellable: false });
         content.platform.observation.providerDeploymentId = 'provider-deploy';
         expect(await read()).toMatchObject({ ok: true, cancellable: true });

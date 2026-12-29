@@ -5949,14 +5949,20 @@ request-counter RED or a blocker on implementing start-first.
 Home checks the current Source/deployer admission and the expected receipt
 revision, records `cancelRequestedAtMs`, and releases the Environment's effect
 slot. It preserves protected member evidence and the last uniform release.
-For an in-progress platform Deploy that retains a provider deployment ID
-and declares a Cancel role, Home acknowledges the first committed Stop to
-the captured controller. That controller invokes the admitted role once for
-the exact provider deployment. A confirmed cancellation settles as
-`cancelled`. A provider that has already finished settles as `succeeded`,
-with the Stop timestamp retained. Typed provider refusals keep their cause.
-Stop can still be recorded in Home when the controller cannot be reached.
-Until a final provider result is known, the Receipt records `outcome_unknown`.
+A controller-side Cloudflare upload build can be stopped while its Build
+step is running. The controller consumes the Home Stop signal, cancels the
+build process, and settles the existing Receipt when the build ends without
+publishing.
+
+For an in-progress platform Deploy that retains a provider deployment ID,
+Home acknowledges the first committed Stop to the captured controller. The
+controller invokes the declared Cancel role once for that exact deployment.
+A target with only an Observe role uses it to read the outcome. A confirmed
+cancellation or an exact Observe response confirming absence settles as
+`cancelled`. A finished deployment settles as `succeeded`, with the Stop
+timestamp retained. Typed provider refusals keep their cause. Home can record
+Stop when the controller cannot be reached. The Receipt records
+`outcome_unknown` while the final outcome is still unknown.
 
 Repeating Stop returns the current Receipt without a further provider call.
 The Stop does not resume queued/running stages. Receipt Observe can reconcile

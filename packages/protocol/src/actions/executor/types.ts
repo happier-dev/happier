@@ -1847,6 +1847,8 @@ export type ManagedBootstrapCredentialInvocationBinding = Readonly<{
 export type HostReviewedChildInvocationServicesV1 = Readonly<{
   /** Parent-owned sink for already-masked child Exec output; never an Action operand. */
   deploymentBuildOutput?: (output: Readonly<{ stream: 'stdout' | 'stderr'; data: Uint8Array }>) => void;
+  /** Home Stop cancels the build process while the admitted deployment can still report its result. */
+  deploymentBuildSignal?: AbortSignal;
   /** Source acquisition and build boundaries observed by the upload host. */
   deploymentUploadPhase?: (phase: 'source' | 'build') => Promise<void>;
   /** Exact planned Domain fact captured by the admitted preview parent. */

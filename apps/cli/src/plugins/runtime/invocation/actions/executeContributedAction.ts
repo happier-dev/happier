@@ -1362,6 +1362,9 @@ export async function executeContributedAction(params: Readonly<{
       ...(exactPurposeBindingSubjectId === undefined
         ? {}
         : { exactPurposeBindingSubjectId }),
+      ...(params.approvalContext?.invocationServices?.deploymentBuildSignal === undefined
+        ? {}
+        : { execInvocationSignal: params.approvalContext.invocationServices.deploymentBuildSignal }),
       ...((params.admittedManagedProviderOperation?.onProcessOutput ?? params.approvalContext?.invocationServices?.deploymentBuildOutput) === undefined
         ? {}
         : { execOutputObserver: params.admittedManagedProviderOperation?.onProcessOutput

@@ -773,40 +773,29 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         return undefined;
     };
 
-    // The existing Home stop marker withdraws only the child effect. The admitted
-    // Deploy context remains live to read that child's result and sign settlement.
-    const sendNativeDeployChild = async (job: Extract<DeploymentChildRpcV1, { kind: 'build' | 'member' }>,
-        context: ActionExecutorContext) => {
-        if (job.actionId !== DEPLOYMENT_DEPLOY_ACTION_ID_V1 || (job.kind === 'member' && job.phase !== 'activate')) {
-            try {
-                return readChildResult(await sendChild(job, context));
-            } catch (error) {
-                const uncertain = projectIssuedChildUncertainty(error);
-                if (uncertain) return uncertain;
-                throw error;
-            }
-        }
+    // Home Stop withdraws the local effect while the admitted Deploy can still
+    // report the result. Share the requester push and exact receipt read.
+    const watchDeploymentStop = (environmentId: string, deploymentId: string, context: ActionExecutorContext,
+        canStop?: (receipt: DeploymentReceiptHeaderV1, context: ActionExecutorContext) => Promise<boolean>) => {
         const stop = new AbortController();
         const signal = context.signal ? AbortSignal.any([context.signal, stop.signal]) : stop.signal;
-        const { environmentId } = job.input;
-        const cancelled = () => createActionExecuteFailureError(failure('cancelled'));
+        let stoppedReceipt: DeploymentReceiptHeaderV1 | undefined;
+        let closed = false;
         const refresh = async () => {
-            const receipt = (await readReceiptMetadata(environmentId, job.deploymentId, { ...context, signal })).deployment;
-            if (receipt.cancelRequestedAtMs === undefined) return;
-            const opened = await openDeploymentReceiptForHost(receipt, { ...context, signal }, { open, assertCurrent });
-            // Home can record Stop while the controller is offline. A signed
-            // commit step that won the receipt CAS remains committed.
-            if (!hasNativeDeploymentCommitStartedV1(opened.content)) stop.abort(cancelled());
+            const receipt = (await readReceiptMetadata(environmentId, deploymentId, { ...context, signal })).deployment;
+            if (closed || receipt.cancelRequestedAtMs === undefined || (canStop && !await canStop(receipt, { ...context, signal }))) return;
+            stoppedReceipt = receipt;
+            stop.abort(createActionExecuteFailureError(failure('cancelled')));
         };
         let observed = Promise.resolve();
         let dirty = false;
         let reading = false;
         const invalidate = () => {
             dirty = true;
-            if (reading || signal.aborted) return;
+            if (reading || closed || signal.aborted) return;
             reading = true;
             observed = (async () => {
-                while (dirty && !signal.aborted) {
+                while (dirty && !closed && !signal.aborted) {
                     dirty = false;
                     await refresh().catch(() => undefined);
                 }
@@ -818,15 +807,38 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         const unsubscribe = requester?.subscribeEnvironmentAccess(event => {
             if (event.kind === 'reset' || event.kind === 'changes' && event.environmentIds.includes(environmentId)) invalidate();
         });
+        return { signal, refresh, stoppedReceipt: () => stoppedReceipt,
+            async close() {
+                closed = true;
+                await settleDeploymentCleanup('deployment_stop_observation', async () => { unsubscribe?.(); }, 'deployment.cancel');
+                await observed;
+            } };
+    };
+
+    const sendNativeDeployChild = async (job: Extract<DeploymentChildRpcV1, { kind: 'build' | 'member' }>,
+        context: ActionExecutorContext) => {
+        if (job.actionId !== DEPLOYMENT_DEPLOY_ACTION_ID_V1 || (job.kind === 'member' && job.phase !== 'activate')) {
+            try {
+                return readChildResult(await sendChild(job, context));
+            } catch (error) {
+                const uncertain = projectIssuedChildUncertainty(error);
+                if (uncertain) return uncertain;
+                throw error;
+            }
+        }
+        const stop = watchDeploymentStop(job.input.environmentId, job.deploymentId, context, async (receipt, readContext) => {
+            // A signed native commit step that won the receipt CAS remains committed.
+            const opened = await openDeploymentReceiptForHost(receipt, readContext, { open, assertCurrent });
+            return !hasNativeDeploymentCommitStartedV1(opened.content);
+        });
         try {
-            await refresh();
-            if (stop.signal.aborted) return failure('cancelled');
-            return readChildResult(await sendChild(job, context, signal));
+            await stop.refresh();
+            if (stop.stoppedReceipt()) return failure('cancelled');
+            return readChildResult(await sendChild(job, context, stop.signal));
         } catch (error) {
-            return projectIssuedChildUncertainty(error) ?? (stop.signal.aborted ? failure('cancelled') : failure(errorCode(error), error));
+            return projectIssuedChildUncertainty(error) ?? (stop.stoppedReceipt() ? failure('cancelled') : failure(errorCode(error), error));
         } finally {
-            await settleDeploymentCleanup('native_deployment_stop_observation', async () => { unsubscribe?.(); }, 'deployment.cancel');
-            await observed;
+            await stop.close();
         }
     };
     const nativeSnapshot = createDaemonDeploymentNativeSnapshot(host, {
@@ -1321,7 +1333,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     };
     const contributedTarget = createContributedDeploymentTargetForHost({ ...host,
         readEnvironment: targetHostReaders.readEnvironment, readReceipt: targetHostReaders.readAnyReceipt,
-        readEnvironmentMetadata, readTargetLink,
+        readEnvironmentMetadata, readTargetLink, watchDeploymentStop,
         readPreparedDeploymentContent, assertCurrent, writeTransition: targetHost.writeTransition,
         createCandidate: createReceiptCandidate,
     });

@@ -253,6 +253,7 @@ export type PluginInvocationServiceBinding = Readonly<{
     /** Host-selected tool resolution for this invocation. */
     systemTools?: import('../../exec/privateContract').ExecSystemToolServiceV1;
     /** Host-private managed bootstrap output observer; not an SDK capability. */
+    execInvocationSignal?: AbortSignal;
     execOutputObserver?: (output: import('@happier-dev/plugin-sdk/exec').PluginProcessOutput) => void;
     /** Host-private input of an admitted managed `stream` channel; not an SDK capability. */
     execChannelInput?: (process: Pick<import('@happier-dev/plugin-sdk/exec').PluginProcessHandle, 'write' | 'closeStdin'>) => () => void;

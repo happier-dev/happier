@@ -198,7 +198,11 @@ export function readProviderDeploymentCancellationIdV1(content: DeploymentReceip
 export function projectDeploymentReceiptCancellableV1(receipt: Pick<DeploymentReceiptDetailV1, 'deployment' | 'content'>,
     admittedCancellable: boolean | undefined): boolean | undefined {
     if (!admittedCancellable || receipt.deployment.operation !== 'deploy') return admittedCancellable;
-    if (receipt.content.platform !== undefined) return readProviderDeploymentCancellationIdV1(receipt.content) !== undefined;
+    if (receipt.content.platform !== undefined) {
+        return readProviderDeploymentCancellationIdV1(receipt.content) !== undefined
+            || receipt.content.sourceMethod === 'upload' && Boolean(receipt.content.platform.stageLogs?.length)
+                && receipt.content.steps.some(step => step.id === 'build' && step.state === 'running');
+    }
     return !hasNativeDeploymentCommitStartedV1(receipt.content);
 }
 

@@ -291,6 +291,7 @@ export type InvokeTargetActionParams = Readonly<{
     /** Captured host route after managed custody admission. */
     executeBrokeredAction?: TargetActionConnectedAccountOperationBinding['executeBrokeredAction'];
     /** Host-only streaming observer for an admitted managed native Exec role. */
+    execInvocationSignal?: AbortSignal;
     execOutputObserver?: (output: import('@happier-dev/plugin-sdk/exec').PluginProcessOutput) => void;
     /** Host-only input of an admitted managed native `stream` channel. */
     execChannelInput?: (process: Pick<import('@happier-dev/plugin-sdk/exec').PluginProcessHandle, 'write' | 'closeStdin'>) => () => void;
@@ -971,13 +972,14 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         || watcherHttpAdapter !== undefined
                         || connectedAccountOperationBinding?.connectedAccountsOwner !== undefined
                         || invocation.execOutputObserver !== undefined || invocation.execChannelInput !== undefined
-                        || invocation.execInvocationTimeoutMs !== undefined
+                        || invocation.execInvocationSignal !== undefined || invocation.execInvocationTimeoutMs !== undefined
                         ? Object.freeze({
                             ...serviceBinding,
                             ...(exactPurposeBindingSubjectId === undefined ? {} : { exactPurposeBindingSubjectId }),
                             ...(watcherHttpAdapter ? { watcherHttpAdapter } : {}),
                             ...(connectedAccountOperationBinding?.connectedAccountsOwner
                                 ? { connectedAccountsOwner: connectedAccountOperationBinding.connectedAccountsOwner } : {}),
+                            ...(invocation.execInvocationSignal === undefined ? {} : { execInvocationSignal: invocation.execInvocationSignal }),
                             ...(invocation.execOutputObserver === undefined ? {} : { execOutputObserver: invocation.execOutputObserver }),
                             ...(invocation.execChannelInput === undefined ? {} : { execChannelInput: invocation.execChannelInput }),
                             ...(invocation.execInvocationTimeoutMs === undefined ? {} : { execInvocationTimeoutMs: invocation.execInvocationTimeoutMs }),

@@ -852,7 +852,7 @@ export function createPluginInvocationServicesFromDescriptors(
             ...(params.exec?.posixProcessGroup ? { posixProcessGroup: params.exec.posixProcessGroup } : {}),
             ...(seed.processOwner ? { processOwner: seed.processOwner }
                 : seed.session ? { processOwner: { kind: 'session', sessionId: seed.session.id } } : {}),
-            signal: seed.signal,
+            signal: binding.execInvocationSignal ? AbortSignal.any([seed.signal, binding.execInvocationSignal]) : seed.signal,
             retirementSignal: seed.retirementSignal,
             isOccurrenceCurrent: seed.isOccurrenceCurrent,
             ...(binding.execOutputObserver ? { observeProcessOutput: binding.execOutputObserver } : {}),

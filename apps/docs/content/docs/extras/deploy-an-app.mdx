@@ -188,6 +188,11 @@ settings** on the failed deployment. In **Settings → Servers & build**, open
 Happier saves the settings in Cloudflare. Choose **Deploy again** to use the
 updated settings.
 
+In unreleased 0.3 development, use **Cancel deploy** from the Environment or
+the deployment log while the build is running. Happier stops the build before
+it can publish. If Cloudflare has already published the deployment, Happier
+checks its status and records the result.
+
 When the site is serving, open **Deploy log** on the wizard’s card to read
 the captured build output and stay in the wizard.
 

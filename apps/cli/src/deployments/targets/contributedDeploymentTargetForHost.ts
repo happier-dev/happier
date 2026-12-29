@@ -98,6 +98,12 @@ type Host = Readonly<{
     readEnvironmentMetadata(request: Pick<ScopeRequest, 'environmentId' | 'context'>): Promise<EnvironmentMetadata>;
     readTargetLink(link: DeploymentTargetLinkHeaderV1, context: ActionExecutorContext, environment: TargetLinkEnvironment): Promise<DeploymentTargetRoleEnvironment['targetLinks'][number]>;
     readReceipt(request: Readonly<{ environmentId: string; deploymentId: string; context: ActionExecutorContext }>): Promise<DeploymentReceiptDetailV1>;
+    watchDeploymentStop?(environmentId: string, deploymentId: string, context: ActionExecutorContext): Readonly<{
+        signal: AbortSignal;
+        refresh(): Promise<void>;
+        stoppedReceipt(): DeploymentReceiptHeaderV1 | undefined;
+        close(): Promise<void>;
+    }>;
     readPreparedDeploymentContent(request: Readonly<{ input: ReturnType<typeof DeploymentDeployInputV1Schema.parse>; context: ActionExecutorContext }>):
         Promise<Readonly<{ ok: true; content: DeploymentContentV1 }> | ActionExecuteFailure>;
     assertCurrent(context: ActionExecutorContext): Promise<void>;
@@ -186,10 +192,11 @@ export function createContributedDeploymentTargetForHost(host: Host) {
         } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.contributed_target.cleanup'); }
     }
 
-    async function withRole<T>(request: ScopeRequest, environment: DeploymentTargetRoleEnvironment, role: Role | 'link',
+    async function withRole<T>(request: ScopeRequest, environment: DeploymentTargetRoleEnvironment, requestedRole: Role | 'link',
         run: (scope: SourceScope & Readonly<{
             common: ReturnType<typeof DeploymentTargetRoleCommonInputV1Schema.parse> & { targetLinkId: string; expectedTargetLinkRevision: number };
             action: Readonly<{ pluginId: string; localId: string }>;
+            role: Role | 'link';
             generatedDomains: boolean;
             children: HostReviewedChildrenPlanV1['children'];
             credentials: StoredCredentials;
@@ -208,6 +215,8 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             const folderTargetPluginId = row.targetLink.source.contribution.pluginId;
             const registry = lease.registry.contributes;
             const descriptor = readRuntimeDescriptor(link, registry);
+            const role = requestedRole === 'cancel' && descriptor.actions.cancel === undefined && descriptor.actions.observe
+                ? 'observe' : requestedRole;
             if (absent && (role === 'cancel' && descriptor.actions.cancel === undefined
                 || role === 'findPreview' && descriptor.actions.findPreview === undefined)) return absent();
             const rootActionId = request.context.externalActionExecutionAuthorization?.binding.actionId;
@@ -261,7 +270,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 });
             };
             await assertCurrent();
-            return await run({ common, action, children, credentials, admit, assertCurrent,
+            return await run({ common, action, role, children, credentials, admit, assertCurrent,
                 activeDeploymentId: link.activeDeploymentId, targetTitle: descriptor.title,
                 generatedDomains: descriptor.generatedDomains === true,
                 gitSource: descriptor.gitSource, gitProviders: descriptor.sources?.gitIntegration, folderTargetPluginId,
@@ -553,17 +562,25 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 targetLinkId: link.id, context: request.context }, environment, 'cancel', async scope => {
                 // Home advances the exact revision once. Its acknowledgement selects the one caller
                 // which may spend the prepared child; a replay returns the committed receipt alone.
-                const input = normalizeStrictJsonValue(DeploymentTargetRoleInputSchemasV1.cancel.parse({ ...scope.common,
+                const role = scope.role === 'observe' ? 'observe' : 'cancel';
+                const input = normalizeStrictJsonValue(DeploymentTargetRoleInputSchemasV1[role].parse({ ...scope.common,
+                    ...(role === 'observe' ? { expectedTargetLinkRevision: content.platform.targetLinkRevision } : {}),
                     deploymentId, expectedDeploymentRevision: expectedReceiptRevision + 1,
                     actionOperationId: retained.actionOperationId, operation: retained.operation, providerDeploymentId }));
-                return { children: [{ action: scope.action, role: 'cancel', input }],
+                return { children: [{ action: scope.action, role, input }],
                     executeAdmittedAction: async ({ context }) => {
                         const { result, accepted } = await request.stop(context);
                         if (!result.ok) return 'errorCode' in result ? result : failure(result.error);
                         if (!accepted || !('deploymentRevision' in result) || result.state !== 'outcome_unknown'
                             || result.deploymentRevision !== expectedReceiptRevision + 1) return { ok: true, result };
+                        if (role === 'observe') {
+                            return invokeObservation({ action: scope.action, input, content, context, controller,
+                                receipt: { ...receipt, deployment: { ...retained, state: result.state, revision: result.deploymentRevision } },
+                                environmentRevision: result.revision, expectedTargetLinkRevision: scope.common.expectedTargetLinkRevision,
+                                afterStop: true });
+                        }
                         if (!context.hostReviewedChild) return failure('unsupported_action');
-                        const outcome = await context.hostReviewedChild.invoke({ action: scope.action, role: 'cancel', input });
+                        const outcome = await context.hostReviewedChild.invoke({ action: scope.action, role, input });
                         if (!outcome.ok) return carryActionFailureDiagnostic({ ...outcome, effectAttempted: true }, outcome);
                         const observed = DeploymentTargetRoleResultV1Schema.safeParse(outcome.result);
                         if (!observed.success || observed.data.providerDeploymentId !== providerDeploymentId)
@@ -588,14 +605,23 @@ export function createContributedDeploymentTargetForHost(host: Host) {
         environmentRevision: number;
         controller: NonNullable<DeploymentReceiptDetailV1['deployment']['acceptedExecution']>['controller'];
         expectedTargetLinkRevision: number;
+        afterStop?: true;
         context: ActionExecutorContext;
     }>): Promise<PlatformDeploymentObservationResult> {
-        const { action, input, receipt, content, environmentRevision, controller, expectedTargetLinkRevision, context } = request;
+        const { action, input, receipt, content, environmentRevision, controller, expectedTargetLinkRevision, context, afterStop } = request;
+        const stopping = receipt.deployment.operation === 'deploy' && (afterStop || receipt.deployment.cancelRequestedAtMs !== undefined);
         try {
             if (!context.hostReviewedChild) return failure('unsupported_action');
             const result = await context.hostReviewedChild.invoke({ action, role: 'observe', input });
             if (!result.ok) {
                 context.signal?.throwIfAborted();
+                if (stopping && result.errorCode === 'deployment_unavailable'
+                    && result.failureCause?.phase === 'deployment.provider.observe' && result.failureCause.httpStatus === 404) {
+                    const written = await writeObservation(receipt, content, {
+                        ...content.platform.observation, state: 'cancelled', observedAtMs: Date.now(),
+                    }, context, environmentRevision, controller);
+                    return written.ok ? { ok: true, result: written } : written;
+                }
                 const disposition = classifyContributedObservationFailure(result);
                 if (!deploymentInProgressStates().includes(receipt.deployment.state)
                     || result.effectAttempted === false
@@ -614,8 +640,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 && observation.data.providerDeploymentId !== content.platform.observation.providerDeploymentId)
                 return failure('provider_response_invalid');
             const written = await writeObservation(receipt, content, observation.data, context, environmentRevision,
-                controller, { observedTargetLinkRevision: receipt.deployment.operation === 'deploy'
-                    && receipt.deployment.cancelRequestedAtMs !== undefined ? expectedTargetLinkRevision : undefined });
+                controller, { observedTargetLinkRevision: stopping ? expectedTargetLinkRevision : undefined });
             return written.ok ? { ok: true, result: written,
                 ...(written.state === 'outcome_unknown' && deploymentInProgressStates().includes(observation.data.state)
                     ? { providerStillRunning: true as const } : {}),
@@ -730,6 +755,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
         let effectContent: ContributedReceiptContent | undefined;
         let ownsReceipt = false;
         let buildOutput: DeploymentStageLogWriter | undefined;
+        let stop: ReturnType<NonNullable<Host['watchDeploymentStop']>> | undefined;
         try {
             const expectsPreparedCandidate = request.actionId === 'deployments.deploy'
                 && (observed.receipt ? observed.receipt.deployment.state === 'queued' : request.receipt.state === 'queued');
@@ -815,6 +841,11 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 providerInvocationStarted = true;
                 const recordsUploadBuild = role === 'uploadDeploy'
                     && (observed.link.targetKind === 'cloudflare-workers' || observed.link.targetKind === 'cloudflare-pages');
+                if (recordsUploadBuild) {
+                    stop = host.watchDeploymentStop?.(receipt!.deployment.environmentId, receipt!.deployment.id, request.context);
+                    await stop?.refresh();
+                }
+                let uploadPhaseRefused = false;
                 async function publishUploadPhase(phase: 'source' | 'build') {
                     const current = receipt!;
                     const now = Date.now();
@@ -829,20 +860,41 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                     const written = await host.writeTransition({ environmentId: current.deployment.environmentId,
                         deploymentId: current.deployment.id, receiptHeader: current.deployment,
                         expectedRevision: current.deployment.revision, state: 'running', content: next, context: request.context });
-                    if (!written.ok) throw createActionExecuteFailureError(written);
+                    if (!written.ok) {
+                        uploadPhaseRefused = true;
+                        throw createActionExecuteFailureError(written);
+                    }
                     content = next;
                     effectContent = next;
                     receipt = { ...current, content: next,
                         deployment: { ...current.deployment, state: written.state, revision: written.deploymentRevision } };
                 }
-                const result = await request.context.hostReviewedChild!.invoke({ action: scope.action, role,
-                    input: normalizeStrictJsonValue(input), ...(buildOutput ? { invocationServices: {
-                        deploymentBuildOutput: output => buildOutput!.appendRedacted(output.stream, output.data),
-                        ...(recordsUploadBuild ? { deploymentUploadPhase: publishUploadPhase } : {}),
-                    } } : {}) });
+                const result = stop?.stoppedReceipt() ? { ...failure('cancelled'), effectAttempted: false as const }
+                    : await request.context.hostReviewedChild!.invoke({ action: scope.action, role,
+                        input: normalizeStrictJsonValue(input), ...(buildOutput ? { invocationServices: {
+                            deploymentBuildOutput: output => buildOutput!.appendRedacted(output.stream, output.data),
+                            ...(recordsUploadBuild ? { deploymentUploadPhase: publishUploadPhase } : {}),
+                            ...(stop ? { deploymentBuildSignal: stop.signal } : {}),
+                        } } : {}) });
                 content = captureControllerBuildLog(content, buildOutput);
                 effectContent = content;
                 if (!result.ok) {
+                    const buildDidNotPublish = uploadPhaseRefused || result.effectAttempted === false
+                        || result.errorCode === 'plugin_exec_aborted' || result.failureCause?.phase === 'deployment.cloudflare.build';
+                    if (stop && buildDidNotPublish) {
+                        // A phase write can lose to Stop before its push arrives.
+                        if (uploadPhaseRefused && !stop.stoppedReceipt()) await stop.refresh().catch(() => undefined);
+                        const stopped = stop.stoppedReceipt();
+                        if (stopped) {
+                            transitionAttempted = true;
+                            const settledAtMs = Date.now();
+                            return writeObservation({ ...receipt!, deployment: stopped }, content, {
+                                ...content.platform.observation, state: 'cancelled', observedAtMs: settledAtMs,
+                                steps: content.steps.map(step => step.state === 'running'
+                                    ? { ...step, state: 'cancelled', settledAtMs } : step),
+                            }, request.context, environment.environment.revision, accepted.controller);
+                        }
+                    }
                     if (role === 'observe') {
                         request.context.signal?.throwIfAborted();
                         const disposition = classifyContributedObservationFailure(result);
@@ -973,6 +1025,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             }
             return result;
         } finally {
+            await stop?.close();
             await buildOutput?.close();
         }
     }
