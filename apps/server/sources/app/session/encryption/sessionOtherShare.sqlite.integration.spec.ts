@@ -168,7 +168,17 @@ describe("protected Session share", () => {
         // The Account now has a signed classical content binding from setup. Enrollment below
         // must use the real proof and publication owners, and must not write either Session key.
         await db.account.update({ where: { id: waiting.id }, data: createSignedAccountContentBinding(undefined, signer) });
+        const { seq: beforeEnrollment } = await db.account.findUniqueOrThrow({
+            where: { id: owner.accountId }, select: { seq: true },
+        });
         await enrollE2eeFixtureAccount(waiting.id, recoverySecret);
+        await withAuthenticatedTestApp(register, async app => {
+            const wake = await app.inject({ method: "GET", url: `/v2/changes?after=${beforeEnrollment}&kinds=share`, headers });
+            expect(wake.statusCode, wake.body).toBe(200);
+            expect(wake.json().changes).toEqual(expect.arrayContaining([
+                expect.objectContaining({ kind: "share", entityId: current.id }),
+            ]));
+        });
         const peerHeaders = { ...headers, "x-test-user-id": waiting.id };
         const seek = { sessionIds: [current.id], accessProjectionVersion: 1,
             includeTurns: false, includeSnapshot: true, includeMessages: true };

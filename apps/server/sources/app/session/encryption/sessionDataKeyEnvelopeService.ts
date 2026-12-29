@@ -41,7 +41,7 @@ import {
     type EffectiveSessionAccess,
     type SessionAccessProjectionRow,
 } from "@/app/session/access/sessionAccess";
-import { readCollectiveSessionGrantIdsForAccountInTx } from "@/app/session/access/sessionAccessMembershipImpact";
+import { readGrantedSessionIdsForAccountInTx } from "@/app/session/access/sessionAccessMembershipImpact";
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from "@/app/teams/memberships/effectiveMembership";
 import { resourceGrantMembershipSqlPredicate } from "@/app/teams/resourceGrantAccess";
 import { inTx, type Tx } from "@/storage/inTx";
@@ -161,13 +161,13 @@ async function readRecipientRepairAudienceInTx(tx: Tx, accountId: string): Promi
  * Account key setup can make existing shares sealable.
  * Run after the Account mutation commits so it never holds its key-admission
  * locks while publishing. Apps discover resource repair work on the Team feed,
- * and daemons discover collective Session repair work on the share feed.
+ * and daemons discover Session repair work on the share feed.
  */
 export async function publishSessionRecipientReadinessWake(accountId: string): Promise<void> {
     await inTx(async tx => {
         const currentRecipient = (await readCurrentAccountResourceRecipientsInTx(tx, [accountId])).get(accountId);
         if (!currentRecipient) return;
-        const sessionIds = await readCollectiveSessionGrantIdsForAccountInTx(tx, accountId);
+        const sessionIds = await readGrantedSessionIdsForAccountInTx(tx, accountId);
         const shareRecipientsBySession = new Map<string, readonly string[]>();
         for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
             const candidates = await tx.session.findMany({
@@ -186,8 +186,7 @@ export async function publishSessionRecipientReadinessWake(accountId: string): P
             });
             for (const row of owed) {
                 const recipient = access.get(row.id)?.get(accountId);
-                if (!recipient?.capabilities.readTranscript) continue;
-                if (recipient.relationshipKinds.includes("team") || recipient.sources.some(source => source.kind === "group")) {
+                if (recipient?.capabilities.readTranscript) {
                     shareRecipientsBySession.set(row.id, [row.accountId]);
                 }
             }

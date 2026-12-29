@@ -19,7 +19,7 @@ import { isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/mach
 import { type FollowSourceRelationV1, type ListSessionFollowSourcesQuery, type SessionFollowSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import type { FollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { type SessionFollowSourceProjectionRequestV1, type SessionFollowSourceProjectionResponseV1, SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
-import { SessionFollowGuestSourceKeyValueV1Schema, type SessionFollowGuestSourceKeyRecipientResponseV1,
+import { isGuestSessionSourceRelationV1, SessionFollowGuestSourceKeyValueV1Schema, type SessionFollowGuestSourceKeyRecipientResponseV1,
     type SessionFollowGuestSourceKeyWriteV1, type SessionFollowGuestSourceKeyValueV1, type SessionFollowSourceKeyPrepareResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { verifyGuestSessionInstallationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { SessionMessageRoleSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
@@ -230,9 +230,8 @@ async function admitSessionFollowSourceForRunnerInTx(
     if (input.principal.kind === 'ephemeral_session_runner' && !await verifyCurrentMaterializedRunnerPrincipalInTx(tx, input.principal)) return null;
     const accountId = input.principal.kind === 'destination_runtime'
         ? input.principal.destinationRuntimeAccountId : input.principal.accountId;
-    // On another person's computer a Session reads only a source its person follows from it.
     const { guestRuntime } = input;
-    if (guestRuntime && (input.request.relation !== 'follower' || guestRuntime.accountId !== accountId)) return null;
+    if (guestRuntime && (!isGuestSessionSourceRelationV1(input.request.relation) || guestRuntime.accountId !== accountId)) return null;
     const readMuted = createDeliveryMuteReaderInTx(tx, { accountId,
         receiver: { kind: 'session', sessionId: input.destinationSessionId } });
     const custody = input.request.localInputId ? await readAdmittedSessionFollowInputInTx(tx, {
@@ -1218,7 +1217,7 @@ type GuestPreparationFacts = Readonly<{
 
 async function prepareSessionFollowSourceKeyPreparerInTx(
     tx: Tx,
-    input: SessionFollowSourceKeyPreparerInput & Readonly<{ guest?: 'read' | 'write' }>,
+    input: SessionFollowSourceKeyPreparerInput & Readonly<{ guest?: { operation: 'read' | 'write'; relation: 'follower' | 'manager' } }>,
 ): Promise<SessionFollowSourceResult<Readonly<{ destinationRuntimeAccountId: string; guestEdge?: GuestPreparationFacts }>>> {
     if (!await isActingAccountActive(tx, input.accountId)) return { ok: false, error: "account_inactive" };
     const source = await loadSession(tx, input.sourceSessionId, { mode: input.guest !== undefined });
@@ -1232,9 +1231,9 @@ async function prepareSessionFollowSourceKeyPreparerInTx(
         where: {
             destinationSessionId: input.destinationSessionId,
             sourceSessionId: input.sourceSessionId,
-            relation: input.guest ? 'follower' : { in: ['follower', 'manager'] },
+            relation: input.guest?.relation ?? { in: ['follower', 'manager'] },
         },
-        select: { ...EDGE_SELECT, guestSourceKey: input.guest === 'read' },
+        select: { ...EDGE_SELECT, guestSourceKey: input.guest?.operation === 'read' },
     }));
     const admittedInput = input.localInputId === undefined ? null : await readAdmittedSessionFollowInputInTx(tx, {
         accountId: input.accountId, sourceSessionId: input.sourceSessionId,
@@ -1383,7 +1382,7 @@ export async function authorizeSessionFollowSourceKeyPreparer(
     return await inReadSnapshot(async (tx) => await prepareSessionFollowSourceKeyPreparerInTx(tx, input));
 }
 
-type GuestSourceKeyPreparer = Omit<SessionFollowSourceKeyPreparerInput, 'localInputId'>;
+type GuestSourceKeyPreparer = Omit<SessionFollowSourceKeyPreparerInput, 'localInputId'> & Readonly<{ relation: 'follower' | 'manager' }>;
 
 function readCurrentGuestSourceKey(value: unknown, installationId: string, attachedAt: number): SessionFollowGuestSourceKeyValueV1 | undefined {
     const stored = SessionFollowGuestSourceKeyValueV1Schema.safeParse(value);
@@ -1392,7 +1391,7 @@ function readCurrentGuestSourceKey(value: unknown, installationId: string, attac
 
 async function admitSessionFollowGuestSourceKeyInTx(tx: Tx, input: GuestSourceKeyPreparer, operation: 'read' | 'write') {
     if (input.sourceSessionId === input.destinationSessionId) return { ok: false, error: 'session_follow_same_session' } as const;
-    const prepared = await prepareSessionFollowSourceKeyPreparerInTx(tx, { ...input, guest: operation });
+    const prepared = await prepareSessionFollowSourceKeyPreparerInTx(tx, { ...input, guest: { operation, relation: input.relation } });
     if (!prepared.ok) return prepared;
     const edge = prepared.value.guestEdge;
     if (!edge) return { ok: false, error: 'session_follow_source_unavailable' } as const;
@@ -1461,7 +1460,7 @@ export async function installSessionFollowGuestSourceKey(input: GuestSourceKeyPr
             || admission.value.attachedAt !== attachedAt) return { ok: false, error: 'session_follow_source_unavailable' };
         const written = await tx.sessionFollowEdge.updateMany({
             where: { destinationSessionId: input.destinationSessionId, sourceSessionId: input.sourceSessionId,
-                relation: 'follower' },
+                relation: input.relation },
             data: { guestSourceKey: { installationId, attachedAt, envelope } },
         });
         if (written.count !== 1) return { ok: false, error: 'session_follow_source_unavailable' };

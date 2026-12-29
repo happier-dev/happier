@@ -13,6 +13,7 @@ import type {
 } from '@happier-dev/protocol';
 import type { SessionFollowSessionPendingObservationV1, SessionFollowAdmittedInputObservationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { isAuthoritativeHumanSessionFollowMessageV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowUpdateEnvelopeV1';
+import { isGuestSessionSourceRelationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { isSessionFollowTurnEqualV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
 import {
   SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1,
@@ -426,7 +427,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
           }),
         });
       }
-      if (projectionRequest.relation !== 'follower') return null;
+      if (!isGuestSessionSourceRelationV1(projectionRequest.relation)) return null;
 
       const result = await readGuestSourceProjection({
         destinationSessionId,

@@ -358,6 +358,7 @@ import { bindTaskResourcePathV1 } from '@happier-dev/protocol/todos/taskResource
 import { readAdmittedTaskDiscussionIdForAnchorInTx } from '@/app/discussions/queries';
 import { DiscussionListInputV1Schema, DiscussionReadInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/protocol/discussions/access';
+import { bindSessionFollowGuestSourceKeyPathV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { isSessionFollowActionIdV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import { isSessionFollowActionHttpRequestV1, resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import { SessionOrganizationPinSetInputSchema } from '@happier-dev/protocol/actions/sessionOrganizationMoveAction';
@@ -4058,8 +4059,17 @@ async function isInstalledSessionLifecycleHttpPurpose(verified: VerifiedSignedCh
 function isSessionSourceKeyTransportHttpPurpose(verified: VerifiedExternalActionExecutionRequest,
     proof: ExternalActionExecutionRequestProof): boolean {
     if (!['session.spawn_new', 'session.manager.set'].includes(verified.binding.actionId)
-        || verified.effectActionId !== verified.binding.actionId
-        || proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
+        || verified.effectActionId !== verified.binding.actionId) return false;
+    const method = proof.method.toUpperCase();
+    const [sourceSessionId] = proof.sessionRouteTarget?.additionalSessionIds ?? [];
+    if (verified.binding.actionId === 'session.manager.set' && sourceSessionId
+        && proof.sessionRouteTarget?.actionId === verified.binding.actionId
+        && (verified.target.kind !== 'session' || verified.target.sessionId === sourceSessionId)
+        && (method === 'GET' || method === 'PUT')
+        && proof.path === bindSessionFollowGuestSourceKeyPathV1({
+            sourceSessionId, destinationSessionId: proof.sessionRouteTarget.sessionId, relation: 'manager',
+        })) return true;
+    if (method !== 'GET' || proof.body !== undefined) return false;
     if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
     // Operands may be encrypted and may name two Sessions on different Machines.
     // As with transition ancestry reads, the installed owner signs the exact

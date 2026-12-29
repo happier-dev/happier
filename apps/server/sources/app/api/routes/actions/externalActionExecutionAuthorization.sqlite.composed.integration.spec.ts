@@ -16330,6 +16330,21 @@ describe("external Action execution authorization", () => {
             const attached = await write(child.id, lead.id, null);
             expect(attached.statusCode, attached.body).toBe(200);
             expect(await db.sessionFollowEdge.findUnique({ where: { managerSourceSessionId: child.id } })).toMatchObject({ destinationSessionId: lead.id, relation: 'manager' });
+            await db.session.update({ where: { id: lead.id }, data: { runtimeMachineTarget: {
+                homeId: root.binding.serverIdentityId, accountId: fixture.account.id, sessionId: lead.id,
+                machineId: fixture.machine.id, installationId: fixture.machine.installationId!,
+            } } });
+            const prepare = (destinationSessionId: string, relation: string) => {
+                const path = `/v2/sessions/${destinationSessionId}/follows/${child.id}/guest-source-key?relation=${relation}`;
+                return app.inject({ method: 'GET', url: path,
+                    headers: createExternalActionAuthorizedRequestHeaders({ authorization: root, effectActionId: root.binding.actionId,
+                        target: root.binding.target, installationId: fixture.machine.installationId!, method: 'GET',
+                        path, privateKey: fixture.keyPair.secretKey }) });
+            };
+            const preparation = await prepare(lead.id, 'manager');
+            expect(preparation.statusCode, preparation.body).toBe(200);
+            expect(preparation.json()).toEqual({ v: 1, outcome: 'not_needed' });
+            expect((await prepare(outside.id, 'manager')).statusCode).toBe(401);
             const detached = await write(child.id, null, lead.id);
             expect(detached.statusCode, detached.body).toBe(200);
             expect(detached.json()).toMatchObject({ ok: true, managerSessionId: null });
@@ -29374,7 +29389,7 @@ describe("external Action execution authorization", () => {
             }
         });
 
-        it('hears that a Session reporting to its own has finished, but cannot open that Session', async () => {
+        it('reads the result of a Session reporting to its own while it manages it, but cannot open that Session', async () => {
             const { SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT } = await import('@happier-dev/protocol/sessions/runtime/activity/transport');
             const { SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1 } = await import('@happier-dev/protocol/sessions/follow/sessionFollowTransportV1');
             const { setSessionManager } = await import('@/app/session/follow/sessionManagerService');
@@ -29413,12 +29428,21 @@ describe("external Action execution authorization", () => {
                 for (const response of await read({ authorization: `Bearer ${guestBearer}`, ...compatible })) {
                     expect(response.statusCode, response.body).toBe(200);
                 }
-                for (const proof of [{}, runtimeProof(lead)]) {
-                    for (const response of await read({ authorization: `Bearer ${installedBearer}`, ...compatible, ...proof })) {
+                const refused = (responses: Awaited<ReturnType<typeof read>>) => {
+                    for (const response of responses) {
                         expect(response.statusCode, response.body).toBeGreaterThanOrEqual(400);
                         expect(response.body).not.toContain('message in');
                     }
-                }
+                };
+                const installed = { authorization: `Bearer ${installedBearer}`, ...compatible };
+                refused(await read(installed));
+                const [opened, transcript, report] = await read({ ...installed, ...runtimeProof(lead) });
+                refused([opened, transcript]);
+                expect(report.statusCode, report.body).toBe(200);
+                expect(report.body).toContain('message in the result');
+                expect(await setSessionManager({ accountId: guest.id, sessionId: member.id, managerSessionId: null,
+                    expectedManagerSessionId: lead, authentication: createPresentUserSessionAccessAuthentication() })).toMatchObject({ ok: true });
+                refused(await read({ ...installed, ...runtimeProof(lead) }));
             } finally {
                 running.disconnect();
                 await app.close();

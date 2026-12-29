@@ -93,6 +93,10 @@ export type RestrictedCredentialRouteBinding =
         machineOptional?: true;
     }>;
 
+export type ApiTokenSessionActionQueryMode = Readonly<(
+    { field: 'withdraw'; equals: 'true' } | { field: 'relation'; equals: 'manager' }
+) & { actionId: ActionId }>;
+
 export type Fastify = FastifyInstance<
     RawServerDefault,
     RawRequestDefaultExpression<RawServerDefault>,
@@ -115,8 +119,8 @@ declare module 'fastify' {
         allowAdmittedRemoteMcpAction?: true | ActionId | readonly ActionId[];
         /** Session operation checked through the shared grant and effective-access admission owner. */
         apiTokenSessionAction?: ActionId;
-        /** Exact semantic mode on the existing pending-delete route; unknown/combined values fail closed. */
-        apiTokenSessionActionWhen?: Readonly<{ field: 'withdraw'; equals: 'true'; actionId: ActionId }>;
+        /** Exact semantic mode on a shared Session route; unknown/combined values fail closed. */
+        apiTokenSessionActionWhen?: ApiTokenSessionActionQueryMode;
         /** The batch route's Session operation, selected by `body.op.kind`; an unmapped kind names no operation and fails closed. */
         apiTokenSessionActionByBodyOp?: Readonly<Record<string, ActionId>>;
         /** Directory-only by default when enabled. Shared routes explicitly admit both token families. */

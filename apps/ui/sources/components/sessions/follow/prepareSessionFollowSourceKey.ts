@@ -191,7 +191,7 @@ const defaultDeps: PrepareSessionFollowSourceKeyDeps = {
  * ephemeral Runner. The Home admits the exact recipient before a key is sent.
  */
 export async function prepareSessionFollowSourceKey(
-    input: Readonly<{ serverId: string; sourceSessionId: string; destinationSessionId: string; intent?: 'retry'; signal?: AbortSignal }>,
+    input: Readonly<{ serverId: string; sourceSessionId: string; destinationSessionId: string; relation?: 'manager'; intent?: 'retry'; signal?: AbortSignal }>,
     deps: PrepareSessionFollowSourceKeyDeps = defaultDeps,
 ): Promise<SessionFollowSourceKeyPreparationResult> {
     let context: PreparationContext;
@@ -233,6 +233,7 @@ export async function prepareSessionFollowSourceKey(
                 return await prepareSessionFollowGuestSourceKeyV1({
                     sourceSessionId: input.sourceSessionId,
                     destinationSessionId: input.destinationSessionId,
+                    relation: input.relation,
                     sourceDataKey: sourceCrypto.sessionDataKey,
                     requesterAccountId: context.accountId,
                     homeId: context.homeId,

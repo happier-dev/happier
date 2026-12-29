@@ -2415,9 +2415,9 @@ Session owner. The owner's daemon consumes it from the Account change feed and r
 one Session pass, `runSessionRecipientEnvelopePass`, over the per-Session collection. The
 wake names no recipient: the collection's audience census alone decides who is owed, so
 the membership history horizon, removal and recipient readiness keep their owners. An
-offline daemon catches up from its cursor. When an existing Team or Group recipient's
-Account publishes a ready binding, the Session envelope owner finds the collective
-grants that already reach that Account and publishes the same `share` wake for
+offline daemon catches up from its cursor. When an existing recipient's Account publishes
+a ready binding, the Session envelope owner finds the direct, Team and Group grants
+that already reach that Account and publishes the same `share` wake for
 Sessions that owe it an envelope. With current-recipient writes enabled, the Session
 tuple records `recipientContentPublicKeyFingerprint` for the verified X-Wing binding.
 A recovery rotation keeps the classical Account content key and changes the signed
@@ -2440,9 +2440,7 @@ the failure in its diagnostic log.
 `teams/shareStatementV1.ts` owns the statement's shape and its one check. It knows nothing
 about Sessions; a Session is its first user. What each path asks:
 
-- The daemon delivers only when the statement names a Team. It does not compare that Team
-  with the Home's current audience: the census already excludes removed Teams.
-- The access editor's pass and the creation-time pass deliver to a person the statement names,
+- The daemon, access editor and creation-time passes deliver to a person the statement names,
   or to the Home's audience once it names a Team. Someone it doesn't name shows as
   waiting for a share. Choosing that person names them first, then seals. People who got
   access before statements existed, including in 0.2, use the same action.
@@ -2463,7 +2461,7 @@ An older valid statement can be replayed.
 Every path that seals a Session key the Home served to someone else first proves the key is
 that Session's. The Protocol predicate `readSessionKeyBoundSharedMetadataV1` accepts only
 bytes that decrypt into this Session's strict layout-1 shared metadata. The CLI opens such
-keys only through `openSessionDataEncryptionKeyForReseal`: the daemon's Team delivery, a
+keys only through `openSessionDataEncryptionKeyForReseal`: the daemon's share delivery, a
 direct grant, the creation-time recipient pass and the statement writer. The app applies the
 same predicate through `readTransferableSessionDataKey` and
 `openSessionKeyBoundSharedMetadata` on each of its reseal paths: a direct grant, a public

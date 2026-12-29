@@ -110,6 +110,12 @@ export async function readCollectiveSessionGrantIdsForAccountInTx(tx: Tx, accoun
     return await readSessionAccessMembershipChangeSessionIdsInTx(tx, changes);
 }
 
+export async function readGrantedSessionIdsForAccountInTx(tx: Tx, accountId: string): Promise<string[]> {
+    const direct = await tx.sessionGrant.findMany({ where: { principalKind: 'account', accountId }, select: { sessionId: true } });
+    const collective = await readCollectiveSessionGrantIdsForAccountInTx(tx, accountId);
+    return [...new Set([...direct.map(grant => grant.sessionId), ...collective])];
+}
+
 async function readAffectedSessionIdsInTx(tx: Tx, input: Readonly<{
     accountIds: readonly string[];
     changes: readonly SessionAccessMembershipChange[];

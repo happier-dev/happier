@@ -1,6 +1,6 @@
 import { SESSION_FOLLOW_LIST_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
 import { GetOtherSessionFollowSourceResponseSchema, ListSessionFollowSourcesQuerySchema, ListSessionFollowSourcesRecoveryResponseSchema, ListSessionFollowSourcesResponseSchema, RemoveSessionFollowSourceResponseSchema, SessionFollowSourcesErrorResponseSchema, SetSessionFollowSourceRequestSchema, SetSessionFollowSourceResponseSchema, SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
-import { SESSION_FOLLOW_GUEST_SOURCE_KEY_ROUTE_V1, SessionFollowGuestSourceKeyRecipientResponseV1Schema,
+import { SESSION_FOLLOW_GUEST_SOURCE_KEY_ROUTE_V1, SessionFollowGuestSourceKeyQueryV1Schema, SessionFollowGuestSourceKeyRecipientResponseV1Schema,
     SessionFollowGuestSourceKeyWriteV1Schema, SessionFollowSourceKeyPrepareResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { parseOtherFollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/followSourceRefTransportV1';
 import { SessionFollowSourceProjectionRequestV1Schema, SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
@@ -330,14 +330,18 @@ export function registerSessionFollowSourceRoutes(app: Fastify) {
 
     app.get(SESSION_FOLLOW_GUEST_SOURCE_KEY_ROUTE_V1, {
         preHandler: [app.authenticate, requireFeature],
-        config: { apiTokenSessionAction: 'follow.set', restrictedCredentialBinding: {
-            scope: 'session', session: 'params.destinationSessionId', additionalSessions: ['params.sourceSessionId'], allowSessionRuntime: false,
-        } },
-        schema: { params: sourceParamsSchema, response: { 200: SessionFollowGuestSourceKeyRecipientResponseV1Schema, ...errorResponses } },
+        config: { apiTokenSessionAction: 'follow.set',
+            apiTokenSessionActionWhen: { field: 'relation', equals: 'manager', actionId: 'session.manager.set' },
+            restrictedCredentialBinding: {
+                scope: 'session', session: 'params.destinationSessionId', additionalSessions: ['params.sourceSessionId'], allowSessionRuntime: false,
+            } },
+        schema: { params: sourceParamsSchema, querystring: SessionFollowGuestSourceKeyQueryV1Schema,
+            response: { 200: SessionFollowGuestSourceKeyRecipientResponseV1Schema, ...errorResponses } },
     }, async (request, reply) => {
         const params = sourceParamsSchema.safeParse(request.params);
-        if (!params.success) return reply.code(400).send({ error: 'invalid_parameters' });
-        const result = await readSessionFollowGuestSourceKeyRecipient({ ...params.data, accountId: request.userId,
+        const query = SessionFollowGuestSourceKeyQueryV1Schema.safeParse(request.query);
+        if (!params.success || !query.success) return reply.code(400).send({ error: 'invalid_parameters' });
+        const result = await readSessionFollowGuestSourceKeyRecipient({ ...params.data, relation: query.data.relation ?? 'follower', accountId: request.userId,
             authentication: readSessionAccessAuthenticationFromRequest(request) });
         if (!result.ok) return reply.code(FAILURE_STATUS[result.error]).send({ error: result.error });
         return reply.send(result.value);
@@ -345,15 +349,19 @@ export function registerSessionFollowSourceRoutes(app: Fastify) {
 
     app.put(SESSION_FOLLOW_GUEST_SOURCE_KEY_ROUTE_V1, {
         preHandler: [app.authenticate, requireFeature],
-        config: { apiTokenSessionAction: 'follow.set', restrictedCredentialBinding: {
-            scope: 'session', session: 'params.destinationSessionId', additionalSessions: ['params.sourceSessionId'], allowSessionRuntime: false,
-        } },
-        schema: { params: sourceParamsSchema, response: { 200: SessionFollowSourceKeyPrepareResponseV1Schema, ...errorResponses } },
+        config: { apiTokenSessionAction: 'follow.set',
+            apiTokenSessionActionWhen: { field: 'relation', equals: 'manager', actionId: 'session.manager.set' },
+            restrictedCredentialBinding: {
+                scope: 'session', session: 'params.destinationSessionId', additionalSessions: ['params.sourceSessionId'], allowSessionRuntime: false,
+            } },
+        schema: { params: sourceParamsSchema, querystring: SessionFollowGuestSourceKeyQueryV1Schema,
+            response: { 200: SessionFollowSourceKeyPrepareResponseV1Schema, ...errorResponses } },
     }, async (request, reply) => {
         const params = sourceParamsSchema.safeParse(request.params);
+        const query = SessionFollowGuestSourceKeyQueryV1Schema.safeParse(request.query);
         const write = SessionFollowGuestSourceKeyWriteV1Schema.safeParse(request.body);
-        if (!params.success || !write.success) return reply.code(400).send({ error: 'invalid_parameters' });
-        const result = await installSessionFollowGuestSourceKey({ ...params.data, accountId: request.userId,
+        if (!params.success || !query.success || !write.success) return reply.code(400).send({ error: 'invalid_parameters' });
+        const result = await installSessionFollowGuestSourceKey({ ...params.data, relation: query.data.relation ?? 'follower', accountId: request.userId,
             authentication: readSessionAccessAuthenticationFromRequest(request), write: write.data });
         if (!result.ok) return reply.code(FAILURE_STATUS[result.error]).send({ error: result.error });
         return reply.send(result.value);

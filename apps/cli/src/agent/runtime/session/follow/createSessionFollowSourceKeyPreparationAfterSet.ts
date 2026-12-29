@@ -74,10 +74,11 @@ export function createSessionFollowSourceKeyPreparationAfterSet(input: Readonly<
       // executors still retain their explicitly bound identity as authority.
       const homeServerIdentityId = input.serverIdentityId ?? context.serverIdentityId;
       const authorization = context.externalActionExecutionAuthorization;
-      const isExplicitFollow = effectActionId === SESSION_FOLLOW_SET_ACTION_ID_V1 && localInputId === undefined;
-      const credentialAccountId = isExplicitFollow ? readAccountIdFromToken(input.credentials.token) : null;
-      const requesterAccountId = isExplicitFollow ? authorization?.binding.accountId ?? credentialAccountId : null;
-      const otherRequester = authorization !== undefined && isExplicitFollow && requesterAccountId !== credentialAccountId;
+      const guestRelation = effectActionId === 'session.manager.set' ? 'manager'
+        : effectActionId === SESSION_FOLLOW_SET_ACTION_ID_V1 && localInputId === undefined ? 'follower' : undefined;
+      const credentialAccountId = guestRelation ? readAccountIdFromToken(input.credentials.token) : null;
+      const requesterAccountId = guestRelation ? authorization?.binding.accountId ?? credentialAccountId : null;
+      const otherRequester = authorization !== undefined && guestRelation !== undefined && requesterAccountId !== credentialAccountId;
       const carriedRequester = otherRequester ? readRequesterAccountActionTransportContext(authorization) : null;
       const carriedCredentials = carriedRequester && readAccountIdFromToken(carriedRequester.credentials.token) === requesterAccountId
         && normalizeServerHttpBaseUrl(carriedRequester.serverHttpBaseUrl) === serverHttpBaseUrl ? carriedRequester.credentials : null;
@@ -230,8 +231,9 @@ export function createSessionFollowSourceKeyPreparationAfterSet(input: Readonly<
             serverUrl: serverHttpBaseUrl,
             ...(signal ? { signal } : {}),
             ...(externalAction ? { externalAction } : {}),
-            ...(requesterAccountId ? { guest: {
+            ...(guestRelation && requesterAccountId ? { guest: {
               requesterAccountId,
+              relation: guestRelation,
               sourceDataKey: sourceKeyAgrees && source.rawSession.ownerAccountId === requesterAccountId ? sourceDataEncryptionKey : null,
               request: requestGuestSourceKey,
             } } : {}),

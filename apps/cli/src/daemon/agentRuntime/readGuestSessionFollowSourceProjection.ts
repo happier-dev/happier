@@ -1,4 +1,5 @@
 import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { isGuestSessionSourceRelationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import type { SessionFollowSourceProjectionRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -9,7 +10,7 @@ import { readScopedSessionHomeAuthority } from '@/daemon/spawn/scopedSessionHome
 import type { TrackedSession } from '@/daemon/types';
 import { fetchSessionFollowSourceProjection } from '@/session/transport/http/sessionFollowSourceProjectionHttp';
 
-/** The tracked guest's own runner may receive the source key Home prepared for its current explicit Follow. */
+/** The tracked guest's own runner may receive the source key Home prepared for its current Session relation. */
 export async function readGuestSessionFollowSourceProjection(input: Readonly<{
   trackedSession: Pick<TrackedSession, 'happySessionId' | 'scopedSessionRequester'>;
   home: Parameters<typeof readScopedSessionHomeAuthority>[0];
@@ -18,7 +19,7 @@ export async function readGuestSessionFollowSourceProjection(input: Readonly<{
 }>) {
   const { trackedSession, home, projection, signal } = input;
   const { happySessionId: destinationSessionId, scopedSessionRequester: requester } = trackedSession;
-  if (!destinationSessionId || !requester || projection.relation !== 'follower') return null;
+  if (!destinationSessionId || !requester || !isGuestSessionSourceRelationV1(projection.relation)) return null;
   try {
     const signed = await readScopedSessionHomeAuthority(home, requester);
     if (!signed) return null;

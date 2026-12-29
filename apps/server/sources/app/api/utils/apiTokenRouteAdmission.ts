@@ -1,3 +1,4 @@
+import type { ApiTokenSessionActionQueryMode } from '@/app/api/types';
 import { z } from "zod/mini";
 import { isMachineCliSignIn } from "@/app/auth/accountSignIns";
 import { encodeBase64 } from "privacy-kit";
@@ -449,7 +450,7 @@ type AuthenticatedRouteRequest = Readonly<{
             allowScopedApiToken?: unknown;
             allowOAuthMcpToken?: unknown;
             apiTokenSessionAction?: unknown;
-            apiTokenSessionActionWhen?: Readonly<{ field: 'withdraw'; equals: 'true'; actionId: ActionId }>;
+            apiTokenSessionActionWhen?: ApiTokenSessionActionQueryMode;
             apiTokenSessionActionByBodyOp?: Readonly<Record<string, ActionId>>;
             allowAccountDirectoryToken?: unknown;
             allowCommunityIndexPublisherToken?: unknown;
@@ -764,7 +765,7 @@ export function resolveApiTokenSessionActionForRoute(request: AuthenticatedRoute
     if (mode) {
         const value = readRecord(request.query)?.[mode.field];
         if (value === mode.equals) return mode.actionId;
-        if (value !== undefined && value !== 'false') return undefined;
+        if (value !== undefined && !(mode.field === 'withdraw' && value === 'false')) return undefined;
     }
     return typeof action === 'string' ? action as ActionId : undefined;
 }

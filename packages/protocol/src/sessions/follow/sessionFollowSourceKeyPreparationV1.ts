@@ -245,10 +245,23 @@ export type SessionFollowGuestSourceKeyRecipientResponseV1 = z.infer<typeof Sess
 export const SESSION_FOLLOW_GUEST_SOURCE_KEY_ROUTE_V1 =
   '/v2/sessions/:destinationSessionId/follows/:sourceSessionId/guest-source-key';
 
-export function bindSessionFollowGuestSourceKeyPathV1(input: Readonly<{ sourceSessionId: string; destinationSessionId: string }>): string {
-  return SESSION_FOLLOW_GUEST_SOURCE_KEY_ROUTE_V1
+export const SessionFollowGuestSourceKeyQueryV1Schema = lazyZodSchema(() => z.strictObject({
+  relation: z.optional(z.literal('manager')),
+}));
+
+export function isGuestSessionSourceRelationV1(relation: unknown): relation is 'follower' | 'manager' {
+  return relation === 'follower' || relation === 'manager';
+}
+
+export function bindSessionFollowGuestSourceKeyPathV1(input: Readonly<{
+  sourceSessionId: string;
+  destinationSessionId: string;
+  relation?: 'follower' | 'manager';
+}>): string {
+  const path = SESSION_FOLLOW_GUEST_SOURCE_KEY_ROUTE_V1
     .replace(':destinationSessionId', () => encodeURIComponent(input.destinationSessionId))
     .replace(':sourceSessionId', () => encodeURIComponent(input.sourceSessionId));
+  return input.relation === 'manager' ? `${path}?relation=manager` : path;
 }
 
 export type SessionFollowGuestSourceKeyRequestV1 =
@@ -271,6 +284,7 @@ function readGuestSourceKeyPreparationFailure(response: unknown): SessionFollowS
 export async function prepareSessionFollowGuestSourceKeyV1(input: Readonly<{
   sourceSessionId: string;
   destinationSessionId: string;
+  relation?: 'follower' | 'manager';
   sourceDataKey: Uint8Array | null;
   requesterAccountId: string;
   homeId?: string;

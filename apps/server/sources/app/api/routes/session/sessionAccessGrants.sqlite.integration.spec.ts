@@ -161,6 +161,23 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
         expect(measured, JSON.stringify(measured)).toEqual(measured.map(({ grants }) => ({ grants, reads: measured[0]!.reads })));
     });
 
+    it("refuses a Team Session read to a person who has never belonged to the Team", async () => {
+        const { owner, recipient: member, team } = await fixture();
+        const guest = await db.account.create({ data: { encryptionMode: "plain", publicKey: `guest-${crypto.randomUUID()}` } });
+        await withAuthenticatedTestApp(sessionRoutes, async app => {
+            const created = await app.inject({ method: "POST", url: "/v1/sessions", headers: headers(owner.id), payload: {
+                ...body("team-only"), initialAccess: { grants: [{ subject: { kind: "team", teamId: team.id },
+                    accessLevel: "view", canApprovePermissions: false }] },
+            } });
+            expect(created.statusCode, created.body).toBe(200);
+            const url = `/v2/sessions/${created.json().session.id}?accessProjectionVersion=1`;
+            const accepted = await app.inject({ method: "GET", url, headers: headers(member.id) });
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            const refused = await app.inject({ method: "GET", url, headers: headers(guest.id) });
+            expect(refused.statusCode, refused.body).toBe(404);
+        });
+    });
+
     it("keeps guest Account and explicit Group grants usable through HTTP create/change/revoke while whole-Team access stays excluded", async () => {
         const { owner, recipient: guest, team } = await fixture();
         const membership = await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId: guest.id } },

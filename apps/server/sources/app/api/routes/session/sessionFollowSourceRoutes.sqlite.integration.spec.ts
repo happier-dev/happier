@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { prepareSessionFollowGuestSourceKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import nacl from 'tweetnacl';
-import { installationRecipientAnswerFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
+import { SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
@@ -41,6 +43,7 @@ import {
 import { pushRoutes } from '../push/pushRoutes';
 import { registerSessionFollowSourceRoutes } from './registerSessionFollowSourceRoutes';
 import { registerSessionFollowRoutes } from './registerSessionFollowRoutes';
+import type { RestrictedMachineSessionPlacement } from '@/app/api/utils/apiTokenRouteAdmission';
 import type { Fastify as AppFastify } from '@/app/api/types';
 import { registerPublicShareReadRoutes } from '../share/registerPublicShareReadRoutes';
 import { createPublicShareMessagesAccessToken, PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER } from '../share/publicShareMessageAccessGrant';
@@ -63,11 +66,13 @@ async function createPublishedMachine(accountId: string) {
         }), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
 }
 
-async function buildApp(accountId: string, forwardRpcForUser?: AppFastify['forwardRpcForUser'], custodianAccountId?: string) {
+async function buildApp(accountId: string, forwardRpcForUser?: AppFastify['forwardRpcForUser'], custodianAccountId?: string, runtime?: RestrictedMachineSessionPlacement) {
     const app = createAuthenticatedTestApp();
     if (forwardRpcForUser) app.decorate('forwardRpcForUser', forwardRpcForUser);
     app.addHook('onRequest', async (request: FastifyRequest) => { request.headers['x-test-user-id'] = accountId;
-        if (custodianAccountId) request.externalActionExecutionCustodianAccountId = custodianAccountId; });
+        if (custodianAccountId) request.externalActionExecutionCustodianAccountId = custodianAccountId;
+        if (runtime) request.restrictedMachineSessionAdmission = { kind: 'runtime-call', ...runtime };
+    });
     registerSessionFollowSourceRoutes(app);
     registerSessionFollowRoutes(app);
     registerPublicShareReadRoutes(app);
@@ -1292,7 +1297,8 @@ describe('Session Follow source routes', () => {
         } finally { await app.close(); }
     });
 
-    it.each(['plain', 'enrolled'] as const)('offers the %s custodian’s current installation the requester’s encrypted source', async custodianMode => {
+    it.each([['plain', 'follower'], ['enrolled', 'follower'], ['enrolled', 'manager']] as const)(
+        'offers the %s custodian’s current installation the requester’s encrypted %s source', async (custodianMode, relation) => {
         const owner = await createEnrolledE2eeFixtureAccount();
         const custodian = custodianMode === 'enrolled' ? await createEnrolledE2eeFixtureAccount() : await createAccount();
         const source = await createSession(owner.id, { encryptionMode: 'e2ee' });
@@ -1334,11 +1340,22 @@ describe('Session Follow source routes', () => {
         const app = await buildApp(owner.id);
         const custodianApp = await buildApp(custodian.id);
         const stepApp = await buildApp(owner.id, undefined, custodian.id);
-        const url = `/v2/sessions/${destination.id}/follows/${source.id}/guest-source-key`;
+        const runtimeApp = await buildApp(owner.id, undefined, custodian.id, {
+            accountId: owner.id, homeId, machineId: machine.id, installationId: recipient.installationId,
+            start: { id: destination.id },
+        });
+        const path = `/v2/sessions/${destination.id}/follows/${source.id}/guest-source-key`;
+        const url = relation === 'manager' ? `${path}?relation=manager` : path;
         try {
-            const set = await app.inject({ method: 'PUT', url: `/v2/sessions/${destination.id}/follows/sessions/${source.id}`,
-                payload: { policy: { preset: 'everything' } } });
-            expect(set.statusCode, set.body).toBe(200);
+            if (relation === 'manager') {
+                expect(await setSessionManager({ accountId: owner.id, sessionId: source.id, managerSessionId: destination.id,
+                    expectedManagerSessionId: null, authentication: createPresentUserSessionAccessAuthentication({ env: {} }) }))
+                    .toMatchObject({ ok: true });
+            } else {
+                const set = await app.inject({ method: 'PUT', url: `/v2/sessions/${destination.id}/follows/sessions/${source.id}`,
+                    payload: { policy: { preset: 'everything' } } });
+                expect(set.statusCode, set.body).toBe(200);
+            }
             const result = await app.inject({ method: 'GET', url });
             expect(result.statusCode, result.body).toBe(200);
             expect(result.json()).toMatchObject({ v: 1, outcome: 'recipient', homeId, requesterAccountId: owner.id,
@@ -1352,9 +1369,10 @@ describe('Session Follow source routes', () => {
             } else {
                 expect(installationRecipient).not.toHaveProperty('custodianRecipient');
             }
+            const sourceDataKey = nacl.randomBytes(32);
             const prepared = await prepareSessionFollowGuestSourceKeyV1({
-                sourceSessionId: source.id, destinationSessionId: destination.id, requesterAccountId: owner.id, homeId,
-                sourceDataKey: nacl.randomBytes(32), randomBytes: nacl.randomBytes,
+                sourceSessionId: source.id, destinationSessionId: destination.id, relation, requesterAccountId: owner.id, homeId,
+                sourceDataKey, randomBytes: nacl.randomBytes,
                 request: async request => (await app.inject({ method: request.method, url: request.path,
                     ...(request.method === 'PUT' ? { payload: request.body } : {}) })).json(),
             });
@@ -1362,7 +1380,8 @@ describe('Session Follow source routes', () => {
             const reread = await app.inject({ method: 'GET', url });
             expect(reread.json()).toEqual({ v: 1, outcome: 'installed' });
             const projection = { method: 'POST' as const, url: `/v2/sessions/${destination.id}/follows/source-projection`,
-                payload: { v: 1, sourceSessionId: source.id, relation: 'follower', includeGuestSourceKey: true,
+                payload: { v: 1, sourceSessionId: source.id, relation, includeGuestSourceKey: true,
+                    ...(relation === 'manager' ? { attachedAt: result.json().attachedAt } : {}),
                     afterTranscriptSeq: 0, observedTranscriptSeq: 0, limit: 1 } };
             const viewer = await app.inject(projection);
             expect(viewer.statusCode, viewer.body).toBe(200);
@@ -1370,10 +1389,21 @@ describe('Session Follow source routes', () => {
             // A signed call from the other person's computer that is not the running guest Session.
             const fromOthersComputer = await stepApp.inject(projection);
             expect(fromOthersComputer.statusCode, fromOthersComputer.body).toBe(404);
+            const fromRuntime = await runtimeApp.inject(projection);
+            expect(fromRuntime.statusCode, fromRuntime.body).toBe(200);
+            const { guestSourceKey } = SessionFollowSourceProjectionResponseV1Schema.parse(fromRuntime.json());
+            if (!guestSourceKey) throw new Error('Expected the prepared source key');
+            expect(await openMachineInstallationDataKeyEnvelopeV1({
+                envelope: decodeBase64(guestSourceKey.envelope),
+                recipient: { homeId, accountId: custodian.id, machineId: machine.id, installationId: recipient.installationId },
+                installationXWing: installationXWingFixture(keys.secretKey).recipient,
+                scope: { purpose: 'session-follow-source', requesterAccountId: owner.id, sourceSessionId: source.id,
+                    destinationSessionId: destination.id, attachedAt: guestSourceKey.attachedAt },
+            })).toEqual(sourceDataKey);
             const forbidden = await custodianApp.inject({ method: 'GET', url });
             expect(forbidden.statusCode, forbidden.body).toBe(403);
             expect(forbidden.json()).not.toHaveProperty('installationRecipient');
-        } finally { await Promise.all([app.close(), custodianApp.close(), stepApp.close()]); }
+        } finally { await Promise.all([app.close(), custodianApp.close(), stepApp.close(), runtimeApp.close()]); }
     });
 
     it('admits Follow source metadata through the recipient projection', async () => {

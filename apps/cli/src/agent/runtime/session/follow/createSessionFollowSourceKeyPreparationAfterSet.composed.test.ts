@@ -54,6 +54,7 @@ afterEach(() => vi.restoreAllMocks());
 it.each([
   ['direct', 'prepares a layout-0 source through real Session/Runner resolution'],
   ['guest-destination', 'seals the standalone source key to the foreign persistent installation without using its RPC'],
+  ['guest-manager', 'prepares a Manager source on the same foreign installation path as Follow'],
   ['guest-agent', 'signs preparation for the original Agent requester using their Session key on another Account’s installation'],
   ['guest-older-home', 'waits when an older Home lacks guest key preparation'],
   ['guest-home-source-not-found', 'preserves the typed Home refusal when the source disappeared'],
@@ -126,7 +127,7 @@ it.each([
     homeServerIdentityId: 'home-one', creatorAccountId: 'account-1', machineId,
     activationId: '11111111-1111-4111-8111-111111111111', installationId: 'runner-installation',
     machineContentKeyFingerprint: computeRunnerMachineContentKeyFingerprintV1(runnerKey) };
-  const hasGuestDestination = mode === 'guest-destination' || mode === 'guest-agent'
+  const hasGuestDestination = mode === 'guest-destination' || mode === 'guest-manager' || mode === 'guest-agent'
     || mode === 'guest-older-home' || mode === 'guest-home-source-not-found' || mode === 'guest-foreign-source';
   const guestInstallationId = 'guest-installation';
   const guestCustodian = 'other-account';
@@ -302,6 +303,7 @@ it.each([
         signedAuthorizationToken = authorization.token;
       }
       const prepare = createSessionFollowSourceKeyPreparationAfterSet({ credentials: installedCredentials,
+        ...(mode === 'guest-manager' ? { effectActionId: 'session.manager.set' as const } : {}),
         serverHttpBaseUrl, serverIdentityId, externalActionMachineRequestPrivateKey: relaySigning.secretKey,
         externalActionMachineInstallationId: relayInstallationId });
       const result = await prepare({ sourceSessionId, destinationSessionId, context });
@@ -323,6 +325,7 @@ it.each([
       expect(writes).toHaveBeenCalledTimes(1);
       const [url, raw, options] = writes.mock.calls[0]!;
       expect(new URL(String(url)).pathname).toBe(guestKeyPath);
+      expect(new URL(String(url)).searchParams.get('relation')).toBe(mode === 'guest-manager' ? 'manager' : null);
       const body = SessionFollowGuestSourceKeyWriteV1Schema.parse(raw);
       if (signedAuthorizationToken) {
         expect(options?.headers?.[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]).toBe(SESSION_FOLLOW_SET_ACTION_ID_V1);

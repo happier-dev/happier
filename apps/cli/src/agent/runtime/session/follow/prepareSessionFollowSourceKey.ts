@@ -33,6 +33,7 @@ export async function prepareSessionFollowSourceKey(input: Readonly<{
   signal?: AbortSignal;
   guest?: Readonly<{
     requesterAccountId: string;
+    relation: 'follower' | 'manager';
     sourceDataKey: Uint8Array | null;
     request: (request: SessionFollowGuestSourceKeyRequestV1) => Promise<unknown>;
   }>;
@@ -85,6 +86,7 @@ export async function prepareSessionFollowSourceKey(input: Readonly<{
         sourceSessionId: input.sourceSessionId,
         destinationSessionId: input.destinationSessionId,
         sourceDataKey: guest.sourceDataKey,
+        relation: guest.relation,
         requesterAccountId: guest.requesterAccountId,
         homeId: input.homeServerIdentityId,
         machineId: input.machineId,
