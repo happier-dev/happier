@@ -182,7 +182,8 @@ export function parseNotificationTap(params: Readonly<{
         if (actionIdentifier !== params.defaultActionIdentifier) return { command: { kind: 'ignore', reason: 'unknown_action' }, dedupeKey };
         const tab = { id: 'overview' } as const;
         return { command: { kind: 'openMachine', machineId: machineAlert.alert.machineId, serverId: machineAlert.serverId, serverUrl: machineAlert.serverUrl,
-            tab, route: machinePageHref({ door: 'rail', target: { machineId: machineAlert.alert.machineId, serverId: machineAlert.serverId }, tab }) }, dedupeKey };
+            tab, route: machinePageHref({ door: 'rail', target: { machineId: machineAlert.alert.machineId, serverId: machineAlert.serverId }, tab }) },
+            dedupeKey, accountId: machineAlert.alert.accountId };
     }
 
     // A Home-submitted collaborator alert names its Home by portable identity.
@@ -217,6 +218,7 @@ export function parseNotificationTap(params: Readonly<{
                 }
                 : command,
             dedupeKey,
+            accountId: remoteAlert.target.alert.accountId,
         };
     }
 

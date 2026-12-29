@@ -2,6 +2,8 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildGuardStopWarningPushDataV1 } from '@happier-dev/protocol/activity/webhookPayload';
+import { ActivityRemoteAlertSchema } from '@happier-dev/protocol/push/activityRemoteAlert';
+import { MachineRemoteAlertV1Schema } from '@happier-dev/protocol/push/machineRemoteAlert';
 import { PUSH_NOTIFICATION_ACTION_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
 import { MMKV } from 'react-native-mmkv';
 
@@ -534,6 +536,54 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         await waitFor(() => pushSpy.mock.calls.length === 1);
         expect(pushSpy).toHaveBeenCalledWith(`/session/${SESSION_ID}?serverId=${encodeURIComponent(homeA.id)}`);
         expect(rpc.calls).toEqual([]);
+    });
+
+    describe.each(['Machine', 'Activity'] as const)('%s remote alert', (kind) => {
+        it.each([
+            { entry: 'cached', replacement: true },
+            { entry: 'live', replacement: true },
+            { entry: 'cached', replacement: false },
+            { entry: 'live', replacement: false },
+        ])('binds a $entry tap to its recipient Account (replacement=$replacement)', async ({ entry, replacement }) => {
+            const { homeA, setActiveServerId } = await setupHomes();
+            const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
+            const serverId = 'srv_notification_home';
+            const accountId = 'notification-account';
+            await setServerProfileIdentityForUrl(homeA.serverUrl, serverId);
+            await saveNotificationAccount(homeA, accountId);
+            await setActiveServerId(homeA.id);
+            if (replacement) await rpcBoundary!.setAccount(homeA.serverUrl, 'replacement-account');
+
+            const common = { v: 1, serverId, accountId, previewBehavior: 'status_only' };
+            const data = kind === 'Machine'
+                ? MachineRemoteAlertV1Schema.parse({ ...common, type: 'machine_alert', machineId: 'machine-a', phase: 'offline' })
+                : ActivityRemoteAlertSchema.parse({ ...common, type: 'activity_alert', sessionId: SESSION_ID,
+                    event: { type: 'ready', messageSeq: 3 } });
+            const response = {
+                actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
+                notification: { request: { identifier: `${kind}-${entry}-${replacement}`, content: { data } } },
+            };
+            if (entry === 'cached') notifications.lastResponse = response;
+            await mountRouting();
+            if (entry === 'live') {
+                await waitFor(() => notifications.listener !== null);
+                await act(async () => { notifications.listener!(response); });
+            }
+            await waitFor(() => pushSpy.mock.calls.length > 0 || nativeUI.alerts.mock.calls.length > 0);
+
+            if (replacement) {
+                expect(pushSpy).not.toHaveBeenCalled();
+                expect(nativeUI.alerts).toHaveBeenCalledTimes(1);
+            } else {
+                const server = encodeURIComponent(homeA.id);
+                const route = kind === 'Machine'
+                    ? `/machines/machine-a?serverId=${server}&tab=overview`
+                    : `/session/${SESSION_ID}?serverId=${server}`;
+                expect(pushSpy).toHaveBeenCalledExactlyOnceWith(route);
+                expect(nativeUI.alerts).not.toHaveBeenCalled();
+            }
+            expect(rpc.calls).toEqual([]);
+        });
     });
 
     it('asks the user to sign in again when tapping a Finished notification for a signed-out Home', async () => {

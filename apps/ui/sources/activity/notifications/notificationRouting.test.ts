@@ -249,7 +249,7 @@ describe('activity remote alert taps', () => {
         const data = { type: 'machine_alert', v: 1, serverId: 'srv_acme', accountId: 'account-1', machineId: 'machine/a', phase: 'offline', previewBehavior: 'status_only' };
         expect(parseNotificationTap({ response: tapResponse(data), defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER })?.command)
             .toMatchObject({ kind: 'openMachine', machineId: 'machine/a', serverId: acme.id, serverUrl: acme.serverUrl,
-                route: `/machines/machine%2Fa?serverId=${encodeURIComponent(acme.id)}` });
+                route: `/machines/machine%2Fa?serverId=${encodeURIComponent(acme.id)}&tab=overview` });
         expect(parseNotificationTap({ response: tapResponse({ ...data, serverId: 'unknown' }), defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER })?.command)
             .toEqual({ kind: 'ignore', reason: 'unknown_server' });
     });
