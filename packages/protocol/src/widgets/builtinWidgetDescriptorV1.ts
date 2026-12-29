@@ -315,7 +315,8 @@ function machineWidgetContract(id: MachineBuiltinWidgetIdV1): WidgetInputDescrip
         const disk = { op: 'eq' as const, path: 'metric', value: 'disk_free' };
         fields.push({ path: 'metric', title: 'Metric', widget: 'select', contextMode: 'own', options: choices(['cpu', 'memory', 'disk_free', 'network']) },
             { path: 'range', title: 'Range', widget: 'select', contextMode: 'own', options: choices(['1h', '24h', '7d']) },
-            { ...volumeField, visibleWhen: disk }, { path: 'warnAbove', title: 'Warn above', widget: 'number', contextMode: 'own' });
+            { ...volumeField, visibleWhen: disk }, { path: 'warnAbove', title: 'Warn above', widget: 'number', contextMode: 'own',
+                visibleWhen: { op: 'not', predicate: { op: 'eq', path: 'metric', value: 'network' } } });
         // The body reads an unset metric as CPU over the last hour; the declaration says so, so setup
         // starts on those choices instead of showing none selected.
         schema = z.strictObject({ machine: MachineTargetV1Schema, metric: z._default(z.enum(['cpu', 'memory', 'disk_free', 'network']), 'cpu'),

@@ -9,6 +9,16 @@ import { createUsageWidgetPresets } from './usageWidgetPresetsV1.js';
 import { resolveEffectiveInputFields } from '../inputs/inputFieldRuntime.js';
 
 describe('native widget target contracts', () => {
+    it('only offers a Machine Metric warning threshold where the metric can use it', () => {
+        const descriptor = readBuiltinWidgetDescriptorV1({ kind: 'builtin', id: 'machine_metric' })!;
+        const input = { warnAbove: 70 };
+        const hasThreshold = (values: Record<string, unknown>) => resolveEffectiveInputFields({ inputHints: descriptor.inputs }, values)
+            .some(field => field.path === 'warnAbove');
+        expect(hasThreshold({ ...input, metric: 'network' })).toBe(false);
+        expect(hasThreshold({ ...input, metric: 'cpu' })).toBe(true);
+        expect(hasThreshold(input)).toBe(true);
+    });
+
     it('admits Readiness only on its Project without a checkout or Session', () => {
         const definition = { kind: 'builtin', id: 'project_readiness' } as const;
         const descriptor = readBuiltinWidgetDescriptorV1(definition);
