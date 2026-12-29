@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { computeWorkspaceSyncPolicyDigest, createDefaultWorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { ACTION_OPERATION_RPC_METHODS_V2, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
@@ -92,7 +92,7 @@ describe('session handoff UI request client', () => {
             boundary.trigger('connect');
             const { startSessionHandoff } = await import('./sessionHandoffs');
             const pending = startSessionHandoff({ sourceMachineId: 'source-1', sessionId: 'session-1', actionRequestId: requestId,
-                targetMachineId: 'target-1', serverId: 'srv_fx14_owned', workspaceAction: { kind: 'copy_once' },
+                targetMachineId: 'target-1', serverId: 'srv_fx14_owned', workspaceAction: { kind: 'copy_once', contentPolicy: createDefaultWorkspaceContentPolicyV1() },
                 signal: controller.signal });
             await vi.waitFor(() => expect(machineRpc).toHaveBeenCalledWith(expect.objectContaining({
                 machineId: 'source-1', method: ACTION_OPERATION_RPC_METHODS_V2.list,

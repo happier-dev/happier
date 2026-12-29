@@ -383,7 +383,7 @@ describe('Discussion inline attachment preview direct read (real SQLite + Fastif
                 });
                 if (preview.source.kind !== 'resource') throw new Error('Expected resource preview source');
                 const bytes = await preview.source.readBytes(new AbortController().signal);
-                expect(Buffer.from(bytes).equals(Buffer.from(pngs[i]!.bytes))).toBe(true);
+                expect(Buffer.from(bytes instanceof Uint8Array ? bytes : bytes.bytes).equals(Buffer.from(pngs[i]!.bytes))).toBe(true);
             }
 
             const summaryGets = httpLog.filter(r => r.method === 'GET' && r.path === `/v1/discussions/${discussionId}`);
@@ -701,7 +701,7 @@ describe('Discussion inline attachment preview direct read (real SQLite + Fastif
             });
             if (coldPreview.source.kind !== 'resource') throw new Error('Expected resource preview');
             const coldResult = await coldPreview.source.readBytes(new AbortController().signal);
-            expect(Buffer.from(coldResult).equals(Buffer.from(coldBytes))).toBe(true);
+            expect(Buffer.from(coldResult instanceof Uint8Array ? coldResult : coldResult.bytes).equals(Buffer.from(coldBytes))).toBe(true);
             expect(readAttachmentSpy).toHaveBeenCalledTimes(1);
 
             // 2. Minimal client without readAttachmentBytes falls back to canonical readAttachment and succeeds.
@@ -717,7 +717,7 @@ describe('Discussion inline attachment preview direct read (real SQLite + Fastif
             });
             if (legacyPreview.source.kind !== 'resource') throw new Error('Expected resource preview');
             const bytes = await legacyPreview.source.readBytes(new AbortController().signal);
-            expect(Buffer.from(bytes).equals(Buffer.from(imgBytes))).toBe(true);
+            expect(Buffer.from(bytes instanceof Uint8Array ? bytes : bytes.bytes).equals(Buffer.from(imgBytes))).toBe(true);
 
             // 3. Unverified / forged reference (wrong sha256) against loaded thread MUST NOT take direct path and MUST refuse fail-closed.
             httpLog.length = 0;
@@ -880,7 +880,7 @@ describe('Discussion inline attachment preview direct read (real SQLite + Fastif
             });
             if (restored.source.kind !== 'resource') throw new Error('Expected resource preview');
             const restoredBytes = await restored.source.readBytes(new AbortController().signal);
-            expect(Buffer.from(restoredBytes).equals(Buffer.from(warmBytes))).toBe(true);
+            expect(Buffer.from(restoredBytes instanceof Uint8Array ? restoredBytes : restoredBytes.bytes).equals(Buffer.from(warmBytes))).toBe(true);
             expect(readBytesSpy).toHaveBeenCalledTimes(1);
             expect(readAttachmentSpy).toHaveBeenCalledTimes(0);
             expect(httpLog.filter(r => r.path.startsWith(`/v1/discussions/${discussionId}`))).toHaveLength(1);

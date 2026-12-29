@@ -106,7 +106,7 @@ describe('Telemetry exception pins and Account encryption', () => {
     await newMarks.collection.put({ ...movedPin, markTag: newMarkId }, { expectedRevision: 'absent' });
     await setPinned({
       collections: { userMarks: newMarks.collection }, pinned: false, nowMs: 46,
-      displayAtMark: { title: issue.title, scopeLabel: 'production' }, entryRef: after,
+      entryRef: after,
     });
     await expect(newMarks.collection.get(newMarkId)).resolves.toBeNull();
   });

@@ -248,7 +248,7 @@ describe('moveSessionByRecap', () => {
         const world = sessionWorld({ machineId: BENS, path: '/home/ben/app' });
         const result = await world.move(OWN, {
             targetPath: '/home/ada/app',
-            workspaceAction: { kind: 'relationship', relationshipId: 'original-link' },
+            workspaceAction: { kind: 'relationship', relationshipId: 'original-link', flushBeforeCommit: true },
             runWorkspaceHandoff: async (source, receive, routeToTarget) => {
                 expect(source).toBe(BENS);
                 expect(routeToTarget).toBe(true);
@@ -326,7 +326,7 @@ describe('moveSessionByRecap', () => {
         const startedAtSeq: number[] = [];
         const result = await world.move(target, {
             targetPath: '/target',
-            workspaceAction: { kind: 'relationship', relationshipId: 'link' },
+            workspaceAction: { kind: 'relationship', relationshipId: 'link', flushBeforeCommit: true },
             startThere: async (_moved, from) => {
                 if (!('movesSession' in from)) throw new Error('Expected to move the Session');
                 expect(world.read().active).toBe(false);

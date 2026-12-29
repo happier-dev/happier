@@ -4235,7 +4235,9 @@ describe('voice tool handlers', () => {
     const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
     const { isSessionListQueryHomeOnline } = await import('@/sync/domains/session/listing/sessionListQueryRuntime');
     const { loadEffectiveHomeViewState, updateEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
-    const previousSelection = loadEffectiveHomeViewState();
+    const previousSelection = loadEffectiveHomeViewState() ?? {
+      version: 1 as const, groups: [], activeTargetKind: null, activeTargetId: null,
+    };
     const previousConcurrentFlag = process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT;
     process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT = '1';
     onTestFinished(async () => {
@@ -4251,12 +4253,12 @@ describe('voice tool handlers', () => {
     }), { scope: 'device' });
     await waitForTestEvent(storage.subscribe, () => isSessionListQueryHomeOnline(homeB), Boolean);
     state.sessionListRowsByServerId[homeB].s_twin = createSessionListRenderableSessionFixture({
-      id: 's_twin', active: true, updatedAt: 90, metadata: { path: '/tmp/twin', host: 'b-host', summary: { text: 'S2 summary', updatedAt: 90 } },
+      id: 's_twin', active: true, updatedAt: 90, metadata: { path: '/tmp/twin', host: 'b-host', summaryText: 'S2 summary' },
     });
     state.sessionListIndexByServerId[homeB].push({ type: 'session', sessionId: 's_twin', serverId: homeB, serverName: 'Server B' });
     if (priorQuestion?.title === 'S1 summary') {
       state.sessionListRowsByServerId[homeB].s_other_twin = createSessionListRenderableSessionFixture({
-        id: 's_other_twin', active: true, updatedAt: 91, metadata: { path: '/tmp/other', host: 'b-host', summary: { text: 'S1 summary', updatedAt: 91 } },
+        id: 's_other_twin', active: true, updatedAt: 91, metadata: { path: '/tmp/other', host: 'b-host', summaryText: 'S1 summary' },
       });
       state.sessionListIndexByServerId[homeB].push({ type: 'session', sessionId: 's_other_twin', serverId: homeB, serverName: 'Server B' });
     }

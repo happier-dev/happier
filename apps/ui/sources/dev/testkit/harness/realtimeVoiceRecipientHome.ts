@@ -46,7 +46,9 @@ export async function connectRealtimeVoiceRecipientHome(params: {
         if (url.pathname === `/v1/machines/${machineId}`) return Response.json({ machine: effects.machine });
         return await effects.handle(url, init) ?? await home.request(input, init);
     });
-    const previousSelection = loadEffectiveHomeViewState();
+    const previousSelection = loadEffectiveHomeViewState() ?? {
+        version: 1 as const, groups: [], activeTargetKind: null, activeTargetId: null,
+    };
     const previousConcurrentFlag = process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT;
     process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT = '1';
     startConcurrentSessionCacheSync();

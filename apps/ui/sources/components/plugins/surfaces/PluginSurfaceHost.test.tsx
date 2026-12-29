@@ -15619,6 +15619,8 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
     });
 
     it.each([false, true])('physically mounts B React Native with its exact artifact, crash fence, input key, and Resource context (hidden unmount=%s)', async hiddenUnmount => {
+        const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+        await prepareSessionDraftPersistenceStorage();
         reactNativeSurfaceProps.length = 0;
         resourceReadMock.mockClear();
         const currentUiPublishAttempts: string[] = [];
@@ -18551,6 +18553,7 @@ describe('Composer physical surface mount', () => {
                 ownsComposerSeat: true, readComposerSeatCurrent: ownsStandaloneComposerSeat,
                 presence: PRESENTED_FOCUSED_SURFACE, isEncryptedSessionLocked: false, executionRunsEnabled: false, participantTargets: [], approvalRequests: [],
                 initialAttachmentDrafts: null, attachmentsUploadsEnabled: false, attachmentsUploadsAvailable: false,
+                homePictureMaxFileBytes: undefined,
                 browserContextStateForComposer: null, browserContextComposerContext: null, pendingMessages: [], managedWakePresentation,
                 externalSessionRuntime, externalSessionRuntimePresentation: null,
                 externalSessionIdentityPresentation: resolveExternalSessionIdentityPresentation(session.metadata, 'machine-compose'),
@@ -22310,10 +22313,11 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
             externalSessions: false, inbox: true, workflows: false, friends: false,
         } });
         renderApprovalOrigin = () => <PluginAppPageScreen pluginId="acme.browser" localId="approval-page" subPath="" />;
+        const NativeInboxScreen = () => React.createElement('NativeInboxScreen');
         const modules: Record<string, unknown> = {
             [workspaceRouteFiles['']!]: { WorkspaceRouteBody: () => React.createElement('NativeHomeScreen') },
             [workspaceRouteFiles['plugins/[pluginId]/[localId]']!]: { WorkspaceRouteBody: ApprovalOriginRouteBody },
-            [workspaceRouteFiles['inbox']!]: { WorkspaceRouteBody: () => React.createElement('NativeInboxScreen') },
+            [workspaceRouteFiles['inbox']!]: { WorkspaceRouteBody: NativeInboxScreen },
         };
         registerWorkspaceRouteContext(Object.assign((key: string) => modules[key], { keys: () => Object.keys(modules) }));
         let navigation!: import('@/components/appShell/workspace/WorkspaceNavigationContext').WorkspaceNavigationContextValue;
@@ -22384,7 +22388,7 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
                 await runWithReactScheduler(async () => {
                     expect(navigation.openHref('/inbox', { mode: 'newTab' })).toBe(true);
                     await vi.waitFor(() => {
-                        expect(screen.root.findAllByType('NativeInboxScreen')).toHaveLength(1);
+                        expect(screen.root.findAllByType(NativeInboxScreen)).toHaveLength(1);
                         const current = (reactNativeSurfaceProps.at(-1) as { renderContext: RenderContext }).renderContext;
                         expect(current.activity?.active).toBe(false);
                     });

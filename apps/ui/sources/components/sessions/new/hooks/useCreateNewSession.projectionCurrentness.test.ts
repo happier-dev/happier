@@ -743,7 +743,9 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             }
             return null;
         };
-        const target = { kind: 'agent', identity: BUNDLED_CANONICAL_AGENT_DECLARATIONS.cursor.identity } as const;
+        const cursor = BUNDLED_CANONICAL_AGENT_DECLARATIONS.cursor;
+        if (!cursor) throw new Error('Expected the bundled Cursor declaration');
+        const target = { kind: 'agent', identity: cursor.identity } as const;
         function Notice() {
             const { messages, discarded } = useSessionPendingMessages(sessionId);
             return React.createElement(PendingMessagesTranscriptBlock, { sessionId, serverId: runtime.serverId,
@@ -752,7 +754,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const promptStore = createNewSessionPromptStore(prompt);
         const draftId = '578ed375-3972-45d3-83ae-fdc1948cde6e';
         writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
-            input: prompt, selectedMachineId: null, selectedPath: '', agentType: 'cursor', backendTarget: target,
+            input: prompt, selectedMachineId: null, selectedPath: '', agentType: 'cursor', agentTarget: target,
             selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
         } });
         const creation = await mount(null, { draftId, selectedMachineId: null, selectedMachine: null, selectedPath: '',
@@ -912,7 +914,9 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         }[scenario];
         const flowId = resolveNewSessionDraftAttachmentFlowId(draftId);
         rememberOrdinaryNewSessionDraftId(scope, draftId);
-        const target = { kind: 'agent', identity: BUNDLED_CANONICAL_AGENT_DECLARATIONS.cursor.identity } as const;
+        const cursor = BUNDLED_CANONICAL_AGENT_DECLARATIONS.cursor;
+        if (!cursor) throw new Error('Expected the bundled Cursor declaration');
+        const target = { kind: 'agent', identity: cursor.identity } as const;
         const prompt = 'Describe the original picture';
         const address = { kind: 'newSession' as const, draftId };
         const sessionId = `replayed-home-picture-${scenario.replaceAll(' ', '-')}`;
@@ -962,7 +966,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             return null;
         };
         writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
-            input: prompt, selectedMachineId: null, selectedPath: '', agentType: 'cursor', backendTarget: target,
+            input: prompt, selectedMachineId: null, selectedPath: '', agentType: 'cursor', agentTarget: target,
             selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
         } });
         const reopen = async () => {
@@ -1005,7 +1009,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             await reloadSessionDraftFromLocalPersistence({ scope, address });
             if (edited) {
                 const { writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
-                writeNewSessionDraft({ scope, draftId, patch: { text: replacementPrompt } });
+                writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit', patch: { text: replacementPrompt } });
             }
             if (scenario === 'edited and accepted') {
                 const { useNewSessionLaunchRecovery } = await import('./screenModel/useNewSessionActionOperationReconciliation');

@@ -3364,7 +3364,10 @@ describe('mounted managed configurator', () => {
     const { MachineAdministrationTargetSelector } = await import('@/components/settings/machines/MachineAdministrationTargetSelector');
     const { HappierChoiceField } = await import('@happier-dev/plugin-ui/components');
     const onUse = vi.fn();
-    const size = () => screen.tree.findAllByType<typeof HappierChoiceField>(HappierChoiceField).find(node => node.props.options.some(option => option.value === 'old' || option.value === 'new'));
+    const size = () => screen.tree.findAllByType(HappierChoiceField).find(node => {
+      const options: React.ComponentProps<typeof HappierChoiceField>['options'] = node.props.options;
+      return options.some(option => option.value === 'old' || option.value === 'new');
+    });
     let goBack: (() => void) | undefined;
     const screen = await renderScreen(<ModalChromeHost onChrome={chrome => {
       if (chrome?.kind === 'card') goBack = chrome.back?.onPress;
@@ -3386,10 +3389,13 @@ describe('mounted managed configurator', () => {
         await answer(second);
         await act(async () => publish([second]));
       }
-      const picker = () => screen.tree.findAllByType<typeof MachineAdministrationTargetSelector>(MachineAdministrationTargetSelector)
+      const picker = () => screen.tree.findAllByType(MachineAdministrationTargetSelector)
         .find(node => node.props.testIDPrefix === 'managed-picker.controller');
       const selectController = async (machineId: string) => {
-        const target = () => picker()?.props.selection?.candidates.find(candidate => candidate.target.machineId === machineId)?.target;
+        const target = () => {
+          const selection: React.ComponentProps<typeof MachineAdministrationTargetSelector>['selection'] = picker()?.props.selection;
+          return selection?.candidates.find(candidate => candidate.target.machineId === machineId)?.target;
+        };
         await waitForHomeGovernance(() => expect(target()).toBeDefined());
         await act(async () => picker()!.props.selection!.selectTarget(target()!));
       };
@@ -4414,7 +4420,7 @@ describe('mounted managed configurator', () => {
       const peer = createPlainManagedMachinePresetFixture({ ...base, revision: 5, name: 'Peer preset', setup: peerSetup });
       if (peer.content.t !== 'plain') throw new Error('Expected a plain preset fixture');
       stored = { ...peer, content: { t: 'plain', v: ManagedMachinePresetContentV1Schema.parse({
-        ...peer.content.v, projectFiles: peerFiles, credentialBroker: true,
+        ...ManagedMachinePresetContentV1Schema.parse(peer.content.v), projectFiles: peerFiles, credentialBroker: true,
       }) } };
       await refresh(accountChange);
       const changed = () => screen.findByTestId('managed-config.preset-changed-action');
