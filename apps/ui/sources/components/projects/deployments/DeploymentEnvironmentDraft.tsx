@@ -3199,7 +3199,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       );
     };
 
-    const renderConfigure = (platformEditor: React.ReactNode, moreSettings: React.ReactNode) => (
+    const renderConfigure = (platformEditor: React.ReactNode, moreSettings: React.ReactNode, repositoryAccessNotice: React.ReactNode) => (
       <View style={draftStep === 'configure' ? null : styles.hiddenStep}>
         {reviewingCheckout && checkoutProviderNotice && platformTarget
           ? <ItemGroup surface="none" header="none">
@@ -3216,6 +3216,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         <View style={handedOffRefused ? styles.hiddenStep : null}>
         {/* Setup single-column flow (deploy-flow-final-1203 f-d1–f-d14): what runs → Release on connector → where it releases. */}
         {renderSetupFlow(platformEditor, moreSettings)}
+        {repositoryAccessNotice ? <ItemGroup surface="none" header="none">{repositoryAccessNotice}</ItemGroup> : null}
         {placeMachine ? null : hostNeedsSetupLine}
         {hostBlocks}
         {extraGroups}
@@ -3276,9 +3277,11 @@ export const DeploymentEnvironmentDraft = React.memo(
     );
     // Setup shows the platform's place only when one of its own choices (Deploys from, delivery) left that place asking
     // the person something, and keeps it for the rest of that visit so a Check or a read never takes answered rows away.
-    const renderPlatformSetup = (platformEditor: React.ReactNode, moreSettings: React.ReactNode) => configureVisited
-      ? renderConfigure(placeOnSetup ? <><HappierNodeOutletView outlet={platformPlaceSlot} />{platformEditor}</> : platformEditor, moreSettings)
-      : null;
+    const renderPlatformSetup: NonNullable<React.ComponentProps<typeof DeploymentPlatformTargetEditor>['renderSetup']> =
+      (platformEditor, moreSettings, repositoryAccessNotice) => configureVisited
+        ? renderConfigure(placeOnSetup ? <><HappierNodeOutletView outlet={platformPlaceSlot} />{platformEditor}</> : platformEditor,
+          moreSettings, placeOnSetup ? null : repositoryAccessNotice)
+        : null;
     if (stepped) {
       // Keep the visited Setup editor's resource and document when the person goes back to Where.
       return (

@@ -1617,12 +1617,13 @@ it('does not republish the modal footer after an unrelated editor render', async
   }
 });
 
-it.each(['vercel', 'pages', 'pages-checkout', 'pages-git', 'workers', 'workers-upload-card', 'workers-settings'] as const)('reads the declared pre-Create fields for %s', async fixture => {
+it.each(['vercel', 'pages', 'pages-checkout', 'pages-git', 'pages-git-setup', 'workers', 'workers-upload-card', 'workers-settings'] as const)('reads the declared pre-Create fields for %s', async fixture => {
   const settings = fixture === 'workers-settings';
   const uploadCard = fixture === 'workers-upload-card';
   const card = settings || uploadCard;
   const pagesCheckout = fixture === 'pages-checkout';
-  const pagesGit = fixture === 'pages-git';
+  const pagesGitSetup = fixture === 'pages-git-setup';
+  const pagesGit = fixture === 'pages-git' || pagesGitSetup;
   const provider = pagesCheckout || pagesGit ? 'pages' : fixture === 'vercel' || fixture === 'pages' ? fixture : 'workers';
   const plugin = provider === 'vercel' ? await import('../../../../../../packages/plugins/deploy-vercel/src/index')
     : await import('../../../../../../packages/plugins/deploy-cloudflare/src/index');
@@ -1724,9 +1725,11 @@ it.each(['vercel', 'pages', 'pages-checkout', 'pages-git', 'workers', 'workers-u
       });
     }
     const { View } = await import('react-native');
-    const screen = await renderScreen(<DeploymentPlatformTargetEditor name="Site"
+    const { createHappierNodeOutlet, HappierNodeOutletView } = await import('@happier-dev/plugin-ui/presentation');
+    const place = createHappierNodeOutlet();
+    const renderEditor = (where: boolean) => <DeploymentPlatformTargetEditor name="Site"
       environment={{ projectSourceId, definition: { kind: 'repository' }, controllerMachineId: machineId, repositoryBranch: 'main',
-        ...(pagesGit ? { id: 'existing-environment', revision: 1 } : {}) }}
+        ...(pagesGit && !pagesGitSetup ? { id: 'existing-environment', revision: 1 } : {}) }}
       ownerAccountId={accountId} lifetime={context.accountLifetime} initialTargetKey={qualified(target.id)}
       actions={{ ...createDeploymentActions(context.accountLifetime, projectSourceId), inspectPlatformTarget }}
       {...(card ? { sourceMethod: settings ? 'gitIntegration' as const : 'upload' as const, presentation: 'card' as const,
@@ -1734,7 +1737,12 @@ it.each(['vercel', 'pages', 'pages-checkout', 'pages-git', 'workers', 'workers-u
           <View testID="regular-setup">{content}</View><View testID="more-settings">{moreSettings}</View>
         </>,
       } : {})}
-      {...(pagesGit ? {} : { onPrepared: prepared })} onClose={() => {}} onApproval={() => {}} />);
+      {...(pagesGit && !pagesGitSetup ? {} : { onPrepared: prepared })}
+      {...(pagesGitSetup ? { placeSlot: place,
+        renderSetup: (content: React.ReactNode, _moreSettings: React.ReactNode, repositoryAccessNotice?: React.ReactNode) =>
+          where ? <HappierNodeOutletView outlet={place} /> : <View testID="pages-setup">{repositoryAccessNotice}{content}</View>,
+      } : {})} onClose={() => {}} onApproval={() => {}} />;
+    const screen = await renderScreen(renderEditor(true));
     await waitForHomeGovernance(() => expect(screen.root.findAllByType(ConnectedAccountPurposeTargetChooser)).toHaveLength(1));
     await act(async () => screen.root.findByType(ConnectedAccountPurposeTargetChooser).props.onChange({ kind: 'account', account }, null));
     if (card) {
@@ -1782,8 +1790,14 @@ it.each(['vercel', 'pages', 'pages-checkout', 'pages-git', 'workers', 'workers-u
       const choice = () => screen.root.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === 'sourceMethod');
       await waitForHomeGovernance(() => expect(choice()).toBeDefined());
       await act(async () => choice()!.props.onPatch({ ...choice()!.props.input, sourceMethod: 'gitIntegration' }));
+      if (pagesGitSetup) {
+        await waitForHomeGovernance(() => expect(prepared).toHaveBeenLastCalledWith(expect.objectContaining({
+          kind: 'create', providerCreate: expect.objectContaining({ sourceMethod: 'gitIntegration' }),
+        })));
+        await screen.update(renderEditor(false));
+      }
       await waitForHomeGovernance(() => {
-        expect(screen.findByTestId('project-deployments.platform.create')?.props.disabled).toBe(false);
+        if (!pagesGitSetup) expect(screen.findByTestId('project-deployments.platform.create')?.props.disabled).toBe(false);
         const notice = screen.root.findAllByType(SurfaceStateCard)
           .find(node => node.props.testID === 'project-deployments.platform.repositoryAccessUnobservable');
         expect(notice?.props.kind).toBe('warning');

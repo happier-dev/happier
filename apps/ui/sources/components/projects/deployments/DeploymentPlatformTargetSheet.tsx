@@ -288,11 +288,10 @@ export function DeploymentPlatformTargetEditor(
      * the rows stand bare inside it and Check closes them.
      */
     presentation?: 'section' | 'card';
-    renderSetup?: (content: React.ReactNode, moreSettings: React.ReactNode) => React.ReactNode;
+    renderSetup?: (content: React.ReactNode, moreSettings: React.ReactNode, repositoryAccessNotice: React.ReactNode) => React.ReactNode;
     /**
      * Deploy an app draws the platform's own rows (status, connection, account, resource and their check) in its Where
-     * row: the editor publishes them to this outlet, which the host's list shows through `HappierNodeOutletView`, and keeps
-     * only what a press leaves (recovery, link outcome) for `renderSetup`.
+     * row through `HappierNodeOutletView`. Setup can show the Git access notice when it doesn't draw those rows.
      */
     placeSlot?: HappierNodeOutlet;
     /** This editor's credential choice for the host's Where line. */
@@ -1422,6 +1421,15 @@ export function DeploymentPlatformTargetEditor(
       readDeploymentConnectionPermissionRemedy(createdBranchOutcome.failureCause.errorCode ?? undefined, createdBranchOutcome.failureCause)]
         .filter(Boolean).join(' ')}
     {...(createdBranchOutcome.status === 'set' ? {} : { diagnosticCode: createdBranchOutcome.failureCause.errorCode ?? undefined })} /> : null;
+  const repositoryAccessGrantUrl = linkRefused ? undefined : currentNotice?.repositoryAccessGrantUrl;
+  const inspectState = drawn.failure || createRecovery || (autoCheck && outcome?.kind === 'ready') ? null : (
+    <DeploymentPlatformInspectState platform={target?.title ?? ''} outcome={outcome}
+      refusal={createRefusal} repositoryAccessGrantUrl={repositoryAccessGrantUrl}
+      {...(props.onOpenRecoveryDestination ? { onOpenRecovery: (destination: DeploymentFailureRecoveryDestinationV1) => {
+        onClose();
+        props.onOpenRecoveryDestination?.(destination);
+      } } : {})} />
+  );
   const placeRows = (
       sourceRefusal ? (
       <SurfaceStateCard testID="project-deployments.platform.sourceRefused" size="line" kind="unavailable"
@@ -1571,13 +1579,7 @@ export function DeploymentPlatformTargetEditor(
           ? <Item mode="info" title={t('projects.deployments.branch')}
               detail={[outcome.provider.repositoryAccess?.repository.repository, outcome.provider.preparedNative.gitBranch].filter(Boolean).join(' · ')} />
           : null}
-        {drawn.failure || createRecovery || (autoCheck && outcome?.kind === 'ready') ? null : <DeploymentPlatformInspectState platform={target?.title ?? ''} outcome={outcome}
-          refusal={createRefusal}
-          repositoryAccessGrantUrl={linkRefused ? undefined : currentNotice?.repositoryAccessGrantUrl}
-          {...(props.onOpenRecoveryDestination ? { onOpenRecovery: (destination: DeploymentFailureRecoveryDestinationV1) => {
-            onClose();
-            props.onOpenRecoveryDestination?.(destination);
-          } } : {})} />}
+        {inspectState}
       </>
     )
   );
@@ -1652,7 +1654,7 @@ export function DeploymentPlatformTargetEditor(
   React.useLayoutEffect(() => { placeSlot?.set(place); });
   React.useLayoutEffect(() => () => placeSlot?.set(null), [placeSlot]);
   return props.renderSetup ? props.renderSetup(placeApart && !pressOutcomeShown ? null : content,
-    privateCustody ? null : moreSettings.map(renderField)) : content;
+    privateCustody ? null : moreSettings.map(renderField), placeApart && repositoryAccessGrantUrl ? inspectState : null) : content;
 }
 
 /**
