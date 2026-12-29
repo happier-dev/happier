@@ -950,6 +950,15 @@ model ConnectedServiceAuthGroup {
         expect(mysql).toContain("stateJson  String? @db.LongText");
     });
 
+    it("keeps the MySQL column types of the repair credential migration", () => {
+        const master = readFileSync(join(serverRoot, "prisma", "schema.prisma"), "utf-8");
+        const model = generateMySqlSchemaFromPostgres(master).match(/^model MachineRepairCredential \{[\s\S]*?^\}/m)?.[0] ?? "";
+
+        expect(model).toMatch(/^\s*address\s+String @db\.Text$/m);
+        expect(model).toMatch(/^\s*hostKey\s+String\? @db\.Text$/m);
+        expect(model).toMatch(/^\s*sealedKey\s+String @db\.Text$/m);
+    });
+
     it("generates provider schemas from the canonical SessionTurn storage contract", () => {
         const master = readFileSync(join(serverRoot, "prisma", "schema.prisma"), "utf-8");
 

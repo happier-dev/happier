@@ -155,6 +155,7 @@ function generateProviderSchemaFromPostgres(
         body = annotateMySqlAccountDirectoryFields(body);
 
         body = annotateMySqlAccountAuthFields(body);
+        body = annotateMySqlMachineRepairCredentialFields(body);
 
         body = annotateMySqlTeamFields(body);
 
@@ -807,6 +808,13 @@ function annotateMySqlAccountDirectoryFields(schemaBody: string): string {
                 .replace(/^(\s*requesterIssuerSubjectId\s+String\?)(?![^\n]*@db\.)/m, "$1 @db.VarChar(256)")
                 .replace(/^(\s*approvalStatus\s+String\?)(?![^\n]*@db\.)/m, "$1 @db.VarChar(16)"),
         );
+}
+
+function annotateMySqlMachineRepairCredentialFields(schemaBody: string): string {
+    return schemaBody.replace(
+        /^model\s+MachineRepairCredential\s+\{[\s\S]*?^\}\s*$/gm,
+        (model) => model.replace(/^(\s*(?:address|hostKey|sealedKey)\s+String\??)(?![^\n]*@db\.)/gm, "$1 @db.Text"),
+    );
 }
 
 function annotateMySqlAccountAuthFields(schemaBody: string): string {
