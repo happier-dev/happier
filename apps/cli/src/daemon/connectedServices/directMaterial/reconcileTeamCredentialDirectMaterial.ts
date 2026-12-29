@@ -15,6 +15,8 @@ import { TeamCredentialShareRecordUnavailableError, TeamCredentialShareRefusedEr
 import { prepareTeamCredentialDirectMaterial } from './teamCredentialDirectMaterialProducer';
 import { TeamCredentialDirectMaterialHttpContractError } from './teamCredentialDirectMaterialContractError';
 import { QualifiedConnectedAccountMaterialError } from '../qualifiedConnectedAccountMaterialError';
+import { isConnectedAccountSourceReconnectRequiredError } from '../purposeBindings/sourceHealth';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 
 type PreparationInput = Readonly<{
   teamId: string;
@@ -149,6 +151,8 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
         }
         const reason = error instanceof TeamCredentialShareRefusedError || error instanceof TeamCredentialShareRecordUnavailableError
           ? error.code
+          : isConnectedAccountSourceReconnectRequiredError(error)
+          ? CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
           : error instanceof QualifiedConnectedAccountMaterialError && error.code === 'access_only_expiry_unavailable'
           ? error.code
           : providerError.success ? sharedConnectionErrorV1(providerError.data).code : 'source_unavailable';

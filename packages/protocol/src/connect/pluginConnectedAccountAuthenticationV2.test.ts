@@ -552,24 +552,20 @@ describe('lendable connected-account material', () => {
     } } });
   });
 
-  it('refuses an expired, expiry-less or token-less sign-in instead of lending part of it', () => {
-    expect(lend(signIn, stored, 2000)).toEqual({ ok: false, code: 'access_only_expired' });
-    const { expiresAtMs: _expiry, ...noExpiry } = stored.values;
-    expect(lend(signIn, { v: 1, values: noExpiry })).toEqual({ ok: false, code: 'access_only_expiry_unavailable' });
-    expect(lend(signIn, { v: 1, values: { ...stored.values, accessToken: ' ' } }))
-      .toEqual({ ok: false, code: 'connected_account_not_lendable' });
-  });
-
-  it('lends a token that never runs out where the mode says it can give one, and still refuses an expired or unreadable expiry', () => {
-    const lasting = PluginConnectedAccountAuthenticationModeV2Schema.parse({
-      id: 'oauth', kind: 'oauthDeviceCode', outcomeReconciliation: 'none', accessOnlyExport: { ...accessOnlyExport, expiryOptional: true },
+  it.each([undefined, true] as const)('lends a sign-in without a recorded expiry (expiryOptional: %s)', expiryOptional => {
+    const mode = PluginConnectedAccountAuthenticationModeV2Schema.parse({
+      id: 'oauth', kind: 'oauthDeviceCode', outcomeReconciliation: 'none',
+      accessOnlyExport: { ...accessOnlyExport, expiryOptional },
     });
     const { expiresAtMs: _expiry, ...noExpiry } = stored.values;
-    expect(lend(lasting, { v: 1, values: noExpiry })).toEqual({ ok: true, credential: { v: 1, values: {
+    expect(lend(mode, { v: 1, values: noExpiry })).toEqual({ ok: true, credential: { v: 1, values: {
       accessToken: 'access-1', providerAccountId: 'acct-1', idToken: 'id-1',
     } } });
-    expect(lend(lasting, stored, 2000)).toEqual({ ok: false, code: 'access_only_expired' });
-    expect(lend(lasting, { v: 1, values: { ...stored.values, expiresAtMs: 'soon' } })).toEqual({ ok: false, code: 'access_only_expiry_unavailable' });
+    expect(lend(mode, stored, 2000)).toEqual({ ok: false, code: 'access_only_expired' });
+    expect(lend(mode, { v: 1, values: { ...stored.values, expiresAtMs: 'soon' } }))
+      .toEqual({ ok: false, code: 'access_only_expiry_unavailable' });
+    expect(lend(mode, { v: 1, values: { ...noExpiry, accessToken: ' ' } }))
+      .toEqual({ ok: false, code: 'connected_account_not_lendable' });
   });
 
   it('lends a static key as stored and refuses a mode that declares no export', () => {

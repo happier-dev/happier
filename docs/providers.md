@@ -4091,18 +4091,18 @@ their authorized Provider catalog owner, rather than borrowing a native
 Account's list. There is no additional pre-launch discovery seam. These are
 development-source contracts, not loaded-runtime certification.
 
-In development source, a Connected Account authentication mode may explicitly
-declare access-only Direct delivery with a finite future expiry and declared
-non-secret metadata. Muse declares brokered-only sharing for all connection
-methods. Its opaque account token has no knowable expiry, and the incumbent
-Team snapshot opener does not re-acquire from the custodian on vendor rejection.
-Codex/Claude runtime rejection recovery refreshes the current Account's own
-stored credential; it does not provide recovery for delivered Team snapshots.
-No new recovery mechanism or synthetic expiry is added. Existing Muse accounts
-pick up the current export declaration at registry publication and natural
-credential acquisition; reconnecting does not enable native sharing.
-Brokered-only Muse selections still follow the existing early native Agent
-compatibility refusal.
+In 0.3 development source, a Connected Account authentication mode can declare
+access-only Direct delivery. With the owner’s consent, the recipient gets the
+access token, its expiry when recorded, and declared non-secret metadata. A
+recorded expiry must be valid and in the future. Refresh credentials stay with
+the owner. Muse native OAuth connections can use this path even when their
+account token has no recorded expiry. The first share uses the declared export
+contract. The custodian checks the current credential before delivery. A profile
+lookup that confirms an account mismatch requires reconnection before export.
+If the vendor rejects the token, the
+owner can reconnect the account so existing Direct reconciliation can publish
+fresh material. The Team snapshot opener does not re-acquire from the custodian
+on vendor rejection.
 
 Team-share explanations use the same Agent declaration fact as the brokered
 source picker: a resolved Agent without Provider requirements needs its own

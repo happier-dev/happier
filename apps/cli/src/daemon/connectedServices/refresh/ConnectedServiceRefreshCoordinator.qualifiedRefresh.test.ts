@@ -95,6 +95,29 @@ afterEach(async () => {
 });
 
 describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () => {
+  it('refuses Claude Direct export on a confirmed profile mismatch and tolerates an unreachable profile', async () => {
+    const harness = await createBuiltInQualifiedRefreshHarness({ serviceId: 'claude-subscription' });
+    createdRegistries.push(harness);
+    const profileRequest = vi.fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError('Profile service unreachable'))
+      .mockResolvedValueOnce(Response.json({ account: { uuid: 'different-account' }, organization: { uuid: 'other-org' } }));
+    vi.stubGlobal('fetch', profileRequest);
+    const enrich = vi.spyOn(harness.coordinator, 'enrichQualifiedConnectedAccountCredentialContext');
+    const readForDirect = () => harness.establishedRuntimeOwner.readMaterialSnapshot({ account: harness.account });
+
+    await expect(readForDirect()).resolves.toMatchObject({
+      accessOnlyExport: expect.any(Object),
+      credential: { values: { accessToken: 'access-old' } },
+    });
+    await expect(enrich.mock.results[0]?.value).resolves.toEqual({ status: 'unavailable' });
+
+    await expect(readForDirect()).rejects.toMatchObject({ code: 'connected_service_credential_reconnect_required' });
+    await expect(enrich.mock.results[1]?.value).resolves.toMatchObject({
+      status: 'reconnect_required', diagnostic: { code: 'claude_subscription_profile_identity_mismatch' },
+    });
+    expect(profileRequest).toHaveBeenCalledTimes(2);
+    expect(String(profileRequest.mock.calls[0]?.[0])).toMatch(/\/profile$/);
+  });
   it.each(['connected', 'refresh_failed_retryable'] as const)('admits a non-expiring GitHub token with %s health without an SCM identity probe', async status => {
     const harness = await createBuiltInQualifiedRefreshHarness({ additionalPluginIds: ['happier.scm.forge.github'] });
     createdRegistries.push(harness);
@@ -2058,7 +2081,9 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
         warn.mockClear();
         await expect(coordinator.enrichQualifiedConnectedAccountCredentialContext({
           account: novelAccount, expectedCredentialRevision: revision,
-        })).resolves.toEqual({ status: 'unavailable' });
+        })).resolves.toEqual(status === 'not_connected'
+          ? { status: 'reconnect_required', diagnostic: { code: diagnosticCode, message: 'private-provider-message' } }
+          : { status: 'unavailable' });
         expect(warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
           service: novelService, status, diagnosticCode,
         }));

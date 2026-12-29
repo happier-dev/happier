@@ -1725,7 +1725,7 @@ export class ConnectedServiceRefreshCoordinator {
     expectedCredentialRevision: ConnectedServiceCredentialRevisionV1;
     signal?: AbortSignal;
   }>): Promise<Readonly<{
-    status: 'enriched' | 'unchanged' | 'unavailable';
+    status: 'enriched' | 'unchanged' | 'reconnect_required' | 'unavailable';
     credentialRevision?: ConnectedServiceCredentialRevisionV1;
     diagnostic?: Readonly<{ code: string; message?: string }>;
   }>> {
@@ -1785,6 +1785,10 @@ export class ConnectedServiceRefreshCoordinator {
           }),
         } : {}),
       });
+      if (settlement.status === 'not_connected' && settlement.result.status === 'reconnectRequired') {
+        return { status: 'reconnect_required',
+          ...(settlement.result.diagnostic ? { diagnostic: settlement.result.diagnostic } : {}) };
+      }
       return { status: 'unavailable' };
     } catch (error) {
       input.signal?.throwIfAborted();

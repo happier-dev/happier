@@ -324,7 +324,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
         return await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
     }
 
-    it('refuses only direct sharing when the source reports unavailable access-only expiry', async () => {
+    it('reports the saved access-only expiry failure on an existing share', async () => {
         const owner = await createAccount();
         const team = await db.team.create({ data: { name: 'Access-only source' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
@@ -354,10 +354,8 @@ describe("Team credential resource routes (SQLite integration)", () => {
             post('/v1/teams/credential-resources/sources/list', owner.id, { teamId: team.id }));
         expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
         expect(candidates.statusCode, candidates.body).toBe(200);
-        expect(candidates.json()).toMatchObject({ candidates: [{ directExportSupport: 'supported', directExportFailure }] });
-        const refused = await post('/v1/teams/credential-resources/create', owner.id, draft);
-        expect(refused.statusCode, refused.body).toBe(400);
-        expect(refused.json()).toEqual({ error: directExportFailure.code, message });
+        expect(candidates.json()).toMatchObject({ candidates: [{ directExportSupport: 'supported' }] });
+        expect(candidates.json().candidates[0].directExportFailure).toBeUndefined();
         const brokered = await post('/v1/teams/credential-resources/create', owner.id,
             { ...draft, deliveryPolicy: { preferredAllowedModes: ['brokered'] } });
         expect(brokered.statusCode, brokered.body).toBe(200);

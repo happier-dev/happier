@@ -164,11 +164,13 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
     return credential;
   });
   const getAccountEncryptionMode = vi.fn(async () => accountMode);
+  let coordinator: ConnectedServiceRefreshCoordinator;
   const establishedRuntimeOwner =
     createQualifiedConnectedAccountEstablishedRuntimeOwner({
       reloadController: controller,
       credentials,
       getAccountEncryptionMode,
+      enrichCredentialContext: input => coordinator.enrichQualifiedConnectedAccountCredentialContext(input),
       readCredential,
       readConfiguration: vi.fn(async () => null),
       configuration: {
@@ -265,7 +267,7 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
       configurationRevision: null,
     };
   });
-  const coordinator = new ConnectedServiceRefreshCoordinator({
+  coordinator = new ConnectedServiceRefreshCoordinator({
     runAccountOperation: input.runAccountOperation,
     api,
     credentials,

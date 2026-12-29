@@ -457,13 +457,13 @@ export function resolveConnectedAccountExportDeclarationV1(
   return exportsFixedToken && mode.directExport ? { directExport: mode.directExport } : {};
 }
 
-/** When the access token ends: `Infinity` for one that doesn't run out, `null` when that isn't known. */
+/** Returns the recorded deadline, `Infinity` when absent, or `null` for an invalid timestamp. */
 export function readConnectedAccountAccessOnlyExpiryMsV1(
   declaration: PluginConnectedAccountAccessOnlyExportV1,
   credential: QualifiedConnectedAccountCredentialPayloadV1,
 ): number | null {
   const stored = credential.values[declaration.expiresAtMsKey];
-  if (!stored && declaration.expiryOptional) return Infinity;
+  if (stored === undefined || (stored === '' && declaration.expiryOptional)) return Infinity;
   const expiry = Number(stored);
   return Number.isFinite(expiry) && expiry > 0 ? expiry : null;
 }

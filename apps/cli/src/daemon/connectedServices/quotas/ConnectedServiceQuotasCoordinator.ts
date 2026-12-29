@@ -3545,7 +3545,7 @@ export class ConnectedServiceQuotasCoordinator {
       try {
         const result = await runtime.enrichCredentialContext({ account: profile.ref, expectedCredentialRevision: profile.credentialRevision, signal });
         signal?.throwIfAborted();
-        if (result.status !== 'unavailable' && runtime.listAccounts) {
+        if ((result.status === 'enriched' || result.status === 'unchanged') && runtime.listAccounts) {
           const profiles = await runtime.listAccounts({ service: profile.ref.service, signal });
           signal?.throwIfAborted();
           current = profiles.find((candidate) => candidate.ref.accountId === profile.ref.accountId

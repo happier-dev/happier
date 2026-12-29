@@ -201,7 +201,14 @@ export async function listTeamCredentialSourceCandidatesInTx(
         }));
     }
 
-    return { ok: true, candidates, supportedKinds: SUPPORTED_KINDS, unencryptedMembers: await listUnencryptedMembersInTx(tx, input) };
+    // A first share is offered from its declared contract. The custodian checks the
+    // current credential at delivery, including expiry recorded after a prior read.
+    const shareCandidates = candidates.map(candidate => {
+        if (candidate.offeredByResourceId !== null || !candidate.directExportFailure) return candidate;
+        const { directExportFailure: _historicalFailure, ...offer } = candidate;
+        return offer;
+    });
+    return { ok: true, candidates: shareCandidates, supportedKinds: SUPPORTED_KINDS, unencryptedMembers: await listUnencryptedMembersInTx(tx, input) };
 }
 
 /** The members an encrypted sharer must be told about before allowing direct delivery to them. */

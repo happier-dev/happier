@@ -12,6 +12,7 @@ import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '@hap
 import { openQualifiedConnectedAccountContentEnvelope, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { TEAM_CREDENTIAL_ACTION_PATHS_V1 } from '@happier-dev/protocol/teams/credentials/actionsV1';
 import { TeamCredentialResourceCreateInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
 import { getOrCreateServerIdentityId } from '../../../../../server/sources/app/serverIdentity/serverIdentity';
 import { plainPrivateLabel } from '../../../../../server/sources/testkit/privateLabelFixture';
 import {
@@ -28,6 +29,7 @@ import { createDaemonTeamCredentialDirectMaterialReconciler } from './daemonTeam
 import { createRequesterTeamCredentialDirectMaterialClient } from './teamCredentialDirectMaterialClient';
 import { PLUGIN_MANIFEST as cloudflareManifest } from '../../../../../../packages/plugins/deploy-cloudflare/src/manifest';
 import { PLUGIN_MANIFEST as vercelManifest } from '../../../../../../packages/plugins/machine-vercel/src/manifest';
+import { PLUGIN_MANIFEST as museManifest } from '../../../../../../packages/plugins/muse/src/manifest';
 import { PLUGIN_MANIFEST as neonManifest } from '../../../../../../packages/plugins/deployment-neon/src/manifest';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '../../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
 import { mutateQualifiedConnectedServiceCredential } from '../../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
@@ -38,6 +40,16 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../.
 import { registerTeamCredentialResourceRoutes } from '../../../../../server/sources/app/teams/credentials/registerTeamCredentialResourceRoutes';
 
 const VENDORS = [
+  {
+    vendor: 'muse' as const,
+    manifest: museManifest,
+    service: { pluginId: 'happier.agent.muse', localId: 'muse-account' },
+    accountId: 'muse-opaque-sign-in',
+    tokenValue: 'synthetic-muse-account-token',
+    configurationValues: null,
+    initialHealth: 'connected' as const,
+    degradeAfterDelivery: false,
+  },
   {
     vendor: 'cloudflare' as const,
     manifest: cloudflareManifest,
@@ -70,7 +82,7 @@ const VENDORS = [
   },
 ] as const;
 
-describe('Team credential direct delivery for static-token Cloudflare, Vercel & Neon bindings (composed SQLite)', () => {
+describe('Team credential Direct delivery from stored Connected Accounts (composed SQLite)', () => {
   let harness: LightSqliteHarness;
 
   beforeAll(async () => {
@@ -91,7 +103,7 @@ describe('Team credential direct delivery for static-token Cloudflare, Vercel & 
   afterAll(async () => harness.close());
 
   it.each(VENDORS)(
-    'delivers and preserves $vendor Direct material across two fresh recipients when donor static token has refresh_failed_retryable health, and withdraws only on needs_reauth',
+    'delivers $vendor Direct material across two recipients and withdraws it on needs_reauth',
     async ({ vendor, manifest, service, accountId, tokenValue, configurationValues, initialHealth, degradeAfterDelivery }) => {
       const [custodian, recipientOne, recipientTwo] = await Promise.all([0, 1, 2].map(() => db.account.create({ data: {
         encryptionMode: 'plain', publicKey: null,
@@ -107,33 +119,45 @@ describe('Team credential direct delivery for static-token Cloudflare, Vercel & 
       const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse(rawDescriptor);
       const account: QualifiedConnectedAccountRef = { service, accountId };
       const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+      const authenticationModeId = vendor === 'muse' ? 'device' : 'token';
+      const metadataKind = vendor === 'muse' ? 'oauth' : 'token';
+      const museAccessValues = {
+        accountToken: tokenValue,
+        credentialMode: 'native',
+        nativeApiBaseUrl: 'https://api.meta.ai/v1',
+        nativeObtainedVia: 'device_code',
+        nativeMechanism: '"oauth"',
+      };
+      const credentialValues = vendor === 'muse'
+        ? { ...museAccessValues, inferenceKey: 'synthetic-owner-inference', refreshToken: 'synthetic-owner-refresh' }
+        : { token: tokenValue };
 
       const credentialContent = sealQualifiedConnectedAccountContentEnvelope({
         kind: 'credential', accountMode: 'plain',
-        payload: { v: 1, values: { token: tokenValue } }, randomBytes,
+        payload: { v: 1, values: credentialValues }, randomBytes,
       });
-      const configurationContent = sealQualifiedConnectedAccountContentEnvelope({
+      const configurationContent = configurationValues === null ? null : sealQualifiedConnectedAccountContentEnvelope({
         kind: 'configuration', accountMode: 'plain',
         payload: { values: configurationValues, secretRefs: {} }, randomBytes,
       });
       const initialWrite = await mutateQualifiedConnectedServiceCredential({
         accountId: custodian!.id,
         ref: account,
-        authenticationModeId: 'token',
+        authenticationModeId,
         content: credentialContent,
-        metadata: { scopes: [], kind: 'token' },
+        metadata: { scopes: [], kind: metadataKind },
         expectedCredentialRevision: null,
-        initialConfiguration: {
+        ...(configurationContent ? { initialConfiguration: {
           expectedConfigurationRevision: null,
           replacementContentEnvelope: configurationContent,
-        },
+        } } : {}),
       });
       if (initialWrite.status !== 'written') throw new Error(`Initial credential write failed: ${initialWrite.status}`);
 
       const storedRow = await db.serviceAccountToken.findFirstOrThrow({
         where: {
           accountId: custodian!.id,
-          ...createServiceAccountTokenIdentityFields({ ref: account, authenticationModeId: 'token' }),
+          ...createServiceAccountTokenIdentityFields({ ref: account, authenticationModeId }),
         },
       });
 
@@ -208,6 +232,23 @@ describe('Team credential direct delivery for static-token Cloudflare, Vercel & 
         });
 
         await established.refreshExportProjection({ account });
+        if (vendor === 'muse') {
+          const saved = await fetch(`${serverUrl}/v4/connect/qualified/credential?ref=${encodeURIComponent(JSON.stringify(account))}`, { headers: custodianHeaders });
+          const snapshot = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse(await saved.json());
+          expect(snapshot.exportProjection?.directExportContract).not.toBeNull();
+          if (!snapshot.exportProjection) throw new Error('Expected the stored owner export contract');
+          // This projection was written when absent and malformed expiry both refused.
+          const failure = await fetch(`${serverUrl}/v4/connect/qualified/credential/health`, {
+            method: 'PATCH', headers: custodianHeaders, body: JSON.stringify({
+              ref: account,
+              expectedCredentialRevision: initialWrite.credentialRevision,
+              expectedConfigurationRevision: initialWrite.configurationRevision,
+              health: { v: 1, status: 'connected', reconnectRequired: false },
+              exportProjection: { ...snapshot.exportProjection, directExportFailure: { code: 'access_only_expiry_unavailable' } },
+            }),
+          });
+          expect(failure.status, await failure.text()).toBe(200);
+        }
 
         const patchHealth = async (status: 'connected' | 'refresh_failed_retryable' | 'needs_reauth') => {
           const response = await fetch(`${serverUrl}/v4/connect/qualified/credential/health`, {
@@ -236,16 +277,20 @@ describe('Team credential direct delivery for static-token Cloudflare, Vercel & 
         await getOrCreateServerIdentityId(process.env);
         const resourceId = crypto.randomUUID();
         const displayName = plainPrivateLabel(`Shared ${vendor} token`);
+        const candidateResponse = await fetch(`${serverUrl}${TEAM_CREDENTIAL_ACTION_PATHS_V1['teams.credentials.sources.list']}`, {
+          method: 'POST', headers: custodianHeaders, body: JSON.stringify({ teamId: team.id }),
+        });
+        expect(candidateResponse.status).toBe(200);
+        const { candidates } = TeamCredentialSourceCandidateListOutputV1Schema.parse(await candidateResponse.json());
+        const candidate = candidates.find(({ source }) => source.kind === 'connected_account'
+          && source.credentialIncarnation === storedRow.id);
+        expect(candidate).toMatchObject({ directExportSupport: 'supported', offeredByResourceId: null });
+        if (!candidate) throw new Error('Expected the owner’s Connected Account in the share chooser');
         const createPayload = TeamCredentialResourceCreateInputV1Schema.parse({
           resourceId,
           teamId: team.id,
           displayName,
-          source: {
-            v: 1,
-            kind: 'connected_account',
-            target: { kind: 'account', account },
-            credentialIncarnation: storedRow.id,
-          },
+          source: candidate.source,
           deliveryPolicy: { preferredAllowedModes: ['direct'] },
           sessionUsePolicy: 'team_visibility_required',
           brokerPlacement: null,
@@ -265,6 +310,7 @@ describe('Team credential direct delivery for static-token Cloudflare, Vercel & 
         });
         const createBody = await createResponse.json();
         expect(createResponse.status, JSON.stringify(createBody)).toBe(200);
+        expect(candidate.directExportFailure).toBeUndefined();
 
         const homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']> = async request => {
           const path = TEAM_CREDENTIAL_ACTION_PATHS_V1[request.actionId as keyof typeof TEAM_CREDENTIAL_ACTION_PATHS_V1];
@@ -421,7 +467,9 @@ describe('Team credential direct delivery for static-token Cloudflare, Vercel & 
           accountId: recipientOne!.id, tag: `direct-${vendor}-${crypto.randomUUID()}`, metadata: '{}', encryptionMode: 'plain',
           currentStorageState: 'hosted', metadataLayoutVersion: 1, agentState: null, active: true,
         } });
-        const purpose = { consumer: { pluginId: 'example.deploy', localId: 'runtime' }, purpose: 'deploy.manage' };
+        const purpose = vendor === 'muse'
+          ? { consumer: { pluginId: service.pluginId, localId: 'muse' }, purpose: 'muse-native' }
+          : { consumer: { pluginId: 'example.deploy', localId: 'runtime' }, purpose: 'deploy.manage' };
         await db.sessionTeamCredentialBinding.create({ data: {
           sessionId: session.id, slotKind: 'connected_service_purpose:direct',
           slotKey: Buffer.from(encodeSessionTeamCredentialSlotKeyV1({ kind: 'connected_service_purpose', purpose })),
@@ -444,14 +492,16 @@ describe('Team credential direct delivery for static-token Cloudflare, Vercel & 
         });
         expect(opened.ok, JSON.stringify(opened)).toBe(true);
         expect(opened).toMatchObject({
-          payload: {
-            material: {
-              kind: 'qualified_connected_account',
-              credential: { values: { token: tokenValue } },
-              configuration: { values: configurationValues },
-            },
-          },
+          payload: { material: {
+            kind: 'qualified_connected_account',
+            credential: { v: 1 },
+            configuration: vendor === 'muse' ? null : { values: configurationValues },
+          } },
         });
+        if (!opened.ok || opened.payload.material.kind !== 'qualified_connected_account') {
+          throw new Error('Expected delivered Connected Account material');
+        }
+        expect(opened.payload.material.credential.values).toEqual(vendor === 'muse' ? museAccessValues : { token: tokenValue });
 
         // Safety invariant: needs_reauth is NOT usable and MUST still withdraw/refuse Direct delivery.
         await patchHealth('needs_reauth');
