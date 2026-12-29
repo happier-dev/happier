@@ -7145,16 +7145,19 @@ describe('createPublicAcpSession', () => {
           expect(result).toMatchObject({ status: 'unsupported', retryable: false });
           expect(events.some(event => event.kind === 'input-accepted' && event.inputIds.includes('steer'))).toBe(false);
         } else {
-          expect(result.status).toBe('admitted');
           await collectUntil(events, 'turn-complete');
           if (outcome === 'absorbed') {
+            expect(result.status).toBe('admitted');
             await waitForCondition(() => events.some(event => event.kind === 'input-accepted' && event.inputIds.includes('steer')),
               { timeoutMs: 5_000, intervalMs: 10, label: 'declared steer input accepted' });
             expect(events.filter(event => event.kind === 'input-accepted' && event.inputIds.includes('steer'))).toHaveLength(1);
             expect(events.filter(event => event.kind === 'message-delta' && event.text === 'steered')).toHaveLength(1);
           } else {
             await session.drainPendingPublications();
-            expect(events).toContainEqual(expect.objectContaining({ kind: 'input-rejected', inputIds: ['steer'], retryable: true }));
+            expect(result).toMatchObject({
+              status: 'rejected', retryable: true, diagnostic: { code: 'native_steer_requires_turn_admission' },
+            });
+            expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-rejected', inputIds: ['steer'] }));
             expect(events.some(event => event.kind === 'input-custody-unknown')).toBe(false);
           }
           expect(events.filter(event => event.kind === 'turn-start')).toHaveLength(1);
@@ -7213,7 +7216,9 @@ describe('createPublicAcpSession', () => {
           verifiedPresentOwner: true,
           causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' } });
         await expect(session.send({ inputIds: ['unrepresentable'], input: { text: 'steer' }, delivery: { kind: 'steer', turnId: 'turn-primary' },
-          causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'safe-yolo' } })).resolves.toMatchObject({ status: 'unsupported' });
+          causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'safe-yolo' } })).resolves.toMatchObject({
+            status: 'rejected', retryable: true, diagnostic: { code: 'native_steer_requires_turn_admission' },
+          });
         await session.requestExtension('acme/probe_permission', { sessionId: session.getProviderSessionId() });
         expect(fixture.requestInteraction).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ permissionContext: {
           turnId: 'turn-primary', toolCallId: 'ongoing-turn-tool', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },

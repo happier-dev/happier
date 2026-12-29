@@ -35,6 +35,7 @@ it.each([
   { engine: 'kiro', advertise: true, disconnect: true, cleanExit: true, description: 'settles missing evidence before a clean process exit' },
   { engine: 'grok', advertise: true, description: 'refuses undeclared concurrent prompts' },
   { engine: 'antigravity', advertise: false, description: 'uses the declared concurrent prompt' },
+  { engine: 'ohmypi', advertise: true, dropped: true, description: 'keeps a native refusal retryable' },
   { engine: 'ohmypi', advertise: true, description: 'accepts the negotiated extension receipt' },
   { engine: 'ohmypi', advertise: false, description: 'refuses a session without the extension' },
 ] as const)('$engine ACP steering $description', async (scenario) => {
@@ -136,6 +137,11 @@ it.each([
             send({ id: original, result: { stopReason: 'end_turn' } });
             continue;
           }
+          if (engine === 'ohmypi' && dropped) {
+            send({ id, result: { outcome: 'promptRequired' } });
+            send({ id: original, result: { stopReason: 'end_turn' } });
+            continue;
+          }
           const result = engine === 'copilot' ? { outcome: 'injected' }
             : engine === 'grok' ? { status: 'queued' }
             : { outcome: 'injected', queue: 'steering' };
@@ -206,6 +212,14 @@ it.each([
         expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-accepted', inputIds: ['input-steer'] }));
         return;
       }
+      if (dropped) {
+        expect(result).toMatchObject({
+          status: 'rejected', retryable: true, diagnostic: { code: 'native_steer_requires_turn_admission' },
+        });
+        expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-accepted', inputIds: ['input-steer'] }));
+        expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-rejected', inputIds: ['input-steer'] }));
+        return;
+      }
       expect(result).toEqual({ status: 'admitted' });
       if (disconnect) {
         await expect.poll(() => events.find(event => event.kind === 'runtime-ended')).toBeDefined();
@@ -217,14 +231,11 @@ it.each([
         return;
       }
       await expect.poll(() => events.find(event => event.kind === 'turn-complete')).toMatchObject({ turnId: 'incumbent' });
-      if (dropped || terminalWithoutReceipt) {
+      if (terminalWithoutReceipt) {
         expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-accepted', inputIds: ['input-steer'] }));
-        const receipt = events.findIndex(event => (event.kind === 'input-rejected' || event.kind === 'input-custody-unknown')
-          && event.inputIds.includes('input-steer'));
+        const receipt = events.findIndex(event => event.kind === 'input-custody-unknown' && event.inputIds.includes('input-steer'));
         expect(receipt).toBeGreaterThanOrEqual(0);
-        expect(events[receipt]).toMatchObject(dropped
-          ? { kind: 'input-rejected', diagnostic: { code: 'acp_steer_rejected' }, retryable: true }
-          : { kind: 'input-custody-unknown', issue: { code: 'acp_steer_custody_unknown' } });
+        expect(events[receipt]).toMatchObject({ issue: { code: 'acp_steer_custody_unknown' } });
         expect(receipt).toBeLessThan(events.findIndex(event => event.kind === 'turn-complete'));
         return;
       }

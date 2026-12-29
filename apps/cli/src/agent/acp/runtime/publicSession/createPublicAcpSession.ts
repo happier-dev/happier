@@ -954,8 +954,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   let runtimeEnded = false;
   let activeTurn: ActiveTurn | null = null;
   const followsSessionPolicy = () => activeTurn !== null && readTurnPermissionContext(activeTurn).followsSessionPolicy === true;
-  type SteerReceipt = Readonly<{
-    publication: Promise<void>;
+  type SteerReceipt<Outcome = unknown> = Readonly<{
+    publication: Promise<Outcome>;
     finish: () => void;
     observe?: (update: unknown) => void;
   }>;
@@ -1752,15 +1752,15 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
     }
 
-  function trackSteerReceipt(turn: ActiveTurn, receipt: SteerReceipt): Promise<void> {
+  function trackSteerReceipt<Outcome>(turn: ActiveTurn, receipt: SteerReceipt<Outcome>): Promise<Outcome> {
     const receipts = steerReceipts.get(turn) ?? new Set<SteerReceipt>();
     steerReceipts.set(turn, receipts);
     receipts.add(receipt);
     return receipt.publication.finally(() => receipts.delete(receipt));
   }
 
-  function finishSteerReceipts(turn: ActiveTurn): Promise<void[]> {
-    return Promise.all(Array.from(steerReceipts.get(turn) ?? [], ({ finish, publication }) => {
+  async function finishSteerReceipts(turn: ActiveTurn): Promise<void> {
+    await Promise.all(Array.from(steerReceipts.get(turn) ?? [], ({ finish, publication }) => {
       finish();
       return publication;
     }));
@@ -3215,7 +3215,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             return { status: 'rejected' as const, diagnostic: diagnostic('acp_steer_input_invalid', undefined, error), retryable: false };
           }
           if (extensionParams === null) {
-            return { status: 'unsupported' as const, diagnostic: diagnostic('acp_steer_input_unsupported'), retryable: false };
+            return { status: 'rejected' as const, diagnostic: diagnostic(STEER_REQUIRES_OWN_TURN), retryable: true };
           }
           const observed = observeAcpSteerReceipt(providerSteer, extensionParams);
           const rejectSteerAuthority = trackSteerAuthority(turn, sendRequest);
@@ -3226,10 +3226,13 @@ async function createPublicAcpConversationFromAwaitableAdapter(
                 ? AbortSignal.any([dependencies.signal, sendOptions.signal])
                 : dependencies.signal;
               const disposition = await deliverAcpSteer(backend, providerSteer, extensionParams, signal, observed);
-              if (disposition === 'rejected') rejectSteerAuthority();
-              publishAgentSessionInputCustody(sendRequest, disposition === 'accepted'
-                ? { kind: 'accepted' }
-                : { kind: 'rejected', diagnostic: diagnostic('acp_steer_rejected'), retryable: true }, publish);
+              if (disposition === 'rejected') {
+                rejectSteerAuthority();
+                // The caller can still return this input to its queue. Publishing a rejection
+                // event would also settle that input, before the caller can offer it a turn.
+                return { status: 'rejected' as const, diagnostic: diagnostic(STEER_REQUIRES_OWN_TURN), retryable: true };
+              }
+              publishAgentSessionInputCustody(sendRequest, { kind: 'accepted' }, publish);
             } catch (error) {
               publishAgentSessionInputCustody(sendRequest, {
                 kind: 'unknown',
@@ -3237,9 +3240,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
                   error instanceof Error ? error.message : undefined, error),
               }, publish);
             }
+            return { status: 'admitted' as const };
           });
-          await trackSteerReceipt(turn, { publication, finish: () => observed?.finish(), observe: observed?.observe });
-          return { status: 'admitted' as const };
+          return await trackSteerReceipt(turn, { publication, finish: () => observed?.finish(), observe: observed?.observe });
         }
         const rejectSteerAuthority = trackSteerAuthority(turn, sendRequest);
         const submission = backend.sendSteerPrompt(steerProviderSessionId, promptContent);
@@ -3252,7 +3255,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             rejectSteerAuthority();
             publishAgentSessionInputCustody(sendRequest, {
               kind: 'rejected', retryable: true,
-              diagnostic: diagnostic('acp_steer_rejected', outcome.error.message, outcome.error),
+              diagnostic: diagnostic(STEER_REQUIRES_OWN_TURN, outcome.error.message, outcome.error),
             }, publish);
           } else if (outcome.kind === 'effect_may_have_occurred') {
             publishAgentSessionInputCustody(sendRequest, {
