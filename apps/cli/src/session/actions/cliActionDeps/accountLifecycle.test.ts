@@ -1,3 +1,4 @@
+import { createServer, type AddressInfo } from 'node:net';
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
@@ -5,6 +6,7 @@ import { ACCOUNT_ERASURE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/account
 import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import { ManagedResourceDependencyV1Schema } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import type { StoredCredentials } from '@/persistence';
+import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createCliAccountLifecycleAction } from './accountLifecycle';
 import { createCliTerminalClientActionExecutor } from './terminalClientActions';
@@ -56,6 +58,16 @@ describe('CLI Account self-deletion', () => {
       .resolves.toEqual({ ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] } });
     expect(server.bodies).toEqual([{ confirmation: 'DELETE' }]);
     expect(retireLocalSignIn).toHaveBeenCalledOnce();
+  });
+
+  it('says that the Home is unreachable when it cannot read what the deletion would affect', async () => {
+    const listener = createServer();
+    await new Promise<void>(resolve => listener.listen(0, '127.0.0.1', resolve));
+    const { port } = listener.address() as AddressInfo;
+    await new Promise<void>(resolve => listener.close(() => resolve()));
+    const deps = createAccountServerActionDeps({ token: tokenFor('owner'), serverId: 'home', serverHttpBaseUrl: `http://127.0.0.1:${port}` });
+    await expect(deps.readAccountErasureReview!({ accountId: 'owner', context: { ...terminal, runtimeAccountId: 'owner' } }))
+      .resolves.toEqual({ ok: false, errorCode: 'server_unreachable', error: 'server_unreachable' });
   });
 
   it('still erases when a connected OAuth provider cannot be reached and returns manual-revoke guidance', async () => {

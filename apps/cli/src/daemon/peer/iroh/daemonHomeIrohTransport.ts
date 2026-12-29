@@ -153,7 +153,7 @@ async function waitForDaemonHomeReadiness(
     onStateChange: (state) => {
       if (state.phase === 'offline') {
         if (state.lastProbe) observeUnavailable?.(state.lastProbe);
-        logger.warn('[DAEMON RUN] Waiting for verified Home transport', {
+        logger.warnLocalFile('[DAEMON RUN] Waiting for verified Home transport', {
           status: state.lastProbe?.status,
           nextRetryAt: state.nextRetryAt,
         });

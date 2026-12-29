@@ -1,9 +1,11 @@
 import { createNodeIrohHomeTunnelSession, readIrohRelayConfigFromEnv, type NodeIrohHomeTunnelSession } from '@happier-dev/iroh-native/node';
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
+import { endSavedHttpHomeComparisons } from '@/api/client/savedHttpHomeAnswer';
 import { readServerHttpRuntimeHomeRecovery, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { requireCliIrohNative } from '@/packagedRuntime/installables/resolveCliIrohNative';
 import { resolveCurrentCliHomeTargetWithProfile } from '@/server/homeTarget';
+import { ACCOUNT_SETTINGS_REQUEST_TIMEOUT_MS } from '@/settings/accountSettings/accountSettingsRequestTimeout';
 import { logger } from '@/ui/logger';
 
 /** A primary runner holds its own Account-client carrier until its command ends.
@@ -48,6 +50,7 @@ export async function runWithTypedCommandHomeTransport<T>(run: () => Promise<T>,
   try {
     return await run();
   } finally {
+    endSavedHttpHomeComparisons();
     await connection?.close();
   }
 }
@@ -62,12 +65,14 @@ async function openTypedCommandHomeConnection({ signal, waitingLine }: Readonly<
   const descriptor = profile?.homeConnectionDescriptor;
   if (!descriptor?.endpoints.some(endpoint => endpoint.kind === 'iroh')) return null;
   const { createLoopbackHomeIdentityProbe } = await import('./createLoopbackReadinessProbe');
-  const nearby = await createLoopbackHomeIdentityProbe({ serverUrl: resolveServerHttpBaseUrl(),
-    expectedServerIdentityId: descriptor.homeServerIdentityId, ...(signal ? { signal } : {}) })();
-  if (nearby.status === 'ready') return null;
   const line = waitingLine && process.stdout.isTTY && process.stderr.isTTY
     ? setTimeout(() => process.stderr.write(`Connecting to ${profile?.name ?? 'your Home'}…\n`), WAITING_LINE_AFTER_MS) : undefined;
+  // Something can accept the connection and never answer. The private connection doesn't wait longer than a read would.
+  const patience = AbortSignal.timeout(ACCOUNT_SETTINGS_REQUEST_TIMEOUT_MS);
   try {
+    const nearby = await createLoopbackHomeIdentityProbe({ serverUrl: resolveServerHttpBaseUrl(),
+      expectedServerIdentityId: descriptor.homeServerIdentityId, signal: signal ? AbortSignal.any([signal, patience]) : patience })();
+    if (nearby.status === 'ready') return null;
     return await openRunnerHomeConnection(signal);
   } finally {
     clearTimeout(line);

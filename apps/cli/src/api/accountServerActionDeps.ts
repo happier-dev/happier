@@ -2009,7 +2009,7 @@ export function createAccountServerActionDeps(input: Readonly<{
       }
       try {
         const response = await axios.get<unknown>(`${serverHttpBaseUrl}${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}`,
-          { headers: { Authorization: `Bearer ${input.token}` }, signal: context.signal });
+          { headers: { Authorization: `Bearer ${input.token}` }, timeout: 15_000, signal: context.signal });
         const preview = AccountErasurePreviewResponseV1Schema.safeParse(response.data);
         if (!preview.success) return accountErasureReviewUnavailable();
         const review = await openAccountErasureReviewV1(preview.data, ids => runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
@@ -2028,9 +2028,11 @@ export function createAccountServerActionDeps(input: Readonly<{
           return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
         }
         return review;
-      } catch {
+      } catch (error) {
         context.signal?.throwIfAborted();
-        return accountErasureReviewUnavailable();
+        const { kind } = classifyServerEndpointError(error);
+        return kind === 'network' || kind === 'timeout'
+          ? { ok: false, errorCode: 'server_unreachable', error: 'server_unreachable' } : accountErasureReviewUnavailable();
       }
     },
     /**

@@ -12,7 +12,8 @@ type SavedEntry = Readonly<{ serverId: string; identityId: string | null; descri
 const answered = new Map<string, string | null>();
 /** For each origin, the entries saved for every Home address on it, read once per connection. */
 const savedAddresses = new Map<string, ReadonlyMap<string, readonly SavedEntry[]>>();
-const comparing = new Map<string, Promise<ReadinessProbeResult>>();
+type Comparison = Readonly<{ result: Promise<ReadinessProbeResult>; startedAt: number; controller: AbortController }>;
+const comparing = new Map<string, Comparison>();
 type RetryLater = Extract<ReadinessProbeResult, { status: 'retry_later' }>;
 /** Until when a Home asked not to be asked again. A lost connection does not end this wait. */
 const announcedWaits = new Map<string, Readonly<{ readiness: RetryLater; until: number }>>();
@@ -188,30 +189,44 @@ export async function assertSavedHttpHomeAnswering(
   const key = [address, ...identityIds].join('\0');
   let comparison = comparing.get(key);
   if (!comparison) {
-    comparison = import('@/api/connection/createLoopbackReadinessProbe')
-      .then(({ createLoopbackHomeIdentityProbe }) => createLoopbackHomeIdentityProbe({ serverUrl: address, savedServerIdentityIds: identityIds })())
-      .finally(() => { comparing.delete(key); });
+    const controller = new AbortController();
+    const result = import('@/api/connection/createLoopbackReadinessProbe')
+      .then(({ createLoopbackHomeIdentityProbe }) => createLoopbackHomeIdentityProbe({
+        serverUrl: address, savedServerIdentityIds: identityIds, signal: controller.signal })())
+      .finally(() => { if (comparing.get(key)?.result === result) comparing.delete(key); });
+    comparison = { result, startedAt: Date.now(), controller };
     comparing.set(key, comparison);
   }
   const readiness = await withinCallerBudget(comparison, options);
   if (readiness.status !== 'ready') throw new SavedHttpHomeUnavailableError(readiness);
 }
 
-/** The caller's own cancellation and deadline end its wait; the shared comparison goes on for the others. */
-async function withinCallerBudget<T>(
-  shared: Promise<T>, options: Readonly<{ signal?: AbortSignal; timeoutMs?: number }>,
-): Promise<T> {
-  const signals = [...(options.signal ? [options.signal] : []), ...(options.timeoutMs ? [AbortSignal.timeout(options.timeoutMs)] : [])];
-  if (signals.length === 0) return await shared;
-  const budget = AbortSignal.any(signals);
-  budget.throwIfAborted();
+/** A command that ends must not stay open for a Home that accepted the connection and never answered. */
+export function endSavedHttpHomeComparisons(): void {
+  for (const { controller } of comparing.values()) controller.abort();
+  comparing.clear();
+}
+
+/**
+ * The caller's own cancellation and deadline end its wait; the shared comparison goes on for the others. The deadline
+ * counts from the start of the comparison, so a Home already silent for that long doesn't cost each request another wait.
+ */
+async function withinCallerBudget(
+  { result, startedAt }: Comparison, { signal, timeoutMs }: Readonly<{ signal?: AbortSignal; timeoutMs?: number }>,
+): Promise<ReadinessProbeResult> {
+  signal?.throwIfAborted();
+  if (!signal && !timeoutMs) return await result;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
   let stop = () => {};
   try {
-    return await Promise.race([shared, new Promise<never>((_resolve, reject) => {
-      stop = () => reject(budget.reason);
-      budget.addEventListener('abort', stop, { once: true });
+    return await Promise.race([result, new Promise<ReadinessProbeResult>((resolve, reject) => {
+      stop = () => reject(signal?.reason);
+      signal?.addEventListener('abort', stop, { once: true });
+      if (timeoutMs) deadline = setTimeout(() => resolve({ status: 'server_unreachable', errorMessage: 'Home identity probe failed: timeout' }),
+        Math.max(0, startedAt + timeoutMs - Date.now()));
     })]);
   } finally {
-    budget.removeEventListener('abort', stop);
+    clearTimeout(deadline);
+    signal?.removeEventListener('abort', stop);
   }
 }

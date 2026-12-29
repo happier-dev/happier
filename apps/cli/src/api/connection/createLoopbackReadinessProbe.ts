@@ -8,6 +8,7 @@ import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarg
 import { isAuthenticationStatus, isHomeRefusalBody } from '@/api/client/httpStatusError';
 import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
 import { configuration } from '@/configuration';
+import { resolveConnectedServicesServerApiTimeoutMs } from '@/api/client/connectedServicesServerApiTimeout';
 import { resolveLoopbackHttpUrl } from '@/api/client/loopbackUrl';
 import { holdsSignedRequests, readSavedHttpHomeAnnouncedWait, readSavedHttpHomeIdentityIds, recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
 import { readServerHttpRuntimeHomeRecovery, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -100,6 +101,8 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
         projection: 'public',
         fetchImpl: fetchHomeConnectionObservation,
         readHomeRefusal: true,
+        // As long as an ordinary read waits: something can accept the connection and never answer.
+        timeoutMs: resolveConnectedServicesServerApiTimeoutMs(),
         signal: params.signal,
       });
       params.signal?.throwIfAborted();

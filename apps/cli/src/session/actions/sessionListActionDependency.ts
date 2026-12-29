@@ -352,6 +352,9 @@ export function createSessionListActionDeps(params: Readonly<{
       if (error instanceof SessionListAdmittedQueryUnsupportedError) {
         return unsupportedSessionListQueryArmsResult(error.arms);
       }
+      // The list reads several things at once. Whichever fails first, a Home that didn't answer is the reason to name.
+      const { SavedHttpHomeUnavailableError } = await import('@/api/client/savedHttpHomeAnswer');
+      if (error instanceof Error && error.cause instanceof SavedHttpHomeUnavailableError) throw error.cause;
       throw error;
     }
   };

@@ -1,6 +1,7 @@
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type RequestListener, type Server } from 'node:http';
+import { createServer as createTcpServer, type AddressInfo, type Socket } from 'node:net';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol';
 import { createNodeIrohHomeTunnelSession, IrohError } from '@happier-dev/iroh-native/node';
 
@@ -360,6 +361,37 @@ describe('runWithRunnerHomeTransport', () => {
         }
       }
     });
+
+    it('uses the private connection, and says what it waits for, where the own address accepts and stays silent', async () => {
+      const connections = new Set<Socket>();
+      const silent = createTcpServer(socket => { connections.add(socket); socket.resume().on('error', () => {}).on('close', () => connections.delete(socket)); });
+      await new Promise<void>(resolve => silent.listen(0, '127.0.0.1', resolve));
+      await saveHomeAt(`http://127.0.0.1:${(silent.address() as AddressInfo).port}`);
+      const patience = new AbortController();
+      const timeLimit = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(patience.signal);
+      const terminals = [process.stdout, process.stderr].map(stream => ({ stream, isTTY: Object.getOwnPropertyDescriptor(stream, 'isTTY') }));
+      for (const { stream } of terminals) Object.defineProperty(stream, 'isTTY', { configurable: true, value: true });
+      const written = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        const command = runWithTypedCommandHomeTransport(async () => 'done', { waitingLine: true });
+        await vi.waitFor(() => expect(connections.size).toBe(1), { timeout: 5_000 });
+        await vi.waitFor(() => expect(written.mock.calls.flat().join('')).toContain('Connecting to'), { timeout: 5_000 });
+        patience.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+        expect(await command).toBe('done');
+        expect(boundary.openedTunnels()).toBe(1);
+        await vi.waitFor(() => expect(connections.size).toBe(0));
+      } finally {
+        patience.abort();
+        written.mockRestore();
+        timeLimit.mockRestore();
+        for (const { stream, isTTY } of terminals) {
+          if (isTTY) Object.defineProperty(stream, 'isTTY', isTTY);
+          else Reflect.deleteProperty(stream, 'isTTY');
+        }
+        for (const socket of connections) socket.destroy();
+        await new Promise<void>(resolve => silent.close(() => resolve()));
+      }
+    }, 30_000);
 
     it('tells the person at once that the Home is off when they list Sessions', async () => {
       const listener = await listenAsHome('srv_other_home');
