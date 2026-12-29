@@ -1067,7 +1067,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
             ...(params.sessionExpectation ? { sessionExpectation: params.sessionExpectation } : {}),
           };
         }
-        if (usageLimitWaitV1 && transportPatch.mode === 'owner') {
+        if (usageLimitWaitV1 && (transportPatch.mode === 'owner' || transportPatch.mode === 'owner_team_credential_binding')) {
           transportPatch = { ...transportPatch, usageLimitWaitV1 };
         }
         if (activitySummaryV1 && transportPatch.mode === 'owner') {

@@ -121,6 +121,43 @@ describe('Session Team credential binding refuses unknown and foreign resources 
     ).resolves.toBe(1);
   });
 
+  it.each([60_000, -60_000])('clears and replaces the owner quota wait for an old reset offset of %s ms', async oldResetOffset => {
+    const mine = await fixture('personal_allowed');
+    const { session, sharedMetadata, ownerMetadata } = await probeSession(mine.creator.id);
+    await withAuthenticatedTestApp(registerSessionPatchRoute, async app => {
+      const headers = { ...currentAccountStoredContentCompatibilityHeaders, 'x-test-user-id': mine.creator.id };
+      const patch = (expectedVersion: number, usageLimitWaitV1: { status: 'armed'; dueAtMs: number } | { status: 'cleared'; dueAtMs: null }, switchAccount = false) =>
+        app.inject({ method: 'PATCH', url: `/v2/sessions/${session.id}`, headers, payload: {
+          metadataLayoutVersion: 1, expectedOwnerMetadata: ownerMetadata, ownerMetadata,
+          sharedMetadata: { ciphertext: sharedMetadata, expectedVersion },
+          agentState: { ciphertext: null, expectedVersion: 0 }, usageLimitWaitV1,
+          ...(switchAccount ? {
+            mode: 'owner_team_credential_binding', operation: 'session.connected_service.switch',
+            teamCredentialBindings: [{ v: 1, resourceId: null, slot: { kind: 'connected_service_purpose',
+              purpose: { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'inference' } } }],
+          } : { mode: 'owner' }),
+        } });
+      const readWait = async () => {
+        const response = await app.inject({ method: 'GET', url: `/v1/sessions/usage-limit-waits?sessionId=${session.id}`, headers });
+        expect(response.statusCode, response.body).toBe(200);
+        return response.json().waits;
+      };
+      const oldReset = Date.now() + oldResetOffset;
+      const armed = await patch(0, { status: 'armed', dueAtMs: oldReset });
+      expect(armed.statusCode, armed.body).toBe(200);
+      expect(await readWait()).toMatchObject([{ sessionId: session.id, status: 'armed', dueAtMs: oldReset }]);
+
+      const switched = await patch(1, { status: 'cleared', dueAtMs: null }, true);
+      expect(switched.statusCode, switched.body).toBe(200);
+      expect(await readWait()).toMatchObject([{ sessionId: session.id, status: 'cleared', dueAtMs: null }]);
+
+      const newReset = Date.now() + 120_000;
+      const rearmed = await patch(2, { status: 'armed', dueAtMs: newReset });
+      expect(rearmed.statusCode, rearmed.body).toBe(200);
+      expect(await readWait()).toMatchObject([{ sessionId: session.id, status: 'armed', dueAtMs: newReset }]);
+    });
+  });
+
   it.each([
     { active: true, installation: 'restricted' }, { active: false, installation: 'restricted' },
     { active: true, installation: 'full', granted: 'restricted' },

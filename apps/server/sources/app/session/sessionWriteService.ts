@@ -6092,10 +6092,11 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         }
     }
 
-    if (params.mode === 'owner' && params.usageLimitWaitV1) {
+    const usageLimitWait = 'usageLimitWaitV1' in params ? params.usageLimitWaitV1 : undefined;
+    if (usageLimitWait) {
         await publishSessionUsageLimitWaitInTx(tx, {
             sessionId: params.sessionId, accountId: access.sessionOwnerId, archived: current.archivedAt !== null,
-            intentRevision: nextMetadataVersion, wait: params.usageLimitWaitV1,
+            intentRevision: nextMetadataVersion, wait: usageLimitWait,
         });
     }
 
@@ -6120,7 +6121,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         recipientAccountIds: access.recipientAccountIds,
         hintForRecipient: accountId => ({
             sharedMetadataVersion: nextMetadataVersion,
-            ...(accountId === access.sessionOwnerId && params.mode === 'owner' && params.usageLimitWaitV1
+            ...(accountId === access.sessionOwnerId && usageLimitWait
                 ? { usageLimitWaitChanged: true } : {}),
         }),
         ...(publication?.publishCurrentView ? { currentViewPublication: { kind: 'envelope_tuple_v1', sessionOwnerId: access.sessionOwnerId } } as const : {}),

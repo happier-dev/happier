@@ -81,7 +81,7 @@ describe('Pending reset start custody (real SQLite)', () => {
             witness: { ...reset.witness, id: `${reset.witness.id}-${account.id}` } } } };
     }
 
-    it.each(['reset', 'failed check'] as const)('holds an ordinary message while the Session waits for its limit, lets Send now pass, and releases it after the %s', async ending => {
+    it.each(['reset', 'failed check', 'switch after the old reset'] as const)('holds an ordinary message while the Session waits for its limit, lets Send now pass, and releases it after the %s', async ending => {
         const f = await fixture();
         const publish = (intentRevision: number, wait: Parameters<typeof publishSessionUsageLimitWaitInTx>[1]['wait']) => inTx(tx => publishSessionUsageLimitWaitInTx(tx, {
             sessionId: f.session.id, accountId: f.session.accountId, archived: false, intentRevision, wait }));
@@ -93,7 +93,8 @@ describe('Pending reset start custody (real SQLite)', () => {
         };
         const queued = (localId: string) => db.sessionPendingMessage.findUnique({
             where: { sessionId_localId: { sessionId: f.session.id, localId } }, select: { status: true, deliveryState: true } });
-        await publish(1, { status: 'armed', dueAtMs: Date.now() + 60_000 });
+        const resetOffset = ending === 'switch after the old reset' ? -60_000 : 60_000;
+        await publish(1, { status: 'armed', dueAtMs: Date.now() + resetOffset });
         const steerIfActive = await enqueue('steer_if_active');
         expect(await materializeNextPendingMessage(f.claim)).toMatchObject({ ok: true, didMaterialize: false, deferredReason: 'waiting_for_quota_reset' });
         // A turn that is still finishing does not take a held message either.
@@ -109,7 +110,7 @@ describe('Pending reset start custody (real SQLite)', () => {
         await db.sessionPendingMessage.delete({ where: { sessionId_localId: { sessionId: f.session.id, localId: urgent } } });
 
         // A check that failed leaves the wait saved with nothing due that could end it.
-        await publish(2, { status: ending === 'reset' ? 'cleared' as const : 'armed' as const, dueAtMs: null });
+        await publish(2, { status: ending === 'failed check' ? 'armed' : 'cleared', dueAtMs: null });
         expect(await materializeNextPendingMessage(f.claim)).toMatchObject({ ok: true, didMaterialize: true,
             message: { localId: f.params.localId, providerAction: 'send' } });
     });

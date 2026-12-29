@@ -42,8 +42,11 @@ function fixture(recovery?: Record<string, unknown>, connectedServices: Connecte
       capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) }) };
 }
 function readPatch(index: number) {
-  const patch = SessionMetadataTuplePatchV1Schema.parse(http.patch.mock.calls[index]?.[0]?.patch);
-  if (patch.mode !== 'owner') throw new Error('Expected owner metadata mutation');
+  const request = http.patch.mock.calls[index]?.[0]?.patch;
+  const patch = request?.mode === 'owner_team_credential_binding'
+    ? SessionTeamCredentialBindingMetadataPatchV1Schema.parse(request)
+    : SessionMetadataTuplePatchV1Schema.parse(request);
+  if (patch.mode !== 'owner' && patch.mode !== 'owner_team_credential_binding') throw new Error('Expected owner metadata mutation');
   const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'plain', envelope: patch.ownerMetadata });
   if (!opened.ok) throw new Error('Expected plain Account owner metadata');
   return { patch, metadata: projectSessionOwnerCompatibilityViewV1({
@@ -98,7 +101,11 @@ describe('applied account metadata persistence', () => {
     })).resolves.toEqual({ endedUsageLimitWait: null });
     expect(http.patch).not.toHaveBeenCalled();
   });
-  it('ends the wait for the old account when the Session moves to another one, and only then', async () => {
+  it.each([false, true])('ends the old account wait only on account replacement (with credential slot: %s)', async (withSlot) => {
+    const teamCredentialBindings = withSlot ? [{ v: 1 as const, resourceId: null, slot: {
+      kind: 'connected_service_purpose' as const,
+      purpose: { consumer: { pluginId: 'happier.agent.claude', localId: 'claude' }, purpose: 'inference' },
+    } }] : undefined;
     const waiting = { v: 1, status: 'waiting', resumePromptMode: 'standard', issueFingerprint: 'usage-limit:claude:turn:1:5000',
       armedAtMs: 1, resetAtMs: 5_000, nextCheckAtMs: 5_000, attemptCount: 0, maxAttempts: 3, lastProbeError: null,
       selectedAuth: { kind: 'group', serviceId, groupId: 'pool', profileId: 'fallback' } };
@@ -110,7 +117,7 @@ describe('applied account metadata persistence', () => {
       const initial = fixture(recovery);
       http.read.mockResolvedValue(initial);
       const { endedUsageLimitWait: ended } = await persistSessionConnectedServiceBindings({ token: credentials.token, credentials,
-        sessionId: initial.id, normalizedBindings, ...(restoredUsageLimitWait ? { restoredUsageLimitWait } : {}) });
+        sessionId: initial.id, normalizedBindings, teamCredentialBindings, ...(restoredUsageLimitWait ? { restoredUsageLimitWait } : {}) });
       const { patch, metadata } = readPatch(0);
       return { recovery: metadata.sessionUsageLimitRecoveryV1, wait: patch.usageLimitWaitV1, ended };
     };

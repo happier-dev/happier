@@ -1,10 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SessionConnectedServiceAuthSwitchOptionsResultSchema, SessionConnectedServiceAuthSwitchRpcParamsSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import { SESSION_USAGE_LIMIT_WAITS_PATH_V1, SessionUsageLimitWaitPageV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+
+import { callMachineRpc } from '../../../../apps/cli/src/session/transport/rpc/machineRpc';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
 
 import { decryptStoredSessionPayload, openSessionForRead } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
 
 import {
   spawnConnectedCodexGroupSession,
+  spawnConnectedCodexSession,
   startConnectedServicesCodexDaemon,
   startFakeTokenServer,
 } from '../../src/testkit/connectedServicesCodexDaemon';
@@ -13,7 +20,12 @@ import {
   createQualifiedConnectedAccountGroup,
   fetchQualifiedConnectedAccountGroup,
   readRuntimeAuthRecoveryIntent,
+  resolveQualifiedConnectedAccountServiceForLegacyServiceId,
 } from '../../src/testkit/connectedServicesRecovery';
+import { upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
+import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
+import { fetchJson } from '../../src/testkit/http';
+import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { sendUserMessage } from '../../src/testkit/sessionUserMessage';
 import { fetchMessagesSince, fetchSessionV2 } from '../../src/testkit/sessions';
@@ -199,4 +211,86 @@ it('continues a temporary Codex throttle on the same sign-in', async () => {
   });
   expect(requests().map(attempt => attempt.profileId)).toEqual([work, work]);
   expect(await pool.readActive()).toBe(work);
+});
+
+it('releases the Home quota wait after choosing another connected account', async () => {
+  const account = 'manual-wait-working';
+  const replacement = 'manual-wait-replacement';
+  for (const profileId of [account, replacement]) {
+    await createConnectedServiceProfile({ fixture, serviceId, profileId, providerEmail: `${profileId}@example.test` });
+  }
+  await upsertEncryptedAccountSettingsV2({
+    baseUrl: fixture.serverBaseUrl, token: fixture.auth.token, secret: fixture.accountSecret,
+    settings: { usageLimitRecoverySettingsV1: { v: 1, mode: 'auto_wait' } },
+  });
+  const spawned = await spawnConnectedCodexSession(fixture, randomUUID(), {
+    profileId: account, chatgptTurnUrl: new URL('/turn', vendor.tokenUrl).href,
+  });
+  expect(spawned.status, JSON.stringify(spawned.data)).toBe(200);
+  const sessionId = spawned.data.sessionId;
+  if (!sessionId) throw new Error(`The Codex Session did not start: ${JSON.stringify(spawned.data)}`);
+  const home = { baseUrl: fixture.serverBaseUrl, token: fixture.auth.token, sessionId };
+  const readSession = () => fetchSessionV2(home.baseUrl, home.token, sessionId);
+  const readWait = async () => {
+    const response = await fetchJson(`${home.baseUrl}${SESSION_USAGE_LIMIT_WAITS_PATH_V1}?sessionId=${encodeURIComponent(sessionId)}`, {
+      headers: { authorization: `Bearer ${home.token}` },
+    });
+    expect(response.status).toBe(200);
+    return SessionUsageLimitWaitPageV1Schema.parse(response.data).waits[0];
+  };
+  const readPending = async () => {
+    const response = await listPendingQueueV2(home);
+    expect(response.status).toBe(200);
+    return response.data.pending ?? [];
+  };
+  const send = (text: string, localId = randomUUID()) => sendUserMessage({
+    fixture, sessionId, text, localId, requestedAction: { v: 1, kind: 'enqueue' },
+  });
+  const until = (context: string, predicate: () => boolean | Promise<boolean>) =>
+    waitForApi(predicate, { context, timeoutMs: 65_000, failFast: true });
+  const interrupted = 'Finish the interrupted message.';
+  const next = 'Finish the message sent after the switch.';
+
+  await send('Warm up before reaching the account limit.');
+  await until('the initial Codex reply', async () => (await readSession()).latestTurnStatus === 'completed');
+  const oldReset = Date.now() + 15 * 60_000;
+  refusals.set(account, () => ({ ...accountLimit('You’ve hit your usage limit.'), resetsAtMs: oldReset }));
+  await send(interrupted);
+  await until('the refused account arms the Home wait', async () => (await readWait())?.status === 'armed');
+  expect(await readWait()).toMatchObject({ status: 'armed', dueAtMs: oldReset });
+
+  const credentials = { token: fixture.terminalToken, encryption: { type: 'legacy' as const, secret: fixture.accountSecret } };
+  const choices = SessionConnectedServiceAuthSwitchOptionsResultSchema.parse(await callMachineRpc({
+    credentials, serverUrl: home.baseUrl, machineId: fixture.machineId,
+    method: RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS,
+    request: { sessionId }, timeoutMs: 30_000, authorization: { kind: 'session.read', sessionId },
+  }));
+  const qualifiedServiceId = buildQualifiedPluginContributionKey(resolveQualifiedConnectedAccountServiceForLegacyServiceId(serviceId));
+  const choice = choices.ok && choices.options.find(({ routing }) => {
+    const binding = routing.bindings.bindingsByServiceId[qualifiedServiceId];
+    return binding?.source === 'connected' && binding.selection === 'profile' && binding.profileId === replacement;
+  });
+  if (!choice) throw new Error(`The replacement account was not offered: ${JSON.stringify(choices)}`);
+  const { selectedServiceId: _selectedServiceId, ...routing } = choice.routing;
+  const switched = await daemonControlPostJson({
+    port: fixture.daemonPort, path: '/connected-service-auth/session/switch', controlToken: fixture.controlToken,
+    body: SessionConnectedServiceAuthSwitchRpcParamsSchema.parse({ sessionId, ...routing }), timeoutMs: 90_000,
+  });
+  expect(switched.status, JSON.stringify(switched.data)).toBe(200);
+  expect(switched.data).toMatchObject({ ok: true, result: { ok: true } });
+  expect(await readWait()).toMatchObject({ sessionId, status: 'cleared', dueAtMs: null });
+
+  const replacementInputs = () => attempts.filter(attempt => attempt.profileId === replacement).map(attempt => attempt.prompt);
+  await until('the replacement answers the interrupted turn', async () =>
+    replacementInputs().length === 1 && (await readSession()).latestTurnStatus === 'completed');
+  await send(next);
+  await until('the replacement answers the next queued turn', async () =>
+    replacementInputs().some(input => input.endsWith(next))
+    && (await readSession()).latestTurnStatus === 'completed'
+    && (await readPending()).length === 0);
+  expect(Date.now()).toBeLessThan(oldReset);
+  expect(replacementInputs()).toEqual([
+    expect.stringMatching(/(?:Continue where you left off|Finish the interrupted message\.)$/),
+    expect.stringMatching(/Finish the message sent after the switch\.$/),
+  ]);
 });
