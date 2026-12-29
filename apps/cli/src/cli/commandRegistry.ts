@@ -5,6 +5,7 @@ import type {
   SessionProviderBindingMetadataV1,
 } from '@happier-dev/protocol';
 
+import type { StoredCredentials } from '@/persistence';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { resolvePluginCommandProjection, type PluginCommandProjection } from '@/cli/pluginCommandProjection';
 import {
@@ -173,7 +174,11 @@ let dynamicPluginCommandTmuxEntries: readonly Readonly<{
   mode: 'inherit' | 'required' | 'forbidden';
   available: boolean;
 }>[] = Object.freeze([]);
-let mergedAgentCommandRegistryPromise: Promise<ResolvedContributionRegistry> | null = null;
+type ForegroundAgentRegistry = ResolvedContributionRegistry & Readonly<{
+  foregroundCredentialRefusal?: 'stored_session' | 'api_token';
+}>;
+
+let mergedAgentCommandRegistryPromise: Promise<ForegroundAgentRegistry> | null = null;
 let mergedAgentCommandRegistryRoot: string | undefined;
 
 export function listRegisteredCommandSurfaceEntries(): readonly CommandSurfaceDescriptorInput[] {
@@ -544,7 +549,8 @@ export async function loadAdmittedRunnerAgentCommandCatalog(bootstrapFilePath: s
 export async function ensureMergedAgentCommandRegistryLoaded(params: Readonly<{
   happyHomeDir?: string;
   commandRoot?: string;
-}> = {}): Promise<ResolvedContributionRegistry> {
+  signal?: AbortSignal;
+}> = {}): Promise<ForegroundAgentRegistry> {
   if (mergedAgentCommandRegistryPromise) {
     const pendingRoot = mergedAgentCommandRegistryRoot;
     const registry = await mergedAgentCommandRegistryPromise;
@@ -571,22 +577,45 @@ export async function ensureMergedAgentCommandRegistryLoaded(params: Readonly<{
     // binding selects the canonical Agent during admission.
     const bundledCommand = params.commandRoot ? BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA.flatMap(plugin =>
       plugin.agents.filter(agent => agent.cliSubcommand === params.commandRoot).map(agent => ({ pluginId: plugin.pluginId, localId: agent.id }))) : [];
-    const agentIdentity = params.commandRoot
-      ? BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS.find(binding => binding.registrationFamily === 'agents'
-        && bundledCommand.some(command => command.pluginId === binding.identity.pluginId && command.localId === binding.identity.localId))?.identity
-        ?? parseQualifiedPluginContributionKey(params.commandRoot) ?? undefined
-      : undefined;
-    let registry = await resolveMergedContributionRegistry({ happyHomeDir: params.happyHomeDir ?? configuration.happyHomeDir,
-      ...(agentIdentity ? { agentIdentity } : {}),
-    });
+    const bundledAgent = BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS.find(binding => binding.registrationFamily === 'agents'
+      && bundledCommand.some(command => command.pluginId === binding.identity.pluginId && command.localId === binding.identity.localId));
+    const agentIdentity = bundledAgent?.identity
+      ?? (params.commandRoot ? parseQualifiedPluginContributionKey(params.commandRoot) ?? undefined : undefined);
+    // Keep exact and fallback discovery on the same invocation sign-in. Only the
+    // standalone CLI owns this read; daemon and Action census callers keep theirs.
+    let credentials: Promise<StoredCredentials | null> | undefined;
+    const readCredentials = () => credentials ??= (async () => {
+      const { readStoredCredentials } = await import('@/persistence');
+      const current = await readStoredCredentials();
+      if (!current?.refreshCredential) return current;
+      const { renewCredentialForActionInvocation } = await import('@/auth/refreshStoredCredentials');
+      return await renewCredentialForActionInvocation(configuration.activeServerId, current, { signal: params.signal });
+    })();
+    const registryInput = { happyHomeDir: params.happyHomeDir ?? configuration.happyHomeDir,
+      accountStorageDependencies: { readCredentials }, signal: params.signal };
+    let registry = await resolveMergedContributionRegistry({ ...registryInput, agentIdentity });
     if (agentIdentity && registry) {
       // Generated paths select demand, never executable rights. The selected
       // manifest still goes through the ordinary admission and Agent projector.
       syncAgentCommandRegistryFromCatalogSnapshot(registry);
       if (params.commandRoot && isAgentCliCommandRoot(params.commandRoot)) return registry;
+      const selected = bundledAgent && registry.pluginEnablementById?.[bundledAgent.identity.pluginId];
+      const cause = selected?.unavailableCause;
+      // Other Action refusals can also return 403. Only Home's explicit
+      // invalid-bearer response settles the foreground sign-in here.
+      if (selected?.unavailableCode === 'plugin_account_census_failed' && cause?.httpStatus === 401 && cause.errorCode === 'invalid_token') {
+        const used = await credentials;
+        if (used?.credentialProvenance === 'api_token') return { ...registry, foregroundCredentialRefusal: 'api_token' as const };
+        if (used?.credentialProvenance === 'stored_session' && !used.requesterSessionCredentialScope) {
+          const { readRestrictedMachineCredentialScope } = await import('@/auth/restrictedMachineCredentialScope');
+          if (readRestrictedMachineCredentialScope(used.token) === undefined) {
+            return { ...registry, foregroundCredentialRefusal: 'stored_session' as const };
+          }
+        }
+      }
       // A qualified command spelling is only a selection hint. If no admitted
       // Agent owns it, preserve ordinary Action/plugin-command discovery.
-      registry = await resolveMergedContributionRegistry({ happyHomeDir: params.happyHomeDir ?? configuration.happyHomeDir });
+      registry = await resolveMergedContributionRegistry(registryInput);
     }
     // Some command-registry harnesses intentionally replace only the Agent catalog boundary.
     // Production always resolves the merged snapshot; absent snapshots cannot admit plugin roots.

@@ -874,6 +874,11 @@ a retryable refusal with the Account census cause and Request ID when available,
 including a typed usage-limit cause supplied by the census producer. Pool usage
 alone does not classify a failed Account census.
 
+Foreground Agent discovery renews an expiring saved sign-in through the existing
+CLI credential owner before reading Account plugin availability. For a named
+bundled Agent, an explicit bearer refusal ends discovery for that invocation.
+Recovery guidance follows the credential used by the foreground CLI.
+
 In 0.3 development, bundled plugin locators exclude disabled plugins before loading their manifests. Before the daemon has an active registry, the synchronous built-in snapshot reads the persisted Machine intent once through the admitted registry reader; it excludes disabled declarations and their UI artifact indexes. Runtime admission still combines Account and Machine intent. Exact selections retain their enabled entries; an enabled dependent keeps healthy sibling contributions while admission prunes references to unavailable plugins. The daemon constructs its Workflow runtime at the existing `isWorkflowRuntimeEnabled` reconciliation boundary: disabled startup performs no Workflow assignment reads, and later enablement uses the next lifecycle recovery or claim boundary.
 
 The `plugins.enable` and `plugins.disable` Actions accept an optional `scope` of

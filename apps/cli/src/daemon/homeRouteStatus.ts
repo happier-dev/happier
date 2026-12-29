@@ -1,6 +1,7 @@
 import { DaemonHomeRouteObservationSchema, type DaemonHomeRouteObservation } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import { resolveManagedCliToolNameForRing } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
 import { readCliProcessReleaseRing } from '@/cli/runtime/publicReleaseChannel';
+import { formatHomeSignInAgain } from '@/auth/formatHomeSignInAgain';
 import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 import { describeHomeCertificateFailure, describeHomeGatewayRefusal, HOME_GATEWAY_REFUSAL_REASON } from '@/server/homeClientCertificateFiles';
 
@@ -49,7 +50,7 @@ export async function formatPublishedDaemonHomeRoute(observation: DaemonHomeRout
     if ('waitingReason' in observation) {
       if (observation.waitingReason === 'sign_in_refused') {
         const command = resolveManagedCliToolNameForRing(readCliProcessReleaseRing());
-        return `This computer must be signed in again. Run: ${command} auth login --force`;
+        return formatHomeSignInAgain(command);
       }
       const message = homeWaitingMessages[observation.waitingReason];
       if (observation.waitingReason !== 'home_identity_mismatch') return message;

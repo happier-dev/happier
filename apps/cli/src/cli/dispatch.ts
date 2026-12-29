@@ -463,7 +463,7 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
   if (subcommand && (!commandDescriptor || runnerBootstrapFilePath)) {
     standaloneAgentCatalog = runnerBootstrapFilePath
       ? await loadAdmittedRunnerAgentCommandCatalog(runnerBootstrapFilePath)
-      : await ensureMergedAgentCommandRegistryLoaded({ commandRoot: subcommand });
+      : await ensureMergedAgentCommandRegistryLoaded({ commandRoot: subcommand, signal });
     mergedCommandRegistryForSubcommand = true;
     commandDescriptor = findCommandDispatchDescriptor(subcommand);
   }
@@ -649,7 +649,7 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
 
     let commandHandler = commandDescriptor?.handler ?? (subcommand ? commandRegistry[subcommand] : undefined);
     if (!commandHandler && subcommand && !mergedCommandRegistryForSubcommand) {
-      standaloneAgentCatalog = await ensureMergedAgentCommandRegistryLoaded({ commandRoot: subcommand });
+      standaloneAgentCatalog = await ensureMergedAgentCommandRegistryLoaded({ commandRoot: subcommand, signal });
       commandDescriptor = findCommandDispatchDescriptor(subcommand);
       commandHandler = commandDescriptor?.handler ?? commandRegistry[subcommand];
     }
@@ -658,6 +658,17 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
         args,
         subcommand === 'resume' || (subcommand !== undefined && isAgentCliCommandRoot(subcommand)),
       ));
+      return;
+    }
+    const refusal = standaloneAgentCatalog && 'foregroundCredentialRefusal' in standaloneAgentCatalog
+      ? standaloneAgentCatalog.foregroundCredentialRefusal : undefined;
+    if (refusal && !isHelpOrVersionRequest) {
+      const { formatHomeSignInAgain } = await import('@/auth/formatHomeSignInAgain');
+      const { CLI_API_TOKEN_ENV } = await import('@/auth/cliApiTokenEnvironment');
+      await reportUnavailableCommand(globalOptionArgs, { code: 'plugin_account_census_failed', command: subcommand ?? null },
+        refusal === 'api_token'
+          ? `Home refused the API token. Replace the token, unset ${CLI_API_TOKEN_ENV}, or omit --api-token.`
+          : formatHomeSignInAgain(readCliToolName()));
       return;
     }
     if (subcommand && await failClosedReservedRootCommand(args, subcommand)) {
