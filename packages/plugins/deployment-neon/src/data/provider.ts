@@ -178,8 +178,9 @@ export async function projects(input: Input & { cursor?: string; search?: string
   if (input.cursor) query.set('cursor', input.cursor);
   if (input.search) query.set('search', input.search);
   const body = await request(context, `/projects?${query}`);
-  return { projects: list(body.projects).map(value => project(value, account(input))),
-    unavailableProjectIds: list(body.unavailable_project_ids ?? []).map(text), ...next(body, 'projects') };
+  const projects = list(body.projects).map(value => project(value, account(input)));
+  return { projects, unavailableProjectIds: list(body.unavailable_project_ids ?? []).map(text),
+    ...(projects.length > 0 ? next(body, 'projects') : {}) };
 }
 export async function options(input: Input, context: Context) {
   const organizationId = account(input);
@@ -758,8 +759,7 @@ async function recoverProject(input: Input & { name: string; requestKey: string;
   const candidates = [...page.projects];
   const seenCursors = new Set<string>();
   let incomplete = Boolean(input.cursor || page.unavailableProjectIds.length);
-  // Neon can return a continuation even on the empty page at the end of a search.
-  while (!incomplete && page.projects.length > 0 && page.nextCursor) {
+  while (!incomplete && page.nextCursor) {
     const cursor = page.nextCursor;
     if (seenCursors.has(cursor)) {
       incomplete = true;

@@ -8,6 +8,7 @@ import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contribut
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
+import { t } from '@/text';
 import { storage } from '@/sync/domains/state/storageStore';
 import { act, renderHook, renderScreen, standardCleanup, teamSummaryFixture } from '@/dev/testkit';
 import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
@@ -552,9 +553,13 @@ it('pages native branches and creates from a linked target with recorded custody
     targetLinks: [{ targetLink, content: { providerIdentity: { providerAccountId: 'organization',
       providerResourceId: 'project', providerEnvironment: 'main' }, providerEnvironment: { kind: 'native', selection: { branchId: 'main' } }, credentialPrincipal: principal } }] });
   const inputs: Record<string, unknown>[] = [];
+  const moduleLoadFailure = { errorCode: 'plugin_daemon_module_load_failed', error: 'plugin_daemon_module_load_failed' };
+  let failRead = true;
   await answerExternalActionAccountForHome(homes, serverId, { machineId: detail.environment.controllerMachineId,
-    actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required', execute: raw => {
+    actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required',
+    failure: result => result === moduleLoadFailure ? moduleLoadFailure : null, execute: raw => {
       const invocation = getActionSpec('action.invoke').inputSchema.parse(raw);
+      if (invocation.action.localId === 'branches' && failRead) return moduleLoadFailure;
       const value = invocation.input as Record<string, unknown>;
       inputs.push(value);
       expect(value).toMatchObject({ credentialPrincipal: principal, targetLinkId: targetLink.id,
@@ -576,6 +581,15 @@ it('pages native branches and creates from a linked target with recorded custody
     const page = (direction: string) => screen.findAllByType(Item).find(node => node.props.testID === `managed-data.page.${direction}`);
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(run()).toBeDefined(); });
     expect(inputs).toHaveLength(0);
+    await act(async () => run()!.props.onPress());
+    await waitForHomeGovernance(async () => {
+      await act(async () => {});
+      const failure = screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'managed-data.failed');
+      expect(failure?.props).toMatchObject({
+        diagnosticCode: moduleLoadFailure.errorCode, reason: t('deploymentRecovery.remedy.deployment_read_failed'),
+      });
+    });
+    failRead = false;
     await act(async () => run()!.props.onPress());
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(page('next')).toBeDefined(); });
     await act(async () => page('next')!.props.onPress());

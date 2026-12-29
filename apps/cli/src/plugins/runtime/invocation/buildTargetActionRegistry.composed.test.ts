@@ -1971,15 +1971,17 @@ describe('buildTargetActionInvocationRegistry', () => {
         }
     });
 
-    it.each(['current', 'principal', 'target-machine', 'selector', 'group', 'group-mismatch', 'group-change'] as const)('admits only the stored deployment role custody before purpose materialization (%s)', async variant => {
+    it.each(['current', 'principal', 'target-machine', 'selector', 'group', 'group-mismatch', 'group-change', 'stale-revision'] as const)('admits only the stored deployment role custody before purpose materialization (%s)', async variant => {
         const group = variant.startsWith('group');
-        const stored = createDeploymentTargetRoleAdmissionFixture('inspect', group ? { target: {
+        const staleRevision = variant === 'stale-revision';
+        const stored = createDeploymentTargetRoleAdmissionFixture(staleRevision ? 'link' : 'inspect', group ? { target: {
             kind: 'group', service: { pluginId: 'acme.alpha', localId: 'account' }, groupId: 'fallbacks',
         } } : {});
         const resolvedAccount = structuredClone(stored.input.credentialRef);
         let groupGeneration = 1;
         const selectedLink = stored.state.environment.targetLinks[0]!.targetLink;
         selectedLink.machineId = 'controller'; selectedLink.installationId = 'installation-controller';
+        if (staleRevision) stored.state.environment.environment.revision = stored.input.expectedRevision + 1;
         if (variant === 'principal') stored.input.credentialPrincipal.accountId = 'other';
         if (variant === 'target-machine') selectedLink.machineId = 'other';
         if (variant === 'selector') stored.input.providerEnvironment = { kind: 'native', selection: { kind: 'preview', gitBranch: 'other' } };
@@ -2011,25 +2013,31 @@ describe('buildTargetActionInvocationRegistry', () => {
             selectTarget: async () => { throw new Error('No interactive selection'); }, resolveTarget, materializeAccount,
             projectTargetAccounts: async () => [], assertTargetAccountMaterializable: async () => undefined,
         });
+        const actionRef = { family: 'actions' as const, localId: staleRevision ? 'link' : 'run' };
         const target = buildRegistry({ contributes: registry({ pluginManifest }),
-            targetRegistrations: [{ pluginId: 'acme.alpha', occurrenceId: '7', registration: { family: 'actions', localId: 'run',
+            targetRegistrations: [{ pluginId: 'acme.alpha', occurrenceId: '7', registration: { ...actionRef,
                 value: async (_input: JsonValue, context: PluginInvocationContext) => {
                     if (variant === 'group-change') groupGeneration++;
                     await context.services.connectedAccounts.materialize('action-account', { kind: 'httpHeaders',
                         origin: 'https://api.github.com', headerNames: ['authorization'] }, { expectedAccount: stored.input.credentialRef });
                     return { v: 1, state: 'queued', observedAtMs: 1000 };
-                } } }], targetActivationFacts: [fact()],
+                } } }], targetActivationFacts: [fact({ required: [actionRef], bound: [actionRef] })],
             readDeploymentTargetRoleAdmissionHost: async () => stored.host,
             actionFormConnectedAccounts: owner,
             createServices: createPluginInvocationServicesFactory({ loggerSink: { write() {} }, connectedAccounts: createStablePluginConnectedAccountsHost(owner) }),
             resolveHostBinding: createTargetActionHostBindingResolver({ createServiceBinding: (generation, id) =>
                 createPluginInvocationServiceBinding(generation, id) }),
         });
-        const result = await target.invoke({ pluginId: 'acme.alpha', localId: 'run', input: stored.input, surface: 'plugin' });
+        const result = await target.invoke({ pluginId: 'acme.alpha', localId: actionRef.localId, input: stored.input, surface: 'plugin' });
         const succeeds = variant === 'current' || variant === 'group';
         const securityRefusal = variant === 'principal' || variant === 'selector';
         expect(result.status).toBe(succeeds ? 'executed' : variant === 'group-change' || securityRefusal ? 'failed' : 'unavailable');
         if (securityRefusal) expect(result).toMatchObject({ code: 'deployment_access_denied' });
+        if (staleRevision) {
+            const { readDeploymentFailureRecoveryV1 } = await import('@happier-dev/protocol/deployments/deploymentFailureRecoveryV1');
+            expect(result).toMatchObject({ code: 'deployment_conflict',
+                message: readDeploymentFailureRecoveryV1('deployment_conflict').remedy });
+        }
         if (succeeds) expect(materializeAccount).toHaveBeenCalledOnce();
         else {
             if (!group) expect(resolveTarget).not.toHaveBeenCalled();

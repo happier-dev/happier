@@ -1092,6 +1092,22 @@ describe('activated Neon managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
+  it('ends project listing when Neon echoes the terminal cursor on an empty page', async () => {
+    const h = await host(request => {
+      const cursor = new URL(request.url).searchParams.get('cursor');
+      return { projects: cursor ? [] : [project], pagination: { cursor: 'next-page' } };
+    });
+    try {
+      const input = preparation('projects-list-read');
+      expect(await h.kit.invokeAction('projects-list-read', input)).toMatchObject({
+        projects: [{ providerProjectId: project.id }], nextCursor: 'next-page',
+      });
+      const last = await h.kit.invokeAction('projects-list-read', { ...input, cursor: 'next-page' });
+      expect(last).toMatchObject({ projects: [] });
+      expect(last).not.toHaveProperty('nextCursor');
+    } finally { await h.kit.dispose(); }
+  });
+
   it('completes a partial connection Save on a project-created main branch', async () => {
     const projectPath = `/api/v2/projects/${project.id}`;
     const branchPath = `${projectPath}/branches/${mainBranch.id}`;
@@ -1192,7 +1208,7 @@ describe('activated Neon managed data target', () => {
     try {
       expect(await h.kit.invokeAction('projects-provision', { ...base, ...projectSaveIntent,
         name: 'Example', regionId: project.region_id, requestKey: 'existing-reviewed-request' }))
-        .toMatchObject({ status: 'outcome_unknown', nextCursor: 'next-page' });
+        .toEqual({ status: 'outcome_unknown', code: 'outcome_unknown' });
       expect(h.requests.filter(request => request.method === 'POST')).toHaveLength(1);
       expect(h.saved).toHaveLength(0);
     } finally { await h.kit.dispose(); }

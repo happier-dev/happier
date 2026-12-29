@@ -1,6 +1,7 @@
 import { captureConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
 import type { readGithubManagedRepositoryHookSource } from '@happier-dev/plugins-scm-github/managed-repository-webhook';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import type { ManagedPluginWebhookRequestV1, ManagedPluginWebhookResultV1 } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
 import { GITHUB_BROKER_WATCHER_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
@@ -555,7 +556,9 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     ? { status: 'admitted' as const, connectedAccountTeamPrincipal: admittedTeamPrincipal }
                     : null;
             } else if (roles?.length) {
-                const unavailable = (code = 'deployment_target_role_unavailable') => ({ status: 'unavailable' as const, code, message: code });
+                const unavailable = (code = 'deployment_target_role_unavailable') => ({
+                    status: 'unavailable' as const, code, message: readDeploymentRefusalRecoveryV1(code)?.remedy ?? code,
+                });
                 const context = { ...input.approvalContext, signal: input.signal };
                 const host = await params.readDeploymentTargetRoleAdmissionHost?.(context);
                 if (!host) return unavailable();

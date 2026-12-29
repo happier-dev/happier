@@ -49,6 +49,7 @@ import { deploymentSheetStyles } from './deploymentSheet';
 import { isActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { readDeploymentActionError } from './deploymentActionOutcome';
+import { readDeploymentFailureRecoveryText } from './deploymentRecoveryText';
 import { useManagedDataForm } from './useManagedDataForm';
 import { omitBlankSoftwareInputs } from '@/components/store/StoreSoftwareInputs';
 
@@ -91,7 +92,7 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
     connected => { setAccount(connected); reset(); });
   const needsConnect = account === null && firstConnection.missing;
   const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState<ActionExecuteFailure | null>(null);
+  const [error, setError] = React.useState<(ActionExecuteFailure & { readOnly?: boolean }) | null>(null);
   const [bindingSave, setBindingSave] = React.useState<Extract<DeploymentBindingsSetResultV1, { ok: true }> | null>(null);
   const bound = bindingSave !== null;
   const [replace, setReplace] = React.useState<readonly string[]>([]);
@@ -177,7 +178,7 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
       if (!shouldContinue()) return;
       if (!response.ok) {
         if (response.approvalArtifactId) approval(response.approvalArtifactId);
-        else setError({ ...response, errorCode: response.code, error: response.code });
+        else setError({ ...response, errorCode: response.code, error: response.code, readOnly: runOperation.declaration.readOnly });
         return;
       }
       setCursors(page);
@@ -195,7 +196,10 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
     } catch (failure) {
       const outcome = readDeploymentActionError(failure);
       if (outcome.kind === 'approval') approval(outcome.artifactId);
-      else if (outcome.kind === 'refused') setError(outcome.failure ?? { ok: false, errorCode: outcome.code, error: outcome.code });
+      else if (outcome.kind === 'refused') setError({
+        ...(outcome.failure ?? { ok: false, errorCode: outcome.code, error: outcome.code }),
+        readOnly: runOperation.declaration.readOnly,
+      });
     } finally { if (shouldContinue()) setBusy(false); }
   };
   const link = async () => {
@@ -332,7 +336,9 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
       </ItemGroup> : null}
     </>}
     {error ? <SurfaceStateCard testID="managed-data.failed" size="line" kind="error" title={t('common.unavailable')}
-      reason={presentActionFailureOutcome(error, 'deployment').reason ?? undefined} diagnosticCode={error.errorCode} /> : null}
+      reason={error.readOnly && error.errorCode === 'plugin_daemon_module_load_failed'
+        ? readDeploymentFailureRecoveryText('deployment_read_failed').remedy
+        : presentActionFailureOutcome(error, 'deployment').reason ?? undefined} diagnosticCode={error.errorCode} /> : null}
     {setChrome ? null : footer}
   </View></ListPresentationProvider>;
 }
