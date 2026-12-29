@@ -228,7 +228,7 @@ describe('Account trigger HTTP read failure and recovery', () => {
             .find(node => node.props.testID === 'workflow-builder-action-command-field-stdin-input-0-value');
         if (picker === undefined) throw new Error('Expected the command value picker');
         const option = JSON.stringify(binding);
-        expect(picker.props.items).toContainEqual(expect.objectContaining({ id: option, title: 'State' }));
+        expect(picker.props.items).toContainEqual(expect.objectContaining({ id: option, title: 'Deployment failed · State' }));
         await act(async () => picker.props.onSelect(option));
         await screen.pressByTestIdAsync('workflow-builder-open-editor');
         const entry = vi.mocked(router.push).mock.calls.at(-1)?.[0];
