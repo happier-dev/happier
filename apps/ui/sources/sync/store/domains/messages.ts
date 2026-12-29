@@ -53,6 +53,7 @@ import { isRecoveredHistoryTranscriptObservation, type TranscriptMessageMetadata
 import { clearSessionTranscriptDerivedCachesForSession } from '../../runtime/sessionTranscriptDerivedCaches';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
 import { persistSessionPermissionData } from './sessionPermissionPersistence';
 import type { SessionPending } from './pending';
@@ -1074,6 +1075,8 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                 const shouldRefreshSessionListRenderable = Boolean(
                     previousRenderable
                     && nextSessionForRenderable
+                    && (!nextSessionForRenderable.serverId
+                        || areServerProfileIdentifiersEquivalent(nextSessionForRenderable.serverId, activeServerId))
                     && (
                         shouldAdvanceSessionSeq
                         || didReadyMetadataChange

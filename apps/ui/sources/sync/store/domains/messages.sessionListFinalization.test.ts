@@ -88,7 +88,10 @@ function createRenderable(overrides: Partial<SessionListRenderableSession> = {})
     };
 }
 
-async function createHarness() {
+async function createHarness(options?: {
+    session?: Session;
+    rows?: HarnessState['sessionListRowsByServerId'];
+}) {
     vi.doMock('../../domains/server/serverRuntime', () => ({
         getActiveServerSnapshot: vi.fn(() => ({
             serverId: 'server_1',
@@ -109,7 +112,7 @@ async function createHarness() {
     state = {
         ...domain,
         sessions: {
-            s1: createSession({
+            s1: options?.session ?? createSession({
                 agentState: {
                     controlledByUser: null,
                     requests: {
@@ -127,7 +130,7 @@ async function createHarness() {
         },
         sessionPending: {},
         sessionListRenderableDelta: { revision: 0, changedSessionIds: [], removedSessionIds: [], rebuiltSessionListIndex: false },
-        sessionListRowsByServerId: { server_1: { s1: renderable } },
+        sessionListRowsByServerId: options?.rows ?? { server_1: { s1: renderable } },
         ordinarySessionListMembershipByServerId: { server_1: ['s1'] },
         sessionListIndexByServerId: { server_1: null },
         concurrentSessionListCacheByServerId: {},
@@ -149,6 +152,29 @@ beforeEach(() => {
 });
 
 describe('messages domain: session list finalization', () => {
+    it('keeps the focused Home’s title and project when a same-id Session opens from another Home', async () => {
+        const focusedMetadata = { name: 'Focused Session', machineId: 'm1', path: '/home/u/focused' };
+        const openedMetadata = { name: 'Opened Session', machineId: 'm2', path: '/home/u/opened' };
+        const { domain, get } = await createHarness({
+            session: createSession({ serverId: 'server_2', metadata: openedMetadata }),
+            rows: {
+                server_1: { s1: createRenderable({ serverId: 'server_1', metadata: focusedMetadata }) },
+                server_2: { s1: createRenderable({ serverId: 'server_2', metadata: openedMetadata }) },
+            },
+        });
+
+        const answer = { id: 'm11', seq: 11, localId: null, createdAt: 3_000, role: 'agent', isSidechain: false,
+            content: [{ type: 'text', text: 'Opened Session’s reply', uuid: 'u11', parentUUID: null }] } as NormalizedMessage;
+        domain.applyMessages('s1', [answer], { replaceExisting: true });
+
+        expect(get().sessionListRowsByServerId.server_1.s1).toMatchObject({
+            serverId: 'server_1', metadata: focusedMetadata,
+        });
+        expect(get().sessionListRowsByServerId.server_2.s1).toMatchObject({
+            serverId: 'server_2', metadata: openedMetadata,
+        });
+    });
+
     it('publishes the activity that belongs to a committed message with that message, and ignores older activity', async () => {
         const { domain, get } = await createHarness();
         const answer = { id: 'm11', seq: 11, localId: null, createdAt: 3_000, role: 'agent', isSidechain: false,

@@ -566,7 +566,10 @@ function pendingReadCount(id: string): number {
     return pendingReadPaths.filter(path => path === `/v2/sessions/${id}/pending`).length;
 }
 
-it('loads the waiting message cold from the qualified Home while another Home stays focused', async () => {
+it.each([
+    { start: 'All Homes list rows', focusedShell: false },
+    { start: 'a hydrated same-id Session on the focused Home', focusedShell: true },
+])('loads only the qualified Home’s waiting message from $start', async ({ focusedShell }) => {
     const id = 'pending-open-other-home';
     const focusedScope = getActiveServerAccountScope();
     const previousViewport = legendViewport.renderAllRows;
@@ -591,12 +594,18 @@ it('loads the waiting message cold from the qualified Home while another Home st
         }] } });
         for (const homeId of [runtime.serverId, serverId]) {
             storage.getState().applyServerScopedSessionListRows(homeId, [
-                createSessionListRenderableSessionFixture({ id, serverId: homeId }),
+                createSessionListRenderableSessionFixture({
+                    id, serverId: homeId, pendingCount: 1, pendingVersion: 1,
+                }),
             ], { source: 'ordinary', mode: 'append' });
         }
-        storage.getState().applySessions([createSessionFixture({
-            id, serverId: runtime.serverId, pendingCount: 1, pendingVersion: 1,
-        })]);
+        if (focusedShell) {
+            storage.getState().applySessions([createSessionFixture({
+                id, serverId: runtime.serverId, pendingCount: 1, pendingVersion: 1,
+            })]);
+        } else {
+            expect(storage.getState().sessions[id]).toBeUndefined();
+        }
         expect(storage.getState().sessionPending[id]).toBeUndefined();
 
         const screen = await mountPendingSession(id, serverId);
@@ -609,6 +618,7 @@ it('loads the waiting message cold from the qualified Home while another Home st
             await waitForHomeGovernance(() => expect(
                 screen.findAllHostsByTestId('pendingMessages.message:other-home-input').length,
             ).toBeGreaterThan(0));
+            expect(screen.findAllHostsByTestId('pendingMessages.message:focused-home-input')).toHaveLength(0);
             expect(getActiveServerAccountScope()).toEqual(focusedScope);
         } finally {
             await screen.unmount();
