@@ -15364,8 +15364,12 @@ the lease and consent, then sends a new message to the selected endpoint.
 
 The existing Run settlement stores a nullable hosted alert outcome of
 `delivered` or `cooldown`. Hosted and Machine Workflows apply the same rule to the
-latest complete period for each schedule and condition. For hosted alerts, the
-successful Run records the observation in a private, Home-sealed Run event.
+latest complete period for each schedule and condition. They read through the
+scheduled time so visits continuing into the next period count toward the score
+of the closed period. The preview Action uses `previewTo` as its cutoff. The
+editor supplies the current time.
+For hosted alerts, the successful Run records the observation in a private,
+Home-sealed Run event.
 A repeat of an observed period is skipped. A complete normal period records
 recovery so a later anomaly can deliver immediately. While the signal remains
 active, cooldown runs from the last confirmed delivery. Earlier hosted Runs

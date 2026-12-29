@@ -66,7 +66,7 @@ export async function runHostedDatabaseViewEffect(input: HostedDatabaseViewEffec
         const { scheduledFor, seasonality } = input.alertSeries;
         const alignment = mappedPeriodAlignment(series.granularity);
         const { duration } = alignment;
-        const { range, maxPeriods } = planMetricAlertSeries(scheduledFor, series.granularity, seasonality);
+        const { range, completeTo, maxPeriods } = planMetricAlertSeries(scheduledFor, series.granularity, seasonality);
         try {
             const rebound = bindSavedDatabaseQueryParametersV1({
                 range: { ...range, binding: 'if-declared' }, parameters: statement.parameters,
@@ -76,7 +76,7 @@ export async function runHostedDatabaseViewEffect(input: HostedDatabaseViewEffec
         } catch (error) {
             return refuse(409, isPluginError(error) ? error.code : 'data_view_source_unavailable');
         }
-        const latest = range.to - duration;
+        const latest = completeTo - duration;
         const periods: number[] = [];
         for (let at = range.from; at <= latest; at += duration) {
             if (areComparableMetricPeriods(at, latest, seasonality)) periods.push(at);

@@ -106,7 +106,7 @@ export async function runHostedAnalyticsViewEffect(input: HostedAnalyticsViewEff
         if (range) projectionInput = { viewRef: { dataViewId: view.id, revision: view.revision }, bucketMs, range,
             periodStarts: alertPlan?.periodStarts };
     }
-    if (range && range.from >= range.to) return refuse(409, 'data_view_source_unavailable');
+    if (range && range.from >= (alertPlan?.completeTo ?? range.to)) return refuse(409, 'data_view_source_unavailable');
 
     const url = input.env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL?.trim();
     if (!url) return refuse(503, 'hosted_analytics_not_configured');
@@ -133,9 +133,10 @@ export async function runHostedAnalyticsViewEffect(input: HostedAnalyticsViewEff
     let selected = read;
     let series;
     if (alertSeries && alertPlan && projectionInput) {
-        const { range: { from, to }, bucketMs } = projectionInput;
+        const { range: { from }, bucketMs } = projectionInput;
+        const { completeTo } = alertPlan;
         selected = selectComparablePeriods(read, at =>
-            at >= from && at < to && areComparableMetricPeriods(at, to - bucketMs, alertSeries.seasonality));
+            at >= from && at < completeTo && areComparableMetricPeriods(at, completeTo - bucketMs, alertSeries.seasonality));
         if (selected.operation === 'funnel') {
             series = projectNativeAnalyticsConversionSeries({ ...projectionInput, result: selected.projection });
         } else if (selected.operation === 'overview' && isAnalyticsViewVisitMeasureV1(measure)) {

@@ -11,7 +11,12 @@ import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@hap
 import { plugin as analyticsViewsPlugin } from '@happier-dev/plugins-analytics-views/manifest';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { metricAlertScenarios, metricAlertSeriesFixture } from '../../../../../packages/tests/src/testkit/metricAlertSeriesFixture';
-import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { backtestMetricAnomaly, deriveMetricSeriesRange, evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { WorkflowMetricSeriesV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
+import { readAnalyticsOverview } from '@happier-dev/plugins-telemetry/analytics';
+import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from '../../../../../packages/plugins/telemetry/src/analytics/sqliteStore';
+import { createCaptureSqliteFixture } from '../../../../../packages/plugins/telemetry/src/testing/sqlite';
 import { HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1, HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -718,6 +723,81 @@ describe('hosted analytics Data View source', () => {
         } finally {
             vi.unstubAllGlobals();
             await kit.dispose();
+        }
+    });
+
+    it.each([
+        { entry: -2, next: 2, bounceRate: 0 },
+        { entry: -16, next: 14, bounceRate: 1 }, // Exactly 30 minutes starts a new visit.
+        { entry: -2, next: 16, bounceRate: 1 }, // Beyond the scheduled observation.
+    ])('scores a closed hour with pageviews at minute $entry and $next on Home, Machine and preview', async ({ entry, next, bounceRate }) => {
+        const minute = 60_000;
+        const bucketMs = 60 * minute;
+        const closedAt = Date.UTC(2026, 11, 5, 12);
+        const scheduledFor = closedAt + 15 * minute;
+        const period = { from: closedAt - bucketMs, to: closedAt };
+        const partition = 'site';
+        const viewRef = { artifactId: randomUUID(), revision: { headerVersion: 1, bodyVersion: 1 } };
+        const selection = { serverId, environmentId: 'site', since: period.from, until: closedAt,
+            bucketMs, limit: 1, includeVisitMetrics: true } as const;
+        const source = PrivateBrokerAnalyticsViewDefinitionV1Schema.parse({ operation: 'overview', input: selection, measure: 'bounceRate' });
+        const saved = encodeAnalyticsViewArtifact({ title: 'Bounce rate', source: { kind: 'product-analytics',
+            query: { operation: 'overview', input: selection }, collectorMachineId: 'collector' },
+            presentation: { kind: 'chart', measure: 'bounceRate' } });
+        const fixture = createCaptureSqliteFixture();
+        const kit = await createPluginTestkit({ manifest: analyticsViewsPlugin.manifest, module: analyticsViewsPlugin });
+        try {
+            for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
+            const store = createSqliteAnalyticsStore(fixture.db, () => {});
+            const pages = [entry, next].map(offset => ({
+                id: String(offset), at: closedAt + offset * minute, actorId: 'visitor', name: '$pageview', path: '/shop',
+            }));
+            await store.ingest(partition, pages.filter(page => page.at < scheduledFor));
+            // Substitute only the ClickHouse transport and calculate its response from real visit data.
+            vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+                const sql = String(url.searchParams.get('query') ?? init.body).trim();
+                if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
+                expect(sql).toContain('AS bounces');
+                const { buckets } = await store.queryVisits({
+                    partition: url.searchParams.get('param_partition')!, since: Number(url.searchParams.get('param_windowStart')),
+                    until: Number(url.searchParams.get('param_until')), bucketMs: Number(url.searchParams.get('param_bucketMs')),
+                });
+                return new Response(buckets.map(bucket => JSON.stringify(bucket)).join('\n'));
+            });
+            const now = Date.now();
+            const home = await runHostedAnalyticsViewEffect({ source, partition, env, signal: new AbortController().signal,
+                view: { id: viewRef.artifactId, revision: 1, rowLimit: 100, outputBytesLimit: 65_536 },
+                leaseExpiresAt: new Date(now + 20_000), queryExpiresAt: new Date(now + 20_000),
+                alertSeries: { scheduledFor, seasonality: 'none' } });
+            expect(home.status).toBe(200);
+            const homeSeries = WorkflowMetricSeriesV1Schema.parse('metricSeries' in home.body ? home.body.metricSeries : undefined);
+
+            const unused = (): never => { throw new Error('Unexercised Actions service boundary'); };
+            const execute: ActionsService['execute'] = async (action, input, options) => {
+                if (action === 'artifact.get') return { artifact: { ...saved, ...viewRef,
+                    ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 } };
+                expect(options?.machineId).toBe('collector');
+                return readAnalyticsOverview(store, { ...TELEMETRY_ANALYTICS_SCHEMAS_V1.overview.input.parse(input), partition });
+            };
+            const policy = { kind: 'threshold', direction: 'above', threshold: 0.5, seasonality: 'none' } as const;
+            const range = deriveMetricSeriesRange(scheduledFor, bucketMs, policy.seasonality);
+            const readSeries = async () => WorkflowMetricSeriesV1Schema.parse(await kit.invokeAction(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1.localId,
+                { viewRef, range }, { requesterAccount: { accountId: 'owner' }, services: { actions: {
+                    execute, observe: unused, executeAdmittedTargetedOperation: unused, observeAdmittedTargetedOperation: unused,
+                    executeWithExecutionOrigin: unused, executeAdmittedTargetedOperationWithExecutionOrigin: unused,
+                } } }));
+            const machine = await readSeries();
+            await store.ingest(partition, pages.filter(page => page.at >= scheduledFor));
+            const replay = await readSeries();
+            const evaluation = { kind: bounceRate > policy.threshold ? 'anomaly' : 'normal' };
+            expect(machine.periods.at(-1)).toEqual({ period, value: bounceRate });
+            expect(evaluateWorkflowMetricSeries(machine, policy)).toEqual({ evaluation, periodTo: closedAt });
+            expect(backtestMetricAnomaly(replay.periods, policy, { from: period.from, to: scheduledFor })).toEqual([{ period, evaluation }]);
+            expect(homeSeries.periods.at(-1)).toEqual({ period, value: bounceRate });
+            expect(evaluateWorkflowMetricSeries(homeSeries, policy)).toEqual({ evaluation, periodTo: closedAt });
+        } finally {
+            vi.unstubAllGlobals();
+            try { await kit.dispose(); } finally { fixture.close(); }
         }
     });
 

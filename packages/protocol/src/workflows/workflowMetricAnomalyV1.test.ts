@@ -143,6 +143,26 @@ test('a period slightly longer than an hour finds its six comparisons without re
   assert.ok(range.to - deriveMetricSeriesRange(range.to, duration, 'hour').from < 45 * day);
 });
 
+test.each([30, 31])('an alert on a %s-day period can still use six prior complete periods', days => {
+  const duration = days * day;
+  const points = Array.from({ length: 8 }, (_, index) => {
+    const from = (index + 2) * duration;
+    return { period: { from, to: from + duration }, value: index < 6 ? 10 : 30 };
+  });
+  for (const { period: { to } } of points.slice(-2)) {
+    const plan = planMetricAlertSeries(to, duration, 'none', true);
+    const selected = new Set(plan.periodStarts);
+    const source = points.filter(({ period }) => period.to <= to);
+    const range = deriveMetricSeriesRange(to, duration, 'none');
+    const expected = { kind: 'anomaly', score: 'infinite', comparableSamples: 6 };
+    assert.deepEqual({
+      hosted: evaluateMetricAnomaly(source.filter(({ period }) => selected.has(period.from)), policy),
+      machine: evaluateMetricAnomaly(source.filter(({ period }) => period.from >= range.from), policy),
+      supplied: evaluateMetricAnomaly(source, policy),
+    }, { hosted: expected, machine: expected, supplied: expected });
+  }
+});
+
 test('a native five-minute backtest uses the source bucket for its six comparison slots', async () => {
   const { deriveMetricSeriesRange } = await import('./workflowMetricAnomalyV1');
   const bucketMs = 5 * 60_000;

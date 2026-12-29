@@ -95,17 +95,18 @@ function anomalyHistoryFrom(
   seasonality: MetricAnomalyPolicy['seasonality'],
   comparableMs = comparableHistoryMs(duration, seasonality, to),
 ): number {
-  return Math.max(0, to - PREVIEW_DAYS * DAY_MS - comparableMs);
+  return Math.max(0, to - Math.max(PREVIEW_DAYS * DAY_MS, duration) - comparableMs);
 }
 
-/** Request the preview plus six complete comparison slots before its earliest point. */
+/** Read through the observation time so visits can continue beyond the last complete period. */
 export function deriveMetricSeriesRange(
   anchorMs: number,
   granularity: MetricGranularity,
   ...seasonalities: readonly [MetricAnomalyPolicy['seasonality'], ...MetricAnomalyPolicy['seasonality'][]]
 ): Readonly<{ from: number; to: number }> {
   const { duration, floor } = metricPeriodAlignment(granularity);
-  const from = Math.min(...seasonalities.map(seasonality => anomalyHistoryFrom(floor(anchorMs), duration, seasonality)));
+  const completeTo = floor(anchorMs);
+  const from = Math.min(...seasonalities.map(seasonality => anomalyHistoryFrom(completeTo, duration, seasonality)));
   return { from, to: anchorMs };
 }
 
@@ -117,13 +118,13 @@ export function planMetricAlertSeries(
   fillsEmptyPeriods = false,
 ) {
   const { duration, floor } = metricPeriodAlignment(granularity);
-  const to = floor(anchorMs);
-  const earliest = anomalyHistoryFrom(to, duration, seasonality);
+  const { from: earliest, to } = deriveMetricSeriesRange(anchorMs, granularity, seasonality);
+  const completeTo = floor(to);
   const from = floor(earliest + duration - 1);
   const maxPeriods = MAX_ANOMALY_SAMPLES + 1;
-  if (!fillsEmptyPeriods) return { range: { from, to }, maxPeriods };
+  if (!fillsEmptyPeriods) return { range: { from, to }, completeTo, maxPeriods };
 
-  const latest = to - duration;
+  const latest = completeTo - duration;
   const periodStarts: number[] = [];
   for (let at = latest; at >= from && periodStarts.length < maxPeriods;) {
     if (areComparableMetricPeriods(at, latest, seasonality)) {
@@ -136,7 +137,7 @@ export function planMetricAlertSeries(
     }
   }
   periodStarts.reverse();
-  return { range: { from: periodStarts[0] ?? to, to }, maxPeriods, periodStarts };
+  return { range: { from: periodStarts[0] ?? completeTo, to }, completeTo, maxPeriods, periodStarts };
 }
 
 function medianFromSorted(sorted: readonly number[]): number {
