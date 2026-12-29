@@ -12,6 +12,7 @@ import { t } from '@/text';
 import { LEGACY_PAIRING_UPDATE_REQUIRED_RESTORE_ROUTE_PARAM } from '@/auth/pairing/legacyPairingUpdateRequiredRoute';
 import {
     consumeHomeQrInviteRestoreHandoff,
+    EXPIRED_HOME_QR_LINK_ENTRY_ROUTE_PARAM,
     EXPIRED_HOME_QR_RESTORE_ROUTE_PARAM,
     HOME_QR_INVITE_RESTORE_ROUTE_PARAM,
     parseHomeQrInviteDeepLink,
@@ -29,6 +30,7 @@ export default function RestoreIndex() {
         pairingHandoff?: string | string[];
         legacyPairingUpdateRequired?: string | string[];
         pairingExpired?: string | string[];
+        pairingExpiredLinkEntry?: string | string[];
         entryIntent?: string | string[];
         provider?: string | string[];
         reason?: string | string[];
@@ -75,6 +77,9 @@ export default function RestoreIndex() {
         setRoutedInviteDirection(link ? parseHomeQrInviteDeepLink(link)?.invite.direction ?? null : null);
     }, [awaitingRoutedInvite, routedPairingHandoff, routedEntryIntent]);
     const expiredPairing = params[EXPIRED_HOME_QR_RESTORE_ROUTE_PARAM];
+    const expiredTrustedResult = expiredPairing === 'trusted_home_displays'
+        ? (params[EXPIRED_HOME_QR_LINK_ENTRY_ROUTE_PARAM] === '1' ? 'expired_link' : 'expired')
+        : undefined;
     // A requester-displayed code makes this device the approver: it adds the new device to its Home rather than
     // adding or restoring a Home here, so the page is that device's question and nothing else.
     const asksRequesterQuestion = inPlaceRequesterLink !== null || routedInviteDirection === 'requester_displays'
@@ -134,7 +139,7 @@ export default function RestoreIndex() {
                             initialView={hasProviderRestoreRedirect ? 'qr' : requestedView === 'link' ? 'paste' : undefined}
                             onBack={handleBack}
                             initialPairingLink={initialPairingLink}
-                            initialResult={legacyPairingUpdateRequired ? 'legacy_pairing' : expiredPairing === 'trusted_home_displays' ? 'expired' : undefined}
+                            initialResult={legacyPairingUpdateRequired ? 'legacy_pairing' : expiredTrustedResult}
                             onNavigationLockChange={onNavigationLockChange}
                             onRequesterInvite={setInPlaceRequesterLink}
                         />

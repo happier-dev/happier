@@ -18,6 +18,7 @@ export type LegacyPairingDeepLinkClassification = Readonly<{
 
 export const HOME_QR_INVITE_RESTORE_ROUTE_PARAM = 'pairingHandoff';
 export const EXPIRED_HOME_QR_RESTORE_ROUTE_PARAM = 'pairingExpired';
+export const EXPIRED_HOME_QR_LINK_ENTRY_ROUTE_PARAM = 'pairingExpiredLinkEntry';
 
 type PendingHomeQrInviteRestoreHandoff = Readonly<{
     handle: string;
@@ -146,8 +147,15 @@ export function consumeHomeQrInviteRestoreHandoff(handle: string): string | null
 }
 
 /** The route learns which way the expired code ran: a new device's is a problem of its question, not of restoring here. */
-export function buildExpiredHomeQrRestoreRoutePath(entryIntent: HomeQrEntryIntent, direction: HomeQrInviteV2['direction']): `/restore?${string}` {
-    return `/restore?${EXPIRED_HOME_QR_RESTORE_ROUTE_PARAM}=${direction}&${HOME_QR_ENTRY_INTENT_ROUTE_PARAM}=${entryIntent}`;
+export function buildExpiredHomeQrRestoreRoutePath(
+    entryIntent: HomeQrEntryIntent,
+    direction: HomeQrInviteV2['direction'],
+    entry: 'scan' | 'paste' = 'paste',
+): `/restore?${string}` {
+    const linkEntry = direction === 'trusted_home_displays' && entry === 'paste'
+        ? `&${EXPIRED_HOME_QR_LINK_ENTRY_ROUTE_PARAM}=1`
+        : '';
+    return `/restore?${EXPIRED_HOME_QR_RESTORE_ROUTE_PARAM}=${direction}&${HOME_QR_ENTRY_INTENT_ROUTE_PARAM}=${entryIntent}${linkEntry}`;
 }
 
 /** Route a validated V2 invite to the canonical restore controller via one in-memory handoff. */

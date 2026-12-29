@@ -317,7 +317,7 @@ export type RestoreScanComputerQrViewProps = Readonly<{
     onOpenPairingLinkEntry?: () => void;
     onShowQrInstead?: () => void;
     /** `expired_requester`: a new device's code that expired before it was read, said on its question's sheet. */
-    initialResult?: 'legacy_pairing' | 'expired' | 'expired_requester';
+    initialResult?: 'legacy_pairing' | 'expired' | 'expired_link' | 'expired_requester';
     onNavigationLockChange?: (locked: boolean) => void;
     expectedHomeServerIdentityId?: string;
     onCredentials?: (input: Readonly<{ credentials: AuthCredentials; homeServerIdentityId: string }>) => Promise<void>;
@@ -371,13 +371,13 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
     // The camera takes about a third of the screen (lab), so its status and the ways stay above the planet.
     const cameraPreviewHeight = useHostedScannerPreviewHeight();
     const [enrollmentOutcome, setEnrollmentResult] = React.useState<HomeEnrollmentScannerResult | HomeQrCertificateRepair | null>(
-        props.initialResult === 'expired_requester' ? 'expired' : props.initialResult ?? null);
+        props.initialResult === 'expired_requester' || props.initialResult === 'expired_link' ? 'expired' : props.initialResult ?? null);
     const certificateRepair = typeof enrollmentOutcome === 'object' ? enrollmentOutcome : null;
     React.useEffect(() => certificateRepair?.dismiss, [certificateRepair]);
     const enrollmentResult = typeof enrollmentOutcome === 'string' ? enrollmentOutcome : certificateRepair?.fallback ?? null;
     const [expiredRequesterCode, setExpiredRequesterCode] = React.useState(props.initialResult === 'expired_requester');
     // How the code being processed arrived; an expired one is replaced by the same route.
-    const [inviteOrigin, setInviteOrigin] = React.useState<'scanned' | 'link'>('scanned');
+    const [inviteOrigin, setInviteOrigin] = React.useState<'scanned' | 'link'>(props.initialResult === 'expired_link' ? 'link' : 'scanned');
     const [activeInvite, setActiveInvite] = React.useState<HomeQrInviteV2 | null>(null);
     const [contactRetry, setContactRetry] = React.useState<Readonly<{
         attemptId: number;

@@ -1176,6 +1176,18 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(boundary.replace).toHaveBeenCalledWith('/');
         expect(boundary.preventRemove).toHaveBeenLastCalledWith(false);
     });
+    it('reopens link entry for an expired trusted Home link delivered by the OS', async () => {
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        const invite = { ...activeInvite, issuedAtMs: Date.now() - 120_000, expiresAtMs: Date.now() - 1_000 };
+        const link = buildHomeQrInviteDeepLink({ invite });
+        const screen = await mountRestoreRoute(redirectSystemPath({ path: link, initial: true }), false);
+
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('connect.pairingQrExpired'));
+        expect(screen.findByTestId('restore-enrollment-scan-new')).toBeNull();
+        await screen.pressByTestIdAsync('restore-enrollment-paste-new');
+        await vi.waitFor(() => expect(screen.findByTestId('restore-pairing-link-input')).not.toBeNull());
+    });
+
     it.each(['scan', 'paste'] as const)('returns to the exact Team invitation after %s restores the Account', async (way) => {
         vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
         const returnTo = '/teams/team-1/sign-in?' + new URLSearchParams({

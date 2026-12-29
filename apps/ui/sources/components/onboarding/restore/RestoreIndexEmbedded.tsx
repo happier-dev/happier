@@ -187,7 +187,7 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
             returnTo={props.returnTo}
             embedded
             initialPairingLink={ways.pastedLink ?? props.initialPairingLink}
-            initialResult={props.initialResult}
+            initialResult={ways.history.length === 0 ? props.initialResult : undefined}
             renderPairingLinkEntry={renderPairingLinkEntry}
             onBack={onBack}
             onRequesterApproved={props.onBack}
