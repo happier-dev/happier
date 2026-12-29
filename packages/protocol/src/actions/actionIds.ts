@@ -306,6 +306,7 @@ export function isScmPublicationActionIdV1(actionId: string): actionId is
 }
 export const APPROVAL_REQUEST_LIST_ACTION_ID_V1 = 'approval.request.list' as const;
 export const APPROVAL_REQUEST_GET_ACTION_ID_V1 = 'approval.request.get' as const;
+export const APPROVAL_REQUEST_CREATE_ACTION_ID_V1 = 'approval.request.create' as const;
 export const APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 = 'approval.request.decide' as const;
 export function isApprovalRequestObservationActionIdV1(actionId: string): actionId is
   typeof APPROVAL_REQUEST_LIST_ACTION_ID_V1 | typeof APPROVAL_REQUEST_GET_ACTION_ID_V1 {
@@ -1452,7 +1453,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   approvals: [
     APPROVAL_REQUEST_LIST_ACTION_ID_V1,
     APPROVAL_REQUEST_GET_ACTION_ID_V1,
-    'approval.request.create',
+    APPROVAL_REQUEST_CREATE_ACTION_ID_V1,
     APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
   ],
   plugin_dev_loop: [

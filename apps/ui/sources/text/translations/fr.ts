@@ -3050,6 +3050,7 @@ export const fr: TranslationStructure = {
     resumeSessionToAnswer: 'Si la session s’est arrêtée, reprends-la et réponds de nouveau à la demande.',
     decisionAuthorityError: "Cette connexion ne permet pas d’approuver les demandes. Connecte-toi à ce Home avec la clé de récupération de ton compte, ou approuve depuis un autre appareil connecté à ton compte.",
     staleFailure: "Ce qu'elle modifierait a changé depuis la demande, donc rien n'a été exécuté.",
+    askAgentToRequestAgain: "Demande à l’Agent de refaire la demande.",
     staleCredentialNotCurrent: "Le jeton d’API à l’origine de la demande n’est plus valide. Rien n’a été exécuté. Relancez l’action vous-même.",
     staleSessionChanged: "La session qui l’a demandé a été arrêtée ou a changé, donc rien n’a été exécuté.",
     staleProfileChanged: "Le profil a changé depuis la demande, donc rien n’a été exécuté. Refaites la demande pour utiliser les nouveaux réglages.",

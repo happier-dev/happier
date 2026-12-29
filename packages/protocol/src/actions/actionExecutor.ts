@@ -527,7 +527,7 @@ import { resolveSubagentLaunchStructuredSend } from '../messages/structured/suba
 import { resolveSubagentCommandStructuredSend } from '../messages/structured/subagentCommandV1.js';
 import { ParticipantRecipientRoutingIdentityV1Schema } from '../messages/structured/participantMessageV1.js';
 import { refuseExecutionRunSendV1 } from './actionRefusalDiagnostic.js';
-import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, StoredApprovalRequestSchema, classifySignedProviderSecretBindV1, isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, readApprovalRequesterDecisionV1, admitApprovalRequesterDecisionV1, resolveApprovalRequesterConfirmationV1, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
+import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, StoredApprovalRequestSchema, classifySignedProviderSecretBindV1, isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, isOwnEncryptedSessionApprovalProposalV1, readApprovalRequesterDecisionV1, admitApprovalRequesterDecisionV1, resolveApprovalRequesterConfirmationV1, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { projectApprovalExecutionFailureV2 } from '../approvals/approvalExecutionFailure.js';
 import { canClaimOpenApprovalRequestV2, canReplayApprovalResultDeliveryV1, canSendApprovalResultAgainV1, isApprovalResultRouteRefusalV1, isApprovalResultRouteUnavailableV1, reopenRefusedApprovalRequestV2, resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
 import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
@@ -2437,6 +2437,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     skipInitialRead?: boolean;
     /** The open request whose revision the local decision and effect claim share. */
     claimFromOpen?: ApprovalRequest;
+    /** A requester proposal records consent after the replay owner admits its key evidence. */
+    writeApprovalAfterPreparation?: () => Promise<ActionExecuteFailure | null>;
     /** The deciding person's request. It withdraws only a claim that was never written; `ctx` carries the work's own signal. */
     claimSignal?: AbortSignal;
     preExecutionFailure?: ActionExecuteFailure;
@@ -2574,6 +2576,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       failure: args.replayOutcomeUnknown,
       observe: finishExecution,
     });
+    let approvalRecorded = !args.writeApprovalAfterPreparation;
     const persistExecutionFailure = async (
       request: ApprovalRequest,
       failure: ActionExecuteFailure,
@@ -2582,6 +2585,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       | Readonly<{ ok: true; request: ApprovalRequest; exec: ActionExecuteResult }>
       | ActionExecuteFailure
     > => {
+      if (!approvalRecorded) return { ...failure, effectAttempted: false };
       if (!outcomeUnknown && request.status === 'approved' && isRefusedApprovalDecision(failure)) {
         const refusal = { ...failure, effectAttempted: false as const };
         // The combined claim was never written, so the stored Ask is still open.
@@ -3391,7 +3395,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           retainedLogs: retainedLogsContext !== undefined, prepare: deps.prepareApprovalExecutionAuthorization });
       } catch (error) {
         const failure = normalizeActionExecutorThrownError(error);
-        const unavailable = { ok: false as const, ...failure, error: redactBugReportSensitiveText(failure.error) };
+        const unavailable = !approvalRecorded && failure.errorCode === 'account_key_proof_required'
+          ? buildApprovalOriginFailure('proposal_key_evidence_unavailable')
+          : { ok: false as const, ...failure, error: redactBugReportSensitiveText(failure.error) };
         return await persistExecutionFailure(request, unavailable);
       }
     }
@@ -3399,8 +3405,20 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       try { await prepared?.dispose?.(); }
       catch (error) { recordCaughtActionCause(error, 'approval.replay.dispose'); }
     };
+    const preparedMatchesRoot = prepared && authorization && prepared.authorization.token === authorization.token
+      && sameStrictJsonValue(prepared.authorization.binding, authorization.binding);
     let effectAttempted = false;
-    const claimOutcome = await claimExecution().finally(async () => {
+    const claimOutcome = await (async () => {
+      if (args.writeApprovalAfterPreparation) {
+        if (!preparedMatchesRoot) return { ...buildApprovalOriginFailure('requester_account_unavailable'), effectAttempted: false as const };
+        if (args.claimSignal?.aborted) return { ok: false as const, ...normalizeActionExecutorThrownError(args.claimSignal.reason,
+          'approval.claim', 'cancelled'), effectAttempted: false as const };
+        const failure = await args.writeApprovalAfterPreparation();
+        if (failure) return failure;
+        approvalRecorded = true;
+      }
+      return await claimExecution();
+    })().finally(async () => {
       if (request.status !== 'executing') await disposePrepared();
     });
     if (claimOutcome) return claimOutcome;
@@ -3432,9 +3450,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
       if (staleTokenReplay) return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
       try {
-        if (prepared === null || prepared && (!authorization
-          || prepared.authorization.token !== authorization.token
-          || !sameStrictJsonValue(prepared.authorization.binding, authorization.binding))) {
+        if (prepared === null || prepared && !preparedMatchesRoot) {
           return { ok: false, errorCode: 'approval_stale', error: 'approval_stale', details: { reason: 'requester_account_unavailable' } };
         }
         if (prepared) executionContext = { ...executionContext, externalActionExecutionAuthorization: prepared.authorization,
@@ -10897,6 +10913,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (isHistoricalPublishApprovalRequestV2(existing)) {
           return { ok: false, effectAttempted: false, errorCode: 'approval_stale', error: 'approval_stale' };
         }
+        const replayAuthorization = existing.v === 2 ? existing.executionOriginV1.externalActionExecutionAuthorization : undefined;
+        const prepareProposalBeforeDecision = existing.status === 'open' && existing.v === 2
+          && existing.requesterConfirmation && ctx.requesterApprovalDecision && replayAuthorization
+          && !replayAuthorization.requesterAccountContext && isOwnEncryptedSessionApprovalProposalV1(replayAuthorization.binding);
         let approvedRequest = existing;
         if (existing.status === 'open') {
           const updatedAtMs = Math.max(now, existing.updatedAtMs);
@@ -10914,7 +10934,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             approvedRequest = { ...existing, status: 'approved', updatedAtMs, decision: approvalDecision };
           }
 
-          if (!directAccountClaim) {
+          if (!directAccountClaim && !prepareProposalBeforeDecision) {
             const approvalFailure = await writeApprovedDecision(artifactId, approvedRequest, effectiveServerId, ctx);
             if (approvalFailure) return approvalFailure;
           }
@@ -10947,6 +10967,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
 
         if (preExecutionFailure) {
+          if (prepareProposalBeforeDecision) return { ...preExecutionFailure, effectAttempted: false };
           return await settleApprovedFailure(preExecutionFailure);
         }
 
@@ -11020,7 +11041,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           approvalEffectMayHaveStarted = false;
         }
 
-        approvalEffectMayHaveStarted = true;
+        approvalEffectMayHaveStarted = !prepareProposalBeforeDecision;
         const executed = await executeApprovedActionForRequest({
           artifactId,
           request: approvedRequest,
@@ -11036,12 +11057,21 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           observeExecution: true,
           skipInitialRead: true,
           ...(directAccountClaim ? { claimFromOpen: existing } : {}),
+          ...(prepareProposalBeforeDecision ? { writeApprovalAfterPreparation: async () => {
+            const failure = await writeApprovedDecision(artifactId, approvedRequest, effectiveServerId, ctx);
+            if (!failure) approvalEffectMayHaveStarted = true;
+            return failure;
+          } } : {}),
         });
         return executed.ok ? withApprovalResultDeliveryV1(buildApprovalDecisionResult(executed.request, {
           exec: executed.exec, authority: resolveHostStampedAuthority(ctx),
           authorityRetirementReceipt: executed.authorityRetirementReceipt,
         }), executed.delivery) : executed;
         } catch (error) {
+          if (prepareProposalBeforeDecision && !approvalEffectMayHaveStarted) {
+            const failure = normalizeActionExecutorThrownError(error);
+            return { ok: false, ...failure, error: redactBugReportSensitiveText(failure.error), effectAttempted: false };
+          }
           return await settleApprovalDecisionFailure({ error,
             effectMayHaveStarted: approvalEffectMayHaveStarted, settle: settleApprovedFailure });
         }

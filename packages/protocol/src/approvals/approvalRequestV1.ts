@@ -49,11 +49,14 @@ import {
   ExternalActionTargetV1Schema,
   ExternalActionExecutionAuthorizationV1Schema,
   ExternalActionRequestEnvelopeSchema,
+  ExternalActionRequestEnvelopeV2Schema,
+  type ExternalActionExecutionAuthorizationBindingV1,
   isExternalActionResolvedTargetAllowedV1,
   isExternalActionMachineWorkflowActionIdV1,
   isExternalActionDeploymentWorkflowActionIdV1,
 } from '../actions/externalActionApi.js';
 import { isExternalActionAuthorizationBoundToEnvelope } from '../actions/externalActionExecutionAuthorization.js';
+import { APPROVAL_REQUEST_CREATE_ACTION_ID_V1 } from '../actions/actionIds.js';
 export { isRequesterAppSessionStartV1, isRequesterAppWorkflowStartV1, resolveApprovalExecutor, type ApprovalExecutor } from './resolveApprovalExecutor.js';
 export { liveCliApprovalOriginScope, readLiveCliApprovalOriginScope, LIVE_CLI_APPROVAL_DECIDE_METHOD, isLiveCliApprovalOriginMethod } from './liveCliOrigin.js';
 import { AutomationRunCauseSchema } from '../automations/automationRunCause.js';
@@ -280,6 +283,13 @@ export const ApprovalPublicExecutionOriginCallerV1Schema = lazyZodSchema(() => z
 ]));
 export type ApprovalExecutionOriginCallerV1 = z.infer<typeof ApprovalExecutionOriginCallerV1Schema>;
 
+export function isOwnEncryptedSessionApprovalProposalV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  return binding.actionId === APPROVAL_REQUEST_CREATE_ACTION_ID_V1 && 'authentication' in binding
+    && (binding.authentication.kind === 'account' || binding.authentication.kind === 'terminal')
+    && binding.sessionActionOrigin !== undefined
+    && binding.accountEncryptionMode === 'e2ee' && binding.accountId === binding.custodianAccountId;
+}
+
 /**
  * A host child of the admitted root (Guard Undo's way back, a Second opinion
  * step) opens its own Ask under its own derived ID. The installation signature
@@ -340,6 +350,8 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
   externalActionExecutionAuthorization: zMini.optional(ExternalActionExecutionAuthorizationV1Schema),
   /** Exact signed invocation input retained only while finite daemon replay still needs it. */
   originalActionEnvelope: zMini.optional(ExternalActionRequestEnvelopeSchema),
+  /** The encrypted create invocation can prove Account keys for this proposal alone. */
+  proposalKeyEvidence: zMini.optional(ExternalActionRequestEnvelopeV2Schema),
   externalActionInputSignature: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{86}$/u))),
   sessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   /** Original host corpus binding; current resource admission remains mandatory. */
@@ -565,7 +577,7 @@ export type ApprovalExecutionOriginV1 = z.infer<typeof ApprovalExecutionOriginV1
 
 /** Retire exact replay inputs when the approval becomes a receipt. */
 export function settleApprovalExecutionOriginReplayInputsV1(origin: ApprovalExecutionOriginV1): ApprovalExecutionOriginV1 {
-  const { originalActionEnvelope: _envelope, externalActionExecutionAuthorization, ...receipt } = origin;
+  const { originalActionEnvelope: _envelope, proposalKeyEvidence: _keyEvidence, externalActionExecutionAuthorization, ...receipt } = origin;
   if (!externalActionExecutionAuthorization) return receipt;
   const { invocationTransportKey: _key, ...authorization } = externalActionExecutionAuthorization;
   return { ...receipt, externalActionExecutionAuthorization: authorization };

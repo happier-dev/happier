@@ -3225,6 +3225,7 @@ export const es: TranslationStructure = {
     resumeSessionToAnswer: 'Si la sesión se ha detenido, reanúdala y vuelve a responder a la solicitud.',
     decisionAuthorityError: "Esta sesión no permite aprobar solicitudes. Inicia sesión en este Home con la clave de recuperación de tu cuenta, o aprueba desde otro dispositivo con una sesión de cuenta.",
     staleFailure: "Lo que cambiaría ha cambiado desde que se pidió, así que no se ejecutó nada.",
+    askAgentToRequestAgain: "Pídele al Agente que vuelva a hacer la solicitud.",
     staleCredentialNotCurrent: "El token de API que hizo la solicitud ya no es válido. No se ejecutó nada. Vuelve a iniciar la acción tú.",
     staleSessionChanged: "La sesión que lo pidió se detuvo o cambió, así que no se ejecutó nada.",
     staleProfileChanged: "El perfil cambió desde que se pidió, así que no se ejecutó nada. Vuelve a pedirlo para usar la configuración nueva.",

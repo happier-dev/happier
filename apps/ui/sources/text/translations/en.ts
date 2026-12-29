@@ -1890,6 +1890,7 @@ const enApprovals = {
   loadError: 'Failed to load approval.',
   decisionError: 'Failed to update approval.',
   resumeSessionToAnswer: 'If the Session has stopped, resume it and answer the Ask again.',
+  askAgentToRequestAgain: 'Ask the Agent to make the request again.',
   decisionAuthorityError:
     'This sign-in cannot approve requests. Sign in to this Home with your account recovery key, or approve from another device with an account sign-in.',
   staleFailure: "Its target changed after this was asked, so nothing was run.",

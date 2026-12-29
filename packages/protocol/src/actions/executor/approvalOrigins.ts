@@ -1,4 +1,4 @@
-import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, ApprovalRequestOriginV1Schema, isApprovalRequesterConfirmationBoundToOriginV1, type ApprovalRequesterConfirmationV1, type ApprovalExecutionOriginCallerV1, type ApprovalExecutionOriginV1, type ApprovalRequest, type ApprovalRequestOriginV1 } from '../../approvals/approvalRequestV1.js';
+import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, ApprovalRequestOriginV1Schema, isApprovalRequesterConfirmationBoundToOriginV1, isOwnEncryptedSessionApprovalProposalV1, type ApprovalRequesterConfirmationV1, type ApprovalExecutionOriginCallerV1, type ApprovalExecutionOriginV1, type ApprovalRequest, type ApprovalRequestOriginV1 } from '../../approvals/approvalRequestV1.js';
 import type { ActionExecuteResult } from '../actionExecutionResult.js';
 import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isOriginalAccountAskActionIdV1, isSessionMessageApprovalActionV1, type ActionId } from '../actionIds.js';
 import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '../sessionAgentTransitionActionIdsV1.js';
@@ -247,6 +247,10 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     (stepSessionBinding ? undefined : params.context.externalActionExecutionAuthorization) ?? requesterStart;
   const contextTarget = requesterStart?.binding.target ?? params.context.externalActionTarget;
   const keepExactEnvelope = inputAuthorization?.binding.actionId === params.actionId && Boolean(params.context.originalActionEnvelope);
+  const envelope = params.context.originalActionEnvelope;
+  const proposalKeyEvidence = params.requesterConfirmation && caller.kind === 'session' && inputAuthorization && !keepExactEnvelope
+    && !inputAuthorization.invocationTransportKey && isOwnEncryptedSessionApprovalProposalV1(inputAuthorization.binding)
+    && envelope?.v === 2 && !envelope.invocationKeys && !envelope.managedCreationCodec ? envelope : undefined;
   let externalAuthorization = inputAuthorization;
   if (inputAuthorization?.invocationTransportKey && !keepExactEnvelope) {
     const { invocationTransportKey: _key, ...authorization } = inputAuthorization;
@@ -440,6 +444,7 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     ...(externalAuthorization?.binding.actionId === params.actionId && params.context.originalActionEnvelope
       && !(params.context.originalActionEnvelope.v === 1 && getActionSpec(params.actionId).approvalInputCustody === 'live_only')
       ? { originalActionEnvelope: params.context.originalActionEnvelope } : {}),
+    ...(proposalKeyEvidence ? { proposalKeyEvidence } : {}),
     ...(externalActionInputSignature ? { externalActionInputSignature } : {}),
     ...(targetSessionId ? { sessionId: targetSessionId } : {}),
     ...(params.context.sessionTargetsV1 ? { sessionTargetsV1: params.context.sessionTargetsV1 } : {}),

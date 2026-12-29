@@ -41,6 +41,8 @@ export async function prepareApprovalReplayAuthorization(input: Readonly<{
     ? await input.prepare({ authorization,
         ...(input.request.v === 2 ? { approvedAction: { actionId: input.request.actionId, actionArgs: input.request.actionArgs } } : {}),
         ...(input.context.originalActionEnvelope ? { originalActionEnvelope: input.context.originalActionEnvelope } : {}),
+        ...(input.request.v === 2 && input.request.executionOriginV1.proposalKeyEvidence
+          ? { proposalKeyEvidence: input.request.executionOriginV1.proposalKeyEvidence } : {}),
         ...(input.context.signal ? { signal: input.context.signal } : {}) })
     : undefined;
 }

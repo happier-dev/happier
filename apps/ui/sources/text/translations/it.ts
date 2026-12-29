@@ -3041,6 +3041,7 @@ export const it: TranslationStructure = {
     resumeSessionToAnswer: 'Se la sessione si è fermata, riprendila e rispondi di nuovo alla richiesta.',
     decisionAuthorityError: "Questo accesso non consente di approvare le richieste. Accedi a questo Home con la chiave di recupero del tuo account oppure approva da un altro dispositivo con un accesso account.",
     staleFailure: "Ciò che modificherebbe è cambiato dopo la richiesta, quindi non è stato eseguito nulla.",
+    askAgentToRequestAgain: "Chiedi all’Agente di fare di nuovo la richiesta.",
     staleCredentialNotCurrent: "Il token API che ha fatto la richiesta non è più valido. Non è stato eseguito nulla. Avvia di nuovo l’azione tu.",
     staleSessionChanged: "La sessione che l’ha chiesto è stata fermata o è cambiata, quindi non è stato eseguito nulla.",
     staleProfileChanged: "Il profilo è cambiato dopo la richiesta, quindi non è stato eseguito nulla. Ripeti la richiesta per usare le nuove impostazioni.",

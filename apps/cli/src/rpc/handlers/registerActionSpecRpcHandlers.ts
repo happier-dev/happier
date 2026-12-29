@@ -15,7 +15,8 @@ import { readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails }
 import { sanitizeSessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol/actions';
-import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approvals/approvalStaleReason';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { logger } from '@/ui/logger';
 import type { ActionSpec, ActionSpecSurfaceBindings, ActionSurfaceBindingContext } from '@happier-dev/protocol/actions/actionSpecs';
@@ -153,6 +154,10 @@ export function unwrapActionResultForRpc(actionId: ActionId, result: ActionExecu
         )
         : undefined;
     let details: unknown = projectSessionHandoffFailureDetails(actionId, result) ?? runStartDetails;
+    if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && result.errorCode === 'approval_stale') {
+        const stale = ApprovalStaleFailureDetailsSchema.safeParse(result.details);
+        if (stale.success) details = stale.data;
+    }
     if (actionId === 'execution.run.action') {
         const runtimeIssueV1 = sanitizeSessionRuntimeIssueV1(readObjectValue(result.details, 'runtimeIssueV1'));
         const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(result);

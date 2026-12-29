@@ -3696,6 +3696,8 @@ export type ActionExecutorDeps = Readonly<{
     approvedAction?: Readonly<Pick<ApprovalRequest, 'actionId' | 'actionArgs'>>;
     /** Existing signed-bound private ciphertext, reopened by the original receiver. */
     originalActionEnvelope?: ActionExecutorContext['originalActionEnvelope'];
+    /** Account proof from the create invocation. Reviewed operands still come from the Ask. */
+    proposalKeyEvidence?: import('../externalActionApi.js').ExternalActionRequestEnvelopeV2;
     signal?: AbortSignal;
   }>) => Promise<Readonly<{
     authorization: ExternalActionExecutionAuthorizationV1;

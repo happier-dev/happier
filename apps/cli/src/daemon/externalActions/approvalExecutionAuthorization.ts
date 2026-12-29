@@ -1,6 +1,10 @@
 import { projectExternalActionMachineRuntimeDemandV1, readExternalActionRequesterAccountContentDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { isExternalActionAuthorizationBoundToEnvelope, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { APPROVAL_REQUEST_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isOwnEncryptedSessionApprovalProposalV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalOriginFailure } from '@happier-dev/protocol/approvals/approvalStaleReason';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openInstalledControllerCodec, readOwnInstallationRecipient, withInstallationXWing } from './openInstalledControllerCodec';
 import { openManagedCreationActionCodecV1, usesManagedControllerExternalActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -231,6 +235,23 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
           if (!codec) { await prepared.dispose?.(); return null; }
           codec.material?.machineKey.fill(0);
           evidence = { openedCodec: {} };
+        } else if (request.proposalKeyEvidence) {
+          // Origin currentness already verified the installation's signature over the reviewed input and authorization token.
+          const proof = request.proposalKeyEvidence;
+          const encryption = await input.resolveEncryption?.(request.signal, original);
+          const opened = !envelope && !proof.invocationKeys && !proof.managedCreationCodec && !original.invocationTransportKey
+            && isOwnEncryptedSessionApprovalProposalV1(binding) && encryption?.accountContentEncryption
+            && encryption.serverIdentityId === binding.serverIdentityId
+            && isExternalActionAuthorizationBoundToEnvelope(binding, { actionId: APPROVAL_REQUEST_CREATE_ACTION_ID_V1,
+              machineId: input.machineId, envelope: proof })
+            ? openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                envelope: proof, material: encryption.material, binding: { serverIdentityId: binding.serverIdentityId,
+                  accountId: binding.accountId, actionId: binding.actionId, requestId: binding.requestId, target: binding.target,
+                  authentication: { kind: binding.authentication.kind, tokenEpoch: binding.authentication.tokenEpoch } } }) : null;
+          if (!encryption || !opened) {
+            throw createActionExecuteFailureError(buildApprovalOriginFailure('proposal_key_evidence_unavailable'));
+          }
+          evidence = { opened: { encryption } };
         } else if (!openedCodec && envelope?.v === 2 && envelope.target && !accountKeyProofChecked && !original.invocationTransportKey) {
           const encryption = await input.resolveEncryption?.(request.signal, original);
           if (encryption?.accountContentEncryption && encryption.serverIdentityId === binding.serverIdentityId

@@ -9,6 +9,7 @@ export const ApprovalStaleReasonSchema = z.enum([
   'credential_changed', 'credential_not_current', 'credential_expired', 'target_unavailable', 'plugin_source_changed',
   'automation_run_changed', 'session_changed', 'permission_changed', 'run_occurrence_changed',
   'requester_account_unavailable',
+  'proposal_key_evidence_unavailable',
   'workflow_authorization_unavailable', 'workflow_authorization_changed',
   'spawn_policy_unavailable', 'spawn_policy_changed',
   'directory_approval_missing', 'directory_changed', 'live_invocation_unavailable',
@@ -24,6 +25,7 @@ export function buildApprovalOriginFailure(reason: ApprovalStaleReason, failureC
   const errorCode = reason === 'live_invocation_unavailable' ? 'approval_origin_unavailable' : 'approval_stale';
   const error = reason === 'credential_not_current'
     ? 'The API token that requested this Action is no longer valid. Start it again as yourself.'
+    : reason === 'proposal_key_evidence_unavailable' ? 'Ask the Agent to make the request again.'
     : errorCode;
   return { ok: false, errorCode, error, details: { reason }, ...(failureCause ? { failureCause } : {}) };
 }

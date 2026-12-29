@@ -2333,6 +2333,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     requesterActionsSettings: "設定 → 操作",
     requestMachineOffline: ({ machine }: { machine: string }) => `${machine} 已離線。請求將等待；確認之前不會寫入任何內容。`,
     staleFailure: "請求發出後，其目標已發生變化，因此未執行任何操作。",
+    askAgentToRequestAgain: "請讓智慧助理重新發出請求。",
     staleCredentialNotCurrent: "發出此請求的 API 權杖已失效。未執行任何操作。請自行重新發起操作。",
     staleSessionChanged: "發出請求的工作階段已停止或已變更，因此未執行任何操作。",
     staleProfileChanged: "請求發出後，設定檔已變更，因此未執行任何操作。請重新發出請求以使用新設定。",
