@@ -218,44 +218,26 @@ async function fetchGitHubReleaseByTag(params: Readonly<{
   retryDelayMs?: number;
 }>): Promise<unknown> {
   params.signal?.throwIfAborted();
-  if (params.assetsOnly) return fetchGitHubReleaseAssetsByTag(params);
-  const rememberQuota = readReleaseQuota(params);
-  const userAgent = String(params.userAgent ?? '').trim() || 'happier-release-runtime';
-  const token = String(params.githubToken ?? '').trim();
-  const url = buildGitHubReleaseTagUrl(params.githubRepo, params.tag, params.apiBaseUrl);
-  const headers: Record<string, string> = {
-    'user-agent': userAgent,
-    accept: 'application/vnd.github+json',
-  };
-  if (token) headers.authorization = `Bearer ${token}`;
-
+  const context = `[github] failed to resolve release tag ${params.tag}`;
+  const read = params.assetsOnly
+    ? () => fetchGitHubReleaseAssetsByTag(params)
+    : () => fetchGitHubReleaseJson({
+        ...params,
+        url: buildGitHubReleaseTagUrl(params.githubRepo, params.tag, params.apiBaseUrl),
+        context,
+      });
   const attempts = Math.max(1, Math.floor(params.transientNotFoundAttempts ?? 3));
   const retryDelayMs = Math.max(0, Math.floor(params.retryDelayMs ?? 250));
-  const fetchImpl = params.fetchImpl ?? (nativeTransport ? undefined : globalThis.fetch);
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      if (fetchImpl) {
-        const response = token
-          ? await fetchWithCredentialRedirectRefusal(url, { headers, signal: params.signal }, fetchImpl)
-          : await fetchImpl(url, { headers, signal: params.signal });
-        if (!response.ok) {
-          throw responseError(`[github] failed to resolve release tag ${params.tag}`, response);
-        }
-        return response.json();
-      }
-      return await nativeTransport!.requestJson({ url, headers, signal: params.signal });
+      return await read();
     } catch (error) {
       params.signal?.throwIfAborted();
-      const normalized = normalizeGitHubRequestError({
-        context: `[github] failed to resolve release tag ${params.tag}`,
-        error,
-      });
-      rememberQuota(normalized);
-      if (readGitHubReleaseHttpStatus(normalized) !== 404 || attempt >= attempts) throw normalized;
+      if (readGitHubReleaseHttpStatus(error) !== 404 || attempt >= attempts) throw error;
       if (retryDelayMs > 0) await delay(retryDelayMs, params.signal);
     }
   }
-  throw createHttpError(`[github] failed to resolve release tag ${params.tag}`, 404);
+  throw createHttpError(context, 404);
 }
 
 async function fetchGitHubReleaseJson(params: Readonly<{
@@ -292,6 +274,7 @@ async function fetchGitHubReleaseJson(params: Readonly<{
     return await nativeTransport!.requestJson({ url: params.url, headers, signal: params.signal });
   } catch (error) {
     params.signal?.throwIfAborted();
+    if (error instanceof SyntaxError) throw error;
     const normalized = normalizeGitHubRequestError({
       context: params.context,
       error,
