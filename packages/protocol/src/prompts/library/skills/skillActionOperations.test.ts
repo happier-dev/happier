@@ -1364,6 +1364,16 @@ describe('skills that refer to a sibling skill in the same source tree', () => {
     expect(h.creates()).toBe(2);
   });
 
+  it('returns the explicitly selected primary skill first when files list its sibling first', async () => {
+    const h = harness();
+    const result = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.install'].parse(
+      await h.execute('skills.install', { source: upload('b', 'a', 'c'), selectPaths: ['a', 'b'] }, caller),
+    );
+    if (!('skillIds' in result)) throw new Error('Expected installed skills');
+    const library = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.list'].parse(await h.execute('skills.list', {}, caller));
+    expect(result.skillIds.map(skillId => library.items.find(item => item.skillId === skillId)?.name)).toEqual(['a', 'b']);
+  });
+
   it('reuses both upload identities and previews them as held without changing content or reach', async () => {
     const h = harness();
     const source = upload('a', 'b');

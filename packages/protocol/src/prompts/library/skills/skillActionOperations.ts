@@ -741,7 +741,8 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
             })), input.selectPaths, signal, input.source.refs === undefined); }
           const held = await heldSkills(input.source.kind === 'upload', signal);
           const heldNames = new Set(held.map(item => item.name));
-          const selected = withSiblingSkills(previews.filter(item => !input.selectPaths || input.selectPaths.includes(item.path))).map((item): SkillInstallPreviewV1 => {
+          const pathOrder = input.selectPaths && new Map([...new Set(input.selectPaths)].map((path, index) => [path, index]));
+          const selected = withSiblingSkills(previews.filter(item => !pathOrder || pathOrder.has(item.path))).map((item): SkillInstallPreviewV1 => {
             const existing = findHeldSkillV1(held, { ...item, digest: computePromptBundleDigestV1({ v: 1, entries: item.files, createdAtMs: 0, updatedAtMs: 0 }) });
             return { ...item, ...(existing ? { inLibrary: existing.skillId }
               : heldNames.has(item.name) ? { sameNameInLibrary: true as const } : {}) };
@@ -753,7 +754,9 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
               return offered?.length ? { ...item, siblingSkills: offered } : item;
             }) }; break;
           }
-          result = await createMany(selected.map(item => {
+          // The first explicit selection is the primary skill the caller opens from the receipt.
+          const ordered = pathOrder ? selected.toSorted((a, b) => pathOrder.get(a.path)! - pathOrder.get(b.path)!) : selected;
+          result = await createMany(ordered.map(item => {
             // A multi-skill upload or a repository has source-relative identity beyond its declared name.
             const sourceFolderName = input.source.kind !== 'upload' || previews.length > 1 ? item.path.split('/').at(-1) : undefined;
             return { ...item, ...(sourceFolderName ? { sourceFolderName } : {}) };
