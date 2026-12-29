@@ -5,10 +5,12 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 
 // Real RNW hosts expose focus/inert semantics; only viewport and native animation adapters are replaced.
-vi.mock('react-native', async () => ({
-    ...await vi.importActual<typeof import('react-native-web')>('react-native-web'),
-    useWindowDimensions: () => ({ width: 1440, height: 900, scale: 1, fontScale: 1 }),
-}));
+vi.mock('react-native', async () => {
+    const web = await vi.importActual<typeof import('react-native-web')>('react-native-web');
+    const viewport = { width: 1440, height: 900, scale: 1, fontScale: 1 };
+    vi.spyOn(web.Dimensions, 'get').mockReturnValue(viewport);
+    return { ...web, useWindowDimensions: () => viewport };
+});
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
