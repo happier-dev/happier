@@ -7,6 +7,7 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { useControlledWorkflowEditorDraftStore } from '@/components/workflows/editor/workflowEditorDraftStore';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 
+import { formatWorkflowConditionSentence } from '../presentation/workflowConditionPresentation';
 import { WorkflowSentenceView } from './WorkflowSentenceView';
 
 afterEach(standardCleanup);
@@ -117,6 +118,23 @@ describe('WorkflowSentenceView nested and failure clauses (Plan D UD3)', () => {
     expect(onSelectBlock).toHaveBeenLastCalledWith('selected-digest');
     await screen.pressByTestIdAsync('s-sentence-step:default-digest');
     expect(onSelectBlock).toHaveBeenLastCalledWith('default-digest');
+    await screen.unmount();
+  });
+
+  it('says when a step runs only sometimes, beside that step', async () => {
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1, inputs: [{ name: 'urgent', valueType: 'boolean', required: false }], defaults: {},
+      blocks: [
+        { ...step('page-owner'), onlyWhen: { kind: 'exists', value: { kind: 'input', name: 'urgent' } } },
+        step('write-notes'),
+      ],
+    });
+    const screen = await renderScreen(<Sentence onSelectBlock={vi.fn()} draft={{ ...draft, onRunFailure: undefined, alwaysAtEnd: undefined, ...definition }} />);
+    const text = screen.getTextContent();
+    const condition = formatWorkflowConditionSentence(definition, { kind: 'exists', value: { kind: 'input', name: 'urgent' } });
+    expect(text).toContain(condition);
+    expect(text.indexOf(condition)).toBeGreaterThan(text.indexOf('do page-owner'));
+    expect(text.indexOf(condition)).toBeLessThan(text.indexOf('do write-notes'));
     await screen.unmount();
   });
 

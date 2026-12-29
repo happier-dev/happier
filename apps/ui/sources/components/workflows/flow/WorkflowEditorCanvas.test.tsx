@@ -205,7 +205,7 @@ describe('workflow canvas authoring', () => {
     await canvas.screen.unmount();
   });
 
-  it('fits a tall map to the same viewport after repeated Fit and manual zoom', async () => {
+  it('shows the whole of a tall map with Fit, and leads back to the reading size', async () => {
     const { screen, press } = await renderCanvas(null);
     const map = screen.root.findAll((node) => typeof node.props.onLayout === 'function'
       && node.props.children?.type === WorkflowFlowView)[0]!;
@@ -218,10 +218,15 @@ describe('workflow canvas authoring', () => {
       frame.props.onLayout(layout(800, 1300));
       map.props.onLayout(layout(800, 1300));
     });
-    const readZoom = () => screen.findByTestId('canvas-zoom')?.props.children;
+    const readZoom = () => screen.findByTestId('canvas-zoom')?.props.accessibilityLabel.split(',')[0];
+    const readPercent = () => Number(/"percent":(\d+)/.exec(readZoom())?.[1]);
+    expect(readPercent()).toBe(100);
     await press('canvas-zoom-fit');
     const fitted = readZoom();
-    expect(fitted).toBe('workflows.canvas.zoom:{"percent":60}');
+    expect(readPercent()).toBeLessThan(100);
+    expect(1300 * readPercent() / 100).toBeLessThanOrEqual(900);
+    // As large as the whole map allows: one more percent wouldn't fit beside the page's own padding.
+    expect(1300 * readPercent() / 100).toBeGreaterThan(800);
     await press('canvas-zoom-fit');
     expect(readZoom()).toEqual(fitted);
     await press('canvas-zoom-in');
@@ -229,9 +234,15 @@ describe('workflow canvas authoring', () => {
     expect(readZoom()).toEqual(fitted);
     await act(async () => map.props.onLayout(layout(800, 2100)));
     await press('canvas-zoom-fit');
-    expect(readZoom()).toBe('workflows.canvas.zoom:{"percent":50}');
+    expect(readPercent()).toBeLessThan(50);
+    expect(2100 * readPercent() / 100).toBeLessThanOrEqual(900);
+    expect(screen.findByTestId('canvas-zoom-out')?.props.disabled).toBe(true);
+    await press('canvas-zoom-in');
+    expect(readPercent()).toBe(50);
     await press('canvas-zoom-fit');
-    expect(readZoom()).toBe('workflows.canvas.zoom:{"percent":50}');
+    expect(readPercent()).toBeLessThan(50);
+    await press('canvas-zoom');
+    expect(readPercent()).toBe(100);
     await screen.unmount();
   });
 

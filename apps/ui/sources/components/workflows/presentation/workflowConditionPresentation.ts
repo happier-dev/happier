@@ -5,6 +5,7 @@ import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workf
 import { WorkflowLoopOutcomeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { t } from '@/text';
+import { lowerTriggerSentenceStart } from '../triggers/lowerTriggerSentenceStart';
 import { isWorkflowConditionUnset } from './workflowConditionRules';
 import { formatWorkflowValueReference, type WorkflowValuePresentationContext } from './workflowValuePresentation';
 
@@ -42,6 +43,11 @@ export const workflowPercentChangeDirectionLabels = {
     decrease: 'workflows.condition.percentChangeDecrease',
     absolute: 'workflows.condition.percentChangeAbsolute',
 } as const satisfies Record<Extract<WorkflowCondition, { kind: 'percent_change' }>['direction'], string>;
+
+/** The aside after a step that runs only sometimes, inside a sentence: "fix it (only when the check failed)". */
+export function formatWorkflowStepGuard(draft: WorkflowValuePresentationContext, condition: WorkflowCondition): string {
+    return `(${lowerTriggerSentenceStart(t('workflows.page.inspector.onlyWhenSentence', { condition: formatWorkflowConditionSentence(draft, condition) }))})`;
+}
 
 /**
  * A condition read as one sentence ("Check the build result · verdict is

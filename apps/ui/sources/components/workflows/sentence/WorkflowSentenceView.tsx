@@ -514,7 +514,8 @@ const readOnRunFailure = (draft: WorkflowEditorDraft) => draft.onRunFailure ?? N
 const readAlwaysAtEnd = (draft: WorkflowEditorDraft) => draft.alwaysAtEnd ?? NO_BLOCKS;
 
 const readConditionalDraft = (draft: WorkflowEditorDraft) =>
-  walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft)).some((block) => block.kind === 'if') ? draft : null;
+  walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft)).some((block) =>
+    block.kind === 'if' || ('onlyWhen' in block && block.onlyWhen !== undefined)) ? draft : null;
 
 /** "→ reports ⟨…⟩": the page-foot Result's owner, as a chip. */
 const WorkflowSentenceResult = React.memo(function WorkflowSentenceResult(

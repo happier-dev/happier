@@ -2,14 +2,17 @@ import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/
 
 import { t } from '@/text';
 
-import { formatWorkflowConditionSentence } from '../presentation/workflowConditionPresentation';
+import { formatWorkflowConditionSentence, formatWorkflowStepGuard } from '../presentation/workflowConditionPresentation';
 import type { WorkflowValuePresentationContext } from '../presentation/workflowValuePresentation';
 
 type IfBlock = Extract<WorkflowBlock, { kind: 'if' }>;
 
-/** One piece of a sentence line, in reading order. `topLevel` marks a step of the workflow's own list. */
+/**
+ * One piece of a sentence line, in reading order. `topLevel` marks a step of the workflow's own list; `guard` is the
+ * condition a word states about the step before it.
+ */
 export type WorkflowSentencePart =
-  | Readonly<{ kind: 'word'; key: string; text: string }>
+  | Readonly<{ kind: 'word'; key: string; text: string; guard?: string }>
   | Readonly<{ kind: 'step'; key: string; word: string | null; block: WorkflowBlock; topLevel: boolean }>
   | Readonly<{ kind: 'condition'; key: string; word: string; block: IfBlock; sentence: string; topLevel: boolean }>;
 
@@ -105,6 +108,12 @@ export function projectWorkflowSentenceLines(
         return;
       }
       current.parts.push({ kind: 'step', key: block.id, word, block, topLevel });
+      if ('onlyWhen' in block && block.onlyWhen !== undefined) {
+        current.parts.push({
+          kind: 'word', key: `${block.id}:guard`, text: formatWorkflowStepGuard(context, block.onlyWhen),
+          guard: formatWorkflowConditionSentence(context, block.onlyWhen),
+        });
+      }
       if (children(block, depth)) open(depth);
     });
   }

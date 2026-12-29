@@ -5483,7 +5483,7 @@ describe('Step I/O overlay (Plan D UD4)', () => {
             editorCosts.views.clear();
             const screen = await renderScreen(<Editor />);
             const canvasCard = 'workflow-editor-flow-node-analyze';
-            const zoom = () => screen.findByTestId('workflow-editor-flow-zoom')?.props.children;
+            const zoom = () => screen.findByTestId('workflow-editor-flow-zoom')?.props.accessibilityLabel;
             const initialZoom = zoom();
             await screen.pressByTestIdAsync('workflow-editor-flow-zoom-in');
             const zoomed = zoom();

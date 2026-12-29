@@ -8,7 +8,8 @@ vi.mock('@/text', async () => {
   });
 });
 
-import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { createWorkflowEditorDraft, type WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { formatWorkflowConditionSentence } from './workflowConditionPresentation';
 import { formatWorkflowSummaryLine, formatWorkflowSummaryStepName } from './workflowSummaryLine';
 
 const step = (id: string, name: string | undefined, text: string) => ({
@@ -97,6 +98,28 @@ describe('formatWorkflowSummaryLine', () => {
     expect(formatWorkflowSummaryLine(draft, { trigger: null })).toBe(
       'Open → PR review',
     );
+  });
+
+  it('names the condition of a step that runs only sometimes, and of an If nobody named', () => {
+    const urgent = { kind: 'exists', value: { kind: 'input', name: 'urgent' } } as const;
+    const draft = {
+      ...createWorkflowEditorDraft({
+        draftId: 'd',
+        name: 'Page',
+        blocks: [
+          step('a', 'Look', 'Look.'),
+          { ...step('b', 'Page the owner', 'Page.'), onlyWhen: urgent },
+          { kind: 'if', id: 'c', when: urgent, then: [step('d', 'Escalate', 'x')], otherwise: [] },
+        ] as never,
+      }),
+      inputs: [{ name: 'urgent', valueType: 'boolean', required: false }],
+    } as WorkflowEditorDraft;
+    const condition = formatWorkflowConditionSentence(draft, urgent);
+    const [look, page, branch] = formatWorkflowSummaryLine(draft, { trigger: null })!.split(' → ');
+    expect(look).toBe('Look');
+    expect(page).toMatch(/^page the owner /);
+    expect(page).toContain(JSON.stringify({ condition }));
+    expect(branch).toBe(`workflows.sentence.if ${condition}`);
   });
 
   it('says nothing for an empty workflow', () => {

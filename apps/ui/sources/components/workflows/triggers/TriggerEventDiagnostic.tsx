@@ -21,7 +21,6 @@ import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction'
 import type { WorkflowRetainedEventDraftRef } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
-import { formatWorkflowConditionSentence } from '../presentation/workflowConditionPresentation';
 import { formatWorkflowSummaryStepName } from '../presentation/workflowSummaryLine';
 import { projectWorkflowSentenceEndLines, projectWorkflowSentenceLines } from '../sentence/workflowSentenceLines';
 import type { WorkflowRoleDefinition } from '../run/WorkflowRunRoles';
@@ -46,17 +45,17 @@ function describeTriggerPreview(definition: WorkflowRoleDefinition): WorkflowTri
     const lines = sentence.map(line => ({
         depth: line.depth,
         text: line.parts.map(part => {
-            if (part.kind === 'word') return part.text;
+            if (part.kind === 'word') {
+                if (part.guard !== undefined) checks.push(part.guard);
+                return part.text;
+            }
             if (part.kind === 'condition') {
                 checks.push(part.sentence);
                 return [part.word, part.sentence].join(' ');
             }
             const step = formatWorkflowSummaryStepName(part.block);
-            const guard = 'onlyWhen' in part.block && part.block.onlyWhen
-                ? formatWorkflowConditionSentence(definition, part.block.onlyWhen) : null;
-            if (guard !== null) checks.push(guard);
             if (part.block.kind === 'step' && part.block.decisionMode) checks.push(step);
-            return [part.word, step, guard === null ? null : `${t('workflows.sentence.if')} ${guard}`].filter(Boolean).join(' ');
+            return [part.word, step].filter(Boolean).join(' ');
         }).join(' '),
     })).filter(line => line.text.length > 0);
     return { checks, lines };

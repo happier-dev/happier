@@ -107,6 +107,9 @@ const ZOOM_MAX = 1.5;
 const GRAB_CURSOR_STYLE = (Platform.OS === 'web' ? { cursor: 'grab' } : {}) as ViewStyle;
 const clampZoom = (value: number) =>
   Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(value * 10) / 10));
+/** Fit shows the whole map, so it may go below the smallest reading step; + leads back to the steps. */
+const fitZoom = (available: number, mapHeight: number) =>
+  Math.min(1, Math.max(0.01, Math.floor((available / mapHeight) * 100) / 100));
 
 type Props = Readonly<{
   draftStore: WorkflowEditorDraftStore;
@@ -599,8 +602,7 @@ function WorkflowCanvasScrollViewport({
       setZoom(1);
     } else {
       const availableHeight = viewportHeight - styles.canvasScrollContent.paddingTop - styles.canvasScrollContent.paddingBottom;
-      const fittingSteps = Math.floor(availableHeight / (mapHeight * ZOOM_STEP));
-      setZoom(clampZoom(Math.min(1, fittingSteps * ZOOM_STEP)));
+      setZoom(fitZoom(availableHeight, mapHeight));
     }
     scrollRef.current?.scrollTo({ y: 0, animated: false });
   };
@@ -646,6 +648,7 @@ function WorkflowCanvasScrollViewport({
         <WorkflowCanvasZoomControls testIDPrefix={testIDPrefix} zoom={zoom} fit={fit} runTitle={runTitle}
           zoomOut={() => setZoom(value => clampZoom(value - ZOOM_STEP))}
           zoomIn={() => setZoom(value => clampZoom(value + ZOOM_STEP))}
+          readingSize={() => setZoom(1)}
         />
         {runContinuation}
       </View>
@@ -702,17 +705,19 @@ function WorkflowCanvasTouchViewport({
 }
 
 function WorkflowCanvasZoomControls({
-  testIDPrefix, zoom, fit, zoomOut, zoomIn, runTitle,
+  testIDPrefix, zoom, fit, zoomOut, zoomIn, readingSize, runTitle,
 }: Readonly<{
   testIDPrefix: string;
   zoom?: number;
   fit: () => void;
   zoomOut: () => void;
   zoomIn: () => void;
+  readingSize?: () => void;
   runTitle?: string | undefined;
 }>): React.ReactElement {
   // The touch Canvas has no readout; its buttons are sized for a finger.
   const buttonSize = zoom === undefined ? 44 : 28;
+  const percent = zoom === undefined ? null : t('workflows.canvas.zoom', { percent: Math.round(zoom * 100) });
   return (
     <GlassSurface surfaceGroup="floating" style={[styles.zoomPill, zoom === undefined ? styles.zoomPillTouch : null]}>
       <IconButton
@@ -726,10 +731,17 @@ function WorkflowCanvasZoomControls({
         disabled={zoom !== undefined && zoom <= ZOOM_MIN}
         onPress={zoomOut}
       />
-      {zoom === undefined ? null : (
-        <Text testID={`${testIDPrefix}-zoom`} style={styles.zoomValue}>
-          {t('workflows.canvas.zoom', { percent: Math.round(zoom * 100) })}
-        </Text>
+      {percent === null || readingSize === undefined ? null : (
+        <View style={styles.zoomValue}>
+          <TextLinkButton
+            testID={`${testIDPrefix}-zoom`}
+            label={percent}
+            accessibilityLabel={`${percent}, ${t('files.viewer.actualSize')}`}
+            tone="quiet"
+            size="meta"
+            onPress={readingSize}
+          />
+        </View>
       )}
       <IconButton
         testID={`${testIDPrefix}-zoom-in`}
@@ -1219,11 +1231,10 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.text.secondary,
   },
   zoomValue: {
-    ...Typography.variant('meta', 'semiBold'),
-    color: theme.colors.text.secondary,
-    fontVariant: ['tabular-nums'],
+    alignSelf: 'stretch',
     minWidth: 42,
-    textAlign: 'center',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   // The whole canvas: the map stands its steps on one centred spine at the lab's card width, so lanes and a
   // step's own error branch have the room beside it (lab `canvas-authoring`).
