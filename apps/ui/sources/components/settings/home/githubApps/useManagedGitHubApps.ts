@@ -86,10 +86,11 @@ export function useManagedGitHubApps(
                 const settled = result.kind === 'succeeded' && requiredRegistrationId !== undefined
                     ? { ...result, value: selectRegistration(result.value, requiredRegistrationId) } : result;
                 if (binding && settled.kind === 'succeeded') {
-                    const previous = managedGitHubAppsObservations.get(queryKey);
                     if (requiredRegistrationId === undefined) {
-                        managedGitHubAppsObservations.apply(queryKey, binding, { ...previous, complete: settled.value });
+                        // This owner-wide observation covers every previously retained exact read.
+                        managedGitHubAppsObservations.apply(queryKey, binding, { complete: settled.value });
                     } else {
+                        const previous = managedGitHubAppsObservations.get(queryKey);
                         const exact = new Map(previous?.exact).set(requiredRegistrationId, settled.value);
                         managedGitHubAppsObservations.apply(queryKey, binding, { ...previous, exact });
                     }
