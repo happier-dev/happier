@@ -192,6 +192,7 @@ describe('SessionRemotePermissionGrantsView', () => {
         expect(sessionRpcWithServerScope).toHaveBeenCalledTimes(2);
         expect(screen.findByTestId('session-remote-permission-grant-grant-1')).toBeTruthy();
         expect(screen.getTextContent()).toContain('Could not update remote permission grants');
+        expect(screen.getTextContent()).toContain('They’re kept on this Session’s machine, which may be offline. Try again.');
         expect(screen.getTextContent()).not.toContain('ownerMachineUnavailable');
     });
 });
