@@ -170,6 +170,7 @@ export function createDeploymentTargetsTestPlugin(pluginId: string, runInspect: 
         ...declaredPlans,
         ...(options.createResourceField ? { createResourceField: { existingPath: betaResourcePath, namePath: 'resourceName', label: 'Beta project',
           ...(options.createNameRule ? { nameRule: options.createNameRule } : {}) } } : {}),
+        ...(options.upload ? { sources: { gitIntegration: [], upload: true } } : {}),
         actions: { inspect: 'inspect-beta', link: 'link', deploy: 'deploy', observe: 'observe',
           ...(options.create ? { create: 'create-beta' } : {}),
           ...(options.upload ? { uploadDeploy: 'upload' } : {}),

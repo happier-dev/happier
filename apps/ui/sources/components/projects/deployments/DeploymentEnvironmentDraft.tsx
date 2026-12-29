@@ -1296,8 +1296,11 @@ export const DeploymentEnvironmentDraft = React.memo(
                   return selected ? [selected] : [];
                 }),
               ] },
-            }, ...(copiedDefinition?.kind === 'repository' && ref !== null
-              ? { definition: { from: 'repository' as const, ref } } : {}) } : { definition: props.catalogApp
+            }, ...(copiedDefinition?.kind === 'folder'
+              // The signed preview needs the exact workspace when the host opens the saved folder.
+              ? { definition: { from: 'folder' as const, workspaceId: copiedDefinition.workspaceId } }
+              : copiedDefinition?.kind === 'repository' && ref !== null
+                ? { definition: { from: 'repository' as const, ref } } : {}) } : { definition: props.catalogApp
               ? { from: 'catalogApp' as const, templateRef: props.catalogApp.templateRef } : definitionInput }),
             ...(domainChoices?.bindings.length ? { domainBindings: domainChoices.bindings } : {}),
             ...(templateChoices.bindings?.length ? { bindings: templateChoices.bindings } : {}),

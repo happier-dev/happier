@@ -427,7 +427,8 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                     authorization: request.executionAuthorization, envelope, resourceContinuation, requestId: envelope.requestId,
                     signal: init?.signal, requestHeaders });
             } else if (params.requesterInvocation === 'optional' && !request?.executionAuthorization?.requesterAccountContext) {
-                result = await params.execute(input, { target: machineTarget, envelope, resourceContinuation, requestId: envelope.requestId, signal: init?.signal, requestHeaders });
+                result = await params.execute(input, { target: machineTarget, envelope, resourceContinuation, requestId: envelope.requestId,
+                    authorization: request?.executionAuthorization, signal: init?.signal, requestHeaders });
             } else if (params.requesterInvocation === 'none') {
                 if (!requesterOperationRead && request?.executionAuthorization?.requesterAccountContext) {
                     throw new Error('Unexpected private requester Account carrier');

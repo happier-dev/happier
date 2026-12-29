@@ -2327,22 +2327,37 @@ describe('Environment draft Machine Home', () => {
 
   // COR6 #4 (UI refinements 11-15 19:41Z): a new provider project or Worker is made from the draft itself, through the
   // platform editor's Create new and the same create intent the editor sends, once the Environment exists to link it to.
-  it('creates a new platform resource from the draft through the same create intent, after the Environment exists', async () => {
+  it.each(['new', 'repository', 'folder', 'unavailable folder'] as const)('reviews a new platform resource with %s source input', async sourceKind => {
     const serverId = await homes.addHome({ name: 'Project', serverUrl: 'https://draft-platform-create.test', accountId: 'alice',
       serverIdentityId: `srv_${'e'.repeat(32)}`, currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
     const previous = storage.getState();
     let committed = false;
     let previewRequests = 0;
+    let workspaceReadRefused = false;
     let configureCommits = 0;
     let countConfigureCommits = false;
     const creates: unknown[] = [];
     const saved: Array<[string, unknown]> = [];
     const pluginId = 'com.example.draft-platform-create';
     const { DeploymentTargetLinkCreateIntentInputV1Schema } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+    const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
+    const source = createDeploymentEnvironmentDetailV1();
+    const workspaceId = 'original-upload-workspace';
+    const copiedFolder = sourceKind === 'folder' || sourceKind === 'unavailable folder';
+    const copyFrom = sourceKind === 'new' ? undefined : {
+      ...source, environment: { ...source.environment, controllerMachineId: 'runtime', buildMachineId: 'runtime' },
+      targetLinks: [{ targetLink: createDeploymentTargetLinkHeaderV1({
+        environmentId: source.environment.id, role: 'runtime', targetKind: 'beta', machines: [], members: [],
+        source: { kind: 'plugin', contribution: { pluginId, localId: 'beta' } },
+      }) }],
+      content: { ...source.content, definition: copiedFolder
+        ? { kind: 'folder' as const, workspaceId }
+        : { kind: 'repository' as const, ref: 'main' } },
+    };
     const notice = 'Beta: the source is final at creation.';
     const pin = `sha256:3d27e5${'a'.repeat(58)}`;
-    const authoredPlugin = createDeploymentTargetsTestPlugin(pluginId, undefined, { create: true, reviewNotice: notice, plans: true, createProductionBranch: true,
+    const authoredPlugin = createDeploymentTargetsTestPlugin(pluginId, undefined, { create: true, upload: true, reviewNotice: notice, plans: true, createProductionBranch: true,
       createResourceField: true, createNameRule: { pattern: '^[a-z-]+$',
         description: 'Use lowercase letters and dashes.' },
       buildRuntime: { name: 'Node.js', version: '24.21.0', pin, tool: 'Wrangler', toolVersion: '4.156.0' } });
@@ -2355,14 +2370,24 @@ describe('Environment draft Machine Home', () => {
         id: 'source-app', revision: 3, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [],
         createdByAccountId: 'alice', repository, defaultRef: 'main' } } });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
-        actionId: 'deployments.environments.create', tokenEpoch: 0,
-        execute: input => {
+        actionId: 'deployments.environments.create', tokenEpoch: 0, requesterInvocation: 'optional',
+        failure: result => {
+          const { errorCode } = readRecord(result);
+          return typeof errorCode === 'string' ? { errorCode, error: errorCode } : null;
+        },
+        execute: (input, { authorization }) => {
           if (typeof input === 'object' && input !== null && 'mode' in input) {
             previewRequests++;
             const authored = DeploymentEnvironmentCreateIntentInputV1Schema.parse(input) as Record<string, unknown>;
+            const admission = authorization?.binding.deploymentPreparationAdmission;
+            expect(admission?.operation).toBe('create');
+            workspaceReadRefused = copiedFolder && (admission?.operation !== 'create' || admission.workspace?.id !== workspaceId);
+            if (workspaceReadRefused) return { errorCode: 'action_forbidden' };
+            if (sourceKind === 'unavailable folder') return { errorCode: 'deployment_folder_source_not_shared' };
             const { mode: _mode, name: _name, definition: _definition, intendedPlatform: _intended, ...selectors } = authored;
             return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: {
-              ...selectors, controllerMachineId: 'runtime', buildMachineId: 'runtime',
+              ...selectors, ...(copyFrom ? { copyPlan: { bindings: [] }, copyIntentCommitment: 'A'.repeat(43) } : {}),
+              controllerMachineId: 'runtime', buildMachineId: 'runtime',
               contentArtifactId: 'host-prepared-content', contentHeaderVersion: 2, contentBodyVersion: 3,
             }, review: { creationDefaults: { values: { buildMachineId: 'runtime', controllerMachineId: 'runtime', retainPreviousDeployments: 1 },
               sources: { controllerMachineId: 'explicit', buildMachineId: 'builtin', retainPreviousDeployments: 'builtin' } },
@@ -2400,12 +2425,13 @@ describe('Environment draft Machine Home', () => {
             expect(configureCommits, 'Create new must settle before Review').toBeLessThanOrEqual(16);
           }
         }}><DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app"
-        phone={false} platformAvailable actions={createDeploymentActions(account.accountLifetime, 'source-app')}
+        phone={false} platformAvailable copyFrom={copyFrom} actions={createDeploymentActions(account.accountLifetime, 'source-app')}
         onApprovalRequested={() => {}} onSaved={(id, next) => saved.push([id, next])} onDiscard={() => {}} /></React.Profiler></InjectedAuthProvider>);
       const header = () => screen.findAllByType(PageHeader)[0]!;
       await act(async () => header().props.titleEditor.onChangeText('Marketing site'));
-      await waitForTestEvent(screen.subscribe,
-        () => screen.findHostByTestId(`project-deployments.draft.target:${pluginId}/beta`), node => node !== null);
+      await waitForHomeGovernance(() => {
+        expect(screen.findHostByTestId(`project-deployments.draft.target:${pluginId}/beta`), screen.getTextContent()).not.toBeNull();
+      });
       await screen.pressByTestIdAsync(`project-deployments.draft.target:${pluginId}/beta`);
       const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
       const mode = () => screen.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'project-deployments.platform.mode');
@@ -2435,10 +2461,24 @@ describe('Environment draft Machine Home', () => {
       await waitForHomeGovernance(async () => { await act(async () => {});
         expect(header().props.primaryAction.disabled, screen.getTextContent()).toBe(false); });
       await act(async () => header().props.primaryAction.onPress());
+      await waitForHomeGovernance(() => expect(previewRequests).toBe(1));
+      expect(workspaceReadRefused, 'The signed Create preview authorizes the copied folder').toBe(false);
+      if (sourceKind === 'unavailable folder') {
+        const { readDeploymentRefusalRecoveryV1 } = await import('@happier-dev/protocol/deployments/deploymentFailureRecoveryV1');
+        const recovery = readDeploymentRefusalRecoveryV1('deployment_folder_source_not_shared');
+        await waitForHomeGovernance(() => {
+          expect(screen.findHostByTestId('project-deployments.draft.refused')).not.toBeNull();
+          expect(screen.getTextContent()).toContain(recovery!.remedy);
+        });
+        expect(screen.findHostByTestId('project-deployments.draft.defaults')).toBeNull();
+        expect(committed).toBe(false);
+        expect(creates).toEqual([]);
+        await screen.unmount();
+        return;
+      }
       await waitForHomeGovernance(async () => { await act(async () => {});
         expect(screen.findHostByTestId('project-deployments.draft.defaults'), screen.getTextContent()).not.toBeNull(); });
       countConfigureCommits = false;
-      expect(previewRequests).toBe(1);
       // Review says, before Create, what making this resource means, in the platform's own words (deploy auto-mode U8).
       await waitForHomeGovernance(async () => { await act(async () => {});
         expect(screen.findHostByTestId('project-deployments.draft.reviewNotice'), screen.getTextContent()).not.toBeNull(); });
