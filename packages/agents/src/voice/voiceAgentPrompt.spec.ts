@@ -267,17 +267,18 @@ describe('voiceAgentPrompt', () => {
       digest: createHash('sha256').update(rendered, 'utf8').digest('hex'),
     }).toEqual({
       id: 'happier.global_voice_agent',
-      revision: 23,
+      revision: 26,
       blockIds: [
         'voice.global_agent.identity',
         'voice.global_agent.authority',
         'voice.global_agent.custody',
         'voice.global_agent.results',
       ],
-      digest: 'f04223b8561114475044f3b52add24183f41ef04984296284bdff8f6020519c5',
+      digest: '59dfd4bb2f5c5a4cfcdee98fe76a64a6b9a4a03a41bb039c774e4dfe4d7d209e',
     });
 
     expect(rendered).toContain("Happier's global Voice agent");
+    expect(rendered).toContain('copy the Session name exactly as the person said it into sessionTitle');
     expect(rendered).toContain('canonical Happier tools');
     expect(rendered).toContain('follow voiceApprovalGuidance on the current approval result');
     expect(rendered).toContain('Never semantically retry a mutation');
@@ -492,7 +493,12 @@ describe('voiceAgentPrompt', () => {
     expect(localPrompt).toContain('Do not ask the user for opaque internal ids when discovery tools can provide them');
     expect(localPrompt).toContain('When an action accepts a human-readable session title, prefer that session title directly instead of forcing yourself to speak or remember a raw session id');
     expect(localPrompt).toContain('first call openSession with that name as sessionTitle');
-    expect(localPrompt).toContain('Omit sessionId when following up with the bound coding Session');
+    expect(localPrompt).toContain('copy the Session name exactly as the person said it into sessionTitle');
+    const codingToolkitPrompt = buildLocalVoiceAgentSystemPrompt({ sessionId: 's1', actionTransport: 'mcp' });
+    expect(codingToolkitPrompt).toContain('For coding follow-ups, send with session_message_send. Copy a spoken Session name into sessionTitle.');
+    expect(codingToolkitPrompt).not.toContain('Preserve exact identifiers for other targets.');
+
+    expect(localPrompt).toContain('Omit sessionTitle only if the person used no name and means the open Session');
     expect(localPrompt).toContain('Only include arguments you know from the active session');
     expect(localPrompt).toContain('Speak about session titles, machine labels, workspace names, backend names, model labels, and other human-readable labels instead of raw ids');
     expect(localPrompt).toContain('for the already selected Session, say "the session" without repeating its full title');

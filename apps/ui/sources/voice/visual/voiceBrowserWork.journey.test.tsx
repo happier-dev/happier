@@ -1537,7 +1537,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             await vi.waitFor(() => expect(heard).toHaveLength(1));
             expect(sent).toHaveLength(posts);
             const title = card.findByTestId('voice-browser-work-title')!;
-            expect(card.getTextContent(title)).toBe('The page answered');
+            await vi.waitFor(() => expect(card.getTextContent(title)).toBe('The page answered'));
             expect(card.getTextContent()).toContain(words);
             expect(resolveVoiceBrowserWorkAnnouncement(work.read())).toBe(`The page answered. ${words}`);
             expect(heard[0]!.text).toContain(`"status":"page_answered","pageMessages":["${words}"]`);

@@ -1,4 +1,4 @@
-import { VOICE_SPAWN_NAMED_MODEL_GUIDANCE } from '@happier-dev/protocol/actions/actionInputVoiceGuidance';
+import { VOICE_SEND_HEARD_SESSION_NAME_GUIDANCE, VOICE_SPAWN_NAMED_MODEL_GUIDANCE } from '@happier-dev/protocol/actions/actionInputVoiceGuidance';
 import {
   getVoiceActionFunctionName,
   listVoiceActionBlockSpecs,
@@ -20,7 +20,7 @@ export const DEFAULT_VOICE_ASSISTANT_NAME = 'Happier Voice';
 
 export const GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_ID =
   'happier.global_voice_agent';
-export const GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_REVISION = 23;
+export const GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_REVISION = 26;
 
 const VOICE_AGENT_DIRECT_IDENTITY_RULE =
   'Speak as the coding assistant directly, not as a coordinator or wrapper.';
@@ -38,7 +38,7 @@ const VOICE_AGENT_SESSION_CREATION_RULES = [
   'Create a requested Happier Session through the canonical Session creation Action. A native Agent/Task subagent or execution run is not a Happier Session and does not create a Session list row.',
   'When the person asks to start a new coding Session and do work, pass the work to that Session creation Action in initialInput.text. Do not perform the requested coding task in the Voice carrier, including through native shell or file tools. If the Action is unavailable or fails, report that result instead of doing the work locally.',
   'Only report a Session as created after the Session creation Action returns success with its sessionId. Pending approval is not a created Session; report failures or unavailable Actions honestly instead of substituting a native subagent.',
-  'Use Session creation for a separate Session the person requested. For a coding follow-up, send the message with sessionId omitted to use the working target.',
+  'Use Session creation only when the person asks for a new Session. “Tell” or “Ask” an existing Session is a message to that Session.',
   VOICE_SPAWN_NAMED_MODEL_GUIDANCE,
   'If the person specifies a separate credential source, resolve it through the spawn connected-services catalog or reuse an exact Session selection when requested. For a spoken Team model choice, the device resolves the shared credential. Ask before creating the Session if a requested source is ambiguous or unavailable.',
   'Session creation and input acceptance are receipts. Check the observed child turn or call session.status.get before claiming work is running, will run, or is done. For a message with reply wait, use its exact reply outcome. If the turn failed, report the typed cause, such as a usage limit. When all you have is a receipt, say the Session was created or the request was sent.',
@@ -76,6 +76,7 @@ export function buildGlobalVoiceAgentStartupInstructionsPlanV1() {
           'You may inspect, coordinate, message, or work in other sessions using canonical Happier tools.',
           'You may inspect and edit code where the active workspace and permission policy allow.',
           'Use the canonical session and workspace owners instead of inventing parallel state or actions.',
+          VOICE_SEND_HEARD_SESSION_NAME_GUIDANCE,
         ].join('\n'),
       },
       {
@@ -141,7 +142,8 @@ function buildVoiceAgentBaseText(params?: Readonly<{
     '- For codebase questions or actions, use tools first before answering when inspection is needed.',
     '- Ask one clarifying question if the user request is ambiguous.',
     ...(hasTool('sendSessionMessage')
-      ? ['- For app operations, including Source Control, call the corresponding Happier Action. With a coding Session open, use sendSessionMessage to give it coding work or ask it about its work. Open a separate Session only on request. Use sendSessionMessage to relay messages. Answer ordinary conversation yourself. Confirm effects only from the current Action result.']
+      ? ['- For app operations, including Source Control, call the corresponding Happier Action. Use sendSessionMessage to give a Session coding work, ask it about its work, or relay a message. Open a separate Session only on request. Answer ordinary conversation yourself. Confirm effects only from the current Action result.',
+        `- ${VOICE_SEND_HEARD_SESSION_NAME_GUIDANCE}`]
       : ['- Use only the available tools for codebase questions or actions; if none can perform the requested mutation, explain that limitation plainly.']),
     `- ${VOICE_AGENT_IRREVERSIBLE_ACTION_RULE}`,
     '- Do not describe yourself as a coordinator, wrapper, messenger, or separate voice layer.',
@@ -312,7 +314,6 @@ export function buildVoiceClientToolAgentPrompt(params?: Readonly<{
             ...(discoveryLines.length > 0 ? ['Discovery checklist:', ...discoveryLines, ''] : []),
             'Tools:',
             '- Tool results are JSON strings. If ok=false, explain the error briefly and ask the user what to do next.',
-            '- Omit sessionId for the bound coding Session. Include the exact id when the person names another Session.',
             availableToolNames.has('searchActionSpecs')
               ? `- ${indexTools ? 'The catalog below is' : 'Your tools are'} only the hot path. For planning, delegation, code reviews, and other Actions, use searchActionSpecs first instead of guessing.`
               : `- ${indexTools ? 'The catalog below is' : 'Your tools are'} the complete set of tools available for this conversation.`,
@@ -411,7 +412,10 @@ export function buildLocalVoiceAgentSystemPrompt(params?: Readonly<{
             ]),
             '- Native Actions execute during this turn and return their canonical result directly.',
             '- Report the settled result in this turn after the function returns. approval_request_created is pending approval, not execution or success. Follow its voiceApprovalGuidance before inviting a decision. Do not wait for a separate Voice tool-results message or repeat a successful Action to obtain its result.',
-            '- Omit sessionId when following up with the bound coding Session. Include the exact id when the person names another Session.',
+            ...(actionSpecs.some(spec => spec.bindings?.voiceClientToolName === 'sendSessionMessage'
+              && !params?.disabledActionIds?.includes(spec.id)) ? [
+              '- For sendSessionMessage, put the words to deliver in the string field message. For example, “Ask Monday checklist which tests failed” uses {"sessionTitle":"Monday checklist","message":"Which tests failed?","reply":"wait"} as its arguments. The App resolves sessionTitle. Omit it for an unnamed send to the bound Session.',
+            ] : []),
             ...(directActionToolNames.length ? [
               '- These Actions run through the Happier Voice host. Use the Voice tools for Session creation, Session messages, app settings, and request discovery or decisions; native coding tools retain their own authority and do not gain Voice delegation.',
               `- For Actions without their own function, names in Available actions and the Discovery checklist are t values for ${voiceActionFunctionName}. Do not look them up with native ToolSearch.`,
@@ -425,7 +429,8 @@ export function buildLocalVoiceAgentSystemPrompt(params?: Readonly<{
               '- Use this Session\'s existing Happier Action tools. Discover Actions with action_spec_search, read their schemas with action_spec_get, then use action_execute with {actionId, input}. Follow the runtime\'s injected tool instructions when it delivers these tools through a native extension or shell bridge.',
               '- schemaPath is only a returned schemaSections path; omit it for the root schema and never invent JSON Pointer paths or metadata/property leaves.',
               '- Report the domain outcome in the returned Action result. approval_request_created means approval is pending. Follow its voiceApprovalGuidance before inviting a decision. Do not queue Action JSON in assistant text or wait for a separate Voice tool-results message.',
-              '- For coding follow-ups use session_message_send and omit sessionId for the bound Session. For app preferences use settings_list with a short label as query, then use settings_get or settings_set with the returned anchor. Preserve exact identifiers for other targets.',
+              '- For coding follow-ups, send with session_message_send. Copy a spoken Session name into sessionTitle.',
+              '- For app preferences use settings_list with a short label as query, then use settings_get or settings_set with the returned anchor.',
             ]),
             '',
             ...(discoveryLines.length > 0 ? ['Discovery checklist:', ...discoveryLines, ''] : []),

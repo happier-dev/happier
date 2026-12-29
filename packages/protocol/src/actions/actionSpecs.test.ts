@@ -1,4 +1,4 @@
-import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1 } from './actionIds.js';
+import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1 } from './actionIds.js';
 import { isAppInvocationOnlyActionId } from './pluginActionSurface.js';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import Ajv2020 from 'ajv/dist/2020.js';
@@ -158,6 +158,15 @@ describe('inline Voice tool schema', () => {
       }
     }
   });
+});
+
+it('advertises a Session name for a named Voice send and allows the bound Session when unnamed', () => {
+  const parameters = projectVoiceActionToolParameters(getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1));
+  expect(parameters.properties).toHaveProperty('sessionTitle');
+  expect(parameters.properties).not.toHaveProperty('sessionId');
+  const accepts = new Ajv2020({ strict: false, validateFormats: false }).compile(parameters);
+  expect(accepts({ sessionTitle: 'Release notes', message: 'The checks passed.' })).toBe(true);
+  expect(accepts({ message: 'Run the tests.' })).toBe(true);
 });
 
 it('routes a cold prepared preview Create through its canonical Machine approval owner', () => {

@@ -25,8 +25,7 @@ type VoiceActionSessionReferenceInput = Readonly<{
 
 /**
  * Adapts one explicitly supplied, authorized selected-Home corpus to the
- * canonical Voice reference resolver. It never fetches, paginates, reads focus,
- * or promotes retained rows to completeness.
+ * canonical Voice reference resolver. Lookup uses only the supplied corpus.
  */
 export async function resolveVoiceActionSessionReference(
   input: VoiceActionSessionReferenceInput,

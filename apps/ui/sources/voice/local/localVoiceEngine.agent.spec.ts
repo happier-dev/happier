@@ -2534,7 +2534,7 @@ describe('local voice engine agent behavior', () => {
             { t: 'openSession', args: { sessionTitle: destinationTitle } },
             { t: 'sendSessionMessage', args: { sessionTitle: destinationTitle, message: 'Please run the checks.' } },
             { t: 'openSession', args: { sessionId: destinationId, serverId: second.id } },
-            { t: 'sendSessionMessage', args: { sessionId: destinationId, message: 'Please check the logs.' } },
+            { t: 'sendSessionMessage', args: { sessionTitle: destinationTitle, message: 'Please check the logs.' } },
         ] satisfies VoiceAssistantAction[]).map((action, index) => attachVoiceAgentActionEffectId(action, `cross-home-${index}`)));
         expect(deliveries).toEqual([
             { sessionId: destinationId, message: 'Please run the checks.' },
@@ -2602,6 +2602,97 @@ describe('local voice engine agent behavior', () => {
         expect(localVoicePendingEnqueue.mock.calls.map(([request]) => request.sessionId)).toEqual([secondCarrier]);
         expect(startTurnRpc.mock.calls.map(([request]) => request.sessionId)).toEqual([secondCarrier]);
         expect(expoSpeechSpeak).toHaveBeenCalledWith(answer, expect.anything());
+    });
+
+    it.each(['unknown name', 'equal names'] as const)('waits for a new Local person turn after %s', async scenario => {
+        const equal = scenario === 'equal names';
+        const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
+        const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
+        const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+        const { sync } = await import('@/sync/syncEngine');
+        const storage = await getStorage();
+        const { settings } = storage.getState();
+        const createNamedSession = async (name: string, project: string) => (await sync.ensureHostedSystemSession({
+            tag: `recipient-refusal-${project}`,
+            metadata: { name, summary: { text: name, updatedAt: 1 }, flavor: 'claude', host: 'test', machineId: 'machine-1', path: `/project/${project}` },
+        })).sessionId;
+        const cedar = await createNamedSession(equal ? 'Willow Plan' : 'Cedar Plan', 'web');
+        const willow = await createNamedSession('Willow Plan', 'backend');
+        const voice = settings.voice;
+        const local = readLocalConversationVoiceSettings(voice);
+        storage.__setState({ settings: { ...settings, voice: {
+            ...voice, privacy: { ...voice.privacy, shareSessionSummary: true, shareFilePaths: true },
+            providerId: 'local_conversation', welcome: { ...voice.welcome, enabled: false },
+            providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
+                ...local, conversationMode: 'agent', stt: { ...local.stt, provider: 'device' },
+                tts: { ...local.tts, provider: 'device' }, streaming: { ...local.streaming, enabled: true },
+            } } },
+        } } });
+        const control = VOICE_AGENT_GLOBAL_SESSION_ID;
+        const adapter = createLocalConversationVoiceAdapter();
+        registerVoiceAdapters([adapter]);
+        const lifecycle = createVoiceSessionLifecycleController();
+        lifecycle.setConfiguredProviderId(adapter.id);
+        onTestFinished(async () => {
+            await lifecycle.dispose();
+            resetVoiceAdapterRegistryForTests();
+        });
+        speechRecStart.mockImplementation(() => { emitSpeechRecEvent('start'); emitSpeechRecEvent('audiostart'); });
+        speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+        expoSpeechSpeak.mockImplementation((_, options) => { options.onStart?.(); options.onDone?.(); });
+        await lifecycle.toggle({ serverId: localVoiceHomeId, sessionId: cedar });
+        expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', sessionId: control });
+
+        const message = 'Run the checks.';
+        const send = (streamId: string, sessionTitle?: string) => createTurnReadReply({ streamId, assistantText: '',
+            actions: [attachVoiceAgentActionEffectId({ t: 'sendSessionMessage',
+                args: { ...(sessionTitle === undefined ? {} : { sessionTitle }), message, reply: 'none' } }, streamId)],
+        });
+        const results: Array<ReturnType<typeof parseVoiceToolResultsFollowUp> | string> = [];
+        const followUp = (streamId: string, response: ReturnType<typeof createTurnReadReply>) => {
+            startTurnRpc.mockImplementationOnce(async ({ payload }) => {
+                const { message } = ExecutionRunTurnStreamStartRequestSchema.parse(payload);
+                const marker = message.indexOf(VOICE_TOOL_RESULTS_JSON_PREFIX);
+                results.push(marker < 0 ? message : parseVoiceToolResultsFollowUp(message.slice(marker)));
+                readTurnRpc.mockResolvedValueOnce(response);
+                return { streamId };
+            });
+        };
+        const heardTitle = equal ? 'Willow Plan' : 'Will Opland';
+        startTurnRpc.mockResolvedValueOnce({ streamId: 'refused' });
+        readTurnRpc.mockResolvedValueOnce(send('refused', heardTitle));
+        followUp('unnamed', send('unnamed'));
+        followUp('open-title', send('open-title', equal ? 'Willow Plan' : 'Cedar Plan'));
+        followUp('ask', createTurnReadReply({ streamId: 'ask',
+            assistantText: equal ? 'The web or backend one?' : 'Did you mean Willow Plan?' }));
+        await localVoiceEngine.sendLocalVoiceAgentTextTurn(control, `Tell ${heardTitle} to run the checks.`);
+        const refused = (results[0] as { toolResults: Array<{ result: unknown }> } | null)?.toolResults[0]?.result;
+        expect(refused).toMatchObject({ ok: false, errorCode: equal ? 'session_id_ambiguous' : 'session_not_found' });
+        expect(results.slice(1), JSON.stringify(results)).toMatchObject(Array.from({ length: 2 }, () => ({
+            toolResults: [{ result: { ok: false, errorCode: 'voice_tool_requires_user_input' } }],
+        })));
+        expect(localVoicePendingEnqueue.mock.calls.filter(([entry]) => [cedar, willow].includes(entry.sessionId))).toEqual([]);
+
+        startTurnRpc.mockResolvedValueOnce({ streamId: 'right' });
+        if (equal) {
+            const candidates = (refused as { details: { candidates: Array<{ serverId: string; sessionId: string; locationLabel: string }> } }).details.candidates;
+            const backend = candidates.find(candidate => candidate.locationLabel === 'backend');
+            expect(backend).toMatchObject({ serverId: localVoiceHomeId, sessionId: willow });
+            const { serverId, sessionId } = backend!;
+            readTurnRpc.mockResolvedValueOnce(createTurnReadReply({ streamId: 'right', assistantText: '',
+                actions: [attachVoiceAgentActionEffectId({ t: 'action_execute', args: {
+                    actionId: 'session.message.send',
+                    input: { sessionTitle: heardTitle, sessionId, serverId, message, reply: 'none' },
+                } }, 'right')],
+            }));
+        } else {
+            readTurnRpc.mockResolvedValueOnce(send('right', 'Willow Plan'));
+        }
+        followUp('done', createTurnReadReply({ streamId: 'done', assistantText: '' }));
+        await localVoiceEngine.sendLocalVoiceAgentTextTurn(control, equal ? 'the backend one' : 'I meant Willow Plan.');
+        expect(results.at(-1)).toMatchObject({ toolResults: [{ result: { ok: true } }] });
+        expect(localVoicePendingEnqueue.mock.calls.filter(([entry]) => [cedar, willow].includes(entry.sessionId)).map(([entry]) => entry))
+            .toMatchObject([{ sessionId: willow, body: { content: { v: { content: { text: message, type: 'text' } } } } }]);
     });
 
     it.each([

@@ -26,11 +26,15 @@ export type VoiceSpokenTurnOrigin = 'person' | 'synthetic' | 'before_person_inpu
 /** `requiresCompletion`: a yes counts only once the question was heard to its end, not from its first word. */
 type VoiceRequestObservation = Readonly<{ created?: boolean; requiresCompletion?: boolean }>;
 type VoiceReadout = Readonly<{ turn: number; lookup?: true }>;
+type VoiceSendRecipientQuestion = Readonly<{ personTurnSeq: number; sessionTitle?: string }>;
 
 export type VoiceSpokenDecisionLedger = Readonly<{
   /** Host-only: advances only when a new person utterance/text turn enters this conversation. */
   beginPersonTurn(): number;
   currentPersonTurnSeq(): number;
+  /** The person turn in which Voice had to ask who a message is for, until a message has its recipient. */
+  readSendRecipientAskedTurn(): VoiceSendRecipientQuestion | undefined;
+  recordSendRecipientAskedTurn(question: VoiceSendRecipientQuestion | undefined): void;
   /** Records a request observed by Voice at the current turn; still unanswerable until it is read out. */
   recordRequestObserved(requestKey: string, options?: VoiceRequestObservation): void;
   /** Only a lookup that returns one open request can nominate it for the next reply. */
@@ -54,6 +58,7 @@ export type VoiceSpokenDecisionLedger = Readonly<{
 
 export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
   let currentTurnSeq = 0;
+  let sendRecipientAskedTurn: VoiceSendRecipientQuestion | undefined;
   let lookupReadout: Readonly<{ key: string; turn: number }> | undefined;
   /** Waits for the next spoken reply (the person turn it came in), or for host playback. */
   const pendingReadout = new Map<string, VoiceReadout | (() => void)>();
@@ -118,6 +123,12 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
     },
     currentPersonTurnSeq() {
       return currentTurnSeq;
+    },
+    readSendRecipientAskedTurn() {
+      return sendRecipientAskedTurn;
+    },
+    recordSendRecipientAskedTurn(question) {
+      sendRecipientAskedTurn = question;
     },
     recordRequestObserved(requestKey, options) {
       if (!requestKey) return;

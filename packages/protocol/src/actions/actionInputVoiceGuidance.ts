@@ -5,6 +5,8 @@ import { VOICE_BRIEF_REQUEST_ACTION_ID_V1 } from './voiceConversationActionIdsV1
 
 export const VOICE_SPAWN_NAMED_MODEL_GUIDANCE = 'When the person names a model for a new coding Session, pass the name you heard in spokenModelName on the first spawn call. Keep the coding Agent separate from its model. Send the model name in spokenModelName and never reinterpret a requested model as an additional Agent. An unclear model name still counts as a model request, including a garbled name introduced as the model or followed by version words. Pass the words you heard in spokenModelName. If no model words are intelligible, ask which model they meant before creating the Session. If the spawn returns provider_model_ambiguous or provider_model_not_found, offer the relevant selectable labels in details.candidates as a short closed question. Read each offered label in full, including its version, variant, and qualifier. If the reply is incomplete, garbled, or could match more than one label, ask the person to confirm a complete label or choose between complete labels before calling spawn again. When the person unambiguously chooses, submit the chosen label in spokenModelName exactly as returned. For any label marked needsModelPicker, say that the model is available from more than one of their credentials and ask them to choose it in the model picker on the device. You can also offer the other selectable labels. If no labels are returned, say you could not resolve the requested model and ask for an exact name. Omit the model fields only when the person names no model.';
 
+export const VOICE_SEND_HEARD_SESSION_NAME_GUIDANCE = 'For both Tell and Ask, copy the Session name exactly as the person said it into sessionTitle, even if it is unclear or is not in the list. Never replace those words with the open Session’s title, a title from context, or an ID. If you cannot make out any of the name, ask. Omit sessionTitle only if the person used no name and means the open Session (for example, “Tell it to run the tests”). The App looks up spoken names. If the name does not identify one Session, ask which Session the person means and wait for their answer.';
+
 type VoiceGuidanceNote = Readonly<{
   text: string;
   requiresActionIds?: readonly string[];
@@ -245,7 +247,7 @@ const WORKFLOW_NOTES_BY_ACTION_ID: Readonly<Record<string, readonly VoiceGuidanc
     { text: 'If the exact session title is not in the first listSessions page, continue with its next cursor', requiresActionIds: ['session.list'] },
   ],
   'session.message.send': [
-    { text: 'To tell the bound coding Session something, call sendSessionMessage with {"message":"<words to send>"}' },
+    { text: VOICE_SEND_HEARD_SESSION_NAME_GUIDANCE },
   ],
   'session.messages.recent.get': [
     { text: 'Use getSessionTranscript instead; session.messages.recent.get is a deprecated compatibility alias', requiresActionIds: ['session.transcript.get'] },

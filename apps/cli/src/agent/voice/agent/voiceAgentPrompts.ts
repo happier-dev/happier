@@ -100,7 +100,7 @@ export function buildVoiceAgentBootstrapPrompt(params: Readonly<{
 export function buildVoiceAgentUserTurnPrompt(params: Readonly<{ userText: string; personInput?: true }>): string {
   const userText = String(params.userText ?? '').trim();
   const reminder = params.personInput
-    ? '\nFor coding work, continue in the open Session if there is one. If this asks for an effect, call its Action now, even if it already ran.'
+    ? '\nFor coding work that names no Session, continue in the open Session if there is one. If this asks for an effect, call its Action now, even if it already ran.'
     : '';
   return `User: ${userText}${reminder}\nVoice agent:`;
 }

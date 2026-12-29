@@ -682,8 +682,8 @@ describe('What Voice asks aloud before it does something', () => {
     });
 
     it('keeps names and paths it may not share out of the question and says that they are on the screen', async () => {
-        await begin({ shareSessionSummary: false, shareFilePaths: false, shareDeviceInventory: false });
-        const asked = await call.calls('sendSessionMessage', { sessionId: SESSION, message: 'Look at /work/blue/notes.md', reply: 'none' });
+        await begin({ shareSessionSummary: false, shareFilePaths: false, shareDeviceInventory: false }, SESSION);
+        const asked = await call.calls('sendSessionMessage', { message: 'Look at /work/blue/notes.md', reply: 'none' });
         expect(asked, JSON.stringify(asked)).toMatchObject({ status: 'success', output: { kind: 'approval_request_created' } });
         const heard = JSON.stringify(asked);
         for (const hidden of ['Blue notes', 'notes.md', 'Desk']) expect(heard).not.toContain(hidden);
@@ -691,8 +691,8 @@ describe('What Voice asks aloud before it does something', () => {
     });
 
     it('names the Session a message goes to when it may', async () => {
-        await begin({ shareSessionSummary: true });
-        const asked = await call.calls('sendSessionMessage', { sessionId: SESSION, message: 'Ship it', reply: 'none' });
+        await begin({ shareSessionSummary: true }, SESSION);
+        const asked = await call.calls('sendSessionMessage', { message: 'Ship it', reply: 'none' });
         for (const fact of ['Blue notes', 'Ship it']) expect(asked.summary).toContain(fact);
         expect(asked.summary).not.toContain(t('voiceSurface.approvalDetailsOnScreen'));
     });

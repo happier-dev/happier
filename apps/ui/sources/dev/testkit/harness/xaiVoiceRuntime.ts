@@ -100,6 +100,7 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
     actionsSettings?: ActionsSettingsV1;
     /** The Home's own identity; Actions a Machine carries out need it. */
     serverIdentityId?: string;
+    connectedHome?: boolean;
     accountRequest?: (input: URL | RequestInfo, init?: RequestInit) => Promise<Response | null> | Response | null;
 }> = {}) {
     const networkEvents = new EventTarget();
@@ -444,7 +445,7 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
     const AudioContextBoundary = class extends TestVoiceAudioContext {
         constructor() { super(); audioContexts.push(this); }
     };
-    vi.stubGlobal('window', { AudioContext: AudioContextBoundary });
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { AudioContext: AudioContextBoundary }));
     vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
     browser = installVoiceWebRtcBrowserBoundary();
     // Consumers may select RN web explicitly. Supply only its missing browser
@@ -527,9 +528,11 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
         });
     }, { preferExactSnapshot: true });
     const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+    const { configureConnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
     const identified = options.serverIdentityId ? { serverIdentityId: options.serverIdentityId,
         credentials: { token: createAccountTokenForTests('xai-composed-account', { currentAccount: true }) } } : {};
-    xaiAccountConnection = await restoreServerAccountForTest({ serverUrl: 'https://xai-composed.example.test', additionalRequestOrigins: ['https://api.x.ai'], accountId: 'xai-composed-account', credentialScope: 'restored-home', ...identified, request: async (input, init) => {
+    xaiAccountConnection = await restoreServerAccountForTest({ serverUrl: 'https://xai-composed.example.test', additionalRequestOrigins: ['https://api.x.ai'], accountId: 'xai-composed-account', credentialScope: 'restored-home', ...identified,
+        configureSocket: options.connectedHome ? configureConnectedServerSocketBoundary : undefined, request: async (input, init) => {
         const responding = accountRequest(input, init);
         notifyNetwork();
         try { return await responding; } finally { notifyNetwork(); }

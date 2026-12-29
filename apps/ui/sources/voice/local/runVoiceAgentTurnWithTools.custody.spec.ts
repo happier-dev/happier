@@ -473,8 +473,7 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
 
   it('acknowledges delegated delivery without predicting approval', async () => {
     await prepareSession();
-    const input = { sessionId: 's1', message: 'Write the requested file.', reply: 'none' };
-    queueSend('delegated-write', input.message, { sessionId: input.sessionId, reply: input.reply });
+    queueSend('delegated-write', 'Write the requested file.', { reply: 'none' });
     queueFinal('The session needs your approval before running a terminal command.');
     const spoken: string[] = [];
     const streamed: string[] = [];
@@ -494,36 +493,44 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
 
   it.each([false, true])('refuses the Voice carrier as a message target with working target bound=%s', async (bound) => {
     await prepareSession();
-    const binding = await voiceSessionBindingManager.syncTargetSession({
-      controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
-      targetSessionAddress: bound ? { serverId: localVoiceHomeId, sessionId: 's1' } : null,
-    });
-    if (!binding) throw new Error('Expected Voice conversation binding');
-    const currentToolSessionAddress = binding.targetSessionAddress;
-    const options = { currentToolSessionAddress, currentToolSessionId: currentToolSessionAddress?.sessionId ?? null };
-    queueSend('self-carrier-send', 'Create another file', {
-      sessionId: binding.conversationSessionId, reply: 'none',
-    });
-    queueFinal();
-    const rejected = await run('ask it to create another file', options);
-    expect(rejected.toolResultBatches[0]?.[0]?.result).toMatchObject({
-      ok: false, errorCode: 'voice_conversation_target_forbidden',
-    });
-    expect(targetPendingRequests(binding.conversationSessionId)).toHaveLength(0);
-
     const workingAddress = { serverId: localVoiceHomeId, sessionId: 's1' };
-    if (!bound) {
-      await voiceSessionBindingManager.syncTargetSession({
-        controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
-        targetSessionAddress: workingAddress,
-      });
-    }
     queueSend('valid-working-target-send', 'Create another file');
     queueFinal();
     const accepted = await run('ask the coding Session to create another file', {
       currentToolSessionAddress: workingAddress, currentToolSessionId: workingAddress.sessionId,
     });
     expect(accepted.toolResultBatches[0]?.[0]?.result).toMatchObject({ ok: true, status: 'accepted' });
+    expect(targetPendingRequests()).toHaveLength(1);
+
+    const binding = await voiceSessionBindingManager.syncTargetSession({
+      controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+      targetSessionAddress: bound ? { serverId: localVoiceHomeId, sessionId: 's1' } : null,
+    });
+    if (!binding) throw new Error('Expected Voice conversation binding');
+    const { buildSystemSessionMetadataV1 } = await import('@happier-dev/protocol/sessions/control/contract');
+    const { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } = await import('@happier-dev/protocol/voice/sessionBinding');
+    const carrierTitle = 'Voice carrier';
+    const storage = await getStorage();
+    const carrier = createSessionFixture({ id: binding.conversationSessionId, serverId: localVoiceHomeId,
+      active: true, metadata: { summary: { text: carrierTitle, updatedAt: 1 }, path: '', host: '',
+        ...buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true }) } });
+    storage.getState().applySessions([carrier]);
+    replaceLocalVoiceSessionHttpSeed(carrier.id,
+      SessionCurrentProjectionRecordV1Schema.parse(createPlainSessionByIdResponseFixture(carrier).session));
+    const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
+    const tools = createVoiceToolHandlers({
+      voiceSessionBinding: binding, currentSessionAddress: binding.conversationSessionAddress,
+      resolveSessionId: () => binding.conversationSessionId,
+    });
+    const direct = JSON.parse(await tools.sendSessionMessage({ message: 'Create another file' }, {
+      serverId: localVoiceHomeId, callId: 'direct-carrier-send',
+    }));
+    expect(direct).toMatchObject({ ok: false, errorCode: 'voice_conversation_target_forbidden' });
+    const named = JSON.parse(await tools.sendSessionMessage({ sessionTitle: carrierTitle, message: 'Create another file' }, {
+      serverId: localVoiceHomeId, callId: 'named-carrier-send',
+    }));
+    expect(named).toMatchObject({ ok: false });
+    expect(targetPendingRequests(binding.conversationSessionId)).toHaveLength(0);
     expect(targetPendingRequests()).toHaveLength(1);
   });
 
@@ -551,7 +558,7 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
 
   it.each([
     { name: 'ordinary direct native Session', carrier: false },
-    { name: 'qualified carrier self selector', carrier: true },
+    { name: 'carrier as the captured recipient', carrier: true },
   ])('admits the exact resolved message recipient for $name', async ({ carrier }) => {
     await prepareSession();
     const binding = await voiceSessionBindingManager.syncTargetSession({
@@ -563,11 +570,10 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     const tools = createVoiceToolHandlers({
       voiceSessionBinding: carrier ? binding : { ...binding, transcriptMode: 'native_session', conversationSessionId: 's1',
         conversationSessionAddress: { serverId: localVoiceHomeId, sessionId: 's1' } },
-      currentSessionAddress: { serverId: localVoiceHomeId, sessionId: 's1' },
+      currentSessionAddress: carrier ? binding.conversationSessionAddress : { serverId: localVoiceHomeId, sessionId: 's1' },
       resolveSessionId: () => 's1',
     });
-    const sessionId = carrier ? { selector: 'self', of: binding.conversationSessionId } : 's1';
-    const result = JSON.parse(await tools.sendSessionMessage!({ sessionId, message: 'Create another file' }, {
+    const result = JSON.parse(await tools.sendSessionMessage!({ message: 'Create another file' }, {
       serverId: localVoiceHomeId, callId: 'direct-session-send',
     }));
     expect(result).toMatchObject(carrier
@@ -577,22 +583,31 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     expect(targetPendingRequests()).toHaveLength(carrier ? 0 : 1);
   });
 
-  it('keeps sending in one conversation after an invented target id is corrected', async () => {
+  it('asks after an invented target ID and sends once when the person answers in the same conversation', async () => {
     await prepareSession();
-    queueSend('first-target-send', 'Reply MAPLE.', { sessionId: 's1', reply: 'none' }); queueFinal();
-    const first = await run('tell the other session to reply maple');
+    queueSend('first-target-send', 'Reply MAPLE.', { reply: 'none' });
+    queueFinal();
+    const first = await run('tell this session to reply maple');
     expect(first.toolResultBatches[0]?.[0]?.result).toMatchObject({ ok: true, status: 'accepted' });
     expect(targetPendingRequests()).toHaveLength(1);
 
-    // RUN98: the provider combined the real target's prefix with its carrier's
-    // suffix. This is an unknown Session, not an unavailable messaging Action.
+    // RUN98: the provider combined the real target's prefix with its carrier's suffix.
     queueSend('invented-target-send', 'Reply CEDAR.', { sessionId: 'cmw8g2fvf002nmcyaoup36tyj', reply: 'none' });
-    queueSend('corrected-target-send', 'Reply CEDAR.', { sessionId: 's1', reply: 'none' }); queueFinal();
-    const second = await run('tell that session to reply cedar');
-    // The invented ID cannot supply an admitted approval context. The same
-    // Voice run can still send once the provider supplies the exact target.
-    expect(second.toolResultBatches[0]?.[0]?.result).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable' });
-    expect(second.toolResultBatches[1]?.[0]?.result).toMatchObject({ ok: true, status: 'accepted' });
+    queueSend('unnamed-retry', 'Reply CEDAR.', { reply: 'none' });
+    queueFinal('Which Session did you mean?');
+    const second = await run('tell the other session to reply cedar');
+    expect(second.toolResultBatches[0]?.[0]?.result).toMatchObject({
+      ok: false, errorCode: 'invalid_parameters', details: { nextStep: expect.stringContaining('Ask which Session') },
+    });
+    expect(second.toolResultBatches[1]?.[0]?.result).toMatchObject({
+      ok: false, errorCode: 'voice_tool_requires_user_input',
+    });
+    expect(targetPendingRequests()).toHaveLength(1);
+
+    queueSend('corrected-target-send', 'Reply CEDAR.', { reply: 'none' });
+    queueFinal();
+    const third = await run('This open session, please.');
+    expect(third.toolResultBatches[0]?.[0]?.result).toMatchObject({ ok: true, status: 'accepted' });
     expect(targetPendingRequests()).toHaveLength(2);
     expect(new Set(wireTurns.map(turn => turn.runId)).size).toBe(1);
   });
@@ -687,25 +702,34 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     }
   });
 
-  it('preserves a known pre-dispatch failure instead of misreporting outcome_unknown', async () => {
-    await prepareSession(); queueSend('effect-known-failure', 'Cannot dispatch', { sessionId: 'missing-session' }); queueFinal();
+  it('preserves a known Home admission refusal instead of misreporting outcome_unknown', async () => {
+    await prepareSession();
+    localVoicePendingEnqueue.mockResolvedValueOnce(Response.json({
+      code: 'session_input_target_unavailable',
+    }, { status: 422 }));
+    queueSend('effect-known-failure', 'Cannot dispatch');
+    queueFinal();
     const result = await run('send it');
-    expect(targetPendingRequests()).toEqual([]);
+    expect(targetPendingRequests()).toHaveLength(1);
     expect(result.toolResultBatches[0]?.[0]).toMatchObject({ t: 'sendSessionMessage',
-      result: { ok: false, errorCode: 'approval_context_unavailable' } });
+      result: { ok: true, status: 'rejected', code: 'session_input_target_unavailable' } });
   });
 
-  it('speaks only the outcome-informed follow-up when a requested send fails before dispatch', async () => {
+  it('speaks only the outcome-informed follow-up when the Home refuses a send', async () => {
     await prepareSession();
-    queueSend('effect-truthful-failure', 'Cannot dispatch', { sessionId: 'missing-session' });
+    localVoicePendingEnqueue.mockResolvedValueOnce(Response.json({
+      code: 'session_input_target_unavailable',
+    }, { status: 422 }));
+    queueSend('effect-truthful-failure', 'Cannot dispatch');
     queueFinal('Sent. The session needs approval.');
     const spoken: string[] = [];
-    const result = await run('send it', { onAssistantTurn: async ({ assistantText }) => {
+    const result = await run('send it', {
+      onAssistantTurn: async ({ assistantText }) => {
       // The non-streaming TTS consumer awaits this callback before continuing.
       expect(parseVoiceToolResultsFollowUp(wireTurns.at(-1)?.displayMessage ?? wireTurns.at(-1)?.message)).toMatchObject({
-        toolResults: [expect.objectContaining({ t: 'sendSessionMessage', result: expect.objectContaining({ ok: false, errorCode: 'approval_context_unavailable' }) })],
+        toolResults: [expect.objectContaining({ t: 'sendSessionMessage', result: expect.objectContaining({ ok: true, status: 'rejected', code: 'session_input_target_unavailable' }) })],
       });
-      expect(targetPendingRequests()).toEqual([]);
+      expect(targetPendingRequests()).toHaveLength(1);
       spoken.push(assistantText);
     } });
     expect(spoken).toEqual([t('session.askRecord.notSent')]);

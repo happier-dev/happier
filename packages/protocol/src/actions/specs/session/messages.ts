@@ -28,6 +28,7 @@ import { SESSION_SEND_CLI_PROJECTION } from './sendCli.js';
 import { asProtocolZod } from '../../../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionUserMessageSendMetaSchema } from '../../../sessions/userMessageRpc.js';
 import { SessionMessageModelSelectionV1Schema } from '../../../providers/selection/v1.js';
+import { VOICE_SEND_HEARD_SESSION_NAME_GUIDANCE } from '../../actionInputVoiceGuidance.js';
 
 
 export function validateAgentIdAndBackendTargetKeySelection(
@@ -214,7 +215,7 @@ const composerSendFields = { structuredInput: true, messageMeta: true, forgeEvid
 const sessionSendMessageVoiceInputFieldsSchema = lazyZodSchema(() => z.extend(z.omit(SessionSendUserTextInputFieldsSchema, { ...pluginOnlySendFields, ...composerSendFields }), {
   heldItem: z.optional(VoiceHeldItemV1Schema).check(z.describe(VOICE_HELD_ITEM_DESCRIPTION)),
   sessionTitle: z.optional(z.string().check(z.trim(), z.minLength(1))).check(z.describe(
-    'The Session name as spoken. When using this field, omit sessionId.',
+    'The name exactly as the person said it, even if it is not in the list. Omit only if the person used no name and means the open Session.',
   )),
   serverId: z.optional(z.string().check(z.trim(), z.minLength(1))).check(z.describe(
     'With sessionTitle, the ID of the Home the person named.',
@@ -222,17 +223,9 @@ const sessionSendMessageVoiceInputFieldsSchema = lazyZodSchema(() => z.extend(z.
 }));
 const sessionSendMessageVoiceInputSchema = lazyZodSchema(() => sessionSendMessageVoiceInputFieldsSchema.check(
   z.superRefine(requireSessionInputContent), z.superRefine(validateSessionSendProviderSelection),
-  z.superRefine((value, ctx) => {
-    if (value.serverId && !value.sessionTitle) {
-      ctx.addIssue({ code: 'custom', input: value.serverId, path: ['serverId'], message: 'A Home qualifier requires a Session title.' });
-    }
-    if (value.sessionTitle && value.sessionId !== undefined && typeof value.sessionId !== 'string') {
-      ctx.addIssue({ code: 'custom', input: value.sessionId, path: ['sessionId'], message: 'A Session title names one Session.' });
-    }
-  }),
 ));
 const sessionSendMessageVoiceToolInputSchema = lazyZodSchema(() => z.pick(sessionSendMessageVoiceInputFieldsSchema, {
-  message: true, sessionId: true, sessionTitle: true, serverId: true, heldItem: true, reply: true, timeoutSeconds: true,
+  message: true, sessionTitle: true, serverId: true, heldItem: true, reply: true, timeoutSeconds: true,
 }));
 export type SessionMessageSendAuthoredInput = z.infer<typeof SessionSendMessageInputSchema>;
 
@@ -364,7 +357,7 @@ function createSessionMessageActionSpecs(): readonly [
       agent: { inputSchema: sessionSendMessageToolInputSchema },
       mcp: { inputSchema: sessionSendMessageMcpInputSchema },
       voice: { inputSchema: sessionSendMessageVoiceInputSchema, toolInputSchema: sessionSendMessageVoiceToolInputSchema,
-        toolDescription: 'Send to the named Session: put its name in sessionTitle, without sessionId. Use the open Session only if unnamed. reply: none to send, wait to hear now, return for a later answer to the source Session. From Home offer wait. Say the result title when confirming or introducing the answer.',
+        toolDescription: `Send to a Session. ${VOICE_SEND_HEARD_SESSION_NAME_GUIDANCE} If the person chooses from equal names, send the chosen sessionTitle, sessionId, and serverId through action_execute. reply: none to send, wait to hear now, return for a later answer to the source Session. From Home offer wait. Say the result title when confirming or introducing the answer.`,
         inputHints: { fields: [...sessionSendInputHintFields,
         { path: 'heldItem', title: 'Shared recording or picture (optional)', description: VOICE_HELD_ITEM_DESCRIPTION, widget: 'json' },
       ] } },

@@ -1088,7 +1088,6 @@ describe('voiceQaController', () => {
           attachVoiceAgentActionEffectId({
             t: 'sendSessionMessage',
             args: {
-              sessionId: 's1',
               message: 'Ask me which color I prefer using a structured question with Red and Blue options.',
             },
           }, 'qa-send-message-effect'),

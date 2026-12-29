@@ -2811,10 +2811,18 @@ describe('realtime_openai source-composed WebRTC gate', () => {
   });
 
   it.each([
-    { billingMode: 'happier', opening: 'listen' },
-    { billingMode: 'happier', opening: 'context' },
-    { billingMode: 'byo', opening: 'welcome' },
-  ] as const)('admits Session sends only after person input during a $billingMode $opening opening', async ({ billingMode, opening }) => {
+    { billingMode: 'happier', opening: 'listen', recipient: 'unique', invalidRecipient: null },
+    { billingMode: 'happier', opening: 'context', recipient: 'unique', invalidRecipient: null },
+    { billingMode: 'byo', opening: 'welcome', recipient: 'unique', invalidRecipient: null },
+    { billingMode: 'byo', opening: 'listen', recipient: 'unique', invalidRecipient: null },
+    { billingMode: 'byo', opening: 'welcome', recipient: 'ambiguous', invalidRecipient: null },
+    { billingMode: 'happier', opening: 'listen', recipient: 'ambiguous', invalidRecipient: null },
+    { billingMode: 'byo', opening: 'listen', recipient: 'unique', invalidRecipient: 'ID and Home' },
+    { billingMode: 'byo', opening: 'listen', recipient: 'unique', invalidRecipient: 'title and selector' },
+    { billingMode: 'byo', opening: 'listen', recipient: 'unique', invalidRecipient: 'Home without a title' },
+  ] as const)('admits Session sends only after person input during a $billingMode $opening opening ($recipient recipient, invalid recipient: $invalidRecipient)', async ({
+    billingMode, opening, recipient, invalidRecipient,
+  }) => {
     const { TestVoiceAudioContext } = await import('@/dev/testkit/harness/voiceWebRtcHarness');
     const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext });
     const recipientId = 'coding-realtime-checks';
@@ -2822,20 +2830,22 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const { serverId, serverUrl } = getActiveServerSnapshot();
     const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
     const { SessionSendMessageInputSchema } = await import('@happier-dev/protocol/actions/actionSpecs');
-    const execute = vi.fn((input: unknown) => {
-      expect(SessionSendMessageInputSchema.parse(input)).toMatchObject({ sessionId: recipientId, message: 'Hello' });
-      return { status: 'accepted', localId: 'realtime-checks-send' };
-    });
+    const execute = vi.fn((_input: unknown) => ({ status: 'accepted', localId: 'realtime-checks-send' }));
     const delivery = await createExternalActionAccountHttpBoundary({
       serverUrl, serverIdentityId: 'srv_realtime_send', accountId: 'openai-composed-account',
       machineId: OPENAI_CREDENTIAL_MACHINE_ID, tokenEpoch: 0, actionId: 'session.message.send', execute,
     });
-    const metadata = { path: '/tmp/checks', host: 'happier.test', machineId: OPENAI_CREDENTIAL_MACHINE_ID, summary: { text: title, updatedAt: 1 } };
-    sessionHttp.replaceSession(recipientId, createPlainSessionCurrentProjectionRecordFixture({
-      id: recipientId, active: true, activeAt: Date.now(), metadata,
-    }));
-    storage.getState().applySessions([createSessionFixture({ id: recipientId, serverId, active: true, presence: 'online',
-      encryptionMode: 'plain', metadata })]);
+    const boundId = 'coding-realtime-web';
+    const sessionIds = recipient === 'ambiguous' ? [boundId] : invalidRecipient ? [boundId, recipientId] : [recipientId];
+    for (const id of sessionIds) {
+      const metadata = { path: id === recipientId ? '/tmp/backend' : '/tmp/web', host: 'happier.test',
+        machineId: OPENAI_CREDENTIAL_MACHINE_ID, summary: { text: invalidRecipient && id === boundId ? 'Current coding work' : title, updatedAt: 1 } };
+      sessionHttp.replaceSession(id, createPlainSessionCurrentProjectionRecordFixture({
+        id, active: true, activeAt: Date.now(), metadata,
+      }));
+      storage.getState().applySessions([createSessionFixture({ id, serverId, active: true, presence: 'online',
+        encryptionMode: 'plain', metadata })]);
+    }
     if (billingMode === 'happier') {
       vi.stubGlobal('WebSocket', XaiVoiceWebSocket);
       voiceRequest.mockImplementation(path => {
@@ -2855,20 +2865,38 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const providerId = openAiEntry().providerId;
     const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
     const provider = voice.providers[providerId]!;
-    await environment.configureVoice({ ...voice, privacy: { ...voice.privacy, shareSessionSummary: true }, welcome: { ...voice.welcome, enabled: true, mode: 'immediate' },
+    const hosted = billingMode === 'happier' && recipient === 'ambiguous';
+    await environment.configureVoice({ ...(hosted ? acceptHostedVoiceProcessing(voice) : voice),
+      providerId: hosted ? HAPPIER_HOSTED_VOICE_PROVIDER_ID : providerId,
+      privacy: { ...voice.privacy, shareSessionSummary: true, shareFilePaths: true },
+      welcome: { ...voice.welcome, enabled: opening !== 'listen', mode: 'immediate' },
       providers: { ...voice.providers, [providerId]: {
         ...provider, config: { ...provider.config as Readonly<Record<string, unknown>>, billingMode },
       } } });
+    const { connectRealtimeVoiceRecipientHome } = await import('@/dev/testkit/harness/realtimeVoiceRecipientHome');
+    const otherHome = recipient === 'ambiguous' ? await connectRealtimeVoiceRecipientHome({
+      callingServerId: serverId, sessionId: recipientId, title, execute,
+    }) : null;
     const composed = await environment.createRuntime(browser);
     try {
       const starting = composed.adapter.start({
-        sessionId: '', requestedTargetSessionAddress: null, initialContext: 'Current screen context',
+        sessionId: otherHome || invalidRecipient ? boundId : '',
+        requestedTargetSessionAddress: otherHome || invalidRecipient ? { serverId, sessionId: boundId } : null,
+        initialContext: 'Current screen context',
       });
       const peer = billingMode === 'byo' ? await browser.peerCreated() : null;
       await peer?.dataChannelCreated;
       peer?.channel.open();
+      if (hosted) {
+        await waitForTestEvent(XaiVoiceWebSocket.subscribe, () => XaiVoiceWebSocket.instances.at(-1), candidate =>
+          candidate?.readyState === XaiVoiceWebSocket.OPEN);
+        XaiVoiceWebSocket.instances.at(-1)!.emit('message', { data: JSON.stringify({
+          type: 'session.created', session: { id: 'sess_hosted_recipient' },
+        }) });
+      }
       await starting;
-      expect(composed.adapter.getSnapshot()).toMatchObject({ status: 'connected' });
+      expect(composed.adapter.getSnapshot()).toMatchObject({ status: 'connected',
+        adapterId: billingMode === 'happier' ? HAPPIER_HOSTED_VOICE_PROVIDER_ID : providerId });
       const socket = billingMode === 'happier' ? XaiVoiceWebSocket.instances.at(-1)! : null;
       const channel = peer?.channel;
       const transport = socket ?? channel;
@@ -2912,16 +2940,71 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       emit({ type: 'input_audio_buffer.committed', event_id: 'person_committed', item_id: 'person_input' });
       emit({ type: 'conversation.item.input_audio_transcription.completed', event_id: 'person_final', item_id: 'person_input',
         transcript: 'Send a message to Realtime checks' });
+      if (invalidRecipient) {
+        const targets = {
+          'ID and Home': { sessionId: recipientId, serverId },
+          'title and selector': { sessionTitle: title, sessionId: { selector: 'sessions', addresses: [{ sessionId: recipientId, serverId }] } },
+          'Home without a title': { serverId },
+        };
+        let requestCount = responseRequests();
+        responseCreated('invalid_recipient');
+        toolCall('invalid_recipient', 'invalid-write', 'action_execute', {
+          actionId: 'session.message.send', input: { ...targets[invalidRecipient], message: 'Hello' },
+        });
+        const refusal = await result('invalid-write');
+        await waitForTestEvent(subscribe, () => transport.sent, () => responseRequests() > requestCount);
+        requestCount = responseRequests();
+        responseCreated('retry_invalid');
+        toolCall('retry_invalid', 'unnamed-retry', 'sendSessionMessage', { message: 'Hello' });
+        expect(await result('unnamed-retry')).toMatchObject({ ok: false, errorCode: 'voice_tool_requires_user_input' });
+        expect(refusal).toMatchObject({ ok: false, errorCode: 'invalid_parameters',
+          details: { nextStep: expect.stringMatching(/ask which Session/i) } });
+        expect(execute).not.toHaveBeenCalled();
+        await waitForTestEvent(subscribe, () => transport.sent, () => responseRequests() > requestCount);
+        responseCreated('recipient_question');
+        emit({ type: 'response.done', event_id: 'recipient_question_done',
+          response: { id: 'recipient_question', status: 'completed', output: [] } });
+        emit({ type: 'input_audio_buffer.committed', event_id: 'answer_committed', item_id: 'answer_input' });
+        emit({ type: 'conversation.item.input_audio_transcription.completed', event_id: 'answer_final', item_id: 'answer_input',
+          transcript: 'I mean Realtime checks' });
+      }
       responseCreated('reply');
-      toolCall('reply', 'person-write', 'sendSessionMessage', { sessionId: recipientId, message: 'Hello' });
+      toolCall('reply', 'person-write', 'sendSessionMessage', { sessionTitle: title, message: 'Hello' });
       const sent = await result('person-write');
-      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, status: 'accepted', title,
-        summary: expect.stringContaining(title) });
+      if (recipient === 'ambiguous') {
+        expect(sent).toMatchObject({ ok: false, errorCode: 'session_id_ambiguous', details: { candidates: [
+          expect.objectContaining({ title }), expect.objectContaining({ title }),
+        ] } });
+        expect(execute).not.toHaveBeenCalled();
+        const backend = sent.details.candidates.find((candidate: { serverName: string }) => candidate.serverName === 'Backend');
+        expect(backend, JSON.stringify(sent.details)).toMatchObject({ serverId: otherHome!.serverId, sessionId: recipientId });
+        await waitForTestEvent(subscribe, () => transport.sent, () => responseRequests() >= 1);
+        responseCreated('question');
+        emit({ type: 'response.output_audio_transcript.done', event_id: 'question_text', response_id: 'question',
+          item_id: 'question_item', transcript: 'The web or backend one?' });
+        emit({ type: 'response.done', event_id: 'question_done', response: { id: 'question', status: 'completed', output: [] } });
+        emit({ type: 'input_audio_buffer.committed', event_id: 'answer_committed', item_id: 'answer_input' });
+        emit({ type: 'conversation.item.input_audio_transcription.completed', event_id: 'answer_final', item_id: 'answer_input',
+          transcript: 'the backend one' });
+        responseCreated('answer');
+        toolCall('answer', 'clarified-write', 'action_execute', { actionId: 'session.message.send', input: {
+          sessionTitle: title, sessionId: backend.sessionId, serverId: backend.serverId,
+          message: 'Hello',
+        } });
+        expect(await result('clarified-write')).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      } else {
+        expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, status: 'accepted', title,
+          summary: expect.stringContaining(title) });
+      }
       expect(execute).toHaveBeenCalledOnce();
+      expect(SessionSendMessageInputSchema.parse(execute.mock.calls[0]?.[0])).toMatchObject({
+        sessionId: recipientId, message: 'Hello',
+      });
       if (opening === 'listen') expect(responseRequestsAtOpen).toBe(0);
     } finally {
       await composed.runtime.dispose();
       composed.hostLease.revoke();
+      await otherHome?.dispose();
       browser.restore();
       vi.unstubAllGlobals();
     }

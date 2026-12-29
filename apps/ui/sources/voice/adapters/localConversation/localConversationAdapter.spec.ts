@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as React from 'react';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { parseVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
@@ -64,6 +64,14 @@ describe('local conversation voice adapter', () => {
 
   async function send(text: string, localId: string, onAccepted: () => Promise<void> = async () => {}) {
     await adapter.prepareTextTurn?.({ controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID, conversationSessionId: 'voice-home-session', text })({ localId, deliveryCommand: 'interrupt_and_send', onAccepted });
+  }
+
+  async function startBoundCall() {
+    const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+    const lifecycle = createVoiceSessionLifecycleController();
+    lifecycle.setConfiguredProviderId(adapter.id);
+    onTestFinished(() => lifecycle.dispose());
+    await lifecycle.toggle({ sessionId: 's1', serverId: localVoiceHomeId });
   }
 
   it('toggle starts actual capture for the global Agent conversation', async () => {
@@ -337,7 +345,8 @@ describe('local conversation voice adapter', () => {
       ...(lookup ? { privacy: { ...state.settings.voice.privacy, shareDeviceInventory: true, shareFilePaths: false } } : {}),
       providers: { ...state.settings.voice.providers, local_conversation: { schemaVersion: 1,
         config: { ...config, tts: { ...config.tts, provider: 'device', autoSpeakReplies: true } } } } } } });
-    await adapter.toggle({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID });
+    if (sendMessage) await startBoundCall();
+    else await adapter.toggle({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID });
     await adapter.setMuted({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, muted: true });
     setVoiceSessionSnapshot(adapter.getSnapshot());
     function HomeBrief() { useVoiceBriefRequest(); return null; }
@@ -361,8 +370,8 @@ describe('local conversation voice adapter', () => {
         ? Promise.resolve(Response.json({ pending: {} })) : enqueue(request));
     }
     const tools = {
-      send: { t: 'sendSessionMessage', args: { sessionId: 's1', message: 'Please run the checks.' } },
-      blockedSend: { t: 'sendSessionMessage', args: { sessionId: 's1', message: 'This must not go out.' } },
+      send: { t: 'sendSessionMessage', args: { message: 'Please run the checks.' } },
+      blockedSend: { t: 'sendSessionMessage', args: { message: 'This must not go out.' } },
       lookup: { t: 'listMachines', args: {} },
       brief: { t: 'requestVoiceBrief', args: {} },
     };
@@ -472,7 +481,7 @@ describe('local conversation voice adapter', () => {
           config: { ...config, tts: { ...config.tts, provider: 'device', autoSpeakReplies: true } } } } } } });
     const checkMessage = 'Please run the checks.';
     const sent = titlesAllowed ? `${t('session.askRecord.sentTo')} Marigold` : t('session.askRecord.sent');
-    const sendAction = { t: 'sendSessionMessage', args: { sessionId: 's1', message: checkMessage } };
+    const sendAction = { t: 'sendSessionMessage', args: { message: checkMessage } };
     const lookupAction = { t: 'listMachines', args: {} };
     const approvalId = '8743107f-75d2-47a3-847c-39959b805e29';
     const approval = lookupOrder === 'unheard approval' ? ApprovalRequestSchema.parse({
@@ -511,7 +520,7 @@ describe('local conversation voice adapter', () => {
     const speechBeforeFirstFollowUp: string[] = [];
     const responder = sessionRpcWithServerScope.getMockImplementation();
     if (!responder) throw new Error('Missing local Voice Socket RPC boundary');
-    await adapter.toggle({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID });
+    await startBoundCall();
     await adapter.setMuted({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, muted: true });
     sessionRpcWithServerScope.mockImplementation(async request => {
       if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2) {
@@ -540,9 +549,9 @@ describe('local conversation voice adapter', () => {
       return responder(request);
     });
     try {
-      await send(noLookup ? 'Tell Marigold to run the checks.' : approval
-        ? 'Tell Marigold to run the checks and check my open approvals.'
-        : 'Tell Marigold to run the checks, and which machines are available?', 'send-and-lookup');
+      await send(noLookup ? 'Tell it to run the checks.' : approval
+        ? 'Tell it to run the checks and check my open approvals.'
+        : 'Tell it to run the checks, and which machines are available?', 'send-and-lookup');
       const followUps = providerInputs.map(parseVoiceToolResultsFollowUp).filter(result => result !== null);
       expect(localVoiceSessionSend.mock.calls, JSON.stringify(followUps)).toEqual([
         [expect.objectContaining({ sessionId: 's1', message: checkMessage })],

@@ -18,7 +18,7 @@ import { resolveSessionAddressFromLocalState } from '@/sync/domains/session/reso
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 
 /** A spoken name carries no reliable capitals, quotes or closing punctuation. */
-function normalizeVoiceSessionLookupTitle(value: string | null | undefined): string | null {
+export function normalizeVoiceSessionLookupTitle(value: string | null | undefined): string | null {
   const normalized = normalizeNonEmptyString(value);
   if (!normalized) return null;
   const withoutQuotes = normalized.replace(/^[\s"'`“”‘’]+|[\s"'`“”‘’]+$/g, '').trim();
@@ -80,6 +80,7 @@ export type VoiceSessionCandidate = Readonly<{
 export type VoiceSessionReferenceResolution =
   | Readonly<{ kind: 'unique'; address: SessionAddress; candidate: VoiceSessionCandidate }>
   | Readonly<{ kind: 'ambiguous'; candidates: readonly VoiceSessionCandidate[] }>
+  | Readonly<{ kind: 'mismatch' }>
   | Readonly<{ kind: 'none' }>
   | Readonly<{ kind: 'incomplete' }>;
 
@@ -106,26 +107,24 @@ export function resolveVoiceSessionReference(
   const hasTitle = normalizeNonEmptyString(input.sessionTitle) !== null;
   if (hasTitle && !normalizedTitle) return { kind: 'none' };
 
-  if (sessionId && serverId) {
+  if (sessionId && serverId && !hasTitle) {
     const address = normalizeSessionAddress(serverId, sessionId)!;
     const candidate = resolveVoiceSessionRef(address, state);
-    if (!hasTitle || normalizeVoiceSessionLookupTitle(candidate?.title) === normalizedTitle) {
-      return { kind: 'unique', address, candidate: candidate ?? { address, id: sessionId, serverId } };
-    }
+    return { kind: 'unique', address, candidate: candidate ?? { address, id: sessionId, serverId } };
   }
 
   if (!sessionId && !hasTitle) return { kind: 'none' };
   const corpus = collectVoiceSessionCorpus(state, options);
-  const matches = corpus.rows.filter((row) => (
-    (!serverId || row.serverId === serverId)
-    && (hasTitle ? normalizeVoiceSessionLookupTitle(row.title) === normalizedTitle : row.id === sessionId)
-  ));
-  const matchingId = hasTitle && sessionId ? matches.filter(row => row.id === sessionId) : [];
-  const candidates = (matchingId.length ? matchingId : matches).map(rowToCandidate);
-  if (candidates.length > 1) return { kind: 'ambiguous', candidates };
-  if (!corpus.coverage.complete) return { kind: 'incomplete' };
-  const candidate = candidates[0];
-  return candidate ? { kind: 'unique', address: candidate.address, candidate } : { kind: 'none' };
+  const rows = serverId ? corpus.rows.filter(row => row.serverId === serverId) : corpus.rows;
+  const titleMatches = hasTitle ? rows.filter(row => normalizeVoiceSessionLookupTitle(row.title) === normalizedTitle) : rows;
+  const matches = sessionId ? titleMatches.filter(row => row.id === sessionId) : titleMatches;
+  if (matches.length > 1) return { kind: 'ambiguous', candidates: matches.map(rowToCandidate) };
+  const [match] = matches;
+  // An exact address whose name also fits needs no complete list.
+  if (!corpus.coverage.complete && !(match && sessionId && serverId)) return { kind: 'incomplete' };
+  if (sessionId && hasTitle && titleMatches.length > 0 && !match) return { kind: 'mismatch' };
+  if (!match) return { kind: 'none' };
+  return { kind: 'unique', address: match.address, candidate: rowToCandidate(match) };
 }
 
 export function resolveVoiceSessionReferenceFromTitle(

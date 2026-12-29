@@ -856,7 +856,7 @@ describe('a Session watched by speaking', () => {
 
     it('sends no message and starts no Session or Run in a reply nobody asked for, also after a look-up', async () => {
         await withCall(async call => {
-            const message = { sessionId: SESSION_ID, message: 'Check the list' };
+            const message = { sessionTitle: 'Blue notes', message: 'Check the list' };
             const replyCalls = async (id: string, name: string, args: unknown): Promise<Record<string, any>> => {
                 call.beginReply(id);
                 call.endReply(id, [{ type: 'function_call', call_id: `${id}_call`, name, arguments: JSON.stringify(args) }]);
@@ -867,7 +867,7 @@ describe('a Session watched by speaking', () => {
             // This Home takes no message, so one that Voice may send ends as "not sent" there.
             const tried = { ok: false, errorCode: 'target_unavailable' };
             // Asked for, but Voice looks something up first: the next reply still belongs to the person's words.
-            expect(await call.askFor('Tell it to check the list', 'listSessions', {})).toMatchObject({ ok: true });
+            expect(await call.askFor('Tell Blue notes to check the list', 'listSessions', {})).toMatchObject({ ok: true });
             expect(await replyCalls('looked_up', 'sendSessionMessage', message)).toMatchObject(tried);
             call.beginReply('sent');
             call.endReply('sent');
@@ -970,7 +970,7 @@ describe('a Session watched by speaking', () => {
             useVoiceTargetStore.getState().setPrimaryActionSessionAddress(address);
             const finishes = () => call.spokenTexts().filter(text => text?.includes('finished working')).length;
             const reply = call.askFor('Ask blue notes to run the tests and tell me what it says', 'sendSessionMessage',
-                { sessionId, message: 'Run the tests', reply: 'wait' });
+                { sessionTitle: 'Blue notes', message: 'Run the tests', reply: 'wait' });
             void reply.catch(() => {});
             try {
                 await mintStarted.promise;
@@ -1039,9 +1039,10 @@ describe('a Session watched by speaking', () => {
         const { serverId, serverUrl } = getActiveServerSnapshot();
         const address = { serverId, sessionId };
         const onMachine = { ...metadata, summary: { text: 'Harbour', updatedAt: 1 }, machineId: 'm1' };
-        environment.sessionHttp.replaceSession(sessionId, createPlainSessionCurrentProjectionRecordFixture({
+        const harbour = createPlainSessionCurrentProjectionRecordFixture({
             id: sessionId, active: true, activeAt: Date.now(), metadata: onMachine,
-        }));
+        });
+        environment.sessionHttp.replaceSession(sessionId, harbour);
         storage.getState().applySessions([createSessionFixture({ ...address, active: true, presence: 'online',
             encryptionMode: 'plain', metadata: onMachine })]);
         const accepted = createDeferred<{ localId: string; message: string }>();
@@ -1087,6 +1088,9 @@ describe('a Session watched by speaking', () => {
                 return Response.json({ scopes });
             }
             const url = new URL(path, serverUrl);
+            if (url.pathname === '/v2/sessions') {
+                return Response.json({ sessions: [harbour], hasNext: false, nextCursor: null });
+            }
             if (url.pathname === `/v1/sessions/${sessionId}/messages`) {
                 const afterSeq = Number(url.searchParams.get('afterSeq') ?? 0);
                 return Response.json({ hasMore: false, nextAfterSeq: null, messages: messages.filter(row => row.seq > afterSeq) });
@@ -1115,7 +1119,7 @@ describe('a Session watched by speaking', () => {
             storage.setState({ settings: { ...settings, voice: { ...settings.voice,
                 privacy: { ...settings.voice.privacy, shareRecentMessages: true, shareSessionSummary: true } } } });
             useVoiceTargetStore.getState().setPrimaryActionSessionAddress(target === 'current' ? address : { serverId, sessionId: SESSION_ID });
-            const sendInput = { sessionId, message: 'What failed?', reply };
+            const sendInput = { sessionTitle: 'Harbour', message: 'What failed?', reply };
             const sendAfterApproval = async () => {
                 const { getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
                 const feature = await getRegisteredVoiceVisualFeature();

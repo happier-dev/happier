@@ -31,6 +31,8 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageAnnotationCanvas';
 
@@ -40,6 +42,9 @@ vi.mock('@/sync/domains/transfers/ops/uploadSessionAttachment', async importOrig
     ...await importOriginal<typeof import('@/sync/domains/transfers/ops/uploadSessionAttachment')>(),
     sessionAttachmentsUploadFile: upload,
 }));
+
+vi.mock('socket.io-client', async original =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
@@ -70,9 +75,10 @@ const initial = storage.getState();
 const visualPackage = [join(process.cwd(), '../../packages/voice-visual'), join(process.cwd(), 'packages/voice-visual')].some(existsSync);
 
 const OPEN = 'open-session', DRAFTED = 'drafted-session', TARGET = 'target-session';
+const TARGET_TITLE = 'Blue notes';
 const SOURCE_MACHINE = 'source-machine', TARGET_MACHINE = 'target-machine';
 
-async function startCall({ recordingAsks = false, captureAsks = false, useComputer = false, answerIsLost = false, targetSleeps = false } = {}) {
+async function startCall({ recordingAsks = false, captureAsks = false, useComputer = false, answerIsLost = false, targetSleeps = false, unnamed = true } = {}) {
     const { createComputerRoutes } = await import('../../../../cli/src/daemon/computer/routes');
     const { createComputerRecording } = await import('../../../../cli/src/daemon/computer/recording');
     const { createComputerCaptureSource } = await import('../../../../cli/src/daemon/computer/source');
@@ -93,26 +99,44 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     storage.setState({ profileScope: scope });
 
-    const metadata = { path: '/work', host: 'target', machineId: TARGET_MACHINE, summary: { text: 'Blue notes', updatedAt: 1 } };
-    const sessions = Object.fromEntries([OPEN, DRAFTED, TARGET].map(id => [id, createSessionFixture({ id, serverId, active: true, encryptionMode: 'plain', metadata })]));
+    const metadataFor = (id: string) => ({ path: '/work', host: 'target', machineId: TARGET_MACHINE,
+        summary: { text: id === TARGET ? TARGET_TITLE : id === OPEN ? 'Open notes' : 'Drafted notes', updatedAt: 1 } });
+    const targetId = unnamed ? TARGET : OPEN;
+    const recipient = unnamed ? {} : { sessionTitle: TARGET_TITLE };
+    const ids = [OPEN, DRAFTED, TARGET];
+    const sessions = Object.fromEntries(ids.map(id => [id, createSessionFixture({ id, serverId, active: true,
+        encryptionMode: 'plain', metadata: metadataFor(id) })]));
     const sourceMachine = createMachineFixture({ id: SOURCE_MACHINE, kind: 'persistent', daemonState: { transfer: {
         supported: { import: true, export: true },
         listenerClasses: { loopback_http: { enabled: true, configured: true, active: false },
             tailscale_serve_https: { enabled: false, configured: false, active: false } },
         lifecycle: { mode: 'lazy_idle_shutdown', version: 1 },
     } } });
+    const listed = ids.map(id => createPlainSessionCurrentProjectionRecordFixture({
+        id, active: !(targetSleeps && id === TARGET),
+        metadata: targetSleeps && id === TARGET ? { ...metadataFor(id), flavor: 'claude' } : metadataFor(id),
+    }));
+    home.answer(serverId, '/v2/sessions', { body: createSessionListSourceFixture({ sessions: listed, hasNext: false }) });
+    for (const session of listed) {
+        for (const query of ['', '?accessProjectionVersion=1']) home.answer(serverId, `/v2/sessions/${session.id}${query}`, { body: { session } });
+    }
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const credentials = unnamed ? null : await TokenStorage.getCredentialsForServerUrl('https://voice-held.test', { serverId });
+    if (!unnamed && !credentials) throw new Error('Expected the held-item test Home credentials');
+    const connection = credentials ? await restoreServerAccountForTest({
+        serverUrl: 'https://voice-held.test', serverIdentityId: 'srv_voice_held', accountId,
+        credentials, credentialsFromStorage: true,
+        request: home.request, configureSocket: configureConnectedServerSocketBoundary,
+    }) : null;
+    if (connection) {
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        setRuntimeFetch(home.request);
+        storage.setState({ socketStatus: 'connected', profileScope: scope });
+    }
     storage.setState(state => ({ ...state, sessions: { ...state.sessions, ...sessions },
         machines: { [SOURCE_MACHINE]: sourceMachine },
         machineListByServerId: { ...state.machineListByServerId, [serverId]: [sourceMachine] } }));
-    for (const id of [OPEN, DRAFTED, TARGET]) {
-        const session = createPlainSessionCurrentProjectionRecordFixture({ id, active: true, metadata });
-        for (const query of ['', '?accessProjectionVersion=1']) home.answer(serverId, `/v2/sessions/${id}${query}`, { body: { session } });
-    }
     const started: string[] = []; // The Sessions whose Machine was asked to start them.
-    if (targetSleeps) {
-        const session = createPlainSessionCurrentProjectionRecordFixture({ id: TARGET, active: false, metadata: { ...metadata, flavor: 'claude' } });
-        for (const query of ['', '?accessProjectionVersion=1']) home.answer(serverId, `/v2/sessions/${TARGET}${query}`, { body: { session } });
-    }
 
     const directory = await mkdtemp(join(tmpdir(), 'happier-voice-held-'));
     const transfers = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
@@ -168,7 +192,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
             expect(request.machineId).toBe(TARGET_MACHINE);
             const { sessionId } = request.payload as { sessionId: string };
             started.push(sessionId);
-            const session = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata });
+            const session = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata: metadataFor(sessionId) });
             for (const query of ['', '?accessProjectionVersion=1']) home.answer(serverId, `/v2/sessions/${sessionId}${query}`, { body: { session } });
             return { type: 'success', sessionId };
         }
@@ -325,8 +349,8 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         } }) } as unknown as Parameters<typeof registerVoiceAdapters>[0][number]]);
     const waiting = () => feature.waitingRequests.read().map(({ artifactId }) => artifactId); // The cards beside the call.
     const spoken: string[] = []; // What the host says aloud, outside the model's reply.
-    const handlers = createVoiceToolHandlers({ playHostText: async ({ text }) => { spoken.push(text); return { status: 'completed' }; }, resolveSessionId: () => OPEN, currentServerId: serverId,
-        currentSessionAddress: { serverId, sessionId: OPEN }, decisionLedger: ledger });
+    const handlers = createVoiceToolHandlers({ playHostText: async ({ text }) => { spoken.push(text); return { status: 'completed' }; }, resolveSessionId: () => targetId, currentServerId: serverId,
+        currentSessionAddress: { serverId, sessionId: targetId }, decisionLedger: ledger });
     let turn = 0, effect = 0;
     /** The model's tool call, decoded and run as the call admits it. */
     const call = async (name: string, args: Record<string, unknown>, turnOrigin: 'person' | 'synthetic' = 'person'): Promise<Record<string, any>> => { // Untyped tool-result JSON.
@@ -456,7 +480,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
                 { surface: 'ui', authority: 'present_user', serverId });
             return { ...card, status: () => ApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(card.artifactId)!)).status, approve: () => decide('approve'), decline: () => decide('reject') };
         },
-        call, send: (heldItem: unknown) => call('sendSessionMessage', { sessionId: TARGET, message: 'What is this?', reply: 'wait', heldItem }),
+        call, send: (heldItem: unknown) => call('sendSessionMessage', { ...recipient, message: 'What is this?', reply: 'wait', heldItem }),
         drafts() {
             const document = getSessionDraftSnapshot(scope, { kind: 'session', sessionId: DRAFTED })?.document;
             return { text: document && 'composer' in document ? document.composer.text.value : undefined,
@@ -473,6 +497,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
             await routes.dispose();
             await recorder.service.dispose();
             await transfers.stop();
+            await connection?.dispose();
             await rm(directory, { recursive: true, force: true });
         },
     };
@@ -513,7 +538,11 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expect(held.drafts()).toEqual({ text: 'Unsent words', files: [] });
     }
 
-    it('sends the finished recording with the words and brings the answer back', async () => {
+    it.each(['named', 'unnamed'] as const)('sends the finished recording with the words and brings the answer back (%s)', async route => {
+        if (route === 'named') {
+            await held.end();
+            held = await startCall({ unnamed: false });
+        }
         const recordingId = await held.record();
         const card = await asks({ kind: 'recording', recordingId });
         await held.personSpeaks();
@@ -524,7 +553,7 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
 
     it('sends the reviewed recording to the stopped Session on its own Machine after an interrupted upload is retried', async () => {
         await held.end();
-        held = await startCall({ targetSleeps: true });
+        held = await startCall({ targetSleeps: true, unnamed: false });
         const { registerSessionHandlers } = await import('../../../../cli/src/rpc/handlers/registerSessionHandlers');
         const { sessionAttachmentsUploadFile } = await vi.importActual<typeof import('@/sync/domains/transfers/ops/uploadSessionAttachment')>(
             '@/sync/domains/transfers/ops/uploadSessionAttachment',
@@ -620,7 +649,11 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expect(text).toContain('Settings, Voice, Privacy & data');
     });
 
-    it('sends the marked picture with covers and marks drawn in, and brings the answer back', async () => {
+    it.each(['named', 'unnamed'] as const)('sends the marked picture with covers and marks drawn in, and brings the answer back (%s)', async route => {
+        if (route === 'named') {
+            await held.end();
+            held = await startCall({ unnamed: false });
+        }
         const canvas = installImageAnnotationCanvasBoundary();
         held.share.marks.present({ id: 'still', image: { width: 40, height: 30, scale: 1 }, uri: 'data:image/png;base64,AQID' });
         held.share.marks.update(held.share.marks.read()!.picture, 'person', [
@@ -658,7 +691,7 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
 
     it('takes the card back on Stop, so a later tap sends nothing', async () => {
         const recordingId = await held.record();
-        const reply = await held.inReply('sendSessionMessage', { sessionId: TARGET, message: 'What is this?', reply: 'wait',
+        const reply = await held.inReply('sendSessionMessage', { message: 'What is this?', reply: 'wait',
             heldItem: { kind: 'recording', recordingId } });
         const card = await held.card();
         // Answered with the words that say nothing was sent yet, while the card waits.
@@ -681,7 +714,7 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         const uploading = new Promise<void>(resolve => { uploadDone = resolve; });
         const finish = upload.getMockImplementation()!;
         upload.mockImplementation(async request => { await uploading; return finish(request); });
-        const reply = await held.inReply('sendSessionMessage', { sessionId: TARGET, message: 'What is this?', reply: 'wait',
+        const reply = await held.inReply('sendSessionMessage', { message: 'What is this?', reply: 'wait',
             heldItem: { kind: 'recording', recordingId } });
         const approving = (await held.card()).approve();
         await vi.waitFor(() => expect(upload).toHaveBeenCalled());
@@ -814,7 +847,7 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         try {
             await vi.waitFor(() => expect(bar.getTextContent()).toContain(t('voicePresence.captions.muted')));
             const heldItem = { kind: 'recording', recordingId: await held.record() };
-            await act(async () => { await held.call('sendSessionMessage', { sessionId: TARGET, message: 'What is this?', reply: 'none', heldItem }); });
+            await act(async () => { await held.call('sendSessionMessage', { message: 'What is this?', reply: 'none', heldItem }); });
             const card = await held.card();
             await vi.waitFor(() => expect(bar.getTextContent()).toContain(t('voicePresence.captions.needsYou')));
             expect(bar.getTextContent()).not.toContain(t('voicePresence.captions.muted'));

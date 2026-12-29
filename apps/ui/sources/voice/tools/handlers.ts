@@ -18,7 +18,7 @@ import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/conte
 import type { VoiceAgentHandle } from '@/voice/agent/types';
 import { executeCurrentUiContextAction, projectCurrentUiContextActionOutcome, readCurrentUiContextActionReader } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { actionInputIssueFailure, actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
-import { projectSessionReferenceFailure } from '@happier-dev/protocol/actions/executor/sessionScope';
+import { projectSessionReferenceFailure, voiceSendAskWhichSession } from '@happier-dev/protocol/actions/executor/sessionScope';
 import type { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -60,6 +60,7 @@ import { isVoiceConversationSystemSessionMetadata } from '@happier-dev/protocol/
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import { resolveVoiceContextSessionFromState } from '@/voice/context/resolveVoiceContextSession';
 import { resolveVoiceActionSessionReferenceFromAdmittedCorpus } from './actionImpl/resolveVoiceActionSessionReference';
+import { normalizeVoiceSessionLookupTitle } from './actionImpl/sessionReference';
 import { describeVoiceCurrentUi, type VoiceCurrentUiToolPort } from './currentUiContextToolPort';
 import { resolveVoiceActionExecution, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from './voiceActionExecution';
 import { isVoiceActionAvailableInState } from './resolveDisabledVoiceActionIds';
@@ -632,7 +633,23 @@ export function createVoiceToolHandlers(
     }
     const currentAddress = deps.resolveCurrentSessionAddress ? await deps.resolveCurrentSessionAddress()
       : deps.currentSessionAddress ?? null;
-    const humanReturn = actionId === 'session.message.send' && input?.reply === 'return';
+    const sends = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1;
+    const sendTurn = sends && ctx?.personTurnSeq !== undefined
+      ? { ledger: resolveDecisionLedger(), seq: ctx.personTurnSeq } : undefined;
+    const refuseRecipient = (refusal: ActionExecuteFailure, sessionTitle?: string) => {
+      if (sendTurn) {
+        sendTurn.ledger.recordSendRecipientAskedTurn({ personTurnSeq: sendTurn.seq, sessionTitle });
+      }
+      return serializeVoiceActionExecuteResult(actionId, refusal, { canonicalResult });
+    };
+    const askedTurn = sendTurn?.ledger.readSendRecipientAskedTurn();
+    if (sendTurn && askedTurn?.personTurnSeq === sendTurn.seq) {
+      return serializeVoiceActionExecuteResult(actionId, {
+        ok: false, errorCode: 'voice_tool_requires_user_input', error: 'voice_tool_requires_user_input',
+        details: { nextStep: 'This message was not sent. Follow the earlier refusal’s next step and wait for the person’s answer before sending. Earlier messages in this turn keep their own results.' },
+      }, { canonicalResult });
+    }
+    const humanReturn = sends && input?.reply === 'return';
     const boundAddress = humanReturn ? currentAddress : null;
     if (humanReturn) {
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled', 'tool_cancelled');
@@ -650,32 +667,63 @@ export function createVoiceToolHandlers(
         return jsonError('server_target_mismatch', 'server_target_mismatch');
       }
     }
-    const opensOrSends = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === SESSION_OPEN_ACTION_ID_V1;
-    if (opensOrSends && input?.sessionTitle !== undefined) {
+    const opensOrSends = sends || actionId === SESSION_OPEN_ACTION_ID_V1;
+    const addressedSend = sends && (input?.sessionId !== undefined || input?.serverId !== undefined);
+    const hasTitle = input?.sessionTitle !== undefined;
+    if (opensOrSends && (hasTitle || addressedSend)) {
       const spec = getActionSpec(actionId);
       const parsed = (spec.surfaceBindings?.voice?.inputSchema ?? spec.inputSchema).safeParse(input);
       if (!parsed.success) {
         return serializeVoiceActionExecuteResult(actionId, actionInputValidationFailure(parsed.error), { canonicalResult });
       }
+    }
+    const recipientId = input?.sessionId;
+    const hasSelector = recipientId !== undefined && typeof recipientId !== 'string';
+    const invalidRecipient = hasTitle ? hasSelector : input?.serverId !== undefined
+      || (recipientId !== undefined && (!hasSelector || sendTurn !== undefined));
+    if (sends && invalidRecipient) {
+      return refuseRecipient({
+        ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters',
+        details: { nextStep: voiceSendAskWhichSession },
+      });
+    }
+    if (opensOrSends && input?.sessionTitle !== undefined) {
       const sessionTitle = normalizeId(input.sessionTitle);
-      const requestedServerId = normalizeId(asPlainObject(parsed.data)?.serverId);
-      const scopedServerId = boundAddress?.serverId ?? ctx?.serverId;
-      if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && requestedServerId && scopedServerId
-        && !areServerProfileIdentifiersEquivalent(requestedServerId, scopedServerId)) {
-        return jsonError('server_target_mismatch', 'server_target_mismatch');
-      }
+      const normalizedTitle = normalizeVoiceSessionLookupTitle(sessionTitle);
+      const requestedServerId = normalizeId(input.serverId);
+      const sessionId = typeof input.sessionId === 'string' ? input.sessionId : undefined;
+      // A choice can narrow a lookup after Voice asked about this same name.
+      const answersAskedName = normalizedTitle !== null && askedTurn?.sessionTitle === normalizedTitle;
+      const ignoreAddress = sendTurn !== undefined && !answersAskedName && sessionId !== undefined;
       const resolution = await resolveVoiceActionSessionReferenceFromAdmittedCorpus({
         sessionTitle,
-        sessionId: typeof input.sessionId === 'string' ? input.sessionId : undefined,
-        serverId: scopedServerId ?? requestedServerId,
+        sessionId: ignoreAddress ? undefined : sessionId,
+        serverId: ignoreAddress ? undefined : sends ? requestedServerId : ctx?.serverId ?? requestedServerId,
         signal: ctx?.signal,
       });
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled');
       if (resolution.kind !== 'unique') {
-        return serializeVoiceActionExecuteResult(actionId, projectSessionReferenceFailure(resolution), { canonicalResult });
+        const refusal = projectSessionReferenceFailure(resolution, { voiceSend: sends });
+        return sends
+          ? refuseRecipient(refusal, resolution.kind === 'ambiguous' || resolution.kind === 'incomplete'
+            ? normalizedTitle ?? undefined : undefined)
+          : serializeVoiceActionExecuteResult(actionId, refusal, { canonicalResult });
+      }
+      if (sends && sessionId && (sessionId !== resolution.address.sessionId
+        || (requestedServerId && !areServerProfileIdentifiersEquivalent(requestedServerId, resolution.address.serverId)))) {
+        return refuseRecipient(projectSessionReferenceFailure({ kind: 'mismatch' }, { voiceSend: true }));
+      }
+      if (boundAddress && !areServerProfileIdentifiersEquivalent(boundAddress.serverId, resolution.address.serverId)) {
+        return refuseRecipient({
+          ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch',
+          details: { nextStep: 'This message was not sent. A later answer cannot come back from another Home. Offer to send without an answer or wait here for the answer.' },
+        }, normalizedTitle ?? undefined);
+      }
+      if (sendTurn && sendTurn.ledger.readSendRecipientAskedTurn() === askedTurn) {
+        sendTurn.ledger.recordSendRecipientAskedTurn(undefined);
       }
       const { sessionTitle: _title, ...operands } = input;
-      if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) delete operands.serverId;
+      if (sends) delete operands.serverId;
       input = { ...operands, sessionId: resolution.address.sessionId };
       parameters = input;
       ctx = { ...ctx, serverId: resolution.address.serverId };
@@ -863,6 +911,10 @@ export function createVoiceToolHandlers(
       if (delivery && 'kind' in delivery) {
         if (!delivery.results.every(({ result }) => result.ok && arrived(result.result))) ctx?.stopFurtherEffects?.();
       } else if (delivery) {
+        if (input?.sessionId === undefined && arrived(delivery) && sendTurn
+          && sendTurn.ledger.readSendRecipientAskedTurn() === askedTurn) {
+          sendTurn.ledger.recordSendRecipientAskedTurn(undefined);
+        }
         if (!arrived(delivery)) ctx?.stopFurtherEffects?.();
         else if (delivery.status !== 'held') {
           const receipt = delivery.status === 'replied' ? delivery.inputMessageRef?.session : undefined;

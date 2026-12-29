@@ -36,6 +36,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
     answerHome = null;
     environment = await createXaiVoiceRuntimeEnvironment({
       serverIdentityId: 'srv_xai_composed',
+      connectedHome: true,
       accountRequest: (input, init) => answerHome?.(new URL(String(input)).pathname, init) ?? null,
     });
   });
@@ -465,17 +466,26 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
   });
 
   /** Presses Start in a Session a colleague shared with edit access; `owned` makes it the person's own, not loaded yet. */
-  async function startInListedSession(owned = false, queuedScenario?: string) {
+  async function startInListedSession(owned = false, queuedScenario?: string, equalNames = false) {
     await environment.installSettings(true);
     const { serverId, serverUrl } = getActiveServerSnapshot();
     const address = { serverId, sessionId: queuedScenario ? `first-session-${queuedScenario}` : 'colleague-session' };
     // The Home gives the owner part, with computer, folder and choices, to the Session's owner only.
+    const metadata = { path: '', host: '', summary: { text: 'Fix the login page', updatedAt: 1 } };
     const listed = createSessionFixture({ id: address.sessionId, serverId, active: !queuedScenario, presence: 'online', encryptionMode: 'plain',
-      metadataLayoutVersion: 1, metadata: { path: '', host: '', summary: { text: 'Fix the login page', updatedAt: 1 } }, ownerMetadataView: null,
+      metadataLayoutVersion: 1, metadata, ownerMetadataView: equalNames ? metadata : null,
       ...(owned ? {} : { accessLevel: 'edit' as const, canApprovePermissions: false }) });
-    const second = { ...listed, id: `second-session-${queuedScenario}` };
-    const pending = queuedScenario ? [listed, second].map(({ id }) => createSessionPendingHttpBoundary(id)) : [];
-    storage.getState().applySessions([...Object.values(storage.getState().sessions), listed, ...(queuedScenario ? [second] : [])]);
+    const secondTitle = equalNames ? 'Fix the login page' : 'Release notes';
+    const second = { ...listed, id: `second-session-${queuedScenario}`,
+      metadata: { ...listed.metadata!, path: '/work/backend', summary: { text: secondTitle, updatedAt: 1 } } };
+    const secondRecord = createPlainSessionByIdResponseFixture({ ...second, ownerMetadataView: second.metadata });
+    const pending = queuedScenario ? [listed, ...(equalNames ? [] : [second])].map(({ id }) => createSessionPendingHttpBoundary(id)) : [];
+    const executeRemote = vi.fn(() => ({ status: 'accepted', localId: 'clarified-xai-send' }));
+    const { connectRealtimeVoiceRecipientHome } = await import('@/dev/testkit/harness/realtimeVoiceRecipientHome');
+    const otherHome = equalNames ? await connectRealtimeVoiceRecipientHome({
+      callingServerId: serverId, sessionId: second.id, title: secondTitle, execute: executeRemote,
+    }) : null;
+    storage.getState().applySessions([...Object.values(storage.getState().sessions), listed, ...(queuedScenario && !equalNames ? [second] : [])]);
     const messages: Array<{ path: string; body: string }> = [];
     answerHome = (path, init) => {
       if (queuedScenario && (path === '/v1/features' || path === '/v1/features/authenticated')) {
@@ -491,9 +501,11 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       if (init?.method === 'POST' && /\/sessions\/[^/]+\//.test(path)) messages.push({ path, body: String(init.body) });
       const record = createPlainSessionByIdResponseFixture(owned ? listed : { ...listed, ownerMetadataView: listed.metadata });
       if (queuedScenario && path === `/v2/sessions/${second.id}`) {
-        return Response.json(createPlainSessionByIdResponseFixture({ ...second, ownerMetadataView: second.metadata }));
+        return Response.json(secondRecord);
       }
-      if (path === '/v2/sessions') return Response.json({ sessions: [record.session], hasNext: false, nextCursor: null });
+      if (path === '/v2/sessions') return Response.json({
+        sessions: queuedScenario && !equalNames ? [record.session, secondRecord.session] : [record.session], hasNext: false, nextCursor: null,
+      });
       return path === `/v2/sessions/${address.sessionId}` ? Response.json(record) : null;
     };
     if (queuedScenario) {
@@ -507,9 +519,10 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
     const lifecycle = createVoiceSessionLifecycleController();
     lifecycle.setConfiguredProviderId(environment.xaiEntry().providerId);
     await lifecycle.toggle(address);
-    return { address, secondSessionId: second.id, composed, lifecycle, messages, pending, async dispose() {
+    return { address, secondSessionId: second.id, secondTitle, composed, lifecycle, messages, pending, otherHome, executeRemote, async dispose() {
       await lifecycle.dispose();
       await composed.dispose();
+      await otherHome?.dispose();
     } };
   }
 
@@ -562,6 +575,71 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
     } finally { await call.dispose(); }
   });
 
+  it.each(['unknown name', 'equal names'] as const)('waits for a new xAI person turn after %s', async scenario => {
+    const equal = scenario === 'equal names';
+    const call = await startInListedSession(equal, 'recipient-refused', equal);
+    try {
+      const socket = FakeWebSocket.instances[0]!;
+      const emit = (event: Readonly<Record<string, unknown>>) => socket.emit('message', { data: JSON.stringify(event) });
+      const say = async (id: string, transcript: string) => {
+        const heard = call.messages.length;
+        emit({ type: 'input_audio_buffer.speech_started', event_id: `${id}-started`, item_id: id });
+        emit({ type: 'input_audio_buffer.speech_stopped', event_id: `${id}-stopped`, item_id: id });
+        emit({ type: 'input_audio_buffer.committed', event_id: `${id}-committed`, item_id: id });
+        emit({ type: 'conversation.item.input_audio_transcription.completed', event_id: `${id}-heard`, item_id: id, transcript });
+        await waitForTestEvent(environment.subscribeNetwork, () => expect(call.messages.length).toBeGreaterThan(heard));
+      };
+      const send = async (id: string, recipient: Record<string, unknown> = {}, canonical = false) => {
+        const input = { ...recipient, message: 'Add a note' };
+        emit({ type: 'response.created', event_id: `${id}-created`, response: { id, status: 'in_progress' } });
+        emit({ type: 'response.function_call_arguments.done', event_id: `${id}-arguments`, response_id: id,
+          call_id: id, name: canonical ? 'action_execute' : 'sendSessionMessage',
+          arguments: JSON.stringify(canonical ? { actionId: 'session.message.send', input } : input) });
+        emit({ type: 'response.done', event_id: `${id}-done`, response: { id, status: 'completed' } });
+        const output = () => socket.sent.map(frame => JSON.parse(frame)).find(event => event.item?.call_id === id)?.item.output;
+        await waitForTestEvent(FakeWebSocket.subscribe, () => expect(output()).toBeDefined());
+        return JSON.parse(output());
+      };
+
+      const sessionTitle = equal ? call.secondTitle : 'Will Opland';
+      await say('request', `Tell ${sessionTitle} to add a note.`);
+      const refused = await send('refused', { sessionTitle });
+      expect(refused).toMatchObject({
+        ok: false, errorCode: equal ? 'session_id_ambiguous' : 'session_not_found', details: { nextStep: expect.any(String) },
+      });
+      const held = { ok: false, errorCode: 'voice_tool_requires_user_input' };
+      expect(await send('unnamed')).toMatchObject(held);
+      const responseRequests = () => socket.sent.map(frame => JSON.parse(frame)).filter(event => event.type === 'response.create').length;
+      const beforeQuestion = responseRequests();
+      expect(await send('open-title', { sessionTitle: 'Fix the login page' }, true)).toMatchObject(held);
+      expect(call.pending.map(boundary => boundary.enqueued.size)).toEqual(equal ? [0] : [0, 0]);
+      expect(call.executeRemote).not.toHaveBeenCalled();
+
+      await waitForTestEvent(FakeWebSocket.subscribe, () => expect(responseRequests()).toBeGreaterThan(beforeQuestion));
+      emit({ type: 'response.created', event_id: 'question-created', response: { id: 'question', status: 'in_progress' } });
+      emit({ type: 'response.output_audio_transcript.done', event_id: 'question-text', response_id: 'question',
+        item_id: 'question-item', transcript: equal ? 'The web or backend one?' : 'Which Session did you mean?' });
+      emit({ type: 'response.done', event_id: 'question-done', response: { id: 'question', status: 'completed' } });
+      await vi.waitFor(() => expect(call.composed.getController().isTurnQuiet()).toBe(true));
+
+      await say('answer', equal ? 'the backend one' : 'I meant Release notes.');
+      if (equal) {
+        const backend = refused.details.candidates.find((row: { serverName: string }) => row.serverName === 'Backend');
+        expect(backend, JSON.stringify(refused.details)).toMatchObject({ serverId: call.otherHome!.serverId, sessionId: call.secondSessionId });
+        const { serverId, sessionId } = backend;
+        const accepted = await send('right', { sessionTitle, sessionId, serverId }, true);
+        expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        expect(call.executeRemote).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId, message: 'Add a note' }), expect.any(Object));
+        expect(call.pending.map(boundary => boundary.enqueued.size)).toEqual([0]);
+      } else {
+        const accepted = await send('right', { sessionTitle: call.secondTitle });
+        expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, status: 'held' });
+        expect(call.pending.map(boundary => boundary.enqueued.size)).toEqual([0, 1]);
+        expect(storage.getState().sessionPending[call.secondSessionId]?.messages.map(({ text }) => text)).toEqual(['Add a note']);
+      }
+    } finally { await call.dispose(); }
+  });
+
   it.each(['two sends', 'one send', 'interrupted'] as const)('handles %s after saying a send was queued', async (scenario) => {
     const call = await startInListedSession(false, scenario.replaceAll(' ', '-'));
     try {
@@ -574,17 +652,17 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
         const output = sent().find(event => event.item?.call_id === id)?.item.output;
         return output === undefined ? undefined : JSON.parse(output);
       };
-      const useSend = (id: string, sessionId: string, message: string) => {
+      const useSend = (id: string, message: string, sessionTitle?: string) => {
         emit({ type: 'response.created', event_id: `${id}-created`, response: { id, status: 'in_progress' } });
         emit({ type: 'response.function_call_arguments.done', event_id: `${id}-arguments`, response_id: id,
-          call_id: id, name: 'sendSessionMessage', arguments: JSON.stringify({ sessionId, message }) });
+          call_id: id, name: 'sendSessionMessage', arguments: JSON.stringify({ sessionTitle, message }) });
         emit({ type: 'response.done', event_id: `${id}-done`, response: { id, status: 'completed' } });
       };
       emit({ type: 'input_audio_buffer.committed', event_id: 'committed', item_id: 'person' });
       emit({ type: 'conversation.item.input_audio_transcription.completed', event_id: 'heard', item_id: 'person',
         transcript: scenario === 'one send' ? 'Tell the first session to add a test.'
           : 'Tell the first session to add a test, and then tell the second session to update the changelog.' });
-      useSend('first', call.address.sessionId, 'Add a test');
+      useSend('first', 'Add a test');
       await vi.waitFor(() => expect(readouts()).toHaveLength(1));
       const { id: itemId, content: [{ text }] } = readouts()[0];
       const { t } = await import('@/text');
@@ -604,7 +682,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
         emit({ type: 'input_audio_buffer.committed', event_id: 'new-commit', item_id: 'new-person' });
         emit({ type: 'conversation.item.input_audio_transcription.completed', event_id: 'new-words', item_id: 'new-person',
           transcript: 'Leave the second session alone. Tell the first one to add a screenshot.' });
-        useSend('new-send', call.address.sessionId, 'Add a screenshot');
+        useSend('new-send', 'Add a screenshot');
         await vi.waitFor(() => expect(toolResult('new-send')).toMatchObject({ ok: true, status: 'held' }));
         expect(requestCount()).toBe(before);
         expect(call.pending.map(boundary => boundary.enqueued.size)).toEqual([2, 0]);
@@ -627,8 +705,8 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
         return;
       }
       // The socket only makes a second tool call once the App actually requests the follow-up.
-      useSend('second', call.secondSessionId, 'Update the changelog');
-      await waitForTestEvent(FakeWebSocket.subscribe, () => expect(toolResult('second')).toMatchObject({ ok: true, status: 'held' }));
+      useSend('second', 'Update the changelog', call.secondTitle);
+      await vi.waitFor(() => expect(toolResult('second'), JSON.stringify(toolResult('second'))).toMatchObject({ ok: true, status: 'held' }));
       expect(storage.getState().sessionPending[call.address.sessionId]?.messages.map(({ text }) => text)).toEqual(['Add a test']);
       expect(storage.getState().sessionPending[call.secondSessionId]?.messages.map(({ text }) => text)).toEqual(['Update the changelog']);
       expect(call.pending.map(boundary => boundary.enqueued.size)).toEqual([1, 1]);
@@ -683,7 +761,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
     };
     const composed = await environment.createRuntime();
     try {
-      await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
+      await composed.runtime.adapter.start({ sessionId: session.id, requestedTargetSessionAddress: { serverId, sessionId: session.id } });
       const socket = FakeWebSocket.instances[0]!;
       const emit = (id: string, event: Readonly<Record<string, unknown>>) =>
         socket.emit('message', { data: JSON.stringify({ event_id: id, ...event }) });
@@ -700,7 +778,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       emit('spoken', { type: 'input_audio_buffer.committed', item_id: 'person' });
       emit('heard', { type: 'conversation.item.input_audio_transcription.completed', item_id: 'person',
         transcript: 'Tell it to run the tests, then tell it to update the changelog' });
-      callTool('first', { sessionId: session.id, message: 'Run the tests', reply: 'wait' });
+      callTool('first', { message: 'Run the tests', reply: 'wait' });
       if (ends === 'never sent') {
         await waitForTestEvent(FakeWebSocket.subscribe, () => expect(requests()).toBe(1));
         expect(JSON.parse(output('first'))).toMatchObject({ status: 'rejected', code: 'session_input_target_update_required' });
@@ -727,7 +805,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       await waitForTestEvent(FakeWebSocket.subscribe, () => expect(requests()).toBe(asked + 1));
       expect(sentences()).toHaveLength(1);
       // Telling the outcome is still the person's turn, so the second thing they asked for goes out in it.
-      callTool('second', { sessionId: session.id, message: 'Update the changelog' });
+      callTool('second', { message: 'Update the changelog' });
       await waitForTestEvent(FakeWebSocket.subscribe, () => expect(output('second')).toBeDefined());
       expect(output('second')).not.toContain('voice_tool_requires_user_input');
       expect(received).toHaveLength(2);
