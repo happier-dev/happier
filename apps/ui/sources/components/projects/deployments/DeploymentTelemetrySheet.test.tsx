@@ -645,20 +645,32 @@ describe('Environment telemetry sheet', () => {
     }
   });
 
-  it('rotates the bound collector credential without saving the pending capability choices', async () => {
+  it('builds the Wrangler brief for the saved collector when Rotate leaves a different draft unsaved', async () => {
     const setTelemetry = vi.fn(async () => ({
       ok: true as const,
       environmentId: 'production',
       revision: 8,
-      state: 'redeploy_required' as const,
+      state: 'wrangler_required' as const,
+      destinations: [{ type: 'traces' as const, name: 'Production Traces', slug: 'production-traces' }],
     }));
-    const onSaved = vi.fn();
-    const screen = await open(setTelemetry, onSaved);
+    const screen = await open(setTelemetry);
+    const { SessionMachineField } = await import('@/components/sessions/new/placement/SessionPlacementChips');
     try {
+      const picker = () => screen.findAllByType(SessionMachineField)
+        .find(row => row.props.testID === 'project-deployments.telemetry.collector');
+      const draft = createHydratedPlainMachineFixture({ id: 'collector-draft', accountId: 'owner' });
+      await act(async () => { invokeTestInstanceHandler(picker()!, 'onSelectMachine', draft, 'collector picker'); });
+      expect(picker()?.props.machineId).toBe('collector-draft');
       await screen.pressByTestIdAsync('project-deployments.telemetry.rotate');
       expect(setTelemetry).toHaveBeenCalledExactlyOnceWith({ rotate: true });
-      expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ state: 'redeploy_required' }));
+      const modal = vi.mocked(Modal.show).mock.lastCall?.[0];
+      expect(modal?.chrome?.testID).toBe('project-deployments.telemetry.wrangler');
+      const props = modal?.props as { brief: { evidence: { items: readonly { text: string }[] } } };
+      expect(JSON.parse(props.brief.evidence.items[0]!.text)).toMatchObject({
+        task: { sourceScope: { machineId: 'collector-old' } },
+      });
     } finally {
+      await act(async () => Modal.hideAll());
       await screen.unmount();
     }
   });

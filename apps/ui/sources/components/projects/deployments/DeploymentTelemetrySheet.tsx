@@ -265,7 +265,7 @@ export function DeploymentTelemetrySheet(
   };
   const invokeSetTelemetry = (input: DeploymentUiTelemetryInput) =>
     savedRevision === null ? props.setTelemetry(input) : props.setTelemetry(input, savedRevision);
-  const submit = async (press: () => Promise<SaveResult | null>) => {
+  const submit = async (press: () => Promise<SaveResult | null>, briefCollectorId = collectorId) => {
     if (saving || !canManage) return;
     setSaving(true);
     setRefusal(null);
@@ -276,11 +276,11 @@ export function DeploymentTelemetrySheet(
         props.onClose();
         props.onSaved(result);
         if ('state' in result && result.state === 'wrangler_required') {
-          if (!collectorId) {
+          if (!briefCollectorId) {
             Modal.alert(t('deploymentTelemetry.sheet.wranglerTitle'), t('deploymentTelemetry.sheet.wranglerBody'));
             return;
           }
-          showWranglerBrief(collectorId, result.destinations);
+          showWranglerBrief(briefCollectorId, result.destinations);
         }
         return;
       }
@@ -459,7 +459,7 @@ export function DeploymentTelemetrySheet(
               title={t('deploymentTelemetry.sheet.rotate')}
               subtitle={t('deploymentTelemetry.sheet.rotateDescription')}
               disabled={saving}
-              onPress={() => { void submit(() => invokeSetTelemetry({ rotate: true })); }}
+              onPress={() => { void submit(() => invokeSetTelemetry({ rotate: true }), environment.telemetryMachineId ?? null); }}
             />
           ) : null}
           {setUp && canManage && environment.telemetryMachineId && liveDestinations?.length ? (

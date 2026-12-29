@@ -191,6 +191,11 @@ it('reopens the Add to Wrangler step with the live public destination names the 
     await screen.pressByTestIdAsync(
       'project-deployments.telemetry.wrangler.open',
     );
+    const modal = vi.mocked(Modal.show).mock.lastCall?.[0];
+    const props = modal?.props as { brief: { evidence: { items: readonly { text: string }[] } } };
+    expect(JSON.parse(props.brief.evidence.items[0]!.text)).toMatchObject({
+      task: { sourceScope: { machineId: detail.environment.telemetryMachineId } },
+    });
     await screen.pressByTestIdAsync(
       'project-deployments.telemetry.wrangler.copy',
     );
