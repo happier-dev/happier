@@ -678,6 +678,8 @@ function transcriptNavigationTurnFactsMatch(
     if (!a || !b) return false;
     return a.toolCount === b.toolCount
         && a.failedCount === b.failedCount
+        && a.questionCount === b.questionCount
+        && a.hasPendingQuestion === b.hasPendingQuestion
         && a.running === b.running
         && a.lastToolFailed === b.lastToolFailed
         && a.endedAtMs === b.endedAtMs
