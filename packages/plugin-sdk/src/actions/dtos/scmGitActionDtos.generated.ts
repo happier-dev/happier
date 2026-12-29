@@ -123,12 +123,10 @@ export type ScmGitActionInputById = {
     readonly "scm.change.include": ActionDtoShape_7d4bd96cab5c9387;
     readonly "scm.change.exclude": ActionDtoShape_7d4bd96cab5c9387;
     readonly "scm.change.discard": {
-        cwd?: string | undefined;
-        gitIdentity?: ActionDtoShape_af55101c431f3f28;
-        gitIdentityOfTurn?: ActionDtoShape_191c2f0f15b6a34c;
-        backendPreference?: ActionDtoShape_35743730220635d7;
-        outcomeVersion?: 1 | undefined;
-        unchangedSince?: number | undefined;
+        file?: string | undefined;
+        scope?: undefined | {
+            kind: 'all-pending';
+        };
         entries?: ({
             path: string;
             kind: 'added' | 'conflicted' | 'copied' | 'deleted' | 'modified' | 'renamed' | 'untracked';
@@ -145,9 +143,12 @@ export type ScmGitActionInputById = {
             expectedHash?: string | undefined;
             includeUndo?: boolean | undefined;
         })[] | undefined;
-        scope?: undefined | {
-            kind: 'all-pending';
-        };
+        cwd?: string | undefined;
+        gitIdentity?: ActionDtoShape_af55101c431f3f28;
+        gitIdentityOfTurn?: ActionDtoShape_191c2f0f15b6a34c;
+        backendPreference?: ActionDtoShape_35743730220635d7;
+        outcomeVersion?: 1 | undefined;
+        unchangedSince?: number | undefined;
     };
     readonly "scm.commit.create": {
         message: string;

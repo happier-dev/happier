@@ -2754,6 +2754,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
     "hasRootCommand": false,
     "secondWords": [
       "always-on",
+      "repair",
       "maintenance",
       "drive-reach",
       "security",

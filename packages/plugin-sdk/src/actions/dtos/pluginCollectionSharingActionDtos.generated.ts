@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_0209542ace379966, ActionDtoShape_4dddab874a8118f1, ActionDtoShape_b72d4ec032684819, ActionDtoShape_f2fdf9e2a9b7c0a4 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_0209542ace379966, ActionDtoShape_4dddab874a8118f1, ActionDtoShape_52af4d2c703a287d, ActionDtoShape_b72d4ec032684819 } from './pluginActionDtoShapes.generated.js';
 
 export type PluginCollectionSharingActionInputById = {
     readonly "plugins.collections.shared.list": {
@@ -50,8 +50,8 @@ export type PluginCollectionSharingActionInputById = {
     readonly "plugins.collections.shared.grants.set": {
         expectedRevision: number;
         principal: ActionDtoShape_b72d4ec032684819;
-        rowId: string;
         accessLevel: 'edit' | 'view';
+        rowId: string;
         collectionRef: ActionDtoShape_0209542ace379966;
     } & {
         clientId?: string | undefined;
@@ -70,8 +70,8 @@ export type PluginCollectionSharingActionResultById = {
             value: Record<string, JsonValue>;
             revision: number;
             rowId: string;
-            ownerAccountId: string;
             access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
+            ownerAccountId: string;
             sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
         }[];
         identities?: undefined | {
@@ -81,12 +81,12 @@ export type PluginCollectionSharingActionResultById = {
         }[];
         nextCursor?: string | undefined;
     };
-    readonly "plugins.collections.shared.get": ActionDtoShape_f2fdf9e2a9b7c0a4;
-    readonly "plugins.collections.shared.put": ActionDtoShape_f2fdf9e2a9b7c0a4;
+    readonly "plugins.collections.shared.get": ActionDtoShape_52af4d2c703a287d;
+    readonly "plugins.collections.shared.put": ActionDtoShape_52af4d2c703a287d;
     readonly "plugins.collections.shared.grants.list": {
-        ownerAccountId: string;
         access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
         grants: ActionDtoShape_4dddab874a8118f1[];
+        ownerAccountId: string;
     };
     readonly "plugins.collections.shared.grants.set": {
         changed: boolean;

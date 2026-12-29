@@ -211,6 +211,7 @@ export type HomeGovernanceActionInputById = {
     readonly "home.accounts.delete": {
         accountId: string;
         managedResourceDispositions?: ActionDtoShape_8765905189ca6840;
+        reviewedTeamArtifactIds?: string[] | undefined;
     };
     readonly "home.accounts.signOutEverywhere": {
         accountId: string;

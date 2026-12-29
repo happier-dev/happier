@@ -6916,6 +6916,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `environmentId` (text, required): Environment
 - `deploymentId` (text, required): Deployment receipt
 - `expectedReceiptRevision` (number, required): Receipt revision
+- `hostedCredential` (json): Hosted credential
+- `brokerJob` (json): Broker job
 
 ## `deployments.data.page`
 
@@ -6990,6 +6992,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `pendingDeploy` (json): Pending deploy
 - `retryDeploymentId` (json): Retry deployment id
 - `brokerReview` (json): Broker review
+- `hostedReview` (json): Hosted review
 
 ## `deployments.domains.add`
 
@@ -7374,6 +7377,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `previewTemplateEnvironmentId` (text): Preview template environment id
 - `previewCompanionOfEnvironmentId` (text): Preview companion of environment id
 - `findPreview` (json): Find preview
+- `includeNativePreviewCandidates` (boolean): Include native preview candidates
+- `previewBrokerJob` (json): Preview broker job
 - `cursor` (text): Cursor
 - `limit` (integer): Limit
 
@@ -7837,6 +7842,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `controllerMachineId` (text): Controller Machine
 - `credentialRef` (json): Connected account
 - `hostedCredential` (json): Hosted credential
+- `brokerReview` (json): Broker review
 - `brokerInspection` (json): Broker inspection
 
 ## `deployments.targets.link`
@@ -9888,6 +9894,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `accountId` (text, required): Account ID
 - `managedResourceDispositions` (json): Managed resource dispositions
+- `reviewedTeamArtifactIds` (text_list): Reviewed team artifact ids
 
 ## `home.accounts.disable`
 
@@ -13268,6 +13275,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `machineId` (text, required): Machine
+- `includeServiceRestart` (boolean): Include service restart
 
 ## `machines.maintenance.set`
 
@@ -13284,6 +13292,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `machineId` (text, required): Machine
 - `window` (json): Maintenance window
 - `grants` (json, required): What runs automatically
+- `includeServiceRestart` (boolean): Include service restart
 
 ## `machines.managed.acquire`
 
@@ -14191,6 +14200,62 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `serverId` (text): Home ID
 - `machineId` (text, required): Machine ID
+
+## `machines.repair.disable`
+
+**Turn off SSH repair** — Immediately delete the Home’s SSH repair key and prepare removal of the computer’s SSH repair access.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `machineId` (text, required): Machine
+
+## `machines.repair.get`
+
+**Get SSH repair status** — Read an enrolled Machine’s SSH repair and return status.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `machineId` (text, required): Machine
+
+## `machines.repair.reboot`
+
+**Reboot the computer over SSH** — Reboot an enrolled Machine.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `machineId` (text, required): Machine
+
+## `machines.repair.restart`
+
+**Restart Happier over SSH** — Restart the Happier service on an enrolled Machine.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `machineId` (text, required): Machine
 
 ## `machines.replacement.clear`
 
@@ -21331,7 +21396,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `scm.change.discard`
 
-**Discard changes** — Discard changes in the selected source-control repository. Use scope &#123;kind:'all-pending'&#125; for everything that is not committed, new files included, or name files in entries, with paths as scm.status.snapshot lists them. In Voice this is what "discard my changes" means; "tell it to discard" is a message to the Session instead. For selected working-tree changes, read scm.diff.file with the same path and area:'both', then copy selected reviewUnits[].key values unchanged into entries[].changeKeys with kind:'comparison' and against.source:&#123;kind:'workingTree'&#125;. Captured occurrence ids belong in changeRefs with against.comparisonId, not changeKeys. Omitting both selectors on a comparison entry restores the whole file. Agent/MCP calls requiring approval wait for the decision before executing.
+**Discard changes** — Discard changes in the selected source-control repository. Use scope &#123;kind:'all-pending'&#125; for everything that is not committed, new files included, or name files in entries, with paths as scm.status.snapshot lists them. In Voice this is what "discard my changes" means; "tell it to discard" is a message to the Session instead. For selected working-tree changes, read scm.diff.file with the same path and area:'both', then copy selected reviewUnits[].key values unchanged into entries[].changeKeys with kind:'comparison' and against.source:&#123;kind:'workingTree'&#125;. Captured occurrence ids belong in changeRefs with against.comparisonId, not changeKeys. Omitting both selectors on a comparison entry restores the whole file. Agent/MCP calls requiring approval wait for the decision before executing. Use file for a filename or repository-relative path.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `required` result; `blocking` flow.
@@ -21342,6 +21407,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `cwd` (text): cwd
+- `file` (text): File name — Paths count from the repository's own folder, as scm.status.snapshot lists them, not from the Session's folder.
 - `entries` (json): entries — Paths count from the repository's own folder, as scm.status.snapshot lists them, not from the Session's folder.
 - `scope` (json): scope
 - `gitIdentity` (json): Git identity
@@ -23249,6 +23315,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedRevision` (integer, required): Expected revision
 - `expectedSettingsVersion` (integer, required): Expected settings version
 - `referenceCensus` (json, required): Reference census
+- `brokerWithdrawal` (json): Broker withdrawal
+- `removeWithoutBrokerWithdrawal` (boolean): Remove without broker withdrawal
 
 ## `secrets.shared.disclosures.list`
 
@@ -23300,6 +23368,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `purpose` (json, required): Purpose
 - `ref` (json): Ref
+- `brokerCredentialRevision` (json): Broker credential revision
 - `resourceId` (json): Resource id
 
 ## `secrets.shared.list`
@@ -23314,7 +23383,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `includeHostedWorkerConsents` (boolean): Include hosted worker consents
+- `includeHostedWorkerConsents` (json): Include hosted worker consents
 - `automationScopesResourceId` (text): Automation scopes resource id
 - `sharedWithTeamId` (text): Shared with team id
 - `cursor` (text): Cursor
@@ -23405,6 +23474,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `toMode` (select): To mode
 - `keyEnvelopes` (json): Key envelopes
 - `termsAcceptance` (json): Terms acceptance
+- `brokerWithdrawal` (json): Broker withdrawal
 
 ## `secrets.sources.verify`
 
@@ -25279,7 +25349,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.permission.respond`
 
-**Respond to permission request** — Approve or deny an active permission request in a session.
+**Answer the permission request** — Approve or deny an active permission request in a session.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.
@@ -26372,7 +26442,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.user_action.answer`
 
-**Respond to user-action request** — Approve, reject, request changes, or provide structured answers for an active user-action request. Target the Session that owns the request; a forwarded or passed-up question stays on its original asking Session, not the current handler Session.
+**Answer the question** — Approve, reject, request changes, or provide structured answers for an active user-action request. Target the Session that owns the request; a forwarded or passed-up question stays on its original asking Session, not the current handler Session.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.
@@ -26384,13 +26454,13 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `sessionId` (select): Session id
 - `requestId` (text): Request id
-- `requestCreatedAt` (number): Question creation time (ms) — Use the displayed pending question’s creation time to answer or dismiss that occurrence.
+- `requestCreatedAt` (number): Asked at — Use the displayed pending question’s creation time in milliseconds to answer or dismiss that occurrence.
 - `decision` (select): Decision — Use approve or reject for general user actions, or request_changes when you need the coding assistant to revise something first.
 - `reason` (textarea): Reason — Required when requesting changes. Optional extra context for a rejection.
 - `answers` (json): Answers — Structured answers for question-style user-action requests such as AskUserQuestion.
+- `turnId` (text): Turn id
 - `disposition` (select): Instead of answering
 - `updatedPermissions` (json): Updated permissions
-- `turnId` (text): Turn id
 
 ## `session.user_action.remote.answer`
 
