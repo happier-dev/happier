@@ -99,7 +99,7 @@ import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/action
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { ActionIdSchema, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { MACHINE_ENDPOINT_PROOF_REQUIRED } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
-import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedCreationContinuationRootV1, MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { isHomeClearInputActionSpecV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { resolveExternalActionTargetFromInputV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
@@ -157,7 +157,9 @@ function readVerifiedPresentAccountCredential(
     requestPrincipal: ExternalActionServerPrincipalV1 | null,
     principal: ExternalActionServerPrincipalV1,
 ): true | undefined {
-    return (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === SESSION_SPAWN_NEW_ACTION_ID_V1)
+    const ownAppStart = actionId === MANAGED_ACQUIRE_ACTION_ID_V1 && !request.authOtherComputer
+        && isNonMachinePresentUserSignIn(request);
+    return (ownAppStart || actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === SESSION_SPAWN_NEW_ACTION_ID_V1)
         && requestPrincipal === principal && 'authentication' in principal
         && isVerifiedPresentPersonRequest(request)
         ? true : undefined;

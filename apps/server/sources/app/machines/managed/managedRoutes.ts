@@ -942,6 +942,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
         const homeCreation = keepReady ? { required: true as const, keepReady }
             : pressed ? { agentStart: pressed.agentStart } : homeMade ? { required: true as const } : undefined;
         return await admitManagedAcquire({ custodianAccountId, requesterAccountId: request.userId, homeCreation,
+            personStartDigest: request.externalActionManagedPersonStartDigest,
             ...(reviewedSessionAcquire
                 ? rootBinding?.sessionPresetAcquisition ? { sessionPresetAcquisition: rootBinding.sessionPresetAcquisition }
                     : { machinePolicySandbox: true } : {}),

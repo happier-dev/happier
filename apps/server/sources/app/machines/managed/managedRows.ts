@@ -197,6 +197,8 @@ const StoredManagedAdmissionSchema = z.strictObject({
         receipt: z.optional(PrivateProvisionBrokerOperationReceiptV1Schema),
     })),
     managedPairingBinding: z.optional(ManagedPairingBindingSchema),
+    /** The person pressed Start in the App, so their own controller may pair without asking again. */
+    controllerFullEnrollment: z.optional(z.literal(true)),
     /** The controller's seal over a Restricted computer's own keys, kept for its registration. */
     restrictedKeySelfBinding: z.optional(z.strictObject({
         machineId: z.string().check(z.minLength(1)),

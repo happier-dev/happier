@@ -1020,13 +1020,18 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 const controllerOwnsPresetAdmission = executionAuthorization.binding.managedAcquireDelegation
                     && capturedMachineAdmission?.encryptionMode === 'e2ee';
                 if (!attaching && !homeMade && !controllerOwnsPresetAdmission
-                    && review.retention !== undefined && review.wakeOnAcceptedMessage !== undefined) managedAdmission = await admitManagedAcquire({ custodianAccountId: executionAuthorization.binding.custodianAccountId,
-                    requesterAccountId: request.principal.accountId,
-                    managedAcquireDelegation: executionAuthorization.binding.managedAcquireDelegation,
-                    authentication: { authenticationAuthority: principal.authority,
-                        authenticationEvidence: principal.authenticationEvidence },
-                    requestEnvelopeDigest: executionAuthorization.binding.requestEnvelopeDigest,
-                    input: { input: projected.input, continuationPresent: projected.continuationPresent, requestId: request.envelope.requestId } });
+                    && review.retention !== undefined && review.wakeOnAcceptedMessage !== undefined) {
+                    const claims = request.verifiedPresentAccountCredential || request.executionAuthorization
+                        ? await auth.verifyExternalActionExecutionAuthorizationClaims(executionAuthorization.token) : undefined;
+                    managedAdmission = await admitManagedAcquire({ custodianAccountId: executionAuthorization.binding.custodianAccountId,
+                        requesterAccountId: request.principal.accountId,
+                        personStartDigest: claims?.managedPersonStartDigest,
+                        managedAcquireDelegation: executionAuthorization.binding.managedAcquireDelegation,
+                        authentication: { authenticationAuthority: principal.authority,
+                            authenticationEvidence: principal.authenticationEvidence },
+                        requestEnvelopeDigest: executionAuthorization.binding.requestEnvelopeDigest,
+                        input: { input: projected.input, continuationPresent: projected.continuationPresent, requestId: request.envelope.requestId } });
+                }
             } catch (error) {
                 const cause = error instanceof ExternalActionAdmissionUnexpectedError ? error.cause : error;
                 if (cause instanceof ApiTokenOperationError) return createPlacementError({

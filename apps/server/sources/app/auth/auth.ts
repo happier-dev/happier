@@ -88,13 +88,14 @@ import { buildMachineAdmissionFactsSelect } from "@/app/machines/machineAccess";
 import { decodeMachineStoredContent, withMachineContentSelect } from "@/storage/sessionMachineStoredContent";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
-import { DECISION_ACTION_IDS } from '@happier-dev/protocol/actions/decisionAuthority';
+import { computeActionInputApprovalDigestV1, DECISION_ACTION_IDS } from '@happier-dev/protocol/actions/decisionAuthority';
 import { isApiTokenStatementCurrentV2, readUnverifiedEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { EMBED_SESSION_BINDING_REQUIRED_ERROR, type AccountApiTokenApprovalProfileUpdateV1, type AccountApiTokenDeploymentInputV1, type AccountApiTokensReapplyProfileHttpInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import type { EmbedSessionRecipientStateV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
 import { resolveApiTokenDeploymentGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectExternalActionSessionPluginChildV1, projectExternalActionProjectSessionDefaultsAdmissionV1, projectExternalActionProjectSourceCheckoutIdV1, projectExternalActionProjectSourceSetupReadV1, projectExternalActionGitHubAppCloneSelectionV1, projectExternalActionInPlaceWorkspaceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readExternalActionBindingAuthority, verifyExternalActionMachineRequestV1, type HandoffFiniteCarrierClaimV1Schema, type OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS as HANDOFF_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -1398,6 +1399,22 @@ class AuthModule {
         if ('verifiedPresentSessionInput' in input) throw refuse('verified_present_session_input_supplied');
         const presentAccountInput = context.verifiedPresentAccountCredential === true && envelope !== undefined
             && !envelope.pluginInvocation && 'authentication' in input && !input.approvalDecisionAdmission && !input.homeMcp;
+        let managedPersonStartDigest: string | undefined;
+        if (presentAccountInput && input.actionId === MANAGED_ACQUIRE_ACTION_ID_V1
+            && input.authentication.kind === 'account' && !managedAcquireDelegation
+            && isOriginalExternalActionCustody(input) && input.target.kind === 'machine'
+            && input.target.machineId === input.machineId && bindingIdentity.custodianAccountId === input.accountId) {
+            // Carry the person's exact App Start into enrollment.
+            const { readExternalActionManagedAcquireAdmission } = await import('./externalActionManagedAdmission');
+            const pressed = readExternalActionManagedAcquireAdmission(envelope);
+            const review = pressed && resolveManagedAcquireReviewV1(pressed.input);
+            if (pressed && review && review.homeId === input.serverIdentityId && review.controller?.machineId === input.machineId
+                && review.controller.installationId === bindingIdentity.installationId) {
+                managedPersonStartDigest = computeActionInputApprovalDigestV1(MANAGED_ACQUIRE_ACTION_ID_V1, {
+                    input: pressed.input, continuationPresent: pressed.continuationPresent,
+                });
+            }
+        }
         const verifiedPresentSessionInput = presentAccountInput && isOriginalSessionInputExternalActionCustody(input);
         // The app addresses a message to the computer, and sealed input doesn't show Home the Session. Only the person's
         // own computer may name it: on somebody else's, that computer could claim the message for another Session.
@@ -1597,7 +1614,7 @@ class AuthModule {
             const workSignInId = startingSignInId === undefined ? undefined
                 : await inTx(tx => ensureOtherComputerSignInInTx(tx, supplied.accountId, supplied.machineId));
             return this.issueExternalActionExecutionAuthorization({ ...supplied, ...browserAdmission },
-                bindingAdmission.deploymentReadArtifactIds, workSignInId, presentOwnMachineSessionInput, signedInArtifactLink);
+                bindingAdmission.deploymentReadArtifactIds, workSignInId, presentOwnMachineSessionInput, signedInArtifactLink, managedPersonStartDigest);
         }
         // A verified assigned Run spends its signed admission; revocation is
         // considered when admitting the next job, not again for each finite leaf.
@@ -1693,6 +1710,7 @@ class AuthModule {
         requesterSignInId?: string,
         presentOwnMachineSessionInput = false,
         signedInArtifactLink?: true,
+        managedPersonStartDigest?: string,
     ): Promise<ExternalActionExecutionAuthorizationV1> {
         if (!this.externalActionExecutionAuthorizationTokens) throw new Error('Auth module not initialized');
         const token = await this.externalActionExecutionAuthorizationTokens.generator.new({
@@ -1702,6 +1720,7 @@ class AuthModule {
                 ...(deploymentReadArtifactIds ? { deploymentReadArtifactIds } : {}),
                 ...(signedInArtifactLink ? { signedInArtifactLink } : {}),
                 ...(presentOwnMachineSessionInput ? { presentOwnMachineSessionInput: true } : {}),
+                ...(managedPersonStartDigest ? { managedPersonStartDigest } : {}),
                 ...(requesterSignInId ? { sid: requesterSignInId } : {}) },
         });
         return { v: 1, token: ExternalActionExecutionAuthorizationV1Schema.shape.token.parse(token), binding };
@@ -1838,6 +1857,7 @@ class AuthModule {
         deploymentReadArtifactIds?: readonly string[];
         requesterSignInId?: string;
         presentOwnMachineSessionInput?: true;
+        managedPersonStartDigest?: string;
         signedInArtifactLink?: true;
     }> | null> {
         if (!this.externalActionExecutionAuthorizationTokens) {
@@ -1858,7 +1878,10 @@ class AuthModule {
                 || !artifactIds.every((id: unknown): id is string => typeof id === 'string'))) return null;
             const sid = extras?.sid;
             if (sid !== undefined && (typeof sid !== "string" || !sid)) return null;
-            return { binding: binding.data, ...(artifactIds ? { deploymentReadArtifactIds: artifactIds } : {}),
+            const managedPersonStartDigest = extras?.managedPersonStartDigest;
+            if (managedPersonStartDigest !== undefined && (typeof managedPersonStartDigest !== 'string' || !managedPersonStartDigest)) return null;
+            return { binding: binding.data, ...(managedPersonStartDigest ? { managedPersonStartDigest } : {}),
+                ...(artifactIds ? { deploymentReadArtifactIds: artifactIds } : {}),
                 ...(extras?.signedInArtifactLink === true ? { signedInArtifactLink: true as const } : {}),
                 ...(extras?.presentOwnMachineSessionInput === true ? { presentOwnMachineSessionInput: true as const } : {}),
                 ...(sid ? { requesterSignInId: sid } : {}) };

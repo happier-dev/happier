@@ -6,6 +6,8 @@ import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryp
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readSessionPresetControllerV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { ExternalActionSessionPresetAcquisitionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { canHomeStartManagedMachine, isManagedMachineObservedAsleep, isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
 import { ManagedAdmissionPresetContentV1Schema, resolveManagedAcquireReviewV1, managedWorkspaceAttachmentIdV1, type ManagedAdmissionInputV1, type ManagedAdmissionOutputV1, type ManagedAdmissionPresetContentV1, type ManagedPresetAcquireInputWithoutRevisionV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -158,6 +160,8 @@ export function workflowRunSandboxClaimWhere(runId: string, requesterAccountId: 
 type ManagedAcquireParams = Readonly<{
     custodianAccountId: string;
     requesterAccountId: string;
+    /** Exact Start from the verified App root. */
+    personStartDigest?: string;
     /** Verified Home binding; fresh delegated admission cannot inherit Session-source authority. */
     managedAcquireDelegation?: true;
     /** Exact scope consumed from a verified reviewed Session child, never request input. */
@@ -250,6 +254,12 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
             && sameManagedInput(params.sessionPresetAcquisition.selection, request.input.selection)
             && sameManagedInput(readSessionPresetControllerV1(params.sessionPresetAcquisition), review.controller);
         const crossAccount = params.custodianAccountId !== params.requesterAccountId;
+        const ownControllerStart = !crossAccount && review.controller ? params.personStartDigest : undefined;
+        if (ownControllerStart && ownControllerStart !== computeActionInputApprovalDigestV1(MANAGED_ACQUIRE_ACTION_ID_V1, {
+            input: request.input, continuationPresent: request.continuationPresent,
+        })) {
+            throw new ManagedMachineError('request_conflict');
+        }
         const attaching = request.input.selection.kind === 'one-off' && request.input.selection.attachWorkspace === true;
         const prepared = request.preparedAttachment;
         if (attaching ? !prepared || !review.controller || request.continuationPresent
@@ -548,6 +558,9 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
                 const scopeChoice = request.input.creationScopeRetention;
                 const creationScopeRetention = scopeChoice ? { ...scopeChoice } : undefined;
                 const admittedInput = { ...admittedInputIdentity(preset.revision),
+                    ...(ownControllerStart && !selected.delegated && selected.preset.owner.kind === 'account'
+                        && selected.preset.owner.accountId === params.requesterAccountId && !homeProvided && !homeCreation
+                        ? { controllerFullEnrollment: true as const } : {}),
                     ...(guestCli ? { guestCli } : {}),
                     enrollmentAccountId: params.requesterAccountId,
                     ...(creationScopeRetention ? { creationScopeRetention } : {}),
@@ -700,6 +713,7 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
                 homeId: canonical.homeId, custodianAccountId: canonical.custodianAccountId,
                 controllerMachineId: canonical.controller?.machineId ?? null, controllerInstallationId: canonical.controller?.installationId ?? null,
                 admittedActionRequestId: request.requestId, admittedInput: { ...admittedInputIdentity(),
+                    ...(ownControllerStart ? { controllerFullEnrollment: true as const } : {}),
                     ...(guestCli ? { guestCli } : {}),
                     ...(!canonical.reviewedFacts ? { acquireProvisioner: {
                         provisioner: declaration.provisioner, accountAcquire: declaration.accountAcquire,

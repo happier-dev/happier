@@ -58,10 +58,9 @@ export async function readManagedEnrollmentAccessInTx(tx: Tx, origin: StoredMana
         select: { cloudMachineDefaultAccess: true } }) : enrollmentAccount;
     const accessClass = account.cloudMachineDefaultAccess === 'full' ? 'full' as const : 'restricted' as const;
     const unattendedSignIn = !member && accessClass !== 'full' ? null : memberSignIn;
-    // Full custody pairs through the admitted controller for known local provisioning and for an
-    // opaque preset, whose declaration Home cannot read. Cloud and unknown billing keep the present user.
     return { accessClass, unattendedSignIn, controllerPairingAllowed: accessClass === 'full'
-        && (declaration?.billing.location === 'local' || !row || isStoredOpaquePresetMachine(row)) };
+        && (declaration?.billing.location === 'local' || !row || isStoredOpaquePresetMachine(row)
+            || admission?.controllerFullEnrollment === true) };
 }
 
 /** This private lookup follows the already authenticated and validated controller enrollment origin. */

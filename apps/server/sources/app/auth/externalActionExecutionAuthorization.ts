@@ -1846,6 +1846,8 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
     artifactPublicShare?: true;
     /** Home-private revocation selector verified with the scoped worker proof. */
     requesterSignInId?: string;
+    /** Home-private consent for the exact managed acquisition operands. */
+    managedPersonStartDigest?: string;
     /** This exact installed seed was admitted at Home ingress. */
     workspaceSyncSeedAdmission?: WorkspaceSyncSeedAdmission;
     /** Cached target-bootstrap writer/target admission for reuse within the same socket RPC invocation. */
@@ -2988,7 +2990,7 @@ async function verifyCommon(
 
     const claims = await auth.verifyExternalActionExecutionAuthorizationClaims(proof.authorizationToken);
     if (!claims) return refuseExternalActionExecutionRequest('authorization_token', proof);
-    const { binding, deploymentReadArtifactIds, requesterSignInId, signedInArtifactLink } = claims;
+    const { binding, deploymentReadArtifactIds, requesterSignInId, signedInArtifactLink, managedPersonStartDigest } = claims;
     const refuse =(phase: ExternalActionAuthorizationRefusalPhase, reason?: DeploymentChildHttpRefusalReason) => refuseExternalActionExecutionRequest(phase, proof, undefined,
         { rootActionId: binding.actionId, effectActionId: effectActionId.data }, reason);
     let requesterOperationRead: VerifiedSignedChildRequest['signedChildPurpose']['requesterOperationRead'];
@@ -3422,6 +3424,8 @@ async function verifyCommon(
 
 
     const reviewedAdmission = {
+        ...(managedPersonStartDigest && acquireAdmissionRequest && effectActionId.data === MANAGED_ACQUIRE_ACTION_ID_V1
+            ? { managedPersonStartDigest } : {}),
         ...(managedExecWake ? { managedExecWakeRequestId: managedExecWake.requestId } : {}),
         ...(domainPurpose ? { deploymentDomainPurpose: domainPurpose } : {}),
         ...(actionMaterialAdmission ? { actionMaterialAdmission } : {}),

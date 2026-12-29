@@ -205,6 +205,7 @@ declare module 'fastify' {
         externalActionSessionAccessAdmitted?: true;
         /** Exact immutable binding admitted by the installed execution proof. */
         externalActionExecutionAuthorizationBinding?: ExternalActionExecutionAuthorizationBindingV1;
+        externalActionManagedPersonStartDigest?: string;
         /** Exact native child packet already verified by the template HTTP purpose owner. */
         /** Exact native Apply consent consumed by the authorization issuer. */
         /** Immutable caller input ceiling from verified invocation admission, not a later PAT grant. */
