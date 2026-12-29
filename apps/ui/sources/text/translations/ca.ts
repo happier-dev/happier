@@ -16321,7 +16321,7 @@ settingsSession: {
             deviceTtsDetail: 'Dispositiu',
             daemonInference: {
                 execution: {
-                    title: 'Execució neural local',
+                    title: "On s’executa",
                     subtitle: "Tria si la veu neural local s’executa en aquest dispositiu o a la teva màquina.",
                     options: {
                         auto: 'Automàtic',

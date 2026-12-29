@@ -17274,7 +17274,7 @@ settingsSession: {
             deviceTtsDetail: 'Gerät',
             daemonInference: {
                 execution: {
-                    title: 'Ausführung von lokal neuronal',
+                    title: "Wo es läuft",
                     subtitle: "Wähl, ob lokale neuronale Sprache auf diesem Gerät oder auf deinem Rechner läuft.",
                     options: {
                         auto: 'Auto',

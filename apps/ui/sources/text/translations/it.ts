@@ -17434,7 +17434,7 @@ settingsSession: {
       deviceTtsDetail: "Dispositivo",
       daemonInference: {
         execution: {
-          title: "Esecuzione neurale locale",
+          title: "Dove gira",
           subtitle: "Scegli se la voce neurale locale gira su questo dispositivo o sulla tua macchina.",
           options: { auto: "Automatico", device: "Questo dispositivo", daemon: "Su una macchina" },
         },

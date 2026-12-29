@@ -147,16 +147,22 @@ export const VoicePipelineCard = React.memo(function VoicePipelineCard(props: Vo
 
 /**
  * The pipeline's readiness without its steps (lab v12): inside a chosen mode or engine row, whose choice rows already
- * name what hears, thinks and speaks. Each open fact keeps its message and the one action that fixes it; a ready
- * pipeline draws nothing but its own rows.
+ * name what hears, thinks and speaks. Each open fact keeps its message and the one action that fixes it; when more
+ * than one is open, a step's fact says which part it belongs to. A ready pipeline draws nothing but its own rows.
  */
 export function VoicePipelineReadinessFacts(props: Pick<VoicePipelineCardProps, 'status' | 'steps' | 'serviceReadiness' | 'children' | 'testID'>) {
-    const facts = props.steps.flatMap((step) => (step.readiness ? [{ key: step.key, readiness: step.readiness }] : []));
+    const facts: { key: string; part?: string; readiness: VoicePipelineStepReadiness }[] = props.steps.flatMap((step) => (
+        step.readiness ? [{ key: step.key, part: step.roleLabel, readiness: step.readiness }] : []));
     if (props.serviceReadiness) facts.push({ key: 'service', readiness: props.serviceReadiness });
     if (facts.length === 0 && !props.children) return null;
     return (
         <View testID={props.testID} style={styles.factsOnly}>
-            {facts.map((fact) => <StepReadiness key={fact.key} readiness={fact.readiness} />)}
+            {facts.map((fact) => (
+                <View key={fact.key}>
+                    {fact.part && facts.length > 1 ? <Text style={styles.role}>{fact.part}</Text> : null}
+                    <StepReadiness readiness={fact.readiness} />
+                </View>
+            ))}
             {props.children}
         </View>
     );

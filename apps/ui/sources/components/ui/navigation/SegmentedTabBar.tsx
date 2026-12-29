@@ -4,7 +4,7 @@ import { themeSurfaceDataSet, type SurfaceAddress } from '@happier-dev/plugin-ui
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { tabBarLabelPaint } from './tabBarPaint';
 import type { Theme } from '@/theme';
-import { I18nManager, Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from 'react-native';
+import { Dimensions, I18nManager, Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from 'react-native';
 import type { PressableProps, StyleProp, TextStyle, ViewStyle } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -55,7 +55,7 @@ import { useHorizontalScrollEdgeMask } from '@/components/ui/scroll/useHorizonta
 
 import { resolveSegmentedTabFit, type SegmentedTabFit } from './segmentedTabFit';
 import { t } from '@/text';
-import { usePresentationWindowDimensions } from '@/utils/platform/responsive';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 
 /**
  * The glyph size for an icon-only segmented bar.
@@ -151,7 +151,8 @@ export type SegmentedTab<T extends string = string> = Readonly<{
     /**
      * What this view is set to now, under its name (a pipeline stage's chosen engine: "Parakeet v3" · "on-device").
      * The name becomes a quiet line with its glyph, the value leads, and its qualifier stays quieter still (lab v12
-     * Hear · Think · Speak). Announced with the name. A bar draws it when any of its tabs carries one.
+     * Hear · Think · Speak). Announced with the name. A bar draws it when any of its tabs carries one; where a page
+     * row stacks (a phone), its segments become full-width rows, name beside value, so real values read whole.
      */
     summary?: Readonly<{ value: string; qualifier?: string }>;
 }>;
@@ -508,13 +509,23 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingHorizontal: HAPPIER_SEGMENTED_METRICS.segmentPaddingTightPx,
     },
     // A summarized segment reads as two lines from its leading edge: the name, then its value (lab v12 `.hts`).
+    // It fills its segment, so every name starts on one line however far a neighbour's value wraps.
     tabSurfaceSummary: {
+        flexGrow: 1,
         alignItems: 'stretch',
+        justifyContent: 'flex-start',
         paddingTop: theme.space.s6,
         paddingBottom: theme.space.s8,
         paddingHorizontal: theme.space.s10,
     },
     summaryCaption: { alignItems: 'flex-start', gap: theme.space.s2, minWidth: 0 },
+    // The stacked form: one full-width row per segment, the names in one column and the values in the next.
+    tabRowStacked: { flexDirection: 'column' },
+    tabFrameStacked: { flexGrow: 0, flexBasis: 'auto' },
+    summaryCaptionStacked: { flexDirection: 'row', gap: theme.space.s12 },
+    // As tall as the value's first line, so the two read as one line.
+    summaryNameColumn: { width: '34%', minHeight: HAPPIER_TYPE_SCALE.label.lineHeight },
+    summaryValueColumn: { flex: 1, minWidth: 0, gap: theme.space.s2 },
     summaryIcon: { alignItems: 'center', justifyContent: 'center' },
     summaryName: { flexShrink: 1, color: theme.colors.text.secondary },
     summaryNameActive: { color: theme.colors.text.primary },
@@ -739,9 +750,6 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
     // A bar drawn in a read-only field (R4-2) shows its choice at full ink, announces read-only, and takes no press,
     // key or focus. Disabled keeps its own meaning and wins.
     const readOnly = useHappierFieldReadOnly() && !disabled;
-    // Every segmented bar slides one shared thumb to the choice (ui-craft: the indicator follows the
-    // choice rather than cross-fading between separate highlights); pills have no track to slide in.
-    const slidingThumb = !pills;
     const valueChoice = props.role === 'radiogroup';
     const inherited = props.valueSource === 'inherited' && !pills && !plain;
     const contentSized = pills || plain || props.segmentSizing === 'content';
@@ -751,6 +759,13 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
     // Page tabs keep both: the glyph leads its label.
     // A bar of summaries keeps each name beside its glyph, above the value it summarizes.
     const summarized = !plain && !pills && props.tabs.some((tab) => tab.summary !== undefined);
+    const [rowWidth, setRowWidth] = React.useState<number | null>(null);
+    // The window stands in until the bar is measured, so a phone opens on its rows.
+    const stacked = summarized && (rowWidth ?? Dimensions.get('window').width) < PAGE_LIST_METRICS.rowStackBelowWidthPx;
+    // Every segmented bar slides one shared thumb to the choice (ui-craft: the indicator follows the
+    // choice rather than cross-fading between separate highlights); pills have no track to slide in, and
+    // stacked rows have no shared line to slide along.
+    const slidingThumb = !pills && !stacked;
     const iconOnly = !plain && !summarized && props.iconPlacement !== 'leading' && props.tabs.length > 0 && props.tabs.every((tab) => tab.icon != null);
     const scrolls = props.overflow === 'scroll';
     const overflow = props.overflow === 'scroll' ? undefined : props.overflow;
@@ -768,7 +783,6 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
     const keep = valueChoice ? -1 : rowTabs.findIndex((tab) => isHappierTabSelected(props.activeTabId, tab.id));
     const hasOverflowActions = (overflow?.actions?.length ?? 0) > 0;
     const reserveMore = hasOverflowActions || overflowItems?.some((tab) => tab !== promoted) === true;
-    const [rowWidth, setRowWidth] = React.useState<number | null>(null);
     const [measured, setMeasured] = React.useState<Readonly<Record<string, number>>>({});
     const recordMeasure = React.useCallback((key: string, event: LayoutChangeEvent) => {
         const width = event.nativeEvent.layout.width;
@@ -907,16 +921,17 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
             currentIndex: tabIndex,
             key,
             rtl: I18nManager.isRTL,
+            orientation: stacked ? 'vertical' : 'horizontal',
         });
         if (nextIndex === null || visibleTabs.length === 0) return;
         event?.preventDefault?.();
         activateTabAt(nextIndex, nextIndex !== tabIndex);
-    }, [activateTabAt, props.disabled, readOnly, visibleTabs]);
+    }, [activateTabAt, props.disabled, readOnly, stacked, visibleTabs]);
 
     return (
         <View
             style={[styles.container, contentSized && !overflow ? styles.containerContent : null]}
-            onLayout={overflow ? (event) => {
+            onLayout={overflow || summarized ? (event) => {
                 const width = event.nativeEvent.layout.width;
                 setRowWidth((current) => (current === width ? current : width));
             } : undefined}
@@ -987,8 +1002,10 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                     role={valueChoice ? 'radiogroup' : 'tablist'}
                     readOnly={readOnly}
                     accessibilityLabel={props.accessibilityLabel}
+                    vertical={stacked}
                     style={[
                         styles.tabRow,
+                        stacked ? styles.tabRowStacked : null,
                         contentSized ? styles.tabRowContent : null,
                         plain ? styles.tabRowPlain : null,
                         plainCompact ? styles.tabRowPlainCompact : null,
@@ -1064,6 +1081,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                 styles.tabFrame,
                                 contentSized ? styles.tabFrameContent : null,
                                 labelSized ? styles.tabFrameLabel : null,
+                                stacked ? styles.tabFrameStacked : null,
                                 HAPPIER_FOCUS_RING_DELEGATED_STYLE,
                                 readOnly && Platform.OS === 'web' ? HAPPIER_READ_ONLY_WEB_CURSOR_STYLE : null,
                             ]}
@@ -1114,22 +1132,26 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                 {plain ? (
                                     <PlainTabCaption surfaceState={surfaceStateFor(tab)} tab={tab} icon={showIcons} count={fit.counts || tab.countTone !== undefined} active={active} label={!glyphOnly} plainCompact={plainCompact} />
                                 ) : summarized ? (
-                                    <View style={styles.summaryCaption}>
-                                        <View style={styles.tabCaption}>
+                                    <View style={[styles.summaryCaption, stacked ? styles.summaryCaptionStacked : null]}>
+                                        <View style={[styles.tabCaption, stacked ? styles.summaryNameColumn : null]}>
                                             {tab.icon ? <View {...{ dataSet: themeSurfaceDataSet('tab-bar', 'icon', surfaceState) }}
                                                 style={styles.summaryIcon}>{chosenTabIcon(tab.icon, active, theme)}</View> : null}
                                             <Text variant="meta" numberOfLines={1}
                                                 style={[styles.summaryName, active ? styles.summaryNameActive : null]}>{tab.label}</Text>
                                         </View>
                                         {tab.summary ? (
-                                            // Real values ("This device's speech") outgrow a third of the row, on phones most of all:
-                                            // the value keeps two lines and the qualifier sits under it, so neither ellipsizes the other.
-                                            <SummaryValueText value={tab.summary.value} style={styles.summaryValue} />
-                                        ) : null}
-                                        {tab.summary?.qualifier ? (
-                                            <Text variant="micro" style={styles.summaryQualifier}>
-                                                {tab.summary.qualifier}
-                                            </Text>
+                                            // Real values ("This device's speech") outgrow a third of the row: the value keeps two
+                                            // lines and the qualifier sits under it, so neither ellipsizes the other.
+                                            <View style={stacked ? styles.summaryValueColumn : styles.summaryCaption}>
+                                                <Text variant="label" numberOfLines={2} ellipsizeMode="tail" style={styles.summaryValue}>
+                                                    {tab.summary.value}
+                                                </Text>
+                                                {tab.summary.qualifier ? (
+                                                    <Text variant="micro" style={styles.summaryQualifier}>
+                                                        {tab.summary.qualifier}
+                                                    </Text>
+                                                ) : null}
+                                            </View>
                                         ) : null}
                                     </View>
                                 ) : iconOnly ? (
@@ -1207,12 +1229,14 @@ function SegmentedTabRow(props: Readonly<{
     role: 'tablist' | 'radiogroup';
     accessibilityLabel?: string;
     readOnly: boolean;
+    vertical: boolean;
     style: React.ComponentProps<typeof View>['style'];
     children: React.ReactNode;
 }>) {
     return (
         <View style={props.style} accessibilityRole={props.role} accessibilityLabel={props.accessibilityLabel}
-            {...(props.readOnly ? ({ 'aria-readonly': true } as Record<string, unknown>) : {})}>
+            {...(props.readOnly ? ({ 'aria-readonly': true } as Record<string, unknown>) : {})}
+            {...(props.vertical ? ({ 'aria-orientation': 'vertical' } as Record<string, unknown>) : {})}>
             {props.children}
         </View>
     );
@@ -1544,20 +1568,3 @@ function SegmentedTabOverflowMore<T extends string>(props: Readonly<{
 }
 
 export const SegmentedTabBar = React.memo(SegmentedTabBarInner) as typeof SegmentedTabBarInner;
-
-/** A phone this narrow or narrower sets a summary value one type step smaller and lets it take a third line. */
-const SUMMARY_VALUE_NARROW_WINDOW_PX = 420;
-
-/**
- * A summarized segment's value. On a narrow phone a third of the row is about 75 px, so the value drops one type step
- * (`label` → `body`) and may take a third short line: a real engine name ("This device's speech") reads whole instead
- * of clipping. Only summary bars mount it, so only they follow the window width.
- */
-function SummaryValueText(props: Readonly<{ value: string; style: StyleProp<TextStyle> }>) {
-    const narrow = usePresentationWindowDimensions().width <= SUMMARY_VALUE_NARROW_WINDOW_PX;
-    return (
-        <Text variant={narrow ? 'body' : 'label'} numberOfLines={narrow ? 3 : 2} ellipsizeMode="tail" style={props.style}>
-            {props.value}
-        </Text>
-    );
-}

@@ -17498,7 +17498,7 @@ settingsSession: {
       deviceTtsDetail: "デバイス",
       daemonInference: {
         execution: {
-          title: "ローカルニューラル実行",
+          title: "どこで動かすか",
           subtitle: "ローカルニューラル音声を、この端末で実行するか、お使いのマシンで実行するかを選びます。",
           options: { auto: "自動", device: "このデバイス", daemon: "マシン上" },
         },

@@ -17037,7 +17037,7 @@ settingsSession: {
       deviceTtsDetail: "Urządzenie",
       daemonInference: {
         execution: {
-          title: "Lokalne wykonanie neuronowe",
+          title: "Gdzie działa",
           subtitle: "Wybierz, czy lokalny głos neuronowy działa na tym urządzeniu, czy na Twojej maszynie.",
           options: { auto: "Automatycznie", device: "To urządzenie", daemon: "Na maszynie" },
         },

@@ -16736,7 +16736,7 @@ settingsSession: {
       },
       daemonInference: {
         execution: {
-          title: "本地神经执行",
+          title: "在哪里运行",
           subtitle: "选择本地神经语音在此设备上运行，还是在你的机器上运行。",
           options: { auto: "自动", device: "此设备", daemon: "在机器上" },
         },

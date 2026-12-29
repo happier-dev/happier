@@ -90,6 +90,46 @@ it('keeps speech execution locations readable in equal-width stage tabs', async 
     }
 });
 
+it('stacks summarized stages into rows on a phone, where the arrows that point at them move the choice', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    const chosen: string[] = [];
+    const tabs = [
+        { id: 'hear', label: 'Hören', summary: { value: 'Happier-Sprachmodell', qualifier: 'Auf deinem Voice-Rechner' } },
+        { id: 'think', label: 'Denken', summary: { value: 'google/gemini-3.5-flash-lite', qualifier: 'OpenCode' } },
+        { id: 'speak', label: 'Sprechen', summary: { value: 'Stimme dieses Geräts' } },
+    ];
+    const press = (stage: string, key: string) => act(async () => {
+        host.querySelector(`[data-testid="stages:${stage}"]`)!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    });
+    try {
+        const at = async (width: number) => {
+            await act(async () => root.render(
+                <View style={{ width }}>
+                    <SegmentedTabBar tabs={tabs} activeTabId="hear" onSelectTab={(id) => { chosen.push(id); }} testIDPrefix="stages" />
+                </View>,
+            ));
+            return measureWebLayout(host, { viewport: { width, height: 400 }, settle: replay => act(replay), texts: ['Sprechen', 'Happier-Sprachmodell'] });
+        };
+        const phone = await at(310);
+        expect(phone.rect('stages:think').top).toBeGreaterThanOrEqual(phone.rect('stages:hear').bottom);
+        for (const text of ['Sprechen', 'Happier-Sprachmodell']) {
+            expect(phone.textRects(text)).toHaveLength(1);
+            expect(phone.textRects(text)[0]!.clipped).toBe(false);
+        }
+        await press('hear', 'ArrowDown');
+        expect(chosen).toEqual(['think']);
+        const wide = await at(620);
+        expect(wide.rect('stages:think').top).toBe(wide.rect('stages:hear').top);
+        await press('hear', 'ArrowRight');
+        expect(chosen).toEqual(['think', 'think']);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
 it('owns selected gradient paint on the addressed tab so authored background replaces it', async () => {
     const host = document.createElement('div');
     document.body.append(host);

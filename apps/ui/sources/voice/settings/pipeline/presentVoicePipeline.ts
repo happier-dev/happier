@@ -144,6 +144,18 @@ function presentReadiness(readiness: VoiceRoleReadiness, translate: Translate, p
     };
 }
 
+type ReadinessPresentation = VoicePipelineStepPresentation['readiness'];
+
+function isSameFact(left: ReadinessPresentation, right: ReadinessPresentation | undefined): boolean {
+    return Boolean(left && right) && left!.progress === null && right!.progress === null
+        && left!.message === right!.message && left!.recoveryAction === right!.recoveryAction;
+}
+
+/** Voice has one machine: whatever is wrong with it or its route is one cause with one fix, however many steps use it. */
+function isVoiceMachineCause(code: VoiceRoleReadiness['code']): boolean {
+    return code.startsWith('execution_machine_') || code.startsWith('daemon_');
+}
+
 export function presentVoicePipeline(
     pipeline: VoiceSettingsPipeline,
     translate: Translate,
@@ -175,12 +187,15 @@ export function presentVoicePipeline(
         serviceStep?.placement.kind === 'machine' ? serviceStep.placement.machineName : undefined) : null;
     const needYou = steps.filter((step) => step.readiness?.tone === 'blocked').length;
     const toSetUp = steps.some((step) => step.readiness?.tone === 'needs_setup');
-    // One cause, one line: when every step says the same thing (their one machine is offline), the card
-    // says it once and the steps stay quiet.
-    const stepFacts = steps.map((step) => step.readiness);
-    const shared = stepFacts.length > 1 && stepFacts.every((fact) => fact && fact.progress === null
-        && fact.message === stepFacts[0]!.message && fact.recoveryAction === stepFacts[0]!.recoveryAction) ? stepFacts[0]! : null;
-    const shownSteps = shared ? steps.map((step) => ({ ...step, readiness: null })) : steps;
+    // One cause, one line: when every step says the same thing, or some of them wait for the one Voice machine,
+    // the card says it once and those steps stay quiet. Any other cause two steps share is each step's own (its
+    // model, its key) and leads to its own fix, so it stays with the step.
+    const shared = steps.map((step) => step.readiness).find((fact) => {
+        const count = steps.filter((step) => isSameFact(step.readiness, fact)).length;
+        return count > 1 && (count === steps.length || isVoiceMachineCause(fact!.code));
+    }) ?? null;
+    const shownSteps = shared
+        ? steps.map((step) => (isSameFact(step.readiness, shared) ? { ...step, readiness: null } : step)) : steps;
     // One message per state: a step that already says the service's fact keeps it, the card line is not repeated.
     const card = shared ?? (serviceFact && steps.some((step) => step.readiness?.message === serviceFact.message
         && step.readiness.recoveryAction === serviceFact.recoveryAction) ? null : serviceFact);

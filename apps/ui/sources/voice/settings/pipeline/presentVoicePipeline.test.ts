@@ -119,6 +119,28 @@ describe('presentVoicePipeline', () => {
         expect(presented.tone).toBe('waiting');
     });
 
+    it('says a missing Voice machine once when only some steps need it, and keeps their other facts', () => {
+        const missing = readiness('needs_setup', 'execution_machine_missing', 'select_execution_machine');
+        const pipeline = projectVoiceSettingsPipeline({ mode: 'conversations', providerId: 'p', steps: [
+            { ...hear, readiness: missing }, { ...think, readiness: missing },
+            { ...speak, readiness: readiness('needs_setup', 'credential_missing', 'open_provider_settings') },
+        ] });
+        const presented = presentVoicePipeline(pipeline, translate, missing, 'Local voice');
+        expect(presented.card).toMatchObject({ code: 'execution_machine_missing', recoveryAction: 'select_execution_machine' });
+        expect(presented.steps.map((step) => step.readiness?.code ?? null)).toEqual([null, null, 'credential_missing']);
+        expect(presented.tone).toBe('needs_setup');
+    });
+
+    it('keeps two steps apart that each miss their own speech model', () => {
+        const model = readiness('needs_setup', 'model_missing', 'install_model');
+        const pipeline = projectVoiceSettingsPipeline({ mode: 'conversations', providerId: 'p', steps: [
+            { ...hear, readiness: { ...model, role: 'conversation_stt' } }, { ...think, readiness: null }, { ...speak, readiness: model },
+        ] });
+        const presented = presentVoicePipeline(pipeline, translate, model, 'Local voice');
+        expect(presented.steps.map((step) => step.readiness?.role ?? null)).toEqual(['conversation_stt', null, 'conversation_tts']);
+        expect(presented.card).toBeNull();
+    });
+
     it('keeps a service-level fact no step carries', () => {
         const fact = readiness('needs_setup', 'runtime_missing', 'switch_provider');
         const pipeline = projectVoiceSettingsPipeline({ mode: 'conversations', providerId: 'p', steps: [

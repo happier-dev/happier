@@ -17209,7 +17209,7 @@ settingsSession: {
       deviceTtsDetail: "Dispositivo",
       daemonInference: {
         execution: {
-          title: "Ejecución neural local",
+          title: "Dónde se ejecuta",
           subtitle: "Elige si la voz neural local se ejecuta en este dispositivo o en tu máquina.",
           options: { auto: "Automático", device: "Este dispositivo", daemon: "En una máquina" },
         },

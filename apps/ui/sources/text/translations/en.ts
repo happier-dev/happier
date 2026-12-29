@@ -19169,7 +19169,7 @@ const enSettingsVoice = {
     deviceTtsDetail: 'Device',
     daemonInference: {
       execution: {
-        title: 'Local neural execution',
+        title: "Where it runs",
         subtitle:
           "Choose whether local neural voice runs on this device or on your machine.",
         options: {

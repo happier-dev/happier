@@ -14293,7 +14293,7 @@ settingsSession: {
             ttsProviderSubtitle: '選擇裝置 TTS、OpenAI 相容端點，或在你的機器上執行的本機神經 TTS',
             daemonInference: {
         execution: {
-          title: "本機神經執行",
+          title: "在哪裡執行",
           subtitle: "選擇本機神經語音在此裝置上執行，還是在你的機器上執行。",
           options: { auto: "自動", device: "此裝置", daemon: "在機器上" },
         },
