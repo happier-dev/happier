@@ -40,6 +40,7 @@ const rejectedPending = vi.fn();
 let snapshot: ScmWorkingSnapshot;
 let fetchProgressResponse: Promise<{ success: true }> | undefined;
 let fetchUpstreamOid: string | undefined;
+let incomingLogGate: Promise<void> | undefined;
 let actionsSettings: ReturnType<typeof normalizeActionsSettingsV1> | undefined;
 let answerUndoDescription: (() => unknown) | undefined;
 const rpc = vi.fn(async (method: string, _input: unknown) => {
@@ -52,7 +53,8 @@ const rpc = vi.fn(async (method: string, _input: unknown) => {
     }
     if (method === RPC_METHODS.SCM_LOG_LIST) {
         const oid = snapshot.branch.upstreamOid;
-        if ((_input as { range?: string }).range === 'incoming' && oid && fetchUpstreamOid) {
+        if ((_input as { range?: string }).range === 'incoming' && oid) {
+            await incomingLogGate;
             return { success: true, rangeApplied: true, entries: [{
                 sha: oid, shortSha: oid.slice(0, 7), subject: 'Incoming change', body: '',
                 authorName: 'Test Author', authorEmail: '', timestamp: Date.now(),
@@ -132,6 +134,7 @@ beforeEach(() => {
     answerUndoDescription = undefined;
     fetchProgressResponse = undefined;
     fetchUpstreamOid = undefined;
+    incomingLogGate = undefined;
     actionsSettings = undefined;
     snapshot = createSnapshot();
     snapshot = { ...snapshot,
@@ -325,6 +328,35 @@ describe('SessionRightPanelGitView (remote action visibility)', () => {
                 expect(screen.findHostByTestId(`scm-commit-entry-${oldUpstreamOid}`)).toBeNull();
             });
         } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('clears the previous branch’s incoming commits while the new branch loads', async () => {
+        const firstUpstreamOid = 'a'.repeat(40);
+        const secondUpstreamOid = 'b'.repeat(40);
+        snapshot = { ...snapshot, branch: {
+            ...snapshot.branch, ahead: 0, behind: 1, upstreamOid: firstUpstreamOid,
+        } };
+        const screen = await renderHeader();
+        const incomingLog = createDeferred<void>();
+        try {
+            await screen.pressByTestIdAsync('session-rightpanel-git-subtab:history');
+            await vi.waitFor(() => expect(screen.findHostByTestId(`scm-commit-entry-${firstUpstreamOid}`)).not.toBeNull());
+
+            incomingLogGate = incomingLog.promise;
+            snapshot = { ...snapshot, fetchedAt: snapshot.fetchedAt + 1, branch: {
+                ...snapshot.branch, head: 'feature', upstream: 'origin/feature', upstreamOid: secondUpstreamOid,
+            } };
+            await act(async () => {
+                storage.getState().updateSessionProjectScmSnapshot('s1', snapshot, runtime.serverId);
+            });
+            expect(screen.findHostByTestId(`scm-commit-entry-${firstUpstreamOid}`)).toBeNull();
+
+            await act(async () => { incomingLog.resolve(); });
+            await vi.waitFor(() => expect(screen.findHostByTestId(`scm-commit-entry-${secondUpstreamOid}`)).not.toBeNull());
+        } finally {
+            incomingLog.resolve();
             await screen.unmount();
         }
     });

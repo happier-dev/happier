@@ -23,24 +23,23 @@ export function useScmIncomingCommits(input: Readonly<{
     headOid: string | null;
     upstreamOid: string | null;
 }>): readonly ScmLogEntry[] | null {
-    const key = input.enabled && input.upstream && input.behind > 0
-        ? JSON.stringify([input.sessionId, input.serverId ?? null, input.upstream, input.behind, input.head, input.headOid, input.upstreamOid])
+    const { sessionId, serverId, behind, headOid, upstreamOid } = input;
+    const scopeKey = input.enabled && input.upstream && behind > 0
+        ? JSON.stringify([sessionId, serverId ?? null, input.head, input.upstream])
         : null;
-    const [loaded, setLoaded] = React.useState<readonly ScmLogEntry[] | null>(null);
-    const { sessionId, serverId, behind } = input;
+    const [loaded, setLoaded] = React.useState<{ scopeKey: string; entries: readonly ScmLogEntry[] | null } | null>(null);
     React.useEffect(() => {
-        if (!key) return;
+        if (scopeKey === null) return;
         let cancelled = false;
         void sessionScmLogList(sessionId, { limit: Math.min(behind, SCM_HISTORY_PAGE_SIZE), skip: 0, range: 'incoming' }, serverId)
             .then((response) => {
-                if (!cancelled) setLoaded(selectScmIncomingLogEntries(response));
+                if (!cancelled) setLoaded({ scopeKey, entries: selectScmIncomingLogEntries(response) });
             })
             .catch(() => {
                 if (!cancelled) setLoaded(null);
             });
         return () => { cancelled = true; };
-    }, [behind, key, serverId, sessionId]);
-    if (!key) return null;
-    // Keep the last answer while a newer read is in flight, so the dashed commits do not blink out on refresh.
-    return loaded;
+    }, [behind, headOid, scopeKey, serverId, sessionId, upstreamOid]);
+    // Keep the last answer while refreshing the same branch and upstream.
+    return scopeKey !== null && loaded?.scopeKey === scopeKey ? loaded.entries : null;
 }
