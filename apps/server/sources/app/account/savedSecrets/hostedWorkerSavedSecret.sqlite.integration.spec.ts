@@ -396,24 +396,35 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                 hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }],
             }),
         } });
-        const choices = (accountId: string) => inReadSnapshot(tx => listHostedCredentialResourcesInTx(tx, {
-            requesterAccountId: owner.id, purpose: 'growth_x_publish',
-            ref: { service: { pluginId: 'happier.social', localId: 'x' }, accountId },
-        }));
-        expect(await choices('provider-account-1')).toEqual({ resources: [{ resourceId, revision: 1, displayName: 'Social standalone', source: 'standalone' }] });
-        expect(await choices('another-account')).toEqual({ resources: [] });
+        const app = createAuthenticatedTestApp();
+        registerSavedSecretResourceRoutes(app);
+        const choices = async (accountId: string) => {
+            const response = await app.inject({ method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.hostedCredentials.list', 'POST'),
+                headers: { 'x-test-user-id': owner.id }, payload: { purpose: 'growth_x_publish',
+                    ref: { service: { pluginId: 'happier.social', localId: 'x' }, accountId } },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json<unknown>();
+        };
         const input = { requesterAccountId: owner.id, resourceId,
             purpose: 'growth_x_publish' as const, jobId: randomUUID(), expiresAt: new Date(Date.now() + 60_000),
             expectedTeamId: null, expectedAccountRef: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'provider-account-1' } };
-        expect(await acquireHostedSocialCredential(input)).toEqual({ ok: true, value: { grant } });
-        expect(await acquireHostedSocialCredential({ ...input, expectedAccountRef: { ...input.expectedAccountRef, accountId: 'another-account' } }))
-            .toEqual({ ok: false, error: 'cloud_credential_missing' });
-        await db.savedSecretResource.update({ where: { id: resourceId }, data: { revision: 2,
-            storedContent: encodePlainV1(resourceId, 'Social standalone', JSON.stringify({ ...JSON.parse(grant), expiresAtMs: Date.now() - 1 }), {
-                hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }],
-            }),
-        } });
-        expect(await acquireHostedSocialCredential(input)).toEqual({ ok: false, error: 'reauth_required' });
+        try {
+            expect(await choices('provider-account-1')).toEqual({ resources: [{ resourceId, revision: 1, displayName: 'Social standalone', source: 'standalone' }] });
+            expect(await choices('another-account')).toEqual({ resources: [] });
+            expect(await acquireHostedSocialCredential(input)).toEqual({ ok: true, value: { grant } });
+            expect(await acquireHostedSocialCredential({ ...input, expectedAccountRef: { ...input.expectedAccountRef, accountId: 'another-account' } }))
+                .toEqual({ ok: false, error: 'cloud_credential_missing' });
+            await db.savedSecretResource.update({ where: { id: resourceId }, data: { revision: 2,
+                storedContent: encodePlainV1(resourceId, 'Social standalone', JSON.stringify({ ...JSON.parse(grant), expiresAtMs: Date.now() - 1 }), {
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }],
+                }),
+            } });
+            expect(await acquireHostedSocialCredential(input)).toEqual({ ok: false, error: 'reauth_required' });
+            expect(await choices('provider-account-1')).toEqual({ resources: [] });
+        } finally {
+            await app.close();
+        }
     });
 
     it('refreshes one expired Plain Qualified Social credential through the canonical lease and staged CAS', async () => {
