@@ -162,6 +162,7 @@ export type TerminalPtyAgentLaunch = Readonly<{
   stdinPreamble?: Uint8Array;
   onOutput(bytes: Uint8Array): void;
   onExit(exit: Readonly<{ exitCode: number | null; signal: number | null }>): void;
+  onReplacementExit?(exit: Parameters<TerminalPtyAgentLaunch['onExit']>[0]): Promise<void>;
   /** The terminal took a new size (the host's screen model follows it). */
   onResize(cols: number, rows: number): void;
 }>;
@@ -1644,7 +1645,12 @@ export function createTerminalPtySessionManager(params: Readonly<{
     if (held.length !== 1) return false;
     // The held PTY's stop already waits for its process exit. A closed
     // carrier or a competing stop can return without that positive observation.
-    return (await requestStop({ terminalId: held[0]!.terminalId })).kind === 'exited';
+    const session = held[0]!;
+    const notify = session.agent?.onReplacementExit;
+    const stopped = await requestStop({ terminalId: session.terminalId });
+    if (stopped.kind !== 'exited') return false;
+    if (session.exit) await notify?.(session.exit);
+    return true;
   };
 
   const dispose: TerminalPtySessionManager['dispose'] = async (options) => {

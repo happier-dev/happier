@@ -14,7 +14,7 @@ export type JsonlFollowController = Readonly<{
     attach: (options?: Readonly<{ keepAlive?: boolean }>) => Promise<void>;
     detach: (options?: Readonly<{ keepAlive?: boolean }>) => Promise<void>;
     drainNow: () => Promise<void>;
-    dispose: (options?: Readonly<{ finalDrain?: boolean }>) => Promise<void>;
+    dispose: (options?: Readonly<{ finalDrain?: boolean; ended?: true }>) => Promise<void | boolean>;
     getPolicy: () => JsonlFollowPolicyV1;
 }>;
 
@@ -172,6 +172,17 @@ export function createJsonlFollowController(options: JsonlFollowControllerOption
                     source: options.source,
                     authorizeNativeOpen: options.authorizeNativeOpen,
                 });
+            }
+            if (disposeOptions?.ended === true && disposeOptions.finalDrain === true) {
+                disposed = true;
+                stopWatcher?.();
+                stopWatcher = null;
+                try {
+                    return await follower?.drainEndedFile() ?? false;
+                } finally {
+                    await stop();
+                    emitJsonlFollowerMetric(options.metrics, { type: 'controller_disposed' });
+                }
             }
             if (disposeOptions?.finalDrain === true) {
                 await follower?.drainNow();

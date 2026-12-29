@@ -880,7 +880,7 @@ export class ApiSessionClient extends EventEmitter {
         this.handoverSaveAbortController.abort();
         // A message the Agent never got goes back to the Home, which gives it to the next host.
         this.retireUndispatchedProviderInput();
-        if (this.socket?.connected) await Promise.allSettled([...this.pendingProviderInputSettlementWrites]);
+        await this.waitForConnectedProviderInputSettlements();
     });
     /** The Home refused this process's sign-in, which it keeps to its end: rows stored on this computer are sent by the next host. */
     private readonly homeRefusedAbortController = new AbortController();
@@ -6842,6 +6842,10 @@ export class ApiSessionClient extends EventEmitter {
                 }
             },
         });
+    }
+
+    async waitForConnectedProviderInputSettlements(): Promise<void> {
+        if (this.socket?.connected) await Promise.allSettled([...this.pendingProviderInputSettlementWrites]);
     }
 
     hasPendingProviderInput(localId: string): boolean {

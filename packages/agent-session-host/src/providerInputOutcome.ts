@@ -377,6 +377,7 @@ export function normalizeHostProviderInputOutcome(
                 reason: readNativeInputRejectionConfigBlock(outcome.diagnostic)
                     ?? (retiredUndispatched ? 'host_retired_before_dispatch'
                         : outcome.diagnostic?.code === 'invalid_prompt_text' ? outcome.diagnostic.code
+                        : outcome.diagnostic?.code === 'conditional_steer_unavailable' ? outcome.diagnostic.code
                         : outcome.retryable ? 'provider_unavailable_before_acceptance'
                         : outcome.diagnostic?.code === unavailableImageCode ? 'attachment_unavailable'
                         : 'provider_rejected_before_acceptance'),

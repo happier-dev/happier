@@ -157,7 +157,12 @@ export type AgentTranscriptFileFollowInput = Readonly<{
 export type AgentTranscriptFileFollowHandle = Readonly<{
   id: string;
   drainNow(options?: Readonly<{ timeoutMs?: number }>): Promise<void>;
-  close(options?: Readonly<{ finalDrain?: boolean; drainTimeoutMs?: number }>): Promise<void>;
+  close(options?: Readonly<{
+    finalDrain?: boolean;
+    drainTimeoutMs?: number;
+    /** For a confirmed ended writer, report whether the reader consumed the full file without a gap. */
+    onEndedDrain?: (complete: boolean) => void;
+  }>): Promise<void>;
 }>;
 
 export interface AgentTranscriptFileFollowService {
@@ -461,7 +466,13 @@ export type AgentTerminalHostService = Readonly<{
    * Wrapper exit alone does not prove native provider closure. */
   subscribeExit?(
     handle: TerminalHostHandle,
-    listener: (exit: Readonly<{ code: number | null; signal: string | null; nativeExited?: true }>) => void,
+    listener: (exit: Readonly<{
+      code: number | null;
+      signal: string | null;
+      nativeExited?: true;
+      /** The host confirmed its held Agent's exit for a planned replacement and awaits settlement. */
+      plannedReplacement?: true;
+    }>) => void | Promise<void>,
   ): Promise<Disposable | null>;
   captureInputState(handle: TerminalHostHandle): Promise<TerminalInputState | null>;
   controlPort(handle: TerminalHostHandle): Promise<TerminalControlPort | null>;

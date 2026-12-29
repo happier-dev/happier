@@ -6,6 +6,7 @@ import type {
 
 import { classifyClaudeUnifiedInjectionFailure } from './injectionFailurePolicy.js';
 import { normalizeClaudeUnifiedPromptIdentityText } from './promptIdentity.js';
+import type { ClaudeEndedTranscript, ClaudeTranscriptPromptEvidence } from './providerTranscript.js';
 
 export type ClaudeUnifiedInputState =
   | 'queued'
@@ -94,7 +95,9 @@ export type ClaudeUnifiedInputArbiter = Readonly<{
   claimPendingInputInterruptAndRun(localId: string): boolean;
   observePendingProviderAcceptanceTerminalFailure(
     rejection?: ClaudeUnifiedPromptTerminalRejection,
+    retainSubmittedSteers?: boolean,
   ): boolean;
+  observeTranscriptPromptEvidence(evidence: ClaudeTranscriptPromptEvidence): void;
   blockHeadBeforeProvider(rejection: Required<ClaudeUnifiedPromptTerminalRejection>): boolean;
   clearHeadBeforeProviderBlock(reason: ClaudeUnifiedPromptDeliveryBlockedReason): boolean;
   rejectHeadBeforeProvider(rejection: Required<ClaudeUnifiedPromptTerminalRejection>): boolean;
@@ -105,9 +108,9 @@ export type ClaudeUnifiedInputArbiter = Readonly<{
    */
   notifyTerminalComposerCleared(readinessAfterClear: TerminalInputReadinessV1): void;
   snapshot(): ClaudeUnifiedInputArbiterSnapshot;
-  retireAfterNativeExit(): readonly Readonly<{
+  retireAfterNativeExit(transcript?: ClaudeEndedTranscript): readonly Readonly<{
     input: TerminalPromptInput;
-    type: 'rejected_before_write' | 'possible_write';
+    type: 'provider_accepted' | 'steer_not_received' | 'rejected_before_write' | 'possible_write';
   }>[];
   dispose(): void;
 }>;
@@ -149,10 +152,16 @@ export type ClaudeUnifiedInputArbiterOptions = Readonly<{
   onPendingInputInterruptAndRunLocalIdChange?: (localId: string | null) => void;
 }>;
 
-type PendingProviderAcceptance = Readonly<{
+type PendingProviderAcceptance = {
   input: TerminalPromptInput;
   acceptance: ClaudeUnifiedPromptAcceptance;
-}>;
+  writeStartedAt: number;
+  transcriptEvidence?: {
+    binding: ClaudeTranscriptPromptEvidence['binding'];
+    enqueues: number;
+    accepted: boolean;
+  };
+};
 
 const PENDING_DELIVERY_NOTICE_MS = 120_000;
 const DEFAULT_INJECTION_RETRY_BASE_DELAY_MS = 250;
@@ -480,6 +489,19 @@ export function createClaudeUnifiedInputArbiter(
     ];
   }
 
+  function observeTranscriptPromptEvidence(evidence: ClaudeTranscriptPromptEvidence): void {
+    const text = normalizeClaudeUnifiedPromptIdentityText(evidence.text);
+    const matches = readProviderAcceptanceHolders().filter(({ input }) => promptTextMatchesQueuedInput(input, text));
+    if (matches.length !== 1) return;
+    const [holder] = matches;
+    if (holder.acceptance.acceptedAs !== 'in_flight_steer' || evidence.observedAtMs < holder.writeStartedAt) return;
+    if (holder.transcriptEvidence?.binding !== evidence.binding) {
+      holder.transcriptEvidence = { binding: evidence.binding, enqueues: 0, accepted: false };
+    }
+    if (evidence.type === 'enqueue') holder.transcriptEvidence.enqueues += 1;
+    else holder.transcriptEvidence.accepted = true;
+  }
+
   async function acceptHeadPrompt(evidence?: ClaudeUnifiedProviderAcceptanceEvidence): Promise<boolean> {
     const evidenceId = evidence?.acceptanceEvidenceId;
     if (evidenceId && closedAcceptanceEvidenceIds.has(evidenceId)) return false;
@@ -605,6 +627,7 @@ export function createClaudeUnifiedInputArbiter(
 
   function observePendingProviderAcceptanceTerminalFailure(
     rejection?: ClaudeUnifiedPromptTerminalRejection,
+    retainSubmittedSteers = false,
   ): boolean {
     if (disposed) return false;
     if (submittedSteerAcceptances.length > 0) {
@@ -614,7 +637,9 @@ export function createClaudeUnifiedInputArbiter(
         terminalCustodyAcceptances.push(acceptance);
       }
     }
-    const terminalCustodyAcceptance = terminalCustodyAcceptances[0];
+    const terminalCustodyAcceptance = terminalCustodyAcceptances.find(
+      ({ acceptance }) => !retainSubmittedSteers || acceptance.acceptedAs !== 'in_flight_steer',
+    );
     if (terminalCustodyAcceptance) {
       const result = buildProviderAcceptanceTimeoutResult(readiness);
       const resolvedRejection = resolvePromptTerminalRejection(
@@ -641,7 +666,8 @@ export function createClaudeUnifiedInputArbiter(
       return true;
     }
     const pending = pendingProviderAcceptance;
-    if (!pending || queue[0] !== pending.input) return false;
+    if (!pending || queue[0] !== pending.input
+      || (retainSubmittedSteers && pending.acceptance.acceptedAs === 'in_flight_steer')) return false;
 
     const { input } = pending;
     const result = buildProviderAcceptanceTimeoutResult(readiness);
@@ -856,7 +882,7 @@ export function createClaudeUnifiedInputArbiter(
         }
       }
       const acceptance = createPromptAcceptance();
-      const injectionAcceptance = { input, acceptance };
+      const injectionAcceptance: PendingProviderAcceptance = { input, acceptance, writeStartedAt: Date.now() };
       headInputState = 'injecting';
       injectingProviderAcceptance = injectionAcceptance;
       clearTimeout(pendingDeliveryNoticeTimer);
@@ -1132,6 +1158,7 @@ export function createClaudeUnifiedInputArbiter(
     readPendingInputInterruptAndRunLocalId,
     claimPendingInputInterruptAndRun,
     observePendingProviderAcceptanceTerminalFailure,
+    observeTranscriptPromptEvidence,
     blockHeadBeforeProvider,
     clearHeadBeforeProviderBlock,
     rejectHeadBeforeProvider,
@@ -1146,16 +1173,27 @@ export function createClaudeUnifiedInputArbiter(
       }
     },
     snapshot,
-    retireAfterNativeExit() {
-      const possibleWrites = new Set([
-        ...providerAcceptanceUnknownTerminalInputs,
-        ...readProviderAcceptanceHolders().map(({ input }) => input),
-      ]);
+    retireAfterNativeExit(transcript) {
+      const holders = readProviderAcceptanceHolders();
+      const possibleWrites = new Set([...providerAcceptanceUnknownTerminalInputs, ...holders.map(({ input }) => input)]);
       const pending = new Set([...queue, ...possibleWrites]);
-      const outcomes = [...pending].filter((input) => !turnNeutralControlInputs.has(input)).map((input) => ({
-        input,
-        type: possibleWrites.has(input) ? 'possible_write' as const : 'rejected_before_write' as const,
-      }));
+      const outcomes = [...pending].filter((input) => !turnNeutralControlInputs.has(input)).map((input) => {
+        if (!possibleWrites.has(input)) return { input, type: 'rejected_before_write' as const };
+        const evidence = holders.find((holder) => holder.input === input)?.transcriptEvidence;
+        if (transcript && evidence?.binding === transcript.binding && evidence.enqueues <= 1) {
+          const text = normalizeClaudeUnifiedPromptIdentityText(input.text);
+          if (![...pending].some((other) => other !== input && promptTextMatchesQueuedInput(other, text))) {
+            if (evidence.accepted) return { input, type: 'provider_accepted' as const };
+            if (transcript.complete && evidence.enqueues === 1) return { input, type: 'steer_not_received' as const };
+          }
+        }
+        return { input, type: 'possible_write' as const };
+      });
+      if (transcript) {
+        // The retirement outcomes now own anything that might have been written.
+        // Disposal may still hand back items that never left the queue.
+        for (const input of possibleWrites) providerAcceptanceUnknownTerminalInputs.add(input);
+      }
       dispose();
       return outcomes;
     },

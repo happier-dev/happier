@@ -24,6 +24,7 @@ export type TerminalHostProcessObservation = Readonly<{ pid: number; argv: reado
 export type TerminalHostAdapter = Omit<AgentTerminalHostAdapter, 'createOrAttachHost'> & Readonly<{
   /** Host transport declaration, not an SDK capability or another authorization. */
   nativePreambleTransport?: 'pty';
+  observesHeldReplacementExit?: true;
   /** `interruptTurn` writes exactly one Escape key to the live Agent (verified for this host). */
   interruptSendsEscape?: true;
   /** Drop an ended program's retained host record without affecting a live program. */
@@ -34,6 +35,7 @@ export type TerminalHostAdapter = Omit<AgentTerminalHostAdapter, 'createOrAttach
     preparedLaunch?: TerminalLaunchSpec;
     /** Host-only final authorization, invoked only when a new process is required. */
     prepareLaunch?(): Promise<TerminalHostNativeLaunch>;
+    onReplacementExit?(exit: Readonly<{ exitCode: number | null; signal: number | null }>): Promise<void>;
     gracefulRootExitGraceMs?: number;
     windowsVerbatimArguments?: boolean;
     requiredFiles?: readonly string[];

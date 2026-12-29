@@ -846,7 +846,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   unifiedPromptAcceptanceOperations?.setOnPromptDeliveryOutcome((outcome) => {
     if (outcome.type === 'provider_accepted') {
       acceptTerminalPromptDelivery(outcome);
-    } else if (outcome.type === 'rejected_before_write') {
+    } else if (outcome.type === 'rejected_before_write' || outcome.type === 'steer_not_received') {
       rejectTerminalPromptDelivery(outcome, outcome.reason, outcome.error, outcome.code, outcome.retryable);
     } else if (outcome.type === 'possible_write') {
       markTerminalPromptCustodyUnknown(outcome, outcome.reason);

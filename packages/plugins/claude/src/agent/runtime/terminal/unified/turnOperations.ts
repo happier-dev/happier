@@ -137,7 +137,12 @@ import {
   parseClaudeScreenState,
   resolveClaudeScreenInFlightSteerVeto,
 } from './screenState.js';
-import { createClaudeUnifiedProviderTranscriptPublisher, isClaudeUnifiedPrimaryTranscriptRow, projectClaudeTranscriptRowToProviderPayload } from './providerTranscript.js';
+import {
+  createClaudeUnifiedProviderTranscriptPublisher,
+  isClaudeUnifiedPrimaryTranscriptRow,
+  projectClaudeTranscriptRowToProviderPayload,
+  type ClaudeEndedTranscript,
+} from './providerTranscript.js';
 import { isClaudeInterruptionMark, readClaudeTranscriptMessageText } from '../../../transcripts/visibility.js';
 import {
   createClaudeUnifiedGoalRuntime,
@@ -616,8 +621,8 @@ export type ClaudeUnifiedPromptDeliveryIdentity = Readonly<{
 }>;
 
 export type ClaudeUnifiedPromptDeliveryOutcome = ClaudeUnifiedPromptDeliveryIdentity & Readonly<{
-  type: 'custody_observed' | 'provider_accepted' | 'rejected_before_write' | 'possible_write';
-  code?: 'host_retired_before_dispatch' | 'invalid_prompt_text' | 'unsupported_action';
+  type: 'custody_observed' | 'provider_accepted' | 'rejected_before_write' | 'steer_not_received' | 'possible_write';
+  code?: 'host_retired_before_dispatch' | 'invalid_prompt_text' | 'unsupported_action' | 'conditional_steer_unavailable';
   retryable?: boolean;
   reason?: string;
   error?: unknown;
@@ -947,6 +952,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   const providerTranscriptPublisher = createClaudeUnifiedProviderTranscriptPublisher({
     ctx: params.ctx,
     onSourceFollowFailure: noteRequiredSourceHistoryLost,
+    onPromptEvidence: evidence => arbiter.observeTranscriptPromptEvidence(evidence),
     historicalProviderSessionId: params.launchIntent?.kind === 'resume_native'
       ? params.launchIntent.providerSessionId
       : params.knownProviderSession?.providerSessionId,
@@ -1699,15 +1705,15 @@ export function createClaudeUnifiedTerminalTurnOperations(
     };
   }
 
-  function recordPrimaryProviderUnavailableForPromptDelivery(evidence: unknown, observedAtMs: number): void {
+  function recordPrimaryProviderUnavailableForPromptDelivery(evidence: unknown, observedAtMs: number): boolean {
     const usageLimitDetails = mapClaudeProviderFailureToUsageDetails(evidence);
-    if (!usageLimitDetails) return;
+    if (!usageLimitDetails) return false;
     const unavailableUntilMs = resolveClaudeUnifiedProviderUnavailableUntilMs(
       usageLimitDetails,
       observedAtMs,
     );
-    if (unavailableUntilMs === null) return;
-    recentPrimaryProviderUnavailableForPromptDelivery = { unavailableUntilMs };
+    if (unavailableUntilMs !== null) recentPrimaryProviderUnavailableForPromptDelivery = { unavailableUntilMs };
+    return true;
   }
 
   function resolveProviderUnavailablePromptTerminalRejection(
@@ -2118,11 +2124,37 @@ export function createClaudeUnifiedTerminalTurnOperations(
   let terminalExitSubscription: Disposable | null = null;
   let disposeReason: Parameters<typeof resolveClaudeTerminalHostDisposeIntent>[0];
 
+  function settleNativeExitInputs(transcript?: ClaudeEndedTranscript): void {
+    for (const { input, type } of arbiter.retireAfterNativeExit(transcript)) {
+      try {
+        onPromptDeliveryOutcomeHandler?.({
+          type,
+          ...buildPromptDeliveryIdentity(input),
+          ...(type === 'rejected_before_write' ? {
+            code: 'host_retired_before_dispatch',
+            reason: 'Claude exited before the input was written.',
+          } : type === 'steer_not_received' ? {
+            code: 'conditional_steer_unavailable',
+            reason: 'Claude exited before consuming the queued steer.',
+            retryable: true,
+          } : type === 'possible_write' ? { reason: 'Claude exited before accepting the input.' } : {}),
+        });
+      } catch (error) {
+        params.ctx.logger.warn('[ClaudeUnifiedTerminal] native exit input settlement failed', { error });
+      } finally {
+        settlePromptDeliveryTerminal(input);
+      }
+    }
+  }
+
   async function subscribeToHostExit(handle: TerminalHostHandle): Promise<void> {
     const subscribeExit = params.ctx.agentRuntime.terminalHost.subscribeExit;
     if (!subscribeExit) return;
     const subscription = await subscribeExit(handle, exit => {
       if (state.disposed || state.handle !== handle) return;
+      if (exit.nativeExited && exit.plannedReplacement) {
+        return providerTranscriptPublisher.drainEndedTranscript().then(transcript => settleNativeExitInputs(transcript));
+      }
       void nativeRuntime.observeTerminalLifecycle({
         agentId: CLAUDE_UNIFIED_TERMINAL_PROVIDER_ID, type: 'process_exited',
         exitCode: exit.code, signal: exit.signal,
@@ -5026,7 +5058,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
           observedAtMs: issue.occurredAt,
           launchEnv: params.launchEnv,
         });
-        recordPrimaryProviderUnavailableForPromptDelivery(failureEvidence, Date.now());
+        const usageLimit = recordPrimaryProviderUnavailableForPromptDelivery(failureEvidence, Date.now());
         state.lastTurnFailure = publishClaudeUnifiedRecordedFailure({
           handlers,
           logger: params.ctx.logger,
@@ -5035,7 +5067,9 @@ export function createClaudeUnifiedTerminalTurnOperations(
           turnId: state.activeTurnId,
           allocateTurnWhenIdle: allocateFailedTurn,
         }, issue, failureFallbackMessage);
-        arbiter.observePendingProviderAcceptanceTerminalFailure();
+        // Claude may still write consumption evidence during a quota replacement.
+        // Keep the submitted steers correlated until exit or ordinary disposal.
+        arbiter.observePendingProviderAcceptanceTerminalFailure(undefined, usageLimit);
         state.turnCompleted = true;
         settleTurnCompletionWaiters();
         return;
@@ -5049,24 +5083,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       if (observation.type !== 'process_exited' || state.disposed) return;
       // A lost launcher ends the running turn; only a confirmed exit ends the Session.
       const confirmedExit = observation.nativeExited === true ? observation : undefined;
-      for (const { input, type } of confirmedExit ? arbiter.retireAfterNativeExit() : []) {
-        try {
-          onPromptDeliveryOutcomeHandler?.({
-            type,
-            ...buildPromptDeliveryIdentity(input),
-            ...(type === 'rejected_before_write' ? {
-              code: 'host_retired_before_dispatch',
-              reason: 'Claude exited before the input was written.',
-            } : {
-              reason: 'Claude exited before accepting the input.',
-            }),
-          });
-        } catch (error) {
-          params.ctx.logger.warn('[ClaudeUnifiedTerminal] native exit input settlement failed', { error });
-        } finally {
-          settlePromptDeliveryTerminal(input);
-        }
-      }
+      if (confirmedExit) settleNativeExitInputs();
       const activity = reconcileProviderActivityAfterHostLoss(confirmedExit);
       nativeResumeTurnBarrier?.observeTerminal();
       if (state.turnInFlight || state.dispatchAttemptInFlight) {

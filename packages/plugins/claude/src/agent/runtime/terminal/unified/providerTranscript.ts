@@ -18,8 +18,9 @@ import {
 import { mapClaudeUnifiedTranscriptLifecyclePayload } from './lifecycleEvents.js';
 import { createClaudeTaskNotificationToolResultProjector, readClaudeTaskLifecycleEnvelope } from '../../../transcripts/taskNotification.js';
 import { parseRawJsonLinesObject, parseRawJsonLinesLine } from '../../../transcripts/parseRawJsonLines.js';
-import { createClaudeJsonlResetReplaySuppressor } from '../../../transcripts/jsonlReplaySuppression.js';
+import { createClaudeJsonlResetReplaySuppressor, readClaudeJsonlRowTimestampMs } from '../../../transcripts/jsonlReplaySuppression.js';
 import type { RawJSONLines } from '../../../transcripts/rawJsonLines.js';
+import { readClaudeTypedPrompt } from '../../remote/sdk/localTerminalTurn.js';
 import type { ClaudeRuntimeLogger } from '../../dependencies.js';
 import type { ClaudeSourceTranscriptObservation } from '../../providerEvents.js';
 
@@ -48,13 +49,27 @@ export type ClaudeUnifiedProviderTranscriptPublisher = Readonly<{
   }>): Promise<ClaudeUnifiedProviderTranscriptBindResult>;
   observeSourceTranscript(input: ClaudeSourceTranscriptObservation): Promise<void>;
   drainNow(): Promise<void>;
+  drainEndedTranscript(): Promise<ClaudeEndedTranscript | undefined>;
   dispose(options?: Readonly<{ drainTimeoutMs?: number }>): Promise<void>;
+}>;
+
+export type ClaudeEndedTranscript = Readonly<{
+  binding: ClaudeUnifiedProviderTranscriptAcceptedBinding;
+  complete: boolean;
+}>;
+
+export type ClaudeTranscriptPromptEvidence = Readonly<{
+  binding: ClaudeUnifiedProviderTranscriptAcceptedBinding;
+  type: 'enqueue' | 'accepted';
+  text: string;
+  observedAtMs: number;
 }>;
 
 export type ClaudeUnifiedProviderTranscriptPublisherParams = Readonly<{
   ctx: ProviderTranscriptContext;
   historicalProviderSessionId?: string;
   onSourceFollowFailure?: (error: Error) => void;
+  onPromptEvidence?: (evidence: ClaudeTranscriptPromptEvidence) => void;
   onProveTranscriptIdentity?: (binding: ClaudeUnifiedProviderTranscriptAcceptedBinding) => void;
   onPublishPayload?: (payload: ClaudeProviderTranscriptPayload) => void | Promise<void>;
   /**
@@ -98,6 +113,7 @@ type TranscriptBinding = Readonly<{
   sourceReplay: 'historical' | 'fresh';
 }> & {
   sourceMaterialized: boolean;
+  rawFollowIncomplete?: true;
   sourceFollowFailure: Error | null;
   sourceFollowHandle: Readonly<{ dispose(): Promise<void> }> | null;
   sourceFollowInFlight: Promise<void> | null;
@@ -537,18 +553,37 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
   async function processLine(activeBinding: TranscriptBinding, rawLine: string): Promise<void> {
     // A closing file-follow may still deliver an already-buffered callback after a
     // trusted primary SessionStart rotates Claude's native session identity.
-    if (disposed || binding !== activeBinding || activeBinding.sourceFollowFailure) return;
+    if (disposed || binding !== activeBinding) return;
     const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
     if (!line.trim()) return;
     const rawRow = parseJsonRecord(line);
     if (rawRow && resetReplaySuppressor.shouldSuppress(rawRow)) {
       return;
     }
+    if (!rawRow) activeBinding.rawFollowIncomplete = true;
     if (rawRow) {
       const nativeQueuedCommandOperation = readNativeQueuedCommandOperation(rawRow);
       const isQueuedCommandAttachment = rawRow.type === 'attachment'
         && isRecord(rawRow.attachment)
         && rawRow.attachment.type === 'queued_command';
+      if (params.onPromptEvidence && !initialFileReplayBindings.has(activeBinding)
+        && !initialResumeCatchUpBindings.has(activeBinding) && isClaudeUnifiedPrimaryTranscriptRow(rawRow, activeBinding.providerSessionId)) {
+        const observedAtMs = readClaudeJsonlRowTimestampMs(rawRow);
+        if (observedAtMs !== null) {
+          const queued = nativeQueuedCommandOperation?.operation === 'enqueue' ? nativeQueuedCommandOperation.content : null;
+          const classification = rawRow.type === 'user' ? classifyClaudeNativeTranscriptRow(rawRow) : null;
+          const accepted = classification?.visibility === 'visible' && classification.lifecycle.kind === 'text'
+            ? classification.lifecycle.text
+            : isQueuedCommandAttachment
+              ? readClaudeTypedPrompt(rawRow, activeBinding.providerSessionId)?.text
+              : null;
+          const text = accepted ?? queued;
+          if (text) params.onPromptEvidence({
+            binding: activeBinding, type: accepted ? 'accepted' : 'enqueue', text, observedAtMs,
+          });
+        }
+      }
+      if (activeBinding.sourceFollowFailure) return;
       if (nativeQueuedCommandOperation || isQueuedCommandAttachment) {
         await observeRawRow(activeBinding, rawRow as RawJSONLines);
         // Independent file-follow drives derived work state only. Acceptance is ordered by
@@ -700,6 +735,24 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
     }
   }
 
+  async function drainEndedTranscript(): Promise<ClaudeEndedTranscript | undefined> {
+    const activeBinding = binding;
+    if (disposed || !activeBinding) return;
+    let complete = false;
+    try {
+      await followHandle?.close({
+        finalDrain: true,
+        drainTimeoutMs: normalizeFinalDrainTimeoutMs(undefined),
+        onEndedDrain: ended => { complete = ended; },
+      });
+    } catch (error) {
+      logDrainDeferred(error, activeBinding);
+    }
+    if (!disposed && binding === activeBinding) {
+      return { binding: activeBinding, complete: complete && !activeBinding.rawFollowIncomplete };
+    }
+  }
+
   async function drainNow(): Promise<void> {
     if (disposed || !followHandle) return;
     if (drainInFlight) return await drainInFlight;
@@ -733,9 +786,11 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
           await processLine(activeBinding, line);
         },
         onError: (error) => {
+          activeBinding.rawFollowIncomplete = true;
           logDrainDeferred(error, activeBinding);
         },
         onReset: () => {
+          activeBinding.rawFollowIncomplete = true;
           resetReplaySuppressor.markReset();
         },
       });
@@ -964,6 +1019,7 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
     bindKnownLiveTranscript,
     observeSourceTranscript,
     drainNow,
+    drainEndedTranscript,
     dispose,
   };
 }

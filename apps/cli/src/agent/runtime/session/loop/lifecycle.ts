@@ -1785,7 +1785,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
               // until the terminal owner confirms exit. Unconfirmed exit keeps
               // the existing custody question during disposal.
               try {
-                await getAgentTerminalSessionManager().exitHeldAgentForReplacement(params.session.sessionId);
+                if (await getAgentTerminalSessionManager().exitHeldAgentForReplacement(params.session.sessionId)) {
+                  await params.session.waitForConnectedProviderInputSettlements();
+                }
               } catch {
                 logger.warn('[session] Could not confirm the held Agent exited before Session retirement');
               }
