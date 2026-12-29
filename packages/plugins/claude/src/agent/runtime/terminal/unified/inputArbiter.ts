@@ -115,7 +115,55 @@ export type ClaudeUnifiedInputArbiter = Readonly<{
   dispose(): void;
 }>;
 
+type TerminalWakeReason = 'readiness' | 'stale_turn' | 'dialog' | 'retry';
+
+/** Multiplex the terminal's demand-driven wakeups onto the earliest pending deadline. */
+export function createClaudeUnifiedTerminalWake() {
+  const pending = new Map<TerminalWakeReason, { at: number; run: () => void }>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let armedAt: number | undefined;
+
+  function arm(): void {
+    let nextAt: number | undefined;
+    for (const { at } of pending.values()) {
+      if (nextAt === undefined || at < nextAt) nextAt = at;
+    }
+    if (nextAt === armedAt) return;
+    clearTimeout(timer);
+    armedAt = nextAt;
+    timer = nextAt === undefined ? undefined : setTimeout(runDue, nextAt - Date.now());
+    timer?.unref?.();
+  }
+
+  function runDue(): void {
+    armedAt = undefined;
+    timer = undefined;
+    const now = Date.now();
+    const due = [...pending].filter(([, job]) => job.at <= now);
+    for (const [reason, job] of due) {
+      // A prior callback can retire or reschedule the next job.
+      if (pending.get(reason) !== job) continue;
+      pending.delete(reason);
+      job.run();
+    }
+    arm();
+  }
+
+  return {
+    has: (reason: TerminalWakeReason): boolean => pending.has(reason),
+    schedule(reason: TerminalWakeReason, delayMs: number, run: () => void): void {
+      pending.set(reason, { at: Date.now() + delayMs, run });
+      arm();
+    },
+    cancel(reason: TerminalWakeReason): void {
+      if (pending.delete(reason)) arm();
+    },
+  };
+}
+
 export type ClaudeUnifiedInputArbiterOptions = Readonly<{
+  wake?: ReturnType<typeof createClaudeUnifiedTerminalWake>;
+  onPromptDeferred?: (retryAfterMs: number | undefined) => void;
   /** Settle prompt-dependent work while this head is still unwritten. */
   preparePromptWrite?: () => boolean | Promise<boolean>;
   injectPrompt(input: TerminalPromptInput, delivery?: Readonly<{
@@ -261,7 +309,7 @@ export function createClaudeUnifiedInputArbiter(
   let lastDeferredReason: string | null = null;
   let lastFailureReason: string | null = null;
   let compactionActive = false;
-  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  const wake = options.wake ?? createClaudeUnifiedTerminalWake();
   let pendingDeliveryNoticeTimer: ReturnType<typeof setTimeout> | undefined;
   let drainInFlight: Promise<void> | null = null;
   let pendingProviderAcceptance: PendingProviderAcceptance | null = null;
@@ -343,9 +391,7 @@ export function createClaudeUnifiedInputArbiter(
   }
 
   function clearRetryTimer(): void {
-    if (!retryTimer) return;
-    clearTimeout(retryTimer);
-    retryTimer = null;
+    wake.cancel('retry');
   }
 
   function settleTurnNeutralControl(input: TerminalPromptInput, error?: Error): void {
@@ -361,12 +407,9 @@ export function createClaudeUnifiedInputArbiter(
   }
 
   function scheduleRetry(retryAfterMs: number): void {
-    clearRetryTimer();
-    retryTimer = setTimeout(() => {
-      retryTimer = null;
+    wake.schedule('retry', retryAfterMs, () => {
       void drain().catch(() => undefined);
-    }, retryAfterMs);
-    retryTimer.unref?.();
+    });
   }
 
   function clearInjectionAcceptanceForInput(input: TerminalPromptInput): void {
@@ -951,8 +994,11 @@ export function createClaudeUnifiedInputArbiter(
 
       clearInjectionAcceptanceForInput(input);
       if (result.status === 'deferred') {
+        // The terminal found the pre-write capture stale. Only a new observation can admit this write.
+        readiness = null;
         lastDeferredReason = result.reason;
         headInputState = 'waiting_for_readiness';
+        options.onPromptDeferred?.(result.retryAfterMs);
         return;
       }
 

@@ -98,6 +98,7 @@ import { isSidechainSessionHook } from '../../../hooks/sidechain.js';
 import { CLAUDE_UNIFIED_TERMINAL_PROVIDER_ID } from './constants.js';
 import {
   createClaudeUnifiedInputArbiter,
+  createClaudeUnifiedTerminalWake,
   hasCanonicalPendingOwner,
   isClaudeUnifiedPromptDeliveryBlockReversible,
   type ClaudeUnifiedInputArbiter,
@@ -1374,7 +1375,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   ));
   let lastReadinessKind: 'writable' | 'writable_steer' | 'usage_limit_dialog' | 'deferred' | 'failed' = 'deferred';
   let lastSteerVetoReason: string | null = null;
-  let readinessWakeTimer: ReturnType<typeof setTimeout> | null = null;
+  const wake = createClaudeUnifiedTerminalWake();
   let captureStyleBlockNoticeCustodied = false;
   const queuedBannerCustodyTimers = new Set<ReturnType<typeof setTimeout>>();
   const staleTurnRecoveryConfig = {
@@ -1382,11 +1383,9 @@ export function createClaudeUnifiedTerminalTurnOperations(
     pollIntervalMs: Math.max(1, Math.trunc(params.staleTurnRecovery?.pollIntervalMs ?? DEFAULT_STALE_TURN_RECOVERY_POLL_INTERVAL_MS)),
   };
   let staleTurnDemandActive = false;
-  let staleTurnWakeTimer: ReturnType<typeof setTimeout> | null = null;
   const dialogTurnEndProbeDelaysMs: readonly number[] = sanitizeTurnEndProbeDelaysMs(
     params.dialogResolution?.turnEndProbeDelaysMs,
   );
-  let turnEndDialogProbeTimer: ReturnType<typeof setTimeout> | null = null;
   let turnEndDialogProbeGeneration = 0;
   let turnEndDialogProbeEscalated = false;
   let lastProviderActivityAtMs: number | null = null;
@@ -1868,6 +1867,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
     inFlightConfigApplySupported: isTuiRuntimeControlFeatureEnabled(),
   });
   const arbiter = createClaudeUnifiedInputArbiter({
+    wake,
+    onPromptDeferred: ensureReadinessWake,
     preparePromptWrite: () => {
       const idleComposer = lastReadinessKind === 'writable';
       if (pendingRuntimeConfigDeliveryBlocker === null) {
@@ -3822,10 +3823,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   }
 
   function stopReadinessWake(): void {
-    if (readinessWakeTimer) {
-      clearTimeout(readinessWakeTimer);
-      readinessWakeTimer = null;
-    }
+    wake.cancel('readiness');
   }
 
   function readinessWakeNeeded(): boolean {
@@ -3840,19 +3838,17 @@ export function createClaudeUnifiedTerminalTurnOperations(
   // Readiness belongs to the pending input/occurrence lifetime. Poll until the native
   // composer is ready; caller cancellation, disposal and definitive terminal evidence
   // settle that lifetime. Human confirmation and slow startup have no separate deadline.
-  function ensureReadinessWake(): void {
-    if (readinessWakeTimer || state.disposed) return;
+  function ensureReadinessWake(retryAfterMs?: number): void {
     if (!readinessWakeNeeded()) return;
+    if (retryAfterMs === undefined && wake.has('readiness')) return;
     const delayMs = userDraftEscalated
       ? Math.max(startupReadinessPollIntervalMs, USER_DRAFT_STARVATION_RECHECK_MS)
       : startupReadinessPollIntervalMs;
-    readinessWakeTimer = setTimeout(() => {
-      readinessWakeTimer = null;
+    wake.schedule('readiness', Math.max(delayMs, retryAfterMs ?? 0), () => {
       void runReadinessWakeTick().catch((error: unknown) => {
         params.ctx.logger.warn('[ClaudeUnifiedTerminal] readiness wake tick failed', { error });
       });
-    }, delayMs);
-    readinessWakeTimer.unref?.();
+    });
   }
 
   async function runReadinessWakeTick(): Promise<void> {
@@ -3871,10 +3867,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   }
 
   function stopStaleTurnWake(): void {
-    if (staleTurnWakeTimer) {
-      clearTimeout(staleTurnWakeTimer);
-      staleTurnWakeTimer = null;
-    }
+    wake.cancel('stale_turn');
   }
 
   function staleTurnRecoveryNeeded(): boolean {
@@ -3885,15 +3878,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
   }
 
   function ensureStaleTurnWake(): void {
-    if (staleTurnWakeTimer || state.disposed) return;
-    if (!staleTurnRecoveryNeeded()) return;
-    staleTurnWakeTimer = setTimeout(() => {
-      staleTurnWakeTimer = null;
+    if (wake.has('stale_turn') || !staleTurnRecoveryNeeded()) return;
+    wake.schedule('stale_turn', staleTurnRecoveryConfig.pollIntervalMs, () => {
       void runStaleTurnWakeTick().catch((error: unknown) => {
         params.ctx.logger.warn('[ClaudeUnifiedTerminal] stale-turn wake tick failed', { error });
       });
-    }, staleTurnRecoveryConfig.pollIntervalMs);
-    staleTurnWakeTimer.unref?.();
+    });
   }
 
   // Bounded, demand-driven stale-turn recovery: only runs while a prompt is queued behind the
@@ -3974,10 +3964,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   // mid-flight when the tail is cancelled/restarted (next turn start, compaction start, dispose,
   // resolution) so a superseded episode can never re-arm or escalate.
   function clearTurnEndDialogProbe(): void {
-    if (turnEndDialogProbeTimer) {
-      clearTimeout(turnEndDialogProbeTimer);
-      turnEndDialogProbeTimer = null;
-    }
+    wake.cancel('dialog');
     turnEndDialogProbeEscalated = false;
     turnEndDialogProbeGeneration += 1;
   }
@@ -4009,13 +3996,11 @@ export function createClaudeUnifiedTerminalTurnOperations(
     const prevDelay = index === 0 ? 0 : Math.max(0, delays[index - 1] ?? 0);
     const thisDelay = Math.max(0, delays[index] ?? 0);
     const waitMs = Math.max(0, thisDelay - prevDelay);
-    turnEndDialogProbeTimer = setTimeout(() => {
-      turnEndDialogProbeTimer = null;
+    wake.schedule('dialog', waitMs, () => {
       void runTurnEndDialogProbe(index, generation, hasDemand).catch((error: unknown) => {
         params.ctx.logger.debug('[ClaudeUnifiedTerminal] turn-end dialog probe failed', { error });
       });
-    }, waitMs);
-    turnEndDialogProbeTimer.unref?.();
+    });
   }
 
   async function runTurnEndDialogProbe(index: number, generation: number, hasDemand: () => boolean): Promise<void> {

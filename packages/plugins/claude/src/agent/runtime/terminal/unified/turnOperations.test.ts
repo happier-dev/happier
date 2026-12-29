@@ -7981,6 +7981,47 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       };
     }
 
+    it('wakes again when the terminal defers a queued App write while the person types', async () => {
+      vi.useFakeTimers();
+      const { terminalHost, runtime, envelope } = createDraftRuntime({ startupReadiness: { pollIntervalMs: 100 } });
+      const nativeRuntime = envelope.nativeRuntime as ClaudeUnifiedTerminalNativeRuntime;
+      let draft = 'typing privately';
+      terminalHost.service.captureInputState = vi.fn(async () => ({
+        stable: true,
+        currentInput: `│ > ${draft} │`,
+        cursor: { x: 4 + draft.length, y: 0 },
+        observedAt: Date.now(),
+      }));
+      const write = vi.mocked(terminalHost.service.injectUserPrompt);
+      write.mockImplementationOnce(async () => {
+        draft = 'still typing privately';
+        await new Promise<void>(resolve => setTimeout(resolve, 1_000));
+        return { status: 'deferred', reason: 'user_typing', observedAt: Date.now(), recoverable: true, retryAfterMs: 800 };
+      });
+      try {
+        await runtime.sendTurnPrompt('App input');
+        expect(write).not.toHaveBeenCalled();
+        draft = '';
+        await vi.advanceTimersByTimeAsync(500);
+        expect(write).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(draft).toBe('still typing privately');
+        expect(write).toHaveBeenCalledTimes(1);
+        draft = '';
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(write.mock.calls.map(([, input]) => input.text)).toEqual(['App input', 'App input']);
+        await nativeRuntime.confirmProviderAcceptance({ promptText: 'App input' });
+        await nativeRuntime.observeTerminalLifecycle({
+          agentId: 'claude', type: 'completion_candidate', source: 'hook',
+        });
+        await runtime.sendTurnPrompt('following App input');
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(write.mock.calls.map(([, input]) => input.text)).toEqual(['App input', 'App input', 'following App input']);
+      } finally {
+        await runtime.resetOrDisposeRuntime();
+      }
+    });
+
     it('durably reserves the Claude source fact for an accepted Happier prompt echo', async () => {
       const { runtime, envelope, markSourceFactConsumed } = createDraftRuntime();
       const nativeRuntime = envelope.nativeRuntime as unknown as Readonly<{
