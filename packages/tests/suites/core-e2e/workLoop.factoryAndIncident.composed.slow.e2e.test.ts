@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { URL as NodeURL } from 'node:url';
 import { expect, it } from 'vitest';
 
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -16,6 +17,7 @@ import { GITHUB_SCM_HOSTING_PROVIDER_LOCAL_ID } from '../../../plugins/scm-githu
 import { GITHUB_TOKEN_CREDENTIAL_KEY } from '../../../plugins/scm-github/src/auth/tokenKinds';
 import { PLUGIN_MANIFEST as GITHUB_MANIFEST } from '../../../plugins/scm-github/src/manifest';
 import { GITHUB_CONNECTED_ACCOUNT_SERVICE, GITHUB_PLUGIN_ID } from '../../../plugins/scm-github/src/observations/githubProviderContracts';
+import { SENTRY_CONTRIBUTION_ID, SENTRY_ENTRY_KIND_ID, SENTRY_PLUGIN_ID } from '../../../plugins/sentry/src/sentryContracts';
 import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { startConnectedAccountTlsRecordingProxy, writeConnectedAccountTlsProxyPreload } from '../../src/testkit/providers/connectedAccountTlsRecordingProxy';
@@ -29,6 +31,12 @@ it('leaves a claimed incident in review at PR open and completes only at the exa
   const repository = 'work-loop-fixture/incident';
   const branch = 'incident-fix';
   const prRef = { url: `https://github.com/${repository}/pull/7` };
+  const sentryIssueRef = {
+    source: { pluginId: SENTRY_PLUGIN_ID, localId: SENTRY_CONTRIBUTION_ID },
+    kindId: SENTRY_ENTRY_KIND_ID,
+    collisionScope: 'fixture-organization',
+    entryId: 'fixture-issue',
+  };
   const pullPath = `/repos/${repository}/pulls/7`;
   const token = `github_pat_TEST_ONLY_WORK_LOOP_${randomUUID()}`;
   const fingerprint = `sha256:${createHash('sha256').update(token).digest('hex')}`;
@@ -46,16 +54,17 @@ it('leaves a claimed incident in review at PR open and completes only at the exa
       return { statusCode: 404, body: { message: 'Unexpected GitHub fixture request' } };
     },
   });
-  const undici: typeof import('undici') = createRequire(new URL('../../../../apps/cli/package.json', import.meta.url))('undici/index.js');
+  type ProviderFetch = (input: Parameters<typeof fetch>[0],
+    init?: RequestInit & { dispatcher?: import('undici').Dispatcher }) => ReturnType<typeof fetch>;
+  const undici: { fetch: ProviderFetch; ProxyAgent: typeof import('undici').ProxyAgent } =
+    createRequire(new NodeURL('../../../../apps/cli/package.json', import.meta.url))('undici/index.js');
   const dispatcher = new undici.ProxyAgent({ uri: proxy.url, requestTls: { ca: await readFile(proxy.caCertPath) } });
   const originalFetch = globalThis.fetch;
   const originalUndiciFetch = undici.fetch;
-  const isProvider = (input: unknown) => new URL(typeof input === 'object' && input !== null && 'url' in input
+  const isProvider = (input: unknown) => new NodeURL(typeof input === 'object' && input !== null && 'url' in input
     ? String(input.url) : String(input)).hostname === 'api.github.com';
-  globalThis.fetch = (input, init) => {
-    const nodeOptions = { ...init, dispatcher };
-    return originalFetch(input, isProvider(input) ? nodeOptions : init);
-  };
+  globalThis.fetch = (input, init) =>
+    isProvider(input) ? originalUndiciFetch(input, { ...init, dispatcher }) : originalFetch(input, init);
   undici.fetch = (input, init) => originalUndiciFetch(input, isProvider(input) ? { ...init, dispatcher } : init);
   let home: Awaited<ReturnType<typeof startTeamSetupFFixture>> | undefined;
   let database: Awaited<ReturnType<typeof startDatabaseWorkbenchPostgres>> | undefined;
@@ -99,8 +108,10 @@ it('leaves a claimed incident in review at PR open and completes only at the exa
       'connectedServices.authentication.submitManual', { attemptId: begun.attemptId, fields: { [GITHUB_TOKEN_CREDENTIAL_KEY]: token } }));
     if (connected.status !== 'connected') {
       const identityReads = proxy.entries().filter(request => request.path === '/user');
-      throw new Error(`GitHub Connect settled as ${connected.status} after ${identityReads.length} fixture identity reads`);
+      const status = 'code' in connected ? `${connected.status} (${connected.code})` : connected.status;
+      throw new Error(`GitHub Connect settled as ${status} after ${identityReads.length} fixture identity reads`);
     }
+    await clientRuntime.waitForConnectedAccountProfile(connected.account);
     expect(await person('connectedServices.purposes.default.set', {
       purpose: { consumer: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_SCM_HOSTING_PROVIDER_LOCAL_ID },
         purpose: SCM_HOSTING_CONNECTED_ACCOUNT_PURPOSE_ID },
@@ -122,10 +133,10 @@ it('leaves a claimed incident in review at PR open and completes only at the exa
     if (claimed.status !== 'applied') throw new Error(`Task Take settled as ${claimed.status}`);
     const handedOff = await home.executeSessionMcpAction(account, { sessionId, logPath: native.logPath }, 'tasks.internal.transition', {
       taskId, expectedVersion: claimed.todo.version, state: 'ready_for_review', claim: { kind: 'result', branch,
-        finish: { kind: 'mark_completed_on_merge', sentryIssueId: 'fixture-issue', prRef } },
+        finish: { kind: 'mark_completed_on_merge', sentryIssueRef, prRef } },
     });
     expect(handedOff, JSON.stringify(handedOff)).toMatchObject({ ok: true, result: { status: 'applied', todo: {
-      state: 'ready_for_review', handoff: { sentryIssueId: 'fixture-issue', taskId, prRef, attempt: { sessionId } },
+      state: 'ready_for_review', handoff: { sentryIssueRef, taskId, prRef, attempt: { sessionId } },
     } } });
     if (!handedOff.ok) throw createActionExecuteFailureError(handedOff);
     const review = InternalTaskMutationOutputSchema.parse(handedOff.result);

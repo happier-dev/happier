@@ -515,7 +515,7 @@ it('releases the Run slot at PR open and closes the linked incident after deploy
       .toMatchObject({ status: 'applied', todo: { id: task.taskId, state: 'started' } });
     if (!pull) throw new Error('The Run did not publish a real pushed branch to the GitHub boundary');
     expect(await readTask()).toMatchObject({ state: 'ready_for_review', handoff: {
-      prRef: { url: pull.url }, sentryIssueId: error.entryRef.entryId,
+      prRef: { url: pull.url }, sentryIssueRef: error.entryRef,
       deployTo: { environmentId: address.environmentId, projectSourceId },
     } });
     const next = await startRun({ kind: 'inline', definition: { version: 1, defaults: { agentTarget: claude }, blocks: [
@@ -644,7 +644,7 @@ it('releases the Run slot at PR open and closes the linked incident after deploy
       .toMatchObject({ status: 'comparable', liveDeploymentId: clean, previousDeploymentId: baseline, projectSourceId });
     expect(settlement?.index.lifecycle, `Settle clean deployment ${clean}`).toBe('completed');
     expect(settlement?.progress.result).toMatchObject({ incidents: [{
-      taskId: task.taskId, sentryIssueId: error.entryRef.entryId, prRef: { url: pull.url }, sentry: { kind: 'applied' },
+      taskId: task.taskId, sentryIssueRef: error.entryRef, prRef: { url: pull.url }, sentry: { kind: 'applied' },
     }] });
     expect(await readTask()).toMatchObject({ id: task.taskId, state: 'completed', handoff: {
       deploymentId: clean, mergeCommitSha: mergedSha,
