@@ -3385,6 +3385,7 @@
 | `./protocol` | `forgeCiRepositoryIdentityV1Schema` | value | any |
 | `./protocol` | `formatExpressionFallbackV1` | value | any |
 | `./protocol` | `formatSharedSavedSecretRefV1` | value | any |
+| `./protocol` | `growthGscDayRowPrefix` | value | any |
 | `./protocol` | `growthGscDimensionRowPrefix` | value | any |
 | `./protocol` | `growthGscLegacyDimensionRowPrefix` | value | any |
 | `./protocol` | `growthGscRowV1Schema` | value | any |
