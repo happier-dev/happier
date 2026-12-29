@@ -8,6 +8,7 @@ type IndexedDisplayItem<TItem extends TranscriptTargetWindowDisplayItem> = Reado
     item: TItem;
     index: number;
     seq: number;
+    previousSequencedIndex: number | null;
 }>;
 
 function normalizeSeq(value: unknown): number | null {
@@ -108,13 +109,14 @@ export function resolveTranscriptTargetWindowDisplay<TItem extends TranscriptTar
     const indexedWindowItems: IndexedDisplayItem<TItem>[] = [];
 
     let firstSequencedIndex: number | null = null;
+    let previousSequencedIndex: number | null = null;
     for (let index = 0; index < params.items.length; index++) {
         const item = params.items[index]!;
         const seq = normalizeSeq(params.resolveSeq ? params.resolveSeq(item) : item.seq);
         if (seq == null) continue;
         firstSequencedIndex ??= index;
-        if (seq < minSeq || seq > maxSeq) continue;
-        indexedWindowItems.push({ item, index, seq });
+        if (seq >= minSeq && seq <= maxSeq) indexedWindowItems.push({ item, index, seq, previousSequencedIndex });
+        previousSequencedIndex = index;
     }
 
     const groups = buildContiguousGroups(indexedWindowItems, params.isSeqLoaded, params.isSeqRangeLoaded);
@@ -161,7 +163,18 @@ export function resolveTranscriptTargetWindowDisplay<TItem extends TranscriptTar
         && firstIndex === firstSequencedIndex
         && params.isInheritedBoundary !== undefined
         && params.items.slice(0, firstIndex).some(params.isInheritedBoundary);
-    const windowItems = targetGroup.map(entry => entry.item);
+    const windowItems: TItem[] = [];
+    let previousIndex: number | null = null;
+    for (const entry of targetGroup) {
+        if (previousIndex !== null && entry.previousSequencedIndex === previousIndex) {
+            for (let index = previousIndex + 1; index < entry.index; index++) {
+                const item = params.items[index]!;
+                if (item.kind === 'transcript-marker' && item.marker?.type === 'new') windowItems.push(item);
+            }
+        }
+        windowItems.push(entry.item);
+        previousIndex = entry.index;
+    }
     return {
         mode: 'window',
         items: hasInheritedPrefix ? [...params.items.slice(0, firstIndex), ...windowItems] : windowItems,

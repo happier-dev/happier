@@ -14,6 +14,8 @@ export type TranscriptTargetWindowState = Readonly<{
 export type TranscriptTargetWindowDisplayItem = Readonly<{
     id: string;
     seq?: number | null;
+    kind?: string;
+    marker?: Readonly<{ type: string }>;
 }>;
 
 export type TranscriptWindowGapDescriptor = Readonly<{

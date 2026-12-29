@@ -76,6 +76,20 @@ describe('resolveTranscriptTargetWindowDisplay', () => {
         expect(items).toEqual([tailBefore, target, targetNext, tailAfter]);
     });
 
+    it('keeps the New divider when the visible window spans the read boundary', () => {
+        const before = { id: 'msg-100', seq: 100 };
+        const after = { id: 'msg-101', seq: 101 };
+        const unread = { id: 'transcript-marker:new', kind: 'transcript-marker', marker: { type: 'new' } };
+        const items = [before, unread, after];
+
+        expect(resolveTranscriptTargetWindowDisplay({ items, windowState: activeWindow }).items)
+            .toEqual([before, unread, after]);
+        expect(resolveTranscriptTargetWindowDisplay({
+            items,
+            windowState: { ...activeWindow, targetSeq: 101, windowMinSeq: 101 },
+        }).items).toEqual([after]);
+    });
+
     it('uses a supplied seq resolver for row-shell items that do not carry seq directly', () => {
         const items = [
             { id: 'row-1', messageId: 'msg-1' },
