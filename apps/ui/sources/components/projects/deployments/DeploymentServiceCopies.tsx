@@ -120,7 +120,9 @@ function CopiesField({ service, scope }: Readonly<{ service: string; scope: Copi
         result: operation?.result.members.find(result => result.machineId === machine.id),
     }));
     const first = rows.find(machine => machine.row)?.row;
-    const wanted = operation?.copies ?? scope.wanted.get(service) ?? first?.configuration?.replicas ?? 1;
+    // Compose may declare the number as text or as a variable.
+    const declared = Number(first?.configuration?.replicas ?? 1);
+    const wanted = operation?.copies ?? scope.wanted.get(service) ?? (Number.isInteger(declared) && declared > 0 ? declared : 1);
     const refusal = scope.dataServices?.some(data => data.service === service) ? 'database'
         : rows.find(machine => machine.row?.configuration?.copiesUnavailable)?.row?.configuration?.copiesUnavailable;
     const copies = change?.revision === revision ? change.copies : wanted;

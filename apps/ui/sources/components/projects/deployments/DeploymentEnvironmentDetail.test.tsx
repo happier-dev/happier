@@ -143,7 +143,7 @@ it('lets a refused backup press request a fresh review from its failure banner',
   expect(screen.findByTestId('project-deployments.outcome.approval')).not.toBeNull();
 });
 
-it('applies the selected copy count once and keeps a computer’s failed result beside the running count', async () => {
+it.each([{ saved: 2, declared: 2 }, { saved: undefined, declared: '2' }])('applies the selected copy count once and keeps a computer’s failed result beside the running count (%j)', async ({ saved, declared }) => {
   const { DeploymentServiceCopies, DeploymentServiceCopiesScope } = await import('./DeploymentServiceCopies');
   const { MachineServiceRowV1Schema } = await import('@happier-dev/protocol/actions/specs/machine/services');
   const { environment } = environmentDetailForHome();
@@ -152,7 +152,7 @@ it('applies the selected copy count once and keeps a computer’s failed result 
   const row = MachineServiceRowV1Schema.parse({ serviceId: service.serviceId, name: 'Web', authority: 'project',
     lifecyclePurpose: 'deployment', generation: 'generation', state: 'running', environmentId: environment.id,
     deployment: { deploymentId: 'serving', installationId: 'installed', service },
-    configuration: { replicas: 2, ports: [] }, runningCopies: 2,
+    configuration: { replicas: declared, ports: [] }, runningCopies: 2,
     capabilities: { start: false, stop: false, restart: true, logs: true, accounting: true } });
   const members = [{ machineId: 'member', installationId: 'installed', state: 'failed', reason: 'image_unavailable' }];
   const apply = vi.fn(async (_input: Parameters<import('./deploymentActions').DeploymentActions['setServiceCopies']>[0]) => { throw new HappyError('Copies partially applied', false, {
@@ -161,7 +161,7 @@ it('applies the selected copy count once and keeps a computer’s failed result 
   const refresh = vi.fn();
   const screen = await renderScreen(<DeploymentServiceCopiesScope environment={environment}
     definition={{ kind: 'repository', ref: 'main', compose: { path: 'compose.yaml', services: ['web'], profiles: [],
-      copiesPerComputer: [{ service: 'web', copies: 2 }] } }}
+      ...(saved ? { copiesPerComputer: [{ service: 'web', copies: saved }] } : {}) } }}
     serverId={scope.serverId} accountId={scope.accountId} machines={[{ id: 'member', name: 'Studio' }]} active={false}
     local={{ machineId: 'member', rows: [row], offline: false }} apply={apply}
     requestApproval={() => {}} refresh={refresh}>
