@@ -90,6 +90,8 @@ export type SessionMessagesPagePipelineResult = Readonly<{
     appliedSeqs: readonly number[];
     rawSeqs: readonly number[];
     normalizedMessages: readonly NormalizedMessage[];
+    /** Rows whose stored content failed raw-record admission before normalization. */
+    unopenedMessageIds?: ReadonlySet<string>;
     skippedMissingSession: boolean;
     skippedSuperseded?: boolean;
 }>;
@@ -549,6 +551,7 @@ export async function runSessionMessagesPagePipeline(params: {
     }
 
     const normalizedMessages: NormalizedMessage[] = [];
+    let unopenedMessageIds: Set<string> | undefined;
     const lifecycleEvents: TaskLifecycleEvent[] = [];
     const appliedRowCurrentness: Array<Readonly<{ messageId: string; updatedAt: number; localId: string | null; record: RawRecord | null }>> = [];
     const normalizationState = createRawMessageNormalizationSequenceState();
@@ -583,6 +586,7 @@ export async function runSessionMessagesPagePipeline(params: {
                 ? (decrypted.content as RawRecord | null)
                 : readStoredSessionRawRecordSync(decrypted.content);
             if (rawRecord === null) {
+                (unopenedMessageIds ??= new Set()).add(decrypted.id);
                 continue;
             }
             if (isLegacyMemoryArtifactTranscriptRow({ localId: decrypted.localId, content: rawRecord })) {
@@ -740,6 +744,7 @@ export async function runSessionMessagesPagePipeline(params: {
         appliedSeqs,
         rawSeqs,
         normalizedMessages,
+        ...(unopenedMessageIds ? { unopenedMessageIds } : {}),
         skippedMissingSession: false,
     };
 }

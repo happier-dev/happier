@@ -21,7 +21,7 @@ import { ModalProvider } from '@/modal/ModalProvider';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { PlanHistorySection } from '@/components/settings/plans/PlanHistorySection';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { readDirectHomeCopies } from '@/sync/domains/session/retention/directHomeCopies';
+import { findDirectOriginals, readDirectHomeCopies } from '@/sync/domains/session/retention/directHomeCopies';
 import { storage } from '@/sync/domains/state/storage';
 
 import { pageClaudeExternalSessionTranscript } from '../../../../../../packages/plugins/claude/src/agent/surfaces/sessions/external/transcript';
@@ -60,11 +60,14 @@ let onComputer: (page: Page) => unknown;
 
 /** What the person wrote in the Session, as the Home holds it; the shapes on both sides are what released 0.2 and Claude Code wrote. */
 let onHome: Record<string, readonly unknown[]>;
+let onHomeAgentPage: (beforeSeq: number) => Response | undefined;
 const ASKED = ['Please answer ONE', 'And again TWO'];
 type HomeRow = Readonly<{ messageRole: string | null; content: unknown }>;
 const asked = (text: unknown): HomeRow => ({ messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text }, meta: { sentFrom: 'cli', source: 'ui' } } } });
 const answered = (messageRole: 'agent' | null = 'agent'): HomeRow => ({ messageRole, content: { t: 'plain', v: { role: 'agent',
     content: { type: 'acp', provider: 'claude', data: { type: 'message', message: 'Done.' } } } } });
+const homeTool = (): HomeRow => ({ messageRole: 'agent', content: { t: 'plain', v: { role: 'agent',
+    content: { type: 'acp', provider: 'claude', data: { type: 'tool-call', callId: 'call-1', name: 'Read', input: { file_path: '/note' } } } } } });
 /** A text stands for the question and its answer. */
 const homeRows = (entries: readonly unknown[]) => entries
     .flatMap(entry => entry && typeof entry === 'object' && 'messageRole' in entry ? [entry as HomeRow] : [asked(entry), answered()])
@@ -85,6 +88,7 @@ beforeEach(async () => {
         direct02('stays-on-computer', { currentStorageState: 'machine_only' })];
     archived = [direct02('archived', { archivedAt: 2 })];
     onHome = {};
+    onHomeAgentPage = () => undefined;
     onComputer = ({ remoteSessionId }) => remoteSessionId === 'remote-gone'
         ? { ok: false, errorCode: 'invalid_request', error: 'candidate_not_found' } : page(ASKED.flatMap(text => [item(text), item('Done.', 'agent')]));
     installDisconnectedServerSocketBoundary(socket => {
@@ -126,6 +130,10 @@ beforeEach(async () => {
                 // The Home pages from the newest row back and keeps to the roles it is asked for.
                 const before = Number(url.searchParams.get('beforeSeq') ?? Infinity);
                 const roles = url.searchParams.get('roles')?.split(',');
+                if (roles?.length === 1 && roles[0] === 'agent') {
+                    const override = onHomeAgentPage(before);
+                    if (override) return override;
+                }
                 const rows = homeRows(onHome[messagesOf] ?? ASKED).filter(row => row.seq < before
                     && (!roles || roles.includes(row.messageRole ?? 'user'))).reverse();
                 if (url.searchParams.has('afterSeq')) return Response.json({ messages: rows.reverse(), hasMore: false });
@@ -295,6 +303,77 @@ it('offers a copy only where everything the person wrote is in the conversation 
     await vi.waitFor(() => expect(screen.findByTestId('home-copies-delete-all')?.props.disabled).toBe(false));
     const offered = Object.keys(cases).filter(id => screen.findByTestId(`home-copies-delete-${id}`));
     expect(offered).toEqual(Object.keys(cases).filter(id => cases[id]!.deletable));
+});
+
+it.each([
+    { name: 'tool work on every page', older: homeTool(), computerAnswered: false, failLaterPage: false, expected: 'found' },
+    { name: 'a real answer on a later page missing from the computer', older: answered(), computerAnswered: false, failLaterPage: false, expected: 'missing' },
+    { name: 'a real answer on a later page present on the computer', older: answered(), computerAnswered: true, failLaterPage: false, expected: 'found' },
+    { name: 'a failed later page even when the computer answered', older: answered(), computerAnswered: true, failLaterPage: true, expected: 'missing' },
+    { name: 'an unreadable later row', older: { messageRole: 'agent', content: { t: 'plain', v: null } }, computerAnswered: false, failLaterPage: false, expected: 'missing' },
+])('checks Home history with $name', async ({ older, computerAnswered, failLaterPage, expected }) => {
+    const question = ASKED[0]!;
+    // Pages hold one row. The real answer (if any) is behind the newest tool, with another tool on an older page.
+    listed = [direct02('paged')];
+    archived = [];
+    onHome = { paged: [asked(question), homeTool(), older, homeTool()] };
+    onComputer = () => page([item(question), toolResult(), ...(computerAnswered ? [item('Done.', 'agent')] : [])]);
+    const cursors: number[] = [];
+    onHomeAgentPage = beforeSeq => {
+        cursors.push(beforeSeq);
+        return failLaterPage && beforeSeq === 4 ? new Response(null, { status: 503 }) : undefined;
+    };
+    const account = captureActiveServerAccountScopeLifetime()!;
+    const onResult = vi.fn();
+
+    await findDirectOriginals({ account, sessionIds: ['paged'], signal: new AbortController().signal, onResult });
+
+    expect(onResult.mock.calls).toEqual([['paged', expected]]);
+    // Read through the tool-only history once, or stop when the answer or read failure settles the check.
+    expect(cursors).toEqual(expected === 'found' && !computerAnswered ? [Infinity, 4, 3] : [Infinity, 4]);
+});
+
+// Body shapes from the cli-v0.2.29 Claude scanner, attachment router and transcript fixtures,
+// and Codex MCP token_count ingress. These are stored inside the released writers' output and codex carriers.
+const claudeHomeOutput = (messageRole: HomeRow['messageRole'], data: unknown): HomeRow => ({
+    messageRole, content: { t: 'plain', v: { role: 'agent', content: { type: 'output', data } } },
+});
+const stopHook = claudeHomeOutput('agent', { type: 'system', subtype: 'stop_hook_summary', uuid: 'sys-stop-1',
+    hookCount: 1, hookInfos: [], hookErrors: [], preventedContinuation: false, stopReason: '' });
+const codexTokenCount: HomeRow = { messageRole: 'agent', content: { t: 'plain', v: { role: 'agent',
+    content: { type: 'codex', data: { type: 'token_count', thread_id: 'selected-thread', id: 'usage' } } } } };
+
+it.each([
+    { name: 'Claude stop hooks', between: [stopHook], newest: [stopHook], computerAnswered: true, expected: 'found' },
+    { name: 'Codex token counts without usage', between: [codexTokenCount], newest: [codexTokenCount], computerAnswered: true, expected: 'found' },
+    { name: 'Codex token counts ahead of an unmatched answer', between: [codexTokenCount], newest: [codexTokenCount], computerAnswered: false, expected: 'missing' },
+    { name: 'Claude isMeta user prompts', between: [claudeHomeOutput('user', { type: 'user', uuid: 'note', isMeta: true,
+        turnCompanion: true, usageLimitNote: 'wrap_up', message: { role: 'user', content: 'Wrap up now.' } })], newest: [], computerAnswered: true, expected: 'found' },
+    { name: 'Claude tool results with a user tag', between: [claudeHomeOutput('user', { type: 'user', uuid: 'result',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call-1', content: 'ok' }] } })], newest: [], computerAnswered: true, expected: 'found' },
+    { name: 'Claude peer deliveries with a user tag', between: [claudeHomeOutput('user', { type: 'user', uuid: 'peer',
+        origin: { kind: 'peer', from: 'a1', senderTaskId: 'a1', name: 'general-purpose', handback: true },
+        message: { role: 'user', content: 'From general-purpose:\n\nDelivered report' } })], newest: [], computerAnswered: true, expected: 'found' },
+    { name: 'an unsupported transcript record', between: [], newest: [{ messageRole: 'agent', content: { t: 'plain', v: {
+        role: 'agent', content: { type: 'acp', agentId: 'claude',
+            data: { type: 'event', id: 'broken-event', data: { type: 'worker-update' } } },
+    } } }], computerAnswered: true, expected: 'missing' },
+])('checks released history with $name', async ({ between, newest, computerAnswered, expected }) => {
+    const question = ASKED[0]!;
+    listed = [direct02('released')];
+    archived = [];
+    onHome = { released: [asked(question), ...between, answered(), ...newest] };
+    onComputer = () => page([item(question), ...(computerAnswered ? [item('Done.', 'agent')] : [])]);
+    const onResult = vi.fn();
+
+    await findDirectOriginals({
+        account: captureActiveServerAccountScopeLifetime()!,
+        sessionIds: ['released'],
+        signal: new AbortController().signal,
+        onResult,
+    });
+
+    expect(onResult.mock.calls).toEqual([['released', expected]]);
 });
 
 it('keeps a copy when the computer can no longer read a piece of the conversation', async () => {

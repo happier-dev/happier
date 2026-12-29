@@ -261,7 +261,7 @@ describe('runSessionMessagesPagePipeline', () => {
         expect(Object.keys(storage.getState().sessionMessages.s1?.messagesById ?? {})).toEqual([]);
     });
 
-    it.each(['authentication_failure', 'unsupported_content', 'authenticated_false', 'authenticated_zero', 'authenticated_empty_string', 'authenticated_null'] as const)(
+    it.each(['authentication_failure', 'unsupported_content', 'opened_without_presentation', 'authenticated_false', 'authenticated_zero', 'authenticated_empty_string', 'authenticated_null'] as const)(
         'preserves valid rows without certifying cryptographically unreadable pages (%s)',
         async (failure) => {
             const { Encryption } = await import('@/sync/encryption/encryption');
@@ -276,6 +276,8 @@ describe('runSessionMessagesPagePipeline', () => {
                 ? await wrongWriter.getSessionEncryption('s1')!.encryptRaw(text)
                 : await reader.encryptRaw({
                     unsupported_content: { unsupportedFutureRecord: true },
+                    opened_without_presentation: { role: 'agent', content: { type: 'codex',
+                        data: { type: 'token_count', thread_id: 'selected-thread', id: 'usage' } } },
                     authenticated_false: false,
                     authenticated_zero: 0,
                     authenticated_empty_string: '',
@@ -312,7 +314,11 @@ describe('runSessionMessagesPagePipeline', () => {
             if (failure === 'authentication_failure') {
                 await expect(load).rejects.toMatchObject({ name: 'SessionMessagePageDecryptionError' });
             } else {
-                expect((await load).appliedMessageIds).toEqual(['crypto-row-0']);
+                const result = await load;
+                expect(result.appliedMessageIds).toEqual(['crypto-row-0']);
+                expect([...(result.unopenedMessageIds ?? [])]).toEqual(
+                    failure === 'opened_without_presentation' ? [] : ['crypto-row-1'],
+                );
             }
             expect(pagePublished).toBe(failure !== 'authentication_failure');
             expect(applied).toEqual([expect.objectContaining({ id: 'crypto-row-0' })]);

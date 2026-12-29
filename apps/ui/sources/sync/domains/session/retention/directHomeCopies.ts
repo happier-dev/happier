@@ -58,7 +58,7 @@ type ComputerMessage = Readonly<{ role: 'user' | 'agent'; text: string }>;
 const isAnswer = (message: NormalizedMessage) => message.role === 'agent'
     && message.content.some(part => part.type === 'text' && part.text.trim() !== '');
 
-/** `null` when anything the person wrote in what the Home holds can't be read. */
+/** `null` when the Home's prompts or answers can't be determined. */
 async function readHomeConversation(authority: ServerAccountRequestAuthority, session: ReadableSession, isCurrent: () => boolean): Promise<HomeConversation | null> {
     const readRows = async (role: 'user' | 'agent', beforeSeq?: number) => {
         const result = await runSessionMessagesPagePipeline({
@@ -76,7 +76,15 @@ async function readHomeConversation(authority: ServerAccountRequestAuthority, se
             // The words of a conversation never reach a log.
             log: { log: () => {} },
         });
-        return result.skippedSuperseded || result.skippedMissingSession ? null : result;
+        if (result.skippedSuperseded || result.skippedMissingSession) return null;
+        const presented = new Map(result.normalizedMessages.map(message => [message.id, message]));
+        // Null means unreadable. An opened row can have no transcript presentation.
+        const readMessage = (id: string) => {
+            const message = presented.get(id);
+            if (result.unopenedMessageIds?.has(id) || (message && readUnsupportedContentMeta(message.meta))) return null;
+            return message;
+        };
+        return { page: result.page, readMessage };
     };
     const pages: { text: string; seq: number }[][] = [];
     const answers: number[] = [];
@@ -84,15 +92,16 @@ async function readHomeConversation(authority: ServerAccountRequestAuthority, se
     for (;;) {
         const rows = await readRows('user', beforeSeq);
         if (!rows) return null;
-        const opened = new Map(rows.normalizedMessages.map(message => [message.id, message]));
         const texts: { text: string; seq: number }[] = [];
         for (const row of [...rows.page.messages].sort((left, right) => left.seq - right.seq)) {
-            const message = opened.get(row.id);
-            if (!message || readUnsupportedContentMeta(message.meta)) return null;
+            const message = rows.readMessage(row.id);
+            if (message === null) return null;
+            if (message === undefined) continue;
             if (message.role !== 'user') {
-                // 0.2 stored some of the person's messages, such as one with a picture, in another shape.
-                if (row.messageRole === 'user') return null;
-                // A row without a role may turn out to be the Agent's.
+                const isToolResultOrPeer = message.role === 'agent' && message.content.length > 0
+                    && message.content.every(part => part.type === 'tool-result' || (part.type === 'text' && part.peer));
+                // 0.2 also stored some prompts, such as ones with pictures, in the Agent's output shape.
+                if (row.messageRole === 'user' && !isToolResultOrPeer) return null;
                 if (isAnswer(message)) answers.push(row.seq);
                 continue;
             }
@@ -111,11 +120,21 @@ async function readHomeConversation(authority: ServerAccountRequestAuthority, se
     let next: number | undefined;
     for (const { text, seq } of questions.reverse()) {
         const isAnswered = () => answers.some(answer => answer > seq && (next === undefined || answer < next));
-        // The newest answers before the next question tell, and often settle several earlier questions as well.
-        if (!isAnswered() && (next === undefined || next - seq > 1)) {
-            const rows = await readRows('agent', next);
+        // Keep paging behind tool work until we find an answer or reach this question.
+        let cursor = next;
+        while (!isAnswered() && (cursor === undefined || cursor - seq > 1)) {
+            const rows = await readRows('agent', cursor);
             if (!rows) return null;
-            for (const row of rows.page.messages) if (row.messageRole === 'agent') answers.push(row.seq);
+            for (const row of rows.page.messages) {
+                const message = rows.readMessage(row.id);
+                if (message === null && row.seq > seq) return null;
+                // A page can also settle an earlier question.
+                if (message && isAnswer(message)) answers.push(row.seq);
+            }
+            if (isAnswered() || !rows.page.hasMore) break;
+            const older = rows.page.nextBeforeSeq;
+            if (typeof older !== 'number' || (cursor !== undefined && older >= cursor)) return null;
+            cursor = older;
         }
         conversation.unshift({ text, answered: isAnswered() });
         next = seq;
