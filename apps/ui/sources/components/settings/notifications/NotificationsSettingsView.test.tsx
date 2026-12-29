@@ -807,7 +807,7 @@ describe('NotificationsSettingsView', () => {
         const screen = await openNotificationsScreen();
         await selectFromMenu(screen, 'settings-notifications-sounds-event-task_failed-menu', 'chime');
         await vi.waitFor(() => expect(playNotificationAudioMock).toHaveBeenCalledTimes(1));
-        expect(playNotificationAudioMock).toHaveBeenCalledWith(BUNDLED_NOTIFICATION_SOUND_ASSETS.chime(), 0.4);
+        expect(playNotificationAudioMock).toHaveBeenCalledWith(BUNDLED_NOTIFICATION_SOUND_ASSETS.chime(), 0.4, expect.any(AbortSignal));
         await selectFromMenu(screen, 'settings-notifications-sounds-event-task_failed-menu', 'none');
         expect(readPolicy().sounds.eventSoundIds.task_failed).toBe('none');
         expect(playNotificationAudioMock).toHaveBeenCalledTimes(1);
