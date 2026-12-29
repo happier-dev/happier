@@ -1,5 +1,8 @@
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
-import { HomeComputeConnectionInventoryV1Schema, type HomeComputeConnectionInventoryV1 } from '@happier-dev/protocol/home/governance';
+import { HomeComputeConnectionInventoryV1Schema, HomeComputeInventoryItemV1Schema, type HomeComputeConnectionInventoryV1 } from '@happier-dev/protocol/home/governance';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { MachineProvisionerInventoryDeletionV1Schema, type MachineProvisionerInventoryDeleteResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import * as z from 'zod/mini';
 import type { ManagedInventoryDeleteInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 
@@ -22,7 +25,18 @@ import { managedMachineExpectingProviderResource } from './sandboxLedger';
 export const HOME_COMPUTE_INVENTORY_PERIOD_MS = 60 * 60_000;
 
 type Connection = Readonly<{ entry: HomeComputeProviderV1; teamId: string | null }>;
-type Item = HomeComputeConnectionInventoryV1['items'][number];
+const cachedInventorySchema = z.extend(HomeComputeConnectionInventoryV1Schema, {
+    items: z.array(z.extend(HomeComputeInventoryItemV1Schema, {
+        deletion: z.optional(MachineProvisionerInventoryDeletionV1Schema),
+    })),
+});
+type Inventory = z.infer<typeof cachedInventorySchema>;
+type Item = Inventory['items'][number];
+type Pending = Extract<NonNullable<Item['deletion']>, { kind: 'pending' }>;
+
+const matchesItem = (left: Item, right: Item) => left.nativeId === right.nativeId && left.managedId === right.managedId;
+const matchesOperation = (left: Item, right: Item) => matchesItem(left, right) && left.deletion?.kind === 'pending'
+    && right.deletion?.kind === 'pending' && sameStrictJsonValue(left.deletion.operation, right.deletion.operation);
 type Slots = ReturnType<typeof readHomeComputeProviderSlots>;
 
 function activeConnections(slots: Slots, teamId: string | null): Connection[] {
@@ -46,23 +60,20 @@ function cacheKey(homeId: string, { teamId, entry }: Connection) {
 function parseInventory(value: string | undefined) {
     if (value === undefined) return null;
     try {
-        const parsed = HomeComputeConnectionInventoryV1Schema.safeParse(JSON.parse(value));
+        const parsed = cachedInventorySchema.safeParse(JSON.parse(value));
         return parsed.success ? parsed.data : null;
     } catch {
         return null;
     }
 }
 
-async function removeCachedInventoryItemInTx(tx: Tx, key: string, nativeId: string): Promise<void> {
-    const cached = await tx.simpleCache.findUnique({ where: { key }, select: { value: true } });
-    const inventory = parseInventory(cached?.value);
-    if (!inventory) return;
-    const items = inventory.items.filter(item => item.nativeId !== nativeId);
-    if (items.length === inventory.items.length) return;
-    await tx.simpleCache.update({ where: { key }, data: { value: JSON.stringify({ ...inventory, items }) } });
+async function readInventory(key: string, reader: Pick<Tx, 'simpleCache'> = db) {
+    return parseInventory((await reader.simpleCache.findUnique({ where: { key }, select: { value: true } }))?.value);
 }
 
-export async function readHomeComputeInventoryInTx(tx: Tx, teamId: string | undefined): Promise<HomeComputeConnectionInventoryV1[]> {
+export async function readHomeComputeInventoryInTx(
+    tx: Tx, teamId: string | undefined, includeDeleteStatus?: true,
+): Promise<HomeComputeConnectionInventoryV1[]> {
     const homeId = await readCurrentServerIdentityId(process.env);
     if (!homeId) return [];
     const scope = teamId ? { kind: 'team' as const, teamId } : { kind: 'home' as const, env: await readHomeEffectiveEnv({ tx }) };
@@ -74,7 +85,13 @@ export async function readHomeComputeInventoryInTx(tx: Tx, teamId: string | unde
     const rows = new Map((await tx.simpleCache.findMany({
         where: { key: { in: keys.map(({ key }) => key) } }, select: { key: true, value: true },
     })).map(({ key, value }) => [key, value]));
-    return keys.map(({ key, providerId }) => parseInventory(rows.get(key)) ?? { providerId, status: 'pending', lastCheckedAt: null, items: [] });
+    return keys.map(({ key, providerId }) => {
+        const inventory = parseInventory(rows.get(key));
+        if (!inventory) return { providerId, status: 'pending', lastCheckedAt: null, items: [] };
+        return { ...inventory, items: inventory.items.map(({ deletion, ...item }) => includeDeleteStatus && deletion
+            ? { ...item, deletion: deletion.kind === 'pending' ? 'pending' : deletion.code }
+            : item) };
+    });
 }
 
 /**
@@ -119,6 +136,11 @@ function openInventoryClient(
     return openInventory(context);
 }
 
+async function reconcileInventoryDelete(client: ReturnType<typeof openInventoryClient>, deletion: Pending) {
+    // A provider with an asynchronous delete owns observation of its operation.
+    return await client.reconcileDestroy?.(deletion.operation) ?? deletion;
+}
+
 export async function deleteHomeComputeInventoryResource(
     input: ManagedInventoryDeleteInputV1,
     options: Readonly<{ actorAccountId: string; env: NodeJS.ProcessEnv; fetch: typeof fetch; signal: AbortSignal }>,
@@ -136,29 +158,56 @@ export async function deleteHomeComputeInventoryResource(
     });
     if (!opened) return { ok: false as const, code: 'inventory_connection_unavailable' as const };
     const scope = { homeId, connectionId: providerId };
+    const key = cacheKey(homeId, opened.connection);
+    const item = { nativeId, managedId };
+    const cached = (await readInventory(key))?.items.find(candidate => matchesItem(candidate, item));
+    const pending = cached?.deletion?.kind === 'pending' ? cached.deletion : undefined;
     let refusal: 'inventory_resource_missing' | 'inventory_resource_recorded' | undefined;
+    let result: MachineProvisionerInventoryDeleteResultV1 = { kind: 'gone' };
     try {
-        const readStartedAt = new Date();
-        const native = await openInventoryClient(opened.client, opened.secret, providerId, options.fetch, options.signal)
-            .inspect(scope, { nativeId, managedId });
-        if (native.kind === 'mismatch') return { ok: false as const, code: 'inventory_ownership_mismatch' as const };
-        if (native.kind === 'missing') {
-            refusal = 'inventory_resource_missing';
-        } else if (!(await filterUnrecordedPage(providerId, [{ nativeId, managedId }], readStartedAt)).length) {
-            refusal = 'inventory_resource_recorded';
+        const client = openInventoryClient(opened.client, opened.secret, providerId, options.fetch, options.signal);
+        if (pending) {
+            result = await reconcileInventoryDelete(client, pending);
         } else {
-            await native.remove();
+            const readStartedAt = new Date();
+            const native = await client.inspect(scope, item);
+            if (native.kind === 'mismatch') return { ok: false as const, code: 'inventory_ownership_mismatch' as const };
+            if (native.kind === 'missing') {
+                refusal = 'inventory_resource_missing';
+            } else if (!(await filterUnrecordedPage(providerId, [item], readStartedAt)).length) {
+                refusal = 'inventory_resource_recorded';
+            } else {
+                result = await native.remove();
+            }
         }
     } catch {
         return { ok: false as const, code: 'provider_unavailable' as const };
     }
-    await inTx(async tx => {
-        await removeCachedInventoryItemInTx(tx, cacheKey(homeId, opened.connection), nativeId);
-        if (!refusal) await recordManagedInfrastructureActionInTx(tx, managedId, 'delete', options.actorAccountId);
-    }, { isolationLevel: 'Serializable' }).catch(() => {
-        warn({ module: 'home-compute-inventory' }, 'Could not save provider inventory Delete changes');
-    });
+    if (!pending || result.kind !== 'pending') {
+        await inTx(async tx => {
+            const inventory = await readInventory(key, tx);
+            const current = inventory?.items.find(candidate => matchesItem(candidate, item));
+            if (pending && (!cached || !current || !matchesOperation(cached, current))) return;
+
+            const remaining = result.kind === 'gone' ? null : { ...item, deletion: result };
+            if (current && remaining && matchesOperation(current, remaining)) return;
+
+            const items = (inventory?.items ?? []).filter(candidate => !matchesItem(candidate, item));
+            if (remaining) items.push(remaining);
+            if (current || remaining) {
+                const value = JSON.stringify({ providerId, status: 'pending', lastCheckedAt: null, ...inventory, items });
+                await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
+            }
+            if (!pending && !refusal && result.kind !== 'blocked') {
+                await recordManagedInfrastructureActionInTx(tx, managedId, 'delete', options.actorAccountId);
+            }
+        }, { isolationLevel: 'Serializable' }).catch(() => {
+            warn({ module: 'home-compute-inventory' }, 'Could not save provider inventory Delete changes');
+        });
+    }
     if (refusal) return { ok: false as const, code: refusal };
+    if (result.kind === 'pending') return { ok: false as const, code: 'inventory_delete_pending' as const };
+    if (result.kind === 'blocked') return { ok: false as const, code: result.code };
     return { ok: true as const, kind: 'provider-inventory-deleted' as const };
 }
 
@@ -193,11 +242,20 @@ export async function runHomeComputeInventoryPass(input: Pass): Promise<number> 
             if (signal.aborted) break;
             const { id: providerId } = connection.entry;
             const key = cacheKey(homeId, connection);
-            let inventory: HomeComputeConnectionInventoryV1 | undefined;
+            const previous = await readInventory(key);
+            const observed = new Map<string, { before: Item; result: MachineProvisionerInventoryDeleteResultV1 }>();
+            let inventory: Inventory | undefined;
             try {
                 const secret = await inReadSnapshot(tx => openHomeComputeConnectionKeyInTx(tx, { provider: providerId, teamId: connection.teamId }, { env }));
                 if (!secret) throw new Error('credential_unavailable');
                 const inventoryClient = openInventoryClient(client, secret, providerId, input.fetch, signal);
+                for (const before of previous?.items ?? []) {
+                    if (before.deletion?.kind !== 'pending') continue;
+                    signal.throwIfAborted();
+                    const pending = before.deletion;
+                    const result = await reconcileInventoryDelete(inventoryClient, pending).catch(() => pending);
+                    if (result.kind !== 'pending') observed.set(before.nativeId, { before, result });
+                }
                 const found = new Map<string, Item>();
                 let readStartedAt = new Date();
                 for await (const page of inventoryClient.pages({ homeId, connectionId: providerId })) {
@@ -211,11 +269,28 @@ export async function runHomeComputeInventoryPass(input: Pass): Promise<number> 
             }
             await inTx(async tx => {
                 if (signal.aborted || !await claim.isHeldInTx(tx)) return;
-                const previous = inventory ? null : parseInventory((await tx.simpleCache.findUnique({ where: { key }, select: { value: true } }))?.value);
-                const value = JSON.stringify(inventory ?? { providerId, status: 'unavailable',
-                    lastCheckedAt: previous?.lastCheckedAt ?? null, items: previous?.items ?? [] });
+                const current = await readInventory(key, tx);
+                const next = inventory ?? { providerId, status: 'unavailable', lastCheckedAt: current?.lastCheckedAt ?? null, items: current?.items ?? [] };
+                const items = new Map(next.items.map(item => [item.nativeId, item]));
+                const currentById = new Map(current?.items.map(item => [item.nativeId, item]));
+                // An explicit Delete may settle while the provider pages are being read.
+                for (const before of previous?.items ?? []) {
+                    const latest = currentById.get(before.nativeId);
+                    if (!latest && items.get(before.nativeId)?.managedId === before.managedId) items.delete(before.nativeId);
+                }
+                for (const item of current?.items ?? []) {
+                    if (!item.deletion) continue;
+                    const observation = observed.get(item.nativeId);
+                    if (observation && matchesOperation(item, observation.before)) {
+                        if (observation.result.kind === 'gone') items.delete(item.nativeId);
+                        else items.set(item.nativeId, { ...item, deletion: observation.result });
+                    } else if (item.deletion.kind === 'pending' || items.has(item.nativeId)) {
+                        items.set(item.nativeId, item);
+                    }
+                }
+                const value = JSON.stringify({ ...next, items: [...items.values()] });
                 await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
-            });
+            }, { isolationLevel: 'Serializable' });
         }
     } finally {
         disarm();

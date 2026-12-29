@@ -192,6 +192,7 @@ export type MachineProvisionerNativeCredentialApplyInputV1<TResource = ProtocolJ
 export type MachineProvisionerNativeCredentialApplyResultV1 = MachineProvisionerPowerResultV1;
 export const MachineProvisionerNativeCredentialApplyInputV1Schema: ProtocolComposableSchema<MachineProvisionerNativeCredentialApplyInputV1> = /* @__PURE__ */ projectProtocolValue(canonical.MachineProvisionerNativeCredentialApplyInputProtocolV1Schema);
 export const MachineProvisionerNativeCredentialApplyResultV1Schema: ProtocolComposableSchema<MachineProvisionerNativeCredentialApplyResultV1> = /* @__PURE__ */ projectProtocolValue(canonical.MachineProvisionerNativeCredentialApplyResultV1Schema);
+export type MachineProvisionerInventoryDeleteResultV1 = canonical.MachineProvisionerInventoryDeleteResultV1;
 export type MachineProvisionerDestroyResultV1<TNativeOperation = ProtocolJsonValue> = MachineProvisionerPowerResultV1
   | Readonly<{ kind: 'pending' }>
   | Readonly<{ kind: 'accepted'; nativeOperationRef: MachineProvisionerResourceV1<TNativeOperation> }>;

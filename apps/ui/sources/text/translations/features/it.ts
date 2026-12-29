@@ -10123,6 +10123,7 @@ const it: typeof en = {
         leftoverMissing: 'Presso il provider non esiste già più. Non c’è altro da eliminare.',
         leftoverNotOurs: ({ provider }: { provider: string }) => `Su ${provider} questo computer non porta più il contrassegno di questa Home, quindi Happier non lo tocca. Cerca lì il suo ID ed eliminalo se non ti serve.`,
         leftoverRecorded: 'Happier ha di nuovo una voce per questo computer. Non è stato eliminato nulla. Lo trovi nell’elenco dei computer.',
+        leftoverDeleteBlocked: ({ provider }: { provider: string }) => `${provider} non ha potuto eliminare questo computer. Riprova.`,
         existenceUnanswered: ({ provider }: { provider: string }) => `${provider} non risponde, quindi Happier non sa se questo computer esiste. Può comunque costare denaro.`,
         existenceUnsure: ({ provider }: { provider: string }) => `${provider} non ha confermato che questo computer esista. Può comunque costare denaro.`,
     },

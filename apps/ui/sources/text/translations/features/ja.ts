@@ -10072,6 +10072,7 @@ const ja: typeof en = {
         leftoverMissing: 'プロバイダー側ではすでに存在しません。削除するものはありません。',
         leftoverNotOurs: ({ provider }: { provider: string }) => `${provider} のこのコンピューターには、この Home の印がもう付いていないため、Happier は操作しません。${provider} で ID を探し、不要であれば削除してください。`,
         leftoverRecorded: 'このコンピューターの記録が Happier に戻りました。何も削除されていません。コンピューターの一覧で確認できます。',
+        leftoverDeleteBlocked: ({ provider }: { provider: string }) => `${provider} でこのコンピューターを削除できませんでした。もう一度お試しください。`,
         existenceUnanswered: ({ provider }: { provider: string }) => `${provider} が応答しないため、このコンピューターが存在するかどうか確認できません。料金がかかる場合があります。`,
         existenceUnsure: ({ provider }: { provider: string }) => `${provider} でこのコンピューターの存在を確認できていません。料金がかかる場合があります。`,
     },

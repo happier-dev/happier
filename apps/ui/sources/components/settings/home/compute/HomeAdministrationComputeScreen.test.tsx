@@ -378,6 +378,43 @@ describe('Cloud computers', () => {
             expect(modal.spies.confirm).toHaveBeenCalledTimes(2);
         });
 
+        it('keeps a pending delete through refresh and reopening, and offers Delete again when blocked', async () => {
+            const { home, page } = await openRunning({ inventory: [boatLeftovers()] });
+            const rowId = 'home-compute-leftover:sbx-one';
+            const deleteId = 'home-compute-leftover-delete:sbx-one';
+            const answerList = (deletion: 'pending' | 'native_delete_blocked') => harness.answer(home.serverId, `${PATH}/machines/list`, {
+                body: { items: [], inventory: [boatLeftovers({ items: [{ ...left('sbx-one'), deletion }] })], nextCursor: null },
+            });
+            await appears(page, rowId);
+            harness.answer(home.serverId, DELETE, { select: () => {
+                answerList('pending');
+                return { status: 409, body: { code: 'inventory_delete_pending' } };
+            } });
+            await page.pressByTestIdAsync(deleteId);
+            const status = (view: Screen, label: string) => waitForHomeGovernance(() =>
+                expect(view.getTextContent(view.findByTestId(rowId)!)).toContain(label));
+            await status(page, 'homeGovernance.compute.deleting');
+            expect(modal.spies.alertAsync).not.toHaveBeenCalled();
+            await page.unmount();
+
+            // Reopen with an empty client store, as on reload.
+            resetHomeGovernanceEngineForTests();
+            const { resetHomeGovernanceSnapshotsForTests } = await import('@/sync/store/home/governance/homeGovernanceSnapshots');
+            resetHomeGovernanceSnapshotsForTests();
+            const reopened = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+            await appears(reopened, 'home-compute-tab:running');
+            await reopened.pressByTestIdAsync('home-compute-tab:running');
+            await status(reopened, 'homeGovernance.compute.deleting');
+            harness.answer(home.serverId, DELETE, { select: () => {
+                answerList('native_delete_blocked');
+                return { status: 409, body: { code: 'native_delete_blocked' } };
+            } });
+            await reopened.pressByTestIdAsync(deleteId);
+            await status(reopened, 'homeGovernance.compute.leftoverDeleteBlocked(provider=Boat)');
+            expect(reopened.findByTestId(deleteId)).not.toBeNull();
+            expect(harness.requestsFor(DELETE)).toHaveLength(2);
+        });
+
         it.each([
             ['inventory_connection_unavailable', 503, 'homeGovernance.compute.leftoverNotConnected', true],
             ['inventory_resource_missing', 404, 'homeGovernance.compute.leftoverMissing', false],

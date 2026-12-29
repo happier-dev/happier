@@ -369,7 +369,7 @@ type ComputeMachinesList<Scope extends ComputeScope> = Scope extends string ? Te
 
 /** A page of computers with a standing provider lease, scoped to the provider's operator. */
 export async function listHomeComputeMachines<Scope extends ComputeScope = undefined>(
-    input: ComputeAdministrationActor<Scope> & Readonly<{ now?: Date; cursor?: string | null; limit?: number; includeRecovery?: true; includeInventory?: true }>,
+    input: ComputeAdministrationActor<Scope> & Readonly<{ now?: Date; cursor?: string | null; limit?: number; includeRecovery?: true; includeInventory?: true; includeInventoryDeleteStatus?: true }>,
 ): Promise<Outcome<ComputeMachinesList<Scope>>> {
     const { teamId } = input;
     const queryKey = teamId ? `team-compute-machines:v1:${teamId}` : MACHINES_QUERY;
@@ -436,7 +436,7 @@ export async function listHomeComputeMachines<Scope extends ComputeScope = undef
             const teamName = row.teamId === null ? undefined : teamNames.get(row.teamId);
             return { ...common, ...(teamName === undefined ? {} : { teamName }) };
         });
-        const inventory = input.includeInventory && !input.cursor ? await readHomeComputeInventoryInTx(tx, teamId) : undefined;
+        const inventory = input.includeInventory && !input.cursor ? await readHomeComputeInventoryInTx(tx, teamId, input.includeInventoryDeleteStatus) : undefined;
         return { ok: true, result: { items, ...(inventory ? { inventory } : {}), nextCursor: rows.length > limit
             ? encodeKeysetCursorV1({ queryKey, parts: [page.at(-1)!.id] }) : null } as ComputeMachinesList<Scope> };
     });

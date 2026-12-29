@@ -3,7 +3,7 @@ import { HOSTED_COMPUTE_SIZES, MANAGED_NATIVE_NO_MATCH_V1, projectMachineProvisi
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import * as mini from 'zod/mini';
-import type { MachineProvisionerNativeCauseV1, MachineProvisionerNativeExecResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import type { MachineProvisionerInventoryDeleteResultV1, MachineProvisionerNativeCauseV1, MachineProvisionerNativeExecResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import {
   BoatAcquireOperationV1Schema,
   BoatDeleteOperationV1Schema,
@@ -186,7 +186,7 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
       value = undefined;
     }
   }
-  return {
+  const client = {
     async check() {
       parseBoatValue(BoatLimitsResponseSchema, await request('/limits'));
       return { available: true as const };
@@ -392,17 +392,25 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
           const response = parseBoatValue(sandboxResponse, await request(`/sandboxes/${encodeURIComponent(item.nativeId)}`));
           const current = readInventoryItem(response.sandbox, scope);
           if (current?.nativeId !== item.nativeId || current.managedId !== item.managedId) return { kind: 'mismatch' as const };
-          return { kind: 'matched' as const, async remove() {
+          return { kind: 'matched' as const, async remove(): Promise<MachineProvisionerInventoryDeleteResultV1> {
             try {
-              await destroy({ resource: { sandboxId: item.nativeId } });
+              return await destroy({ resource: { sandboxId: item.nativeId } });
             } catch (error) {
-              if (!(error instanceof BoatNativeError) || error.code !== 'native_not_found') throw error;
+              if (error instanceof BoatNativeError && error.code === 'native_not_found') return { kind: 'gone' };
+              throw error;
             }
           } };
         } catch (error) {
           if (error instanceof BoatNativeError && error.code === 'native_not_found') return { kind: 'missing' as const };
           throw error;
         }
+      },
+      async reconcileDestroy(raw: unknown): Promise<MachineProvisionerInventoryDeleteResultV1> {
+        const operation = BoatDeleteOperationV1Schema.parse(raw);
+        const result = await client.reconcileDestroy(operation);
+        if (result.kind === 'confirmed') return { kind: 'gone' };
+        if (result.kind === 'failed') return { kind: 'blocked', code: result.code };
+        return { kind: 'pending', operation };
       },
     },
     destroy,
@@ -412,10 +420,10 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
         const response = parseBoatValue(deletionResponse, await request(`/deletion-operations/${encodeURIComponent(operation.operationId)}`));
         if (response.operation.id !== operation.operationId || response.operation.targetId !== operation.sandboxId) throw new BoatNativeError('native_identity_mismatch');
         if (response.operation.status === 'completed') return { kind: 'confirmed' as const };
-        if (response.operation.status === 'blocked') return { kind: 'failed' as const, code: 'native_delete_blocked' };
+        if (response.operation.status === 'blocked') return { kind: 'failed', code: 'native_delete_blocked' } as const;
         return { kind: 'pending' as const };
       } catch (error) {
-        if (error instanceof BoatNativeError && error.httpStatus === 403 && error.code === 'native_api_key_org_forbidden') {
+        if (error instanceof BoatNativeError && (error.code === 'native_api_key_org_forbidden' || error.code === 'native_not_found')) {
           const observed = await this.inspect({ sandboxId: operation.sandboxId });
           return observed.kind === 'absent' ? { kind: 'confirmed' as const } : { kind: 'pending' as const };
         }
@@ -423,4 +431,5 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
       }
     },
   };
+  return client;
 }

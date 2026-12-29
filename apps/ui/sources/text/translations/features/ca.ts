@@ -10115,6 +10115,7 @@ const ca: typeof en = {
         leftoverMissing: 'Al proveïdor ja no existeix. No queda res per eliminar.',
         leftoverNotOurs: ({ provider }: { provider: string }) => `A ${provider}, aquest ordinador ja no porta la marca d’aquest Home, i per això Happier no el toca. Busca-hi el seu ID i elimina’l si no el necessites.`,
         leftoverRecorded: 'Happier torna a tenir un registre d’aquest ordinador. No s’ha eliminat res. El trobaràs a la llista d’ordinadors.',
+        leftoverDeleteBlocked: ({ provider }: { provider: string }) => `${provider} no ha pogut suprimir aquest ordinador. Torna-ho a provar.`,
         existenceUnanswered: ({ provider }: { provider: string }) => `${provider} no respon, i per això Happier no sap si aquest ordinador existeix. Tot i així, pot costar diners.`,
         existenceUnsure: ({ provider }: { provider: string }) => `${provider} no ha confirmat que aquest ordinador existeixi. Tot i així, pot costar diners.`,
     },

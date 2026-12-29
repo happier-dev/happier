@@ -123,6 +123,7 @@ export type HomeComputeAccessSetInputV1 = z.infer<typeof HomeComputeAccessSetInp
 export const HomeComputeMachinesListInputV1Schema = lazyZodSchema(() => z.strictObject({
   includeRecovery: z.optional(z.literal(true)),
   includeInventory: z.optional(z.literal(true)),
+  includeInventoryDeleteStatus: z.optional(z.literal(true)),
   cursor: z.optional(z.nullable(cursor())),
   limit: z.optional(z.int().check(z.minimum(1), z.maximum(HOME_ACCOUNT_PAGE_LIMIT_MAX_V1))),
 }));
@@ -139,11 +140,15 @@ const HomeComputeMachineV1Schema = lazyZodSchema(() => z.strictObject({
   recovery: z.optional(ManagedRecoveryHintV1Schema),
   since: count(),
 }));
+export const HomeComputeInventoryItemV1Schema = lazyZodSchema(() => z.strictObject({
+  nativeId: text(), managedId: text(),
+  deletion: z.optional(z.enum(['pending', 'native_delete_blocked'])),
+}));
 export const HomeComputeConnectionInventoryV1Schema = lazyZodSchema(() => z.strictObject({
   providerId: text(),
   status: z.enum(['pending', 'checked', 'unavailable']),
   lastCheckedAt: z.nullable(count()),
-  items: z.array(z.strictObject({ nativeId: text(), managedId: text() })),
+  items: z.array(HomeComputeInventoryItemV1Schema),
 }));
 export type HomeComputeConnectionInventoryV1 = z.infer<typeof HomeComputeConnectionInventoryV1Schema>;
 

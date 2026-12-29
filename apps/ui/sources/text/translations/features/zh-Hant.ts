@@ -10033,6 +10033,7 @@ const zhHant: typeof en = {
         leftoverMissing: '它在供應商處已不存在，沒有可刪除的內容。',
         leftoverNotOurs: ({ provider }: { provider: string }) => `在 ${provider} 上，這台電腦已不再帶有此 Home 的標記，因此 Happier 不會動它。請在那裡查找它的 ID，如不需要就將其刪除。`,
         leftoverRecorded: 'Happier 又有了這台電腦的記錄。沒有刪除任何內容。你可以在電腦清單中找到它。',
+        leftoverDeleteBlocked: ({ provider }: { provider: string }) => `${provider} 無法刪除這台電腦。請再試一次。`,
         existenceUnanswered: ({ provider }: { provider: string }) => `${provider} 沒有回應，因此 Happier 無法確定這台電腦是否存在。它可能仍在產生費用。`,
         existenceUnsure: ({ provider }: { provider: string }) => `${provider} 尚未確認這台電腦是否存在。它可能仍在產生費用。`,
     },

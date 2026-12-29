@@ -10010,6 +10010,7 @@ const es: typeof en = {
         leftoverMissing: 'Ya no existe en el proveedor. No queda nada que eliminar.',
         leftoverNotOurs: ({ provider }: { provider: string }) => `En ${provider}, este ordenador ya no lleva la marca de este Home, así que Happier no lo toca. Busca allí su ID y elimínalo si no lo necesitas.`,
         leftoverRecorded: 'Happier vuelve a tener un registro de este ordenador. No se eliminó nada. Lo encontrarás en la lista de ordenadores.',
+        leftoverDeleteBlocked: ({ provider }: { provider: string }) => `${provider} no pudo eliminar este ordenador. Inténtalo de nuevo.`,
         existenceUnanswered: ({ provider }: { provider: string }) => `${provider} no responde, así que Happier no sabe si este ordenador existe. Aun así, puede costar dinero.`,
         existenceUnsure: ({ provider }: { provider: string }) => `${provider} no ha confirmado que este ordenador exista. Aun así, puede costar dinero.`,
     },

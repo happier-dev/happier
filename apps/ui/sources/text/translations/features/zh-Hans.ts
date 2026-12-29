@@ -10012,6 +10012,7 @@ const zhHans: typeof en = {
         leftoverMissing: '它在提供商处已不存在，没有可删除的内容。',
         leftoverNotOurs: ({ provider }: { provider: string }) => `在 ${provider} 上，这台电脑已不再带有此 Home 的标记，因此 Happier 不会动它。请在那里查找它的 ID，如不需要就将其删除。`,
         leftoverRecorded: 'Happier 又有了这台电脑的记录。没有删除任何内容。你可以在电脑列表中找到它。',
+        leftoverDeleteBlocked: ({ provider }: { provider: string }) => `${provider} 无法删除这台电脑。请重试。`,
         existenceUnanswered: ({ provider }: { provider: string }) => `${provider} 没有响应，因此 Happier 无法确定这台电脑是否存在。它可能仍在产生费用。`,
         existenceUnsure: ({ provider }: { provider: string }) => `${provider} 尚未确认这台电脑是否存在。它可能仍在产生费用。`,
     },

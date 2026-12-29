@@ -11,7 +11,7 @@ import {
 import { z } from '../../zodRuntimePolicy.js';
 import { HttpsOrLoopbackApplicationOriginV1Schema } from '../../auth/homeApplicationOriginV1.js';
 import { isNormalizedPluginJsonSchema, isRecursivelyClosedPluginJsonSchemaV2 as isClosedSchema } from './jsonSchema.js';
-import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { sameStrictJsonValue, StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { jsonSchemaContainsReference, zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
 import * as mini from '../../zodRuntimePolicy.js';
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
@@ -43,6 +43,13 @@ export { MACHINE_PROVISIONER_SIZE_DIMENSIONS_V1, type MachineProvisionerSizeDime
 import { createProtocolComposableSchema, ProtocolValidationError, defineProtocolObject, defineProtocolString, defineProtocolNumber, defineProtocolArray, defineProtocolLiteral, defineProtocolUnion, defineProtocolJsonValue, embedProtocolJsonSchema, normalizePluginJsonSchema, pluginJsonValuesEqual, type ProtocolComposableSchema, type ProtocolJsonValue, type ProtocolSchemaSafeParseResult } from '../actions/protocolComposableSchema.js';
 import * as preparationSchemas from './machineProvisionerPreparationSchemas.js';
 export * from './machineProvisionerPreparationSchemas.js';
+
+export const MachineProvisionerInventoryDeletionV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('pending'), operation: StrictJsonValueSchema }),
+  z.strictObject({ kind: z.literal('blocked'), code: z.literal('native_delete_blocked') }),
+]));
+export type MachineProvisionerInventoryDeleteResultV1 = Readonly<{ kind: 'gone' }>
+  | Readonly<z.infer<typeof MachineProvisionerInventoryDeletionV1Schema>>;
 
 export const MACHINE_PROVISIONER_EFFECT_ROLES_V1 = ['acquire', 'bootstrap', 'exec', 'putFile', 'stream', 'power', 'destroy', 'rebuild', 'resize', 'snapshot', 'nativeCredentialApply', 'renew', 'preparationBuild', 'preparationDestroy'] as const;
 export type MachineProvisionerEffectRoleV1 = typeof MACHINE_PROVISIONER_EFFECT_ROLES_V1[number];

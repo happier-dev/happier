@@ -1203,6 +1203,7 @@ export const en = {
         leftoverMissing: 'It’s already gone at the provider. There’s nothing left to delete.',
         leftoverNotOurs: ({ provider }: { provider: string }) => `At ${provider}, this computer no longer carries this Home’s mark, so Happier leaves it alone. Look for its ID there, and delete it if you don’t need it.`,
         leftoverRecorded: 'Happier has a record of this computer again. Nothing was deleted. You find it in the list of computers.',
+        leftoverDeleteBlocked: ({ provider }: { provider: string }) => `${provider} couldn’t delete this computer. Try again.`,
         existenceUnanswered: ({ provider }: { provider: string }) => `${provider} isn’t answering, so Happier can’t tell whether this computer exists. It may still cost money.`,
         existenceUnsure: ({ provider }: { provider: string }) => `${provider} hasn’t confirmed that this computer exists. It may still cost money.`,
     },

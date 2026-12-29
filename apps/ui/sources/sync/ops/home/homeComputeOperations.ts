@@ -63,9 +63,12 @@ export const setHomeComputeAccess = ({ scope, ...input }: Scoped & HomeComputeAc
 export async function listComputeWithInventory<Outcome extends Readonly<{ kind: 'succeeded' }> | Readonly<{ kind: 'failed'; failure: HomeActionFailure }>>(
   input: HomeComputeMachinesListInputV1, list: (input: HomeComputeMachinesListInputV1) => Promise<Outcome>,
 ): Promise<Outcome> {
-  const outcome = await list({ ...input, includeRecovery: true, includeInventory: true });
-  const isOlder = outcome.kind === 'failed' && (outcome.failure.code === 'invalid_home_input' || outcome.failure.code === 'invalid_team_input');
-  return isOlder ? list(input) : outcome;
+  const isOlder = (outcome: Outcome) => outcome.kind === 'failed' && (outcome.failure.code === 'invalid_home_input' || outcome.failure.code === 'invalid_team_input');
+  const withInventory = { ...input, includeRecovery: true as const, includeInventory: true as const };
+  const outcome = await list({ ...withInventory, includeInventoryDeleteStatus: true });
+  if (!isOlder(outcome)) return outcome;
+  const legacyInventory = await list(withInventory);
+  return isOlder(legacyInventory) ? list(input) : legacyInventory;
 }
 
 /** The computers that are on, one page at a time. */

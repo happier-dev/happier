@@ -10124,6 +10124,7 @@ const de: typeof en = {
         leftoverMissing: 'Beim Anbieter gibt es ihn schon nicht mehr. Es ist nichts mehr zu löschen.',
         leftoverNotOurs: ({ provider }: { provider: string }) => `Bei ${provider} trägt dieser Computer die Markierung dieses Homes nicht mehr, darum lässt Happier ihn in Ruhe. Suche dort nach seiner ID und lösche ihn, wenn du ihn nicht brauchst.`,
         leftoverRecorded: 'Happier hat wieder einen Eintrag für diesen Computer. Es wurde nichts gelöscht. Du findest ihn in der Liste der Computer.',
+        leftoverDeleteBlocked: ({ provider }: { provider: string }) => `${provider} konnte diesen Computer nicht löschen. Versuche es erneut.`,
         existenceUnanswered: ({ provider }: { provider: string }) => `${provider} antwortet nicht, darum weiß Happier nicht, ob es diesen Computer gibt. Er kann trotzdem Geld kosten.`,
         existenceUnsure: ({ provider }: { provider: string }) => `${provider} hat nicht bestätigt, dass es diesen Computer gibt. Er kann trotzdem Geld kosten.`,
     },

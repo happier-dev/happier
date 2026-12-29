@@ -96,6 +96,7 @@ export function computeLeftoverRefusal(code: string | null, provider: string): s
     case 'inventory_resource_missing': return t('homeGovernance.compute.leftoverMissing');
     case 'inventory_ownership_mismatch': return t('homeGovernance.compute.leftoverNotOurs', { provider });
     case 'inventory_resource_recorded': return t('homeGovernance.compute.leftoverRecorded');
+    case 'native_delete_blocked': return t('homeGovernance.compute.leftoverDeleteBlocked', { provider });
     case 'provider_unavailable': return t('homeGovernance.compute.refusedUnavailable');
     case 'permission_denied': return t('errors.permissionDenied');
     default: return null;

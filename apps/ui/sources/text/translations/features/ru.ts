@@ -10152,6 +10152,7 @@ const ru: typeof en = {
         leftoverMissing: 'У провайдера его уже нет. Удалять больше нечего.',
         leftoverNotOurs: ({ provider }: { provider: string }) => `В ${provider} у этого компьютера больше нет метки этого Home, поэтому Happier его не трогает. Найдите там его ID и удалите его, если он не нужен.`,
         leftoverRecorded: 'У Happier снова есть запись об этом компьютере. Ничего не удалено. Он есть в списке компьютеров.',
+        leftoverDeleteBlocked: ({ provider }: { provider: string }) => `${provider} не смог удалить этот компьютер. Попробуйте ещё раз.`,
         existenceUnanswered: ({ provider }: { provider: string }) => `${provider} не отвечает, поэтому Happier не знает, существует ли этот компьютер. Он всё равно может стоить денег.`,
         existenceUnsure: ({ provider }: { provider: string }) => `${provider} не подтверждает, что этот компьютер существует. Он всё равно может стоить денег.`,
     },

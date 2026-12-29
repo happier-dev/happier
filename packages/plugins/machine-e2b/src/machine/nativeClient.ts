@@ -2,7 +2,7 @@ import { isMachineProvisionerCreateRefusal, MANAGED_NATIVE_NO_MATCH_V1, quoteMac
 import { E2B_ACCESS_PROBE_PATH, E2B_API_ORIGIN } from '../api.js';
 import { E2bNativeError, projectE2bNativeFailure } from './nativeFailure.js';
 import { decodeBase64, encodeBase64, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
-import { readMachineProvisionerCredentialRefusal, assertMachineProvisionerGuestCommandSucceeded, observeMachineProvisionerNativeRead, projectMachineProvisionerDeleteReadback, type MachineProvisionerBootstrapCarrierV1, type MachineProvisionerCheckResultV1, type MachineProvisionerNativeExecResultV1, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1, type MachineProvisionerRenewResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { readMachineProvisionerCredentialRefusal, assertMachineProvisionerGuestCommandSucceeded, observeMachineProvisionerNativeRead, projectMachineProvisionerDeleteReadback, type MachineProvisionerBootstrapCarrierV1, type MachineProvisionerInventoryDeleteResultV1, type MachineProvisionerCheckResultV1, type MachineProvisionerNativeExecResultV1, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1, type MachineProvisionerRenewResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { BILLING, CONTRIBUTION, reference, ROLE_SCHEMAS, RECONCILIATION, type E2bLaunch, type E2bResource, type E2bOperation } from './schemas.js';
 import { executeEnvd, type EnvdSession } from './envd.js';
 
@@ -364,9 +364,10 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
         if (current?.nativeId !== item.nativeId || current.managedId !== item.managedId) {
           return { kind: 'mismatch' as const };
         }
-        return { kind: 'matched' as const, async remove() {
+        return { kind: 'matched' as const, async remove(): Promise<MachineProvisionerInventoryDeleteResultV1> {
           const deleted = await http(path, 'DELETE');
           if (deleted.status !== 404) requireSuccess(deleted);
+          return { kind: 'gone' };
         } };
       },
       async *pages(scope: Readonly<{ homeId: string; connectionId: string }>) {

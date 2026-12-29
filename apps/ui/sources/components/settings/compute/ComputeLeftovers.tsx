@@ -19,7 +19,7 @@ import { alertComputeFailure, type ComputeOwner } from './computeOwner';
 import { computeLeftoverRefusal, computeProviderName, type ComputeInventory, type ComputeLeftover, type ComputeRead } from './computePresentation';
 
 /** `lookedAt` is left out while the provider can't be reached: its note says from when the rows are. */
-type Leftover = ComputeLeftover & Readonly<{ lookedAt: number | null }>;
+type Leftover = ComputeLeftover & Pick<ComputeInventory[number]['items'][number], 'deletion'> & Readonly<{ lookedAt: number | null }>;
 const keyOf = (computer: ComputeLeftover) => JSON.stringify([computer.providerId, computer.nativeId]);
 
 /** The computers only the provider still knows, without those that went while the page was open. */
@@ -56,6 +56,7 @@ export function ComputeLeftovers(props: Readonly<{
     const { code } = outcome.failure;
     if (code === 'inventory_resource_missing' || code === 'inventory_resource_recorded') onGone(row);
     refresh();
+    if (code === 'inventory_delete_pending') return;
     const body = computeLeftoverRefusal(code, provider);
     await alertComputeFailure(body === null ? outcome : { ...outcome, failure: { code, title: t('homeGovernance.changeFailedTitle'), body } });
   });
@@ -65,6 +66,9 @@ export function ComputeLeftovers(props: Readonly<{
         const provider = computeProviderName(read, row.providerId);
         const entry = read.providers.find((candidate) => candidate.entry.id === row.providerId);
         const isDeleting = deleting.has(keyOf(row));
+        const status = row.deletion === 'pending' ? t('homeGovernance.compute.deleting')
+          : row.deletion ? computeLeftoverRefusal(row.deletion, provider)
+          : row.lookedAt === null ? null : t('homeGovernance.compute.lastLooked', { time: formatAsOfTime(row.lookedAt) });
         return (
           <Item
             key={keyOf(row)}
@@ -73,9 +77,7 @@ export function ComputeLeftovers(props: Readonly<{
             title={provider}
             leftElement={entry ? <ConnectedServiceMark legacyServiceId={null} service={entry.service ?? entry.entry.provider} size="row" /> : undefined}
             subtitle={<Text variant="meta" selectable style={styles.id}>{row.nativeId}</Text>}
-            subtitleAccessory={row.lookedAt === null ? undefined : (
-              <Text variant="meta" style={styles.quiet}>{t('homeGovernance.compute.lastLooked', { time: formatAsOfTime(row.lookedAt) })}</Text>
-            )}
+            subtitleAccessory={status === null ? undefined : <Text variant="meta" style={styles.quiet}>{status}</Text>}
             showChevron={false}
             rightElement={(
               <View>

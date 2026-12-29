@@ -786,6 +786,7 @@ export function isManagedInventoryDeleteInputV1(input: unknown): input is Manage
 export const ManagedInventoryDeleteOutputV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('provider-inventory-deleted') }));
 export const ManagedInventoryDeleteRefusalCodeV1Schema = lazyZodSchema(() => z.enum([
   'inventory_connection_unavailable', 'inventory_resource_missing', 'inventory_ownership_mismatch', 'inventory_resource_recorded',
+  'inventory_delete_pending', 'native_delete_blocked',
 ]));
 export const ManagedDeleteTailnetWarningV1Schema = lazyZodSchema(() => z.strictObject({
   code: z.literal('tailscale_logout_unconfirmed'), node: id(),

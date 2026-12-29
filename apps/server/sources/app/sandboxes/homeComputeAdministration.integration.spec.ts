@@ -33,6 +33,7 @@ import { inTx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
+import { HOME_COMPUTE_INVENTORY_PERIOD_MS, runHomeComputeInventoryPass } from './homeComputeInventory';
 import { recordHomeProviderRefusalInTx, reopenHomeComputerInTx } from './homeComputeProviders';
 import { areHostedSandboxHoursUsedUpInTx, extendHostedSandboxLeaseInTx, readTeamComputerUsageInTx, resolveSandboxResourceTier } from './sandboxLedger';
 import { registerHomeComputeRoutes } from './registerHomeComputeRoutes';
@@ -219,7 +220,7 @@ it('lists old terminal records and leases, but skips a deletion that finishes du
     }))));
 });
 
-it('lists paged Boat labels and requires a fresh exact mark before submitting a native deletion', async () => {
+it.each(['blocked', 'absent'] as const)('keeps accepted Boat deletions visible until reconciliation says %s', async final => {
     const home = await openHome();
     const provider = { pluginId: 'happier.machine.boat', localId: 'boat' };
     const id = 'bx_23456789';
@@ -227,6 +228,10 @@ it('lists paged Boat labels and requires a fresh exact mark before submitting a 
     const cursors: (string | null)[] = [];
     let labels: Record<string, string> | undefined;
     let includeLabels = false;
+    let operationStatus: 'pending' | 'blocked' | 'absent' = 'pending';
+    let omitFromList = false;
+    let reconciliations = 0;
+    const operationId = `bdop_${'a'.repeat(32)}`;
     const nativeFetch: typeof fetch = async (url, init) => {
         const { pathname, searchParams } = new URL(String(url));
         if (pathname === '/api/v1/limits') return Response.json({ ok: true, type: 'limits' });
@@ -234,18 +239,25 @@ it('lists paged Boat labels and requires a fresh exact mark before submitting a 
             const cursor = searchParams.get('cursor');
             cursors.push(cursor);
             return Response.json({ ok: true, type: 'sandboxes', sandboxes: cursor
-                ? [{ id, state: 'ready', labels }]
+                ? (omitFromList ? [] : [{ id, state: 'ready', labels }])
                 : [{ id: 'bx_abcdefgh', state: 'ready' },
                     { id: 'bx_jkmnpqrs', state: 'ready', labels: { ...labels, 'happier-home-id': 'another-home' } }],
                 pageInfo: { hasMore: !cursor, nextCursor: cursor ? null : 'boat-cursor' } });
         }
         if (pathname === `/api/v1/sandboxes/${id}`) {
             if (init?.method !== 'DELETE') {
+                if (operationStatus === 'absent') return Response.json({ ok: false, code: 'not_found' }, { status: 404 });
                 return Response.json({ ok: true, type: 'sandbox', sandbox: { id, state: 'ready', ...(includeLabels ? { labels } : {}) } });
             }
             headers.push(new Headers(init.headers).get('X-Ascii-Confirm-Delete'));
             return Response.json({ ok: true, type: 'deletion',
-                operation: { id: `bdop_${'a'.repeat(32)}`, kind: 'sandbox', targetId: id, status: 'pending' } }, { status: 202 });
+                operation: { id: operationId, kind: 'sandbox', targetId: id, status: 'pending' } }, { status: 202 });
+        }
+        if (pathname === `/api/v1/deletion-operations/${operationId}`) {
+            reconciliations++;
+            if (operationStatus === 'absent') return Response.json({ ok: false, code: 'not_found' }, { status: 404 });
+            return Response.json({ ok: true, type: 'deletion',
+                operation: { id: operationId, kind: 'sandbox', targetId: id, status: operationStatus } });
         }
         throw new Error(`Unexpected Boat fixture request ${pathname}`);
     };
@@ -268,8 +280,46 @@ it('lists paged Boat labels and requires a fresh exact mark before submitting a 
     expect(await remove()).toMatchObject({ status: 409, body: { code: 'inventory_ownership_mismatch' } });
     expect(headers).toEqual([]);
     includeLabels = true;
-    expect(await remove()).toMatchObject({ status: 200, body: { kind: 'provider-inventory-deleted' } });
+    const pending = { status: 409, body: { code: 'inventory_delete_pending' } };
+    expect(await remove()).toMatchObject(pending);
+    const list = (includeInventoryDeleteStatus?: true) => home.owner.post('/v1/home/compute/machines/list',
+        { includeInventory: true, ...(includeInventoryDeleteStatus ? { includeInventoryDeleteStatus } : {}) });
+    const item = { nativeId: id, managedId: 'boat-leftover' };
+    const expectRow = async (deletion: 'pending' | 'native_delete_blocked') => {
+        expect((await list(true)).body.inventory).toMatchObject([{ items: [{ ...item, deletion }] }]);
+    };
+    await expectRow('pending');
+    // A strict older reader gets its original row shape, and no client sees the provider's operation.
+    expect((await list()).body.inventory).toEqual(listed.body.inventory);
+    expect(JSON.stringify((await list(true)).body)).not.toContain(operationId);
+    expect(await remove()).toMatchObject(pending);
     expect(headers).toEqual([id]);
+    expect(reconciliations).toBe(1);
+
+    const events = async () => HomeAuditListResultV1Schema.parse((await home.owner.post('/v1/home/audit/list', {})).body)
+        .items.filter(event => event.action === 'machine.infrastructure_action');
+    expect(await events()).toMatchObject([{ target: { kind: 'machine', id: 'boat-leftover' }, summary: { operation: 'delete' } }]);
+
+    // Missing from a list page can precede the provider's terminal answer.
+    omitFromList = final === 'absent';
+    const now = Date.now() + HOME_COMPUTE_INVENTORY_PERIOD_MS;
+    const pass = (at: number) => runHomeComputeInventoryPass({ homeId, now: at, fetch: nativeFetch, signal: new AbortController().signal });
+    await pass(now);
+    await expectRow('pending');
+
+    operationStatus = final;
+    await pass(now + HOME_COMPUTE_INVENTORY_PERIOD_MS);
+    expect(reconciliations).toBe(3);
+    expect(headers).toEqual([id]);
+    expect(await events()).toHaveLength(1);
+    if (final === 'blocked') {
+        await expectRow('native_delete_blocked');
+        expect(await remove()).toMatchObject(pending);
+        expect(headers).toEqual([id, id]);
+        await expectRow('pending');
+    } else {
+        expect((await list(true)).body.inventory).toMatchObject([{ items: [] }]);
+    }
 });
 
 it('lists only the unrecorded E2B computer bearing this Home and connection mark, across provider pages', async () => {
