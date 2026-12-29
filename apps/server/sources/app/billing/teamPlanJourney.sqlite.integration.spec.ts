@@ -2798,6 +2798,61 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
             await expect(db.teamMembership.findUnique({ where: { teamId_accountId: { teamId, accountId: joining } } })).resolves.toBeNull();
         });
 
+        it.each([false, true])("fills an already-paid place only on the approved plan (replacement: %s)", async replacesPlan => {
+            const [owner, leaving, joining] = await Promise.all([createAccount(), createAccount(), createAccount()]);
+            const teamId = await createTeam("Replacement with a spare seat", owner, [leaving]);
+            const originalCheckout = await open(teamId, owner);
+            const replacementCheckout = replacesPlan ? await open(teamId, owner) : null;
+            const original = polar.pay(originalCheckout);
+            await settle(teamId, owner, originalCheckout);
+            const policy = async (autoApproveSeats: boolean) => {
+                const response = await post("/v1/teams/policy/set", owner, { v: 1, teamId, autoApproveSeats });
+                expect(response.statusCode, response.body).toBe(200);
+            };
+            await policy(true);
+            const attempts = polar.unitChangeAttempts();
+            polar.state.unitChangesDown = true;
+            let request: string;
+            try {
+                request = await requestSeat(teamId, owner, joining);
+                await vi.waitFor(() => expect(polar.unitChangeAttempts()).toBeGreaterThan(attempts), { timeout: 10_000 });
+                await vi.waitFor(async () => expect((await readSeats(teamId, owner)).pendingRequests)
+                    .toMatchObject([{ id: request, status: "pending_confirmation" }]));
+                await policy(false);
+                const membership = await db.teamMembership.findUniqueOrThrow({
+                    where: { teamId_accountId: { teamId, accountId: leaving } }, select: { id: true },
+                });
+                const removed = await post("/v1/teams/members/remove", owner, { v: 1, teamId, membershipId: membership.id });
+                expect(removed.statusCode, removed.body).toBe(200);
+                if (replacesPlan) {
+                    original.status = "canceled";
+                    original.endedAt = Date.now();
+                }
+            } finally {
+                polar.state.unitChangesDown = false;
+            }
+
+            const subscription = replacementCheckout ? polar.pay(replacementCheckout) : original;
+            const checkoutId = replacementCheckout ?? originalCheckout;
+            await settle(teamId, owner, checkoutId);
+            await deliver(teamId, replacesPlan ? "subscription.created" : "subscription.updated");
+            if (replacesPlan) {
+                await vi.waitFor(async () => expect((await readSeats(teamId, owner)).pendingRequests)
+                    .toMatchObject([{ id: request, accountId: joining, status: "pending_approval" }]));
+                await deliver(teamId);
+                await settle(teamId, owner, checkoutId);
+                expect(await readSeats(teamId, owner)).toMatchObject({ autoApproveSeats: false, paidSeats: 2,
+                    pendingRequests: [{ id: request, status: "pending_approval" }] });
+                expect(await db.teamMembership.findUnique({ where: { teamId_accountId: { teamId, accountId: joining } } })).toBeNull();
+                expect([original.units, subscription.units]).toEqual([2, 2]);
+                expect(polar.charges(teamId)).toHaveLength(2);
+                expect((await approve(teamId, owner, request)).json()).toMatchObject({ status: "confirmed" });
+            }
+            await vi.waitFor(async () => expect(await readPlan(joining)).toMatchObject({ via: "team" }));
+            expect(subscription).toMatchObject({ units: 2, pendingUnits: null });
+            expect(polar.charges(teamId)).toHaveLength(replacesPlan ? 2 : 1);
+        });
+
         it("fits the Team to the replacement checkout without buying seats for it", async () => {
             const [owner, joining] = await Promise.all([createAccount(), createAccount()]);
             const teamId = await createTeam("Replacement checkout", owner, []);

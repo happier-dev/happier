@@ -271,11 +271,11 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     const price = (buysSeat || waitsForPrior) && !automatic ? selectTeamSeatPrice(offer) : null;
     const currentPurchase = price ? readNextTeamSeatQuote(current, { seated, price, now: new Date() })?.nextSeatPurchase : undefined;
     const shownPurchase = coversTeamSeatPurchase(purchaseShown, currentPurchase);
-    if (buysSeat) {
-        if (!automatic && !shownPurchase) return await returnTeamSeatRequestToApproval(request, "purchase_not_agreed");
-        if (automatic && automaticSubscriptionId !== subscription.id) {
-            return await returnTeamSeatRequestToApproval(request, "approved_for_earlier_plan");
-        }
+    if (automatic && automaticSubscriptionId !== subscription.id) {
+        return await returnTeamSeatRequestToApproval(request, "approved_for_earlier_plan");
+    }
+    if (buysSeat && !automatic && !shownPurchase) {
+        return await returnTeamSeatRequestToApproval(request, "purchase_not_agreed");
     }
     // An ending plan needs no change at Polar for a seat it already paid for, and it still ends.
     const keepsPlan = subscription.cancel_at_period_end === true && buysSeat;
