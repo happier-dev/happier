@@ -87,17 +87,20 @@ describe('commitConnectedServiceAccountSwitchSessionEvent', () => {
     const events = [
       {
         type: 'connected_service_account_switch_deferred',
+        occurrenceId: 'original-switch',
         policy: 'defer_until_turn_boundary',
         awaitingBoundary: true,
         timeoutMs: 30_000,
       },
       {
         type: 'connected_service_account_switch_deferral_completed',
+        occurrenceId: 'original-switch',
         policy: 'defer_until_turn_boundary',
         reason: 'completed_at_boundary',
       },
       {
         type: 'connected_service_account_switch_deferral_superseded',
+        occurrenceId: 'original-switch',
         policy: 'defer_until_idle',
       },
       {
@@ -129,9 +132,9 @@ describe('commitConnectedServiceAccountSwitchSessionEvent', () => {
     }
 
     expect(mutationCustody.stageTranscriptEvent.mock.calls.map(([input]) => input.eventId)).toEqual([
-      'connected-service-account-switch-deferral:defer_until_turn_boundary:awaiting-boundary:30000',
-      'connected-service-account-switch-deferral-completed:defer_until_turn_boundary:completed_at_boundary',
-      'connected-service-account-switch-deferral-superseded:defer_until_idle',
+      'connected-service-account-switch-deferral:original-switch',
+      'connected-service-account-switch-deferral-completed:original-switch:completed_at_boundary',
+      'connected-service-account-switch-deferral-superseded:original-switch',
       'connected-service-account-switch-attempt:failed:hot_applied:manual:hot_apply:failed:none:auth_invalid',
       'agent-state-sharing-degraded:pi:enabled:disabled:state_sharing_unavailable',
     ]);
@@ -215,6 +218,7 @@ describe('commitConnectedServiceAccountSwitchSessionEvent', () => {
       sessionId: 'sess-1',
       event: {
         type: 'connected_service_account_switch_deferred',
+        occurrenceId: 'original-switch',
         policy: 'defer_until_idle',
         awaitingBoundary: false,
         timeoutMs: 30_000,

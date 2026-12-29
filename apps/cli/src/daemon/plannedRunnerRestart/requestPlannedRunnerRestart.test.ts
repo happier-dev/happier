@@ -6,6 +6,7 @@ import {
   createConnectedServiceSwitchDeferralQueue,
 } from '../connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 import type { TrackedSession } from '../types';
+import { commitConnectedServiceAccountSwitchSessionEvent } from '../connectedServices/runtimeAuth/commitConnectedServiceAccountSwitchSessionEvent';
 import { requestPlannedRunnerRestart, type RequestPlannedRunnerRestartParams } from './requestPlannedRunnerRestart';
 import type { RestartSessionRunnerCompletion } from './restartSessionRunnerOnCurrentRuntime';
 import { createVersionRuntimeRefreshAttemptHandoff } from './versionRuntimeRefreshAttemptHandoff';
@@ -103,6 +104,61 @@ describe('requestPlannedRunnerRestart', () => {
       ]);
     },
   );
+
+  it('publishes each turn’s switch deferral and completion once across transcript replay', async () => {
+    const sessionId = 'sess-1';
+    const rows = new Map<string, Readonly<Record<string, unknown>> | null>();
+    const events: unknown[] = [];
+    const publish = (event: unknown) => commitConnectedServiceAccountSwitchSessionEvent({
+      sessionId, event, mutationCustody: {
+        async stageTranscriptEvent({ eventId, data }) {
+          if (!rows.has(eventId)) rows.set(eventId, data);
+          return { persisted: true, delivered: true };
+        },
+      },
+    });
+    const queue = createConnectedServiceSwitchDeferralQueue({
+      disableDeferral: false,
+      emitSessionEvent: (_, event) => {
+        events.push(event);
+        return publish(event);
+      },
+    });
+    const target = { serviceId: 'svc', groupId: '', profileId: 'selected', generation: 0 };
+    const wait = 'connected-service-account-switch-deferral';
+    const completed = 'connected-service-account-switch-deferral-completed';
+    const visibleNotices = () => [...rows.values()].map(row => row?.type);
+    let signalCount = 0;
+
+    for (const [index, turnId] of ['first-turn', 'second-turn'].entries()) {
+      const tracked = makeTracked({ activeTurnId: turnId });
+      queue.recordTurnLifecycleEvent({ sessionId, event: 'task_started' });
+      const restart = requestPlannedRunnerRestart({
+        sessionId, tracked, reason: 'manual',
+        deferral: { kind: 'connected_service_switch', source: 'manual', policy: 'defer_until_turn_boundary',
+          target, turnDeferralQueue: queue },
+        restartRequestedSessions: new Set(), trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+        isProcessSafeToSignal: async () => true,
+        requestSignal: async input => {
+          expect(await input.shouldSignal()).toBe(true);
+          signalCount++;
+          return { status: 'requested' };
+        },
+      });
+      if (index === 0) expect(visibleNotices()).toEqual([wait]);
+      expect(signalCount).toBe(index);
+
+      delete tracked.activeTurnId;
+      await queue.recordTurnLifecycleEvent({ sessionId, event: 'assistant_message_end' });
+      await expect(restart).resolves.toEqual({ signaled: true });
+      if (index === 0) expect(visibleNotices()).toEqual([wait, completed]);
+    }
+    expect(signalCount).toBe(2);
+
+    expect(visibleNotices()).toEqual([wait, completed, wait, completed]);
+    for (const event of events.slice(0, 2)) await publish(event);
+    expect(visibleNotices()).toEqual([wait, completed, wait, completed]);
+  });
 
   it('retains the connected-service signal policy when deferral is disabled with tracked foreground custody', async () => {
     const tracked = makeTracked({ activeTurnId: 'switching-turn' });

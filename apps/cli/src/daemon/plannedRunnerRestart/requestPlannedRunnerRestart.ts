@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { ConnectedServiceSwitchDeferralConflictError, isSameConnectedServiceSwitchTarget } from '../connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 import { isPidSafeHappySessionProcess } from '../pidSafety';
 import type {
@@ -343,6 +345,8 @@ export async function requestPlannedRunnerRestart(
         source: params.deferral.source,
         policy: params.deferral.policy,
         target: params.deferral.target,
+        requestIdentity: params.deferral.source === 'manual' ? randomUUID()
+          : JSON.stringify(['runner', expectedRunner.pid, expectedRunner.processStartTimeMs]),
         signal: params.deferral.signal,
         ...(params.reason === 'credential_renewed' ? { announceAccountSwitch: false } : {}),
         runSwitch,

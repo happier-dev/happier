@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
 
 type ConnectedServiceSwitchDeferralPolicy =
@@ -30,6 +32,7 @@ type ConnectedServiceSwitchRequest = Readonly<{
     policy: ConnectedServiceSwitchDeferralPolicy;
     source: ConnectedServiceSwitchSource;
     target: ConnectedServiceSwitchTarget;
+    requestIdentity: string;
     signal?: AbortSignal;
     announceAccountSwitch?: false;
     runSwitch: (signal?: AbortSignal, acknowledgeBoundary?: () => void) => Promise<unknown>;
@@ -52,7 +55,7 @@ type PendingSwitch = {
     policy: ConnectedServiceSwitchDeferralPolicy;
     source: ConnectedServiceSwitchSource;
     target: ConnectedServiceSwitchTarget;
-    announceAccountSwitch: boolean;
+    noticeOccurrenceId: string | null;
     runSwitch: (signal?: AbortSignal, acknowledgeBoundary?: () => void) => Promise<unknown>;
     executionCancellation: AbortController;
     requests: DeferredRequest[];
@@ -213,9 +216,9 @@ export function createConnectedServiceSwitchDeferralQueue(
         }
     };
 
-    const admitPendingEvent = (pending: PendingSwitch, event: unknown): void => {
-        if (!pending.announceAccountSwitch) return;
-        const admission = emit(pending.sessionId, event);
+    const admitPendingEvent = (pending: PendingSwitch, event: Readonly<Record<string, unknown>>): void => {
+        if (pending.noticeOccurrenceId === null) return;
+        const admission = emit(pending.sessionId, { ...event, occurrenceId: pending.noticeOccurrenceId });
         if (!admission) return;
         pending.admissionTail = pending.admissionTail.then(async () => await admission);
         void pending.admissionTail.catch((error) => {
@@ -355,7 +358,9 @@ export function createConnectedServiceSwitchDeferralQueue(
             policy: input.policy,
             source: input.source,
             target,
-            announceAccountSwitch: input.announceAccountSwitch !== false,
+            noticeOccurrenceId: input.announceAccountSwitch === false ? null : createHash('sha256')
+                .update(JSON.stringify([input.requestIdentity, target.serviceId, target.groupId, target.profileId, target.generation]))
+                .digest('hex'),
             runSwitch: input.runSwitch,
             executionCancellation: new AbortController(),
             requests: [],
@@ -376,7 +381,7 @@ export function createConnectedServiceSwitchDeferralQueue(
                 settlePending(pending, 'reject', error);
             });
         }
-        if (!pending?.announceAccountSwitch) {
+        if (!pending?.noticeOccurrenceId) {
             admitPendingEvent(selected, {
                 type: 'connected_service_account_switch_deferred',
                 policy: input.policy,
