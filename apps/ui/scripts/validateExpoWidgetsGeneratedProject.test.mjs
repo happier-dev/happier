@@ -8,8 +8,16 @@ import { fileURLToPath } from 'node:url';
 import {
   assertExpoWidgetsGeneratedProject,
   DEFAULT_GENERATED_TARGET_NAME,
-  DEFAULT_GENERATED_WIDGET_NAMES,
 } from './validateExpoWidgetsGeneratedProject.mjs';
+
+const sourceNames = [
+  'index.swift',
+  'HappierActivityDesign.swift',
+  'HappierFocusLiveActivityView.swift',
+  'HappierActivityWidgets.swift',
+  'HappierWidgetTemplates.swift',
+  'HappierWidgetGallery.swift',
+];
 
 async function createGeneratedIosFixture({
   appScheme = 'Happierdev',
@@ -58,7 +66,7 @@ async function createGeneratedIosFixture({
       '/* End PBXNativeTarget section */',
       `PRODUCT_BUNDLE_IDENTIFIER = "${appBundleIdentifier}";`,
       `PRODUCT_BUNDLE_IDENTIFIER = "${widgetBundleIdentifier}";`,
-      ...DEFAULT_GENERATED_WIDGET_NAMES.map((name) => `${name}.swift`),
+      ...sourceNames,
     ].join('\n'),
     'utf8',
   );
@@ -81,9 +89,13 @@ async function createGeneratedIosFixture({
   );
 
   await Promise.all(
-    DEFAULT_GENERATED_WIDGET_NAMES.map((name) =>
-      writeFile(join(targetDir, `${name}.swift`), `struct ${name} {}`, 'utf8'),
-    ),
+    sourceNames.map((file) => writeFile(
+      join(targetDir, file),
+      file === 'index.swift'
+        ? '@main struct ExportWidgets0: WidgetBundle { var body: some Widget { HappierWidgetExtension() } }'
+        : 'import WidgetKit',
+      'utf8',
+    )),
   );
 
   return { iosDir, rootDir, xcodeprojDir };
@@ -136,9 +148,15 @@ test('assertExpoWidgetsGeneratedProject returns the canonical generated target s
 
   assert.equal(summary.targetName, DEFAULT_GENERATED_TARGET_NAME);
   assert.equal(summary.bundleIdentifier, 'dev.happier.app.dev.internal.ExpoWidgetsTarget');
-  assert.deepEqual(summary.widgetNames, DEFAULT_GENERATED_WIDGET_NAMES);
+  assert.equal(summary.widgetName, 'HappierWidgetExtension');
   assert.equal(summary.xcodeprojPath, xcodeprojDir);
   assert.equal(summary.usedXcodebuildValidation, true);
+});
+
+test('rejects a generated launcher using the default entry', async () => {
+  const { iosDir } = await createGeneratedIosFixture();
+  await writeFile(join(iosDir, DEFAULT_GENERATED_TARGET_NAME, 'index.swift'), 'WidgetLiveActivity()', 'utf8');
+  await assert.rejects(() => assertExpoWidgetsGeneratedProject({ iosDir }), /HappierWidgetExtension/);
 });
 
 test('assertExpoWidgetsGeneratedProject rejects a widget bundle identifier outside the app prefix', async () => {

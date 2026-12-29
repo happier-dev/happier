@@ -14,86 +14,51 @@ test('stripAnsiSequences removes terminal color codes from Expo introspection ou
   assert.equal(stripAnsiSequences(raw), "name: 'HappierFocusLiveActivity'");
 });
 
-test('assertExpoWidgetsIntrospectionOutput returns the resolved widget and target summary', () => {
-  const output = `
-    {
-      targetName: 'ExpoWidgetsTarget',
-      bundleIdentifier: 'dev.happier.app.dev.internal.ExpoWidgetsTarget',
-      enablePushNotifications: true,
-      widgets: [
-        { name: 'HappierFocusWidget' },
-        { name: 'HappierSessionsWidget' },
-        { name: 'HappierFocusLiveActivity' }
-      ]
-    }
-  `;
+function introspection({ push = true, widgetName = 'HappierWidgetExtension', includeTarget = true } = {}) {
+  return `{
+    ios: { bundleIdentifier: 'dev.happier.app.dev.internal' },
+    plugins: [
+      ['expo-widgets', {
+        bundleIdentifier: 'dev.happier.app.dev.internal.ExpoWidgetsTarget',
+        enablePushNotifications: ${push},
+        widgets: [],
+        liveActivity: {
+          widgetName: '${widgetName}',
+          sourceFiles: [
+            './widgets/native/HappierActivityDesign.swift',
+            './widgets/native/HappierFocusLiveActivityView.swift',
+            './widgets/native/HappierActivityWidgets.swift',
+            './widgets/native/HappierWidgetTemplates.swift',
+            './widgets/native/HappierWidgetGallery.swift',
+          ]
+        }
+      }]
+    ],
+    extra: { eas: { build: { experimental: { ios: {
+      appExtensions: [${includeTarget ? "{ targetName: 'ExpoWidgetsTarget', bundleIdentifier: 'dev.happier.app.dev.internal.ExpoWidgetsTarget' }" : ''}]
+    } } } } }
+  }`;
+}
 
-  assert.deepEqual(assertExpoWidgetsIntrospectionOutput(output), {
+test('reads the extension entry from resolved configuration', () => {
+  assert.deepEqual(assertExpoWidgetsIntrospectionOutput(introspection()), {
     targetName: 'ExpoWidgetsTarget',
     bundleIdentifier: 'dev.happier.app.dev.internal.ExpoWidgetsTarget',
     enablePushNotifications: true,
-    widgetNames: [
-      'HappierFocusWidget',
-      'HappierSessionsWidget',
-      'HappierFocusLiveActivity',
-    ],
+    widgetName: 'HappierWidgetExtension',
   });
 });
 
-test('assertExpoWidgetsIntrospectionOutput rejects output with ActivityKit push support disabled', () => {
-  const output = `
-    {
-      targetName: 'ExpoWidgetsTarget',
-      bundleIdentifier: 'dev.happier.app.dev.internal.ExpoWidgetsTarget',
-      enablePushNotifications: false,
-      widgets: [
-        { name: 'HappierFocusWidget' },
-        { name: 'HappierSessionsWidget' },
-        { name: 'HappierFocusLiveActivity' }
-      ]
-    }
-  `;
-
-  assert.throws(
-    () => assertExpoWidgetsIntrospectionOutput(output),
-    /push notifications/i,
-  );
+test('rejects configuration with ActivityKit push support disabled', () => {
+  assert.throws(() => assertExpoWidgetsIntrospectionOutput(introspection({ push: false })), /push notifications/i);
 });
 
-test('assertExpoWidgetsIntrospectionOutput rejects output that is missing the widget target', () => {
-  const output = `
-    {
-      widgets: [
-        { name: 'HappierFocusWidget' },
-        { name: 'HappierSessionsWidget' },
-        { name: 'HappierFocusLiveActivity' }
-      ]
-    }
-  `;
-
-  assert.throws(
-    () => assertExpoWidgetsIntrospectionOutput(output),
-    /ExpoWidgetsTarget/i,
-  );
+test('rejects configuration missing the extension target', () => {
+  assert.throws(() => assertExpoWidgetsIntrospectionOutput(introspection({ includeTarget: false })), /ExpoWidgetsTarget/i);
 });
 
-test('assertExpoWidgetsIntrospectionOutput rejects output that is missing one required widget kind', () => {
-  const output = `
-    {
-      targetName: 'ExpoWidgetsTarget',
-      bundleIdentifier: 'dev.happier.app.dev.internal.ExpoWidgetsTarget',
-      enablePushNotifications: true,
-      widgets: [
-        { name: 'HappierFocusWidget' },
-        { name: 'HappierSessionsWidget' }
-      ]
-    }
-  `;
-
-  assert.throws(
-    () => assertExpoWidgetsIntrospectionOutput(output),
-    /HappierFocusLiveActivity/i,
-  );
+test('rejects configuration using the default activity entry', () => {
+  assert.throws(() => assertExpoWidgetsIntrospectionOutput(introspection({ widgetName: 'WidgetLiveActivity' })), /HappierWidgetExtension/i);
 });
 
 test('apps/ui package.json exposes a dedicated Expo widgets native-sync validation script', async () => {
