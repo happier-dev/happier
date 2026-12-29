@@ -16,11 +16,11 @@ import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { log } from "@/utils/logging/log";
 
 import { changeKeptPolarSubscription } from "./accountPlanSubscription";
-import { isPolarSubscriptionPastDue } from "./billingFacts";
+import { isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
 import { isOccupyingPolarSubscription, TEAM_SUBSCRIBER_OFFER_ID, writeSubscriberTermsInTx } from "./subscriberIntake";
 import { latestDate } from "./subscriberPeriods";
 import { PolarRequestError, teamCustomerId, type PolarClient, type PolarOrder, type PolarReferralDiscountClient, type PolarTeamClient, type PolarUnitSubscription } from "./polarClient";
-import { findTeamPolarCheckoutOrder, provePolarCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
+import { findTeamPolarCheckoutOrder, hasCompletedPolarCheckoutSubscription, provePolarCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
 import { isMonthlySubscription, readPolarSubscriptionPayment, readRemainingPolarPeriodShare } from "./polarProductFacts";
 import { acceptBillingReconcileEpochInTx, issueBillingReconcileEpochInTx, supersedeBillingReconcileEpochInTx } from "./reconcileEpoch";
 import {
@@ -461,7 +461,13 @@ async function reconcileTeamSubscription(
     }
     const monthlySubscriptions = readMonthlyTeamPlanSubscriptions(subscriptions, teamId, offer.polarProductId);
     const checkoutSubscription = checkoutOrder && monthlySubscriptions.find(candidate => candidate.id === checkoutOrder.subscription_id);
-    if (checkoutOrder && !checkoutSubscription) return refundedReceipt;
+    if (checkoutOrder && !checkoutSubscription) {
+        if (refundedReceipt) return refundedReceipt;
+        // An old receipt has no work to do on the current Team plan.
+        const historical = subscriptions.filter(candidate => !LIVE_SUBSCRIPTION_STATUSES.has(candidate.status));
+        if (hasCompletedPolarCheckoutSubscription(checkoutOrder, historical)) return { checkoutReceipt: { status: "settled" } };
+        return;
+    }
     const subscription = selectTeamPlanSubscription(monthlySubscriptions, team.planSubscriptionId, { checkoutSubscription });
     if (!subscription) {
         // Keep the last purchased quantity for Team history and storage grace.

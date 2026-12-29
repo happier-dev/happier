@@ -66,7 +66,7 @@ function createPolarSimulator() {
     const subscriptions: Subscription[] = [];
     const orders: Order[] = [];
     const nextBill = new Map<string, number>();
-    const state = { cardRefused: false, unitChangesDown: false, unitAnswersLost: false, unitAnswersCutOff: false, ordersDown: false, teamListDown: false, customerRefused: false };
+    const state = { cardRefused: false, unitChangesDown: false, unitAnswersLost: false, unitAnswersCutOff: false, ordersDown: false, teamListDown: false, customerRefused: false, unlistedSubscriptionId: null as string | null };
     /** Runs once, after Polar answered the first unit change and before the Home hears it. */
     let duringUnitChange: (() => Promise<void>) | null = null;
     let duringSubscriptionLookup: (() => Promise<void>) | null = null;
@@ -210,7 +210,7 @@ function createPolarSimulator() {
         if (resource === "subscriptions" && state.teamListDown) return new Response(null, { status: 503 });
         if (resource === "subscriptions") {
             if (teamId) {
-                const answer = page(subscriptions.filter(item => item.teamId === teamId).map(projectSubscription));
+                const answer = page(subscriptions.filter(item => item.teamId === teamId && item.id !== state.unlistedSubscriptionId).map(projectSubscription));
                 const interleaved = duringSubscriptionLookup;
                 duringSubscriptionLookup = null;
                 await interleaved?.();
@@ -2720,6 +2720,49 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
             expect(remaining.nextBillSeatCount).toBe(1);
             expect(remaining.billingActions?.periodEndsAt).toBe(new Date(other.end).toISOString());
             expect(readTeamSeatPurchaseTermsV1(remaining.nextSeatPurchase)?.subscriptionId).toBe(other.id);
+        });
+
+        it("settles an ended Team checkout without changing the replacement subscription", async () => {
+            const [owner, member] = await Promise.all([createAccount(), createAccount()]);
+            const teamId = await createTeam("Historical checkout receipt", owner, [member]);
+            const originalCheckout = await open(teamId, owner);
+            const replacementCheckout = await open(teamId, owner);
+            const unlistedCheckout = await open(teamId, owner);
+            const original = polar.pay(originalCheckout);
+            await settle(teamId, owner, originalCheckout);
+            original.status = "canceled";
+            original.endedAt = Date.now();
+            const replacement = polar.pay(replacementCheckout);
+            replacement.end += DAY_MS;
+            await settle(teamId, owner, replacementCheckout);
+            const unlisted = polar.pay(unlistedCheckout);
+            unlisted.status = "incomplete";
+            const check = (checkoutId: string) => post("/v1/billing/refresh", owner, { teamId, checkoutId });
+
+            polar.state.unlistedSubscriptionId = unlisted.id;
+            expect((await check(unlistedCheckout)).json()).toEqual({ ok: true, checkoutReceipt: { status: "pending" } });
+            polar.state.unlistedSubscriptionId = null;
+            expect((await check(unlistedCheckout)).json()).toEqual({ ok: true, checkoutReceipt: { status: "pending" } });
+
+            const seatsBefore = await readSeats(teamId, owner);
+            const attempts = polar.unitChangeAttempts();
+            const historical = await check(originalCheckout);
+            expect(historical.statusCode, historical.body).toBe(200);
+            expect.soft(historical.json()).toEqual({ ok: true, checkoutReceipt: { status: "settled" } });
+            await deliver(teamId, "subscription.revoked");
+            expect.soft((await check(originalCheckout)).json()).toEqual({ ok: true, checkoutReceipt: { status: "settled" } });
+
+            polar.refundCheckout(originalCheckout);
+            expect((await check(originalCheckout)).json()).toEqual({
+                ok: true, checkoutReceipt: { status: "refused", reason: "checkout_failed" }, checkoutRefunded: true,
+            });
+            expect(polar.unitChangeAttempts()).toBe(attempts);
+            expect(replacement).toMatchObject({ units: 2, pendingUnits: null });
+            expect(await readSeats(teamId, owner)).toEqual(seatsBefore);
+            expect(await db.team.findUniqueOrThrow({ where: { id: teamId } })).toMatchObject({
+                paidSeats: 2, planSubscriptionId: replacement.id, planEndsAt: new Date(replacement.end),
+            });
+            expect(await readPlan(member)).toMatchObject({ via: "team" });
         });
 
         it("reduces the selected subscription and cancels both obligations", async () => {

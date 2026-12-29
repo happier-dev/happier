@@ -22,7 +22,7 @@ import { readKnownVoicePackOrderIdsByAccount, reconcileVoicePackOrdersInTx } fro
 import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { finishAddOnChangesSeenInBillingSnapshotInTx, type ObservedAlwaysOnAddOnChanges } from "./polarAddOnSnapshot";
 import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
-import { findAccountPolarCheckoutOrder, isPolarOrderOfCustomer, provePolarCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
+import { hasCompletedPolarCheckoutSubscription, findAccountPolarCheckoutOrder, isPolarOrderOfCustomer, provePolarCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
 import { isMonthlySubscription, readLiveBackupVaultTier, readPolarAccountPlanFacts, readPolarSubscriptionPayment, resolvePolarBillingProductKind, POLAR_SUPPORTER_PRODUCT_KIND } from './polarProductFacts';
 import { applySupporterPurchaseFactsInTx, isSupporterCode, shouldClearSupporterRingAfterGrantLossInTx, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
 import type { RevenueCatClient, RevenueCatSubscriber, RevenueCatSupporterRefund } from "./revenueCatClient";
@@ -591,10 +591,8 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                         checkoutReceipt = { status: "settled", purchasedMinutes: checkoutCredit.purchasedSeconds / 60 };
                     } else if (!voicePackOrders.some(order => order.id === checkoutOrder.id)) {
                         const kind = resolvePolarBillingProductKind(checkoutOrder, table.config?.plans ?? []);
-                        const bought = subscriptions.find(({ id }) => id === checkoutOrder.subscription_id);
-                        // One that has ended since then has still settled its checkout.
                         const waitingForPlan = kind !== null && table.planOrder.includes(kind) && checkoutOrder.subscription_id != null
-                            && (!bought || bought.status === "incomplete");
+                            && !hasCompletedPolarCheckoutSubscription(checkoutOrder, subscriptions);
                         if (!waitingForPlan) checkoutReceipt = { status: "settled" };
                     }
                 }
