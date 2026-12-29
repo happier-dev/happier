@@ -643,6 +643,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analyticsViews.page.choose": "从看板中选择数据视图",
   "plugins.analyticsViews.page.collectorElsewhere": "Collector 在另一台电脑上。",
   "plugins.analyticsViews.page.databaseQuery": "数据库查询",
+  "plugins.analyticsViews.page.databaseUnavailable": "此数据库不可用。请检查其连接和所在机器，然后重试。",
   "plugins.analyticsViews.page.deprecatedQuery": "已弃用的查询",
   "plugins.analyticsViews.page.draftQuery": "草稿查询",
   "plugins.analyticsViews.page.editChart": "编辑图表",
