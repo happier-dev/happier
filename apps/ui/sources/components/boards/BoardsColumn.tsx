@@ -47,10 +47,16 @@ const LiveBoardRow = React.memo(function LiveBoardRow(props: Readonly<{ board: W
     );
 });
 
-const BoardRow = React.memo(function BoardRow(props: Readonly<{ summary: WorkBoardArtifactSummaryV1; board: WorkBoardV1 | null; selected: boolean }>) {
+const BoardRow = React.memo(function BoardRow(props: Readonly<{
+    summary: WorkBoardArtifactSummaryV1;
+    board: WorkBoardV1 | null;
+    selected: boolean;
+    retainList: boolean;
+}>) {
     const router = useRouter();
     const { board, summary } = props;
-    const onPress = React.useCallback(() => router.push(createBoardRoute(summary.id) as never), [summary.id, router]);
+    const openBoard = props.retainList ? router.pushRetainingCurrent : router.push;
+    const onPress = React.useCallback(() => openBoard(createBoardRoute(summary.id) as never), [summary.id, openBoard]);
     const commands = useCurrentUiContextLocalCommands([{ key: 'open', title: summary.name, invoke: onPress }], { contextKey: summary.id, unbound: 'local' });
     const open = React.useCallback(() => { void commands.invoke('open'); }, [commands.invoke]);
     if (board && hasWorkBoardContent(board)) return <LiveBoardRow board={board} selected={props.selected} onPress={open} />;
@@ -146,7 +152,8 @@ export const BoardsColumn = React.memo(function BoardsColumn(props: Readonly<{
                 <BoardsInboxBoundary boards={matchingBoards}>
                     {matchingBoards.length > 0 ? <CollectionRows>
                         {matchingBoards.map((summary) => <BoardRow key={summary.id} summary={summary}
-                            board={bodiesById.get(summary.id) ?? null} selected={openId === summary.id} />)}
+                            board={bodiesById.get(summary.id) ?? null} selected={openId === summary.id}
+                            retainList={props.surface === 'page'} />)}
                     </CollectionRows> : null}
                 </BoardsInboxBoundary>
                 {/* Beside the page, the page says it (BoardsIndex); as the page itself, the column does. */}

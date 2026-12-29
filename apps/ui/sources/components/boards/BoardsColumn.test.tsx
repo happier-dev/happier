@@ -365,6 +365,72 @@ describe('BoardsColumn collection search', () => {
         expect(screen.findHostByTestId('boards-column:board:beta')).not.toBeNull();
     });
 
+    it('restores a filtered phone Boards list after opening its only result and going Back', async ({ onTestFinished }) => {
+        vi.useRealTimers();
+        const { installBrowserRuntimeForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
+        const browser = await installBrowserRuntimeForTests({ url: 'https://boards-column.test/boards' });
+        onTestFinished(() => {
+            browser.restore();
+            deviceState.type = 'tablet';
+        });
+        const { setActiveServer } = await import('@/sync/domains/server/serverRuntime');
+        const servedHome = home!.homes.boards!;
+        await setActiveServer({ serverId: servedHome.profileId });
+        // The browser boundary has its own credential storage, separate from the renderer's setup.
+        expect(await TokenStorage.setCredentialsForServerUrl(servedHome.serverUrl, { serverId: servedHome.id }, credentials!)).toBe(true);
+        await home!.restoreActiveConnection();
+        const { Dimensions } = await import('react-native');
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        deviceState.type = 'phone';
+        route.pathname = '/boards';
+        const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
+        const { WorkspaceShell } = await import('@/components/appShell/workspace/WorkspaceShell');
+        const { registerWorkspaceRouteContext } = await import('@/components/appShell/workspace/workspaceRouteContext');
+        const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+        const { DefaultBackButton } = await import('@/components/navigation/Header');
+        const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
+        const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false,
+        } });
+        registerWorkspaceRouteContext(key => {
+            if (key === './(app)/boards/index.tsx') return import('@/app/(app)/boards/index');
+            if (key === './(app)/boards/[boardId].tsx') return import('@/app/(app)/boards/[boardId]');
+            throw new Error(`Unexpected Boards route: ${key}`);
+        });
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <InboxSummaryProvider><MainAppTabStateProvider><AppPaneProvider>
+                <WorkspaceProvider enabled={false} phone catalog={catalog}>{() =>
+                    <WorkspaceShell catalog={catalog} />
+                }</WorkspaceProvider>
+            </AppPaneProvider></MainAppTabStateProvider></InboxSummaryProvider>
+        </InjectedAuthProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('split-canvas-content-slot-group:1')).not.toBeNull());
+            const layout = { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } };
+            await act(async () => {
+                screen.findByTestId('split-canvas-host')!.props.onLayout(layout);
+                screen.findByTestId('split-canvas-content-slot-group:1')!.props.onLayout(layout);
+            });
+            await vi.waitFor(() => expect(screen.findHostByTestId('boards-column:board:beta')).not.toBeNull());
+            await screen.pressByTestIdAsync('boards-column:search:toggle');
+            screen.changeTextByTestId('boards-column:search', 'Alpha');
+            await flushHookEffects();
+            expect(screen.findHostByTestId('boards-column:board:beta')).toBeNull();
+
+            await screen.pressByTestIdAsync('boards-column:board:alpha');
+            await vi.waitFor(() => expect(browser.window.location.pathname).toBe('/boards/alpha'));
+            await vi.waitFor(() => expect(screen.findHostByTestId('board-empty')).not.toBeNull());
+            await act(async () => { screen.findByType(DefaultBackButton).props.onPress(); });
+            await vi.waitFor(() => expect(browser.window.location.pathname).toBe('/boards'));
+            await vi.waitFor(() => expect(screen.findHostByTestId('boards-column:search')?.props.value).toBe('Alpha'));
+            expect(screen.findHostByTestId('boards-column:board:alpha')).not.toBeNull();
+            expect(screen.findHostByTestId('boards-column:board:beta')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('selects no row on the phone main screen while the column beside a page selects the board it shows', async () => {
         route.pathname = '/boards';
         const selectedRows = async (surface: 'page' | 'plane') => {
