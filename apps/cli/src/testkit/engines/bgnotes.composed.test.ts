@@ -119,22 +119,26 @@ it('retains the recorded Droid ACP startup refusal in a detached Run', () => wit
 it('retains the detached transcript across reopening, disregards an interrupted final line, and removes it with the Run',
   () => withCodexEngine(async engine => {
     const run = await startRun(engine, 'First message', { provedStarter: true });
+    const notice = 'A distinct fixture guardian notice';
     try {
       await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
       await engine.vendor.replay!([{ method: 'guardianWarning', params: {
-        threadId: '$conversation', message: 'A distinct fixture guardian notice',
+        threadId: '$conversation', message: notice,
       } }]);
       await engine.vendor.say('The separate answer');
       await engine.vendor.finishTurn();
-      await run.outcome();
-      const page = await run.readAppTranscript();
-      expect(page).toHaveProperty('transcript.messages');
+      expect(await run.outcome()).toMatchObject({ status: 'completed' });
+      const transcript = await vi.waitFor(async () => {
+        const page = await run.readAppTranscript();
+        expect(JSON.stringify(page.transcript)).toContain(notice);
+        return page.transcript;
+      });
       const path = journalPath(run.readRun()!.runId);
       const disk = await readFile(path, 'utf8');
-      expect(disk).not.toContain('A distinct fixture guardian notice');
+      expect(disk).not.toContain(notice);
       await appendFile(path, '{"interrupted":');
       expect(await run.readAppTranscriptAfterHostExit()).toHaveProperty(
-        'transcript', page.transcript);
+        'transcript', transcript);
       await run.stopAppRun();
       expect(await run.deleteAppRun()).toEqual({ success: true });
       await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
