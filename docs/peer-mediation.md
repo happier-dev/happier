@@ -1211,9 +1211,8 @@ registration binding and access checks are unchanged. API token exchanges retain
 secure defaults.
 The shared response rewriter gives service cookies `SameSite=None; Secure; Partitioned`
 when the browser sends `Sec-Fetch-Storage-Access`, which it does only inside a page of another
-site. Every other request keeps `SameSite=Lax`, including a frame in the preview's own tab that
-returns through another site. Safari doesn't send that header, so sign-ins inside the frame
-don't stick there.
+site. On HTTPS it also preserves the application’s explicit `SameSite=None; Secure; Partitioned`
+opt-in. Other service cookies use `SameSite=Lax` when the header is absent.
 Those default admission attributes also apply to embedded loopback HTTP previews: Chromium's
 [cookie access policy](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/net/cookies/cookie_util.cc)
 treats localhost names as trustworthy, including subdomains, and its

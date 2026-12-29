@@ -1,16 +1,12 @@
 import type { LocalServicePreviewResourceV1 } from "@happier-dev/protocol/local/services/preview/v1";
 import { formatOriginRelativeLocation, isLoopbackHostname } from '@happier-dev/protocol/server/urls';
 import { isPreviewAuthorityCookie, previewTargetUrl, PREVIEW_TRANSPORT_UNAVAILABLE_HEADER, readPreviewHeader } from "./headers.js";
-import type { LocalServicePreviewHttpHeaders } from "./httpAdapter.js";
+import type { LocalServicePreviewHttpRequest } from "./httpAdapter.js";
 
 type ResponseHeaderValue = string | readonly string[];
 type ResponseHeaders = Readonly<Record<string, ResponseHeaderValue>>;
 
-type PreviewRewriteRequest = Readonly<{
-    path: string;
-    search: string;
-    headers: LocalServicePreviewHttpHeaders;
-}>;
+type PreviewRewriteRequest = Pick<LocalServicePreviewHttpRequest, "path" | "search" | "headers" | "externalProtocol">;
 
 function headerName(value: string): string {
     return value.trim().toLowerCase();
@@ -29,6 +25,7 @@ function rewriteSetCookieHeader(input: Readonly<{
     rawValue: string;
     policy: "isolate" | "rewrite";
     crossSiteEmbed: boolean;
+    externalProtocol: PreviewRewriteRequest["externalProtocol"];
 }>): string | null {
     const parts = input.rawValue.split(";").map((part) => part.trim()).filter(Boolean);
     const nameValue = parts.shift();
@@ -36,6 +33,7 @@ function rewriteSetCookieHeader(input: Readonly<{
     if (isPreviewAuthorityCookie(nameValue.split("=", 1)[0]!.trim())) return null;
 
     let upstreamPath: string | null = null;
+    let upstreamSameSiteNone = false;
     const retainedCookieFlags = new Set<string>();
     const retainedAttributes: string[] = [];
     for (const attribute of parts) {
@@ -46,7 +44,10 @@ function rewriteSetCookieHeader(input: Readonly<{
             upstreamPath = separator >= 0 ? attribute.slice(separator + 1).trim() : null;
             continue;
         }
-        if (name === "samesite") continue;
+        if (name === "samesite") {
+            upstreamSameSiteNone = separator >= 0 && attribute.slice(separator + 1).trim().toLowerCase() === "none";
+            continue;
+        }
         if (name === "secure" || name === "partitioned") {
             if (input.crossSiteEmbed || retainedCookieFlags.has(name)) continue;
             retainedCookieFlags.add(name);
@@ -55,10 +56,13 @@ function rewriteSetCookieHeader(input: Readonly<{
     }
 
     const path = input.policy === "isolate" ? "/" : upstreamPath;
+    const upstreamOptedIntoPartitioning = input.externalProtocol === "https" && upstreamSameSiteNone
+        && retainedCookieFlags.has("secure") && retainedCookieFlags.has("partitioned");
+    const sameSite = upstreamOptedIntoPartitioning ? "SameSite=None" : "SameSite=Lax";
     return [
         nameValue,
         ...(path?.startsWith("/") ? [`Path=${path}`] : []),
-        input.crossSiteEmbed ? "SameSite=None; Secure; Partitioned" : "SameSite=Lax",
+        input.crossSiteEmbed ? "SameSite=None; Secure; Partitioned" : sameSite,
         ...retainedAttributes,
     ].join("; ");
 }
@@ -127,6 +131,7 @@ export function rewritePreviewResponseHeaders(input: Readonly<{
                     rawValue,
                     policy: cookiePolicy,
                     crossSiteEmbed,
+                    externalProtocol: input.request.externalProtocol,
                 });
                 return cookie ? [cookie] : [];
             });

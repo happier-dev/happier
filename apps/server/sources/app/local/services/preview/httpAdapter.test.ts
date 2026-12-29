@@ -463,8 +463,9 @@ describe("local service preview HTTP adapter", () => {
         { context: "standalone fetch", host: "preview.example.test", dest: "empty", site: "same-origin", storage: undefined, embedded: false },
         { context: "cross-site form into a standalone tab", host: "preview.example.test", dest: "document", site: "cross-site", storage: undefined, embedded: false },
         { context: "same-site iframe", host: "preview.example.test", dest: "iframe", site: "same-site", storage: undefined, embedded: false },
-        { context: "plain HTTP localhost", host: "preview.localhost", dest: "document", site: "none", storage: undefined, embedded: false },
-    ])("rewrites application cookie delivery for $context", async ({ host, dest, site, storage, embedded }) => {
+        { context: "cross-site iframe without a storage-access header", host: "preview.example.test", dest: "iframe", site: "cross-site", storage: undefined, embedded: false },
+        { context: "plain HTTP localhost", host: "preview.localhost", dest: "document", site: "none", storage: undefined, embedded: false, externalProtocol: "http" as const },
+    ])("rewrites application cookie delivery for $context", async ({ host, dest, site, storage, embedded, externalProtocol = "https" }) => {
         const mod = await loadHttpAdapterModule();
         expect(mod?.proxyLocalServicePreviewHttpRequest).toBeTypeOf("function");
         if (!mod?.proxyLocalServicePreviewHttpRequest) return;
@@ -485,6 +486,7 @@ describe("local service preview HTTP adapter", () => {
                 path: "/api/session",
                 search: "",
                 headers: { host, "Sec-Fetch-Dest": dest, "sec-fetch-site": site, "sec-fetch-storage-access": storage },
+                externalProtocol,
                 body: chunks([]),
             },
             response: sink,
@@ -498,6 +500,7 @@ describe("local service preview HTTP adapter", () => {
                     "Set-Cookie: __Host-session=strict; Path=/; SameSite=Strict; Secure; secure; Partitioned; partitioned; HttpOnly; Max-Age=3600\r\n",
                     "Set-Cookie: __Secure-theme=lax; Path=/prefs; Secure; SameSite=Lax; Expires=Wed, 21 Oct 2037 07:28:00 GMT\r\n",
                     "Set-Cookie: preferences=explicit-none; SameSite=None\r\n",
+                    "Set-Cookie: signIn=partitioned; Domain=localhost; Path=/api; SameSite=None; Secure; Partitioned; HttpOnly\r\n",
                     "Set-Cookie: happier_preview_token=upstream; Path=/\r\n",
                     "Set-Cookie: happier_public_token =upstream; Path=/\r\n",
                     "Set-Cookie: happier_preview_collector=upstream; Path=/\r\n",
@@ -516,6 +519,7 @@ describe("local service preview HTTP adapter", () => {
                 `__Host-session=strict; Path=/; ${embedded ? partitioned : `${lax}; Secure; Partitioned`}; HttpOnly; Max-Age=3600`,
                 `__Secure-theme=lax; Path=/prefs; ${embedded ? partitioned : `${lax}; Secure`}; Expires=Wed, 21 Oct 2037 07:28:00 GMT`,
                 `preferences=explicit-none; ${embedded ? partitioned : lax}`,
+                `signIn=partitioned; Path=/api; ${externalProtocol === "https" ? partitioned : `${lax}; Secure; Partitioned`}; HttpOnly`,
             ],
         }));
         expect(JSON.stringify(sink.writeHead.mock.calls[0]?.[2])).not.toContain("Domain=");
