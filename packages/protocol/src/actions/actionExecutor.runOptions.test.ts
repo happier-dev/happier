@@ -1,5 +1,6 @@
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { describe, expect, it, vi } from 'vitest';
+import { computeActionInputApprovalDigestV1 } from './decisionAuthority.js';
 import { actionStartTargetUnavailableV1 } from './executor/actionStartDiagnostics.js';
 
 import { bindApprovalProfileV1 } from './approvalProfileArtifactV1.js';
@@ -11,6 +12,7 @@ import { createProfileOperations } from '../profiles/profileOperations.js';
 import { createProfileActionExecuteV1 } from '../profiles/profileActionsV1.js';
 import { ProfileRecordV1Schema } from '../profiles/profileRecordSchemaV1.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
+import { ExecutionRunStartInputSchema } from './specs/executionRuns.js';
 import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
 import { buildAcpConfigOptionOverridesV1 } from '../sessions/metadata/metadataOverridesV1.js';
@@ -159,6 +161,40 @@ const RUN_START_BASE = {
   runClass: 'bounded',
   ioMode: 'request_response',
 } as const;
+
+it('carries the exact review after a refused Run start and accepts it on retry', async () => {
+  const actionId = 'execution.run.start';
+  const input = RUN_START_BASE;
+  const deps = createDeps({ readActionsSettings: () => ActionsSettingsV1Schema.parse({
+    v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } },
+  }) });
+  const executor = createActionExecutor(deps);
+  const start = (requestId: string, reviewDigest?: string) => executor.execute(actionId, input, {
+    serverId: 'home', runtimeAccountId: 'alice', surface: 'ui', authority: 'present_user',
+    actionCaller: { kind: 'host' }, interactivePresentation: 'unavailable', actionRequestId: requestId,
+    ...(reviewDigest ? { presentUserConfirmation: {
+      actionId, inputDigest: computeActionInputApprovalDigestV1(actionId, ExecutionRunStartInputSchema.parse(input)), reviewDigest, requestId,
+      accountId: 'alice', serverId: 'home', target: null,
+    } } : {}),
+  });
+
+  const ask = await start('ask');
+  const refused = await start('stale-start', 'A'.repeat(43));
+  const carried = {
+    review: { actionArgs: expect.objectContaining({ sessionId: 's1', instructions: input.instructions }) },
+    reviewDigest: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/u),
+    executionRunStart: { runCreation: 'noRunCreated' },
+  };
+  expect(ask).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required', details: carried });
+  expect(refused).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required', details: carried });
+  if (ask.ok || refused.ok) throw new Error('Expected the Start to ask for review');
+  expect(refused.details).toMatchObject(ask.details as object);
+  expect(deps.executionRunStart).not.toHaveBeenCalled();
+  const { reviewDigest } = refused.details as { reviewDigest: string };
+  const retried = await start('confirmed-start', reviewDigest);
+  expect(retried, retried.ok ? undefined : retried.errorCode).toMatchObject({ ok: true, result: { runId: 'run_1' } });
+  expect(deps.executionRunStart).toHaveBeenCalledTimes(1);
+});
 
 function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ agentTargetKey?: string; permission?: 'read-only' | 'yolo'; crewId?: string; model?: false;
   connectedAccounts?: unknown; approvalProfileId?: string; effort?: string; workspaceWrites?: 'allow' | 'deny';

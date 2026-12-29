@@ -817,9 +817,17 @@ export function classifyExecutionRunStartPreDispatchFailure(
   actionId: ActionId,
   result: ActionExecuteFailure,
 ): ActionExecuteFailure {
-  return actionId === 'execution.run.start'
-    ? classifyExecutionRunStartFailure(result, 'noRunCreated')
-    : result;
+  if (actionId !== 'execution.run.start') return result;
+  const classified = classifyExecutionRunStartFailure(result, 'noRunCreated');
+  if (result.errorCode !== 'action_interactive_review_required') return classified;
+  // The receiving presenter retries with exactly the review returned before dispatch.
+  const { approvalProfile, review, reviewDigest } = readRecord(result.details);
+  return carryActionFailureDiagnostic({ ...classified, details: {
+    ...readRecord(classified.details),
+    ...(approvalProfile !== undefined ? { approvalProfile } : {}),
+    ...(review !== undefined ? { review } : {}),
+    ...(reviewDigest !== undefined ? { reviewDigest } : {}),
+  } }, classified);
 }
 
 export function parseExecutionRunWaitResult(result: unknown): ReturnType<typeof ExecutionRunWaitResultSchema.safeParse> {
