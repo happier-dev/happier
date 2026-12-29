@@ -707,10 +707,10 @@ test('of several workers that fit, the one with the most room for runs is taken,
   assert.equal(order(['u', 'v'], [], ['--required-tools=docker', '--target=v']), 'v');
 });
 
-test('a large run starts on a worker with 20 GB of free memory, 4 more than it may use', { skip }, t => {
+test('a large run starts on a worker with 24 GB of free memory, 4 more than it may use', { skip }, t => {
   const { base, run } = checkout(t);
   writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
-case "$*" in *MemAvailable*/proc/meminfo) echo >>${base}/reads; [ "$(wc -l <${base}/reads)" -gt 1 ] && echo 64 || echo 20 ;; *MemTotal*/proc/meminfo) echo 64 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
+case "$*" in *MemAvailable*/proc/meminfo) echo >>${base}/reads; [ "$(wc -l <${base}/reads)" -gt 1 ] && echo 64 || echo 24 ;; *MemTotal*/proc/meminfo) echo 64 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
 `, { mode: 0o755 });
   const { stdout, stderr } = run('--worker', '--', 'echo', 'ran');
   assert.equal(stdout, 'ran\n', stderr);
@@ -1273,7 +1273,7 @@ case "$*" in *MemAvailable*/proc/meminfo) echo ${gb} ;; *MemTotal*/proc/meminfo)
   while (!said.includes('small')) await sleep(50, null, { signal: t.signal });
   free(16);
   assert.doesNotMatch(run('--worker', '--', 'echo', 'b.test.mjs').stderr, /waiting/);
-  free(21);
+  free(25);
   execFileSync('touch', ['-d', '130 seconds ago', join(worker, '.happier-stack/run/places/small-1.start')]);
   assert.doesNotMatch(run('--worker', '--', 'echo', 'third').stderr, /waiting/);
 });
