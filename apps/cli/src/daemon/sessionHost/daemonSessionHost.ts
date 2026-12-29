@@ -774,8 +774,9 @@ export function createDaemonSessionHost(params: Readonly<{
         return adoptedHost;
       };
       let adopted = 0;
-      // A host that became a typed command runs that one terminal Session, and hosts no others.
-      for (const tracked of trackedSessions.filter(({ startedBy }) => startedBy !== 'terminal')) {
+      for (const tracked of trackedSessions) {
+        // A host that became a typed command runs that one terminal Session, and hosts no others.
+        if (tracked.startedBy === 'terminal') continue;
         if (!tracked.reattachedFromDiskMarker || tracked.hostedSession || !isSessionHostProcessCommand(tracked.processCommand)) continue;
         const { host, reconciled } = adoptHost(tracked);
         const watched = watchLocalSessionHostSession({ hostPid: host.pid, trackingKey: tracked.trackingKey });
