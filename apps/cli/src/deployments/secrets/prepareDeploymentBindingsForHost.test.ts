@@ -1071,7 +1071,7 @@ it('[R3]: overlaps platform link artifact read with environment read and overlap
         resolveRequestHeaders: () => ({ Authorization: 'Bearer test-token' }),
         preparePlatformBindings: async () => ({
             linkContent: { ...linkContent, ownedVariables: [{ key: 'APP_URL', providerId: 'env_app_url', desiredRevision: 2 }] },
-            providerVariables: { synchronized: ['APP_URL'], removed: [], retained: [], persisted: false } as never,
+            providerVariables: { v: 1, variables: [{ key: 'APP_URL', providerId: 'env_app_url', present: true, secret: false, owned: true, drift: 'current' }], failures: [], persisted: false },
         }),
     });
 
