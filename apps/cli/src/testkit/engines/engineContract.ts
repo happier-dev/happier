@@ -162,7 +162,7 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
       it(name, async context => {
         const reason = engine.unsupported[situation];
         if (reason) return context.skip(`doesn't apply: ${reason}`);
-        const journey = await open(engine.freshSession === true || engine.freshSession === situation);
+        const journey = await open(engine.freshSession === true || engine.freshSession === situation, situation === 'restartRunning');
         try {
           await exercise(journey);
         } finally {
@@ -171,8 +171,8 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
       });
     }
 
-    async function open(fresh: boolean) {
-      const fixture = await getHome().createSession('', { enqueueImmediately: false });
+    async function open(fresh: boolean, pairedTerminal: boolean) {
+      const fixture = await getHome().createSession('', { enqueueImmediately: false, pairedTerminal });
       const vendor = engine.createVendor();
       const bind = (resume?: string) => openCloudSession(engine, vendor, fixture, resume);
       let active: Awaited<ReturnType<typeof bind>>;
@@ -225,16 +225,20 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
         end({ text: CLOUD_NEXT });
         await reply(CLOUD_NEXT);
       };
-      const restart = async (afterExit?: () => void) => {
+      const restart = async (afterExit?: () => Promise<void>) => {
         const providerId = active.readProviderId();
         expect(providerId, 'the publishing runtime found the vendor Session').toBe(engine.retainedId);
         await active.waitForTurnPublication(turnId());
         await active.dispose();
-        afterExit?.();
-        await fixture.restartPublisher({ retireBeforeDispatch: true });
+        await fixture.restartPublisher({ retireBeforeDispatch: true, lostConnection: afterExit !== undefined, beforeReplacement: afterExit });
         active = await bind(providerId);
       };
       return { vendor, start, working, refused, settled, agentMessages, reply, visibleOnce, end, next, restart, observe, readTurn,
+        requestCloudObservationWithoutRunner: fixture.requestCloudObservationWithoutRunner,
+        async stopReplacement() {
+          await fixture.stopMachinePublisher();
+          await active.dispose();
+        },
         readRefusalIssue: () => active.readRefusalIssue(),
         readProgress: () => active.readProgress(),
         stop: () => active.stop(),
@@ -442,19 +446,52 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
       await reply(CLOUD_NEXT);
     });
 
-    check('restartRunning', 'closes the turn when its computer publisher exits and recovers the whole answer once', async ({ vendor, start, restart, end, settled, visibleOnce, observe, readTurn, next }) => {
+    check('restartRunning', 'requires a replacement computer runner to read the finished turn and continue', async ({
+      vendor, start, restart, end, visibleOnce, observe, readTurn, next, agentMessages, requestCloudObservationWithoutRunner,
+    }) => {
       await start();
-      const exactTurn = vendor.turnId;
       const reads = vendor.reads;
-      if (reads) await waitFor(async () => expect(await readTurn()).toMatchObject({ agentTurnId: exactTurn }));
+      const exactTurn = await vi.waitFor(async () => {
+        const turn = await readTurn();
+        expect(turn?.agentTurnId).toBeTruthy();
+        return turn?.agentTurnId;
+      });
+      if (reads) expect(exactTurn).toBe(vendor.turnId);
       const priorReads = reads?.length ?? 0;
-      await restart(() => end({ text: CLOUD_REPLY }));
-      await settled();
+      await restart(async () => {
+        end({ text: CLOUD_REPLY });
+        expect(await readTurn()).toMatchObject({ status: 'in_progress', agentTurnId: exactTurn });
+        const readsBeforeOpening = reads?.length;
+        expect(await requestCloudObservationWithoutRunner()).toMatchObject({
+          ok: false, errorCode: 'target_unavailable', effectAttempted: false,
+        });
+        expect(reads?.length).toBe(readsBeforeOpening);
+        expect((await agentMessages()).some(row => JSON.stringify(row.content).includes(CLOUD_REPLY))).toBe(false);
+        expect(vendor.submissions).toEqual(['Cloud question 1']);
+      });
+      await vi.waitFor(async () => {
+        expect(await readTurn()).toMatchObject({ status: 'completed' });
+      }, { timeout: 25_000 });
+      await visibleOnce(CLOUD_REPLY);
       await observe();
       await visibleOnce(CLOUD_REPLY);
       expect(vendor.submissions).toEqual(['Cloud question 1']);
       if (reads) expect(new Set(reads.slice(priorReads))).toEqual(new Set([exactTurn]));
       await next();
+    });
+
+    check('restartRunning', 'keeps Stop when a replacement computer runner is reading', async ({
+      vendor, start, restart, end, stopReplacement, readTurn, agentMessages,
+    }) => {
+      await start();
+      await restart(async () => {
+        expect(await readTurn()).toMatchObject({ status: 'in_progress', agentTurnId: expect.any(String) });
+      });
+      await stopReplacement();
+      end({ text: CLOUD_REPLY });
+      expect(await readTurn()).toMatchObject({ status: 'cancelled' });
+      expect((await agentMessages()).some(row => JSON.stringify(row.content).includes(CLOUD_REPLY))).toBe(false);
+      expect(vendor.submissions).toEqual(['Cloud question 1']);
     });
 
     check('restartEnded', 'keeps the previous answer once and continues after the computer publisher exits', async ({ start, end, reply, restart, next }) => {

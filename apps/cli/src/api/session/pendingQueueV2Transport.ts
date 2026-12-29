@@ -1017,6 +1017,20 @@ export async function listPendingQueueV2LocalIdsFromServer(params: {
     }
 }
 
+/** Requires a complete, empty Pending response before an unattended runner may start. */
+export async function isPendingQueueV2EmptyOnServer(params: Readonly<{
+    token: string;
+    sessionId: string;
+    signal: AbortSignal;
+}>): Promise<boolean> {
+    const data = await fetchPendingQueueSnapshotCoalesced({
+        ...params,
+        serverUrl: resolveServerHttpBaseUrl(),
+        projection: 'localIds',
+    }) as { pending?: unknown } | null | undefined;
+    return Array.isArray(data?.pending) && data.pending.length === 0;
+}
+
 /** Reads the incumbent durable queue; claimed, withdrawn and ordinary inputs are not reset demand. */
 export async function listPendingQueueV2ResetStartDemands(params: Readonly<{
     token: string; sessionId: string; signal?: AbortSignal;

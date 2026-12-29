@@ -44,6 +44,15 @@ import { createSignedAccountContentBinding } from '../../../../server/sources/te
 import { injectJson } from '../../../../server/sources/testkit/injectJson';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { startSocket } from '../../../../server/sources/app/api/socket';
+import { getMachineSocketRoom } from '../../../../server/sources/app/api/socketRooms';
+import {
+    buildAccountStoredContentCompatibilitySocketAuthV1,
+    CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { evaluateAccountStoredContentSocketCompatibility } from '../../../../server/sources/app/clientCompatibility/accountStoredContentCompatibility';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { registerSocketRpcHandlers } from '../../../../server/sources/app/api/socket/rpc/registerSocketRpcHandlers';
 import { eventRouter } from '../../../../server/sources/app/events/eventRouter';
 import { getOrCreateServerIdentityId, initializeServerIdentityCache } from '../../../../server/sources/app/serverIdentity/serverIdentity';
 import { db } from '../../../../server/sources/storage/db';
@@ -51,7 +60,7 @@ import { decodeStoredSessionMessages } from '../../../../server/sources/storage/
 import { createPresentUserSessionAccessAuthentication } from '../../../../server/sources/app/session/access/sessionAccessAuthentication.testkit';
 import { enqueuePendingMessage } from '../../../../server/sources/app/session/pending/pendingMessageService';
 import { createSessionPublisherPresence } from '../../../../server/sources/app/presence/sessionPublisherPresence';
-import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from '../../../../server/sources/app/api/testkit/socketHarness';
+import { createAuthenticatedFakeSocket, createFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from '../../../../server/sources/app/api/testkit/socketHarness';
 import { sessionUpdateHandler } from '../../../../server/sources/app/api/socket/sessionUpdateHandler';
 import { machineUpdateHandler } from '../../../../server/sources/app/api/socket/machineUpdateHandler';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '../../../../server/sources/app/api/socket/machineSocketInstallationProof';
@@ -138,7 +147,7 @@ export async function createProtectedFirstInputHomeHarness() {
                 ...(terminalBinding ? { signInId: terminalBinding.signInId, installationId: terminalBinding.installationId,
                     installationPublicKey: randomBytes(32), dataEncryptionKey: encryption ? null : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
                     driveReach: { kind: 'own_machine' } } : {}),
-                ...(options.start ? { active: true, lastActiveAt: new Date() } : {}),
+                ...(options.start || options.pairedTerminal ? { active: true, lastActiveAt: new Date() } : {}),
                 operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] },
                     ...(options.start ? { externalActionExecutionAuthorization: { protocolVersions: [1] } } : {}) },
                 operationProtocolCapabilitiesRevision: 1 } });
@@ -520,12 +529,39 @@ export async function createProtectedFirstInputHomeHarness() {
                         socket: socket as unknown as Parameters<typeof materializeNextPendingQueueV2Message>[0]['socket'],
                         deliveryStateOptIn: true, deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' });
                 },
-                async restartPublisher({ retireBeforeDispatch }: { retireBeforeDispatch: boolean }) {
+                async restartPublisher({ retireBeforeDispatch, lostConnection, beforeReplacement }: {
+                    retireBeforeDispatch: boolean;
+                    lostConnection?: boolean;
+                    beforeReplacement?: () => Promise<void>;
+                }) {
                     const priorClient = client;
+                    // A lost process cannot send Home the clean-close mutation.
+                    if (lostConnection) socket.disconnect();
                     if (retireBeforeDispatch) await priorClient.close();
+                    await beforeReplacement?.();
                     socket = connectSocket(await registerPublisher(sessionId));
                     client = await connectClient(socket);
                     if (!retireBeforeDispatch) await priorClient.close();
+                },
+                async requestCloudObservationWithoutRunner() {
+                    const presentToken = await auth.createToken(account.id, undefined,
+                        { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+                    const caller = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: {
+                        clientType: 'user-scoped', accountStoredContentCompatibility: evaluateAccountStoredContentSocketCompatibility(
+                            buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+                        ).evaluation,
+                    } }), { handshake: { auth: { token: presentToken } } });
+                    const daemon = createFakeSocket({ id: randomUUID(), data: { clientType: 'machine-scoped', machineId } });
+                    const io = createSocketRoomDiscoveryHarness(async room => room === getMachineSocketRoom(account.id, machineId) ? [daemon] : []);
+                    registerSocketRpcHandlers({ userId: account.id, socket: caller as unknown as Parameters<typeof registerSocketRpcHandlers>[0]['socket'],
+                        io, sessionPublisherPresence: presence });
+                    const reply = vi.fn();
+                    await getSocketHandler(caller, SOCKET_RPC_EVENTS.CALL)({
+                        method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1}`,
+                        params: {},
+                    }, reply);
+                    expect(reply).toHaveBeenCalledOnce();
+                    return reply.mock.calls[0]?.[0];
                 },
                 async stopMachinePublisher() {
                     const captured = await presence.captureExplicitMachineStop({

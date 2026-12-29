@@ -3957,9 +3957,11 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 session.conversationRollback, sessionCapabilities.conversationRollback,
             );
             const enqueueSessionTurnMutation = hostRuntimeParams.session.enqueueSessionTurnMutation?.bind(hostRuntimeParams.session);
-            const retainedTurns = resumeId && rollbackControl
-                ? (await hostRuntimeParams.session.readSessionTurnsProjection().catch(() => null))?.turns ?? []
-                : [];
+            const resumesCloudTurn = openRequest.runtimeDescriptorV1?.agent.source === 'cloud' && session.takeUpCloudTurn;
+            const retainedProjection = resumeId && (rollbackControl || resumesCloudTurn)
+                ? await hostRuntimeParams.session.readSessionTurnsProjection(signal).catch(() => null)
+                : null;
+            const retainedTurns = rollbackControl ? retainedProjection?.turns ?? [] : [];
             // A rewind whose range was not recorded is rebuilt from the turn marks on reopen.
             const recoveredRanges = recoverNativeSessionRollbackRanges(retainedTurns);
             if (recoveredRanges.length > 0) {
@@ -4288,9 +4290,27 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 throw boundaryError;
             }
             signal.addEventListener('abort', disposeOnScopeAbort, { once: true });
+            const retainedTurnId = retainedProjection?.latestTurnId;
+            let turnToTakeUp = resumesCloudTurn && retainedTurnId
+                ? retainedProjection?.turns.find(turn => turn.turnId === retainedTurnId && turn.status === 'in_progress')
+                : undefined;
             return {
                 operations: {
                     ...operations,
+                    subscribeRuntimeEvents(listener) {
+                        const unsubscribe = operations.subscribeRuntimeEvents(listener);
+                        const turn = turnToTakeUp;
+                        turnToTakeUp = undefined;
+                        if (turn?.agentTurnId && !signal.aborted) {
+                            const providerStopAccepted = hostRuntimeParams.session.getMetadataSnapshot()?.cloudStopAcceptedTurnId === turn.turnId;
+                            operations.takeUpCloudTurn?.({
+                                turnId: turn.turnId,
+                                agentTurnId: turn.agentTurnId,
+                                ...(providerStopAccepted ? { providerStopAccepted: true } : {}),
+                            });
+                        }
+                        return unsubscribe;
+                    },
                     ...(toolExecutionCapability === 'interceptable' ? {
                         setBeforeToolExecution: (handler: ((toolName: string) => Promise<void>) | null) => { beforeToolExecution = handler; },
                     } : {}),

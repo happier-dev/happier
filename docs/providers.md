@@ -539,6 +539,12 @@ while its turn runs, the Session says so. `settleExplicitlyStoppedTurn` in the
 CLI's `session/loop/lifecycle.ts` writes that line for every runtime that
 declares `explicitTurnCancellationSupported: false`; the close doesn't wait for it.
 
+After a paired computer restarts, it can resume reading an accepted Cursor,
+Devin, Factory or Kilo turn with its Session view closed. The computer uses the
+turn starter's retained access and starts the Session runner only when Pending
+is empty. If a message is waiting, Resume starts the runner when the person
+chooses. A saved Stop prevents automatic recovery.
+
 When a vendor limits an account, `readCloudTranscript` returns `retryAfterMs`:
 the vendor's `Retry-After`, or null without one. Every Session on that Connected
 Account in the same process then waits, a person's look included. Without a

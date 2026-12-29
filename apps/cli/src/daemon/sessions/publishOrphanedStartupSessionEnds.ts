@@ -29,6 +29,7 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
   };
   orphanedDeadDaemonSessions: ReadonlyArray<OrphanedDeadDaemonSession>;
   isSessionAlreadyRunning?: (sessionId: string) => Promise<boolean>;
+  resumeRetainedCloudTurn?: (marker: OrphanedDeadDaemonSession) => ReturnType<typeof import('./resumeOrphanedCloudTurn').resumeOrphanedCloudTurn>;
   /** The respawn owner holds this Session (a respawn or its terminal settlement is pending). */
   isSessionRespawnPending?: (sessionId: string) => boolean;
   /** That respawn adopts the dead runner's Agent and completes its turn. */
@@ -115,9 +116,13 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
       }
       // Retained evidence can outlive startup and a subsequent Session resume.
       // Reuse the current runner owner before capturing terminal authority.
-      if (evidence.some((marker) => marker.recoveredLiveSession === true)
-        || await params.isSessionAlreadyRunning?.(sessionId)) {
-        if (!await stageEvidence(evidence)) return;
+      const wasRecovered = evidence.some((marker) => marker.recoveredLiveSession === true);
+      const cloudMarker = evidence.find(marker => marker.activeTurnId && !marker.hostedCommandEnded);
+      const recovery = !wasRecovered && cloudMarker
+        ? await params.resumeRetainedCloudTurn?.(cloudMarker) : undefined;
+      if (isShuttingDown()) return;
+      if (recovery === 'resumed' || wasRecovered || await params.isSessionAlreadyRunning?.(sessionId)) {
+        if (recovery !== 'resumed' && recovery !== 'leave_for_resume' && !await stageEvidence(evidence)) return;
         if (await removeEvidence(evidence)) evidence.forEach(marker => settledMarkers.add(marker));
         return;
       }
@@ -142,11 +147,13 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
         });
         return;
       }
-      if (!await stageEvidence(evidence)) return;
+      const leaveTurnForResume = recovery === 'leave_for_resume';
+      const considerPendingOnExit = !leaveTurnForResume && recovery !== 'launch_refused';
+      if (!leaveTurnForResume && !await stageEvidence(evidence)) return;
       if (captured.status === 'already_inactive') {
         if (!await retireEvidence(evidence)) return;
         await removeSecretFiles();
-        await params.onSessionEnded?.(evidence[0]!, 'already_inactive');
+        if (considerPendingOnExit) await params.onSessionEnded?.(evidence[0]!, 'already_inactive');
         if (await removeEvidence(evidence)) evidence.forEach(marker => settledMarkers.add(marker));
         return;
       }
@@ -179,7 +186,7 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
       // A superseded end belongs to a new runner, which takes the messages itself.
       if (finalized.status !== 'superseded') {
         await removeSecretFiles();
-        await params.onSessionEnded?.(evidence[0]!, 'closed');
+        if (considerPendingOnExit) await params.onSessionEnded?.(evidence[0]!, 'closed');
       }
       if (await removeEvidence(evidence)) evidence.forEach(marker => settledMarkers.add(marker));
     } catch (error) {

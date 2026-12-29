@@ -85,7 +85,7 @@ export type PendingSessionResumeAdmission = Pick<PendingActivationAuthorizationV
   personMessageAt?: number;
 }>;
 export type PendingSessionResumePort = (options: SpawnSessionOptions,
-  pendingActivation?: PendingSessionResumeAdmission) => Promise<SpawnSessionResult>;
+  pendingActivation?: PendingSessionResumeAdmission, signal?: AbortSignal) => Promise<SpawnSessionResult>;
 
 type PendingInactiveSessionActivationParams = Readonly<{
   credentials: StoredCredentials;

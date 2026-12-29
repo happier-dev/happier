@@ -92,6 +92,7 @@ import { readOrphanedDeadPlainRunnerMarkers, type OrphanedDeadDaemonSession } fr
 import { reconcileDaemonSessionStarting } from '../spawn/daemonSessionStarting';
 import { retireOrphanedTerminalControlServiceability } from '@/daemon/sessions/retireOrphanedTerminalControlServiceability';
 import { requestDeadRunnerMessageStart } from '@/daemon/sessions/requestDeadRunnerMessageStart';
+import { resumeOrphanedCloudTurn } from '@/daemon/sessions/resumeOrphanedCloudTurn';
 import { captureServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { AutomationWorkerHandle } from '../automation/automationWorker';
 import type { MemoryWorkerHandle } from '../memory/memoryWorker';
@@ -1890,6 +1891,7 @@ export async function bootstrapMachineSyncRuntime(
     let recoverManagerNoticesAfterConnect = async (): Promise<void> => {};
     let recoverUsageLimitWaitsAfterConnect = async (): Promise<void> => {};
     let recoverLegacySessionStateAfterStartup = (): void => {};
+    const followLifetime = new AbortController();
     if (storedCredentials) {
       const credentials = storedCredentials;
       const followMachine = connectedApiMachine;
@@ -1897,7 +1899,6 @@ export async function bootstrapMachineSyncRuntime(
       const followHome = { serverId: params.requesterServerId ?? configuration.activeServerId,
         get serverUrl() { return readFollowHomeServerUrl(); } };
       const followAccountId = readAccountIdFromToken(credentials.token);
-      const followLifetime = new AbortController();
       const reconcileManagerNoticeAtHome = async (
         sessionId: string, context?: RequesterSessionRuntimeContext, listedRevision?: number,
       ): Promise<void> => {
@@ -2800,7 +2801,14 @@ export async function bootstrapMachineSyncRuntime(
             ...(params.isSessionRespawnPending ? { isSessionRespawnPending: params.isSessionRespawnPending } : {}),
             ...(params.isSessionAgentKept ? { isSessionAgentKept: params.isSessionAgentKept } : {}),
             isShuttingDown: params.isPublicationQuiescing ?? params.isShuttingDown,
-            ...(params.credentials ? { retireTerminalControlServiceability: async (marker: OrphanedDeadDaemonSession) => {
+            ...(params.credentials ? {
+              resumeRetainedCloudTurn: marker => resumeOrphanedCloudTurn({
+                marker, credentials: params.credentials!, machineId: params.machineId, signal: followLifetime.signal,
+                spawnSession: params.spawnSessionForInternalResume, isSessionAlreadyRunning: params.isSessionAlreadyRunning,
+                resolveRequesterSessionRuntimeContext: params.resolveRequesterSessionRuntimeContext,
+                releaseRequesterSessionRuntimeContext: params.releaseRequesterSessionRuntimeContext,
+              }),
+              retireTerminalControlServiceability: async (marker: OrphanedDeadDaemonSession) => {
               // No exit callback is left for this runner, so the servers it started end with its Session here.
               await params.retireSessionRunnerOwnedManagedServices?.(marker.sessionId);
               await retireOrphanedTerminalControlServiceability({ marker, credentials: params.credentials!,
