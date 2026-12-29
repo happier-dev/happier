@@ -322,7 +322,7 @@ describe('Main Session composer send', () => {
                 structuredInput: { composerAttachments: [expect.objectContaining({ instanceId: customEmoji.instanceId })] } });
             expect(readInput().props.hasSendableAttachments).toBe(false);
 
-            const chooseTalk = (kind: 'send' | 'ask') => {
+            const chooseTalk = (kind: 'send' | 'ask' | 'post_update') => {
                 const chips = readInput().props.extraActionChips as readonly AgentInputExtraActionChip[];
                 const renderTalk = chips.find(chip => chip.key === SESSION_RECIPIENT_CHIP_KEY)?.collapsedContentPopover?.renderContent;
                 const picker = typeof renderTalk === 'function'
@@ -331,8 +331,10 @@ describe('Main Session composer send', () => {
                 if (!React.isValidElement<React.ComponentProps<typeof SessionTalkPicker>>(picker) || picker.type !== SessionTalkPicker) {
                     throw new Error('Expected the mounted composer to offer Talk');
                 }
-                picker.props.onIntentChange({ kind, target: 's2' });
+                picker.props.onIntentChange(kind === 'post_update' ? { kind } : { kind, target: 's2' });
             };
+            await act(async () => chooseTalk('post_update'));
+            expect.soft(readInput().props.onExpressionAttachment).toBeNull();
             await act(async () => chooseTalk('send'));
             await act(async () => sendExpression());
             await vi.waitFor(() => expect(submitted).toHaveLength(4), { timeout: 5000 });

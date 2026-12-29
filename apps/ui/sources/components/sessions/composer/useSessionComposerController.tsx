@@ -384,7 +384,7 @@ import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKe
 import { NON_BYPASSING_SESSION_PERMISSION_MODES } from "@happier-dev/protocol/runtime/permissionIntentV1";
 import { RawIngressStructuredInputV1Schema, hasRawStructuredInputSemanticContentV1 } from "@happier-dev/protocol/runtime/input/structuredInputV1";
 import { SessionUpdatePostOutputV1Schema } from "@happier-dev/protocol/sessions/relations/workerUpdateV1";
-import { captureSessionComposerMessageAttachments, readSessionComposerMessageIntent, readSessionComposerMessagingOutcome, submitSessionComposerMessagingAction } from "@/components/sessions/composer/sessionComposerMessaging";
+import { captureSessionComposerMessageAttachments, readSessionComposerMessageIntent, readSessionComposerMessagingOutcome, sessionComposerMessageAttachmentDelivery, submitSessionComposerMessagingAction } from "@/components/sessions/composer/sessionComposerMessaging";
 import { observeComposerSubmissionCleanup } from '@/sync/domains/transfers/ops/observeComposerSubmissionCleanup';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from "@happier-dev/protocol/runtime/input/structuredInputV1";
 import { sanitizeSessionUserMessageSendMeta } from "@happier-dev/protocol/sessions/userMessageRpc";
@@ -6076,7 +6076,9 @@ export function useSessionComposerController({
             if (!mountedPendingLocalId) return;
             fireAndForget(agentInputSendRef.current(options, mountedPendingLocalId), { tag: 'SessionView.composer.dispatch' });
         }, [mountedPendingLocalId]);
+        const expressionMediaDelivery = sessionComposerMessageAttachmentDelivery(recipientState.sessionMessage);
         const canAttachExpression = !isReadOnly
+            && expressionMediaDelivery !== null
             && !recipientState.scmDiffSummaryDiscussion
             && !externalSessionOperationShell.blocksNewOperation
             && composerInputEffects.composerInputLock?.mode !== 'editAndSubmit'
@@ -8102,6 +8104,7 @@ export function useSessionComposerController({
                 onAttachmentsAdded={attachmentsUploadsAvailable && !pendingComposerDocument ? addAttachments : undefined}
                 expressionAccountLifetime={sessionAccountLifetime}
                 onExpressionAttachment={canAttachExpression ? handleExpressionAttachment : null}
+                expressionMediaDelivery={expressionMediaDelivery ?? undefined}
                 hasSendableAttachments={
                     (!pendingComposerDocument && hasIncludedReviewCommentDrafts)
                     || (!pendingComposerDocument && attachmentDrafts.length > 0)
@@ -8705,8 +8708,9 @@ export function useSessionComposerController({
                             sendIntent?.sessionMessage ?? recipientState.sessionMessage ?? undefined);
                         if (sessionMessaging) {
                             if (redirectTargets) return;
-                            if (resetStart || (sendIntent?.preserveDraft && sessionMessaging.kind === 'ask_new_session')
-                                || (sessionMessaging.kind === 'post_update' && (hasAttachments || hasIncludedReviewCommentDrafts))) {
+                            const attachmentDelivery = sessionComposerMessageAttachmentDelivery(sessionMessaging);
+                            if (resetStart || (sendIntent?.preserveDraft && attachmentDelivery === 'draft')
+                                || (attachmentDelivery === null && (hasAttachments || hasIncludedReviewCommentDrafts))) {
                                 Modal.alert(t('common.error'), t('common.unavailable'));
                                 return;
                             }
@@ -8736,7 +8740,7 @@ export function useSessionComposerController({
                                 sessionId, drafts: resolvedReviewDrafts, additionalMessage: composerSubmissionSnapshot.text,
                             }).text : composerSubmissionSnapshot.text;
                             const reviewedMessage = attachmentSelectionSummary ? [outboundMessage.trim(), attachmentSelectionSummary].filter(Boolean).join('\n\n') : outboundMessage;
-                            if (sessionMessaging.kind === 'post_update' && structuredInput && hasRawStructuredInputSemanticContentV1({
+                            if (attachmentDelivery === null && structuredInput && hasRawStructuredInputSemanticContentV1({
                                 happierStructuredInputV1: structuredInput,
                             })) {
                                 Modal.alert(t('common.error'), t('common.unavailable'));
