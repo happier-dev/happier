@@ -1225,15 +1225,13 @@ export const DaemonProviderCurrentSelectionRecoveryV1Schema = lazyZodSchema(() =
 export type DaemonProviderCurrentSelectionRecoveryV1 = z.infer<typeof DaemonProviderCurrentSelectionRecoveryV1Schema>;
 
 /**
- * One connection whose requested refresh settled with the existing typed
- * Provider failure. A projection can still succeed partially: usable groups
- * render from their observations while every failed connection carries its
- * own typed recovery fact beside them.
+ * The typed failure for one requested source, beside the groups that could
+ * be read. Connected accounts carry their identity in the error target.
  */
 const DaemonProviderModelProjectionRefreshFailureV1Schema = lazyZodSchema(() => z.strictObject({
-  connectionId: ProviderConnectionIdSchema,
+  connectionId: z.optional(ProviderConnectionIdSchema),
   error: ProviderErrorV1Schema,
-}));
+}).check(z.refine(failure => failure.connectionId !== undefined || failure.error.connectedAccountTarget !== undefined)));
 export type DaemonProviderModelProjectionRefreshFailureV1 = z.infer<
   typeof DaemonProviderModelProjectionRefreshFailureV1Schema
 >;

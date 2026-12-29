@@ -79,7 +79,7 @@ import {
     type SessionModelProjectionGroup,
     type SessionNativeModelOption,
 } from './buildSessionModelPickerSections';
-import { useConnectedAccountModelSourceTitle, useGatewaySlotTitle } from './useGatewaySlotTitle';
+import { connectedAccountModelTargetKey, useConnectedAccountModelSourceTitle, useGatewaySlotTitle } from './useGatewaySlotTitle';
 import { openAddProviderForPicker, useAddProviderTargetForPicker } from './openAddProviderForPicker';
 import { useObservedAgentNeedsSignIn } from '@/agents/machineAgents/useObservedAgentNeedsSignIn';
 import { useKeepShownModelPickerRows, useNativeModelsWhileCatalogAnswers } from './keepShownModelPickerRows';
@@ -409,7 +409,7 @@ function SessionAccountModelPickerContent({ picker, accountGroups, accountStatus
         providerProjectionResolving={picker.providerProjectionResolving || accountStatus === 'pending'}
         projectionErrors={projectionErrors}
         projectionFailures={projectionFailures}
-        retryProjection={accountError && accountRefresh ? accountRefresh : picker.retryProjection}
+        retryProjection={(accountError || accountFailures?.length) && accountRefresh ? accountRefresh : picker.retryProjection}
         projectionApproval={accountApproval ?? picker.projectionApproval}
         probe={probe} />;
 }
@@ -505,8 +505,8 @@ function SessionModelPickerContent(input: SessionModelPickerRenderProps) {
             && (props.projectionError?.connectionId || nativeCatalogReady)
             ? null : props.projectionError}
         projectionFailures={nativeCatalogSelected
-            ? props.projectionFailures?.filter(({ error }) => error.code === 'provider_not_enabled_on_machine'
-                || isProviderRequesterSettingsWithheld(error))
+            ? props.projectionFailures?.filter(({ error }) => error.connectedAccountTarget !== undefined
+                || error.code === 'provider_not_enabled_on_machine' || isProviderRequesterSettingsWithheld(error))
             : props.projectionFailures}
         onBrowseSource={props.sourceBrowse ? openHiddenSource : undefined}
         onAddProvider={addTarget ? addProvider : undefined}
@@ -736,10 +736,14 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     const hostNativeSourceLabel = React.useContext(SessionModelNativeSourceLabelContext);
     const hostApplyTiming = React.useContext(SessionModelApplyTimingContext);
     const nativeSourceLabel = props.nativeSourceLabel ?? hostNativeSourceLabel;
-    const favoriteTargets = React.useMemo(() => props.favoriteEntries?.flatMap(entry => entry.connectedAccountBinding
-        ? [entry.connectedAccountBinding.target] : []), [props.favoriteEntries]);
+    const additionalAccountTargets = React.useMemo(() => [
+        ...(props.favoriteEntries ?? []).flatMap(entry => entry.connectedAccountBinding
+            ? [entry.connectedAccountBinding.target] : []),
+        ...(props.projectionFailures ?? []).flatMap(({ error }) => error.connectedAccountTarget
+            ? [error.connectedAccountTarget] : []),
+    ], [props.favoriteEntries, props.projectionFailures]);
     const { groupTitle: connectedAccountTitle, slotTitle: connectedAccountSlotTitle, unavailableReason: connectedAccountUnavailableReason } = useConnectedAccountModelSourceTitle(
-        props.providerGroups, props.sourceBrowse?.serverId ?? null, favoriteTargets,
+        props.providerGroups, props.sourceBrowse?.serverId ?? null, additionalAccountTargets,
     );
     const listedGroups = React.useMemo(() => oneEndpointPerConnectedAccountModel(props.providerGroups, {
         providerProtocols: props.providerProtocols,
@@ -1370,9 +1374,11 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     // them all; a recovery that opens one source keeps that source's own line.
     const sourceFailureLines: { key: string; error: ProviderErrorV1; subjects: string[] }[] = [];
     for (const failure of discoveryFailures) {
-        const subject = failureSubject(failure.connectionId);
+        const target = failure.error.connectedAccountTarget;
+        const subject = target ? connectedAccountSlotTitle?.({ target }) : failureSubject(failure.connectionId);
         const sharedRecovery = failure.error.action === 'retry' || failure.error.action === 'restart_probe';
-        const key = sharedRecovery ? `${failure.error.code}:${failure.error.action}` : `source:${failure.connectionId ?? ''}:${failure.error.code}`;
+        const sourceKey = target ? connectedAccountModelTargetKey(target) : failure.connectionId ?? '';
+        const key = sharedRecovery ? `${failure.error.code}:${failure.error.action}` : `source:${sourceKey}:${failure.error.code}`;
         const line = sourceFailureLines.find((candidate) => candidate.key === key);
         if (line) { if (subject && !line.subjects.includes(subject)) line.subjects.push(subject); }
         else sourceFailureLines.push({ key, error: failure.error, subjects: subject ? [subject] : [] });

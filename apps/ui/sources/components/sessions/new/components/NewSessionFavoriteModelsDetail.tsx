@@ -79,7 +79,7 @@ import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaem
 import { PROVIDER_DECLARATION_CONTEXT_SECTIONS } from '@/providers/catalog/accountProviderDeclarations';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useFavoriteModelPresentations } from '@/sync/domains/state/favoriteModelPresentationUiState';
-import { useConnectedAccountModelSourceTitle } from '@/components/sessions/modelPicker/useGatewaySlotTitle';
+import { connectedAccountModelTargetKey, useConnectedAccountModelSourceTitle } from '@/components/sessions/modelPicker/useGatewaySlotTitle';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 const EMPTY_PROVIDER_GROUPS: readonly SessionModelProjectionGroup[] = [];
@@ -963,7 +963,8 @@ function FavoriteModelsPresentation(props: NewSessionFavoriteModelsDetailProps &
                             ))}
                             {projectionFailures.map(({ snapshot, failure }) => (
                                 <ProviderErrorItems
-                                    key={`${snapshot.entry.backendTargetKey}:${failure.connectionId}`}
+                                    key={`${snapshot.entry.backendTargetKey}:${failure.error.connectedAccountTarget
+                                        ? connectedAccountModelTargetKey(failure.error.connectedAccountTarget) : failure.connectionId}`}
                                     error={failure.error}
                                     retry={snapshot.retryProjection}
                                 />

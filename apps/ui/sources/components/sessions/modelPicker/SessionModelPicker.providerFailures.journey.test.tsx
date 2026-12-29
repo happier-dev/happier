@@ -80,7 +80,7 @@ it('keeps saved rows selectable when the managed-source half of one combined rea
     });
 });
 
-it('keeps managed rows selectable and reports an unavailable saved catalog from one combined read', async () => {
+it.each(['saved', 'account'] as const)('keeps managed rows selectable when the %s catalog is unreadable', async failureType => {
     const binding = {
         purpose: { consumer: { pluginId: 'happier.provider.muse', localId: 'muse' }, purpose: 'model-inference' },
         target: { kind: 'account', account: { service: { pluginId: 'happier.agent.muse', localId: 'muse-account' }, accountId: 'journey' } },
@@ -90,6 +90,9 @@ it('keeps managed rows selectable and reports an unavailable saved catalog from 
         modelId: 'managed-model', purpose: binding.purpose, endpointTemplateId: 'connected-responses',
     } as const;
     const onSelect = vi.fn();
+    const retry = vi.fn(async () => {});
+    const unreadableTarget = { ...binding.target, account: { ...binding.target.account, accountId: 'unreadable' } };
+    const catalogError = createProviderErrorV1('provider_catalog_unavailable', { connectedAccountTarget: unreadableTarget });
     const managed = createProviderModelProjectionGroupFixture({
         connectionId: 'connected-source:muse', connectedAccountTarget: binding.target, rows: [{
         ref, gatewaySlots: [binding],
@@ -102,21 +105,31 @@ it('keeps managed rows selectable and reports an unavailable saved catalog from 
     }] });
     const screen = await renderScreen(<SessionModelPicker
         declarationContext={{ kind: 'account' }} agentTargetKey="agent:happier.agent.codex/codex"
-        includeProviderConnectedAccounts nativeModels={[]} providerGroups={[managed]}
+        includeProviderConnectedAccounts providerGroups={[managed]}
+        nativeModels={failureType === 'account' ? [{ value: 'native', label: 'Native model' }] : []}
+        projectionFailures={failureType === 'account' ? [{ error: catalogError }] : []}
+        retryProjection={retry}
         providerProjectionAuthoritative selected={null} onSelect={onSelect} sourceBrowse={{ machineId, serverId }}
         connectedServices={{ v: 2, bindingsByServiceId: {
             'happier.agent.muse/muse-account': { source: 'connected', selection: 'profile', profileId: 'journey' },
         } }}
         combinedProjectionRequested
         combinedProjection={{
-            savedConnections: { status: 'error', error: createProviderErrorV1('provider_settings_invalid') },
+            savedConnections: failureType === 'saved'
+                ? { status: 'error', error: createProviderErrorV1('provider_settings_invalid') }
+                : { status: 'success', groupCount: 0 },
             managedSources: { status: 'success' },
         }} />);
     const option = 'model-picker-overlay-option:' + sessionModelSelectionKey(ref);
     await waitForHomeGovernance(() => {
         expect(screen.findByTestId(option)).not.toBeNull();
-        expect(screen.findByTestId('provider-error:provider_settings_invalid')).not.toBeNull();
+        const code = failureType === 'saved' ? 'provider_settings_invalid' : catalogError.code;
+        expect(screen.findByTestId('provider-error:' + code)).not.toBeNull();
     });
+    if (failureType === 'account') {
+        await screen.pressByTestIdAsync('provider-error-action:' + catalogError.code);
+        expect(retry).toHaveBeenCalledOnce();
+    }
     await screen.pressByTestIdAsync(option);
     expect(onSelect).toHaveBeenCalledExactlyOnceWith(ref, binding);
 });

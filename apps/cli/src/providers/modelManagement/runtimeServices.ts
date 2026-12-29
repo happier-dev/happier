@@ -790,6 +790,21 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         // catalog, DNS work, or a managed-process probe for the same source.
         // Source-only reads use purpose selection/currentness and declarations;
         // an unrelated personal Provider catalog cannot admit or withhold them.
+        const modelProjectionFailure = (error: unknown): ProviderErrorV1 => {
+          const shareFailure = readTeamCredentialShareProviderError(error);
+          if (shareFailure) return shareFailure;
+          if (error instanceof ProviderOperationAbandonedError) {
+            if (error.reason === 'cancelled') throw error;
+            return createProviderErrorV1('provider_endpoint_unavailable', { machineId: request.machineId });
+          }
+          if (isConnectedAccountSourceReconnectRequiredError(error)) {
+            return providerErrorFromRpcFailure(error, { machineId: request.machineId });
+          }
+          const typed = ProviderErrorV1Schema.safeParse(error);
+          if (typed.success) return typed.data;
+          logProviderUnexpectedFailure('model_projection', error);
+          return createProviderErrorV1('agent_error', { machineId: request.machineId }, error);
+        };
         try {
           if (!adapter && !sourceProjection) return { status: 'success', agentTargetKey: request.agentTargetKey, groups: [] };
           const resolveSelection = accountContext
@@ -932,8 +947,12 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             });
             return { projection, current: !projection.error && projection.groups.length > 0 && await projection.isCurrent() };
           })), operationLifetime);
+          const allowPartial = request.connectedServices && !request.connectedAccountSourcePurpose && !sourceProjection
+            && (request.mode === undefined || request.mode === 'picker');
+          let firstFailure: Extract<DaemonProviderModelProjectionResponseV1, { status: 'error' }> | undefined;
+          const refreshFailures: DaemonProviderModelProjectionRefreshFailureV1[] = [];
           for (const [index, result] of projections.entries()) {
-            const favoriteModelKeys = sources[index]!.favoriteModelKeys;
+            const { favoriteModelKeys, target } = sources[index]!;
             if (favoriteModelKeys) {
               if (result.status === 'fulfilled' && result.value.current) {
                 for (const group of result.value.projection.groups) {
@@ -944,20 +963,37 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
               }
               continue;
             }
-            if (result.status === 'rejected') throw result.reason;
-            const { projection, current } = result.value;
-            if (projection.error) return { status: 'error', error: projection.error,
-              ...('teamCredentialReadiness' in projection ? { teamCredentialReadiness: projection.teamCredentialReadiness } : {}) };
-            if (!current) return unavailable();
-            groups.push(...projection.groups);
+            if (result.status === 'rejected' && (!allowPartial || result.reason instanceof ProviderOperationAbandonedError
+                || operationLifetime.signal.aborted || (result.reason instanceof Error && result.reason.name === 'AbortError'))) {
+              throw result.reason;
+            }
+            const projection = result.status === 'fulfilled' ? result.value.projection : undefined;
+            if (result.status === 'fulfilled' && result.value.current) {
+              groups.push(...result.value.projection.groups);
+              continue;
+            }
+            const error = result.status === 'rejected' ? modelProjectionFailure(result.reason)
+              : projection?.error ?? unavailable().error;
+            const failure = { status: 'error' as const, error,
+              ...(projection && 'teamCredentialReadiness' in projection
+                ? { teamCredentialReadiness: projection.teamCredentialReadiness } : {}) };
+            if (!allowPartial) return failure;
+            firstFailure ??= failure;
+            // An Agent binding can have no matching Provider catalog because it uses native discovery.
+            if (projection && !projection.error && !projection.groups.length) continue;
+            refreshFailures.push({ error: { ...error, connectedAccountTarget: error.connectedAccountTarget ?? target } });
           }
+          // Native and Provider views can describe the same source. Only lists from other sources survive.
+          const healthyGroups = refreshFailures.length ? groups.filter(group => !refreshFailures.some(failure =>
+            sameStrictJsonValue(failure.error.connectedAccountTarget, group.connectedAccountTarget))) : groups;
+          if (firstFailure && !healthyGroups.length) return firstFailure;
           if (sources.length > 0 && (!await isAccountCurrent()
             || (accountContext && !sourceProjection && !isAccountSnapshotCurrent(managedSnapshot)))) {
             return unavailable();
           }
           return DaemonProviderModelProjectionResponseV1Schema.parse({
             status: 'success', agentTargetKey: request.agentTargetKey,
-            groups: groups.map(group => ({ ...group, rows: group.rows.map(row => {
+            groups: healthyGroups.map(group => ({ ...group, rows: group.rows.map(row => {
               const requestPolicySupport = request.includeTeamCredentialRequestPolicySupport && row.application
                 ? projectDaemonProviderTeamCredentialRequestPolicySupportV1({
                     application: row.application, sourceRevision: group.sourceRevision!, descriptor: row.descriptor,
@@ -965,22 +1001,10 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
               return { ...row, ...(requestPolicySupport ? { requestPolicySupport } : {}) };
             }) })),
             currentSelectionRecovery: null,
+            ...(refreshFailures.length ? { refreshFailures } : {}),
           });
         } catch (error) {
-          const shareFailure = readTeamCredentialShareProviderError(error);
-          if (shareFailure) return { status: 'error', error: shareFailure };
-          if (error instanceof ProviderOperationAbandonedError) {
-            if (error.reason === 'cancelled') throw error;
-            return { status: 'error', error: createProviderErrorV1('provider_endpoint_unavailable', { machineId: request.machineId }) };
-          }
-          if (isConnectedAccountSourceReconnectRequiredError(error)) {
-            return { status: 'error', error: providerErrorFromRpcFailure(error, { machineId: request.machineId }) };
-          } else {
-            const typed = ProviderErrorV1Schema.safeParse(error);
-            if (typed.success) return { status: 'error', error: typed.data };
-            logProviderUnexpectedFailure('model_projection', error);
-            return { status: 'error', error: createProviderErrorV1('agent_error', { machineId: request.machineId }, error) };
-          }
+          return { status: 'error', error: modelProjectionFailure(error) };
         }
       };
       if (!request.includeSavedConnections && (request.connectedAccountTarget || request.connectedServices)) {
@@ -1602,6 +1626,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       return DaemonProviderModelProjectionResponseV1Schema.parse({
         ...savedConnections,
         groups: [...savedConnections.groups, ...(managedSourceProjection.status === 'success' ? managedSourceProjection.groups : [])],
+        ...(managedSourceProjection.status === 'success' && managedSourceProjection.refreshFailures?.length
+          ? { refreshFailures: [...(savedConnections.refreshFailures ?? []), ...managedSourceProjection.refreshFailures] } : {}),
         combinedProjection: {
           savedConnections: {
             status: 'success',
@@ -1631,6 +1657,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         return DaemonProviderModelProjectionResponseV1Schema.parse({
           status: 'success', agentTargetKey: request.agentTargetKey,
           groups: managedSourceProjection.status === 'success' ? managedSourceProjection.groups : [],
+          ...(managedSourceProjection.status === 'success' && managedSourceProjection.refreshFailures?.length
+            ? { refreshFailures: managedSourceProjection.refreshFailures } : {}),
           combinedProjection: { savedConnections, managedSources },
         });
       }
