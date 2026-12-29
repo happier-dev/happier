@@ -33,6 +33,8 @@ describe('PlanProfile', () => {
         '  \"sections\": [{ \"title\": \"Approach\", \"items\": [\"Step 1\"] }],',
         '  \"risks\": [\"Risk\"],',
         '  \"milestones\": [{ \"title\": \"M1\" }],',
+        '  \"tasks\": [{ \"id\": \"verify\", \"title\": \"Verify the result\" }],',
+        '  \"checks\": [{ \"name\": \"Regression suite\", \"measure\": \"All pass\" }],',
         '  \"recommendedBackendId\": \"claude\"',
         '}',
       ].join('\n'),
@@ -41,7 +43,10 @@ describe('PlanProfile', () => {
 
     expect(res.status).toBe('succeeded');
     expect(res.structuredMeta?.kind).toBe('plan_output.v1');
-    expect((res.structuredMeta as any).payload?.summary).toBe('Ok');
+    expect(res.structuredMeta).toMatchObject({ payload: {
+      summary: 'Ok',
+      tasks: [{ id: 'verify', title: 'Verify the result' }],
+    } });
     expect((res.toolResultMeta as any)?.happier?.kind).toBe('plan_output.v1');
   });
 

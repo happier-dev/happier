@@ -1,6 +1,6 @@
 import { z } from 'zod/mini';
 
-import { PlanOutputV1Schema } from '@happier-dev/protocol/messages/structured/planOutputV1';
+import { PlanOutputTasksV1Schema, PlanOutputV1Schema } from '@happier-dev/protocol/messages/structured/planOutputV1';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol';
 
 import type {
@@ -23,12 +23,13 @@ function buildPlanGuidanceBlock(): string {
     '- End your response with a single JSON object (no markdown fences).',
     '- The JSON must be the last thing in the output.',
     '',
-    'JSON schema (required keys):',
+    'JSON format. Tasks and recommendedBackendId are optional.',
     '{',
     '  "summary": "string",',
     '  "sections": [{ "title": "string", "items": ["string", "..."] }],',
     '  "risks": ["string", "..."],',
     '  "milestones": [{ "title": "string", "details": "string (optional)" }],',
+    '  "tasks": [{ "id": "string", "title": "string", "details": "string (optional)", "blockedBy": ["earlier task id"], "baseFromTaskId": "blocker id (optional)" }],',
     '  "recommendedBackendId": "string (optional)"',
     '}',
   ].join('\n');
@@ -58,6 +59,7 @@ function normalizePlanBoundedCompletion(params: Readonly<{
       title: z.string().check(z.minLength(1)),
       details: z.optional(z.string()),
     }))),
+    tasks: z.optional(PlanOutputTasksV1Schema),
     recommendedBackendId: z.optional(z.string()),
   });
   const parsedModel = ModelOutputSchema.safeParse(parsedJson);
@@ -80,6 +82,7 @@ function normalizePlanBoundedCompletion(params: Readonly<{
     sections: model.sections,
     ...('risks' in model ? { risks: model.risks } : {}),
     ...('milestones' in model ? { milestones: model.milestones } : {}),
+    ...('tasks' in model ? { tasks: model.tasks } : {}),
     recommendedBackendId,
     generatedAtMs: params.finishedAtMs,
   });
