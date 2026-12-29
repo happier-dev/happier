@@ -729,16 +729,23 @@ function projectBlockedPromptDelivery(
   localId: string,
 ) {
   const { reason, inputDeliveryIssue } = delivery;
-  const admissionResult = projectBlockedPromptDeliveryAdmissionResult(reason, localId);
-  const message = formatBlockedPromptDeliveryFailure(reason);
-  const result = projectBlockedInputResult(reason, inputDeliveryIssue ?? delivery.runtimeIssueV1);
+  const issue = inputDeliveryIssue ?? delivery.runtimeIssueV1;
+  const missingRunIssue = reason === 'session_input_target_unavailable' && issue?.code === 'execution_run_not_found' ? issue : undefined;
+  const admissionResult = missingRunIssue
+    ? rejectUnavailableSessionInputV1('session.message.pending_delivery', { failureCause: {
+      phase: 'session.message.pending_delivery', errorClass: 'Error', errorCode: missingRunIssue.code, httpStatus: null,
+    } })
+    : projectBlockedPromptDeliveryAdmissionResult(reason, localId);
+  const result = projectBlockedInputResult(reason, issue);
+  const message = result.kind === 'failed' ? result.message : formatBlockedPromptDeliveryFailure(reason);
+  const settlementIssue = inputDeliveryIssue ?? missingRunIssue;
   const sendResult: Extract<SendSessionMessageResult, { ok: false }> = {
     ok: false,
     code: 'wait_failed',
     message,
     admissionResult,
-    ...(inputDeliveryIssue ? {
-      settlementResult: projectTurnFailureSettlement({ kind: 'failed', runtimeIssueV1: inputDeliveryIssue }, localId),
+    ...(settlementIssue ? {
+      settlementResult: projectTurnFailureSettlement({ kind: 'failed', runtimeIssueV1: settlementIssue }, localId),
     } : {}),
   };
   return { result, sendResult };

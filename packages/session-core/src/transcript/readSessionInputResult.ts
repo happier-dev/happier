@@ -28,7 +28,10 @@ type InputResultReadPorts = Readonly<{
     readReply: (sessionId: string, localId: string) => Promise<SessionMessageReplyReadResultV1>;
 }>;
 
-export function formatBlockedPromptDeliveryFailure(reason: PendingDeliveryBlockedReason): string {
+export function formatBlockedPromptDeliveryFailure(reason: PendingDeliveryBlockedReason, issue?: SessionRuntimeIssueV1): string {
+    if (reason === 'session_input_target_unavailable' && issue?.code === 'execution_run_not_found') {
+        return 'This Run was not found in this Session. The message wasn’t sent.';
+    }
     if (reason === 'team_access_removed') return 'Team access was withdrawn before Home published the Turn. The native Agent may have acted on the input.';
     return `Current input delivery blocked (${reason})`;
 }
@@ -36,7 +39,7 @@ export function formatBlockedPromptDeliveryFailure(reason: PendingDeliveryBlocke
 export function projectBlockedInputResult(reason: PendingDeliveryBlockedReason, issue?: SessionRuntimeIssueV1): SessionInputResultV1 {
     return !issue && isPendingDeliveryProviderEffectPossibleV1({ status: 'blocked', reason })
         ? { kind: 'pending' }
-        : { kind: 'failed', message: formatBlockedPromptDeliveryFailure(reason), ...(issue ? { runtimeIssueV1: issue } : {}) };
+        : { kind: 'failed', message: formatBlockedPromptDeliveryFailure(reason, issue), ...(issue ? { runtimeIssueV1: issue } : {}) };
 }
 
 function projectWithdrawnInputResult({ reason, runtimeIssueV1 }: SessionMessageNotDeliveredV1): SessionInputResultV1 {

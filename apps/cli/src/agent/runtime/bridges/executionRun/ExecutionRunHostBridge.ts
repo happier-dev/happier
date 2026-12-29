@@ -1,5 +1,6 @@
 import { shouldReopenAfterPersonalProviderCredentialRefusal } from '@/providers/lifecycle/shouldReopenAfterPersonalProviderCredentialRefusal';
 import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId, type PersonalSessionModelRef, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { randomUUID } from 'node:crypto';
@@ -3075,8 +3076,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     await this.retainedRunRecovery;
   }
 
-  private async recoverRetainedRun(runId: string): Promise<boolean> {
-    if (this.controllers.has(runId)) return false;
+  private async recoverRetainedRun(runId: string): Promise<'resting' | 'absent' | 'other'> {
+    if (this.controllers.has(runId)) return 'other';
     let restingWithoutHost = false;
     const record = await reconcileRetainedExecutionRunRecord(runId, {
       nowMs: this.getNowMs(), onReconciled: (record, recoveredRestingRun) => {
@@ -3089,7 +3090,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     } else if (record) {
       await this.settleRecoveredRunRequests(record.state);
     }
-    return restingWithoutHost && !this.controllers.has(runId);
+    if (restingWithoutHost && !this.controllers.has(runId)) return 'resting';
+    return record === null ? 'absent' : 'other';
   }
 
   private async settleRecoveredRunRequests(run: ExecutionRunState): Promise<void> {
@@ -5044,7 +5046,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   /**
    * Reconciles one exact Pending target named by the parent Session's durable
    * pending-version update. The Run registry is the only classification
-   * authority: absence or a transient resume failure leaves the rows queued.
+   * authority. A failed registry read or transient resume failure leaves the rows queued.
    *
    * A return scheduled by this host uses its own Run state and skips ordinary-input recovery.
    * `returnLostClaims` also gives back what the Home handed out but this host never received. Only a Run whose
@@ -5052,7 +5054,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
    */
   async reconcilePendingExecutionRunTarget(runId: string, options?: Readonly<{ returnLostClaims?: boolean }>): Promise<void> {
     const returningWaitingInputs = options !== undefined;
-    if (!returningWaitingInputs) await this.recoverRetainedRun(runId);
+    const retained = returningWaitingInputs ? undefined : await this.recoverRetainedRun(runId);
     const leaving = this.controllers.get(runId);
     if (leaving?.cancelled && this.runs.get(runId)?.status === 'running') {
       await leaving.terminalPromise;
@@ -5071,6 +5073,16 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         || options?.returnLostClaims === true && entry.status === 'delivering' && host.hasPendingProviderInput?.(entry.localId) === false)
       .map((entry) => entry.localId);
     if (queuedLocalIds.length === 0) return;
+    const target = this.runs.get(runId);
+    // Start registers the Run here before returning. Home's public Run row can arrive later.
+    if (target ? target.sessionId !== host.sessionId : retained === 'absent' && !this.controllers.has(runId)) {
+      const cause = {
+        v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+        code: 'execution_run_not_found', occurredAt: this.getNowMs(),
+      } satisfies SessionRuntimeIssueV1;
+      for (const localId of queuedLocalIds) await host.blockExecutionRunPendingDelivery(runId, localId, cause);
+      return;
+    }
     const block = async (localId: string): Promise<void> => {
       // The sender reads the same reason beside the message as on the Run.
       const run = this.runs.get(runId);
@@ -5080,8 +5092,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
     const isPositivelyUnavailable = (): boolean => {
       const run = this.runs.get(runId);
-      if (!run) return false;
-      if (run.sessionId !== host.sessionId) return true;
+      if (!run || run.sessionId !== host.sessionId) return false;
       const controller = this.controllers.get(runId);
       // A one-shot Run takes messages only while it works, and only where its profile allows it.
       if (run.runClass === 'bounded') {
@@ -5515,7 +5526,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
       await Promise.allSettled(runningRunIds.map(async (runId) => {
         // Merely reading a retained Run does not take custody of it.
-        if (reason === 'host_shutdown' && await this.recoverRetainedRun(runId)) return;
+        if (reason === 'host_shutdown' && await this.recoverRetainedRun(runId) === 'resting') return;
         if (!await this.settleIdleResumableRun(runId, reason === 'host_shutdown' ? reason : 'finish')) {
           await this.stopWithIntent(runId, reason === 'session_closed' ? 'explicit_stop' : 'dispose');
         }

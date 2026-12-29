@@ -756,6 +756,10 @@ export function createCliMessageActionDeps(
             ...(observationSignal ? { signal: observationSignal } : {}),
           });
           if (!observed.ok) return await failObservation(observed.code, undefined, observed.failureCause);
+          if (observed.blockedSend && observed.result.kind === 'failed'
+            && observed.result.runtimeIssueV1?.code === 'execution_run_not_found') {
+            return await failObservation(observed.result.runtimeIssueV1.code, observed.result.runtimeIssueV1, undefined, observed.result.message);
+          }
           const blocked = observed.blockedSend && projectSessionMessageSendActionResult(observed.blockedSend);
           if (blocked) {
             await release();

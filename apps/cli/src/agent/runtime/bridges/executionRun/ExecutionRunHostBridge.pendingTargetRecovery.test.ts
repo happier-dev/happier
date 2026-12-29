@@ -2754,21 +2754,22 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     expect(requestRunMaterialization).toHaveBeenCalledOnce();
     expect(requestRunMaterialization.mock.calls[0]![0]).toMatchObject({ runId: 'run-1', controllerOccurrenceId: expect.any(String) });
   });
-  it('leaves an unknown target queued without ensure or block', async () => {
+  it.each(['missing', 'in another Session'] as const)('refuses Pending input for a Run %s', async (location) => {
     const harness = createHarness();
-    const ensure = vi.spyOn(harness.manager, 'ensure');
+    if (location === 'in another Session') harness.runs.set('run-1', runState({ sessionId: 'session-2' }));
 
     await harness.manager.reconcilePendingExecutionRunTarget('run-1');
 
-    expect(ensure).not.toHaveBeenCalled();
-    expect(harness.blockExecutionRunPendingDelivery).not.toHaveBeenCalled();
+    expect(harness.blockExecutionRunPendingDelivery).toHaveBeenCalledExactlyOnceWith(
+      'run-1', 'queued-1', expect.objectContaining({ code: 'execution_run_not_found' }),
+    );
   });
 
   it.each([
     { ioMode: 'streaming', retentionPolicy: 'resumable' },
     { ioMode: 'request_response', retentionPolicy: 'resumable' },
     { ioMode: 'request_response', retentionPolicy: 'ephemeral' },
-  ] as const)('keeps the accepted target queued while its native module is still loading ($ioMode, $retentionPolicy)', async ({ ioMode, retentionPolicy }) => {
+  ] as const)('keeps the first input queued before Home sees a newly started Run ($ioMode, $retentionPolicy)', async ({ ioMode, retentionPolicy }) => {
     let releaseModule!: () => void;
     nativeModule.ready = new Promise<void>(resolve => { releaseModule = resolve; });
     nativeOpen.mockImplementation(async () => ({
@@ -2776,13 +2777,21 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         sessionId: 'session-parent', emittedAtMs: 1 }); return { dispose() {} }; },
       async send() { return { status: 'admitted' as const }; }, async dispose() {},
     }));
-    const harness = createHarness();
+    let releasePublication!: () => void;
+    const publishWhenHomeReceives = new Promise<void>(resolve => { releasePublication = resolve; });
+    const homeRunIds = new Set<string>();
+    const publishRun = vi.fn(({ runId }: { runId: string }) => {
+      void publishWhenHomeReceives.then(() => { homeRunIds.add(runId); });
+    });
+    const harness = createHarness(false, false, undefined, 'session-1', undefined, publishRun);
     try {
       const started = await harness.manager.start({ sessionId: 'session-1', cwd: directory, intent: 'delegate',
         backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
         retentionPolicy, runClass: 'long_lived', ioMode, instructions: '',
         initialInput: { kind: 'deferred_session_pending' } });
       expect(nativeOpen).not.toHaveBeenCalled();
+      expect(publishRun).toHaveBeenCalledWith(expect.objectContaining({ runId: started.runId }));
+      expect(homeRunIds.has(started.runId)).toBe(false);
       await harness.manager.reconcilePendingExecutionRunTarget(started.runId);
       expect(harness.blockExecutionRunPendingDelivery).not.toHaveBeenCalled();
       releaseModule();
@@ -2792,6 +2801,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       await harness.manager.reconcilePendingExecutionRunTarget(started.runId);
       expect(harness.blockExecutionRunPendingDelivery).not.toHaveBeenCalled();
     } finally {
+      releasePublication();
       releaseModule();
       await harness.manager.dispose();
     }
@@ -2873,7 +2883,6 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
 
   it.each([
     ['permanently failed', { status: 'failed' as const, error: { code: 'execution_run_provider_state_missing', message: 'Native provider state is missing' } }],
-    ['wrong Session', { sessionId: 'session-2' }],
     ['noninteractive', { runClass: 'bounded' as const, retentionPolicy: 'ephemeral' as const }],
     ['permanently unavailable', { resumeHandle: null }],
   ])('blocks only the queued exact row for a proven %s target', async (_label, overrides) => {

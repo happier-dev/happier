@@ -1,5 +1,6 @@
 import { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import type { DiscardedPendingMessage, PendingMessage, Session } from '@/sync/domains/state/storageTypes';
+import { formatBlockedPromptDeliveryFailure } from '@happier-dev/session-core/transcript';
 import type { UserTextMessage } from '@happier-dev/session-core/messages';
 import { isManagedPendingInputAwaitingWake } from '@/sync/domains/pending/managedWakeProjection';
 import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
@@ -406,6 +407,13 @@ export function getPendingDeliveryBlockedReasonPresentation(
         ? t('session.accessWithdrawn') : null;
     // A provider that never took the message because the Session's start failed: the start-failure banner's typed
     // cause is the one reason, with its step naming this row's Deliver (the row is the queued message).
+    if (!cause && reason === 'session_input_target_unavailable' && message.pendingDeliveryRuntimeIssue?.code === 'execution_run_not_found') {
+        return {
+            labelKey: 'session.pendingMessages.discarded.failedTitle',
+            message: formatBlockedPromptDeliveryFailure(reason, message.pendingDeliveryRuntimeIssue),
+            isUnknown: false,
+        };
+    }
     const conversationGoneIssue = readConversationGoneIssue(message.pendingDeliveryRuntimeIssue);
     // A message no start took, because the conversation is gone, waits for the same Continue as one the Agent refused.
     const neverTaken = reason === 'session_input_target_unavailable' && !message.pendingDeliveryRuntimeIssue && session?.active === false
