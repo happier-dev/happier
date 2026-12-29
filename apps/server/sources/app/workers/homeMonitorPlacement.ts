@@ -169,6 +169,13 @@ export async function retireManagedRepairHomeMonitorsInTx(tx: Tx, accountId: str
     }
 }
 
+/** Permanent Machine removal deletes its private check and its scheduler backing row. */
+export async function deleteManagedRepairHomeMonitorInTx(tx: Tx, accountId: string, machineId: string): Promise<void> {
+    const { automation, ...monitor } = managedRepairMonitorWhere(accountId, [machineId]);
+    const removed = await tx.automation.deleteMany({ where: { ...automation, triggers: { some: monitor } } });
+    if (removed.count > 0) afterTx(tx, () => publishHomeMonitorWake(machineId));
+}
+
 /** Signed setup activates the managed check in the same commit that makes the key usable. */
 export async function refreshManagedRepairHomeMonitorInTx(tx: Tx, input: Readonly<{
     accountId: string; machineId: string; enabled: boolean; now: Date;

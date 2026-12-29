@@ -543,7 +543,7 @@ it.each(['key rotation', 'machine revocation'])('retires the enrolled check and 
     await observe(startAt + 60_000);
     expect(await readManagedRepairReturn(source)).toMatchObject({ repair: { kind: 'service' } });
     const monitor = { subjectKind: managedRepairMonitorSubject, subjectKey: source.machineId, automation: { accountId: source.accountId } };
-    await expect(db.automationTrigger.count({ where: { ...monitor, enabled: true } })).resolves.toBe(1);
+    const { automationId } = await db.automationTrigger.findFirstOrThrow({ where: { ...monitor, enabled: true } });
 
     if (withdrawal === 'key rotation') {
         const machine = await db.machine.findUniqueOrThrow({ where: { id: source.machineId } });
@@ -556,8 +556,30 @@ it.each(['key rotation', 'machine revocation'])('retires the enrolled check and 
     }
 
     await expect(db.machineRepairCredential.count({ where: { machineId: source.machineId } })).resolves.toBe(0);
-    await expect(db.automationTrigger.count({ where: { ...monitor, enabled: true } })).resolves.toBe(0);
+    await expect(db.automationTrigger.findMany({ where: monitor, select: { enabled: true, scheduledAt: true } }))
+        .resolves.toEqual(withdrawal === 'key rotation' ? [{ enabled: false, scheduledAt: null }] : []);
+    await expect(db.automation.count({ where: { id: automationId } })).resolves.toBe(withdrawal === 'key rotation' ? 1 : 0);
     expect(await readManagedRepairReturn(source)).toBeNull();
+});
+
+it('removes the paused repair check only for the removed Machine', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: startAt });
+    const removed = await installRepair(await newAccount());
+    const kept = await installRepair(removed.accountId);
+    const monitor = { subjectKind: managedRepairMonitorSubject, automation: { accountId: removed.accountId } };
+    const readChecks = () => db.automationTrigger.findMany({
+        where: monitor, select: { subjectKey: true, enabled: true, scheduledAt: true },
+    });
+
+    await expect(executeManagedRepairAction(MACHINE_REPAIR_ACTION_IDS_V1.disable, removed.request)).resolves.toMatchObject({ ok: true });
+    const checks = await readChecks();
+    expect(checks).toEqual(expect.arrayContaining([
+        { subjectKey: removed.machineId, enabled: false, scheduledAt: null },
+        { subjectKey: kept.machineId, enabled: true, scheduledAt: new Date(startAt) },
+    ]));
+
+    await expect(inTx(tx => revokeMachineInTx(tx, removed))).resolves.toMatchObject({ ok: true });
+    await expect(readChecks()).resolves.toEqual(checks.filter(check => check.subjectKey === kept.machineId));
 });
 
 it.each([false, true])('publishes a Machine change on disabling SSH repair only when a receipt was visible (%s)', async pending => {
