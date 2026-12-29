@@ -1967,7 +1967,7 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     });
   });
 
-  it('keeps native slash first, preserves provenance, and leaves replay seed for ordinary input', async () => {
+  it('keeps a native slash command verbatim without following provenance and leaves replay seed for ordinary input', async () => {
     const { session, emitUserMessage, setMetadataSnapshot } = createSessionHarness();
     const { queue, spyPush } = createQueue();
     setMetadataSnapshot({ replaySeedV1: {
@@ -1985,7 +1985,7 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     emitUserMessage({ content: { text: '/project check' }, localId: 'native-steer', meta: {} });
     await vi.waitFor(() => expect(steerText).toHaveBeenCalled());
     const text = steerText.mock.calls[0]?.[0];
-    expect(text).toBe(['/project check', LEGACY_UNKNOWN_INPUT_CONTEXT].join('\n\n'));
+    expect(text).toBe('/project check');
     expect(session.getMetadataSnapshot()?.replaySeedV1?.seedText).toBe('SEED');
     expect(session.getMetadataSnapshot()?.replaySeedV1?.dispatchedToLocalId).toBeUndefined();
     expect(spyPush).not.toHaveBeenCalled();

@@ -314,7 +314,7 @@ describe('runPermissionModePromptLoop Session reference dispatch', () => {
     expect(prose).toBeGreaterThan(attachment);
   });
 
-  it('keeps native command syntax before resolved structured input and provenance', async () => {
+  it('keeps native command syntax before resolved structured input without appending provenance', async () => {
     const runtime = {
       ...createRuntime(),
       isProviderNativeCommand: vi.fn((prompt: string) => prompt.startsWith('/goal')),
@@ -347,10 +347,11 @@ describe('runPermissionModePromptLoop Session reference dispatch', () => {
     });
 
     // The provider parses this text with its own command grammar, so the host
-    // must not prepend a context block to it...
+    // must not prepend or append an input context block to it...
     const nativePrompt = result.runtime.sendTurnPrompt.mock.calls[0]?.[0] ?? '';
     expect(nativePrompt.startsWith('/goal fix authentication')).toBe(true);
-    expect(nativePrompt).toContain('PROVENANCE_MARKER');
+    expect(nativePrompt).not.toContain('PROVENANCE_MARKER');
+    expect(nativePrompt).not.toContain('<happier_input_context');
     expect(nativePrompt).toContain('ATTACHMENT_MARKER');
     // ...but the message was durably accepted with an attachment, so the
     // resolved envelope still has to reach the Agent input contract.

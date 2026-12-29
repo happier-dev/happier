@@ -193,4 +193,28 @@ describe('inline references at the final provider boundary', () => {
     expect(prompt).toContain('session_id="source-session"');
     if (providerNativeCommand) expect(prompt.startsWith('/review ')).toBe(true);
   });
+
+  it.each(['host', 'voice', 'happierApp'] as const)('keeps a provider-native command with arguments free of the input context block (%s)', async provenanceKind => {
+    const text = '/model sonnet';
+    const inputContextBlock = [
+      '<happier_input_context v="1">',
+      'source_kind="happierApp"',
+      '</happier_input_context>',
+    ].join('\n');
+    const inputProvenance = provenanceKind === 'host'
+      ? { v: 1 as const, kind: 'host' as const, producer: 'happierApp' as const }
+      : provenanceKind === 'voice'
+        ? { v: 1 as const, kind: 'voice' as const }
+        : { v: 1 as const, kind: 'happierApp' as const, actor: { kind: 'person' as const, accountId: 'person-1' } };
+    const prepared = await prepareSessionInputForProviderDispatch({
+      prompt: { text, localId: 'input', inputContextBlock, inputProvenance },
+      transformedUserText: text,
+      providerNativeCommand: true,
+      signal: new AbortController().signal,
+      localId: 'input',
+    });
+    expect(prepared.requiredPrompt).toBe(text);
+    expect(prepared.requiredPrompt).not.toContain('<happier_input_context');
+    expect(prepared.renderPrompt()).toBe(text);
+  });
 });

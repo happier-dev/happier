@@ -313,7 +313,7 @@ describe('session input prompt context V1', () => {
     expect(rendered.slice(0, -text.length)).toContain('session_id="other"');
   });
 
-  it('retains native command grammar with sender context after the command', () => {
+  it('keeps a native command verbatim without sender context after it', () => {
     const provenanceBlock = renderSessionInputContextBlockV1({ provenance: {
       v: 1, kind: 'happierSession', sourceSessionId: 'sender', via: 'action',
     } });
@@ -321,9 +321,9 @@ describe('session input prompt context V1', () => {
       inputProvenance: { v: 1, kind: 'happierSession', sourceSessionId: 'sender', via: 'action' },
       transformedUserText: '/compact keep the current task', userTextPlacement: 'beforeContext',
     });
-    expect(rendered.split('\n')[0]).toBe('/compact keep the current task');
-    expect(rendered).toContain('source_session_id="sender"');
-    expect(rendered).not.toContain('<happier_session_message');
+    expect(rendered).toBe('/compact keep the current task');
+    expect(rendered).not.toContain('source_session_id="sender"');
+    expect(rendered).not.toContain('<happier_input_context');
   });
 
   it('renders strict cross-Session facts in canonical order', () => {
