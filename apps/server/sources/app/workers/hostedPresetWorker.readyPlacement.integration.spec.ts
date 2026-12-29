@@ -21,7 +21,7 @@ import http from 'node:http';
 import { Readable } from 'node:stream';
 import { prismaRuntime } from '@/storage/prisma';
 import tweetnacl from 'tweetnacl';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65, signPinnedInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -531,70 +531,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         schedule: { kind: 'interval', everyMs: 15 * 60_000, scheduleExpr: null, timezone: null } } }],
                 } });
             expect(sourceOnly.statusCode, sourceOnly.body).toBe(200);
-            const workerId = randomUUID();
-            const startOccurrence = async (scheduledFor: number, target = { automationId, triggerId }) => {
-                const { automationId, triggerId } = target;
-                const now = new Date();
-                const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
-                const run = await db.automationRun.create({ data: {
-                    accountId, linkedAccountId: accountId, automationId: automationId, cloudJobKind: 'data_view_run',
-                    cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
-                    triggerId, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: trigger.revision,
-                    causeOccurredAt: now, causeScheduledFor: new Date(scheduledFor),
-                    occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }),
-                    scheduledAt: new Date(scheduledFor), dueAt: new Date(scheduledFor),
-                } });
-                const claim = await claimNextCloudAutomationRun({ workerId });
-                if (claim?.jobKind !== 'data_view_run') throw new Error('Expected the leased View Run');
-                expect(claim.runId).toBe(run.id);
-                expect(await startCloudAutomationRun({ runId: run.id, workerId, attempt: claim.attempt })).toBe(true);
-                return claim;
-            };
-            const scheduledFor = Date.now() - 5_000;
-            const claim = await startOccurrence(scheduledFor);
-            expect(await readHostedDataViewDeliveryForClaim({ claim, workerId })).toMatchObject({ kind: 'ready', templateVersion: expect.any(Number), condition, destination });
-            expect(await readHostedDataViewDeliveryForClaim({ claim, workerId: 'other-worker' })).toEqual({
-                kind: 'refused', code: 'offline_delivery_requires_home_custody',
-            });
-            if (!rotated) {
-                const ordinaryClaim = await startOccurrence(scheduledFor, { automationId: sourceOnlyId, triggerId: sourceOnlyTriggerId });
-                expect(await readHostedDataViewDeliveryForClaim({ claim: ordinaryClaim, workerId })).toEqual({ kind: 'sourceOnly' });
-            }
-            const request = { destination, resultId: 'fixture-scheduled-result', signal: new AbortController().signal };
-            const custodyRequired = { kind: 'refused', code: 'offline_delivery_requires_home_custody' };
-            expect(await acquireHostedChannelsDelivery({ claim, workerId: 'other-worker' }, request)).toEqual(custodyRequired);
-            expect(await acquireHostedChannelsDelivery({ claim, workerId }, {
-                ...request, destination: { connectionId, endpoint: { kind: 'direct', audience: 'direct', id: '67890' } },
-            })).toEqual({ kind: 'refused', code: 'offline_delivery_destination_mismatch' });
-
-            const delivery = await acquireHostedChannelsDelivery({ claim, workerId }, request);
-            if (delivery.kind !== 'admitted') throw new Error(delivery.code);
-            expect(delivery).toMatchObject({ connection, destination, connectionRevision: connectionRow.revision });
-            expect(await delivery.openCredential()).toBe('test-only-login');
-            const obligation: ConversationOutwardDeliveryObligation = {
-                connectionId, endpoint: destination.endpoint, routeAuthority: {},
-                source: { kind: 'automationResult', resultDelivery: 'finalResult', automationRunId: claim.runId,
-                    automationId: claim.automationId, resultId: request.resultId },
-                content: { text: 'Private scheduled message' }, deliveryKey: `automation:${request.resultId}`, linkPreviewPolicy: 'suppress',
-            };
-            expect(await delivery.store.ensure({
-                ...obligation, endpoint: { kind: 'direct', audience: 'direct', id: '67890' },
-            })).toEqual({ kind: 'invalid', reason: 'invalidRow' });
-            const saved = await delivery.store.ensure(obligation);
-            if (saved.kind !== 'created') throw new Error(JSON.stringify(saved));
-            const stored = await db.pluginCollectionRow.findFirstOrThrow({ where: {
-                accountId, collectionId: CHANNEL_DELIVERIES_COLLECTION.id, rowId: saved.record.custodyId,
-            } });
-            if (rotated) {
-                expect(stored.contentEnvelope).toMatchObject({ t: 'encrypted', k: 'collection' });
-                expect(JSON.stringify(stored.contentEnvelope)).not.toContain(obligation.content.text);
-            } else {
-                expect(stored.contentEnvelope).toMatchObject({ t: 'plain', v: { payload: { content: obligation.content } } });
-                expect(await db.pluginCollectionKeyEnvelope.count({ where: { rowDbId: stored.id } })).toBe(0);
-            }
-            expect(await delivery.store.lookup(obligation)).toMatchObject({ kind: 'rejoined', record: { obligation } });
-            expect(await delivery.authority.checkCurrentness({ record: saved.record, signal: request.signal })).toEqual({ kind: 'current' });
-
             const providerRequests: unknown[] = [];
             const providerMethods: string[] = [];
             const providerLogins = new Set<string>();
@@ -742,7 +678,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                             select: { state: true, errorCode: true, attempt: true } });
                         expect(crawlEntered, JSON.stringify(held)).toBe(true);
                     });
-                    // Use a fresh schedule so the earlier direct claim used for custody checks stays independent.
                     const dispatchedId = randomUUID();
                     const scheduled = await app.inject({ method: 'POST', url: '/v3/automations',
                         headers: { 'x-test-user-id': accountId }, payload: {
@@ -876,8 +811,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     const intervalSchedule = { kind: 'interval', everyMs: 15 * 60_000, scheduleExpr: null, timezone: null } as const;
                     vi.useFakeTimers({ toFake: ['Date'] });
                     try {
-                        // Keep both ticks near or before wall time so the worker does not expire
-                        // the separate live delivery claims exercised by the rest of this test.
                         vi.setSystemTime(Date.now() - 2 * intervalSchedule.everyMs);
                         const interval = await scheduleDigest(intervalId, reportViewId, intervalSchedule);
                         expect(interval.statusCode, interval.body).toBe(200);
@@ -922,6 +855,74 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     vi.unstubAllEnvs();
                 }
             }
+
+            // The direct custody checks model a single active lease. The dispatched worker
+            // above uses wall time, and the explicit expiry and reclaim cases below change the lease.
+            vi.useFakeTimers({ toFake: ['Date'] });
+            onTestFinished(() => { vi.useRealTimers(); });
+            const workerId = randomUUID();
+            const startOccurrence = async (scheduledFor: number, target = { automationId, triggerId }) => {
+                const { automationId, triggerId } = target;
+                const now = new Date();
+                const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+                const run = await db.automationRun.create({ data: {
+                    accountId, linkedAccountId: accountId, automationId: automationId, cloudJobKind: 'data_view_run',
+                    cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
+                    triggerId, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: trigger.revision,
+                    causeOccurredAt: now, causeScheduledFor: new Date(scheduledFor),
+                    occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }),
+                    scheduledAt: new Date(scheduledFor), dueAt: new Date(scheduledFor),
+                } });
+                const claim = await claimNextCloudAutomationRun({ workerId });
+                if (claim?.jobKind !== 'data_view_run') throw new Error('Expected the leased View Run');
+                expect(claim.runId).toBe(run.id);
+                expect(await startCloudAutomationRun({ runId: run.id, workerId, attempt: claim.attempt })).toBe(true);
+                return claim;
+            };
+            const scheduledFor = Date.now() - 5_000;
+            const claim = await startOccurrence(scheduledFor);
+            expect(await readHostedDataViewDeliveryForClaim({ claim, workerId })).toMatchObject({ kind: 'ready', templateVersion: expect.any(Number), condition, destination });
+            expect(await readHostedDataViewDeliveryForClaim({ claim, workerId: 'other-worker' })).toEqual({
+                kind: 'refused', code: 'offline_delivery_requires_home_custody',
+            });
+            if (!rotated) {
+                const ordinaryClaim = await startOccurrence(scheduledFor, { automationId: sourceOnlyId, triggerId: sourceOnlyTriggerId });
+                expect(await readHostedDataViewDeliveryForClaim({ claim: ordinaryClaim, workerId })).toEqual({ kind: 'sourceOnly' });
+            }
+            const request = { destination, resultId: 'fixture-scheduled-result', signal: new AbortController().signal };
+            const custodyRequired = { kind: 'refused', code: 'offline_delivery_requires_home_custody' };
+            expect(await acquireHostedChannelsDelivery({ claim, workerId: 'other-worker' }, request)).toEqual(custodyRequired);
+            expect(await acquireHostedChannelsDelivery({ claim, workerId }, {
+                ...request, destination: { connectionId, endpoint: { kind: 'direct', audience: 'direct', id: '67890' } },
+            })).toEqual({ kind: 'refused', code: 'offline_delivery_destination_mismatch' });
+
+            const delivery = await acquireHostedChannelsDelivery({ claim, workerId }, request);
+            if (delivery.kind !== 'admitted') throw new Error(delivery.code);
+            expect(delivery).toMatchObject({ connection, destination, connectionRevision: connectionRow.revision });
+            expect(await delivery.openCredential()).toBe('test-only-login');
+            const obligation: ConversationOutwardDeliveryObligation = {
+                connectionId, endpoint: destination.endpoint, routeAuthority: {},
+                source: { kind: 'automationResult', resultDelivery: 'finalResult', automationRunId: claim.runId,
+                    automationId: claim.automationId, resultId: request.resultId },
+                content: { text: 'Private scheduled message' }, deliveryKey: `automation:${request.resultId}`, linkPreviewPolicy: 'suppress',
+            };
+            expect(await delivery.store.ensure({
+                ...obligation, endpoint: { kind: 'direct', audience: 'direct', id: '67890' },
+            })).toEqual({ kind: 'invalid', reason: 'invalidRow' });
+            const saved = await delivery.store.ensure(obligation);
+            if (saved.kind !== 'created') throw new Error(JSON.stringify(saved));
+            const stored = await db.pluginCollectionRow.findFirstOrThrow({ where: {
+                accountId, collectionId: CHANNEL_DELIVERIES_COLLECTION.id, rowId: saved.record.custodyId,
+            } });
+            if (rotated) {
+                expect(stored.contentEnvelope).toMatchObject({ t: 'encrypted', k: 'collection' });
+                expect(JSON.stringify(stored.contentEnvelope)).not.toContain(obligation.content.text);
+            } else {
+                expect(stored.contentEnvelope).toMatchObject({ t: 'plain', v: { payload: { content: obligation.content } } });
+                expect(await db.pluginCollectionKeyEnvelope.count({ where: { rowDbId: stored.id } })).toBe(0);
+            }
+            expect(await delivery.store.lookup(obligation)).toMatchObject({ kind: 'rejoined', record: { obligation } });
+            expect(await delivery.authority.checkCurrentness({ record: saved.record, signal: request.signal })).toEqual({ kind: 'current' });
 
             const input = { claim, workerId, ...request, text: obligation.content.text };
             const delivered = { kind: 'settled', custody: { state: 'delivered' } };
@@ -1359,15 +1360,20 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         if (!accountBinding) throw new Error('Expected current Account signing binding');
         const automationId = randomUUID();
         const scope = { homeId, accountId: account.accountId, automationId, templateVersion: 1, armingGrantId: randomUUID() };
-        const scopedPresetContent = {
+        const hostedProviderSecretRef = { resourceId: pin.resourceId, resourceRevision: pin.resourceRevision };
+        const authoredPresetContent = {
             v: 1 as const, name: 'Private armed preset copy',
-            ...(transport !== 'sandbox' ? { launch: {
+            launch: transport !== 'sandbox' ? {
                 ...hostedServerProviders.hetzner, schemaVersion: 1, name: 'Private armed preset copy',
-            } } :
-                withPreparedImage({ provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' },
+            } : { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' },
                 schemaVersion: 1, name: 'Private armed preset copy', choices: { templateId: 'base', timeoutSeconds: 300 } },
-                { name: 'prepared', templateId: 'kept-image', buildId: 'build-1', launch: { templateId: 'kept-image', size: 'small' } })),
-            hostedProviderSecretRef: { resourceId: pin.resourceId, resourceRevision: pin.resourceRevision },
+            ...(transport === 'sandbox' ? { preparation: { enabled: true } } : {}),
+            hostedProviderSecretRef,
+        };
+        const scopedPresetContent = transport !== 'sandbox' ? authoredPresetContent : {
+            ...authoredPresetContent,
+            ...withPreparedImage(authoredPresetContent.launch,
+                { name: 'prepared', templateId: 'kept-image', buildId: 'build-1', launch: { templateId: 'kept-image', size: 'small' } }),
         };
         const enrollmentIdentity = transport === 'SSH password' ? {
             ...MANAGED_SERVER_ENROLLMENT_IDENTITY_V1, adminAccessAtCreation: 'ask' as const, administrator: { username: 'admin' },
@@ -1375,7 +1381,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         const recipientCensus = await inTx(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
             ownerAccountId: account.accountId, accountIds: [], teamIds: [], groupIds: [], envelopes: [],
         }));
-        const { prepared: _preparedByMachine, ...authoredPresetContent } = scopedPresetContent;
         const original = await sealManagedMachinePresetContentV1({
             homeId, presetId, mode: 'e2ee', content: authoredPresetContent, recipientCensus: recipientCensus.recipients, randomBytes,
             actor: { accountId: account.accountId, readXWingPublicKey: async () => account.currentRecipient.publicKey },

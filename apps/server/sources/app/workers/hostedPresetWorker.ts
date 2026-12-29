@@ -1772,8 +1772,8 @@ export function startHostedPresetWorker(options: Readonly<{
     let retryPending = false;
     let fullLifecyclePending = true;
     let jobWakePending = true;
-    /** Machines whose accepted work was just committed; `null` reads every sleeping one, after hints may have been missed. */
-    let acceptedWorkMachineIds: Set<string> | null = null;
+    // Recover missed work and keep specific commit hints that arrive in the same pass.
+    let pendingAcceptedWork = { recover: true, machineIds: new Set<string>() };
     const changedMachineIds = new Set<string>();
     const changedRunIds = new Set<string>();
     const stoppedRunIds = new Set<string>();
@@ -2139,12 +2139,6 @@ export function startHostedPresetWorker(options: Readonly<{
             signal,
             fetch: options.fetch ?? fetch,
         });
-    }
-
-    /** Accepted work wakes the sleeping computer it waits for: the Home is the controller of the computers it runs. */
-    async function wakeForAcceptedWork(homeId: string, machineIds: readonly string[] | undefined,
-        sweepMachines: (machineIds: readonly string[]) => Promise<void>): Promise<void> {
-        await startSleeping(await inReadSnapshot(tx => readHomeStartWakeTargetsInTx(tx, { homeId, ...(machineIds ? { machineIds } : {}) })), sweepMachines);
     }
 
     async function startSleeping(waiting: Awaited<ReturnType<typeof readHomeStartWakeTargetsInTx>>,
@@ -2901,14 +2895,22 @@ export function startHostedPresetWorker(options: Readonly<{
         }
         // After the sweep, so work accepted while a computer was being stopped finds it stopped and starts it again.
         // Only new work asks: a computer that never takes its work isn't stopped and started for ever.
-        const acceptedWork = acceptedWorkMachineIds;
+        const { recover, machineIds: acceptedWork } = pendingAcceptedWork;
         // Work for a computer that is being stopped or started is read again when that is done.
-        acceptedWorkMachineIds = new Set([...powering.keys()].filter(id => !acceptedWork || acceptedWork.has(id)));
+        pendingAcceptedWork = {
+            recover: false,
+            machineIds: new Set([...powering.keys()].filter(id => recover || acceptedWork.has(id))),
+        };
         try {
-            if (acceptedWork === null || acceptedWork.size > 0) await wakeForAcceptedWork(homeId,
-                acceptedWork ? [...acceptedWork] : undefined, async ids => considerLifecycleAt(await sweep(ids)));
+            if (recover || acceptedWork.size > 0) {
+                const waiting = await inReadSnapshot(tx => readHomeStartWakeTargetsInTx(tx, {
+                    homeId, machineIds: [...acceptedWork], recover,
+                }));
+                await startSleeping(waiting, async ids => considerLifecycleAt(await sweep(ids)));
+            }
         } catch (error) {
-            acceptedWorkMachineIds = null;
+            pendingAcceptedWork.recover = true;
+            for (const id of acceptedWork) pendingAcceptedWork.machineIds.add(id);
             throw error;
         }
     }
@@ -2932,7 +2934,7 @@ export function startHostedPresetWorker(options: Readonly<{
         else if (hint?.kind === 'run') changedRunIds.add(hint.runId);
         else if (hint?.kind === 'machine') {
             changedMachineIds.add(hint.machineId);
-            if (hint.acceptedWork) acceptedWorkMachineIds?.add(hint.machineId);
+            if (hint.acceptedWork) pendingAcceptedWork.machineIds.add(hint.machineId);
         }
         else if (hint?.kind === 'lifecycle') fullLifecyclePending = true;
         else if (hint?.kind !== 'inventory') jobWakePending = true;
@@ -2968,7 +2970,7 @@ export function startHostedPresetWorker(options: Readonly<{
 
     const unsubscribe = subscribeHostedPresetWake(hint => {
         // An API restart and a fresh subscription both recover accepted work whose commit wake was lost.
-        if (hint === undefined) acceptedWorkMachineIds = null;
+        if (hint === undefined) pendingAcceptedWork.recover = true;
         wake(hint);
     }, { redisEnabled: options.redisEnabled ?? false,
         redisClient: options.redisClient, onRedisAvailabilityChange(available) {

@@ -1472,17 +1472,23 @@ export async function readHomeUsageLimitResetsInTx(tx: Tx, input: Readonly<{ hom
 
 /**
  * Computers the Home runs that sleep while accepted work waits for them, one waiting origin of each kind and input.
- * Without `machineIds` the Home may have missed hints, so it reads all work that came while each computer was off. Older work
- * waited while the computer was on: starting it for that at every restart of the Home would never end.
+ * Recovery also reads computers without a commit hint, using the sleep time to exclude work that already waited while
+ * the computer was on. Machines named in a hint can have newly resumed work from before they slept.
  */
-export async function readHomeStartWakeTargetsInTx(tx: Tx, input: Readonly<{ homeId: string; machineIds?: readonly string[] }>) {
-    const asleep = await readSleepingHomeMachinesInTx(tx, input);
+export async function readHomeStartWakeTargetsInTx(tx: Tx, input: Readonly<{
+    homeId: string; machineIds?: readonly string[]; recover?: boolean;
+}>) {
+    const recover = input.recover === true || input.machineIds === undefined;
+    const asleep = await readSleepingHomeMachinesInTx(tx, recover ? { homeId: input.homeId } : input);
     if (asleep.length === 0) return [];
     const managedIdByGuest = new Map(asleep.map(row => [row.enrolledMachineId!, row.id]));
     const audiences = await readMachineAudienceAccountIdsForMachinesInTx(tx, [...managedIdByGuest.keys()]);
+    const hinted = new Set(input.machineIds);
     const targets = await readAcceptedWorkWakeTargetsInTx(tx, { homeId: input.homeId, managedIdByGuest,
         originAccountIds: [...new Set([...audiences.values()].flat())], settledWakeRevisions: new Map(),
-        ...(input.machineIds ? {} : { asleepSince: new Map(asleep.map(row => [row.enrolledMachineId!, asleepSince(row)])) }) });
+        ...(recover ? { asleepSince: new Map(asleep
+            .filter(row => !hinted.has(row.enrolledMachineId!))
+            .map(row => [row.enrolledMachineId!, asleepSince(row)])) } : {}) });
     return asleep.flatMap(row => {
         const waiting = targets.filter(target => target.managedId === row.id);
         return waiting.length > 0 ? [{ row, targets: waiting }] : [];
