@@ -116,6 +116,8 @@ describe('Actions that change what belongs to the executing Account', () => {
     ['review.start', [{ reviewers: [{ secretReferenceOverlay: overlay }] }, { reviewers: [{ presetSecretReferences }] }, { engines: { claude: { default: { secretReferenceOverlay: overlay } } } }], [{ reviewers: [{ roleId: 'role' }] }]],
     ['review.prepare_round', [{ reviewInput: { steps: [{ reviewers: [{ secretReferenceOverlay: overlay }] }] } }], [{ reviewInput: {} }]],
     ['projects.compute.exec', [{ environmentBindings: overlay }], [{ executable: 'pnpm', env: { CI: '1' } }]],
+    ['projects.script.run', [{ selection: { kind: 'named', name: 'test' }, environmentBindings: overlay }], [{ selection: { kind: 'named', name: 'test' } }]],
+    ['localServices.launcher.start', [{ machineId: 'machine', targetId: 'service', environmentBindings: overlay }], [{ machineId: 'machine', targetId: 'service' }]],
     ['deployments.environments.create', [{ deployerPrincipals: people }, { deployerMode: 'managers' }], [{ mode: 'preview' }]],
     ['deployments.environments.update', [{ patch: { bindings: { set: [] } } }, { patch: { retainPreviousDeployments: 2 } }], [{ mode: 'preview', patch: {} }]],
     ['deployments.templates.instantiate', [{ environment: { kind: 'create', deployerMode: 'managers' }, bindings: [] }], [{ mode: 'preview' }]],

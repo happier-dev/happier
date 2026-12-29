@@ -18,6 +18,9 @@ export interface MachineConnectorSecretsService {
 /** @realm any */
 export { SecretStringV1Schema } from '@happier-dev/protocol/crypto/settingsSecretStringSchemasV1';
 
+/** @realm any */
+export { SAVED_SECRET_DISPLAY_NAME_MAX_LENGTH_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceUpdateInputV1';
+
 export type SecretStatus = Readonly<{
     state: 'configured' | 'missing' | 'denied' | 'unavailable';
     revision: string;

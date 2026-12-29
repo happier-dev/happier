@@ -17,6 +17,9 @@ export const audienceSchema = object({ accountGrants: array(identifier).optional
 const reference = object({ ref: identifier, resourceRevision: number() }, closed);
 const connectionName = union([literal('DATABASE_URL'), literal('DIRECT_URL')]);
 const connections = object({ DATABASE_URL: reference.optional(), DIRECT_URL: reference.optional() }, closed);
+const binding = object({ ref: identifier, revision: number() }, closed);
+const environmentBindings = object({ v: literal(1),
+  bindings: object({ DATABASE_URL: binding.optional(), DIRECT_URL: binding.optional() }, closed) }, closed);
 const resource = { providerProjectId: identifier, branchId: identifier, endpointId: identifier, database: identifier, role: identifier };
 export const connectionResult = object({ ...resource, secretId: identifier, audience: audienceSchema,
   status: union([literal('complete'), literal('partial')]), connections, incomplete: array(connectionName), code: identifier.optional(),
@@ -64,7 +67,7 @@ export const branchListResult = object({ branches: array(branch), operations: ar
 export const provisionInput = object({ ...createdSave, name: identifier, regionId: identifier, requestKey: identifier,
   recover: literal(true).optional(), cursor: identifier.optional() }, closed);
 const createBranch = { name: identifier, correlation: correlationSchema,
-  initialization: union([literal('parent-schema'), literal('parent-data')]), recover: literal(true).optional(), cursor: identifier.optional(),
+  initialization: union([literal('parent-schema'), literal('parent-data')]).optional(), recover: literal(true).optional(), cursor: identifier.optional(),
   parentBranchRef: DeploymentDataParentBranchRefV1ProtocolSchema.optional() };
 const branchSave = { ...save, database: identifier.optional(), role: identifier.optional() };
 export type BranchSaveIntent = SaveIntent & { database?: string; role?: string };
@@ -84,7 +87,7 @@ export const mutationResult = object({ status: union([literal('provisioned'), li
   ready: flag.optional(), operationIds: array(identifier).optional(), recovered: flag.optional(),
   serviceName: identifier.optional(), engine: literal('postgres').optional(), engineVersion: number({ integer: true }).optional(),
   providerConsole: object({ url: identifier, label: identifier }, closed).optional(),
-  connectionSave: connectionResult.optional(), rolePassword: object({ role: identifier, ref: identifier,
+  connectionSave: connectionResult.optional(), environmentBindings: environmentBindings.optional(), rolePassword: object({ role: identifier, ref: identifier,
     resourceRevision: number() }, closed).optional(),
   nextCursor: identifier.optional(), code: identifier.optional() }, closed);
 

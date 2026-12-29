@@ -3,7 +3,7 @@ import { PluginError, isPluginError, type DeploymentTargetPreparationBaseV1 } fr
 import { isDeploymentCredentialRefusalV1 } from '@happier-dev/deployment-protocol/v1';
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import type { HttpMethod, HttpService } from '@happier-dev/plugin-sdk/http';
-import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
+import { SAVED_SECRET_DISPLAY_NAME_MAX_LENGTH_V1, type SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import type { BranchListInput, BranchSaveIntent, ConnectionInput, ConnectionResource, ConnectionResult, Correlation, CreateBranchInput, CreatedSaveIntent, SaveIntent } from './schemas.js';
 
 export const origin = 'https://console.neon.tech';
@@ -44,6 +44,15 @@ function httpStatus(error: unknown, status: number) {
   const details = isPluginError(error) ? error.details : undefined;
   return Boolean(details && typeof details === 'object' && !Array.isArray(details) && 'httpStatus' in details && details.httpStatus === status);
 }
+function schemaInitializationUnavailable(body: Uint8Array): boolean {
+  try {
+    const { message } = record(JSON.parse(UTF8_DECODER.decode(body)));
+    return typeof message === 'string' && /\bparent-schema\b/i.test(message)
+      && /\b(?:not available|not supported|unsupported)\b/i.test(message);
+  } catch {
+    return false;
+  }
+}
 const segment = encodeURIComponent;
 const projectPath = (id: string) => `/projects/${segment(id)}`;
 function unknownCode(error: unknown) {
@@ -82,7 +91,10 @@ export async function request(context: Context, path: string, method: HttpMethod
   if (response.status < 200 || response.status >= 300) throw new PluginError({
     code: response.status === 401 || response.status === 403 ? 'deployment_access_denied'
       : method !== 'GET' && response.status >= 500 && response.status !== 503 ? 'outcome_unknown' : 'provider_request_failed',
-    details: { httpStatus: response.status }, failureCause: projectActionFailureCauseV1({ response: { status: response.status } }, 'deployment.neon.provider') });
+    details: { httpStatus: response.status,
+      ...(method === 'POST' && response.status === 422 && schemaInitializationUnavailable(response.body)
+        ? { schemaInitializationUnavailable: true } : {}) },
+    failureCause: projectActionFailureCauseV1({ response: { status: response.status } }, 'deployment.neon.provider') });
   if (!response.body.byteLength && method === 'DELETE') return {};
   try { return record(JSON.parse(UTF8_DECODER.decode(response.body))); }
   catch { throw new PluginError({ code: method === 'GET' ? 'provider_response_invalid' : 'outcome_unknown' }); }
@@ -526,13 +538,14 @@ async function recoverBranch(input: Input & CreateBranchInput, context: Context,
   const body = await request(context, `${projectPath(selected.providerProjectId)}/branches?${query}`);
   const expected = annotation(input, input.correlation);
   const expectedEntries = Object.entries(expected);
-  const schemaExpectedEntries = input.initialization === 'parent-schema'
+  const initialization = input.initialization ?? 'parent-schema';
+  const schemaExpectedEntries = initialization === 'parent-schema'
     ? [...expectedEntries, ['happier.sourceBranch', selected.branchId] as const]
     : null;
   const annotations = record(body.annotations ?? {});
   const candidates = list(body.branches).map(record).filter(item => {
     if (item.project_id !== selected.providerProjectId || item.name !== input.name || item.default !== false || item.protected !== false
-      || item.init_source !== undefined && item.init_source !== input.initialization) return false;
+      || item.init_source !== undefined && item.init_source !== initialization) return false;
     const id = text(item.id);
     // Neon can omit parent_id from a schema copy. Its atomic create annotation
     // keeps the admitted source exact without accepting a contradictory native parent.
@@ -608,11 +621,15 @@ async function cleanUpBranchAfterPasswordFailure(input: Input, created: CreatedB
   } catch (cleanupError) {
     cleanupCode = isPluginError(cleanupError) ? cleanupError.code : context.signal.aborted ? 'cancelled' : 'provider_request_failed';
   }
-  if (!cleanupCode) throw cause;
+  if (!cleanupCode) {
+    // A confirmed removal resolves uncertainty about the new branch.
+    throw cause.code === 'outcome_unknown'
+      ? new PluginError({ ...cause.data, code: 'neon_branch_reset_password_unconfirmed' })
+      : cause;
+  }
   const details = cause.details && typeof cause.details === 'object' && !Array.isArray(cause.details) ? cause.details : {};
-  throw new PluginError({ ...cause.data, details: { ...details,
-    remedy: `Branch ${branchId} may still exist without a confirmed independent password (cleanup: ${cleanupCode}); delete this branch at Neon if it is still present.`,
-  } });
+  const remedy = `Branch ${branchId} may still exist without a confirmed independent password (cleanup: ${cleanupCode}); delete this branch at Neon if it is still present.`;
+  throw new PluginError({ ...cause.data, message: remedy, details: { ...details, branchId, remedy } });
 }
 
 export async function createBranch(input: Input & CreateBranchInput, context: Context) {
@@ -620,6 +637,9 @@ export async function createBranch(input: Input & CreateBranchInput, context: Co
   if (input.recover) return recoverBranch(input, context);
   const selected = input.parentBranchRef ?? selection(input);
   const save = hasCreatedSaveIntent(input) ? input : undefined;
+  const privateRunConnection = save && 'runId' in input.correlation
+    && !Object.values(save.audience).some(grants => (grants?.length ?? 0) > 0);
+  const initialization = input.initialization ?? 'parent-schema';
   // A lost POST reply must never turn a matching pre-existing branch into a reset or cleanup target.
   const before = save && await recoverBranch(input, context, true);
   if (before && before.status === 'provisioned') throw new PluginError({ code: 'deployment_conflict' });
@@ -629,15 +649,19 @@ export async function createBranch(input: Input & CreateBranchInput, context: Co
   let created: CreatedBranch;
   try {
     body = await request(context, `${projectPath(selected.providerProjectId)}/branches`, 'POST', {
-      branch: { name: input.name, parent_id: selected.branchId, init_source: input.initialization },
+      branch: { name: input.name, parent_id: selected.branchId, init_source: initialization },
       endpoints: [{ type: 'read_write' }], annotation_value: { ...annotation(input, input.correlation),
-        ...(input.initialization === 'parent-schema' ? { 'happier.sourceBranch': selected.branchId } : {}) } });
+        ...(initialization === 'parent-schema' ? { 'happier.sourceBranch': selected.branchId } : {}) } });
     const branchId = mutationResponse(() => branchIdentity(record(body!.branch), selected.providerProjectId));
     known.branchId = branchId;
     createOperations = mutationResponse(() => operations(body!, branchId));
     created = { ...mutationResponse(() => configured(input, selected.providerProjectId, branchId, body!.branch, createOperations)),
       correlation: input.correlation, providerResourceOrigin: 'createdBranch' as const };
   } catch (error) {
+    if (isPluginError(error) && initialization === 'parent-schema' && error.details
+      && typeof error.details === 'object' && 'schemaInitializationUnavailable' in error.details) {
+      throw new PluginError({ code: 'deployment_data_schema_only_unavailable' });
+    }
     if (!isPluginError(error) || error.code !== 'outcome_unknown') throw error;
     if (context.signal.aborted) return { status: 'outcome_unknown' as const, ...known, code: unknownCode(error) };
     try {
@@ -663,7 +687,20 @@ export async function createBranch(input: Input & CreateBranchInput, context: Co
   }
   const endpointId = prepared.resource.endpointId;
   try {
-    return { ...created, endpointId, connectionSave: await saveConnectionPair(prepared.resource, save, context, undefined, prepared.verified) };
+    const suffix = ` (${created.branchId})`;
+    const branchLabel = (label: string) => {
+      const prefix = label.slice(0, Math.max(0, SAVED_SECRET_DISPLAY_NAME_MAX_LENGTH_V1 - suffix.length));
+      return prefix.replace(/[\uD800-\uDBFF]$/u, '') + suffix;
+    };
+    const intent = privateRunConnection ? { ...save, labels: {
+      DATABASE_URL: branchLabel(save.labels.DATABASE_URL),
+      DIRECT_URL: branchLabel(save.labels.DIRECT_URL),
+    } } : save;
+    const connectionSave = await saveConnectionPair(prepared.resource, intent, context, undefined, prepared.verified);
+    const bindings = Object.fromEntries(Object.entries(connectionSave.connections).flatMap(([name, reference]) => reference
+      ? [[name, { ref: reference.ref, revision: reference.resourceRevision }]] : []));
+    return { ...created, endpointId, connectionSave, ...(privateRunConnection && Object.keys(bindings).length > 0
+      ? { environmentBindings: { v: 1 as const, bindings } } : {}) };
   } catch (error) {
     const code = context.signal.aborted ? 'cancelled' : isPluginError(error) ? error.code : 'plugin_secret_custody_unavailable';
     return { ...created, endpointId, code, connectionSave: savedResult(prepared.resource, save, {}, code) };

@@ -454,6 +454,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
         const manifest = worker?.manifest ?? definition.effectiveDefinition.effectiveManifest;
         const { environmentBindings, secretEnvironment } = await phase('requester_environment', () => resolveProjectRequesterSecretInputs(runtime, {
             project: sourceAssociation.project, requirements: manifest?.environmentVariables ?? [],
+            environmentBindings: request.environmentBindings,
         }, signal));
         // An approval addresses the resolved checkout using the Home ID in the signed request.
         const approvalTarget = { ...workspaceAddressFromRefV1(association.workspace), serverId: request.workspace.serverId };

@@ -1,5 +1,5 @@
 import { readGithubPullRequestChangedFilesForAdmission, readGithubPullRequestForAdmission } from '@/scm/hostingProviders/readGithubPullRequestForAdmission';
-import { prepareWorkflowDataCreationResultCapture } from '@/deployments/targets/workflowDataCreationResult';
+import { prepareWorkflowDataCreationResultCapture, readSuiteDatabaseSetupRefusal } from '@/deployments/targets/workflowDataCreationResult';
 import { prepareWorkflowDeploymentResultCapture } from '@/deployments/targets/workflowDeploymentResult';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { resolveDeploymentPreviewWorkflowSourceForHost } from '@/deployments/previewWorkflowSourceForHost';
@@ -718,7 +718,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
               try { return prepareWorkflowDataCreationResultCapture(actionId, lease.registry.contributes); }
               finally { await lease.release(); }
             },
-            prepareTargetAction: async (actionId, actionContext) => {
+            prepareTargetAction: async (actionId, actionContext, suiteDatabaseSetup) => {
               const native = prepareWorkflowDeploymentResultCapture(actionId);
               if (native) return { captureResult: native, definition: null };
               const action = parseQualifiedPluginActionId(actionId);
@@ -726,7 +726,9 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
               const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
               if (!lease) return { definition: null };
               try {
-                const captureResult = prepareWorkflowDataCreationResultCapture(actionId, lease.registry.contributes);
+                const setupRefusal = suiteDatabaseSetup ? readSuiteDatabaseSetupRefusal(actionId, lease.registry.contributes) : undefined;
+                if (setupRefusal) return { setupRefusal, definition: null };
+                const captureResult = suiteDatabaseSetup ? undefined : prepareWorkflowDataCreationResultCapture(actionId, lease.registry.contributes);
                 const definition = listRuntimeContributedActionDefinitions(lease.registry, { id: formatQualifiedPluginActionId(action) })
                   .find(candidate => candidate.id === actionId) ?? null;
                 const snapshot = savedSecretOperationContext?.readSnapshot();

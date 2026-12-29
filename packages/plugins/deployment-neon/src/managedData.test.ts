@@ -759,6 +759,24 @@ describe('activated Neon managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
+  it('saves the granted connection pair for an ordinary Workflow branch', async () => {
+    const h = await host(request => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/reset_password')) return { role: { branch_id: branch.id, name: 'owner', password: 'workflow-password' } };
+      if (path.endsWith('/connection_uri')) return { uri: 'postgresql://owner:workflow-password@example/neondb' };
+      if (request.method === 'POST') return { branch, endpoints: [endpoint('ep-preview', branch.id)] };
+      return { branches: [], annotations: {} };
+    });
+    try {
+      const input = { ...linked, ...createdSaveIntent, audience: pair.audience, name: branch.name,
+        correlation: { runId: 'workflow-run', invocationId: 'creation' }, initialization: 'parent-schema' };
+      const result = await h.kit.invokeAction('branches-create', input);
+      expect(result).toMatchObject({ status: 'provisioned', connectionSave: { status: 'complete' } });
+      expect(result).not.toHaveProperty('environmentBindings');
+      expect(h.saved.map(item => item.audience)).toEqual([pair.audience, pair.audience]);
+    } finally { await h.kit.dispose(); }
+  });
+
   it('saves a reset password after recovering an unacknowledged branch from the same Create', async () => {
     const child = endpoint('ep-preview', branch.id);
     const ready = { ...branch, current_state: 'ready', pending_state: undefined };

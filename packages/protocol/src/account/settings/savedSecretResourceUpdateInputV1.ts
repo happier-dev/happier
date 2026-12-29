@@ -11,7 +11,9 @@ export const SavedSecretResourceRecipientEnvelopeInputV1Schema = lazyZodSchema((
   ...SavedSecretResourceRecipientEnvelopeV1Schema.shape,
 }));
 
-export const SavedSecretDisplayNameV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(100)));
+export const SAVED_SECRET_DISPLAY_NAME_MAX_LENGTH_V1 = 100;
+export const SavedSecretDisplayNameV1Schema = lazyZodSchema(() =>
+  z.string().check(z.minLength(1), z.maxLength(SAVED_SECRET_DISPLAY_NAME_MAX_LENGTH_V1)));
 
 const savedSecretUpdateShape = () => ({
   resourceId: ResourceIdSchema,

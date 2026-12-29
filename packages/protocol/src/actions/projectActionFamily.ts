@@ -170,6 +170,7 @@ export const PROJECT_ACTION_INPUT_SCHEMAS_V1 = {
   'projects.script.run': lazyZodSchema(() => z.strictObject({
     workspace,
     selection: projectScriptSelectionSchema,
+    environmentBindings: z.optional(SecretReferenceOverlayV1Schema),
     choice: z.optional(ProjectExecutionChoiceV1Schema), expectedEffectDigest: z.optional(nonempty),
     memoryDemand: z.optional(ProjectMemoryDemandV1Schema),
     successExitCodes: z.optional(CommandSuccessExitCodesV1Schema),
@@ -479,7 +480,7 @@ function row<const Id extends ProjectCommandFamilyId>(id: Id) {
       : id === 'projects.prepare'
       ? 'Prepare the exact Project checkout. Request consentScope untilChanged with heldOperationId and expectedEffectDigest to ask a present person to remember the retained setup effect until it changes. A person must approve through the ordinary approval flow; an agent cannot grant or approve its own setup trust. Approval rechecks the retained target review and uses the approving Account Trust writer. Ordinary preparation and one-time consent follow the projects.prepare approval policy; a waiver writes no remembered trust.'
       : PROJECT_ACTION_COPY[id][1],
-    safety: read ? 'safe' : 'danger', sideEffectClass: read ? 'read' : id === 'projects.trust.revoke' ? 'write' : 'external', changesAccount: id === 'projects.compute.exec'
+    safety: read ? 'safe' : 'danger', sideEffectClass: read ? 'read' : id === 'projects.trust.revoke' ? 'write' : 'external', changesAccount: id === 'projects.compute.exec' || id === 'projects.script.run'
       ? (input: unknown) => readRecord(input).environmentBindings !== undefined : id === 'projects.trust.revoke',
     requiredAuthority: 'account_automation', executionPlacement: clientRead ? 'client' : id.startsWith('projects.trust.') ? 'account' : 'machine',
     placements: [], surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: !clientRead && !id.startsWith('projects.trust.') },

@@ -1105,7 +1105,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     if (fact.runtimeIssueV1) {
       fact = { ...fact, ...projectWorkflowRuntimeIssueFact(fact.runtimeIssueV1, fact.reasonMessage) };
     }
-    const { key: _key, lifecycle: _lifecycle, review, advanceFrontierTo, ...ownedFact } = fact;
+    const { key: _key, lifecycle: _lifecycle, review, advanceFrontierTo, retainStoppedActionSettlement, ...ownedFact } = fact;
     const { reason: _reason, reasonMessage: _reasonMessage, reasonDetails: _reasonDetails, failureCause: _failureCause, runtimeIssueV1: _runtimeIssueV1, ...withoutInvalidResultReason } = ownedFact;
     const publishedResultWins = fact.lifecycle === 'waiting_for_review' && fact.reason === 'invalid_result_contract'
       && persisted.progress.review?.resultSource?.kind === 'published' && persisted.progress.result !== undefined;
@@ -1398,11 +1398,13 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         && fact.result !== undefined && current.execution?.kind === 'action'
         && getWorkflowActionOutputKindV1(current.execution.actionId) === 'command'
         && WorkflowMachineCommandOutputV1Schema.safeParse(fact.result).success;
+      const exactStoppedActionSettlement = retainStoppedActionSettlement === true
+        && matchesActionRequest(current.execution) && matchesActionRequest(refreshed?.execution);
       if (current.lifecycle === 'admitting' && fact.lifecycle === 'cancelled'
         && refreshed?.lifecycle === 'cancel_requested'
         && refreshed.recordId === current.recordId && refreshed.attempt === current.attempt
         && sameStrictJsonValue(refreshed.execution, current.execution)
-        && (exactImmediateOutput || exactCancelledCommand)) {
+        && (exactImmediateOutput || exactCancelledCommand || exactStoppedActionSettlement)) {
         // Retain the definitive reply for the exact stopped row and attempt,
         // merging into its refreshed content under the existing custody CAS.
         return await this.commitFactNow(fact);
@@ -4276,6 +4278,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const coordinator = createWorkflowCoordinator({
       serverId: params.execution.serverId,
       browserAccountId: initial.keyCensus.ownerAccountId,
+      storageSignal: settlementSignal,
       cannotBeContinued,
       ...(takeStartCapacity ? { takeStartCapacity } : {}),
       ...(settleActionObservation ? {

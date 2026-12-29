@@ -906,7 +906,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                 project: sourceAssociation.project,
                 requirements: definition.effectiveDefinition?.effectiveManifest?.environmentVariables
                     ?? (definition.document?.status === 'valid' ? definition.document.manifest.environmentVariables ?? [] : []),
-                ...(request.actionId === 'projects.compute.exec' && request.input.environmentBindings
+                ...(request.actionId !== 'projects.prepare' && request.input.environmentBindings
                     ? { environmentBindings: request.input.environmentBindings } : {}),
             }, nativeExecutionSignal()))));
             const targetDefinition = preloadedTargetDefinition ?? await readProjectEffectiveDefinition({ root: association.workspace.rootPath,

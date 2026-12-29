@@ -10,6 +10,10 @@ export const WORKFLOW_NOT_SET_UP = 'workflow_not_set_up';
 export const WORKFLOW_TESTS_FAILED = 'workflow_tests_failed';
 export const WORKFLOW_BROWSER_CHECK_NOT_MET = 'browser_check_not_met';
 
+const SUITE_DATABASE_NOT_SET_UP_CODES_V1 = [
+  'deployment_data_suite_database_unsupported', 'deployment_data_schema_only_unavailable',
+] as const;
+
 const TEST_INBOX_NOT_SET_UP_CODES_V1 = [
   'test_inbox_service_missing', 'test_inbox_service_unavailable', 'test_inbox_invalid_pattern',
 ] as const;
@@ -17,7 +21,8 @@ const TEST_INBOX_NOT_SET_UP_CODES_V1 = [
 export function isWorkflowNotSetUpCodeV1(code: string | null | undefined): boolean {
   return code === WORKFLOW_NOT_SET_UP
     || code === 'browser_request_unanswered' || code === 'browser_request_rules_unsupported'
-    || TEST_INBOX_NOT_SET_UP_CODES_V1.some(inboxCode => inboxCode === code);
+    || TEST_INBOX_NOT_SET_UP_CODES_V1.some(inboxCode => inboxCode === code)
+    || SUITE_DATABASE_NOT_SET_UP_CODES_V1.some(databaseCode => databaseCode === code);
 }
 export const WORKFLOW_PR_HEAD_UNAVAILABLE_V1 = 'pull_request_head_unavailable';
 export const WORKFLOW_PRESET_MANAGED_BY_OTHER_MEMBER = 'placement_preset_managed_by_other_member';

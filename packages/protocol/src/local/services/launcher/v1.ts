@@ -7,6 +7,7 @@ import { BrowserViewTargetV1Schema } from '../../../browser/target/v1.js';
 import { SessionTerminalViewTargetV1Schema } from '../../../terminal/workspace.js';
 import { LocalServiceInventoryConfidenceV1Schema } from '../inventory/v1.js';
 import { LocalServiceEstablishmentFailureV1Schema } from './establishmentFailureV1.js';
+import { SecretReferenceOverlayV1Schema } from '../../../profiles/secretReferenceOverlayV1.js';
 import { ProjectExecutionChoiceV1Schema } from '../../../workspaces/projectWorkerPreferencesV1.js';
 import { ProjectServiceDeclarationRefV1Schema, LocalServiceManagedServiceActionTargetV1Schema } from '../actions/v1.js';
 import { WorkspaceRefV1WriteSchema, WorkspaceAddressV1Schema } from '../../../workspaces/workspaceRefV1.js';
@@ -275,6 +276,7 @@ export const DaemonLocalServiceLauncherStartRequestV1Schema = lazyZodSchema(() =
     choice: z.optional(ProjectExecutionChoiceV1Schema),
     workspace: z.optional(WorkspaceAddressV1Schema),
     declaration: z.optional(ProjectServiceDeclarationRefV1Schema),
+    environmentBindings: z.optional(SecretReferenceOverlayV1Schema),
     expectedEffectDigest: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
     /** Move's signed child operand; consent still requires its admitted private root. */
     setupReview: z.optional(ProjectSetupReviewV1Schema),

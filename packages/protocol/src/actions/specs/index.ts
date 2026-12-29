@@ -1,3 +1,4 @@
+import { readRecord } from '../../inputs/inputRecords.js';
 import { lazyActionSpecArray, lazyActionSpecRecord } from '../lazyActionSpecValue.js';
 import { readBrowserActionInputHintFields, readComputerActionInputHintFields } from './remoteControlInputHints.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -225,7 +226,9 @@ function createRuntimeActionSpecFor<
       ...(domainRpc ? { cli: true, voice: !requiresAnsweringClient, ...(requiresAnsweringClient ? { rpc: false } : {}) } : {}),
     },
     sideEffectClass,
-    changesAccount: RUNTIME_ACCOUNT_CHANGING_ACTION_IDS.has(actionId),
+    changesAccount: actionId === 'localServices.launcher.start'
+      ? (input: unknown) => readRecord(input).environmentBindings !== undefined
+      : RUNTIME_ACCOUNT_CHANGING_ACTION_IDS.has(actionId),
     ...(RUNTIME_ACTION_RETURNS_CONTENT[actionId] ? { returnsContent: RUNTIME_ACTION_RETURNS_CONTENT[actionId] } : {}),
     ...(agentMachineReach ? { agentMachineReach } : {}),
     ...(RUNTIME_ACTION_OBSERVATION_OUTPUTS[actionId] ? { projectObservationOutput: RUNTIME_ACTION_OBSERVATION_OUTPUTS[actionId] } : {}),

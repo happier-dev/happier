@@ -180,6 +180,7 @@ type TargetActionFormAdmission = Readonly<{
     deploymentSource?: PluginInvocationServicesSeed['deploymentSource'];
     managedWorkloads?: PluginInvocationServicesSeed['managedWorkloads'];
     branchCreationCorrelation?: import('@/deployments/targets/admitDeploymentTargetRoleForHost').DeploymentTargetRoleAdmissionForHost['branchCreationCorrelation'];
+    settleDataRemoval?: (remove: () => Promise<JsonValue | void>) => Promise<JsonValue | void>;
     /** Captured by target-role admission, never derived from handler input. */
     readDataRole?: PluginInvocationServicesSeed['readDataRole'];
 }>;
@@ -645,6 +646,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         let managedWorkloads: PluginInvocationServicesSeed['managedWorkloads'];
         let readDataRole: PluginInvocationServicesSeed['readDataRole'];
         let branchCreationCorrelation: TargetActionFormAdmission['branchCreationCorrelation'];
+        let settleDataRemoval: TargetActionFormAdmission['settleDataRemoval'];
         const redactDiagnosticText = params.redactDiagnosticText;
         const qualifiedActionId = indexed.invocation.qualifiedId;
         const automaticPaidEffect = !invocation.readObservation && retainAutomaticPaidActionResultAfterStop(
@@ -694,6 +696,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             deploymentSource = admission.deploymentSource;
                             managedWorkloads = admission.managedWorkloads;
                             readDataRole = admission.readDataRole;
+                            settleDataRemoval = admission.settleDataRemoval;
                             branchCreationCorrelation = admission.branchCreationCorrelation;
                             return null;
                         }
@@ -1101,8 +1104,9 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         invocation.readObservation.accept(Object.freeze({ dispose }));
                         return null;
                     }
-                    return await runTracedExternalActionInnerStage('contributed.handler', () =>
+                    const invokeHandler = async () => await runTracedExternalActionInnerStage('contributed.handler', () =>
                         registration.handler(effectInput, context, admittedContext), { invocationId: correlationId });
+                    return await (settleDataRemoval ? settleDataRemoval(invokeHandler) : invokeHandler());
                 } finally {
                     signal.removeEventListener(
                         'abort',

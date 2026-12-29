@@ -309,6 +309,7 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
     };
     return {
         serverId, machineId, credentialOwnerAccountId, credentials, serverHttpBaseUrl, readConnectedAccountPurposes,
+        ...(saved ? { savedSecretOperationContext: saved } : {}),
         resolveRequesterIdentity: config.resolveRequesterIdentity,
         ...(config.acquireServiceExportForward ? { acquireServiceExportForward: config.acquireServiceExportForward } : {}),
         resolveEnvironmentApprovalScope: deployment.resolveEnvironmentApprovalScope,

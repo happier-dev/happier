@@ -49,6 +49,7 @@ export type DeploymentTargetRoleAdmissionHost<Detail extends DeploymentTargetRol
     credentialOwnerAccountId: string;
     readConnectedAccountPurposes?(retainCleanup?: RetainInvocationCleanup, databaseRead?: DatabaseManagedDeploymentTargetV1): Promise<ConnectedAccountPurposes | null>;
     credentials: StoredCredentials;
+    savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
     serverHttpBaseUrl: string;
     resolveRequesterIdentity: import('../readDeploymentSourceIntentForHost').DeploymentSourceRequesterIdentityResolver;
     acquireServiceExportForward?: import('@/deployments/targets/ownServer/ownServerDeploymentHostRuntime').OwnServerDeploymentRuntimeHostInput['acquireServiceExportForward'];
@@ -153,11 +154,12 @@ export type DeploymentTargetRoleAdmissionForHost<Detail extends DeploymentTarget
     receipt?: DeploymentReceiptDetailV1;
     role: string;
     branchCreationCorrelation?: DeploymentDataCreationReferenceV1;
+    runDataRemoval?: Readonly<{ branchId: string; connections?: WorkflowDataCreationResult['connectionSave'] }>;
     /** Existing accepted native mutation, captured once by role admission. */
     workloadControl?: MachineNativeEffectOperation;
     /** Actual effect custody selected once at ordinary daemon role admission. */
     executionEnvironment?: Readonly<{ phase: 'runtime'; machineId: string; installationId: string }>;
-}> | Readonly<{ input: DeploymentTargetRoleInputV1; role: PreEnvironmentDraftReadRole | 'branches.delete' | 'projects.delete' | 'projects.observe' | 'domains.add' | 'domains.remove' | 'domains.verify' | 'variables.read' | 'variables.sync'; environment?: never; receipt?: never; executionEnvironment?: never; workloadControl?: never; branchCreationCorrelation?: never;
+}> | Readonly<{ input: DeploymentTargetRoleInputV1; role: PreEnvironmentDraftReadRole | 'branches.delete' | 'projects.delete' | 'projects.observe' | 'domains.add' | 'domains.remove' | 'domains.verify' | 'variables.read' | 'variables.sync'; environment?: never; receipt?: never; executionEnvironment?: never; workloadControl?: never; branchCreationCorrelation?: never; runDataRemoval?: never;
     /** The accepted teardown receipt its executor handed to this reviewed removal child. */
     acceptedReceipt?: NonNullable<NonNullable<ActionExecutorContext['invocationServices']>['deploymentAcceptedReceipt']> }>;
 /** The accepted receipt an executor hands its reviewed child, read back by the teardown child arm below. */
@@ -534,6 +536,8 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
     request.context.signal?.throwIfAborted();
     const role = candidates[0]!.binding.role;
     return { input, environment: detail, ...(receipt ? { receipt } : {}),
+        ...(runCreation ? { runDataRemoval: { branchId: runCreation.result.providerIdentity.providerEnvironment,
+            connections: runCreation.result.connectionSave } } : {}),
         ...(executionEnvironment && workloadControl && !isDeploymentTargetRoleReadOnlyV1(role) && role !== 'cancel' ? { executionEnvironment } : {}),
         ...(workloadControl ? { workloadControl } : {}),
         ...(branchCreationCorrelation ? { branchCreationCorrelation } : {}), role };

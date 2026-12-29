@@ -1,4 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SharedSavedSecretReferenceSelectionV1Schema } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { DeploymentDataCreationReferenceV1Schema, type DeploymentDataCreationReferenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentDataParentBranchRefV1Schema, DeploymentTargetRoleInputSchemasV1, DeploymentTargetPreparationBaseV1Schema } from '@happier-dev/protocol/plugins/contributions/v2';
@@ -12,6 +13,16 @@ import { readResolvedActionContribution } from '@/plugins/projection/registry/ac
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { readDeploymentTargetV1 } from './deploymentTargetCatalog';
 
+export function readSuiteDatabaseSetupRefusal(actionId: string,
+    contributes: ResolvedExecutablePluginRuntimeRegistry['contributes']) {
+    const action = parseQualifiedPluginActionId(actionId);
+    if (action?.pluginId !== 'happier.deploy.supabase') return;
+    if (!readResolvedActionContribution(contributes, action)?.admittedTarget?.deploymentTargetRoles
+        ?.some(role => role.role === 'branches.create')) return;
+    return { code: 'deployment_data_suite_database_unsupported',
+        message: 'Supabase does not support a suite test database.' } as const;
+}
+
 const isArray: (value: unknown) => value is readonly unknown[] = Array.isArray;
 
 /** Host-private authority-bearing projection; provider operands remain governed
@@ -23,8 +34,20 @@ export const WorkflowDataCreationResultSchema = z.strictObject({
     providerIdentity: DeploymentTargetProviderIdentityV1Schema,
     providerEnvironment: DeploymentTargetProviderEnvironmentV1Schema,
     operands: z.record(z.string(), StrictJsonValueSchema),
+    connectionSave: z.optional(z.strictObject({
+        status: z.enum(['complete', 'partial']),
+        code: z.optional(z.string()),
+        references: z.array(SharedSavedSecretReferenceSelectionV1Schema),
+    })),
 });
 export type WorkflowDataCreationResult = z.infer<typeof WorkflowDataCreationResultSchema>;
+
+const connectionSaveResult = z.object({
+    audience: z.record(z.string(), z.array(z.string())),
+    status: z.enum(['complete', 'partial']),
+    code: z.optional(z.string()),
+    connections: z.record(z.string(), SharedSavedSecretReferenceSelectionV1Schema),
+});
 
 /** Snapshot only the declared data-create/delete pair before the one-shot effect.
  * Ordinary Action results retain their existing storage and capacity behavior. */
@@ -44,8 +67,7 @@ export function prepareWorkflowDataCreationResultCapture(actionId: string,
     const deleteDeclaration = readResolvedActionContribution(contributes, deleteAction);
     const properties = deleteDeclaration?.definition.inputSchema?.properties;
     if (!properties || typeof properties !== 'object' || Array.isArray(properties)) return;
-    // Custody is already retained in execution.input. Retain only native result
-    // operands the actual paired delete declaration can consume, never save refs.
+    // The paired delete consumes the native operands and releases any returned Run Secret references.
     const common = new Set(Object.keys(DeploymentTargetPreparationBaseV1Schema.shape));
     const operands = Object.keys(properties).filter(key => !common.has(key));
     return output => {
@@ -54,10 +76,17 @@ export function prepareWorkflowDataCreationResultCapture(actionId: string,
         const identity = DeploymentTargetProviderIdentityV1Schema.safeParse(output.providerIdentity);
         const environment = DeploymentTargetProviderEnvironmentV1Schema.safeParse(output.providerEnvironment);
         if (!identity.success || !environment.success) return;
+        const save = DeploymentDataCreationReferenceV1Schema.safeParse(output.correlation).success
+            ? connectionSaveResult.safeParse(output.connectionSave) : undefined;
+        const privateSave = save?.success && !Object.values(save.data.audience).some(grants => grants.length > 0)
+            ? save.data : undefined;
         return WorkflowDataCreationResultSchema.parse({ kind: 'deployment_data_created', v: 1,
             source: source.contribution, deleteAction,
             providerIdentity: identity.data, providerEnvironment: environment.data,
             operands: Object.fromEntries(operands.filter(key => Object.hasOwn(output, key)).map(key => [key, output[key]])),
+            ...(privateSave ? { connectionSave: { status: privateSave.status,
+                ...(privateSave.code ? { code: privateSave.code } : {}),
+                references: Object.values(privateSave.connections) } } : {}),
         });
     };
 }
