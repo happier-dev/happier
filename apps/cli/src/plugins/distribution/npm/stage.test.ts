@@ -329,9 +329,10 @@ describe('stageDownloadedNpmArtifactCandidate', () => {
   });
 
   it('admits an npm-scoped happier plugin through archive staging', async () => {
-    const fixture = await createCandidateFixture({ packageName: '@happier-dev/plugins-asciinema', manifestId: 'happier.asciinema' });
+    const packageName = '@happier-dev/plugins-stage-fixture';
+    const fixture = await createCandidateFixture({ packageName, manifestId: 'happier.npm-stage-fixture' });
     const result = await stageDownloadedNpmArtifactCandidate({
-      candidate: { ...fixture.candidate, source: { ...fixture.candidate.source, packageName: '@happier-dev/plugins-asciinema' } },
+      candidate: { ...fixture.candidate, source: { ...fixture.candidate.source, packageName } },
       stagingParentPath: fixture.stagingParentPath,
     });
     expect(result).toMatchObject({ ok: true });
