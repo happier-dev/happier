@@ -1179,6 +1179,16 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         expect(artifactInventoryReads()).toHaveLength(inventoryReads);
     });
 
+    it('shows why a plugin Workflow on an offline Machine could not be opened', async () => {
+        const { WorkflowPluginEditorHostScreen } = await import('../screens/WorkflowCatalogEditorHostScreen');
+        await storage.getState().activateSettingsScope({ serverId, accountId });
+        const machine = pluginMachine('offline-editor-machine');
+        storage.getState().applyMachines([{ ...machine, active: false, activeAt: 1, daemonState: null }], true, { sourceServerId: serverId });
+        const screen = await renderScreen(<WorkflowPluginEditorHostScreen workflow="plugin:external.recipe/review" />);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('workflows.loadFailedTitle')));
+        expect(screen.getTextContent()).toContain(t('workflows.problem.preExecution.machineCheckFailed'));
+    });
+
     it('settles an unavailable plugin without scanning saved bodies and cancels disabled demand', async () => {
         await saved();
         const before = artifactInventoryReads().length;

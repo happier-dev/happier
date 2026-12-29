@@ -727,6 +727,7 @@ export function useWorkflowDefinitionLibrary(options?: Readonly<{
 export function useWorkflowPluginSource(workflow: string | null, enabled = true, accountLifetime?: ServerAccountScopeLifetime | null): Readonly<{
     source: WorkflowPluginSourceV1 | null;
     status: 'idle' | 'loading' | 'failed' | 'missing' | 'ready';
+    failure?: WorkflowActionError;
     retry: () => void;
 }> {
     accountLifetime = useWorkflowAccountLifetime(accountLifetime);
@@ -758,7 +759,7 @@ export function useWorkflowPluginSource(workflow: string | null, enabled = true,
     }, [machineScope, inventorySettled, invalidate]);
     const [read, setRead] = React.useState<Readonly<{
         workflow: string; lifetime: ServerAccountScopeLifetime; attempt: number;
-        source: WorkflowPluginSourceV1 | null; status: 'ready' | 'missing' | 'failed';
+        source: WorkflowPluginSourceV1 | null; status: 'ready' | 'missing' | 'failed'; failure?: WorkflowActionError;
     }> | null>(null);
     React.useEffect(() => {
         if (!enabled || workflow === null || !lifetime?.isCurrent()) return;
@@ -779,8 +780,10 @@ export function useWorkflowPluginSource(workflow: string | null, enabled = true,
             if (controller.signal.aborted || !lifetime.isCurrent()) return;
             const source = result.pluginWorkflows?.[0] ?? null;
             setRead({ workflow, lifetime, attempt, source, status: source === null ? 'missing' : 'ready' });
-        }).catch(() => {
-            if (!controller.signal.aborted && lifetime.isCurrent()) setRead({ workflow, lifetime, attempt, source: null, status: 'failed' });
+        }).catch((failure) => {
+            if (controller.signal.aborted || !lifetime.isCurrent()) return;
+            setRead({ workflow, lifetime, attempt, source: null, status: 'failed',
+                ...(failure instanceof WorkflowActionError ? { failure } : {}) });
         });
         return () => { controller.abort(); retirement.dispose(); };
     }, [enabled, workflow, lifetime, accountLifetime, inventorySettled, known, attempt]);
@@ -791,7 +794,7 @@ export function useWorkflowPluginSource(workflow: string | null, enabled = true,
     }
     const current = read?.workflow === workflow && read.lifetime === lifetime && read.attempt === attempt ? read : null;
     return { source: current?.source ?? (current === null ? known : null),
-        status: current?.status ?? (known === null ? 'loading' : 'ready'), retry };
+        status: current?.status ?? (known === null ? 'loading' : 'ready'), failure: current?.failure, retry };
 }
 
 // ---- Run windows ------------------------------------------------------------------------------

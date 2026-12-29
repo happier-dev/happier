@@ -32,6 +32,7 @@ import { preparePluginWorkflowTemplateDraft, storeWorkflowDefinitionDraftSeed } 
 import { confirmWorkflowDocumentExport } from '../actions/confirmWorkflowDocumentExport';
 import { takeWorkflowReviewDirectory } from '../run/WorkflowReviewCompositionControl';
 import { useWorkflowPluginSource } from '../library/workflowLibraryReads';
+import { formatWorkflowProblemMessage } from '../presentation/workflowProblemPresentation';
 import { useWorkflowTriggerSets } from '../triggers/useWorkflowTriggerSets';
 import { accountWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerQuery';
 import { readablePluginVersion } from '@/sync/domains/plugins/ui/installedPluginText';
@@ -61,7 +62,8 @@ export function WorkflowPluginEditorHostScreen(props: Readonly<{ workflow: strin
     const plugin = catalog.source;
     if (plugin === null) {
         if (catalog.status === 'failed') return <SurfaceStateCard kind="error"
-            title={t('workflows.loadFailedTitle')} reason={t('workflows.loadFailedBody')}
+            title={t('workflows.loadFailedTitle')}
+            reason={catalog.failure ? formatWorkflowProblemMessage(catalog.failure) : t('workflows.loadFailedBody')}
             action={{ label: t('workflows.retry'), onPress: catalog.retry }} />;
         if (catalog.status !== 'missing') return <SurfaceStateCard kind="loading" title={t('workflows.editor.loadingTitle')} />;
         return <WorkflowMissingDefinitionState onOpenCollection={() => openSection('/workflows', true)} />;

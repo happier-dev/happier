@@ -558,7 +558,12 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             const machineId = resolveUiAccountActionFallbackMachineId(account);
             if (!machineId) {
                 if (resolveUiAccountActionFallbackMachineId(account, { allowUnreachableFallback: true }) === null) return [];
-                if (workflow !== undefined) return targetUnavailable();
+                if (workflow !== undefined) {
+                    throw Object.assign(new Error('target_unavailable'), {
+                        code: 'target_unavailable',
+                        details: { code: 'target_unavailable', reason: 'machine_check_failed' },
+                    });
+                }
                 return undefined;
             }
             if (workflow !== undefined) return readPluginWorkflowOnMachine(machineId, workflow, signal);
