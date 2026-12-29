@@ -1003,7 +1003,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun |
     const refused = childSessionId ? null : readPickedContentRefusal(machine);
     if (refused) {
         // Nothing of this person was sent there yet, so it goes without a question, unless something names it already.
-        const removal = await continueManagedMachineCreation({ ...input, acquisition, agentStart: undefined, retryInstallation: undefined,
+        const removal = await continueManagedMachineCreation({ ...input, acquisition: { ...acquisition, managedId: machine.id }, agentStart: undefined, retryInstallation: undefined,
             setupRecovery: 'delete', reviewDelete: async (census, row) => census.references.length === 0
                 || (await input.reviewDelete?.(census, row) ?? false) });
         if (!current()) return fail('continuation_retired');
