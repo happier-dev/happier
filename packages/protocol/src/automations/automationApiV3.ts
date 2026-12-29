@@ -604,7 +604,7 @@ export const AutomationTriggerReconcileExistingItemSchema = lazyZodSchema(() => 
   triggerId: AutomationTriggerIdSchema,
   expectedRevision: AutomationTriggerRevisionSchema,
   enabled: z.optional(z.boolean()),
-  /** First occurrence authorized by the broker when resuming a hosted interval. */
+  /** Reviewed first occurrence of a recurring hosted schedule. */
   intervalStartsAt: z.optional(AutomationOnceScheduleSchema.shape.scheduledAt),
   trigger: zMini.optional(AutomationTriggerDefinitionSchema),
   /**

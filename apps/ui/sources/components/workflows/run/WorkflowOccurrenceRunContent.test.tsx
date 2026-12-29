@@ -594,7 +594,6 @@ describe('canonical Run page occurrence target', () => {
             }
             vi.mocked(Modal.prompt).mockResolvedValueOnce(JSON.stringify(enrollment));
             const screen = await open(row);
-            await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renew')).toBeTruthy());
             let reenabled: Promise<boolean> | undefined;
             if (paused) {
                 const { newHostedDataViewAutomationDraft, renewHostedDataViewAutomation } = await import('@/sync/domains/workflows/hostedDataViewAutomation');
@@ -602,19 +601,21 @@ describe('canonical Run page occurrence target', () => {
                     newHostedDataViewAutomationDraft(artifactId), { accountLifetime, signal: new AbortController().signal }, true);
                 void reenabled.catch(() => {});
             } else {
+                await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renew')).toBeTruthy());
                 // Renewal waits for the terms dialog that the next steps accept.
                 act(() => screen.pressByTestId('hosted-data-view-result-renew'));
+            }
+            if (stalePreview) {
+                await expect(reenabled).rejects.toMatchObject({ rawCode: 'hosted_data_view_schedule_start_past' });
+                expect(screen.findByTestId('hosted-terms-accept')).toBeNull();
+                expect(home.enabled).toBe(false);
+                expect(signedRequests).toEqual([]);
+                return;
             }
             await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-terms-accept')).toBeTruthy());
             expect(signedRequests).toEqual([]);
             await screen.pressByTestIdAsync('hosted-terms-accept');
             await screen.pressByTestIdAsync('hosted-terms-continue');
-            if (stalePreview) {
-                await expect(reenabled).rejects.toMatchObject({ rawCode: 'hosted_data_view_schedule_start_past' });
-                expect(home.enabled).toBe(false);
-                expect(signedRequests).toEqual([]);
-                return;
-            }
             if (resume === 'interval') {
                 await intervalArmReceived.promise;
                 try {
@@ -639,7 +640,7 @@ describe('canonical Run page occurrence target', () => {
                     triggerId, triggerRevision: armedRevision, schedule: resumedSchedule, startsAt: resumedAt,
                 }) })]);
             }
-            if (resume === 'interval') {
+            if (resume === 'interval' || resume === 'cron') {
                 expect(reconciliations.at(-1)).toMatchObject({ enabled: true, triggers: [
                     { triggerId, intervalStartsAt: resumedAt },
                 ] });

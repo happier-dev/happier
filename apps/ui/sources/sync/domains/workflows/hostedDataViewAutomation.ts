@@ -34,7 +34,7 @@ import { workflowSeriesConditionBacktestPolicy } from '@happier-dev/protocol/wor
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
 import { acquireCurrentContributedAction, resolveCurrentContributedAction } from '@/components/appShell/currentUiContext/contributedActionInvocation';
 import { readCommittedAppShellClientActionAdmission, readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
-import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
+import { formatNextScheduledRunAccessibilityLabel, formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { metricSeriesSeasonalityLabels } from '@/components/workflows/presentation/workflowValuePresentation';
 import { log } from '@/log';
 import { Modal } from '@/modal';
@@ -61,7 +61,8 @@ type Enrollment = PrivateBrokerDataViewEnrollmentPackageV1;
 type ArmIntent = Extract<Parameters<typeof writeHostedDataViewBroker>[1], { operation: 'dataView.arm' }>;
 type TriggerIdentity = ReturnType<typeof deriveWorkflowObservationTriggerIdentityV1>;
 type Publication = Readonly<{ target: AutomationCloudDataViewTarget; source: ArmIntent['source']; series?: ArmIntent['series'] }>;
-type HostedScheduleResume = Readonly<{ startsAt: number; confirmAbandoned: (triggerRevision: number) => Promise<boolean> }>;
+type HostedScheduleResume = Readonly<{ confirmAbandoned: (triggerRevision: number) => Promise<boolean> }>;
+type ReviewedSchedule = Readonly<{ schedule: ScheduleTrigger['schedule']; startsAt: number }>;
 export type HostedDataViewAutomationDelivery = Readonly<{
     destination: ConversationNotificationDestinationV1;
     selection: HostedDataViewDeliverySelectionV1;
@@ -80,7 +81,7 @@ export async function prepareHostedDataViewDelivery(destination: ConversationNot
     return { binding, connectionContract, providerPluginId };
 }
 
-async function previewRecurringResume(schedule: Exclude<ScheduleTrigger['schedule'], { kind: 'once' }>, operation: ViewOperation) {
+async function previewRecurringStart(schedule: Exclude<ScheduleTrigger['schedule'], { kind: 'once' }>, operation: ViewOperation) {
     const { accountLifetime, signal } = operation;
     const account = await captureActionAccountTransport(accountLifetime.scope, signal);
     try {
@@ -138,7 +139,7 @@ export async function readHostedDataViewBacktestInput(artifactId: string, condit
 async function requestViewConsent(
     { source, title }: SavedAnalyticsViewV1,
     signal: AbortSignal,
-    schedule?: ScheduleTrigger['schedule'],
+    { schedule, startsAt }: ReviewedSchedule,
     series?: ArmIntent['series'],
     destination?: ConversationNotificationDestinationV1,
 ): Promise<AnalyticsViewHostedConsentInputV1['consent'] | null> {
@@ -148,9 +149,11 @@ async function requestViewConsent(
     const sourceLabel = needsDatabaseLogin ? t('workflows.triggers.hosted.consent', { title })
         : t('workflows.triggers.hosted.sourceConsent', { title });
     const label = [sourceLabel];
-    if (schedule) {
-        label.push(formatTriggerSummary({ kind: 'schedule', schedule }));
-        if (schedule.kind === 'cron' && schedule.timezone) label.push(schedule.timezone);
+    label.push(formatTriggerSummary({ kind: 'schedule', schedule }));
+    if (schedule.kind === 'cron' && schedule.timezone) label.push(schedule.timezone);
+    if (schedule.kind !== 'once') {
+        if (startsAt <= Date.now()) brokerRefusal('hosted_data_view_schedule_start_past');
+        label.push(formatNextScheduledRunAccessibilityLabel(startsAt));
     }
     if (series?.kind === 'alert') label.push(t('workflows.bi.hostedAlertRearmReview', { seasonality: t(metricSeriesSeasonalityLabels[series.seasonality]) }));
     if (series?.kind === 'digest') label.push(t('workflows.bi.hostedDigestRearmReview'));
@@ -251,6 +254,7 @@ export function newHostedDataViewAutomationDraft(artifactId: string, delivery?: 
         proposedViewId: randomUUID(),
         enrollment: null as Enrollment | null,
         publication: null as Publication | null,
+        reviewedSchedule: null as ReviewedSchedule | null,
         arm: null as ArmIntent | null,
         pending: {} as { signed?: SignedPrivateBrokerDataViewArmV1 },
         enrollmentPending: {} as { signed?: SignedPrivateBrokerDataViewArmV1 },
@@ -313,15 +317,16 @@ async function requestViewEnrollment(draft: HostedDataViewAutomationDraft, view:
 }
 
 async function prepareHostedDataViewPublication(draft: HostedDataViewAutomationDraft, automationId: string,
-    operation: ViewOperation, schedule?: ScheduleTrigger['schedule'], renew = false) {
-    if (draft.publication && draft.enrollment) return true;
+    operation: ViewOperation, reviewed: ReviewedSchedule, renew = false) {
+    if (draft.publication && draft.enrollment && draft.reviewedSchedule?.startsAt === reviewed.startsAt
+        && createCanonicalJsonSigningInput(draft.reviewedSchedule.schedule) === createCanonicalJsonSigningInput(reviewed.schedule)) return true;
     const { accountLifetime, signal } = operation;
     requireInstalledDataViewBrokerClient(operation);
     const delivery = draft.delivery;
     const view = openAnalyticsViewArtifact(await readViewArtifact(draft.artifactId, operation));
     const series: ArmIntent['series'] = delivery?.kind === 'alert' ? { kind: 'alert', seasonality: delivery.condition.seasonality }
         : delivery?.kind === 'digest' ? { kind: 'digest' } : undefined;
-    const consent = await requestViewConsent(view, signal, schedule, series, delivery?.destination);
+    const consent = await requestViewConsent(view, signal, reviewed, series, delivery?.destination);
     if (!consent) return false;
     const enrollment = await requestViewEnrollment(draft, view, automationId, operation);
     if (!enrollment) return false;
@@ -334,6 +339,7 @@ async function prepareHostedDataViewPublication(draft: HostedDataViewAutomationD
     try {
         // Every schedule of a View runs its one active version, so join that version instead of replacing it.
         draft.publication = await publish({ artifactId, revision });
+        draft.reviewedSchedule = reviewed;
         return true;
     } catch (error) {
         // A stopped version can't come back: only a new one can be accepted.
@@ -354,11 +360,12 @@ async function prepareHostedDataViewPublication(draft: HostedDataViewAutomationD
         brokerRefusal('data_view_revision_conflict');
     }
     draft.publication = await publish({ artifactId, revision: updated.revision });
+    draft.reviewedSchedule = reviewed;
     return true;
 }
 
 async function writeHostedSchedule(draft: HostedDataViewAutomationDraft, operation: ViewOperation, identity: TriggerIdentity,
-    schedule: ScheduleTrigger['schedule'], expectedTriggerRevision: number, resolveTriggerSet: () => Promise<WorkflowTriggerWriteResult['set']>,
+    { schedule, startsAt }: ReviewedSchedule, expectedTriggerRevision: number, resolveTriggerSet: () => Promise<WorkflowTriggerWriteResult['set']>,
     resume?: HostedScheduleResume) {
     const { enrollment, publication } = draft;
     if (!enrollment || !publication) brokerRefusal('data_view_rearm_required');
@@ -366,18 +373,13 @@ async function writeHostedSchedule(draft: HostedDataViewAutomationDraft, operati
         brokerRefusal('data_view_rearm_required');
     }
     if (!draft.arm) {
-        const makeArm = (startsAt: number): ArmIntent => {
-            // Recurring cursors come from Home. One-shot dates come from the reviewed schedule.
-            if (schedule.kind !== 'once' && startsAt < Date.now()) {
-                brokerRefusal('hosted_data_view_schedule_start_past');
-            }
-            return {
-                operation: 'dataView.arm', ...identity, triggerRevision: expectedTriggerRevision, schedule, startsAt,
-                dataViewId: publication.target.dataViewId, dataViewRevision: publication.target.revision, source: publication.source,
-                ...(publication.series === undefined ? {} : { series: publication.series }),
-            };
+        if (schedule.kind !== 'once' && startsAt < Date.now()) brokerRefusal('hosted_data_view_schedule_start_past');
+        const arm: ArmIntent = {
+            operation: 'dataView.arm', ...identity, triggerRevision: expectedTriggerRevision, schedule, startsAt,
+            dataViewId: publication.target.dataViewId, dataViewRevision: publication.target.revision, source: publication.source,
+            ...(publication.series === undefined ? {} : { series: publication.series }),
         };
-        const earlyArm = resume ? makeArm(resume.startsAt) : null;
+        const earlyArm = resume ? arm : null;
         if (resume && earlyArm) {
             await writeHostedDataViewBroker(enrollment, earlyArm, operation);
             retainHostedDataViewBrokerEnrollment(operation.accountLifetime, draft.artifactId, earlyArm, enrollment);
@@ -404,9 +406,8 @@ async function writeHostedSchedule(draft: HostedDataViewAutomationDraft, operati
             brokerRefusal('data_view_rearm_required');
         }
         if (earlyArm) return true;
-        const startsAt = schedule.kind === 'once' ? schedule.scheduledAt : trigger.nextRunAt;
-        if (startsAt == null) brokerRefusal('data_view_rearm_required');
-        draft.arm = makeArm(startsAt);
+        if (schedule.kind !== 'once' && trigger.nextRunAt !== startsAt) brokerRefusal('data_view_rearm_required');
+        draft.arm = arm;
     }
     retainHostedDataViewBrokerEnrollment(operation.accountLifetime, draft.artifactId, draft.arm, enrollment);
     await writeHostedDataViewBroker(enrollment, draft.arm, operation, draft.pending);
@@ -426,13 +427,21 @@ export async function saveHostedDataViewAutomation(
         const identity = deriveWorkflowObservationTriggerIdentityV1(accountLifetime.scope.accountId, draft.actionRequestId);
         const { delivery } = draft;
         const requiresArm = delivery && await requiresHostedDataViewDeliveryArm(scope);
-        if (!await prepareHostedDataViewPublication(draft, identity.automationId, scope, delivery ? trigger.schedule : undefined)) return false;
+        const { schedule } = trigger;
+        const retained = draft.reviewedSchedule;
+        const startsAt = schedule.kind === 'once' ? schedule.scheduledAt : draft.arm?.startsAt
+            ?? (retained && retained.startsAt > Date.now()
+                && createCanonicalJsonSigningInput(retained.schedule) === createCanonicalJsonSigningInput(schedule)
+                ? retained.startsAt : await previewRecurringStart(schedule, scope));
+        const reviewed = { schedule, startsAt };
+        if (!await prepareHostedDataViewPublication(draft, identity.automationId, scope, reviewed)) return false;
         const observationOnly = { kind: 'observationOnly' as const,
             ...(delivery?.kind === 'alert' ? { hostedDataViewAlert: { destination: delivery.destination, condition: delivery.condition } }
                 : delivery?.kind === 'digest' ? { hostedDataViewDigest: { destination: delivery.destination } } : {}),
         };
-        return await writeHostedSchedule(draft, scope, identity, trigger.schedule, 0, async () => (await addWorkflowTrigger({
+        return await writeHostedSchedule(draft, scope, identity, reviewed, 0, async () => (await addWorkflowTrigger({
             cloudDataView: draft.publication?.target, observationOnly, trigger,
+            ...(schedule.kind === 'once' ? {} : { intervalStartsAt: startsAt }),
             ...(requiresArm ? { hostedDeliverySelection: delivery.selection, armingCustody: 'hosted',
                 termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
         }, { ...scope, context: { actionRequestId: draft.actionRequestId } })).set);
@@ -473,13 +482,18 @@ export async function renewHostedDataViewAutomation(
     if (!delivery) brokerRefusal('data_view_rearm_required');
     if (delivery.kind === 'view_changed') brokerRefusal(HOSTED_DATA_VIEW_CREATE_AGAIN);
     if (delivery.kind === 'unavailable') brokerRefusal('data_view_needs_new_view');
+    const activate = enable && (!definition.enabled || !scheduleTrigger.enabled);
+    const startsAt = schedule.kind === 'once' ? schedule.scheduledAt : activate
+        ? await previewRecurringStart(schedule, operation) : scheduleTrigger.nextRunAt;
+    if (startsAt == null) brokerRefusal('data_view_rearm_required');
+    const reviewed = { schedule, startsAt };
     if (delivery.kind === 'delivery') {
         const view = openAnalyticsViewArtifact(await readViewArtifact(draft.artifactId, operation));
         if (view.revision.bodyVersion !== delivery.target.revision
             || (view.hostedDataViewId !== undefined && view.hostedDataViewId !== delivery.target.dataViewId)) {
             brokerRefusal('data_view_rearm_required');
         }
-        if (!await requestViewConsent(view, operation.signal, schedule, delivery.series)) return false;
+        if (!await requestViewConsent(view, operation.signal, reviewed, delivery.series)) return false;
         const enrollment = await requestViewEnrollment(draft, view, target.automationId, operation, true);
         if (!enrollment) return false;
         const savedQuery = view.source.kind === 'database-query' ? await callWorkflowAction({
@@ -490,7 +504,7 @@ export async function renewHostedDataViewAutomation(
         const { series, target: publicTarget } = delivery;
         const source = bindHostedDataViewBrokerSource(view, enrollment, { savedQuery, series });
         draft.publication = { target: publicTarget, source, series };
-    } else if (!await prepareHostedDataViewPublication(draft, target.automationId, operation, schedule, true)) {
+    } else if (!await prepareHostedDataViewPublication(draft, target.automationId, operation, reviewed, true)) {
         return false;
     }
     // The broker only replaces an incumbent with different signed inputs at a later revision.
@@ -504,11 +518,10 @@ export async function renewHostedDataViewAutomation(
             ...(activate ? { enabled: true } : {}),
         },
     }, operation)).set;
-    if (!enable || (definition.enabled && scheduleTrigger.enabled)) {
-        return writeHostedSchedule(draft, operation, identity, schedule, scheduleTrigger.revision + 1,
+    if (!activate) {
+        return writeHostedSchedule(draft, operation, identity, reviewed, scheduleTrigger.revision + 1,
             () => reconcile(definition.revision, enable));
     }
-    const startsAt = schedule.kind === 'once' ? schedule.scheduledAt : await previewRecurringResume(schedule, operation);
     // Reserve a new revision while the schedule is still paused so even an unreleased
     // broker arm from an interrupted attempt cannot block a different enrollment.
     const reserved = await reconcile(definition.revision, false);
@@ -516,9 +529,8 @@ export async function renewHostedDataViewAutomation(
     if (reservedTrigger?.kind !== 'schedule' || (reserved.enabled && reservedTrigger.enabled)) {
         brokerRefusal('data_view_rearm_required');
     }
-    return writeHostedSchedule(draft, operation, identity, schedule, reservedTrigger.revision + 1,
-        () => reconcile(reserved.revision, true, schedule.kind === 'interval' ? startsAt : undefined), {
-            startsAt,
+    return writeHostedSchedule(draft, operation, identity, reviewed, reservedTrigger.revision + 1,
+        () => reconcile(reserved.revision, true, schedule.kind === 'once' ? undefined : startsAt), {
             async confirmAbandoned(armedRevision) {
                 const current = await reviewHostedDataViewTriggerSet(identity.automationId, operation);
                 const incumbent = current.triggers.find(item => item.id === identity.triggerId);

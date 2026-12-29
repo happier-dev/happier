@@ -408,6 +408,7 @@ export const WorkflowTriggerAddRequestV1Schema: z.ZodMiniUnion<readonly [
     typeof WorkflowTriggerExecutableAddRequestV1Schema,
     z.ZodMiniObject<{
         observationOnly: typeof AutomationObservationOnlyDraftV1Schema;
+        intervalStartsAt: z.ZodMiniOptional<typeof AutomationOnceScheduleSchema.shape.scheduledAt>;
         cloudDataView: z.ZodMiniOptional<typeof AutomationCloudDataViewTargetSchema>;
         hostedDeliverySelection: z.ZodMiniOptional<typeof HostedDataViewDeliverySelectionV1Schema>;
         includeEventDefinition: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
@@ -423,6 +424,7 @@ export const WorkflowTriggerAddRequestV1Schema: z.ZodMiniUnion<readonly [
   WorkflowTriggerExecutableAddRequestV1Schema,
   z.strictObject({
     observationOnly: AutomationObservationOnlyDraftV1Schema,
+    intervalStartsAt: z.optional(AutomationOnceScheduleSchema.shape.scheduledAt),
     ...triggerArmingFields(),
     cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
     hostedDeliverySelection: z.optional(HostedDataViewDeliverySelectionV1Schema),
@@ -434,6 +436,9 @@ export const WorkflowTriggerAddRequestV1Schema: z.ZodMiniUnion<readonly [
   }).check(
     z.refine(value => value.cloudDataView !== undefined || value.trigger.kind === 'pluginEvent',
       'Observation-only definitions require an Event source or a hosted Data View'),
+    z.refine(value => value.intervalStartsAt === undefined || (value.cloudDataView !== undefined
+      && value.trigger.kind === 'schedule' && value.trigger.enabled && value.trigger.schedule.kind !== 'once'),
+    'A reviewed start requires an enabled recurring hosted Data View schedule'),
     z.refine(value => value.hostedDeliverySelection === undefined || (value.armingCustody === 'hosted'
       && value.cloudDataView !== undefined && value.trigger.kind === 'schedule'
       && (value.observationOnly.hostedDataViewAlert !== undefined || value.observationOnly.hostedDataViewDigest !== undefined)),

@@ -2313,7 +2313,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           name: input.name ?? 'Event observation',
           description: null, enabled: true, observationOnly: hostedDeliverySelection ? publicObservation : observationOnly,
           ...(input.cloudDataView === undefined ? {} : { cloudDataView: input.cloudDataView }),
-          assignments: [], triggers: [{ triggerId, trigger: input.trigger }], ...arming }, undefined, caller?.signal, caller);
+          assignments: [], triggers: [{ triggerId, trigger: input.trigger,
+            ...(input.intervalStartsAt === undefined ? {} : { intervalStartsAt: input.intervalStartsAt }) }], ...arming }, undefined, caller?.signal, caller);
         return writeResult(row, row.triggers[0]?.id ?? triggerId, input.includeEventDefinition === true);
       }
       const subjectProject = !scope && !input.lifetimeSession && !input.project

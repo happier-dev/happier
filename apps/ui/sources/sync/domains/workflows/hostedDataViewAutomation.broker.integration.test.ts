@@ -9,6 +9,7 @@ import {
     PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1,
     PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1,
     PrivateBrokerDataViewEnrollmentPackageV1Schema,
+    SignedPrivateBrokerDataViewArmV1Schema,
 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 
 import { createBrokerTestDatabase } from '../../../../../server/sources/app/deployments/privateBroker/privateBroker.testFixture';
@@ -48,17 +49,19 @@ it('refuses a stale Home schedule before arming and accepts a fresh retry at the
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
 
-    // The setup Action emits the real create request. Home is the only substituted
-    // component and can return a schedule cursor different from the device clock.
+    // The setup Action emits the real create request. The Home boundary retains its reviewed cursor.
     let startsAt = Date.now() - 86_400_000;
+    home.answer(serverId, 'POST /v3/automations/query', { select: () => ({ body: { status: 'ready', nextRunAt: startsAt } }) });
     const automations = createWorkflowAutomationHttpBoundary();
     home.answer(serverId, 'POST /v3/automations', { select: async (raw, request) => {
-        AutomationDefinitionCreateRequestSchema.parse(raw);
+        const create = AutomationDefinitionCreateRequestSchema.parse(raw);
+        const reviewedStart = create.triggers[0]?.intervalStartsAt;
+        expect(reviewedStart).toBe(startsAt);
         const response = await automations.handle(new URL(request.url), request.init);
         if (!response?.ok) throw new Error('Expected the Home to create the schedule');
         const row = AutomationDefinitionDetailSchema.parse(await response.json());
         const body = AutomationDefinitionDetailSchema.parse({ ...row, hostedDataViewArtifactId: artifactId,
-            triggers: row.triggers.map(trigger => ({ ...trigger, revision: 0, nextRunAt: startsAt })) });
+            triggers: row.triggers.map(trigger => ({ ...trigger, revision: 0, nextRunAt: reviewedStart })) });
         return { body };
     } });
 
@@ -95,6 +98,7 @@ it('refuses a stale Home schedule before arming and accepts a fresh retry at the
         broker = listener;
         const brokerResponses: number[] = [];
         home.answer(serverId, `POST ${PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1}`, { select: async input => {
+            expect(SignedPrivateBrokerDataViewArmV1Schema.parse(input).request).toMatchObject({ operation: 'dataView.arm', startsAt });
             const response = await listener.app.inject({
                 method: 'POST', url: PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1,
                 payload: JSON.stringify(input), headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
@@ -114,15 +118,18 @@ it('refuses a stale Home schedule before arming and accepts a fresh retry at the
                     steps: [{ event: 'signup' }, { event: 'activated' }] }, measure: 'conversionFromStart' } },
         };
         const trigger = { kind: 'schedule', enabled: true, schedule } as const;
+        draft.reviewedSchedule = { schedule, startsAt };
         await expect(saveHostedDataViewAutomation(draft, trigger, accountLifetime)).rejects.toMatchObject({
             rawCode: 'hosted_data_view_schedule_start_past',
         });
         expect(brokerResponses).toEqual([]);
+        expect(automations.creates).toHaveLength(0);
 
         startsAt = Date.now() + schedule.everyMs;
+        draft.reviewedSchedule = { schedule, startsAt };
         await expect(saveHostedDataViewAutomation(draft, trigger, accountLifetime)).resolves.toBe(true);
         expect(brokerResponses).toEqual([200]);
-        expect(automations.creates[1]?.automationId).toBe(automations.creates[0]?.automationId);
+        expect(automations.creates).toHaveLength(1);
     } finally {
         Object.defineProperty(Platform, 'OS', os);
         try {

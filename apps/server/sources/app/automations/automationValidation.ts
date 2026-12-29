@@ -233,6 +233,18 @@ export function parseAutomationScheduleInput(raw: unknown): AutomationScheduleIn
     return parsed.data;
 }
 
+export function assertReviewedHostedDataViewStart(schedule: Readonly<{
+    kind: string; scheduleExpr?: string | null; timezone?: string | null;
+}>, startsAt: number, now: Date): void {
+    if (schedule.kind === 'once' || startsAt < now.getTime() || (schedule.kind === 'cron'
+        && computeNextDueAtForAutomation({
+            now: new Date(startsAt - 1), scheduleKind: 'cron',
+            scheduleExpr: schedule.scheduleExpr ?? null, everyMs: null, timezone: schedule.timezone,
+        })?.getTime() !== startsAt)) {
+        throw new AutomationValidationError('A reviewed start requires a future occurrence of the hosted Data View schedule');
+    }
+}
+
 const HOSTED_DATA_VIEW_MIN_INTERVAL_MS = 15 * 60_000;
 
 /** Proves the hosted minimum from the scheduler's parsed UTC cron fields. Calendar filters can only remove instants. */

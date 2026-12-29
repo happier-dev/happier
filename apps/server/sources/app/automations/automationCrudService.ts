@@ -153,6 +153,7 @@ import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plu
 import {
     assertAutomationTemplateEnvelopeForAccountMode,
     assertHostedDataViewSchedule,
+    assertReviewedHostedDataViewStart,
     AutomationEventFilterValidationError,
     AutomationEventWatcherCurrentnessError,
     AutomationValidationError,
@@ -4972,7 +4973,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
     if (privateGsc ? firstOccurrence === undefined || !params.input.enabled || triggerInputs.length !== 1
         || triggerInputs[0]?.trigger.kind !== 'schedule' || !triggerInputs[0].trigger.enabled
         || triggerInputs[0].trigger.schedule.kind !== 'interval'
-        : triggerInputs.some(trigger => trigger.intervalStartsAt !== undefined)) {
+        : !cloudDataView && triggerInputs.some(trigger => trigger.intervalStartsAt !== undefined)) {
         throw new AutomationValidationError('A reviewed first occurrence requires an enabled private Search Console interval');
     }
     if (cloudGrowth && cloudDataView) throw new AutomationValidationError('Choose one Cloud target');
@@ -4980,7 +4981,14 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
         if (triggerInputs.length !== 1 || triggerInputs[0]?.trigger.kind !== 'schedule') {
             throw new AutomationValidationError('Hosted Data View schedule is unavailable');
         }
-        assertHostedDataViewSchedule(triggerInputs[0].trigger.schedule);
+        const trigger = triggerInputs[0].trigger;
+        assertHostedDataViewSchedule(trigger.schedule);
+        if (firstOccurrence !== undefined) {
+            if (!params.input.enabled || !trigger.enabled) {
+                throw new AutomationValidationError('A reviewed start requires an enabled hosted Data View schedule');
+            }
+            assertReviewedHostedDataViewStart(trigger.schedule, firstOccurrence, new Date());
+        }
         await assertCurrentCloudDataViewTargetTx(tx, params.accountId, cloudDataView);
     }
     const storedCloudMediaHandoffs: StoredCloudMediaHandoff[] = [];
@@ -6166,9 +6174,10 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 const pausedDataView = cloudDataView && (!existing.enabled || !trigger.enabled);
                 if ((!reviewedGsc && !pausedDataView) || !params.input.enabled || !(item.enabled ?? trigger.enabled)
                     || trigger.kind !== 'schedule' || item.trigger?.kind !== 'schedule'
-                    || item.trigger.schedule.kind !== 'interval' || !item.trigger.advanceRevision) {
-                    throw new AutomationValidationError('An interval start requires a reviewed hosted schedule');
+                    || (reviewedGsc && item.trigger.schedule.kind !== 'interval') || !item.trigger.advanceRevision) {
+                    throw new AutomationValidationError('A reviewed start requires an enabled hosted schedule');
                 }
+                if (pausedDataView) assertReviewedHostedDataViewStart(item.trigger.schedule, item.intervalStartsAt, new Date());
             }
             const unchanged = automationTriggerPatchMatches(existing, trigger, item, settledWebhookFingerprints);
             if (!unchanged) changedTriggerIds.add(item.triggerId);

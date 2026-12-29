@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
-import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { auth } from '@/app/auth/auth';
@@ -112,6 +112,53 @@ describe('hosted Data View Automation definition', () => {
             expect(await read()).toMatchObject({ cloudDataViewRevision: 2, triggers: [{ id: triggerId, kind: 'schedule' }] });
             expect(await update(2)).toMatchObject({ ok: false, errorCode: 'currentness_conflict', details: { revision: current.revision } });
         }, { authentication: 'real' });
+    });
+
+    it('keeps the reviewed recurring start on Home create and re-enable', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const view = await db.dataView.create({ data: {
+            accountId: owner.id, viewArtifactId: randomUUID(), sourceKind: 'analytics_view',
+            sourceRef: { kind: 'analytics_view', id: 'checkout' }, revision: 1,
+            hostedSourceCiphertext: Buffer.from('server-sealed-view'), rowLimit: 1000, outputBytesLimit: 65536,
+        } });
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const headers = { 'x-test-user-id': owner.id };
+            const automationId = randomUUID();
+            const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+            const cloudDataView = { dataViewId: view.id, revision: 1 };
+            const name = 'Checkout';
+            const futureMinute = (new Date().getUTCMinutes() + 30) % 60;
+            const schedule = { kind: 'cron', scheduleExpr: `${futureMinute} * * * *`, everyMs: null, timezone: 'UTC' };
+            const preview = await app.inject({ method: 'POST', url: '/v3/automations/query', headers, payload: { proposedSchedule: schedule } });
+            expect(preview.statusCode, preview.body).toBe(200);
+            const first = preview.json().nextRunAt;
+            expect(first).toBeGreaterThan(Date.now());
+            const create = (intervalStartsAt: number) => app.inject({ method: 'POST', url: '/v3/automations', headers, payload: {
+                automationId, name, enabled: true, observationOnly: { kind: 'observationOnly', templateVersion: 1 }, cloudDataView,
+                assignments: [], triggers: [{ triggerId, intervalStartsAt, trigger: { kind: 'schedule', enabled: true, schedule } }],
+            } });
+            const offCadence = await create(first + 1);
+            expect(offCadence.statusCode, offCadence.body).toBe(400);
+            const created = await create(first);
+            expect(created.statusCode, created.body).toBe(200);
+            const createdDefinition = AutomationDefinitionDetailSchema.parse(created.json());
+            expect(createdDefinition.triggers[0]?.nextRunAt).toBe(first);
+            const reconcile = (previous: typeof createdDefinition, enabled: boolean, intervalStartsAt?: number) => app.inject({
+                method: 'PUT', url: `/v3/automations/${automationId}`, headers, payload: {
+                    expectedTemplateVersion: previous.templateVersion, name, description: null, enabled, cloudDataView,
+                    assignments: [], removedTriggers: [],
+                    triggers: [{ kind: 'existing', triggerId, expectedRevision: previous.triggers[0]?.revision,
+                        enabled, intervalStartsAt, trigger: { kind: 'schedule', schedule, advanceRevision: true } }],
+                },
+            });
+            const paused = await reconcile(createdDefinition, false);
+            expect(paused.statusCode, paused.body).toBe(200);
+            const pausedDefinition = AutomationDefinitionDetailSchema.parse(paused.json());
+            expect(pausedDefinition.triggers[0]?.nextRunAt).toBeNull();
+            const resumed = await reconcile(pausedDefinition, true, first);
+            expect(resumed.statusCode, resumed.body).toBe(200);
+            expect(AutomationDefinitionDetailSchema.parse(resumed.json()).triggers[0]?.nextRunAt).toBe(first);
+        });
     });
 
     it('requires at least fifteen minutes between hosted interval runs on create and reconciliation', async () => {
