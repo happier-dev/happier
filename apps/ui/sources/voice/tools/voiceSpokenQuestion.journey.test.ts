@@ -207,7 +207,8 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             if (admit?.() !== false) told.push(readVoiceHostText(message).text);
         } }) } as unknown as Parameters<typeof registerVoiceAdapters>[0][number]]);
     const preparation = beginVoiceSessionRuntimePreparation(snapshot, { accountScope: scope, conversationScope: null });
-    const feature = (await preparation.visualFeature)!;
+    const feature = await preparation.visualFeature;
+    if (!feature?.available) throw new Error('Expected the installed visual feature');
     preparation.adopt({ ...snapshot, status: 'connected' });
 
     let deliver: (event: VoiceRealtimeJsonValue) => void = () => {};
