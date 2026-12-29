@@ -265,8 +265,8 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
             }
             if (context?.signal?.aborted) return cancelled();
 
-            const seedNativeVisuals = (childSessionId: string, cutoffSeqInclusive: number) => seedForkVisualsBestEffort({
-                credentials, sourceSessionId: parentSessionId, cutoffSeqInclusive, childSessionId,
+            const seedNativeVisuals = (childSessionId: string) => seedForkVisualsBestEffort({
+                credentials, sourceSessionId: parentSessionId, childSessionId,
                 sourceRawSession: parentSession, sourceMetadata: parentMetadata, history,
             });
             const forkPromise = (async (): Promise<ForkLifecycleResult> => {
@@ -304,7 +304,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                     });
                     if (nativeForkOpen) {
                         if (nativeForkOpen.ok) {
-                            await seedNativeVisuals(nativeForkOpen.childSessionId, nativeForkOpen.cutoffSeqInclusive ?? effectiveCutoffSeqInclusive);
+                            await seedNativeVisuals(nativeForkOpen.childSessionId);
                             return { ok: true, childSessionId: nativeForkOpen.childSessionId };
                         }
                         if (requestedStrategy !== 'auto'
@@ -341,7 +341,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                         stopSession: params.handlers.stopSession,
                     });
                     if (surfaceFork) {
-                        if (surfaceFork.ok) await seedNativeVisuals(surfaceFork.childSessionId, effectiveCutoffSeqInclusive);
+                        if (surfaceFork.ok) await seedNativeVisuals(surfaceFork.childSessionId);
                         return surfaceFork;
                     }
                     if (context?.signal?.aborted) return cancelled();

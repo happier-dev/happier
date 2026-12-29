@@ -547,6 +547,6 @@ describe('fork visual seed', () => {
     });
     it('never rejects a committed fork when visual acquisition is unavailable', async () => {
         app.get('/v1/account/encryption/currentness', async (_request, reply) => reply.code(503).send({ error: 'offline' }));
-        await expect(seedForkVisualsBestEffort({ credentials, sourceSessionId: 'parent', cutoffSeqInclusive: 5, childSessionId: 'child' })).resolves.toBeUndefined();
+        await expect(seedForkVisualsBestEffort({ credentials, sourceSessionId: 'parent', childSessionId: 'child' })).resolves.toBeUndefined();
     });
 });

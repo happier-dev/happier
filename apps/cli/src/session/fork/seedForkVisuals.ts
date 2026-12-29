@@ -38,6 +38,7 @@ type SeedParams = Readonly<{
     sourceSessionId: string;
     cutoffSeqInclusive: number;
     childSessionId: string;
+    childRawSession?: RawSessionRecord;
     sourceRawSession?: RawSessionRecord;
     sourceMetadata?: Readonly<Record<string, unknown>>;
     accountEncryptionMode?: 'plain' | 'e2ee';
@@ -121,7 +122,7 @@ export async function seedForkVisualCopies(params: SeedParams): Promise<readonly
     const copies: SessionForkVisualCopyV1[] = [];
     const [sourceRaw, childRaw] = await Promise.all([
         params.sourceRawSession ?? fetchSessionById({ reason: 'session-replay', token: params.credentials.token, sessionId: params.sourceSessionId }),
-        fetchSessionById({ reason: 'session-replay', token: params.credentials.token, sessionId: params.childSessionId }),
+        params.childRawSession ?? fetchSessionById({ reason: 'session-replay', token: params.credentials.token, sessionId: params.childSessionId }),
     ]);
     if (!sourceRaw || !childRaw) return copies;
     const childCrypto = await resolveExactSessionOrCredentialCryptoContext({ credentials: params.credentials }, params.childSessionId, childRaw);
@@ -307,7 +308,6 @@ export async function seedForkVisualCopies(params: SeedParams): Promise<readonly
 export async function seedForkVisualsBestEffort(params: Readonly<{
     credentials: StoredCredentials;
     sourceSessionId: string;
-    cutoffSeqInclusive: number;
     childSessionId: string;
     sourceRawSession?: RawSessionRecord;
     sourceMetadata?: Readonly<Record<string, unknown>>;
@@ -321,7 +321,8 @@ export async function seedForkVisualsBestEffort(params: Readonly<{
         if (!childRaw) return;
         const metadata = tryDecryptSessionOwnerMetadataView({ credentials: params.credentials, rawSession: childRaw, accountEncryptionMode: currentness.mode });
         const fork = record(metadata?.forkV1);
-        if (!fork || fork.parentSessionId !== params.sourceSessionId) return;
+        const cutoffSeqInclusive = fork?.parentCutoffSeqInclusive;
+        if (!fork || fork.parentSessionId !== params.sourceSessionId || typeof cutoffSeqInclusive !== 'number') return;
         // Presence settles the existing creation identity, including a truthful empty/failed seed.
         if (Array.isArray(fork.visualCopies)) return;
         const sourceRawSession = params.sourceRawSession ?? await fetchSessionById({ reason: 'session-replay', token: params.credentials.token, sessionId: params.sourceSessionId });
@@ -330,9 +331,10 @@ export async function seedForkVisualsBestEffort(params: Readonly<{
             ...(params.history ? { history: params.history } : {}),
         })).ownerMetadata : null);
         const copies = await seedForkVisualCopies({ ...params,
+            childRawSession: childRaw,
             accountEncryptionMode: currentness.mode,
             ...(sourceRawSession ? { sourceRawSession } : {}), ...(sourceMetadata ? { sourceMetadata } : {}),
-            cutoffSeqInclusive: typeof fork.parentCutoffSeqInclusive === 'number' ? fork.parentCutoffSeqInclusive : params.cutoffSeqInclusive });
+            cutoffSeqInclusive });
         await updateSessionMetadataWithRetry({ token: params.credentials.token, credentials: params.credentials, sessionId: params.childSessionId,
             rawSession: childRaw, accountEncryptionCurrentness: currentness, updater: current => {
                 const existingFork = record(current.forkV1);

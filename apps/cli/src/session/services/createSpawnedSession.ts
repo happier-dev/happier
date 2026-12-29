@@ -1489,7 +1489,7 @@ async function createSpawnedSessionInTransportScope(
       const filesNotCopied = readForkFilesNotCopied(ownerMetadata);
       if (params.replaySeededCreation?.sourceRecipe) await seedForkVisualsBestEffort({
         credentials: params.credentials, sourceSessionId: params.replaySeededCreation.sourceRecipe.sourceSessionId,
-        cutoffSeqInclusive: params.replaySeededCreation.sourceRecipe.cutoffSeqInclusive, childSessionId: existing.id,
+        childSessionId: existing.id,
         ...(params.history ? { history: params.history } : {}),
       });
       return {
@@ -1721,7 +1721,7 @@ async function createSpawnedSessionInTransportScope(
     });
     if (seededCreation.sourceRecipe) await seedForkVisualsBestEffort({
       credentials: params.credentials, sourceSessionId: seededCreation.sourceRecipe.sourceSessionId,
-      cutoffSeqInclusive: seededCreation.sourceRecipe.cutoffSeqInclusive, childSessionId: result.sessionId,
+      childSessionId: result.sessionId,
       ...(params.history ? { history: params.history } : {}),
     });
     return result;

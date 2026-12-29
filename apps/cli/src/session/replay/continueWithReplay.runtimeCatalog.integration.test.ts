@@ -120,6 +120,30 @@ describe('continueSessionWithReplay canonical creation delegation', () => {
     expect(mocks.readCredentials).not.toHaveBeenCalled();
   });
 
+  it('reopens the original continuation when the same explicit nonce is retried after an append', async () => {
+    let child: { id: string; encryptionMode: 'plain'; metadata: string } | undefined;
+    mocks.getOrCreateSessionByTag.mockImplementation(async ({ metadata }) => {
+      if (child) return { session: child, created: false };
+      child = { id: 'replay-child', encryptionMode: 'plain', metadata: JSON.stringify(metadata) };
+      return { session: child, created: true };
+    });
+    const spawnSession = vi.fn(async (_options: SpawnSessionOptions) => ({ type: 'success', sessionId: 'replay-child' } as const));
+    const params = {
+      directory: '/tmp/project',
+      backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+      replay: { previousSessionId: 'parent-session' },
+      spawnNonce: 'same-continuation',
+    } as const;
+
+    await expect(continueSessionWithReplay(params, { spawnSession })).resolves.toEqual({ type: 'success', sessionId: 'replay-child' });
+    mocks.resolveReplaySeedDraft.mockResolvedValueOnce({
+      status: 'seeded', seedDraft: 'Conversation including the new turn', dialog: [], summaryText: null,
+      sourceCutoffSeqInclusive: 8, referencedSessionMediaWorkspacePaths: [],
+    });
+    await expect(continueSessionWithReplay(params, { spawnSession })).resolves.toEqual({ type: 'success', sessionId: 'replay-child' });
+    expect(JSON.parse(child!.metadata).forkV1).toMatchObject({ parentCutoffSeqInclusive: 7 });
+  });
+
   it('creates the child through the canonical creator with the resolved replay recipe', async () => {
     const spawnSession = vi.fn(async (_options: SpawnSessionOptions) => ({
       type: 'success',
