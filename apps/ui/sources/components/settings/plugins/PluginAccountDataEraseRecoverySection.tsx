@@ -60,6 +60,31 @@ export function usePluginAccountDataErase(pluginId: string | null | undefined): 
     return { erase, pending };
 }
 
+/** The row that erases what the Account holds for one plugin, or for an orphaned id the person names. */
+export function PluginAccountDataEraseItem(props: Readonly<{
+    pluginId?: string | null;
+    testID: string;
+}>): React.ReactElement {
+    const knownPluginId = props.pluginId?.trim() || null;
+    const { erase, pending } = usePluginAccountDataErase(knownPluginId);
+    return (
+        <Item
+            testID={props.testID}
+            title={knownPluginId
+                ? t('settingsPlugins.accountDataErase.installedEntryTitle')
+                : t('settingsPlugins.accountDataErase.orphanedEntryTitle')}
+            subtitle={knownPluginId
+                ? t('settingsPlugins.accountDataErase.installedEntrySubtitle')
+                : t('settingsPlugins.accountDataErase.orphanedEntrySubtitle')}
+            onPress={erase}
+            disabled={pending}
+            loading={pending}
+            destructive
+            showChevron={false}
+        />
+    );
+}
+
 /**
  * Settings entry for the host-present Account erase Action. With a plugin id
  * it removes data for the installed detail; without one it intentionally
@@ -70,8 +95,6 @@ export function PluginAccountDataEraseRecoverySection(props: Readonly<{
     testID: string;
 }>): React.ReactElement {
     const knownPluginId = props.pluginId?.trim() || null;
-    const { erase, pending } = usePluginAccountDataErase(knownPluginId);
-
     return (
         <ItemGroup
             title={knownPluginId
@@ -81,20 +104,7 @@ export function PluginAccountDataEraseRecoverySection(props: Readonly<{
                 ? t('settingsPlugins.accountDataErase.installedGroupFooter')
                 : t('settingsPlugins.accountDataErase.orphanedGroupFooter')}
         >
-            <Item
-                testID={props.testID}
-                title={knownPluginId
-                    ? t('settingsPlugins.accountDataErase.installedEntryTitle')
-                    : t('settingsPlugins.accountDataErase.orphanedEntryTitle')}
-                subtitle={knownPluginId
-                    ? t('settingsPlugins.accountDataErase.installedEntrySubtitle')
-                    : t('settingsPlugins.accountDataErase.orphanedEntrySubtitle')}
-                onPress={erase}
-                disabled={pending}
-                loading={pending}
-                destructive
-                showChevron={false}
-            />
+            <PluginAccountDataEraseItem pluginId={props.pluginId} testID={props.testID} />
         </ItemGroup>
     );
 }

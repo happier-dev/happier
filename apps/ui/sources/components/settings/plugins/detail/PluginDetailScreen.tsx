@@ -1,4 +1,4 @@
-import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
+import { readBundledPluginName, resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
 import { useRouteLaunchCurtainHold } from '@/components/appShell/workspace/useRouteLaunchCurtainHold';
 import { Redirect, useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
@@ -36,6 +36,7 @@ import {
     PluginDetailInvocationLogsUnavailableSection,
 } from './PluginDetailInvocationLogsSection';
 import { PluginDetailLeaveActions } from './PluginDetailLeaveActions';
+import { PluginIncludedDetail } from './PluginIncludedDetail';
 import { PluginMachineMatrixSection } from '../machines/PluginMachineMatrixSection';
 import { PluginListingScreen } from '../listing/PluginListingScreen';
 import {
@@ -49,6 +50,7 @@ import { usePluginsSurfaceHost } from '../model/usePluginsSurfaceHost';
 import {
     pluginPageShowsMachineChip,
     projectInstalledPluginLifecycleCapabilities,
+    readPluginNoTargetNeed,
     resolveInstalledPluginEnablementToggle,
     resolvePluginChipPageNotice,
     resolvePluginSettingsTitle,
@@ -403,6 +405,35 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
         ?? observedInstallation?.title
         ?? (props.pluginId ? resolvePluginSettingsTitle(props.pluginId, accountSettingsDeclaration?.displayName, props.name || props.pluginId) : '');
 
+    const accountOnlySettings = accountSettingsDeclaration ? (
+        <PluginDetailGenericSettingsSection
+            pluginId={props.pluginId}
+            projection={null}
+            accountSettingsDeclaration={accountSettingsDeclaration}
+            machineId={null}
+            serverId={null}
+            accountServerIdentityId={state.accountServerIdentityId}
+            daemonServerIdentityId={null}
+            perActiveServerIdentityId={state.selectedServerIdentityId}
+            daemonOperationsAvailable={false}
+            settingReveal={requestedSetting}
+        />
+    ) : null;
+    // Ships with the App, and no computer of this Account ever had it: there is no installation to recover.
+    const materializations = accountAvailability?.readMaterializations();
+    if (!installed && !projection && state.readOnlySnapshotNotice
+        && readPluginNoTargetNeed(state.readOnlySnapshotNotice)?.kind === 'noMachine'
+        && readBundledPluginName(props.pluginId) !== null
+        && !(materializations?.kind === 'available' && materializations.materializations.some(entry => entry.pluginId === props.pluginId))) {
+        return (
+            <PluginIncludedDetail pluginId={props.pluginId} title={headerTitle}
+                notice={state.readOnlySnapshotNotice} declaration={accountSettingsDeclaration}>
+                {accountOnlySettings}
+                {accountOnlyReleaseSelection}
+            </PluginIncludedDetail>
+        );
+    }
+
     if (!projection && readUnderWay && (installed || !accountRecoveryPluginId)) {
         return props.presentation === 'page'
             ? <PluginDetailPageLoading serverId={state.executionServerId ?? state.selectedServerIdentityId} />
@@ -532,20 +563,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                 pluginId={recoveryPluginId}
                 testIDPrefix="settings.plugins.detail.machineMatrix"
             />
-            {accountSettingsDeclaration ? (
-                <PluginDetailGenericSettingsSection
-                    pluginId={recoveryPluginId}
-                    projection={null}
-                    accountSettingsDeclaration={accountSettingsDeclaration}
-                    machineId={null}
-                    serverId={null}
-                    accountServerIdentityId={state.accountServerIdentityId}
-                    daemonServerIdentityId={null}
-                    perActiveServerIdentityId={state.selectedServerIdentityId}
-                    daemonOperationsAvailable={false}
-                    settingReveal={requestedSetting}
-                />
-            ) : null}
+            {accountOnlySettings}
             {/*
               * Account-hosted UI artifacts outlive every machine installation
               * — hosting exists precisely so this release still loads when no
